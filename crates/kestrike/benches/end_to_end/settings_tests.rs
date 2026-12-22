@@ -194,20 +194,24 @@ fn a_missing_an_unknown_and_a_repeated_name_are_each_refused() {
         refused,
         Some("clients.fetch.gap_us is no setting".to_owned())
     );
-    let bare = format!("{}entries\n", text(&LINES[..56]));
+    // A line with no space is named by its number, the credential's own line among such: the
+    // sentence holds no byte of it.
+    let key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    let bare = format!("{}key={key}\n", text(&LINES[..56]));
     let refused = Settings::read(&bare).err();
-    assert_eq!(
-        refused,
-        Some("the line \"entries\" holds no value".to_owned())
-    );
+    assert_eq!(refused, Some("line 57 holds no value".to_owned()));
 }
 
 /// A value out of its form is refused under its name: a number that is not its own digits or
 /// passes its field's width, a page size that is no hugepage size, a switch that is neither 0
-/// nor 1, and a credential, a peer and a node set out of their forms.
+/// nor 1, and a credential, a peer and a node set out of their forms. The credential's
+/// refusal states its form and no byte of the value, so a key that is one digit short, in
+/// uppercase or behind a second space reaches no log. A reader that answered the key as it
+/// answers a peer, with the text it does not take, fails those three rows.
 #[test]
 fn a_value_out_of_its_form_is_refused_under_its_name() {
     let key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    let formed = "key is not 64 lowercase hexadecimal digits";
     for (name, value, refusal) in [
         ("entries", "-1", "entries holds \"-1\", no whole number"),
         ("entries", "+1", "entries holds \"+1\", no whole number"),
@@ -228,16 +232,9 @@ fn a_value_out_of_its_form_is_refused_under_its_name() {
             "2",
             "dataplane.dma.allow_no_iommu is neither 0 nor 1",
         ),
-        (
-            "key",
-            &key[1..],
-            &format!("key does not take {:?}", &key[1..]),
-        ),
-        (
-            "key",
-            &key.to_uppercase(),
-            &format!("key does not take {:?}", key.to_uppercase()),
-        ),
+        ("key", &key[1..], formed),
+        ("key", &key.to_uppercase(), formed),
+        ("key", &format!(" {key}"), formed),
         (
             "dataplane.peers",
             "owner:9001",

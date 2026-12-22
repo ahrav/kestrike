@@ -9,8 +9,10 @@
 //!
 //! - DECIDED ONCE: every request the adapter admitted is handed to the driver once. A slot's
 //!   request ends at the latest at the turn behind its first deadline: a take at or behind a
-//!   deadline answers with a terminal, and a held request is refused there. So the driver hears
-//!   `Busy` only while every slot holds a request with a deadline, which is room that returns.
+//!   deadline answers with a terminal, and a held request is refused there, as is a request
+//!   whose submit the handle refuses because its own reading of the clock has reached that
+//!   deadline. So the driver hears `Busy` only while every slot holds a request with a
+//!   deadline, which is room that returns.
 //! - NO REPLAY: a request is submitted again only where it is known unsent: the table refused
 //!   the submit for want of an entry, or the request ended `OwnerUnavailable`, or as a put
 //!   `NotStarted`. A put that ended `Unknown` or `Expired` is handed over as failed and never
@@ -44,7 +46,7 @@ const PUT_REFUSED: std::ops::RangeInclusive<u16> = 3..=10;
 
 /// The header's statement of [`PUT_REFUSED`]: the sum of two to the power of each such status,
 /// which is 2,040.
-pub(crate) const PUT_REFUSED_STATUSES: u64 = (1 << 11) - (1 << 3);
+const PUT_REFUSED_STATUSES: u64 = (1 << 11) - (1 << 3);
 
 /// The header's statement of the copies of a put's content into the adapter's slot: one, at
 /// the driver's call, beside the loan's write at each submit.
@@ -57,10 +59,11 @@ pub(crate) enum Taken<D> {
     Gone,
 }
 
-/// The calls of the hosted client's handle that the adapter makes, each as the handle answers
-/// it: the clock, a get, a loan with its write and its put, a take, and the counters. The
-/// handle and the cases' double implement it. The seam holds no wait, no cancel and no
-/// invalidate.
+/// The calls the adapter and the program make of a hosted client, each as the handle answers
+/// it: the clock, a get, a loan with its write and its put, a take, and the counters, each one
+/// call of the handle; the peer rows, which are a reading of those counters; and the host's
+/// wall clock for the header. The handle and the cases' double implement it. The seam holds no
+/// wait, no cancel and no invalidate.
 pub(crate) trait Hosted {
     type Loan: Loan;
     type Done: Done;
@@ -234,8 +237,10 @@ impl<H: Hosted> Adapter<H> {
     }
 
     /// Each measured phase the driver named at its begin, in the run's order, with the count
-    /// of its failed puts under each wire status, counted ahead of the word the adapter gives
-    /// the put. A phase with no entry was not reached, which is no count of zero.
+    /// of its puts whose completion read failed, under each wire status and under `None` for a
+    /// completion with no status, counted ahead of the word the adapter gives the put. A put
+    /// that ends otherwise is counted nowhere. A phase with no entry was not reached, which is
+    /// no count of zero.
     pub(crate) fn statuses(&self) -> &[(Phase, Statuses)] {
         &self.statuses
     }
@@ -267,14 +272,15 @@ impl<H: Hosted> Adapter<H> {
             Ok(ticket) => Left::Kept(State::Open(ticket)),
             // The table holds no free entry: the request is kept for the next turn's submit.
             Err(Refusal::Busy) => Left::Kept(State::Held(now_us)),
-            Err(Refusal::Invalid) => Left::Ended(Decision::Failed, None, None),
-            // Admission is closed for good, so no later submit can serve the request.
-            Err(Refusal::Stopped) => {
-                if slot.put.is_some() {
-                    self.count(None);
-                }
-                Left::Ended(Decision::Failed, None, None)
+            // The handle reads its own clock behind `now_us`, and a put's copy stands between
+            // the two. A request it finds at its first deadline was not sent inside it, which
+            // is the deadline's refusal and no fault of the request's form.
+            Err(Refusal::Invalid) if self.hosted.now_us() >= slot.deadline_us => {
+                Left::Ended(Decision::Refused, None, None)
             }
+            // A request the handle does not take, and admission closed for good: no later
+            // submit can serve either.
+            Err(Refusal::Invalid | Refusal::Stopped) => Left::Ended(Decision::Failed, None, None),
         }
     }
 
@@ -380,10 +386,10 @@ impl<H: Hosted> Adapter<H> {
 
 impl<H: Hosted> Client for Adapter<H> {
     fn get(&mut self, token: u64, key: u64) -> Admission {
-        match self.full() {
-            true => Admission::Busy,
-            false => self.admit(token, key, None, self.tuning.get_wait_us),
+        if self.full() {
+            return Admission::Busy;
         }
+        self.admit(token, key, None, self.tuning.get_wait_us)
     }
 
     fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
@@ -442,7 +448,7 @@ impl<H: Hosted> Client for Adapter<H> {
         {
             snapshot = self.hosted.snapshot();
         }
-        let read = snapshot.port_read_us.is_some() && !stale(&snapshot);
+        let read = snapshot.port_read_us.is_some_and(|read| read >= at_us);
         Counters {
             port: if read { snapshot.port } else { Port::default() },
             handle: snapshot.counters,

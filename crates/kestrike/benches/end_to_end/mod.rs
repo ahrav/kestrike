@@ -7,7 +7,8 @@
 //! Invariants owned by this module:
 //!
 //! - ABOVE THE HANDLE: the adapter reaches a cache through [`adapter::Hosted`] alone, the seam
-//!   whose every call is one call of the hosted client's public handle. No file here names the
+//!   whose every call of a cache is one call of the hosted client's public handle; beside those
+//!   the seam reads the host's wall clock, for the header. No file here names the
 //!   request driver, its transport or an engine's client.
 //! - A CLIENT AND NO OWNER: the program starts one hosted client through the library's own
 //!   start, as a service does, and starts no owner and names no gate.
@@ -15,13 +16,9 @@
 //!   directory and changed by nothing here. What the driver needs of a build, of a patch set
 //!   and of a clock it takes from this program through the values of its entry and through its
 //!   client interface.
+//!
+//! The directory holds no `main.rs`, so Cargo infers no bench target from it.
 
-// The interface names the driver's own thread for a client that has none; this program's client
-// states its runtime's thread, so a build of this program can construct no such value.
-#[allow(
-    dead_code,
-    reason = "an item of the driver's interface that this client does not use"
-)]
 #[path = "../../../kestrike-tools/src/tools/measure_drive/client.rs"]
 mod client;
 #[path = "../../../kestrike-tools/src/tools/measure_drive/closed.rs"]

@@ -5,10 +5,13 @@
 //!
 //! Invariant owned by this module:
 //!
-//! - STATED SETTINGS: every whole number the file holds is a member of the samples header under
-//!   its name, and the file holds each name of this reader once and no other, so no judged
-//!   reading rests on a setting its file does not state. A name that is missing, a name the
-//!   reader does not know and a name that stands twice are each refused.
+//! - STATED SETTINGS: every setting read as a whole number is a member of the samples header
+//!   under its name, and the file holds each name of this reader once and no other, so no
+//!   judged reading rests on a setting its file does not state. A name that is missing, a name
+//!   the reader does not know and a name that stands twice are each refused.
+//! - NO VALUE IN A SENTENCE OF THE KEY: a refusal of the principal's key, and of a line that
+//!   holds no space, names the setting or the line's number and no byte of the line, so no
+//!   sentence this reader hands to the error stream holds the credential.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -121,14 +124,14 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// A sentence that names the first line that is no name, a space and a value, a name that
-    /// stands twice, the first name of this reader's order that the file lacks or whose value
-    /// is out of its form, or a name the reader does not know.
+    /// A sentence that names, by its number, the first line that is no name, a space and a
+    /// value; or a name that stands twice, the first name of this reader's order that the file
+    /// lacks or whose value is out of its form, or a name the reader does not know.
     pub(crate) fn read(text: &str) -> Result<Settings, String> {
         let mut values = BTreeMap::new();
-        for line in text.lines() {
+        for (at, line) in text.lines().enumerate() {
             let pair = line.split_once(' ');
-            let (name, value) = pair.ok_or_else(|| format!("the line {line:?} holds no value"))?;
+            let (name, value) = pair.ok_or_else(|| format!("line {} holds no value", at + 1))?;
             if values.insert(name, value).is_some() {
                 return Err(format!("{name} stands twice"));
             }
@@ -160,23 +163,22 @@ impl Settings {
         let page: usize = lines.number("dataplane.page_bytes")?;
         let sizes = [HugepageSize::TwoMiB, HugepageSize::OneGiB];
         let page = sizes.into_iter().find(|size| size.bytes() == page);
-        let iommu: u8 = lines.number("dataplane.dma.allow_no_iommu")?;
+        let page = page.ok_or("dataplane.page_bytes is no hugepage size")?;
+        let allow_no_iommu = match lines.number::<u8>("dataplane.dma.allow_no_iommu")? {
+            0 => false,
+            1 => true,
+            _ => return Err("dataplane.dma.allow_no_iommu is neither 0 nor 1".to_owned()),
+        };
         let dataplane = Dataplane {
             pools,
-            page: page.ok_or("dataplane.page_bytes is no hugepage size")?,
+            page,
             nodes: lines.read("dataplane.nodes", nodes)?,
             reserve: lines.number("dataplane.reserve")?,
             descriptors: lines.number("dataplane.descriptors")?,
             batch: lines.number("dataplane.batch")?,
             port: lines.number("dataplane.port")?,
             hugepage_dir: PathBuf::from(lines.text("dataplane.hugepage_dir")?),
-            dma: DmaPolicy {
-                allow_no_iommu: match iommu {
-                    0 => false,
-                    1 => true,
-                    _ => return Err("dataplane.dma.allow_no_iommu is neither 0 nor 1".to_owned()),
-                },
-            },
+            dma: DmaPolicy { allow_no_iommu },
             recovery: Duration::from_millis(lines.number("dataplane.recovery_ms")?),
             teardown: Duration::from_millis(lines.number("dataplane.teardown_ms")?),
             peers: vec![lines.read("dataplane.peers", peer)?],
@@ -214,7 +216,7 @@ impl Settings {
             dataplane,
             mappings: PathBuf::from(lines.text("mappings")?),
             principal,
-            key: lines.read("key", key)?,
+            key: key(lines.text("key")?).ok_or("key is not 64 lowercase hexadecimal digits")?,
             key_epoch: lines.number("key_epoch")?,
             clients: vec![client],
             slots: vec![slot],

@@ -6,8 +6,9 @@
 //! the first active session, creates the samples file and drives the tape through the adapter.
 //! Behind the driver's return it prints one line for each measured phase the driver began,
 //! `statuses`, the phase's word and the phase's failed puts by wire status as a JSON object, in
-//! which `none` names the puts that failed with no status. A phase with no line was not
-//! reached, which is no count of zero, and the read-back, which opens no phase, has no line.
+//! which `none` names the puts whose completion read failed with no status. A phase with no
+//! line was not reached, which is no count of zero, and the read-back, which opens no phase,
+//! has no line.
 //! Behind a file that closed it then prints `samples_sha256`, a space and the SHA-256 of the
 //! bytes the driver wrote into the file, as the driver's dry run prints it.
 //!
@@ -124,7 +125,8 @@ pub(super) fn order(args: &[OsString], client: Pair) -> Result<Order, String> {
     })
 }
 
-/// A phase's failed puts by wire status as a JSON object, `none` for a put with no status.
+/// A phase's failed puts by wire status as a JSON object, `none` for a completion that read
+/// failed with no status.
 fn counted(counts: &Statuses) -> String {
     let named = |(status, count): (&Option<u16>, &u64)| {
         let name = status.map_or("none".to_owned(), |status| status.to_string());
@@ -202,23 +204,29 @@ pub(super) fn ran<H: Hosted>(hosted: H, order: &Order, out: &mut dyn Write) -> E
     }
 }
 
+/// Writes a run's sentence on the error stream and gives its exit status.
+fn closed((status, said): Ended) -> ExitCode {
+    if let Some(said) = said {
+        let _ = writeln!(io::stderr(), "{NAME}: {said}");
+    }
+    ExitCode::from(status)
+}
+
 /// The program: reads its words, starts the hosted client and runs the order over its handle.
 pub(crate) fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let client = Pair::new(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
-    let (status, said) = match client.and_then(|client| order(&args, client)) {
+    let ended = match client.and_then(|client| order(&args, client)) {
         Err(reason) => (2, Some(reason)),
         Ok(order) => match start(order.settings.config.clone()) {
             Err(refused) => (
                 2,
                 Some(format!("the hosted client did not start: {refused:?}")),
             ),
-            // The runtime stops where it drops, behind the run.
-            Ok(runtime) => ran(runtime.handle(), &order, &mut io::stdout()),
+            // The run's sentence is written ahead of the runtime's stop, which begins where
+            // the runtime drops and which a containment does not return from.
+            Ok(runtime) => return closed(ran(runtime.handle(), &order, &mut io::stdout())),
         },
     };
-    if let Some(said) = said {
-        let _ = writeln!(io::stderr(), "{NAME}: {said}");
-    }
-    ExitCode::from(status)
+    closed(ended)
 }

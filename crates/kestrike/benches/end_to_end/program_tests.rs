@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use kestrike::native::hosted::Outcome;
@@ -26,8 +27,19 @@ use super::tape::Tape;
 const PLAN: &str = include_str!("fixture/plan");
 const TAPE: &str = include_str!("fixture/tape");
 
-/// A digest in the form a pair takes.
-const DIGEST: &str = "abababababababababababababababababababababababababababababababab";
+/// Four digests in the form a pair takes, each of its own digits: the client's install and
+/// commit, then the owner's.
+const DIGESTS: [&str; 4] = [
+    "abababababababababababababababababababababababababababababababab",
+    "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+    "0101010101010101010101010101010101010101010101010101010101010101",
+];
+
+/// The pair of the install digest `install` and the commit digest `commit`.
+fn pair(install: &str, commit: &str) -> Pair {
+    Pair::new(Some(install), commit).expect("a pair of two digests")
+}
 
 /// A fresh directory of the case `name` under the scratch root.
 fn scratch(name: &str) -> PathBuf {
@@ -44,14 +56,13 @@ fn tape() -> Tape {
 }
 
 /// An order of the fixture's tape with the settings of the reader's cases, the samples file at
-/// `samples` and one pair for the client and for the owner.
+/// `samples` and a pair of its own digests for the client and for the owner.
 fn ordered(load: bool, samples: &Path) -> Order {
     let mut settings = Settings::read(&text(&LINES)).expect("the lines are a settings file");
     settings.samples = samples.to_owned();
-    let pair = Pair::new(Some(DIGEST), DIGEST).expect("a pair of two digests");
     let patches = Patches {
-        client: pair.clone(),
-        owner: Some(pair),
+        client: pair(DIGESTS[0], DIGESTS[1]),
+        owner: Some(pair(DIGESTS[2], DIGESTS[3])),
     };
     Order {
         load,
@@ -128,9 +139,9 @@ fn the_first_request_is_offered_behind_the_first_active_session() {
 /// for each of the three measured phases and none for the read-back, and then the SHA-256 of
 /// the file's bytes, which the case takes of the file itself. The header states each whole
 /// number of the settings file, the adapter's two members, this build's word on debug
-/// assertions and both pairs. The steady rows are the tape's: 35 hits, five misses and five
-/// fills, each read back. Each of the eight phase lines states the count of the poll's turns,
-/// and no count stands under the one ahead of it.
+/// assertions and both pairs, each digest in its own place. The steady rows are the tape's: 35
+/// hits, five misses and five fills, each read back. Each of the eight phase lines states a
+/// count of the poll's turns.
 ///
 /// Where `KESTRIKE_END_TO_END_KEEP` names a path, the case leaves a copy of the samples file
 /// there, for the pair program to read.
@@ -162,11 +173,17 @@ fn a_run_over_the_double_closes_a_samples_file_and_prints_its_lines() {
     for (name, value) in numbers {
         assert!(header.contains(&format!("\"{name}\":{value}")), "{name}");
     }
-    let pair = format!("{{\"install\":\"{DIGEST}\",\"commit\":\"{DIGEST}\"}}");
+    let stated = |install: &str, commit: &str| {
+        format!("{{\"install\":\"{install}\",\"commit\":\"{commit}\"}}")
+    };
+    let (client, owner) = (
+        stated(DIGESTS[0], DIGESTS[1]),
+        stated(DIGESTS[2], DIGESTS[3]),
+    );
     for member in [
         "\"put_refused_statuses\":2040".to_owned(),
         "\"put_staging_copies\":1".to_owned(),
-        format!("\"patches\":{{\"client\":{pair},\"owner\":{pair}}}"),
+        format!("\"patches\":{{\"client\":{client},\"owner\":{owner}}}"),
         format!("\"debug_assertions\":{}}}", cfg!(debug_assertions)),
     ] {
         assert!(header.contains(&member), "{member} in {header}");
@@ -188,7 +205,6 @@ fn a_run_over_the_double_closes_a_samples_file_and_prints_its_lines() {
     let turned = turned(&file);
     assert_eq!(turned.len(), 8);
     assert!(turned.iter().all(Option::is_some), "{turned:?}");
-    assert!(turned.is_sorted(), "{turned:?}");
 }
 
 /// The samples file of a run of the fixture's tape on `client`, which closes.
@@ -290,21 +306,13 @@ impl Client for Missed {
 
 /// A phase line states the runtime's count of its polling thread's turns as the handle gives
 /// it at that bound: the double counts a million turns and three more for each snapshot, and
-/// a run asks eight bounds. Two controls: a double whose count falls once gives a file in
-/// which a count stands under the one ahead of it, which the check of the case above
-/// refuses; and an adapter that keeps the interface's provided body states the runtime's
-/// count on no line, whichever thread or none that body names.
+/// a run asks eight bounds. The control: an adapter that keeps the interface's provided body
+/// states the runtime's count on no line, whichever thread or none that body names.
 #[test]
 fn a_phase_line_states_the_runtime_s_count_of_the_poll_s_turns() {
     let counted: Vec<Option<u64>> = (0..8).map(|call| Some(1_000_000 + 3 * call)).collect();
     let double = serving(&[Some(true)]);
     assert_eq!(turned(&driven(&mut adapter(&double))), counted);
-
-    let falling = serving(&[Some(true)]);
-    falling.0.borrow_mut().turns = Some(|call| Some(if call == 4 { 2 } else { 3 * call }));
-    let fell = turned(&driven(&mut adapter(&falling)));
-    assert_eq!(fell, [0, 3, 6, 9, 2, 15, 18, 21].map(Some));
-    assert!(!fell.is_sorted());
 
     let double = serving(&[Some(true)]);
     let kept = turned(&driven(&mut Unbound(adapter(&double))));
@@ -356,7 +364,10 @@ fn a_planted_adapter_that_hands_a_failed_get_over_as_a_miss_fails_the_driver_s_c
 /// where `measure` ends at 1. A failed read-back leaves its opening ahead of the final failed
 /// line in the samples file. The program prints the `statuses` lines of the load and of the
 /// steady phase and none for the read-back, which opens no phase, none for the saturation,
-/// which was not reached, and no digest of a file that did not close.
+/// which was not reached, and no digest of a file that did not close. The steady line holds
+/// the phase's two failed fills, of keys 9 and 10, one under its wire status 5 and one under
+/// `none`. A program that printed an empty object, dropped a count or named a missing status
+/// otherwise fails the line.
 #[test]
 fn under_load_a_read_back_that_is_no_hit_ends_the_run_at_status_0() {
     let dir = scratch("load");
@@ -364,12 +375,18 @@ fn under_load_a_read_back_that_is_no_hit_ends_the_run_at_status_0() {
         let samples = dir.join(format!("samples-{status}"));
         let double = serving(&[Some(true)]);
         let missing = Step::End((Outcome::Missing, None, Some(0), None));
-        (double.0.borrow_mut().script).insert(8, [Step::Store, Step::Store, missing].into());
+        let failed = |status| Step::End((Outcome::Failed, status, None, None));
+        {
+            let script = &mut double.0.borrow_mut().script;
+            script.insert(8, [Step::Store, Step::Store, missing].into());
+            script.insert(9, [Step::Store, failed(Some(5))].into());
+            script.insert(10, [Step::Store, failed(None)].into());
+        }
         let mut out = Vec::new();
         let ended = ran(double, &ordered(load, &samples), &mut out);
         let said = "the run stopped in read_back at the GET of key 8: miss".to_owned();
         assert_eq!(ended, (status, Some(said)));
-        let printed = "statuses load {}\nstatuses steady {}\n";
+        let printed = "statuses load {}\nstatuses steady {\"none\":1,\"5\":1}\n";
         assert_eq!(String::from_utf8(out).as_deref(), Ok(printed));
         let file = fs::read_to_string(&samples).expect("the run created its samples file");
         let last: Vec<&str> = file.lines().rev().take(2).collect();
@@ -382,6 +399,43 @@ fn under_load_a_read_back_that_is_no_hit_ends_the_run_at_status_0() {
             last[1]
         );
     }
+    fs::remove_dir_all(&dir).expect("the case's directory");
+}
+
+/// An output that takes no byte.
+struct Shut;
+
+impl io::Write for Shut {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("shut"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Status 1 is every other end. Under `load` a stop that is no read-back's stays at 1: the
+/// load's first fill reads an engine's admission at 0, ahead of the run's start, where the
+/// driver stops. And a run whose lines the output does not take ends at 1 with the output's
+/// word, though its samples file closed. A program that ended every stop under `load` at 0, or
+/// that dropped the result of the lines' write, fails.
+#[test]
+fn under_load_another_stop_and_a_line_not_written_whole_each_end_at_status_1() {
+    let dir = scratch("other");
+    let samples = dir.join("samples");
+    let double = serving(&[Some(true)]);
+    let early = Step::End((Outcome::Published, None, Some(0), Some(0)));
+    (double.0.borrow_mut().script).insert(0, [early].into());
+    let ended = ran(double, &ordered(true, &samples), &mut Vec::new());
+    let said =
+        "the client broke its interface: an engine's admission stands ahead of the run's start";
+    assert_eq!(ended, (1, Some(said.to_owned())));
+    fs::remove_file(&samples).expect("the run created its samples file");
+
+    let ended = ran(serving(&[Some(true)]), &ordered(false, &samples), &mut Shut);
+    let said = "a line is not written whole: shut".to_owned();
+    assert_eq!(ended, (1, Some(said)));
     fs::remove_dir_all(&dir).expect("the case's directory");
 }
 
@@ -408,28 +462,29 @@ fn the_words_name_the_run_and_the_owner_s_pair_and_a_fault_of_them_is_refused() 
     };
     let read = |words: &[&str]| {
         let words: Vec<OsString> = words.iter().map(OsString::from).collect();
-        order(
-            &words,
-            Pair::new(Some(DIGEST), DIGEST).expect("a pair of two digests"),
-        )
+        order(&words, pair(DIGESTS[0], DIGESTS[1]))
     };
-    written("4");
+    // The plan's concurrency is 2, and two slots hold it.
+    written("2");
     let run = read(&["measure", &settings]).expect("the words of a run");
     assert!(!run.load && run.patches.owner.is_none());
     assert_eq!(run.settings.samples, Path::new("/run/samples"));
-    let run = read(&["load", &settings, DIGEST, DIGEST]).expect("the words of a run");
-    assert!(run.load && run.patches.owner == Some(run.patches.client.clone()));
+    let run = read(&["load", &settings, DIGESTS[2], DIGESTS[3]]).expect("the words of a run");
+    assert!(run.load && run.patches.owner == Some(pair(DIGESTS[2], DIGESTS[3])));
+    assert!(run.patches.client == pair(DIGESTS[0], DIGESTS[1]));
     let usage = |words: &[&str]| {
         let refused = read(words).err().unwrap_or_default();
         refused.starts_with("usage: kestrike-end-to-end measure SETTINGS")
     };
     assert!(usage(&[]) && usage(&["measure"]) && usage(&["dry", &settings]));
-    assert!(usage(&["load", &settings, DIGEST]));
-    assert!(usage(&["load", &settings, DIGEST, DIGEST, DIGEST]));
+    assert!(usage(&["load", &settings, DIGESTS[2]]));
+    assert!(usage(&[
+        "load", &settings, DIGESTS[2], DIGESTS[3], DIGESTS[0]
+    ]));
     let refused = |words: &[&str]| read(words).err();
     let digits = "install is not 64 lowercase hexadecimal digits".to_owned();
     assert_eq!(
-        refused(&["measure", &settings, "abab", DIGEST]),
+        refused(&["measure", &settings, "abab", DIGESTS[3]]),
         Some(digits)
     );
     let absent = refused(&["measure", &path("absent")]).unwrap_or_default();

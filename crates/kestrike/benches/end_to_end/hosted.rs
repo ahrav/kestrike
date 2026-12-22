@@ -1,5 +1,6 @@
-//! The handle's side of the adapter's seam: each call of the seam is one call of the hosted
-//! client's handle, and a snapshot is the handle's counters under their names.
+//! The handle's side of the adapter's seam: each call of the seam that reaches a cache is one
+//! call of the hosted client's handle, a snapshot is the handle's counters under their names,
+//! and the wall clock is the host's.
 //!
 //! The handle's snapshot holds no row for a peer, no count of its port and no count of its
 //! polling thread's turns. So this side answers no peer row, six missing counts of the port
@@ -179,17 +180,17 @@ pub(crate) fn named(counters: &Counters) -> BTreeMap<String, u64> {
             ("outcomes.session_ended", session_ended),
             ("first_send_us", first_send_us),
         ];
-        let single = single.map(|(name, count)| (name.to_owned(), count));
         let arrays = [
             ("gets_per_datagram", &gets_per_datagram[..]),
             ("first_sends", &first_sends[..]),
         ];
-        let placed = arrays.into_iter().flat_map(|(name, counts)| {
-            let counts = counts.iter().enumerate();
-            counts.map(move |(at, count)| (format!("{name}.{at}"), *count))
-        });
-        for (name, count) in single.into_iter().chain(placed) {
+        for (name, count) in single {
             names.insert(format!("fetch.{name}"), count);
+        }
+        for (name, counts) in arrays {
+            for (at, count) in counts.iter().enumerate() {
+                names.insert(format!("fetch.{name}.{at}"), *count);
+            }
         }
     }
     if let Some(counts) = refusals {
