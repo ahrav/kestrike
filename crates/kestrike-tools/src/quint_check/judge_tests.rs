@@ -2207,6 +2207,7 @@ fn a_back_edge_closes_a_lasso_only_as_a_whole_line() {
         "Back to state 2",
         "Back to state 2.",
         "Back to state 2: <retry>",
+        "Back to state 2: <q1case_session_retry(\"c1\") line 8, col 3 to line 9, col 33 of module q1case>",
     ] {
         assert_eq!(lasso(&format!("{whole}\n")), looped, "{whole}");
     }
@@ -2216,6 +2217,10 @@ fn a_back_edge_closes_a_lasso_only_as_a_whole_line() {
         "Back to state 2.5: <retry>",
         "Back to state 2:<retry>",
         "Back to state 2 ",
+        "Back to state 2: ",
+        "Back to state 2: <retry",
+        "Back to state 2: retry",
+        "Back to state 2: <>",
         "Back to state bad",
         "Back to state",
     ] {
@@ -2232,6 +2237,13 @@ fn a_back_edge_closes_a_lasso_only_as_a_whole_line() {
         }
         let under = format!("{FIRST}State 2: <step>\n{line}\n{COUNTS}");
         assert_eq!(traced(&stray(false), &under), empty(2), "{line}");
+        let held = format!("{FIRST}State 2: <step>\n/\\ x = 1\n{line}\n{COUNTS}");
+        let undeclared = damaged.replace("broken-progress: ", "stray: ");
+        assert_eq!(
+            traced(&stray(false), &held),
+            Err(Refused::Mismatch(undeclared)),
+            "{line}"
+        );
     }
 }
 
@@ -2490,6 +2502,7 @@ fn a_back_edge_behind_white_space_or_with_other_blanks_among_its_words_is_a_dama
     let mut indented = Vec::new();
     let mut spaced = vec![
         "Back to state1".to_owned(),
+        "Back to state\u{b2}: <step>".to_owned(),
         "Back  to state 1".to_owned(),
         "Back to  state 1: <step>".to_owned(),
     ];
@@ -2608,6 +2621,41 @@ fn a_back_edge_of_a_case_that_declares_no_lasso_names_a_state_of_its_trace() {
     }
     let long = "9".repeat(crate::json::MAX_INTEGER_DIGITS + 1);
     assert!(matches!(closed(&long), Err(Refused::Value(_))));
+    let sparse = |to: u64| {
+        let third = "State 3: <step>\n/\\ x = 2\n\n";
+        let states = format!("{FIRST}{third}Back to state {to}: <step>\n{COUNTS}");
+        traced(&stray(false), &states)
+    };
+    assert_eq!(sparse(3), length(2));
+    let unheld = "stray: the violation's trace ends in a back edge to state 2, and the trace holds no \
+                  state 2";
+    assert_eq!(sparse(2), Err(Refused::Mismatch(unheld.into())));
+    let stray_edge =
+        "stray: the violation's trace holds a back edge that does not close its last state";
+    let marker = "State 3: Stuttering\n";
+    let edge = |to: u64| format!("Back to state {to}: <step>\n");
+    for states in [
+        format!("{FIRST}{second}{COUNTS}{}", edge(9)),
+        format!("{FIRST}{second}{COUNTS}{}", edge(1)),
+        format!(
+            "{FIRST}{second}Error: The behavior up to this point is:\n{}{COUNTS}",
+            edge(9)
+        ),
+        format!("{FIRST}{}{second}{COUNTS}", edge(9)),
+        format!("{FIRST}{}{second}{COUNTS}", edge(1)),
+        format!("{}{FIRST}{second}{COUNTS}", edge(9)),
+        format!("{FIRST}{second}{marker}{}{COUNTS}", edge(9)),
+        format!("{FIRST}{second}{}{}{COUNTS}", edge(1), edge(9)),
+        format!("{FIRST}{second}{}{}{COUNTS}", edge(1), edge(2)),
+    ] {
+        assert_eq!(
+            traced(&stray(false), &states),
+            Err(Refused::Mismatch(stray_edge.into())),
+            "{states}"
+        );
+    }
+    let stuttering = format!("{FIRST}{second}{marker}{COUNTS}");
+    assert_eq!(traced(&stray(false), &stuttering), length(2));
 }
 
 #[test]

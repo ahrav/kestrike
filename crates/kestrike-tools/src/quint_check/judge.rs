@@ -118,7 +118,7 @@ fn python_pattern(pattern: &str) -> Regex {
     classes::compiled(&pattern.replace(r"\s", classes::SPACE))
 }
 
-const EDGE_OPENS: &str = r"Back\s+to\s+state(?:\d|[^\w]|\z)";
+const EDGE_OPENS: &str = r"Back\s+to\s+state(?:\p{N}|[^\w]|\z)";
 const SUMMARY_OPENS: &str = r"(?:[^\s]+\s+)?states\s+generated";
 const DEPTH_OPENS: &str = r"The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search(?:[^\w]|\z)";
 const LABEL_OPENS: &str = r"State ([^\s:]+): ";
@@ -136,7 +136,7 @@ patterns! {
     NAME = r"\w+";
     HEADER = r"\AState (\d+): ";
     LAST = r"(?s)session_last = (.*?)(?:\n/\\ |\n\n|\z)";
-    BACK = r"\ABack to state (\d+)(?:\.|: .*)?\z";
+    BACK = r"\ABack to state (\d+)(?:\.|: <.+>)?\z";
     EDGE = &format!(r"\A\s*{EDGE_OPENS}");
     PEER = r#"peer \|-> "(\w+)""#;
     ERROR = "(?i)error";
@@ -858,15 +858,19 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             return Err(Refused::Mismatch(NO_LASSO.into()));
         };
         facts.insert("lasso", lasso(&lines, &trace)?);
-    } else if let Some(Trace {
-        states,
-        ending: Ending::Back { to, .. },
-        ..
-    }) = &trace
-    {
-        let to = number(to)?;
-        if !states.contains_key(&to) {
-            refuse! { Mismatch, name, "the violation's trace ends in a back edge to state {to}, and the trace holds no state {to}" }
+    } else if let Some(trace) = &trace {
+        let edges = lines.iter().filter(|line| BACK.is_match(line.text));
+        match (&trace.ending, edges.count()) {
+            (_, 0) => {}
+            (Ending::Back { to, .. }, 1) => {
+                let to = number(to)?;
+                if !trace.states.contains_key(&to) {
+                    refuse! { Mismatch, name, "the violation's trace ends in a back edge to state {to}, and the trace holds no state {to}" }
+                }
+            }
+            _ => {
+                refuse! { Mismatch, name, "the violation's trace holds a back edge that does not close its last state" }
+            }
         }
     }
     Ok(facts)
