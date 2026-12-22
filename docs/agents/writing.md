@@ -14,16 +14,17 @@ holds. [The comment rules](comments.md) govern source comments.
 
 ## Agent instructions
 
+A writer who needs room in `AGENTS.md`, which a case holds to 32,768
+bytes, moves the detail of the file's longest rule, word for word, into the
+guide that the rule names, in the same pull request. The rule keeps its
+trigger and its command and links the moved text. No rule's words change to
+make room.
+
 When editing instructions, use `/writing-for-agents` if available. Otherwise:
 
 - Name the consumer, load trigger, required action, and completion gate.
 - Keep universal rules in `AGENTS.md`; link branch-specific detail from its
   trigger. Give each rule one home.
-- A writer who needs room in `AGENTS.md`, which a case holds to 32,768
-  bytes, moves the detail of the file's longest rule, word for word, into the
-  guide that the rule names, in the same pull request. The rule keeps its
-  trigger and its command and links the moved text. No rule's words change to
-  make room.
 - A rule a check can enforce belongs in CI or a hook, not in a guide.
 - Put approval boundaries before mutations. Missing tools or authority stop work.
 - Report unrun behavioral tests; wording alone does not prove agent compliance.
