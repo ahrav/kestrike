@@ -40,6 +40,8 @@ use super::{
     sealed_holder,
 };
 
+mod outside_dark_slot_tests;
+
 /// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
 type Tenured = (u32, u64, u32);
 
