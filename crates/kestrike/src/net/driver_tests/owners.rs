@@ -2170,7 +2170,7 @@ fn the_invalidate_behind_a_takeover(former: usize) {
             (Outcome::Acknowledged, Some(standby as u32)),
             "the invalidate behind the takeover, with the former owner at endpoint {former}"
         );
-        // The walk reaches the former owner where it is listed first, and its client's refusal takes its record down. The reset behind that leaving leaves the record of the endpoint that holds the route as it stands.
+        // The walk reaches the former owner where it is listed first, and its client's refusal takes its record down. That leaving begins no standby recovery, since the endpoint that holds the route reads up, so that endpoint's record stands.
         assert_eq!(
             (
                 down(&scene, former).is_some(),
