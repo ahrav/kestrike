@@ -28,6 +28,7 @@
 //! case's declared deadline; a cut the child never reports is missing
 //! evidence and fails.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
 use std::net::Ipv4Addr;
@@ -374,6 +375,15 @@ pub(super) fn reached(name: &str) -> String {
     format!("cut {name}")
 }
 
+/// `handed` returns the path a parent placed under `key` in this child's environment, byte for byte.
+///
+/// # Panics
+///
+/// `handed` panics when `key` is unset.
+pub(super) fn handed(key: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(key).unwrap_or_else(|| panic!("{key} is set")))
+}
+
 /// The [`STRAY`] bound ends a child whose parent died without killing it.
 pub(super) fn rendezvous(name: &'static str) -> ! {
     exact_child::report(&reached(name));
@@ -400,7 +410,7 @@ fn the_binder_child_runs_its_action_to_its_cut() {
     }
     exact_child::report(&exact_child::entered(CHILD));
     let env = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("{key} is set"));
-    let root = PathBuf::from(env(ROOT));
+    let root = handed(ROOT);
     let named = env(ACTION);
     let action = Action::ALL
         .into_iter()
@@ -409,7 +419,7 @@ fn the_binder_child_runs_its_action_to_its_cut() {
     let cut = Some(env(AT))
         .filter(|name| !name.is_empty())
         .map(|name| cut_named(&name));
-    let binder = journaled_binder(&root, Path::new(&env(JOURNAL)), cut);
+    let binder = journaled_binder(&root, &handed(JOURNAL), cut);
     let result = match action {
         Action::Bind => bind_eni(&binder, Some(VOLUME), &FakeMetadata::new()).map(drop),
         Action::Release => binder.release(&[]),
@@ -636,14 +646,13 @@ impl Episode {
     fn spawn(&mut self, action: Action, cut: Option<&Cut>) -> (ExactChild, PathBuf) {
         self.children += 1;
         let journal = self.fixture.root.join(format!("journal-{}", self.children));
-        let root = self.fixture.root.to_str().unwrap().to_owned();
         let lifetime = self.lifetime.as_millis().to_string();
         let env = [
-            (ROOT, root.as_str()),
-            (ACTION, action.name()),
-            (AT, cut.map_or("", |cut| cut.name)),
-            (JOURNAL, journal.to_str().unwrap()),
-            (STRAY, lifetime.as_str()),
+            (ROOT, self.fixture.root.as_os_str()),
+            (ACTION, OsStr::new(action.name())),
+            (AT, OsStr::new(cut.map_or("", |cut| cut.name))),
+            (JOURNAL, journal.as_os_str()),
+            (STRAY, OsStr::new(&lifetime)),
         ];
         (ExactChild::spawn(CHILD, &env).unwrap(), journal)
     }
@@ -1072,10 +1081,7 @@ fn a_case_log_lies_under_the_checked_base_where_the_temporary_directory_is_refus
     let held = File::open(&open).unwrap();
     held.set_modified(pinned)
         .expect("premise: the case sets its directory's time");
-    let env = [
-        ("TMPDIR", open.to_str().unwrap()),
-        ("HOME", stand_in.to_str().unwrap()),
-    ];
+    let env = [("TMPDIR", open.as_os_str()), ("HOME", stand_in.as_os_str())];
     let outcome = ExactChild::spawn(ID, &env)
         .unwrap()
         .finish(Instant::now() + DEADLINE);

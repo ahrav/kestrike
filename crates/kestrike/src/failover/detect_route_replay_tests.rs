@@ -692,16 +692,8 @@ fn a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top() {
     for named in [stand_in.as_path(), relative.as_path()] {
         let _ = std::fs::remove_file(&record);
         let env = [
-            (
-                "KESTRIKE_REPLAY_TOOLS",
-                named.to_str().expect("the build directory's path is UTF-8"),
-            ),
-            (
-                "KESTRIKE_REPLAY_HANDOFF",
-                record
-                    .to_str()
-                    .expect("the build directory's path is UTF-8"),
-            ),
+            ("KESTRIKE_REPLAY_TOOLS", named.as_os_str()),
+            ("KESTRIKE_REPLAY_HANDOFF", record.as_os_str()),
         ];
         let child = ExactChild::spawn(CASE, &env).expect("the child starts");
         let outcome = child.finish(Instant::now() + Duration::from_secs(30));

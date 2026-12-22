@@ -37,6 +37,7 @@
 //! and replays them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;
@@ -49,6 +50,7 @@ use sha2::{Digest, Sha256};
 
 use super::binder::{BindRequest, Binder, EniRequest, VFIO, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS};
+use super::cut_tests::handed;
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
     host_at, status_quiet, temp_base, tools,
@@ -155,7 +157,7 @@ fn the_supervised_binder_child_runs_its_call() {
     }
     exact_child::report(&exact_child::entered(CHILD));
     let env = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("{key} is set"));
-    let root = PathBuf::from(env(ROOT));
+    let root = handed(ROOT);
     let owner: usize = env(OWNER).parse().unwrap();
     let mode = env(MODE);
     let requested: Vec<usize> = env(REQUEST)
@@ -171,7 +173,7 @@ fn the_supervised_binder_child_runs_its_call() {
         log: OpenOptions::new()
             .create(true)
             .append(true)
-            .open(env(JOURNAL))
+            .open(handed(JOURNAL))
             .unwrap(),
         record: mappings_path(&state_dir),
     }));
@@ -390,12 +392,12 @@ impl Replay {
         let child = ExactChild::spawn(
             CHILD,
             &[
-                (ROOT, self.fixture.root.to_str().unwrap()),
-                (OWNER, &owner.to_string()),
-                (MODE, mode),
-                (REQUEST, &request.join(",")),
-                (SOCKET, &socket),
-                (JOURNAL, journal.to_str().unwrap()),
+                (ROOT, self.fixture.root.as_os_str()),
+                (OWNER, OsStr::new(&owner.to_string())),
+                (MODE, OsStr::new(mode)),
+                (REQUEST, OsStr::new(&request.join(","))),
+                (SOCKET, OsStr::new(&socket)),
+                (JOURNAL, journal.as_os_str()),
             ],
         )
         .map_err(io)?;

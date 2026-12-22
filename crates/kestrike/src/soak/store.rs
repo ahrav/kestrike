@@ -948,7 +948,8 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     Ok((dir, owner))
 }
 
-/// The caller holds the owner lock.
+/// The caller holds the owner lock. Store creation, store opening, and state directory sync use the lock's state
+/// directory descriptor. The state path supplies the descriptor for the identity, owner, and mode checks.
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     held_dir(lock, Hold::take(lock))

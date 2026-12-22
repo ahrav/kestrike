@@ -267,7 +267,7 @@ pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
 /// # Panics
 ///
 /// Panics unless the child reports its entry into `id` and its one case passes.
-pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> Vec<String> {
+pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &OsStr)]) -> Vec<String> {
     this_process_reaps();
     let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
     let outcome = child.finish(Instant::now() + Duration::from_secs(60));
@@ -283,7 +283,7 @@ const BODY_RAN: &str = "the case's body ran";
 const NOT_RUN: &str = "not run: this host refuses `unshare(CLONE_FILES)`";
 
 /// Returns whether the body of case `id` ran in a one-case child started with `env` added to its command. The child must report exactly one of [`BODY_RAN`] and [`NOT_RUN`].
-pub(crate) fn ran_in_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> bool {
+pub(crate) fn ran_in_a_child_this_process_reaps(id: &str, env: &[(&str, &OsStr)]) -> bool {
     let reports = told_by_a_child_this_process_reaps(id, env);
     let ends = reports.iter().map(String::as_str);
     let ends: Vec<&str> = ends
@@ -299,7 +299,7 @@ pub(crate) fn ran_in_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) 
 /// Runs `body` as case `id` in a one-case child with `env`, which this process reaps. `body` returns `false` where `unshare(CLONE_FILES)` is refused, and this process then prints [`NOT_RUN`].
 pub(crate) fn on_a_table_of_its_own_in_a_child(
     id: &str,
-    env: &[(&str, &str)],
+    env: &[(&str, &OsStr)],
     body: impl FnOnce() -> bool,
 ) {
     if crate::exact_child::is_child(id) {
@@ -898,7 +898,7 @@ fn the_case_launcher_scrubs_an_inherited_case_marker() {
         let scratch = Scratch::new();
         let made = scratch.path().join("made");
         super::owner_tests::private(&made);
-        let made = made.to_str().unwrap();
+        let made = made.as_os_str();
         let inherited = [(DIGEST_LAUNCH, made), ("TMPDIR", made)];
         let child = crate::exact_child::ExactChild::spawn(CASE, &inherited).unwrap();
         let outcome = child.finish(Instant::now() + Duration::from_secs(LIMIT_S));
@@ -2541,7 +2541,7 @@ pub(crate) fn dumpable() -> libc::c_int {
 /// `ended_by` prefixes spawn errors with `the child's start: ` and reports the child's status and stderr on case failure. For an unfinished child, it returns the debug representation of the outcome from `finish`.
 pub(crate) fn ended_by(
     id: &str,
-    env: &[(&str, &str)],
+    env: &[(&str, &OsStr)],
     limit: Duration,
 ) -> Result<Option<i32>, String> {
     let child = crate::exact_child::ExactChild::spawn(id, env)
@@ -2575,7 +2575,7 @@ fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
     }
     assert_eq!(children_awaited(), Ok(()));
     let limit = Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
-    let unstarted = ended_by(CASE, &[("\0", "")], limit).unwrap_err();
+    let unstarted = ended_by(CASE, &[("\0", OsStr::new(""))], limit).unwrap_err();
     assert!(unstarted.starts_with("the child's start: "), "{unstarted}");
     if let Err(premise) = filter_premise(limit) {
         eprintln!("skipped: {CASE}: {premise}");

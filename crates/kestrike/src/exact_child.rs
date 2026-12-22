@@ -8,6 +8,7 @@
 //! descriptors closed. Callers release every fixture and lock-holding test
 //! membership before spawning, because `spawn_quiet` waits for them to end.
 
+use std::ffi::OsStr;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -53,7 +54,7 @@ impl ExactChild {
     /// # Errors
     ///
     /// As [`child::ExactChild::spawn`].
-    pub(crate) fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
+    pub(crate) fn spawn(id: &str, env: &[(&str, &OsStr)]) -> io::Result<Self> {
         child::ExactChild::spawn_through(quiet, id, env).map(Self)
     }
 
@@ -69,7 +70,7 @@ impl ExactChild {
         program: &str,
         leading: &[&str],
         id: &str,
-        env: &[(&str, &str)],
+        env: &[(&str, &OsStr)],
     ) -> io::Result<Self> {
         child::ExactChild::spawn_under_through(quiet, program, leading, id, env).map(Self)
     }

@@ -2,6 +2,7 @@
 //! and reaps every child it starts while its waits succeed, whichever way
 //! the child ends.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
@@ -124,7 +125,7 @@ fn join(group: libc::pid_t) -> bool {
 }
 
 fn control(scenario: &str) -> ExactChild {
-    ExactChild::spawn(CONTROL, &[(SCENARIO, scenario)]).unwrap()
+    ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new(scenario))]).unwrap()
 }
 
 /// A process keeps its `/proc` entry, as a zombie, until its parent collects
@@ -412,7 +413,8 @@ fn answered(calls: &[libc::c_long], verdict: u32) {
 }
 
 fn failed_spawn() -> (std::io::ErrorKind, String, u64) {
-    let (spawned, signals) = attempts(|| ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]));
+    let (spawned, signals) =
+        attempts(|| ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new("pass"))]));
     let Some(error) = spawned.expect("a spawn returns").err() else {
         panic!("a spawn whose creation or wait fails returns a supervisor");
     };
@@ -825,7 +827,7 @@ fn a_child_holds_no_descriptor_of_a_lock_its_parent_holds() {
     let lock = DeviceLock::acquire(&dir, "0000:00:1f.0").unwrap();
     let outcome = ExactChild::spawn(
         CONTROL,
-        &[(SCENARIO, "locks"), (LOCKS, dir.to_str().unwrap())],
+        &[(SCENARIO, OsStr::new("locks")), (LOCKS, dir.as_os_str())],
     )
     .unwrap()
     .finish(Instant::now() + DEADLINE);

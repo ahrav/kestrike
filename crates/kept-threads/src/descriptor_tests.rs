@@ -5,7 +5,7 @@
 //! through the supervisor's control child.
 
 use std::cell::RefCell;
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -87,7 +87,8 @@ fn only_one_parent_line_of_the_caller_passes() {
 fn a_process_the_caller_traces_and_did_not_spawn_is_refused() {
     let id = "child::tests::descriptor::a_process_the_caller_traces_and_did_not_spawn_is_refused";
     run(id, DEADLINE, || {
-        let mut bearer = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "bears")]).unwrap();
+        let mut bearer =
+            ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("bears"))]).unwrap();
         let until = Instant::now() + DEADLINE;
         let borne: libc::pid_t = loop {
             let line = bearer

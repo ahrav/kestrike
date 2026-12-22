@@ -4,6 +4,7 @@
 //! executable links glibc dynamically.
 
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::sync::OnceLock;
 
 use super::*;
@@ -405,8 +406,9 @@ fn a_launch_returns_the_error_of_whichever_clock_read_fails_and_leaves_no_child(
 /// and a later sweep reaps the child after it exits.
 fn cleanup_past_a_refused_read(id: &'static str, passes: usize) {
     run(id, DEADLINE, move || {
-        let mut child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "silent")])
-            .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
+        let mut child =
+            ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("silent"))])
+                .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
         let release = HELD.take().expect("the start made the child's pipe");
         let until = Instant::now() + REAP;
         let silencing =
@@ -504,7 +506,7 @@ fn a_cleanup_whose_first_clock_read_fails_reaps_the_child_that_has_exited() {
     let id = "child::tests::clock::\
               a_cleanup_whose_first_clock_read_fails_reaps_the_child_that_has_exited";
     run(id, DEADLINE, || {
-        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("release"))])
             .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
         drop(HELD.take());
         exits(child.id());

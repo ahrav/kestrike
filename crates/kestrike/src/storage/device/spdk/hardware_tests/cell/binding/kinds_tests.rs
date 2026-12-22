@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -5442,8 +5443,8 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             let row = format!("{kind} {arm}");
             let scratch = Scratch::checked();
             let env = [
-                (UNRECORDED, scratch.path().to_str().unwrap()),
-                (UNRECORDED_ROW, row.as_str()),
+                (UNRECORDED, scratch.path().as_os_str()),
+                (UNRECORDED_ROW, OsStr::new(&row)),
             ];
             let child = crate::exact_child::ExactChild::spawn(case, &env).unwrap();
             let limit = Instant::now() + Duration::from_secs(CHILD_LIMIT_S);

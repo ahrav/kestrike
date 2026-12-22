@@ -1236,7 +1236,7 @@ fn a_store_value_in_another_process_is_refused_while_this_process_holds_the_dire
         return;
     }
     let state = state("one-value-two-processes");
-    let env = [(HELD, state.to_str().unwrap())];
+    let env = [(HELD, state.as_os_str())];
     let child = || {
         let spawned = ExactChild::spawn(ID, &env).unwrap();
         match spawned.finish(Instant::now() + Duration::from_secs(60)) {
@@ -2777,9 +2777,6 @@ fn a_private_directory_at_the_state_path_behind_the_rule_refuses_as_another_than
     remove(&state);
 }
 
-/// `store_dir` creates and syncs through the state directory it opened: behind that open and its check, a
-/// private directory takes the state directory's name, and the store directory appears in the directory that was
-/// opened while the directory under the name is neither opened nor changed.
 #[test]
 fn a_state_directory_replaced_behind_its_open_receives_no_store_directory() {
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};

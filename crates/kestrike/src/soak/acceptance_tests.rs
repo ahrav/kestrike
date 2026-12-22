@@ -3980,7 +3980,7 @@ fn a_capped_notice_child() {
 #[test]
 fn a_notice_past_the_file_size_limit_leaves_the_parked_process_alive_with_its_custody() {
     let dir = owner_lock_scratch("capped-notice");
-    let named = dir.to_str().expect("the scratch path is UTF-8");
+    let named = dir.as_os_str();
     let mut child =
         crate::exact_child::ExactChild::spawn(CAPPED_CHILD, &[(CAPPED_DIR, named)]).unwrap();
     let until = Instant::now() + SETTLED;

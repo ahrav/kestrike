@@ -41,6 +41,7 @@
 //! completed namespace child separately from its own libtest result.
 
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -926,7 +927,7 @@ fn the_guest_campaign_requires_each_namespace_tool() {
                 fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
-        let outcome = ExactChild::spawn(id, &[("PATH", &path)])
+        let outcome = ExactChild::spawn(id, &[("PATH", OsStr::new(&path))])
             .unwrap()
             .finish(Instant::now() + SCRIPTED);
         assert!(
@@ -956,9 +957,14 @@ fn passed(id: &str) -> String {
 /// The child mounts its sysfs under `base`, which it reads from [`NAMESPACE_BASE`].
 fn spawn_namespace(id: &str, deadline: Duration, base: &Path) {
     let handed = encode_base(base);
-    let outcome = ExactChild::spawn_under("unshare", &UNSHARE, id, &[(NAMESPACE_BASE, &handed)])
-        .unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"))
-        .finish(Instant::now() + deadline);
+    let outcome = ExactChild::spawn_under(
+        "unshare",
+        &UNSHARE,
+        id,
+        &[(NAMESPACE_BASE, OsStr::new(&handed))],
+    )
+    .unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"))
+    .finish(Instant::now() + deadline);
     assert!(
         exact_child::credited(id, &outcome)
             && matches!(&outcome, exact_child::Outcome::Completed { reports } if reports.contains(&passed(id))),

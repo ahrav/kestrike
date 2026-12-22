@@ -6519,14 +6519,14 @@ const TABLE_REFUSED: &str = "KESTRIKE_CELL_CASE_TABLE_REFUSED";
 fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store() {
     super::tools_tests::on_a_table_of_its_own_in_a_child(
         CLEANUP_ALONE,
-        &[(TABLE_REFUSED, "0")],
+        &[(TABLE_REFUSED, std::ffi::OsStr::new("0"))],
         removed_on_a_thread_with_a_descriptor_table_of_its_own,
     );
 }
 
 #[test]
 fn a_store_cleanup_on_a_thread_refused_a_descriptor_table_of_its_own_is_told_as_not_run() {
-    let env = [(TABLE_REFUSED, "1")];
+    let env = [(TABLE_REFUSED, std::ffi::OsStr::new("1"))];
     assert!(
         !super::tools_tests::ran_in_a_child_this_process_reaps(CLEANUP_ALONE, &env),
         "a child whose thread removed nothing counts as a cleanup"

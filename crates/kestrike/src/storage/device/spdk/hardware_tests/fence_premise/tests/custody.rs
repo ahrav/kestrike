@@ -6,6 +6,7 @@
 //! ending on a write set up behind the meeting, and of a finish under a watchdog that expired.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::OpenOptionsExt;
@@ -175,7 +176,7 @@ exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
         (stderr.iter().any(refusal), stderr.iter().any(bound))
     };
     for case in ["holder", "issuer", "restart"] {
-        let named = [(CASE, case)];
+        let named = [(CASE, OsStr::new(case))];
         let lone = ExactChild::spawn_under("env", &["-u", "KESTRIKE_MAPPINGS"], &id, &named);
         assert_eq!(
             ended(lone, ""),

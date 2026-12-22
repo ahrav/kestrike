@@ -5085,6 +5085,9 @@ fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::Jo
 /// [`start_one_test_polled`] sets the environment variable named by `RELEASE_BASE` to the child's scratch base.
 const RELEASE_BASE: &str = "KESTRIKE_RELEASE_CASE_BASE";
 
+/// [`start_one_test_polled`] sets the environment variable named by `RELEASE_ROLE` to the child's test ID.
+const RELEASE_ROLE: &str = "KESTRIKE_RELEASE_CASE_ROLE";
+
 /// [`REAP`] bounds how long [`one_test_child`] waits for the child's exit status after calling `kill`, even if
 /// `kill` returns an error.
 const REAP: std::time::Duration = std::time::Duration::from_secs(10);
@@ -5181,6 +5184,7 @@ fn start_one_test_polled(
     command
         .args(["--exact", id, "--test-threads=1", "--nocapture"])
         .env(RELEASE_BASE, base)
+        .env(RELEASE_ROLE, id)
         .stdin(std::process::Stdio::null())
         .stdout(output("stdout")?)
         .stderr(output("stderr")?);
@@ -5252,7 +5256,9 @@ fn child_or_parent(
     child: impl FnOnce(&Path),
     parent: impl FnOnce(&Path) -> Result<(), String>,
 ) {
-    if let Some(base) = std::env::var_os(RELEASE_BASE) {
+    if std::env::var_os(RELEASE_ROLE).is_some_and(|role| role == id) {
+        let base = std::env::var_os(RELEASE_BASE)
+            .unwrap_or_else(|| panic!("{id}: the child's role stands without {RELEASE_BASE}"));
         println!("entered {id}");
         return child(Path::new(&base));
     }
@@ -5276,6 +5282,44 @@ fn child_or_parent(
         )
     }
     removed.unwrap_or_else(|error| panic!("{id}: remove {}: {error}", base.display()));
+}
+
+#[test]
+fn child_or_parent_runs_the_parent_s_side_in_a_process_that_holds_a_base_without_its_own_role() {
+    use std::ffi::OsStr;
+    use std::time::{Duration, Instant};
+
+    use crate::exact_child::{self, ExactChild};
+    let id = "bind::binder_tests::child_or_parent_runs_the_parent_s_side_in_a_process_that_holds_a_base_without_its_own_role";
+    if exact_child::is_child(id) {
+        exact_child::report(&exact_child::entered(id));
+        let mut ran = false;
+        child_or_parent(
+            id,
+            "supervision-case",
+            |base| panic!("{id}: the child side ran on {}", base.display()),
+            |_| {
+                ran = true;
+                Ok(())
+            },
+        );
+        assert!(ran, "the parent side ran");
+        return;
+    }
+    let held = OsStr::new("/held-for-another-purpose");
+    for role in [None, Some("bind::binder_tests::another_case")] {
+        let env: Vec<_> = [(RELEASE_BASE, held)]
+            .into_iter()
+            .chain(role.map(|role| (RELEASE_ROLE, OsStr::new(role))))
+            .collect();
+        let outcome = ExactChild::spawn(id, &env)
+            .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
+            .finish(Instant::now() + Duration::from_secs(60));
+        assert!(
+            exact_child::credited(id, &outcome),
+            "role {role:?}: {outcome:?}"
+        );
+    }
 }
 
 #[test]

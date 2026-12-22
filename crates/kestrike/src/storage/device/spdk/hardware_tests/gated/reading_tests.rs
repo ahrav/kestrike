@@ -2,7 +2,7 @@
 //! behind a tenure the simulated disk's kill cut, with the planted lost write as the control.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -5535,10 +5535,10 @@ fn a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that
     }
     let spawned = |role: &str, state: &str, name: &str| {
         let env = [
-            (ADMISSION_DIR, dir.to_str().unwrap()),
-            (ADMISSION_ROLE, role),
-            (ADMISSION_STATE, state),
-            (ADMISSION_MARK, name),
+            (ADMISSION_DIR, dir.as_os_str()),
+            (ADMISSION_ROLE, OsStr::new(role)),
+            (ADMISSION_STATE, OsStr::new(state)),
+            (ADMISSION_MARK, OsStr::new(name)),
         ];
         crate::exact_child::ExactChild::spawn(ADMISSION_CASE, &env).unwrap()
     };
@@ -6361,7 +6361,7 @@ const UNWOUND_MARKS: &str = "KESTRIKE_GATED_READING_MARKS";
 fn a_reading_that_unwinds_under_the_owner_s_guard_ends_the_process_ahead_of_a_second_read() {
     if !crate::exact_child::is_child(UNWOUND) {
         let marks = Scratch::new();
-        let env = [(UNWOUND_MARKS, marks.path().to_str().unwrap())];
+        let env = [(UNWOUND_MARKS, marks.path().as_os_str())];
         let child = crate::exact_child::ExactChild::spawn(UNWOUND, &env).unwrap();
         let outcome = child.finish(std::time::Instant::now() + Duration::from_secs(120));
         let crate::exact_child::Outcome::Crashed { signal, stderr, .. } = &outcome else {
@@ -7972,7 +7972,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
             "the hold runs the tenure through the owner entry: {held}"
         );
         let marks = Scratch::new();
-        let env = [(UNPROVEN_MARKS, marks.path().to_str().unwrap())];
+        let env = [(UNPROVEN_MARKS, marks.path().as_os_str())];
         let child = crate::exact_child::ExactChild::spawn(UNPROVEN_END, &env).unwrap();
         let outcome = child.finish(std::time::Instant::now() + Duration::from_secs(120));
         let crate::exact_child::Outcome::Crashed { signal, stderr, .. } = &outcome else {

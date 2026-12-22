@@ -4,6 +4,7 @@
 //! the child shares no lock file that one of them has open.
 
 use std::any::Any;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -1130,9 +1131,12 @@ fn a_not_run_path_fails_the_case_s_child_where_the_body_is_required() {
         return;
     }
     let child = |required: bool, withheld: bool| {
-        let withheld = withheld.then_some((WITHHELD, "1"));
+        let withheld = withheld.then_some((WITHHELD, OsStr::new("1")));
         let child = if required {
-            let env: Vec<_> = withheld.into_iter().chain([(REQUIRE_BODY, "1")]).collect();
+            let env: Vec<_> = withheld
+                .into_iter()
+                .chain([(REQUIRE_BODY, OsStr::new("1"))])
+                .collect();
             ExactChild::spawn(ID, &env)
         } else {
             ExactChild::spawn_under("env", &["-u", REQUIRE_BODY], ID, withheld.as_slice())

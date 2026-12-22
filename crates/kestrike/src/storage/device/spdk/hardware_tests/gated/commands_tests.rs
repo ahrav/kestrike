@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -3219,7 +3220,10 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
     assert_eq!(super::super::cell::tools::children_awaited(), Ok(()));
     let ended = |env: &[(&str, &str)]| {
         let root = custody::root();
-        let env = [&[(HELD, root.to_str().unwrap())], env].concat();
+        let env: Vec<_> = [(HELD, root.as_os_str())]
+            .into_iter()
+            .chain(env.iter().map(|&(key, value)| (key, OsStr::new(value))))
+            .collect();
         let started = crate::exact_child::ExactChild::spawn(CASE, &env);
         let started = started.map_err(|error| format!("the child's start: {error}"));
         let limit = Duration::from_secs(60);
