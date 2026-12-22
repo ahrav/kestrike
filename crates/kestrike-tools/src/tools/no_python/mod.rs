@@ -117,11 +117,13 @@ fn help() -> String {
          Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails\n\
          or gives no sign for {} seconds, where a reply of Git has another form than the tool\n\
-         reads, where the rule would hold more than {WHOLE} bytes of one file, where the fault\n\
-         lines of every tree the run reads take more than {FOUND} bytes together, which can\n\
-         end a range whose files, sources and trees each fit their own bound, where COMMIT\n\
-         or BASE names no single commit, where a ref line has another form than Git writes and\n\
-         where the listing of a pushed id holds ids of another length.\n\n\
+         reads, where the rule would hold more than {WHOLE} bytes of one file, where the rows\n\
+         read from port lists for one tree and the lists made of them take more than\n\
+         {LISTED} bytes, where the fault lines of every tree the run reads take more than\n\
+         {FOUND} bytes together, which can end a range whose files, sources and trees each\n\
+         fit their own bound, where COMMIT or BASE names no single commit, where a ref line\n\
+         has another form than Git writes and where the listing of a pushed id holds ids of\n\
+         another length.\n\n\
          optional arguments:\n  \
          -h, --help       show this help message and exit\n  \
          --staged         read the index\n  \
