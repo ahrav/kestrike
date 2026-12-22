@@ -116,6 +116,8 @@ pub(super) fn weighed(predicate: &str) -> Result<Formula, Fault> {
     })
 }
 
+/// The workspace lane's test build disables these `kestrike` features. [`cfg_holds`] reads
+/// `feature = "<name>"` as false for each name in this list.
 pub(super) const LANE_FEATURES_OFF: [&str; 1] = ["measure"];
 
 /// Returns whether `predicate`, the text between the parentheses of a `cfg` attribute, holds in
