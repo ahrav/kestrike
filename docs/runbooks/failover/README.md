@@ -421,10 +421,10 @@ escalation owner.
 
 ```bash
 (
-  LC_ALL=C; shopt -u nocasematch
-  unset -n pk probe refusal expected reply row ver val fields s &&
-  unset -v pk probe refusal expected reply row ver val fields s &&
-    IFS= read -r pk || { echo 'key refused'; exit 2; }
+  shopt -u nocasematch
+  unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
+  unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
+    LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
@@ -479,7 +479,8 @@ coverage pages), `failover/standbys.rs` (the census) and `failover/loss.rs`
 
 Six outcomes leave the record unread or undecoded, and a step takes each as
 unknown and never as evidence of what the record holds: a key line that the
-commands do not read whole, a name of theirs that the shell holds read-only
+commands do not read whole, a name of theirs, `LC_ALL` among them, that the
+shell holds read-only
 and a key the decoder refuses each print `key refused`, and a decoder that
 does not run, or whose key
 check ends with another status or another message than its refusal of the
@@ -499,7 +500,8 @@ a decode that ends with another status, or that a signal ends, prints the
 above ends the commands with 2. `key refused` and `no decoder` are faults of the key or of
 the operator's host: correct the key or the decoder's build, and read again.
 The commands read no whole key line where the line ends without its newline;
-where the shell holds one of their names read-only, the shell's message on
+where the shell holds one of their names, `LC_ALL` among them, read-only, the
+shell's message on
 standard error names it, and the read is made again in a new shell.
 `read failed` also covers a fault of the operator's side, a profile that does
 not resolve or credentials that have expired among them, which the AWS CLI's
@@ -520,9 +522,11 @@ the endpoint and authenticates no table. The commands check the item's `ver`,
 `/dev/null`, which shows that the whole value converts, and once into the
 decoder under `pipefail`, so a conversion that fails there ends the commands
 with a status other than 0. They call `command aws`, so the read runs the AWS
-CLI on `PATH` whatever alias or function the shell defines under that name,
-and set `LC_ALL=C` with `nocasematch` off, so the checks of the reply match
-ASCII characters alone and in their case.
+CLI on `PATH` whatever alias or function the shell defines under that name.
+They unset `LC_ALL` with their own names and then set `LC_ALL=C`, with
+`nocasematch` off, so the checks of the reply match ASCII characters alone and
+in their case, whatever value, attribute or reference the shell holds under
+`LC_ALL`.
 Build the decoder in a clean checkout of `main`'s head with
 `cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
 the native SPDK install the crate links (the build stops and names it where it

@@ -1284,6 +1284,18 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         2,
         "item unreadable\n".to_owned(),
     ));
+    // The version of this reply stands in Arabic-Indic digits, which the example's pattern reads as a version
+    // under the locale that `run_script` sets and refuses under C. Behind a name reference or an attribute that
+    // the shell holds under `LC_ALL`, the example's checks of the reply still run under C.
+    for prefix in ["declare -n LC_ALL=other", "declare -l LC_ALL"] {
+        cases.push((
+            prefix,
+            "shard#7",
+            format!("printf '\u{661}\u{662}\\tAAAA{WID}\\n'"),
+            2,
+            "item unreadable\n".to_owned(),
+        ));
+    }
     for (prefix, pk, reply, status, outcome) in cases {
         let output = run_example(&dir, prefix, pk, &reply);
         let case = format!("{prefix} {pk} {reply}");
@@ -1323,6 +1335,7 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
         ("pk='shard#9'", "shard#7", 0),
         ("pk='shard#9'", "", 0),
         ("readonly val=AAAA", "shard#7\n", 0),
+        ("readonly LC_ALL=en_US.UTF-8", "shard#7\n", 0),
         ("declare -rn pk=other", "shard#7\n", 0),
         ("declare -l pk", "volume#vol-0A\n", 1),
         ("pk='shard#9'", "shard#7\n", 2),
