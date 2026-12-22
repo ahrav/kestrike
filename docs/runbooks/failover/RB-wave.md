@@ -1,5 +1,44 @@
 # RB-wave: deploy wave start, halt, hold and resume
 
+## First act by gate state and reason
+
+Read `gate.state` and `gate.reason` in `status.json`, find the row, and open the step it names. This table is an
+index and adds no rule: the step it names governs, with its preconditions, target proofs and approvals. A row
+gives the variant name `status.json` prints and, in brackets, the label the steps use. Three rules hold on every
+row. Send no `Resume` while the cause of a halt stands: the halt latches again in the same tick (step 6). Send no
+`Abandon` without one of step 7's proofs. A `Rollback` of another release id is refused `busy` while an action of
+the installed release or a handoff is unreleased ([RB-rollback](RB-rollback.md) step 2). Every send is the
+controller's (`TBD - BLOCKS EXECUTION`, O-12): at such a mark stop and call `{escalation_owner}`.
+
+| `gate.state` | `gate.reason` | First act, or whom to call | Detail |
+| --- | --- | --- | --- |
+| `Halted` | `RestartRefused` (`restart-refused`) | Send nothing. Read the owner's report entry of each watched action's shard, then open [RB-blocker](RB-blocker.md), or [RB-unknown-write](RB-unknown-write.md) for a held restart. `Resume` only behind the repair. | [step 5](#step-5-a-halted-wave), [step 6](#step-6-resume) |
+| `Halted` | `Takeover` (`takeover`) | Send nothing. Escalate to `{escalation_owner}`. | step 5 |
+| `Halted` | `Withdrawal` (`withdrawal`) | Send nothing. Step 5 names no repair: escalate to `{escalation_owner}` with the report of the host at the target digest that reads the withdrawal. | step 5 |
+| `Halted` | `LoadDamage` (`load-damage`) | Send nothing. Step 5 names no repair: escalate to `{escalation_owner}` with the restarted owner's report entry. | step 5 |
+| `Halted` | `Digest` (`digest`) | Send nothing. A fresh report names a build the release lists no format set for: find the host by its reported digest and escalate to `{escalation_owner}`. A `Rollback` whose release lacks that digest is refused `digest`. | step 5, [RB-rollback](RB-rollback.md) step 1 |
+| `Halted` | `Incompatible` (`incompatible`) | As `Digest`: a fresh report names a build that cannot read the target's formats. | step 5, RB-rollback step 1 |
+| `Halted` | `StoreRegression` (`store-regression`) | Send nothing. Open the store guide `RB-route-store`. `Resume` only once the store client's alarm is clear. | step 5, step 6 |
+| `Halted` | `ReplacementHeld` (`replacement-held`) | Send nothing. Open [RB-correlated-hold](RB-correlated-hold.md). `Resume` only once no row reads `ReplacementHeld`. | step 5, step 6 |
+| `Halted` | `ProgressUnverified` (`progress-unverified`) | Send nothing. Read the reports and the attachment listings as step 4 reads them for `inventory`, escalate each entry found, and read the gate's host moves. Then `Resume` once the action reads verified, or an `Abandon` under step 7's proof 1 for a host that will not report again. | step 5, step 6, [step 7](#step-7-abandon-an-action-that-will-not-produce-evidence) |
+| `Halted` | `ResumedTwice` (`resumed-twice`) | Abandon the retry by step 7 under its `resumed-twice` proof, then roll back. For a handoff's retry: the abandon, then an approved `Resume`. | step 6's Deviation, step 7 |
+| `Held` | `Rebuilding` (`rebuilding`) | Where `holds.warm_up` reads true or a zone host has no report yet: wait. Otherwise the gate has not taken the controller's action log: send nothing and refer it to the controller's owner. | [step 4](#step-4-a-held-wave), step 3's rebuild rule |
+| `Held` | `Store` (`store`) | Where `complete.store` reads false: no command, open [RB-store-degraded](RB-store-degraded.md). Whatever it reads, read the gate's host moves: a standing move beside a view with no verified inventory holds `store` until its `HostMoved`, or call `{escalation_owner}` where the controller cannot send it. | step 4, step 3 |
+| `Held` | `ControlPlane` (`control-plane`) | No command. Open [RB-control-plane](RB-control-plane.md). | step 4 |
+| `Held` | `Hosts` (`hosts`) | No command. The zone host hold stands or a host suspects itself: it clears with that input. | step 4 |
+| `Held` | `Enrolling`, `Stale`, `Headroom`, `Placement`, `OwnerNotServing`, `StandbyInFlight`, `OwnerInFlight` | No command and no `Resume`: the gate checks again each tick. Escalate where the hold outlasts `{wave_hold_alarm_us}`. | step 4 |
+| `Held` | `NoStandby` (`no-standby`) | As the row above. For a host that owns a shard of `Instance` or `Attached` reach no input clears it: step 1's Deviation names the act. | step 4, [step 1](#step-1-check-the-zone-before-the-wave) |
+| `Held` | `Roll` (`roll`) | No command. Past `{wave_hold_alarm_us}` escalate with the owner whose entry reads `entries.roll_due` or `entries.roll_active`. | step 4 |
+| `Held` | `Resumed` (`resumed`) | No command. The gate admits the one retry behind `{wave_retry_us}`. | step 4 |
+| `Held` | `Authorization` (`authorization`) | Send the installed release again under a current authorization, through step 2 (a `Rollback` through RB-rollback step 2). A copy of the old command reads `Accepted` and changes nothing. Behind an abandoned canary: another release id. | step 4, [step 2](#step-2-start-the-wave) |
+| `Held` | `Moved` (`moved`) | A resumed action whose record moved: `Abandon` under step 7's proof 2. An unreleased canary whose record names another owner or generation: `Abandon` under proof 3, then another release id. A tick that holds no record of the canary's shard: wait, no abandon. Every listed shard done and a member moved: escalate. | step 4, step 7 |
+| `Held` | `Busy` (`busy`) | No command. Where both actions on the host resumed in place, step 7 holds no proof for either: escalate to `{escalation_owner}`. | step 4 |
+| `Held` | `Inventory` (`inventory`) | No command clears it. Read each host's report for entries of shards the directory omits and each named volume's attachments, then escalate at once. | step 4, [step 8](#step-8-record-a-shards-removal-from-the-zone) |
+| `Verifying` | `null`, `Canary`, `Spacing`, `HostCap`, `HandoffCap`, `Busy` | No command. Read `gate` and each admitted host's report each tick. An action unverified past `{wave_progress_us}` halts the gate. Behind an abandoned canary `Canary` stands until another release id. | [step 3](#step-3-watch-the-wave) |
+| `Admitting` | `null` | No command: the gate admitted an action this tick. | step 3 |
+| `Idle` | `NoWave` (`no-wave`) | No wave is installed. To start one: step 1, then step 2. | step 1, step 2 |
+| `Done` | `null` | The color is done. For the release's next color: step 1's checks, then step 2's `Start`. | step 2's Precondition |
+
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |

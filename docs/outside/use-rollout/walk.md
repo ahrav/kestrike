@@ -133,3 +133,22 @@ left as it was committed ahead of the walk.
 - Open work holds rows on RB-wave's steps 2, 3 and 8 and on RB-emergency-stop's step 2: a stop that covers a queued
   `Start` or `Rollback`, step 2's evidence fields, and step 8 for a restored member. None of the walk's endings
   repeats one of those rows.
+
+## Acts the gate accepts that leave the pair as it was
+
+Added at 17:25Z on the lead's ruling on the first finding: an operator takes the word `Accepted` for success. The
+count is taken from `gate-key-rows.txt`: a single command whose decision is `Accepted`, whose tick and next tick
+publish the pair the case stood at, with the same count of unreleased actions.
+
+| Act | Pairs of 37 where it reads `Accepted` and the pair stays | What the text says of it |
+| --- | --- | --- |
+| `Resume` | 36: every pair but `Halted/Takeover`. At the nine other halts the cause stood and the halt latched again in the same tick. | Step 6 allows it only behind a repaired cause (`RB-wave.md:1342`) and its Deviation sends a second halt back to step 5 (`:1398`). Step 4: "None of these calls for `Resume`" (`:1200`). |
+| A copy of the installed `Start` or `Rollback` | 35: every pair but `Idle/NoWave` and `Verifying/null`, where no wave is installed. It changes nothing, under an expired authorization and under a halt as well. | `Held/Authorization`: "a repeat of the installed release and authorization, read `Accepted` and leave the installed authorization, so the hold stays" (`:1209-1211`). Step 2: "The state does not move: read the command's decision before a resend" (`:761`). |
+| `Start` or `Rollback` of another release id | 19, each with no unreleased action: 14 holds on a zone input or on a candidate, three of the waits, `Admitting/null`, and `Halted/StoreRegression` for the `Rollback` alone. The pair stays and the gate now holds another release. | Step 2's Precondition names the sends that may carry another release id (`:556-580`); none of them is one of these pairs but `Held/Authorization` behind an abandoned canary. |
+| `HostMove` of a host that owns nothing | 5 where the pair stays: `Idle/NoWave`, `Done/null`, `Held/Authorization`, `Held/Stale`, and `Held/Store` as a copy of its standing move. At 8 further holds and at `Admitting/null` the pair turns to `Verifying/HostCap`. A move then stands that no published field shows. | Step 3 holds the moves; its readback is blocked (`:12`). |
+| `Removed` of a shard the gate never held | 36: every pair but `Held/Stale` | Step 8 (`:1523`), not read on the walk. |
+
+One place has this shape with no warning beside it: the four halts that step 5 only names. The next act the text
+offers there is the `Resume` of step 6, which the gate accepts and which changes nothing while the cause stands.
+The first finding holds it. At every other pair the text read on the walk states the shape before the operator
+meets it.

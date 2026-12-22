@@ -777,6 +777,11 @@ fn a_halt_on_a_build_or_a_load_stands_through_a_resume_and_refuses_the_rollback(
         let (back, pair) = answer(&standing, vec![back_to(&[])]);
         assert_eq!(back, [Decision::Refused(Reason::Busy)], "{name}");
         assert_eq!(pair, standing.pair, "{name}");
+        let canary = standing.gate.unreleased().next().unwrap().id;
+        let abandon = Command::Abandon { id: canary };
+        let (freed, pair) = answer(&standing, vec![abandon, back_to(&[])]);
+        assert_eq!(freed, [Decision::Accepted, Decision::Accepted], "{name}");
+        assert_ne!(pair.0, State::Halted, "{name}");
     }
 }
 
