@@ -826,8 +826,6 @@ fn target_roots(top: &Path) -> Result<Vec<PathBuf>, Error> {
     .map_err(Error::Os)?
 }
 
-/// `folded` returns `path` with each `.` component dropped and each `..` component taken with the
-/// component before it.
 fn linked(top: &Path, written: &Path) -> Option<PathBuf> {
     let mut prefix = PathBuf::new();
     for component in written.components() {
