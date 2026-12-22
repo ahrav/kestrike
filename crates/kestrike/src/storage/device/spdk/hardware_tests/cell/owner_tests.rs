@@ -305,6 +305,8 @@ struct Tight<'a, const POLLS: usize> {
     steps: usize,
     fail_at: Option<usize>,
     seen: std::cell::RefCell<Vec<Seen>>,
+    /// `step` calls `ahead` with the attached device's control before the simulated rig's step.
+    ahead: Option<Box<dyn FnMut(&SimControl)>>,
 }
 
 impl<'a, const POLLS: usize> Tight<'a, POLLS> {
@@ -314,6 +316,7 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
             steps: 0,
             fail_at: None,
             seen: Default::default(),
+            ahead: None,
         }
     }
 }
@@ -333,6 +336,9 @@ impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
         self.steps += 1;
+        if let (Some(ahead), Some(control)) = (&mut self.ahead, self.sim.control()) {
+            ahead(control);
+        }
         self.sim.step(volume, out);
         let loading = volume.readiness().initializing();
         self.seen.borrow_mut().push(Seen::Poll { loading });
@@ -12067,7 +12073,7 @@ fn a_clean_stop_writes_ceil_units_over_the_run_and_the_warm_open_installs_the_sa
 #[test]
 fn a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_is_cold() {
     super::binding::head_form! {
-        use crate::storage::device::sim::Captured;
+        use crate::storage::device::sim::{Captured, Fault};
         let keys = 3 * crate::failover::records::UNIT_ENTRIES + 7;
         let text = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1,"write_join":16384}"#;
         let record = super::shape::Record::parse(text.as_bytes()).unwrap();
@@ -12076,45 +12082,102 @@ fn a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_i
             record: Some(record),
             ..shape()
         };
-        let scratch = Scratch::new();
-        let dir = scratch.path();
-        let arena = shape.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::new(&arena, shape.bytes);
-        zero(&mut rig, dir, &shape).unwrap();
-        let storages = Storages::default();
-        let (first, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
-        assert_eq!(first.open, Opened::Cold, "{first:?}");
-        let mut tenure = tenure.unwrap();
-        let fills: Vec<Request> = (0..keys).map(|key| request(Op::Fill, key)).collect();
-        let acked = drive_with(&mut rig, dir, &mut tenure, (SEED, &shape.classes), &fills);
-        assert!(
-            acked.iter().all(|&outcome| outcome == Outcome::Acked),
-            "{acked:?}"
-        );
-        assert_eq!(tenure.volume().checkpoint_run(), 4, "premise: a run of four units");
-        let control = rig.control().unwrap().clone();
-        control.clear_capture();
-        control.set_halted(true);
-        control.set_quiesce(QuiesceMode::Reset);
-        let cut = clean_stop(&mut rig, tenure).unwrap_err();
         let prefix = shape.layout().unwrap().units * crate::storage::IO_UNIT as u64;
-        let capture = control.capture();
-        let runs = (capture.events.iter())
-            .filter(|event| matches!(event, Captured::Submitted {
-                operation: Operation::Write,
-                device,
-                ..
-            } if device.start() < prefix && device.byte_len() == 16384))
-            .count();
-        assert_eq!(runs, 1, "premise: the stop's first joined run is submitted");
-        assert_eq!((cut.what.as_str(), cut.unproven), ("checkpoint-unit None", false));
-        assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "a cut run publishes no owner file");
-        assert_eq!(state::read(dir, state::SCOPE).unwrap(), None);
-        control.set_halted(false);
-        let storages = Storages::default();
-        let (second, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
-        assert_eq!(second.open, Opened::Cold, "{second:?}");
-        stop(&mut rig, tenure.unwrap()).unwrap();
+        let runs = move |control: &SimControl| -> Vec<(CommandToken, u64)> {
+            let joined = |event: &Captured| match event {
+                Captured::Submitted {
+                    token,
+                    operation: Operation::Write,
+                    device,
+                    ..
+                } if device.start() < prefix && device.byte_len() == 16384 => {
+                    Some((*token, device.start()))
+                }
+                _ => None,
+            };
+            control.capture().events.iter().filter_map(joined).collect()
+        };
+        let fills: Vec<Request> = (0..keys).map(|key| request(Op::Fill, key)).collect();
+        let gets: Vec<Request> = (0..keys).map(|key| request(Op::Get, key)).collect();
+        for torn in [false, true] {
+            let scratch = Scratch::new();
+            let dir = scratch.path();
+            let arena = shape.arena(TestPlatform::heap(4096));
+            let mut rig = Tight::<{ 1 << 20 }>::over(Sim::new(&arena, shape.bytes));
+            zero(&mut rig, dir, &shape).unwrap();
+            let storages = Storages::default();
+            let (first, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+            assert_eq!(first.open, Opened::Cold, "{first:?}");
+            let mut tenure = tenure.unwrap();
+            let acked = drive_with(&mut rig.sim, dir, &mut tenure, (SEED, &shape.classes), &fills);
+            assert!(
+                acked.iter().all(|&outcome| outcome == Outcome::Acked),
+                "{acked:?}"
+            );
+            assert_eq!(tenure.volume().checkpoint_run(), 4, "premise: a run of four units");
+            let control = rig.sim.control().unwrap().clone();
+            control.clear_capture();
+            let before = control.device(0, prefix as usize);
+            let faulted = std::rc::Rc::new(std::cell::Cell::new(false));
+            if torn {
+                let seen = faulted.clone();
+                rig.ahead = Some(Box::new(move |control: &SimControl| {
+                    if let (Some(&(token, _)), false) = (runs(control).first(), seen.get()) {
+                        let short = Fault::Short { units: 2 };
+                        seen.set(control.try_fault(token, short).is_ok());
+                    }
+                }));
+            } else {
+                control.set_halted(true);
+                control.set_quiesce(QuiesceMode::Reset);
+            }
+            let cut = clean_stop(&mut rig, tenure).unwrap_err();
+            rig.ahead = None;
+            assert_eq!(faulted.get(), torn, "premise: the short write's fault took the pending run");
+            let submitted = runs(&control);
+            assert_eq!(submitted.len(), 1, "premise: the stop's first joined run is submitted");
+            let start = submitted[0].1 as usize;
+            let after = control.device(0, prefix as usize);
+            let landed = |units: std::ops::Range<usize>| {
+                let bytes = start + units.start * 4096..start + units.end * 4096;
+                after[bytes.clone()] != before[bytes]
+            };
+            assert_eq!(
+                (landed(0..2), landed(2..4)),
+                (torn, false),
+                "torn {torn}: the run's first two units land where the write is short"
+            );
+            let failed = cut.what.starts_with("checkpoint-unit Some(Failed {")
+                && cut.what.ends_with("unit: 0, count: 4 })");
+            assert_eq!(
+                (failed, cut.what == "checkpoint-unit None", cut.unproven),
+                (torn, !torn, false),
+                "{cut:?}"
+            );
+            assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "a cut run publishes no owner file");
+            assert_eq!(state::read(dir, state::SCOPE).unwrap(), None);
+            control.set_halted(false);
+            let storages = Storages::default();
+            let (second, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+            assert_eq!(second.open, Opened::Cold, "{second:?}");
+            let mut tenure = tenure.unwrap();
+            let acked = drive_with(&mut rig.sim, dir, &mut tenure, (SEED, &shape.classes), &fills);
+            assert!(
+                acked.iter().all(|&outcome| outcome == Outcome::Acked),
+                "torn {torn}: {acked:?}"
+            );
+            clean_stop(&mut rig, tenure).unwrap();
+            let storages = Storages::default();
+            let (third, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+            assert_eq!(third.open, Opened::Warm, "torn {torn}: {third:?}");
+            let mut tenure = tenure.unwrap();
+            let hits = drive_with(&mut rig.sim, dir, &mut tenure, (SEED, &shape.classes), &gets);
+            assert!(
+                hits.iter().all(|&outcome| outcome == Outcome::Hit),
+                "torn {torn}: {hits:?}"
+            );
+            stop(&mut rig, tenure).unwrap();
+        }
     }
 }
 
