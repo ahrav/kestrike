@@ -13867,6 +13867,15 @@ fn a_loss_read_by_the_flush_behind_put_progress_answers_the_upload_in_that_poll(
 #[test]
 fn a_put_s_segment_longer_than_the_join_goes_out_the_turn_after_a_run_that_waited_at_its_turn_s_start()
  {
+    a_run_waits_ahead_of_a_put_s_longer_segment(0);
+}
+
+#[test]
+fn a_run_a_full_queue_keeps_past_the_turn_s_first_flushes_holds_a_put_s_longer_segment_back() {
+    a_run_waits_ahead_of_a_put_s_longer_segment(2);
+}
+
+fn a_run_waits_ahead_of_a_put_s_longer_segment(refusals: u64) {
     let unit = crate::storage::IO_UNIT;
     let storage = crate::storage::owner_fixture::storage_joining(2 * unit as u32);
     let config = OwnerConfig {
@@ -13906,6 +13915,12 @@ fn a_put_s_segment_longer_than_the_join_goes_out_the_turn_after_a_run_that_waite
         );
         let (header, fragment) = scene.fragment_from(1, at, serial, 7, &object, 0);
         scene.inject_edited(1, &header, &fragment, |_| {});
+        for _ in 0..refusals {
+            scene.control.refuse_next(SubmitRefusal {
+                reason: RefusalReason::QueueFull,
+                code: None,
+            });
+        }
         let mut submits = Vec::new();
         let waits = scene.owner.put_report().command_waits;
         for turn in 0..4 {
@@ -13918,6 +13933,11 @@ fn a_put_s_segment_longer_than_the_join_goes_out_the_turn_after_a_run_that_waite
                 scene.owner.put_report().write_commands - charged,
             ));
             if turn == 0 {
+                assert_eq!(
+                    after.writes_refused - before.writes_refused,
+                    refusals,
+                    "premise: a full queue refused the run at the turn's first {refusals} flushes"
+                );
                 assert!(
                     scene.owner.put_report().command_waits > waits,
                     "premise: the first turn held the PUT's fragment for want of a command"

@@ -3546,6 +3546,7 @@
             "net::put_tests::a_put_s_segment_longer_than_the_join_goes_out_the_turn_after_a_run_that_waited_at_its_turn_s_start",
             "net::put_tests::a_remote_put_takes_its_command_within_two_turns_beside_a_local_fill_that_stages_a_run_every_poll",
             "net::put_tests::a_replaced_upload_drains_its_own_writes_while_a_successor_publishes_beside_it",
+            "net::put_tests::a_run_a_full_queue_keeps_past_the_turn_s_first_flushes_holds_a_put_s_longer_segment_back",
             "net::put_tests::a_version_2_put_data_is_dropped_alone_and_within_a_data_group",
             "net::put_tests::a_waiting_placement_is_refused_closed_by_retry_once_runs_form_after_the_owner_closes",
             "net::put_tests::an_invalidate_while_a_cold_bootstrap_loads_holds_its_entry_and_queues_its_pair",
