@@ -5468,9 +5468,6 @@ fn the_build_resolves_its_caller_s_relative_homes_and_pip_file_against_the_calle
     );
 }
 
-/// The sweep of `regenerate.sh` removes an output no install record names. It reads every record
-/// for each output, so a record it cannot read stops the run, also where a readable record names
-/// the output.
 #[test]
 fn the_regeneration_stops_at_an_install_record_it_cannot_read_whichever_record_names_the_output() {
     let tree = Tree::new("regenerate-unread-record");
@@ -5628,6 +5625,13 @@ fn the_sweep_waits_for_a_reader_and_the_reader_s_output_stands_at_its_second_rea
     );
 }
 
+fn output_names(krate: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(krate.join("src/generated").join(OUTPUTS))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
 #[test]
 fn the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record() {
     let tree = Tree::new("regenerate-output-line");
@@ -5649,31 +5653,32 @@ fn the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record() 
             "1111111111111111",
         ),
         (
-            "twice",
-            std::format!(
-                "Target: twice. {head}Output: 2222222222222222\nOutput: 3333333333333333\n"
-            ),
+            ".hidden",
+            std::format!("Target: hidden. {head}Output: 2222222222222222\n"),
             "2222222222222222",
         ),
         (
             "unended",
-            std::format!("Target: unended. {head}Output: 4444444444444444\r"),
-            "4444444444444444\r",
+            std::format!("Target: unended. {head}Output: 3333333333333333"),
+            "3333333333333333",
+        ),
+        (
+            "lower",
+            std::format!("Target: lower. {head}Output: aaaaaaaaaaaaaaaa\n"),
+            "aaaaaaaaaaaaaaaa",
         ),
     ];
-    for (name, text, _) in &rows {
+    for (name, text, output) in &rows {
         std::fs::write(tree_of.join("installs").join(name), text).unwrap();
+        std::fs::create_dir(tree_of.join(OUTPUTS).join(output)).unwrap();
     }
-    for digit in ['1', '2', '3', '4'] {
-        let name = std::iter::repeat_n(digit, 16).collect::<String>();
-        std::fs::create_dir(tree_of.join(OUTPUTS).join(name)).unwrap();
+    for unnamed in ["AAAAAAAAAAAAAAAA", "4444444444444444"] {
+        std::fs::create_dir(tree_of.join(OUTPUTS).join(unnamed)).unwrap();
     }
-    regenerated(&own, &stub, &[]);
-    let standing = generated(&krate).1;
-    assert!(
-        standing.contains("1111111111111111"),
-        "the sweep removed the output a record names ahead of a carriage return: {standing:?}"
-    );
+    let startup = root.join("startup.sh");
+    std::fs::write(&startup, "shopt -s nocasematch\n").unwrap();
+    regenerated(&own, &stub, &[("BASH_ENV", startup.as_os_str())]);
+    let standing = output_names(&krate);
     let mut named: BTreeMap<String, String> = rows
         .iter()
         .map(|(name, _, output)| (name.to_string(), output.to_string()))
@@ -5685,42 +5690,131 @@ fn the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record() 
         .map(|install| (name(&install), install.output))
         .collect();
     assert_eq!(read, named, "the build script's parse");
-    let kept = [first.as_str(), "1111111111111111", "2222222222222222"];
     assert_eq!(
         standing,
-        kept.into_iter().map(ToString::to_string).collect(),
+        named.into_values().collect(),
         "the sweep keeps the outputs the build script's parse names and no other"
     );
 }
 
 #[test]
-fn the_regeneration_stops_at_an_install_record_that_names_no_output() {
-    let tree = Tree::new("regenerate-cut-record");
+fn the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_apart() {
+    let tree = Tree::new("regenerate-refused-record");
     let root = &tree.0;
     let stub = regeneration_tree(root, &["own"]);
     let own = root.join("own");
     let krate = own.join("crates/spdk-sys");
     regenerated(&own, &stub, &[]);
     let tree_of = krate.join("src/generated");
-    let cut = tree_of.join("installs/cut");
-    std::fs::write(&cut, "Target: cut. Flags: -Inative\nHeader digest: 1\n").unwrap();
-    std::fs::create_dir(tree_of.join(OUTPUTS).join("5555555555555555")).unwrap();
-    let outputs = generated(&krate).1;
+    let head = "Flags: -Inative\nHeader digest: 1\n";
+    let kept = "6666666666666666";
+    let other = "7777777777777777";
+    let rows = [
+        ("cut", std::format!("Target: r. {head}")),
+        ("empty", std::format!("Target: r. {head}Output: \n")),
+        (
+            "twice",
+            std::format!("Target: r. {head}Output: {other}\nOutput: {kept}\n"),
+        ),
+        (
+            "spaced",
+            std::format!("Target: r. {head}Output: 7777 7777\nOutput: {kept}\n"),
+        ),
+        (
+            "dotted",
+            std::format!("Target: r. {head}Output: ./{kept}\n"),
+        ),
+        (
+            "slashed",
+            std::format!("Target: r. {head}Output: {kept}/\n"),
+        ),
+        (
+            "upper",
+            std::format!("Target: r. {head}Output: ABCDEFABCDEFABCD\n"),
+        ),
+        (
+            "inside",
+            std::format!("Target: r.\rOutput: {kept}\n{head}Output: {other}\n"),
+        ),
+        ("unended", std::format!("Target: r. {head}Output: {kept}\r")),
+    ];
+    let mut expected = output_names(&krate);
+    expected.insert(kept.to_string());
+    let mut passed_over = Vec::new();
+    for (name, text) in &rows {
+        std::fs::create_dir_all(tree_of.join(OUTPUTS).join(kept)).unwrap();
+        let record = tree_of.join("installs").join(name);
+        std::fs::write(&record, text).unwrap();
+        let refused = regeneration(&own, &stub, &[]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        let line = std::format!("installs/{name} names no output, so every output stays");
+        let stopped = !refused.status.success() && stderr.contains(&line);
+        if !stopped || output_names(&krate) != expected {
+            passed_over.push(*name);
+        }
+        std::fs::remove_file(&record).unwrap();
+    }
     assert!(
-        recorded(&tree_of).is_err(),
-        "the build script reads the record"
+        passed_over.is_empty(),
+        "the sweep ran beside the records {passed_over:?}"
     );
-    let refused = regeneration(&own, &stub, &[]);
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        !refused.status.success(),
-        "the regeneration exited 0 beside a record that names no output"
+}
+
+#[test]
+fn a_fifo_among_the_install_records_stops_the_build_s_read_and_the_sweep_without_a_wait() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+    let tree = Tree::new("regenerate-fifo");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let outputs = output_names(&krate);
+    let tree_of = krate.join("src/generated");
+    let fifo = tree_of.join("installs/fifo");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let read_from = tree_of.clone();
+    std::thread::spawn(move || {
+        let read = recorded(&read_from)
+            .map(|_| ())
+            .map_err(|error| error.kind());
+        let _ = sender.send(read);
+    });
+    let read = receiver.recv_timeout(Duration::from_secs(20));
+    let mut sweep = started(regenerating(&own, &stub, &[]));
+    let limit = Instant::now() + Duration::from_secs(60);
+    let mut prompt = true;
+    while sweep.try_wait().unwrap().is_none() {
+        if Instant::now() > limit {
+            prompt = false;
+            let mut released = std::fs::File::options();
+            let _ = released.write(true).custom_flags(0o4000).open(&fifo);
+            sweep.kill().unwrap();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (passed, stderr) = ended(sweep);
+    let mut released = std::fs::File::options();
+    let _ = released.write(true).custom_flags(0o4000).open(&fifo);
+    assert_eq!(
+        read,
+        Ok(Err(std::io::ErrorKind::InvalidData)),
+        "the build script's read of the records"
     );
+    assert!(prompt, "the sweep waits at the FIFO with the lock held");
     assert!(
-        stderr.contains("installs/cut names no output, so every output stays"),
+        !passed && stderr.contains("installs/fifo is no regular file, so every output stays"),
         "{stderr}"
     );
-    assert_eq!(generated(&krate).1, outputs, "the sweep removed an output");
+    assert_eq!(output_names(&krate), outputs, "the sweep removed an output");
+    assert!(
+        lock_file(&tree_of).try_lock().is_ok(),
+        "the sweep left the lock held"
+    );
 }
 
 #[test]
@@ -5735,11 +5829,21 @@ fn a_reader_locks_a_read_only_file_beside_a_reader_and_stops_at_a_writer_s_lock(
     let writer = lock_file(root);
     set_mode(&root.join(LOCK), 0o444);
     let first = shared(root, Duration::ZERO).unwrap();
+    assert!(
+        std::io::Write::write(&mut &first, b"x").is_err(),
+        "the reader's descriptor takes a write"
+    );
     let beside = shared(root, Duration::ZERO).unwrap();
     drop((first, beside));
     writer.lock().unwrap();
+    let asked = std::time::Instant::now();
     let refused = shared(root, Duration::from_millis(50)).unwrap_err();
+    assert!(
+        asked.elapsed() >= Duration::from_millis(50),
+        "the reader stopped ahead of its wait"
+    );
     assert_eq!(refused.kind(), ErrorKind::TimedOut, "{refused}");
+    assert!(refused.to_string().contains("after 50ms"), "{refused}");
     drop(writer);
     let other = root.join("other");
     std::fs::create_dir_all(other.join(LOCK)).unwrap();
@@ -5796,21 +5900,24 @@ esac
     let first = std::format!("{head}Output: 1111111111111111\n");
     let second = std::format!("{head}Output: 2222222222222222\n");
     std::fs::write(&install, &first).unwrap();
-    let record = || {
+    let record = |swap: Option<&Path>| {
         let mut command = bash(&stub);
-        let words = r#"source "$0" normalize && TOOL=(tool) && measure() { printf '%s' "$MEASURED"; } && record "$1""#;
+        let words = r#"source "$0" normalize && TOOL=(tool) && measure() { [[ -z ${SWAP-} ]] || cp -- "$SWAP" "$install"; printf '%s' "$MEASURED"; } && record "$1""#;
         command
             .args(["-c", words])
             .arg(krate.join("native/install.sh"))
             .arg(&prefix)
             .env("STUB_PREFIX", &prefix)
             .env("MEASURED", &measured);
+        if let Some(swap) = swap {
+            command.env("SWAP", swap);
+        }
         started(command)
     };
     let held = lock_file(&tree_of);
     held.lock().unwrap();
     recording_flock(&stub);
-    let mut writer = record();
+    let mut writer = record(None);
     let waited = waits_at_the_lock(&mut writer, &stub);
     let renamed = tree_of.join("record.second");
     std::fs::write(&renamed, &second).unwrap();
@@ -5825,12 +5932,30 @@ esac
     assert!(!passed, "record exited 0 over a record that changed");
     assert!(stderr.contains("changed while record ran"), "{stderr}");
     assert_eq!(std::fs::read_to_string(&install).unwrap(), second);
-    let (passed, stderr) = ended(record());
+    let (passed, stderr) = ended(record(None));
     assert!(passed, "{stderr}");
     assert_eq!(
         std::fs::read_to_string(&install).unwrap(),
         std::format!("{second}{source}\n{patches}\n")
     );
+    std::fs::write(&install, &second).unwrap();
+    let other = second.replace(&digest, &"e".repeat(64));
+    let swap = root.join("swap");
+    std::fs::write(&swap, &other).unwrap();
+    let (passed, stderr) = ended(record(Some(&swap)));
+    assert!(
+        !passed && stderr.contains("changed while record ran"),
+        "record wrote a lineage to a record replaced during its measurement: {stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&install).unwrap(), other);
+    let unended = std::format!("{head}Output: 1111111111111111\r");
+    std::fs::write(&install, &unended).unwrap();
+    let (passed, stderr) = ended(record(None));
+    assert!(
+        !passed && stderr.contains("ends in a carriage return with no line feed"),
+        "record wrote behind a last carriage return: {stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&install).unwrap(), unended);
 }
 
 /// bindgen reads `BINDGEN_EXTRA_CLANG_ARGS_<target>` for the target `TARGET` names, and the

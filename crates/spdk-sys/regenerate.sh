@@ -26,6 +26,7 @@ unset CDPATH
 # A GLOBIGNORE that the caller's BASH_ENV file set removes each matching name from the globs over the install
 # records and the outputs.
 unset GLOBIGNORE
+shopt -u nocasematch
 # A relative TMPDIR resolves against the caller's working directory.
 [[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
 cd "$(dirname "$0")"
@@ -199,19 +200,20 @@ record=$(mktemp src/generated/record.XXXXXX)
 printf '%s\nHeader digest: %s\nOutput: %s\n' "$target_line" "$digest" "$output" >"$record"
 chmod 0644 -- "$record"
 mv -T -- "$record" "$install"
-# `named RECORD` prints the text after `Output: ` on the first line of RECORD that starts with it. A line ends at a
-# line feed, and a carriage return directly before that line feed belongs to the line ending. The `x` appended to
-# the record's bytes joins a last line that has no line feed, so `$` marks that line and it keeps its carriage
-# return.
 named() {
-  { cat -- "$1" && printf x; } | LC_ALL=C sed -n '/^Output: /{s///;$s/x$//;$!s/\r$//;p;:rest;n;brest}'
+  { cat -- "$1" && printf x; } | LC_ALL=C sed -n '$s/x$//;$!s/\r$//;/\r/{s/.*/\r/;H;};/^Output: /{s///;H;};${x;s/^\n//;p;}'
 }
+shopt -s dotglob
+entries=(src/generated/installs/*)
+shopt -u dotglob
 names=$'\n'
-for entry in src/generated/installs/*; do
+for entry in "${entries[@]}"; do
+  [[ -f $entry ]] \
+    || { echo "regenerate.sh: the install record $entry is no regular file, so every output stays" >&2; exit 1; }
   name=$(named "$entry") \
     || { echo "regenerate.sh: reading the install records failed, so every output stays" >&2; exit 1; }
-  [[ -n $name ]] \
-    || { echo "regenerate.sh: the install record $entry names no output, so every output stays" >&2; exit 1; }
+  [[ $name =~ ^[0123456789abcdef]{16}$ ]] \
+    || { echo "regenerate.sh: the install record $entry names no output, so every output stays: a record holds one \`Output: \` line of 16 hexadecimal digits and a carriage return only before a line feed" >&2; exit 1; }
   names+=$name$'\n'
 done
 for dir in src/generated/outputs/*/; do

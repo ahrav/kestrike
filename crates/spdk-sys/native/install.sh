@@ -253,8 +253,12 @@ record() (
   install=src/generated/installs/$target-$core${sanitizer:+-asan}
   [ -f "$install" ] || die "no install record $install; run regenerate.sh against this install first"
   [ ! -L "$install" ] || die "the install record $install is a link; record rewrites a regular file of this checkout"
+  "${TOOL[@]}" scratch || exit
+  scratch=$(mktemp -d) || die "making a scratch directory"
+  trap 'rm -rf "$scratch" ${new:+"$new"}' EXIT
+  cp -- "$install" "$scratch/read" || die "reading $install"
   line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
-  recorded=$(grep -a -m1 '^Target: ' "$install")
+  recorded=$(grep -a -m1 '^Target: ' "$scratch/read")
   [ "$(normalize_include_root "$recorded")" = "$(normalize_include_root "$line")" ] \
     || die "$install records \`$recorded\`, not this install's \`$line\`"
   # The word `digest-prefixes` of the tool `native-install` holds the prefix rule, as select.rs (prefixes) holds it
@@ -268,12 +272,9 @@ record() (
   headers=$("${TOOL[@]}" cleared -- "${digest[@]}" "$includedir" "${cflags[@]}")
   [[ $headers =~ ^[0123456789abcdef]{64}$ ]] \
     || die "native/header-digest.sh answered \`$headers\`, which is no SHA-256 digest"
-  recorded=$(sed -n 's/^Header digest: //p' "$install" | head -n 1)
+  recorded=$(sed -n 's/^Header digest: //p' "$scratch/read" | head -n 1)
   [ "$recorded" = "$headers" ] \
     || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
-  "${TOOL[@]}" scratch || exit
-  scratch=$(mktemp -d) || die "making a scratch directory"
-  trap 'rm -rf "$scratch" ${new:+"$new"}' EXIT
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
@@ -284,13 +285,14 @@ record() (
   patchset=${BASH_REMATCH[1]}
   [[ ${BASH_REMATCH[2]} != unrecorded && ${BASH_REMATCH[2]} != stale ]] \
     || die "$prefix holds no build-inputs.txt naming every input this script names"
-  cp -- "$install" "$scratch/read" || die "reading $install"
   grep -qaE $'\r(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/read" || status=$?
   case $status in
     0) die "$install holds a Source, Patches, Build inputs, Compilers, Configure or Archive field behind a carriage return, where its readers start a line; run regenerate.sh against this install, then install.sh record $prefix" ;;
     1) ;;
     *) die "reading the copy of $install" ;;
   esac
+  [[ $(tail -c 1 -- "$scratch/read") != $'\r' ]] \
+    || die "$install ends in a carriage return with no line feed, which a line written behind it would turn into a line ending; run regenerate.sh against this install, then install.sh record $prefix"
   # `record` assembles the complete record in `scratch` before writing any checkout file.
   grep -a -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/read" > "$scratch/record" \
     || [ $? -eq 1 ] || die "reading the copy of $install"

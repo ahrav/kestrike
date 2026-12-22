@@ -220,22 +220,16 @@ pub fn shared(root: &Path, wait: Duration) -> io::Result<fs::File> {
         let reason = std::format!("{} is no regular file", path.display());
         io::Error::new(io::ErrorKind::InvalidInput, reason)
     })?;
-    let limit = Instant::now().checked_add(wait);
+    let started = Instant::now();
     loop {
         match file.try_lock_shared() {
             Ok(()) => return Ok(file),
             Err(fs::TryLockError::Error(error)) => return Err(error),
-            Err(fs::TryLockError::WouldBlock)
-                if limit.is_none_or(|limit| Instant::now() < limit) =>
-            {
+            Err(fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
                 thread::sleep(Duration::from_millis(10));
             }
             Err(fs::TryLockError::WouldBlock) => {
-                let reason = std::format!(
-                    "a writer holds {} after {} seconds",
-                    path.display(),
-                    wait.as_secs()
-                );
+                let reason = std::format!("a writer holds {} after {wait:?}", path.display());
                 return Err(io::Error::new(io::ErrorKind::TimedOut, reason));
             }
         }
@@ -451,7 +445,12 @@ pub fn recorded(root: &Path) -> io::Result<Vec<Install>> {
     let mut recorded = Vec::new();
     for entry in fs::read_dir(root.join(INSTALLS))? {
         let record = entry?.path();
-        let text = fs::read_to_string(&record)?;
+        let mut text = String::new();
+        let mut opened = regular(&record)?.ok_or_else(|| {
+            let reason = std::format!("{} is no regular file", record.display());
+            io::Error::new(io::ErrorKind::InvalidData, reason)
+        })?;
+        io::Read::read_to_string(&mut opened, &mut text)?;
         let line = |prefix: &str| {
             text.lines()
                 .find(|line| line.starts_with(prefix))
