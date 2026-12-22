@@ -642,6 +642,25 @@ fn a_negative_request_count_is_refused_as_itself() {
     idle(&["a negative count"], "floors 0");
 }
 
+/// The row `a base with the log` holds in its member `committed` the log its recorder committed at
+/// the base. The case commits that member's text at the base and replays the row over it. A member
+/// that kept a digest the inputs' log no longer holds, as one that a change of the frame's bytes
+/// left behind, is an earlier log whose entry the records rewrite: the check refuses it, where the
+/// row records exit 0. The case of the three bases commits the inputs' log for this row and reads
+/// the member of the rewritten row alone, so it passes such a member.
+#[test]
+fn the_row_of_a_base_with_the_log_checks_over_the_log_its_member_holds() {
+    let name = "a base with the log";
+    let committed = match row(name).get("committed") {
+        Some(Value::String(committed)) => committed.to_string(),
+        other => panic!("the row holds its committed log, not {other:?}"),
+    };
+    let tree = tree(&[(LOG, committed.as_bytes())]);
+    let base = commit(tree.root(), name);
+    let mut sources = tree.sources();
+    replayed(name, &mut sources, &base);
+}
+
 #[test]
 fn the_committed_records_check_and_a_report_writes_no_pass() {
     let log = input("log");

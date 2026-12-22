@@ -87,8 +87,9 @@ pub(crate) struct ModuleStandIns {
 /// holds `lister`'s path as a JSON string. `lister` prints a `module` row for each line matching
 /// `^mod <name>;$`, `production` for the plain line and `gated` for the same line prefixed with
 /// `#[cfg(test)] `, where `<name>` holds lowercase ASCII letters, underscores and bytes outside
-/// ASCII, and a production `item` row for each line's head matching `^pub [a-z]* [A-Za-z]*`. It
-/// unsets `POSIXLY_CORRECT` so `sed` interprets `\x80-\xff` as the byte range 0x80 through 0xff.
+/// ASCII, and a production `item` row for each line's head matching `^pub [a-z]* [A-Za-z0-9_]*`,
+/// which holds the item's whole name of ASCII letters, digits and underscores. It unsets
+/// `POSIXLY_CORRECT` so `sed` interprets `\x80-\xff` as the byte range 0x80 through 0xff.
 pub(crate) fn module_stand_ins(directory: &Path) -> ModuleStandIns {
     let (cargo, lister) = (directory.join("cargo"), directory.join("lister"));
     let log = directory.join("starts.log");
@@ -116,7 +117,7 @@ pub(crate) fn module_stand_ins(directory: &Path) -> ModuleStandIns {
         &lister,
         "lister",
         &log,
-        "unset POSIXLY_CORRECT\nLC_ALL=C /usr/bin/sed -n -e 's/^#\\[cfg(test)\\] mod \\([a-z_\\x80-\\xff]*\\);$/gated\\tmodule\\tmod \\1/p' -e 's/^mod \\([a-z_\\x80-\\xff]*\\);$/production\\tmodule\\tmod \\1/p' -e 's/^\\(pub [a-z]* [A-Za-z]*\\).*/production\\titem\\t\\1/p'\n",
+        "unset POSIXLY_CORRECT\nLC_ALL=C /usr/bin/sed -n -e 's/^#\\[cfg(test)\\] mod \\([a-z_\\x80-\\xff]*\\);$/gated\\tmodule\\tmod \\1/p' -e 's/^mod \\([a-z_\\x80-\\xff]*\\);$/production\\tmodule\\tmod \\1/p' -e 's/^\\(pub [a-z]* [A-Za-z0-9_]*\\).*/production\\titem\\t\\1/p'\n",
     );
     ModuleStandIns {
         cargo: cargo.into_os_string(),
@@ -194,52 +195,29 @@ fn admitted_seam(used: &str, seam: &Object) {
 
 const FRAME_REASON: &str = "a path to no file reads stale with the reason it does not resolve";
 
-/// `anchor_paths` collects the first element of each array in `args["anchors"]` whose first element
-/// is text.
-fn anchor_paths(args: &Object) -> Vec<&str> {
-    let Some(Value::Array(anchors)) = args.get("anchors") else {
-        return Vec::new();
-    };
-    anchors
-        .iter()
-        .filter_map(|anchor| match anchor {
-            Value::Array(pair) => documents_support::text_of(pair.first()),
-            _ => None,
-        })
-        .collect()
-}
+/// The one stated difference, of the row [`FRAME_REASON`]: the refusal the script recorded, which
+/// words the reason as the error's number, its message and the path it names, and the library's
+/// refusal, which gives the message alone.
+const FRAME_DIFFERENCE: [&str; 2] = [
+    "malformed runbook index: runbook demo is STALE: its action anchor crates/x/src/gone.rs \
+     'pub fn text' does not resolve as production code: path crates/x/src/gone.rs does not \
+     resolve: [Errno 2] No such file or directory: '<root>/crates/x/src/gone.rs'",
+    "malformed runbook index: runbook demo is STALE: its action anchor crates/x/src/gone.rs \
+     'pub fn text' does not resolve as production code: path crates/x/src/gone.rs does not \
+     resolve: No such file or directory",
+];
 
-/// `stated` returns true for one pair of an override `differs` and a recorded `result`, each an
-/// object whose one member is a refusal, where `name`, `used` and `args` are the row's: under the
-/// row [`FRAME_REASON`] of `anchored_source`, the two refusals are equal up to their first `does not
-/// resolve: `, and the recorded reason is `[Errno 2] <reason>: '<root>/<path>'`, `<reason>` being the
-/// override's reason and `<path>` a path of [`anchor_paths`].
-fn stated(name: &str, used: &str, args: &Object, differs: &Value, result: &Value) -> bool {
-    let parted = |outcome: &Value| {
-        let Value::Object(outcome) = outcome else {
-            return None;
-        };
-        let mut members = outcome.iter();
-        let sentence = match (members.next(), members.next()) {
-            (Some((key, Value::String(sentence))), None) if key.to_str() == Some("refused") => {
-                sentence.to_string()
-            }
-            _ => return None,
-        };
-        sentence
-            .split_once("does not resolve: ")
-            .map(|(head, reason)| (head.to_owned(), reason.to_owned()))
-    };
-    let (Some((head, reason)), Some((was_head, was_reason))) = (parted(differs), parted(result))
-    else {
-        return false;
-    };
+/// `stated` returns true for the one permitted pair, where `name` and `used` are the row's: under
+/// the row [`FRAME_REASON`] of `anchored_source`, the recorded `result` is an object whose one
+/// member `refused` holds the first sentence of [`FRAME_DIFFERENCE`], and the override `differs` is
+/// an object whose one member `refused` holds the second.
+fn stated(name: &str, used: &str, differs: &Value, result: &Value) -> bool {
+    let refused = |sentence: &str| Value::Object(object_of(&[("refused", text_value(sentence))]));
+    let [recorded, own] = FRAME_DIFFERENCE;
     name == FRAME_REASON
         && used == "anchored_source"
-        && head == was_head
-        && anchor_paths(args)
-            .into_iter()
-            .any(|path| was_reason == format!("[Errno 2] {reason}: '<root>/{path}'"))
+        && *result == refused(recorded)
+        && *differs == refused(own)
 }
 
 fn rows() -> Vec<Row> {
@@ -819,7 +797,7 @@ fn each_row_gives_the_script_s_recorded_result_or_its_stated_difference() {
     for row in &rows {
         if let Some(differs) = row.differs {
             assert!(
-                stated(row.name, row.used, row.args, differs, row.result),
+                stated(row.name, row.used, differs, row.result),
                 "{}",
                 row.name
             );
@@ -1428,22 +1406,15 @@ fn a_seam_outside_its_form_fails_the_case() {
     }
 }
 
-/// Each rejected case has an accepted case whose guard inputs match except for one.
+/// The guard passes the one permitted pair and fails each pair that differs from it in one input.
+/// It fails the pair of `changed` and `denied` as well, whose two refusals keep the permitted
+/// pair's form with another reason in both. A guard that holds the two refusals to each other,
+/// equal up to `does not resolve: ` with the override's reason inside the recorded one, passes
+/// that pair.
 #[test]
 fn a_difference_outside_the_stated_ones_fails_the_guard() {
     let outcome = |key: &str, value: Value| Value::Object(object_of(&[(key, value)]));
     let refused = |sentence: String| outcome("refused", text_value(&sentence));
-    let args = object_of(&[
-        ("owner", text_value("runbook demo")),
-        ("kind", text_value("action")),
-        (
-            "anchors",
-            Value::Array(vec![Value::Array(vec![
-                text_value("crates/x/src/gone.rs"),
-                text_value("pub fn text"),
-            ])]),
-        ),
-    ]);
     let digests = outcome(
         "value",
         Value::Array(vec![text_value(&crate::python::hexdigest(b""))]),
@@ -1458,11 +1429,15 @@ fn a_difference_outside_the_stated_ones_fails_the_guard() {
     let unnumbered = refused(format!("{anchor}{system}: '<root>/crates/x/src/gone.rs'"));
     let reason = refused(format!("{anchor}{system}"));
     let changed = refused(format!("{anchor}Permission denied"));
+    let denied = refused(format!(
+        "{anchor}[Errno 2] Permission denied: '<root>/crates/x/src/gone.rs'"
+    ));
     let other = refused(format!("{}{system}", anchor.replace("demo", "other")));
     type Arms<'a> = &'a [(&'a Value, &'a Value, bool)];
     let reasons: Arms<'_> = &[
         (&reason, &missing, true),
         (&changed, &missing, false),
+        (&changed, &denied, false),
         (&other, &missing, false),
         (&reason, &unnumbered, false),
         (&reason, &digests, false),
@@ -1476,7 +1451,7 @@ fn a_difference_outside_the_stated_ones_fails_the_guard() {
     ] {
         for &(differs, recorded, held) in arms {
             assert_eq!(
-                stated(name, used, &args, differs, recorded),
+                stated(name, used, differs, recorded),
                 held,
                 "{name} {used} {differs:?} {recorded:?}"
             );
@@ -1741,6 +1716,61 @@ fn one_seen_reads_a_file_once_for_an_action_and_a_section_of_another_symbol() {
     }
 }
 
+/// `Seen` keys a read and a resolved anchor by the path's text as written. Two rows spell one
+/// file's path, by its characters and by the escapes of their UTF-8 bytes, and the first resolves
+/// where the second is refused. Held one behind the other under one `Seen`, in either order, the
+/// two spellings read the file twice and each row gives its own recorded outcome. The control
+/// repeats one spelling, which reads the file once. A `Seen` keyed by the resolved file, or by the
+/// path's text with its escapes decoded, reads the file once for the two spellings and resolves
+/// the second spelling where the first resolved.
+#[test]
+fn one_seen_reads_and_judges_a_file_once_for_each_spelling_of_its_path() {
+    let rows = rows();
+    let written = named(
+        &rows,
+        "a Rust source whose name is no ASCII and that a mod line declares resolves",
+    );
+    let escaped = named(
+        &rows,
+        "a Rust source a mod line declares, its name spelled by escapes of its bytes",
+    );
+    let spelling = |row: &Row| match items(row.args, "anchors") {
+        [Value::Array(anchor)] => match anchor.first() {
+            Some(Value::String(path)) => path.clone(),
+            other => panic!("{}: an anchor's path is a text, not {other:?}", row.name),
+        },
+        other => panic!("{}: one anchor, not {other:?}", row.name),
+    };
+    assert_ne!(spelling(written), spelling(escaped));
+    let file = spelling(written).to_os().expect("the path has an encoding");
+    assert_eq!(spelling(escaped).to_os().as_ref(), Some(&file));
+    let planted = planted(written);
+    for (held, reads) in [
+        ([written, escaped], 2),
+        ([escaped, written], 2),
+        ([written, written], 1),
+        ([escaped, escaped], 1),
+    ] {
+        let seam = Seam {
+            source: Some(planted.root.join(&file)),
+            ..Seam::new(None, &planted.root)
+        };
+        let mut sources = built(&planted.root, &planted.tools);
+        let mut seen = Seen::default();
+        for row in held {
+            let got = evaluated_with(row, &planted.root, &mut sources, &mut seen, Some(&seam));
+            holds(row, &planted.root, &got);
+        }
+        assert_eq!(
+            seam.reads.get(),
+            reads,
+            "{} then {}",
+            held[0].name,
+            held[1].name
+        );
+    }
+}
+
 /// Each list of line numbers that a recorded row of `check_sections` gives is in ascending order,
 /// the order in which [`bound_sources`] searches a source's lines. The case that runs every row
 /// compares the library's lists with these place by place.
@@ -1876,6 +1906,45 @@ fn the_lister_stand_in_reads_a_name_outside_ascii_under_posixly_correct() {
             .with_cargo(planted.tools.cargo.clone());
         let (got, _) = evaluated(row, &planted.root, &mut sources);
         holds(row, &planted.root, &got);
+    }
+}
+
+/// The lister stand-in lists an item under its complete name. The source's one item is
+/// `pub fn load_v2`, so the anchor on that name resolves and the anchors on `pub fn load` and
+/// `pub fn load_v` are refused. A stand-in that reads a name as ASCII letters lists the item as
+/// `pub fn load`, and one that reads letters and underscores lists it as `pub fn load_v`: under
+/// either, a shorter name resolves and the whole name is refused.
+#[test]
+fn the_lister_stand_in_reads_an_item_s_name_through_its_underscores_and_digits() {
+    let planted = base_planted();
+    let path = "crates/x/src/store.rs";
+    let source = b"pub fn load_v2() {}\n";
+    fs::write(planted.root.join(path), source).expect("the source is written");
+    let owner = Text::from("runbook demo");
+    let anchor = |symbol: &str| {
+        anchored_source(
+            &owner,
+            "action",
+            &text_value(path),
+            &text_value(symbol),
+            &mut Seen::default(),
+            &mut built(&planted.root, &planted.tools),
+        )
+    };
+    let data = anchor("pub fn load_v2").expect("the whole name resolves");
+    assert_eq!(&*data, source.as_slice());
+    for cut in ["pub fn load", "pub fn load_v"] {
+        let refusal = anchor(cut).expect_err("the source declares the whole name alone");
+        assert_eq!(refusal.kind(), Kind::Refused, "{cut}");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!(
+                "malformed runbook index: runbook demo is STALE: its action anchor {path} '{cut}' \
+                 does not resolve as production code: {path} declares no '{cut}' outside \
+                 docstrings and test items"
+            ),
+            "{cut}"
+        );
     }
 }
 

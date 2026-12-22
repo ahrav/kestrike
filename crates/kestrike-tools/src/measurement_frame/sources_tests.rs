@@ -673,7 +673,9 @@ fn a_given_target_that_encodes_to_no_path_is_a_problem_of_the_read() {
 /// The built tool makes its sources with `checkout_sources`. An anchor on a Python file is refused
 /// there with one fixed sentence, and the stand-in named `python3` that leads the given `PATH` is
 /// not started. A tool that looked `python3` up on that `PATH` would start the stand-in, take its
-/// reply and find the anchor valid.
+/// reply and find the anchor valid. The case then starts the stand-in's own file under the name
+/// `spy` and reads its line in the log: a stand-in that wrote its start to no file the case reads
+/// would leave the log empty there too.
 #[test]
 fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
     let scratch = Scratch::new("sources");
@@ -690,6 +692,8 @@ fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
             crate::measurement_frame::test_support::shell_word(&log)
         ),
     );
+    let spy = bin.join("spy");
+    fs::hard_link(bin.join("python3"), &spy).expect("the stand-in takes a second name");
     let mut given = environ();
     crate::environ::set(&mut given, "PATH", bin.into_os_string());
     let mut sources =
@@ -740,6 +744,12 @@ fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
         );
     }
     assert_eq!(starts(&log), Vec::<String>::new());
+    let ran = std::process::Command::new(&spy)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the stand-in starts under its second name");
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(starts(&log), ["python3"]);
 }
 
 /// A producer and a campaign anchor on a path that ends in `.py` each get the one sentence: for a

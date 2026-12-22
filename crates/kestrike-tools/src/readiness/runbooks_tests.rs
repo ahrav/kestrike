@@ -13,6 +13,7 @@ use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, starts};
 use crate::paths::tests::Scratch;
+use crate::python;
 use crate::readiness::documents_support::{self, text_of};
 use crate::readiness::sources::tests::{ModuleStandIns, built, module_stand_ins, respelled};
 use crate::readiness::{
@@ -320,14 +321,25 @@ pub(crate) fn checked_index(
         None => check_alarms(&ctx)?,
     };
     let record = object(row.args.get("record"), row.name);
-    let (statuses, cross_check, open) = check_runbooks(record, &ctx, alarms.as_ref(), sources)?;
+    let checked = check_runbooks(record, &ctx, alarms.as_ref(), sources)?;
+    valued(row, alarms.as_ref(), checked)
+}
+
+/// `valued` puts what a runbook check of `row` returned into the form the rows record: the
+/// statuses, the cross-check's state and the runbooks gate's reasons of `checked`, and the reasons
+/// of `monitors` over `alarms`.
+fn valued(
+    row: &Row,
+    alarms: Option<&Object>,
+    (statuses, cross_check, open): (Object, Text, Object),
+) -> Result<Value, Refusal> {
     assert_eq!(
         open.len(),
         1,
         "{}: the reasons stand under one gate",
         row.name
     );
-    let reasons = monitors(alarms.as_ref())?;
+    let reasons = monitors(alarms)?;
     let mut got = Object::new();
     got.insert("statuses", Value::Object(statuses));
     got.insert("cross_check", Value::String(cross_check));
@@ -534,9 +546,11 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
         "a_source_a_readme_section_cites_is_anchored_in_the_sections_list_and_bound_by_a_linking_entry 1",
     );
     holds(placed, &ran(placed, Some(&planted)));
+    // The log is cumulative, so the placement is held to the starts it adds to the first arm's.
     let placing = starts(&planted.tools.log);
+    let added = &placing[logged.len()..];
     for tool in ["cargo", "lister"] {
-        assert!(placing.iter().any(|start| start == tool), "{placing:?}");
+        assert!(added.iter().any(|start| start == tool), "{added:?}");
     }
 }
 
@@ -1129,6 +1143,35 @@ fn the_index_case_s_pin_arm_is_refused_by_the_pins_check_beside_its_first_call()
     );
 }
 
+/// The one row whose pin covers other bytes than its own index's: the index case's second call
+/// keeps the first call's pin over a changed index.
+const MOVED_PIN: &str = "the_index_is_judged_from_the_bytes_its_pin_covers 2";
+
+/// Each row that holds an index's text and a pin of it holds the SHA-256 of that text as the pin,
+/// but the row [`MOVED_PIN`]. The runbook check reads the index from the row's files and compares
+/// no pin, so each row passes it with a pin of other bytes, as one that a change of the index's
+/// text left behind.
+#[test]
+fn each_row_s_pin_is_the_digest_of_its_index_but_the_moved_pin_s() {
+    let rows = rows();
+    let pinned: Vec<(&str, Vec<u8>, &str)> = rows
+        .iter()
+        .filter_map(|row| {
+            let index = object(Some(row.args.get("files")?), row.name).get("runbooks_sha256")?;
+            let pins = object(Some(row.args.get("record")?), row.name).get("pins")?;
+            let pin = text_of(object(Some(pins), row.name).get("runbooks_sha256"))?;
+            Some((row.name, bytes_of(index, row.name)?, pin))
+        })
+        .collect();
+    assert_eq!(pinned.len(), 240, "the rows of an index and its pin");
+    let moved: Vec<&str> = pinned
+        .iter()
+        .filter(|(_, index, pin)| python::hexdigest(index) != *pin)
+        .map(|(name, ..)| *name)
+        .collect();
+    assert_eq!(moved, [MOVED_PIN]);
+}
+
 /// `counted` runs the runbook check of `row` over `planted` with a README reader and a sections
 /// check that count their calls, and returns the outcome with both counts.
 fn counted(row: &Row, planted: &Planted) -> (Result<(), Refusal>, usize, usize) {
@@ -1234,11 +1277,65 @@ fn the_absent_index_case_s_pin_is_refused_by_the_pins_check_beside_a_null_pin() 
     }
 }
 
+/// Two entries of one index anchor one declaration, and each links the README. The README's reader
+/// here, which the check calls behind the first entry's actions, gates the anchored source out of
+/// a production build in the line of its parent that declares it. The second entry's action takes
+/// the anchor the first resolved, so the check returns what the row records, with both entries
+/// verified. A second check, whose `Seen` is its own, walks the changed parent and refuses the
+/// first entry's anchor as test code. A check that kept one read of the source's bytes and resolved
+/// the anchor again for each entry would refuse the second entry in the first check.
+#[test]
+fn the_entries_of_one_check_resolve_one_anchor_once() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a second entry that links the README reads the kept sections list",
+    );
+    let planted = planted();
+    laid(&planted, row);
+    let ctx = context(row, &planted.root);
+    let mut sources = built(&planted.root, &planted.tools);
+    let parent = planted.root.join("crates/kestrike/src/lib.rs");
+    let mut reads = 0;
+    let got = check_alarms(&ctx).and_then(|alarms| {
+        let checked = runbooks_with(
+            object(row.args.get("record"), row.name),
+            &ctx,
+            alarms.as_ref(),
+            &mut sources,
+            || {
+                reads += 1;
+                let declared = fs::read_to_string(&parent).expect("the parent reads");
+                let gated = declared.replacen("\nmod config;\n", "\n#[cfg(test)] mod config;\n", 1);
+                assert_ne!(gated, declared, "the parent declares the module");
+                fs::write(&parent, gated).expect("the parent is rewritten");
+                readme_text(&ctx.root, INPUT_LIMIT)
+            },
+            check_sections,
+        )?;
+        valued(row, alarms.as_ref(), checked)
+    });
+    assert_eq!(reads, 1);
+    holds(row, &got);
+    let refusal = checked_index(row, &planted.root, &mut sources)
+        .expect_err("a second check walks the changed parent");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert_eq!(
+        refusal.sentence(),
+        &Text::from(
+            "malformed runbook index: runbook RB-hold-device is STALE: its action anchor crates/kestrike/src/config.rs 'pub fn load' does not resolve as production code: producer crates/kestrike/src/config.rs is test code"
+        )
+    );
+}
+
 /// The entry's action and a listed section anchor one declaration of one source. The README's reader
 /// here rewrites that source before it reads the README, which the check reads behind the entry's
 /// actions, so the bytes on disk no longer declare the symbol when the sections are checked. Handed
-/// the `Seen` of the entries, the sections check takes the anchor the action resolved and the check
-/// passes. Handed a fresh `Seen`, it reads the source again and refuses the section's anchor.
+/// the `Seen` of the entries, the sections check takes the anchor the action resolved, and the check
+/// returns the statuses and the reasons the row records. Handed a fresh `Seen`, it reads the source
+/// again and refuses the section's anchor. A check whose kept anchor gave the source's bytes as they
+/// stand at its later use would return too, with the rehearsed entry read `STALE` by the digest over
+/// the rewritten source.
 #[test]
 fn the_sections_check_resolves_an_entry_s_source_through_the_entries_seen() {
     let rows = rows();
@@ -1254,7 +1351,7 @@ fn the_sections_check_resolves_an_entry_s_source_through_the_entries_seen() {
             let ctx = context(row, &planted.root);
             let mut sources = built(&planted.root, &planted.tools);
             let got = check_alarms(&ctx).and_then(|alarms| {
-                runbooks_with(
+                let checked = runbooks_with(
                     object(row.args.get("record"), row.name),
                     &ctx,
                     alarms.as_ref(),
@@ -1271,10 +1368,11 @@ fn the_sections_check_resolves_an_entry_s_source_through_the_entries_seen() {
                             check_sections(listed, text, &mut Seen::default(), sources)
                         }
                     },
-                )
+                )?;
+                valued(row, alarms.as_ref(), checked)
             });
             if shared {
-                assert!(got.is_ok(), "{name}: {got:?}");
+                holds(row, &got);
             } else {
                 let refusal = got.expect_err("a fresh Seen reads the rewritten source");
                 assert!(
