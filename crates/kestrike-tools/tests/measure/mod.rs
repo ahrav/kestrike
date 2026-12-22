@@ -1158,7 +1158,7 @@ fn rooted(text: &str) -> Result<(), String> {
                 "{kind} names the root {path:?}, which is no path of plain names"
             )));
         }
-        if parts[0].eq_ignore_ascii_case("src") && (kind, path) != ("bin", "src/main.rs") {
+        if parts[0].to_uppercase() == "SRC" && (kind, path) != ("bin", "src/main.rs") {
             return Err(refusal(format!("{kind} names the root {path:?} under src")));
         }
     }
@@ -2475,6 +2475,10 @@ fn the_manifest_names_no_crate_root_under_src_beside_lib_rs_and_main_rs() {
             "test names the root \"SRC/alt.rs\" under src",
         ),
         (
+            format!("{named}[[test]]\nname = \"probe\"\npath = \"\u{17f}rc/alt.rs\"\n"),
+            "test names the root \"\u{17f}rc/alt.rs\" under src",
+        ),
+        (
             format!("{named}[[bench]]\nname = \"probe\"\npath = \"benches/../src/alt.rs\"\n"),
             "bench names the root \"benches/../src/alt.rs\", which is no path of plain names",
         ),
@@ -2709,7 +2713,7 @@ fn macro_use_in(package: &Path) -> Result<usize, String> {
         let named = |name: String| {
             [LIB, MAIN, TOOLS]
                 .iter()
-                .any(|parent| parent.eq_ignore_ascii_case(&name))
+                .any(|parent| parent.to_uppercase() == name.to_uppercase())
         };
         walked_name(package, path).is_ok_and(named)
     };
@@ -2980,6 +2984,7 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     let folded_parents = [
         ("src/tools", "mod.RS", parent),
         ("src/Tools", "Mod.rs", parent),
+        ("src/tools", "mod.r\u{17f}", parent),
         ("src", "LIB.rs", "#[path = \"helpers.inc\"]\nmod helpers;\n"),
         (
             "src",
@@ -3069,6 +3074,7 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     let through_parents = [
         "src/tools/mod.RS",
         "src/Tools/Mod.rs",
+        "src/tools/mod.r\u{17f}",
         "src/LIB.rs",
         "src/main.rs",
     ]
