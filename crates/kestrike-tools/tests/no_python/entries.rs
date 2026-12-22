@@ -1110,6 +1110,30 @@ fn a_starting_line_added_together_with_its_row_fails_the_hosted_step() {
     );
 }
 
+/// A gained row shows its line within the bound of a fault's line and counts the bytes it
+/// leaves out. The line here is `python3 ` and 5,000 letters, 5,008 bytes, of which the fault
+/// shows the first 4,096 and counts 912 left out; the expected line is written by hand. A
+/// writer that shows a gained row whole writes every letter.
+#[test]
+fn a_gained_row_shows_its_line_within_the_bound_and_counts_the_bytes_it_leaves_out() {
+    let repo = passing("no-python-range-long-row");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let line = format!("python3 {}", "x".repeat(5_000));
+    let lane = fs::read_to_string(repo.repo.join(LANE)).expect("the lane script reads");
+    added(&repo, LANE, &format!("{lane}{line}\n"));
+    added(&repo, LEFT_PATH, &with_row(LANE, &line));
+    let tip = repo.commit(NOTHING);
+    let fault = format!(
+        "scripts/rust-lane.sh: the port list holds a row that the first parent's list lacks: \
+         python3 {} [912 more bytes]",
+        "x".repeat(4_088)
+    );
+    assert_eq!(
+        read(step(&repo, &base)),
+        (Some(1), String::new(), lines(&tip, &[&fault]))
+    );
+}
+
 #[test]
 fn a_range_that_only_removes_rows_passes_the_hosted_step_commit_by_commit() {
     let repo = passing("no-python-range-port");
@@ -1219,4 +1243,29 @@ fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
     );
     let kept = repo.commit(&[("tools/moved.sh", "echo done\n")]);
     assert_eq!(read(step(&repo, &moved)), passed(&kept));
+}
+
+/// The range check reads a commit's first parent for the comparison alone, its port list and
+/// its shell files. The parent here holds a Rust source of 4,000,014 pieces, more than the
+/// limit on one source holds, so the tool has no verdict on it; the commit of the range deletes
+/// that source. The hosted step passes the commit, as the tool on that commit alone does. A
+/// range check that reads the parent as it reads a commit of the range ends with the parent's
+/// refusal and keeps the clean commit from its verdict.
+#[test]
+fn a_first_parent_whose_rust_source_passes_a_limit_keeps_no_commit_from_its_verdict() {
+    let repo = passing("no-python-range-parent");
+    let start = "fn run() {\n    Command::new(\"python3\");\n}\n";
+    added(
+        &repo,
+        "src/wide.rs",
+        &format!("{start}{}\n", ";".repeat(4_000_000)),
+    );
+    let parent = repo.commit(NOTHING);
+    let refusal =
+        "src/wide.rs: the pieces of the Rust source and the lists read from them take more";
+    no_verdict(&repo, &["--commit", &parent], "", refusal);
+    repo.git(&["rm", "-q", "--", "src/wide.rs"]);
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(read(step(&repo, &parent)), passed(&tip));
 }
