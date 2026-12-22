@@ -68,6 +68,7 @@ fn run(debug_assertions: bool, requests: Vec<Request>) -> Run {
             begin_us,
             end_us,
             in_flight: 1,
+            counters: None,
         })
         .to_vec(),
         requests,
