@@ -19,7 +19,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::rule::{
-    Finding, SCRATCH, SHOWN, Spent, bounded, faults_within, listed, scanned, shells, shown, source,
+    Finding, LISTED, SCRATCH, SHOWN, Spent, bounded, faults_within, kept, listed, scanned, shells,
+    shown, source,
 };
 
 /// The port list's path from the top of a tree.
@@ -647,7 +648,7 @@ fn replied(
             false => shells(path, first, &mut room),
         };
         let found = found.map_err(|spent| match spent {
-            Spent::Room => {
+            Spent::Room | Spent::Listed => {
                 format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
             }
             Spent::Scratch => format!(
@@ -831,57 +832,78 @@ fn batched(
 }
 
 /// `rows` returns the port-list rows from `held`'s tree, or `Ok(None)` if [`LEFT_PATH`] is absent.
+/// It charges the rows to `spare`, the room of the lists read from port lists, [`LISTED`] for
+/// a tree.
 ///
 /// # Errors
 ///
 /// `rows` returns an error naming [`LEFT_PATH`] if the port list contains invalid UTF-8 or
-/// [`listed`] rejects its text.
-pub fn rows(held: &Held) -> Result<Option<Vec<(String, String)>>, String> {
+/// [`listed`] rejects its text, and [`full`] where `spare` does not hold the rows.
+pub fn rows(held: &Held, spare: &mut usize) -> Result<Option<Vec<(String, String)>>, String> {
     let Some(source) = &held.list else {
         return Ok(None);
     };
     std::str::from_utf8(source)
         .ok()
-        .and_then(listed)
+        .and_then(|source| listed(source, spare))
+        .ok_or_else(|| format!("{LEFT_PATH}: the port list has another form than the rule reads"))?
         .map(Some)
-        .ok_or_else(|| format!("{LEFT_PATH}: the port list has another form than the rule reads"))
+        .map_err(full)
 }
 
-/// `full` is the refusal of a run whose fault lines take more than [`FOUND`] bytes.
-pub fn full(_: Spent) -> String {
-    format!("the faults of the trees read take more than the {FOUND} bytes the rule holds")
+/// `full` is the refusal of a run for the room that `spent` names: the fault lines of the run
+/// take more than [`FOUND`] bytes, or the lists read from port lists for one tree take more
+/// than [`LISTED`].
+pub fn full(spent: Spent) -> String {
+    match spent {
+        Spent::Listed => format!(
+            "the rows read from port lists for one tree and the lists made of them take more \
+             than the {LISTED} bytes the rule holds, or the memory for them is refused"
+        ),
+        Spent::Room | Spent::Scratch => {
+            format!("the faults of the trees read take more than the {FOUND} bytes the rule holds")
+        }
+    }
 }
 
 /// `verdict` returns one line per fault in `held`'s tree using the caller-supplied port-list
-/// `rows`, and charges each line to `room`, the room of the fault lines that the run holds.
+/// `rows`, and charges each line to `room`, the room of the fault lines that the run holds. The
+/// view of the rows and the count that [`faults_within`] makes of them are charged to `spare`,
+/// the room of the lists read from port lists.
 ///
 /// # Errors
 ///
-/// `verdict` returns [`full`] where `room` does not hold the lines.
+/// `verdict` returns [`full`] where `room` does not hold the lines and where `spare` does not
+/// hold the view and the count.
 pub fn verdict(
     held: &Held,
     rows: &[(String, String)],
+    spare: &mut usize,
     room: &mut u64,
 ) -> Result<Vec<String>, String> {
-    let rows: Vec<(&str, &str)> = rows
-        .iter()
-        .map(|(path, line)| (path.as_str(), line.as_str()))
-        .collect();
-    faults_within(&held.found, &rows, SHOWN, room).map_err(full)
+    let mut view: Vec<(&str, &str)> = Vec::new();
+    for (path, line) in rows {
+        kept(&mut view, (path.as_str(), line.as_str()), spare)
+            .ok_or_else(|| full(Spent::Listed))?;
+    }
+    faults_within(&held.found, &view, SHOWN, spare, room).map_err(full)
 }
 
 /// `judged` returns the faults of `tree` by the rule, one line each, and no line for a tree
-/// that passes. The port list is the one the tree holds at [`LEFT_PATH`]. The lines are charged
+/// that passes. The port list is the one the tree holds at [`LEFT_PATH`], and the lists read from
+/// it are charged to a room of [`LISTED`] bytes. The lines are charged
 /// to `room`, which a run sets to [`FOUND`] ahead of its first tree.
 ///
 /// # Errors
 ///
-/// `judged` returns the errors of [`read`] and of [`verdict`], and one sentence where the tree
-/// holds no port list and where its port list has another form than [`listed`] reads.
+/// `judged` returns the errors of [`read`], of [`rows`] and of [`verdict`], and one sentence
+/// where the tree holds no port list.
 pub fn judged(start: Start<'_>, tree: Tree<'_>, room: &mut u64) -> Result<Vec<String>, String> {
     let held = read(start, tree)?;
-    let rows = rows(&held)?.ok_or_else(|| format!("the tree holds no port list at {LEFT_PATH}"))?;
-    verdict(&held, &rows, room)
+    let mut spare = LISTED;
+    let rows = rows(&held, &mut spare)?
+        .ok_or_else(|| format!("the tree holds no port list at {LEFT_PATH}"))?;
+    verdict(&held, &rows, &mut spare, room)
 }
 
 #[cfg(test)]

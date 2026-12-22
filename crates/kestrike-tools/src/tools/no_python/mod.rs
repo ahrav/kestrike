@@ -31,11 +31,11 @@ use std::process::Stdio;
 
 pub use left::LEFT;
 pub use range::{chain, gained, ranged};
-use rule::taken;
 pub use rule::{
     ENDINGS, Finding, Spent, bounded, faults, faults_within, findings, launches, listed, scanned,
     source, starts,
 };
+use rule::{LISTED, taken};
 pub use tree::{
     Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
     output, output_of, output_within, read, read_within, rows, verdict,
@@ -226,7 +226,7 @@ fn verdicts(
         Mode::Commit(rev, Some(base)) => {
             let head = commit(start, "--commit", rev)?;
             let base = commit(start, "--since", base)?;
-            ranged(start, &head, &base, room)
+            ranged(start, &head, &base, LISTED, room)
         }
     }
 }

@@ -1,13 +1,19 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    self, Finding, LEFT, LEFT_PATH, Spent, faults, faults_within, launches, listed, scanned, starts,
+    self, Finding, Held, LEFT, LEFT_PATH, Spent, faults, faults_within, launches, scanned, starts,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
 /// cases, so a cause in the list's place fails the case that meets it.
 fn findings(path: &[u8], held: Option<&[u8]>) -> Vec<Finding> {
     no_python::findings(path, held).expect("the rule holds the pieces of the source")
+}
+
+/// The rows of the port list's text `source`, read into a room that holds every list.
+fn listed(source: &str) -> Option<Vec<(String, String)>> {
+    let read = no_python::listed(source, &mut { usize::MAX })?;
+    Some(read.expect("the room holds the rows"))
 }
 
 #[test]
@@ -1491,11 +1497,14 @@ fn a_fault_shows_a_line_within_its_bound_and_counts_the_bytes_it_leaves_out() {
         "\\t".repeat(16)
     );
     let mut room = u64::MAX;
-    assert_eq!(faults_within(&held, &[], 64, &mut room), Ok(vec![fault]));
+    assert_eq!(
+        faults_within(&held, &[], 64, &mut { usize::MAX }, &mut room),
+        Ok(vec![fault])
+    );
     // A line within the bound is shown whole, as `faults` shows it.
     let short = [launching("crates/a/src/b.rs", code)];
     assert_eq!(
-        faults_within(&short, &[], 64, &mut room),
+        faults_within(&short, &[], 64, &mut { usize::MAX }, &mut room),
         Ok(faults(&short, &[]))
     );
 }
@@ -1525,7 +1534,10 @@ fn a_gained_row_shows_its_path_within_the_bound_and_counts_the_bytes_it_leaves_o
         "b".repeat(4_096)
     );
     let mut room = u64::MAX;
-    assert_eq!(no_python::gained(&list, &[], &mut room), Ok(vec![fault]));
+    assert_eq!(
+        no_python::gained(&list, &[], &mut { usize::MAX }, &mut room),
+        Ok(vec![fault])
+    );
 }
 
 /// The fault lines of a run are charged to one room as they are written: a line takes its
@@ -1546,12 +1558,83 @@ fn the_fault_lines_of_a_run_are_charged_to_its_room() {
     let charge = |line: &str| (line.len() + 3 * size_of::<usize>() + 32) as u64;
     let mut room = charge(lines[0]) + charge(lines[1]);
     assert_eq!(
-        faults_within(&found, &[], 64, &mut room),
+        faults_within(&found, &[], 64, &mut { usize::MAX }, &mut room),
         Ok(lines.map(str::to_owned).to_vec())
     );
     assert_eq!(room, 0);
     let mut room = charge(lines[0]) + charge(lines[1]) - 1;
-    assert_eq!(faults_within(&found, &[], 64, &mut room), Err(Spent::Room));
+    assert_eq!(
+        faults_within(&found, &[], 64, &mut { usize::MAX }, &mut room),
+        Err(Spent::Room)
+    );
+}
+
+/// The line of a tree whose lists read from port lists pass their room, as the tool writes it
+/// behind its name.
+pub(super) const LISTS_FULL: &str = "the rows read from port lists for one tree and the lists \
+                                     made of them take more than the 134217728 bytes the rule \
+                                     holds, or the memory for them is refused";
+
+/// The lists read from a port list are charged to one room ahead of their growth: the rows, the
+/// view that the verdict makes of them and the count of them. The list here holds three rows,
+/// one of them twice, with 38 bytes of paths and lines. Its rows ask once for 32 slots of two
+/// `String`s, three words each, and for each row's two buffers, 32 bytes each for the
+/// allocator's record beside the row's bytes. The view asks once for 32 slots of two `&str`, two
+/// words each, and the count for 32 slots of two slices and a count, five words. A room of those
+/// requests holds the lists to the byte and gives the verdict that the list gives with no room:
+/// the three lines of the tree take the three rows, the row that stands twice among them. With
+/// one byte less the count does not fit, and with one byte less than the rows' own charge the
+/// rows do not: each has no verdict, in the one line that names the bound. A reader that charges
+/// a list to nothing gives the verdict under each of the three rooms and leaves the first as it
+/// was given.
+#[test]
+fn the_lists_read_from_a_port_list_are_charged_to_their_room() {
+    let source = "pub const LEFT: &[(&str, &str)] = &[\n    (\"a.sh\", r#\"python3 x\"#),\n    \
+                  (\"a.sh\", r#\"python3 x\"#),\n    (\"b.sh\", r#\"python y\"#),\n];\n";
+    let found = vec![
+        starting("a.sh", "python3 x"),
+        starting("b.sh", "python y"),
+        starting("a.sh", "python3 x"),
+    ];
+    let list = Some(source.as_bytes().to_vec());
+    let held = Held { found, list };
+    let judged = |mut spare: usize| {
+        let rows = no_python::rows(&held, &mut spare)?.expect("the tree holds a list");
+        let faults = no_python::verdict(&held, &rows, &mut spare, &mut { u64::MAX })?;
+        Ok::<_, String>((faults, spare))
+    };
+    let word = size_of::<usize>();
+    let rows = 32 * 6 * word + 3 * 2 * 32 + 38;
+    let lists = 32 * 4 * word + 32 * 5 * word;
+    assert_eq!(judged(rows + lists), Ok((Vec::new(), 0)));
+    assert_eq!(judged(rows + lists - 1), Err(LISTS_FULL.to_owned()));
+    assert_eq!(judged(rows - 1), Err(LISTS_FULL.to_owned()));
+}
+
+/// The comparison with a first parent counts a row as often as it stands, and its count of the
+/// parent's rows is charged to the room of the lists: one request of 32 slots of two `&str` and
+/// a count, five words. A list that holds a row twice and one other row, against a parent that
+/// holds each once, draws one line, for the second copy, in a room of that request to the byte,
+/// and no result with one byte less. A parent that holds the row twice draws no line from a list
+/// that holds it once, and none from one that holds it twice. The line is written by hand. A
+/// count that merges two equal rows of the parent into a count of one draws a line for the
+/// second copy of the last list, and one that charges nothing gives the line under any room.
+#[test]
+fn a_row_that_stands_twice_counts_twice_against_a_first_parent_within_the_room_of_its_count() {
+    let row = |path: &str, line: &str| (path.to_owned(), line.to_owned());
+    let (twice, other) = (row("a.sh", "python3 x"), row("b.sh", "python y"));
+    let list = [twice.clone(), twice.clone(), other.clone()];
+    let gained = |list: &[(String, String)], parent: &[(String, String)], mut spare: usize| {
+        let faults = no_python::gained(list, parent, &mut spare, &mut { u64::MAX })?;
+        Ok::<_, Spent>((faults, spare))
+    };
+    let count = 32 * 5 * size_of::<usize>();
+    let fault = "a.sh: the port list holds a row that the first parent's list lacks: python3 x";
+    let once = [twice.clone(), other];
+    assert_eq!(gained(&list, &once, count), Ok((vec![fault.to_owned()], 0)));
+    assert_eq!(gained(&list, &once, count - 1), Err(Spent::Listed));
+    assert_eq!(gained(&list[..1], &list, count), Ok((Vec::new(), 0)));
+    assert_eq!(gained(&list, &list, count), Ok((Vec::new(), 0)));
 }
 
 /// The pieces of a source and the lists the reader makes of them are held to one limit in

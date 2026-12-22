@@ -7,13 +7,14 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 use kestrike_tools::tools::no_python::{
-    FOUND, NAME, Tree, WHOLE, output_within, read_within, tips,
+    FOUND, LEFT_PATH, NAME, Tree, WHOLE, output_within, ranged, read_within, tips,
 };
 
 use super::entries::{
     added, answered, built, built_into, lines, no_verdict, passed, passing, read, restored, tool,
     workspaced,
 };
+use super::rule::LISTS_FULL;
 #[cfg(target_pointer_width = "64")]
 use super::rule::dense;
 use crate::pre_push_checks::push::{BINARY, ZERO, finished, fresh, spawn_with_input};
@@ -718,6 +719,68 @@ fn the_findings_of_a_tree_are_held_within_their_bound() {
         "no-python: the findings of the tree take more than the {FOUND} bytes the rule holds\n"
     );
     assert_eq!(read(run), (Some(2), String::new(), sentence));
+}
+
+/// The tool ends on a port list whose rows pass the room of a tree's lists with no verdict in
+/// one line that names the bound. The list here holds 1,048,577 rows of an empty path and an
+/// empty line. On a 64-bit host a row takes a slot of 48 bytes and 64 bytes for its two
+/// buffers. The slots are asked for 32 at first and as many more as the list holds from there,
+/// so 1,048,576 rows stand in as many slots and take 50,331,648 bytes of slots and 67,108,864
+/// of buffers, 117,440,512 of the room's 134,217,728. The next row asks for 1,048,576 slots
+/// more, which passes the room. A reader that charges the rows to nothing ends with the
+/// refusal of the faults of 1,048,577 rows that no line takes, in another line.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_port_list_whose_rows_pass_the_room_of_a_tree_s_lists_has_no_verdict_in_one_line() {
+    let repo = passing("no-python-list-room");
+    let rows = "(\"\",r#\"\"#),".repeat(1_048_577);
+    let list = format!("pub const LEFT: &[(&str, &str)] = &[{rows}];\n");
+    added(&repo, LEFT_PATH, &list);
+    let sentence = format!("no-python: {LISTS_FULL}\n");
+    let run = tool(&repo, &["--staged"], "");
+    assert_eq!(read(run), (Some(2), String::new(), sentence));
+}
+
+/// Under a range the room of a commit's lists holds the rows of its first parent's list beside
+/// its own, whether an earlier turn of the range read them or this turn reads them for the
+/// comparison. The tip here and its first parent hold the scratch tree's list: three rows with
+/// 149 bytes of paths and lines. The rows ask once for 32 slots of two `String`s, three words
+/// each, and for each row's two buffers, 32 bytes each beside the row's bytes; the view of the
+/// verdict asks for 32 slots of four words, and each count for 32 slots of five. The tip needs
+/// its rows, its view and its count, its parent's rows and the count of them: a room of those
+/// five requests gives the range its verdict to the byte, from the commit below the parent,
+/// which holds no list, and from the parent. With one byte less the range has no verdict, and
+/// it has none in a room that holds the tip's own three lists and one byte less than the
+/// parent's rows. The parent's two lines, of the shell files it adds, are written by hand. A
+/// range that charges the rows of a parent it kept from an earlier turn to nothing gives the
+/// first range its verdict in that last room.
+#[test]
+fn a_range_has_no_verdict_where_the_room_of_a_commit_s_lists_does_not_hold_its_first_parent_s() {
+    let repo = passing("no-python-range-room");
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("notes.txt", "m\n")]);
+    let started = Cell::new(0);
+    let start = scripted(&repo, r#"exec git "$@""#, &started);
+    let since = |base: &str, most: usize| ranged(&start, &tip, base, most, &mut { FOUND });
+    let word = size_of::<usize>();
+    let rows = 32 * 6 * word + 3 * 2 * 32 + 149;
+    let (view, count) = (32 * 4 * word, 32 * 5 * word);
+    let (own, both) = (rows + view + count, 2 * rows + view + 2 * count);
+    let shells = [
+        "scripts/rust-lane.sh: the commit adds a shell file",
+        "verification/reach/measure.sh: the commit adds a shell file",
+    ];
+    let passes = (tip.clone(), Vec::new());
+    let kept = vec![
+        (parent.clone(), shells.map(str::to_owned).to_vec()),
+        passes.clone(),
+    ];
+    for (base, judged) in [(&repo.base, kept), (&parent, vec![passes])] {
+        assert_eq!(since(base, both), Ok(judged), "{base}");
+        for most in [both - 1, own + rows - 1] {
+            assert_eq!(since(base, most), Err(LISTS_FULL.to_owned()), "{base}");
+        }
+    }
 }
 
 /// The tool ends on the dense source of the rule's cases with no verdict in one line that

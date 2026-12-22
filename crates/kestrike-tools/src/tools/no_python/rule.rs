@@ -9,7 +9,6 @@
 //! paths, no count.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::io::BufRead;
 
 /// The endings of a Python file's name, compared in any ASCII case.
@@ -278,10 +277,11 @@ fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
 }
 
 /// `kept` puts `item` behind the items of `list`, one of the lists that [`launches`] makes of
-/// a source's pieces. Where the list is full it asks for as many slots more as the list holds,
+/// a source's pieces or one made of a port list's rows. Where the list is full it asks for as
+/// many slots more as the list holds,
 /// 32 at the least, charges their bytes to `room` and reserves them ahead of the item, as
 /// [`pieces`] does for the pieces: a spent room or a refused reserve gives `None`.
-fn kept<T>(list: &mut Vec<T>, item: T, room: &mut usize) -> Option<()> {
+pub fn kept<T>(list: &mut Vec<T>, item: T, room: &mut usize) -> Option<()> {
     if list.len() == list.capacity() {
         let more = list.len().max(32);
         *room = room.checked_sub(more.checked_mul(size_of::<T>())?)?;
@@ -704,7 +704,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
 /// the rule reads it.
 pub const SCRATCH: usize = 1 << 27;
 
-/// Why [`bounded`] gives no findings.
+/// Why [`bounded`] gives no findings, [`faults_within`] no lines and [`listed`] no rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spent {
     /// The findings take more than the room given.
@@ -712,6 +712,9 @@ pub enum Spent {
     /// The pieces of a Rust source and the lists read from them take more than [`SCRATCH`]
     /// bytes, or their memory is refused.
     Scratch,
+    /// The rows of a port list and the lists made of them take more than the room given,
+    /// [`LISTED`] bytes for a tree, or their memory is refused.
+    Listed,
 }
 
 /// `findings` reads the entry at `path`. `held` is the bytes of a regular file and `None` for a
@@ -857,29 +860,69 @@ pub fn taken(bytes: usize, room: &mut u64) -> Result<(), Spent> {
 /// of the paths' bytes. `left` is the port list, [`super::left::LEFT`] for a tree of the
 /// repository: a starting line passes where the list holds a row of its path and its bytes that
 /// no other line of the file has taken, and each row that no line takes is a fault. A fault shows
-/// its path and its line within [`SHOWN`] bytes each. `faults` charges the lines to no room, so
-/// it has no cause to give.
+/// its path and its line within [`SHOWN`] bytes each. `faults` charges the lines and the count of
+/// the list's rows to no room, so it has no cause to give.
 pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
-    let mut room = u64::MAX;
-    faults_within(found, left, SHOWN, &mut room).unwrap_or_default()
+    let (mut spare, mut room) = (usize::MAX, u64::MAX);
+    faults_within(found, left, SHOWN, &mut spare, &mut room).unwrap_or_default()
+}
+
+/// The most bytes that the lists read from port lists take for one tree the rule judges: the
+/// rows of the tree's own list, the view and the count that its verdict makes of them and, under
+/// a range, the rows of its first parent's list and the count made of them.
+pub const LISTED: usize = 1 << 27;
+
+/// `counted` returns each key of `keys` once, in the keys' order, with the count of the times it
+/// stands among them. The list grows through [`kept`], which charges its slots to `spare` ahead
+/// of each growth, and is sorted in place: a spent room or a refused reserve gives `None`.
+pub fn counted<K: Ord>(
+    keys: impl Iterator<Item = K>,
+    spare: &mut usize,
+) -> Option<Vec<(K, usize)>> {
+    let mut counts = Vec::new();
+    for key in keys {
+        kept(&mut counts, (key, 1), spare)?;
+    }
+    counts.sort_unstable();
+    counts.dedup_by(|next, first| {
+        let same = next.0 == first.0;
+        first.1 += usize::from(same);
+        same
+    });
+    Some(counts)
+}
+
+/// `spared` takes one from the count that `counts`, a list of [`counted`], holds for `key`, and
+/// tells whether that count held one.
+pub fn spared<K: Ord>(counts: &mut [(K, usize)], key: &K) -> bool {
+    let held = counts.binary_search_by(|(known, _)| known.cmp(key));
+    held.is_ok_and(|at| {
+        let free = counts[at].1 > 0;
+        counts[at].1 -= usize::from(free);
+        free
+    })
 }
 
 /// `faults_within` is [`faults`] with `most` as the bytes of a path and of a line that a fault
-/// shows, and with `room` as the room of the fault lines that the run holds. A longer path or
+/// shows, with `spare` as the room of the lists read from port lists and with `room` as the room
+/// of the fault lines that the run holds. A longer path or
 /// line is cut while it is written, with the count of the bytes left out behind it. Each line is
 /// charged to `room` as it is written, its bytes and [`LINE`], and [`Spent::Room`] stands for the
-/// lines of a tree that the room does not hold.
+/// lines of a tree that the room does not hold. The count of the rows of `left` is a list of
+/// [`counted`], charged to `spare`, and [`Spent::Listed`] stands for a count that it does not
+/// hold.
 pub fn faults_within(
     found: &[Finding],
     left: &[(&str, &str)],
     most: usize,
+    spare: &mut usize,
     room: &mut u64,
 ) -> Result<Vec<String>, Spent> {
     let shown_line = |line: &[u8]| preview(line, most);
-    let mut rows: BTreeMap<(&[u8], &[u8]), usize> = BTreeMap::new();
-    for (path, line) in left {
-        *rows.entry((path.as_bytes(), line.as_bytes())).or_default() += 1;
-    }
+    let keys = left
+        .iter()
+        .map(|(path, line)| (path.as_bytes(), line.as_bytes()));
+    let mut rows = counted(keys, spare).ok_or(Spent::Listed)?;
     let mut lines = Vec::new();
     for finding in found {
         let (path, fault) = match finding {
@@ -890,12 +933,9 @@ pub fn faults_within(
                 "the file's first line names a Python interpreter".to_owned(),
             ),
             Finding::Starts(path, line) => {
-                match rows.get_mut(&(path.as_slice(), line.as_slice())) {
-                    Some(free) if *free > 0 => {
-                        *free -= 1;
-                        continue;
-                    }
-                    _ => (
+                match spared(&mut rows, &(path.as_slice(), line.as_slice())) {
+                    true => continue,
+                    false => (
                         path,
                         format!("the line starts a Python interpreter: {}", shown_line(line)),
                     ),
@@ -936,14 +976,36 @@ pub fn faults_within(
 /// The text that opens the port list in its source file.
 const OPENS: &str = "pub const LEFT: &[(&str, &str)] = &[";
 
+/// `stored` puts a copy of the row of `path` and `line` behind `rows` through [`kept`]. Each of
+/// the row's two buffers is charged to `spare` with its bytes and [`ALLOCATION`] and reserved
+/// ahead of the copy: a spent room or a refused reserve gives `None`.
+fn stored(
+    rows: &mut Vec<(String, String)>,
+    path: &str,
+    line: &str,
+    spare: &mut usize,
+) -> Option<()> {
+    *spare = spare.checked_sub(path.len() + line.len() + 2 * ALLOCATION)?;
+    let copied = |text: &str| {
+        let mut held = String::new();
+        held.try_reserve_exact(text.len()).ok()?;
+        held.push_str(text);
+        Some(held)
+    };
+    kept(rows, (copied(path)?, copied(line)?), spare)
+}
+
 /// `listed` reads the rows of the port list from `source`, the text of its source file: after
 /// the one [`OPENS`], which opens a line, each row is `(`, the path between double quotes, a comma, the line
 /// between `r#"` and `"#`, an optional comma and `)`, with white space between the pieces.
 /// Commas separate rows. The final comma is optional. `];` ends the list. The parser accepts
 /// only whitespace after `];`. It returns `None` for a
 /// text of any other form, a path that holds a backslash or a line feed and a line that holds
-/// a line feed among them.
-pub fn listed(source: &str) -> Option<Vec<(String, String)>> {
+/// a line feed among them. The rows are charged to `spare`, the room of the lists read from port
+/// lists: each row's slot as [`kept`] asks for it and its two buffers as [`stored`] charges
+/// them. [`Spent::Listed`] stands for the rows of a list that the room does not hold, and no
+/// part of the list beside it.
+pub fn listed(source: &str, spare: &mut usize) -> Option<Result<Vec<(String, String)>, Spent>> {
     let (ahead, mut rest) = source.split_once(OPENS)?;
     // The constant opens a line, so a comment that holds the same words opens no list.
     if rest.contains(OPENS) || !(ahead.is_empty() || ahead.ends_with('\n')) {
@@ -953,7 +1015,7 @@ pub fn listed(source: &str) -> Option<Vec<(String, String)>> {
     loop {
         rest = rest.trim_start();
         if let Some(behind) = rest.strip_prefix("];") {
-            return behind.trim().is_empty().then_some(rows);
+            return behind.trim().is_empty().then_some(Ok(rows));
         }
         rest = rest.strip_prefix('(')?.trim_start();
         let (path, behind) = rest.strip_prefix('"')?.split_once('"')?;
@@ -970,6 +1032,8 @@ pub fn listed(source: &str) -> Option<Vec<(String, String)>> {
         if path.contains(['\\', '\n']) || line.contains('\n') {
             return None;
         }
-        rows.push((path.to_owned(), line.to_owned()));
+        if stored(&mut rows, path, line, spare).is_none() {
+            return Some(Err(Spent::Listed));
+        }
     }
 }
