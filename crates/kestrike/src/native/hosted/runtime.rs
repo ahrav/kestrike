@@ -1177,7 +1177,10 @@ impl Polling {
         }
         let due_us = driver.turn(now_us);
         let mut outstanding = false;
-        for slot in &mut self.driven[..self.mark] {
+        let below = &mut self.driven[..self.mark];
+        #[cfg(test)]
+        shell.walked(below.len());
+        for slot in below {
             let Some(driven) = slot else { continue };
             let started = driven.started;
             #[cfg(test)]
@@ -1206,8 +1209,6 @@ impl Polling {
                 outstanding = true;
             }
         }
-        #[cfg(test)]
-        shell.walked(self.mark);
         // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.
         shell.report(driver.counters(), unreturned);
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
