@@ -121,7 +121,12 @@ pub fn check_reviewed(
         .to_str()
         .expect("a name has a UTF-8 form");
     need(tail == steps_tail(steps).as_str(), || {
-        sentence!("the reviewed record names steps other than those the aborted run printed")
+        sentence!(
+            "the reviewed record names steps other than those the aborted run printed: restore \
+             compares the record's steps with the text that run printed behind \"",
+            STEPS_LINE,
+            "\", whose SHA-256 ends injection/abort.json's detail"
+        )
     })?;
     let (aborted, reviewed_at) = (closes(abort, stop)?, number_at(record, "time"));
     need(reviewed_at >= aborted, || {

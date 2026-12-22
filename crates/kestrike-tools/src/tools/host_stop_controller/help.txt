@@ -144,7 +144,8 @@ missing, mismatched or future `--reviewed`, or one inside DIR; and a wrong calle
 `abort.json`, since the abort path writes `abort.json` first. The reviewed record is the operator's {abort_sha256,
 steps, reviewer, time}, kept outside DIR, since the judge admits no file outside its layout: GD-2's restoration steps as
 the aborted run printed them (`steps`, the text whose SHA-256 ends that abort mark's detail, the one text `restore`
-compares it with) were done, at `time`, from the abort's time to restore's start, after the abort whose `abort.json`
+compares it with, as its refusal of other steps says) were done, at `time`, from the abort's time to restore's start,
+after the abort whose `abort.json`
 bytes `abort_sha256` digests. A `restore` of an abort with no `--reviewed` ends its refusal with the form of that
 record,
   {"abort_sha256": "<the SHA-256 of abort.json's bytes>", "steps": <the catalog's steps as a JSON string>,

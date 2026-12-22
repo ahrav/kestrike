@@ -130,7 +130,9 @@ const OTHER: &str =
 const UNPINNED: &str = "injection/abort.json's detail does not end with the digest of the restoration steps its run \
                         printed, so no review can be compared with it";
 /// The sentence that refuses a review of other steps.
-const OTHERS: &str = "the reviewed record names steps other than those the aborted run printed";
+const OTHERS: &str = "the reviewed record names steps other than those the aborted run printed: restore compares the \
+                      record's steps with the text that run printed behind \"GD-2's restoration steps: \", whose \
+                      SHA-256 ends injection/abort.json's detail";
 /// The sentence that refuses a guardrail off its cause.
 const GUARDRAIL: &str = "injection/abort.json names a guardrail without cause guardrail, or none with it, which the \
                          judge refuses";
