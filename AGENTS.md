@@ -117,25 +117,14 @@ Beside the section, three rules hold:
   the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
   `bash scripts/tool.sh select-tests check` and
   `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
-  not exercise these contracts. The obligation catalog,
-  `verification/obligations.json`, stands in one form: its records in the byte
-  order of their ids, each member and each item on a line of its own with two
-  spaces a level, a record's members in the order the record holds them, each
-  code point above U+007E as an escape, and one final line feed. It holds
-  texts, lists, maps, `true`, `false` and `null`, and no number. After a
+  not exercise these contracts.
+  Read
+  [The test inventory and the obligation catalog](docs/agents/ci.md#the-test-inventory-and-the-obligation-catalog)
+  before you edit the catalog, before you repair one that `check` refuses,
+  and when `check` refuses another change.
+  After a
   change to the catalog, or a merge that touched it, run `check` on the
-  changed file first. `check` holds the order and the layout byte for byte:
-  it names the first record out of order or the first line that differs, and
-  its refusal prints one line of `jq`,
-  `LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json`.
-  Run that line only where the refusal of that same file prints it: write its
-  output into a separate new file that takes the catalog's place once `jq` has
-  exited 0, never onto its own input and with no option that sorts keys, and
-  run `check` again behind the replacement. Where `check` refuses a value
-  with no line (a member that a record holds twice, a number, or a lone
-  surrogate), repair it by hand in the changed text and run no `jq` on it:
-  `jq` keeps the last of two members of one name and exits 0. Beyond such a
-  repair, lay no part of the file out by hand.
+  changed file first.
   Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover`, `host` or `net` that defines its own
@@ -143,21 +132,7 @@ Beside the section, three rules hold:
   file between the `mod.rs` of one of those four and such a module, or to
   a line of `scripts/rust-lane.sh` or a string of
   `crates/kestrike-tools/src/quint_check/keyops.rs` that names a test of
-  `storage` or a path of `host`. `check` holds each such case under `storage::` to the
-  library's test target, holds the modules of `storage`, of `failover`, of `host` and of the
-  three trees of `cell_unit` below `storage/device/spdk/hardware_tests/`
-  that define their own `unit_test!` to its lists of them, holds `host` to
-  `failover_unit` by the one `unit_test!` of its `mod.rs`, with no module
-  that defines its own, refuses a name of `storage` that `storage_unit` or
-  `cell_unit` builds and each path of `host` in a line of the lane script outside its
-  comment (a documentation case's filter behind `--doc` and a counted entry of
-  the lane's list of documentation cases are read as none) and in a string of
-  the keyops driver, and requires in
-  the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
-  each test of that target a `workspace` record cites; the pre-push hook
-  starts it for a change at or under
-  `crates/kestrike-tools/src/quint_check/`, the keyops driver's directory,
-  and for none of the other changes.
+  `storage` or a path of `host`.
   `check` and `admit` run on Linux alone: from another host,
   run them on a Linux host before the push. `check` runs the selector's rules and none of
   its library's cases, which compare the inventory with the sources: after a
