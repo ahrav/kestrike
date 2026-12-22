@@ -11,6 +11,7 @@
 //! only the standard library, so the build script of the package `no-python` compiles this
 //! file as the tool does.
 
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ExitStatus};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -785,29 +786,44 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// - The batch's reply for an id departs from that blob's header and bytes.
 /// - The batch writes a byte after its last reply.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {
-    held_of(start, tree, limit, true)
+    let listed = entered_within(start, tree, limit)?;
+    batched(start, listed, limit, true)
 }
 
 /// `compared` reads of `tree` what the range check compares of a commit's first parent: the
 /// port-list bytes, where the tree holds [`LEFT_PATH`], and the `Finding::Shell` of each
-/// entry. It holds no file whole but the port list and scans no Rust source: of a regular file
-/// it takes the first line where the file opens with `#!`, and the first two bytes otherwise.
+/// entry at a path of `shells`, the paths of the commit's shell files. It lists the whole tree
+/// and asks Git for no other file. A path that ends in `.sh` tells a shell file by itself, so
+/// no byte of that file is read; of a regular file at another path of `shells` it takes the
+/// first line where the file opens with `#!`, and the first two bytes otherwise. It holds no
+/// file whole but the port list and scans no Rust source.
 ///
 /// # Errors
 ///
 /// `compared` returns an error in each case that [`read_within`] lists, with [`STALL`] as
-/// `limit`, where the whole file is the port list alone.
-pub fn compared(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
-    held_of(start, tree, STALL, false)
-}
-
-fn held_of(
+/// `limit`, where the whole file is the port list alone and a first line is one of a file at a
+/// path of `shells`.
+pub fn compared(
     start: Start<'_>,
     tree: Tree<'_>,
+    shells: &BTreeSet<Vec<u8>>,
+) -> Result<Held, String> {
+    let mut listed = entered_within(start, tree, STALL)?;
+    listed.retain(|(path, _)| path == LEFT_PATH.as_bytes() || shells.contains(path));
+    for (path, id) in &mut listed {
+        if path.ends_with(b".sh") {
+            *id = None;
+        }
+    }
+    batched(start, listed, STALL, false)
+}
+
+fn batched(
+    start: Start<'_>,
+    listed: Vec<Entry>,
     limit: Duration,
     judged: bool,
 ) -> Result<Held, String> {
-    let listed = entered_within(start, tree, limit)?;
     let child =
         start(&["cat-file", "--batch"], true).map_err(|error| format!("{BATCH}: {error}"))?;
     let mut git = Git { child, stop: None };

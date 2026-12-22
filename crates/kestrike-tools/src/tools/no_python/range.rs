@@ -4,9 +4,10 @@
 //! list of the commit's first parent lacks. When the first parent has a port list, a passing
 //! commit preserves or reduces each row's count. `ranged` also reports each shell path the
 //! commit adds relative to its first parent. A commit that has no parent gets the tree check
-//! alone. A first parent that the chain does not hold is read for the comparison alone, its
-//! port list and its shell files: its tree gets no verdict, so no Rust source of it is scanned
-//! and no limit of the rule's reader binds it.
+//! alone. A first parent that the chain does not hold is read for the comparison alone: its
+//! port list, and of each path that is a shell file in the commit whether the parent holds a
+//! shell file there. Its tree gets no verdict, so no Rust source of it is scanned and no file
+//! of it that the comparison does not read binds the range.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -146,7 +147,10 @@ pub fn ranged(
         let mut faults = verdict(&held, list, room)?;
         let before = match (parent, below.take()) {
             (Some(parent), Some((id, tree))) if id == parent => Some(tree),
-            (Some(parent), _) => Some(kept(&compared(start, Tree::Commit(&parent))?)?),
+            (Some(parent), _) => {
+                let parent = Tree::Commit(&parent);
+                Some(kept(&compared(start, parent, &now.shells)?)?)
+            }
             (None, _) => None,
         };
         if let Some(before) = before {

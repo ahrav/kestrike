@@ -258,6 +258,35 @@ fn a_whole_file_and_a_first_line_larger_than_the_bound_have_no_verdict() {
     no_verdict(&repo, &["--staged"], "", &whole);
 }
 
+/// The range check asks of a first parent that the range does not hold only what it compares:
+/// the port list, and whether each shell file of the commit is one in the parent. The parent
+/// here holds two files whose first line passes the bound on one file, so the tool has no
+/// verdict on it. The commit deletes the one and puts a short script in the place of the other,
+/// whose path ends in `.sh` and so tells a shell file with no byte of it read; a script at a
+/// path of another ending stands in both. The range passes the commit, as the tool on that
+/// commit alone does. A range check that reads each file of the parent ends with the refusal
+/// of a first line, and one that asks the parent for its list alone reports the script as a
+/// shell file the commit adds.
+#[test]
+fn a_file_of_a_first_parent_that_the_comparison_does_not_read_keeps_no_commit_from_its_verdict() {
+    let repo = passing("no-python-range-line");
+    repo.git(&["config", "core.bigFileThreshold", "1m"]);
+    let line = filled_to(&repo, b"#!", FILL);
+    repo.stage("100644", &line, b"data/line");
+    repo.stage("100644", &line, b"tools/old.sh");
+    let parent = repo.commit(&[("bin/run", "#!/bin/sh\necho done\n")]);
+    let size = FILL + 2;
+    let first = format!(
+        "data/line: the first line of the file of {size} bytes is larger than the {WHOLE} bytes"
+    );
+    no_verdict(&repo, &["--commit", &parent], "", &first);
+    repo.git(&["rm", "-q", "--cached", "--", "data/line"]);
+    let tip = repo.commit(&[("tools/old.sh", "echo done\n")]);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    let range = tool(&repo, &["--commit", &tip, "--since", &parent], "");
+    assert_eq!(read(range), passed(&tip));
+}
+
 const FLOODING_GIT: &str = r#"#!/bin/sh
 PATH=$STAND_PATH
 export PATH
