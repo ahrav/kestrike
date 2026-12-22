@@ -12,9 +12,11 @@
 //! its seven lines. In the second the limit is fewer bytes than the record holds: the record's write returns
 //! `EFBIG`, and the command exits 3 with no line. In the third both streams are one file: under a limit that
 //! holds the notes ahead of the lines and the lines, the file holds the seven lines whole, and with one open
-//! for each stream the observations stand behind the lines.
+//! for each stream the notes, the lines and the observations stand in turn, also where the child may open
+//! three descriptors more and no further one.
 
 use std::fs;
+use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -486,6 +488,12 @@ fn a_record_past_the_file_size_limit_exits_3_with_no_line() {
 /// standard error holds there, and the observations behind the lines. A command that writes the lines at
 /// standard output's own offset writes them over the notes, and one that writes an observation at standard
 /// error's own offset writes it over the lines.
+///
+/// With one open for each stream and a soft limit of three open descriptors beyond the child's three
+/// streams, the file holds the same three in turn: the tool compares the two streams once, behind its
+/// reads, which takes two of the three, and writes the lines through that pair. A command that compares the
+/// streams once more at the lines' write finds one descriptor free where it asks for two, takes the streams
+/// for two files and writes the lines at standard output's own offset, over the notes, at exit 0.
 #[test]
 fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_behind_them() {
     let scratch = planted();
@@ -503,14 +511,18 @@ fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_
     let (notes, reading) = (notes.concat(), reading.concat());
     let counts = [&out, &notes, &reading].map(|text| text.lines().count());
     assert_eq!(counts, [7, 3, 9], "{err}");
-    let on = |name: &str, [out, err]: [fs::File; 2], limit: Option<u64>| {
+    type Limits = (Option<u64>, Option<libc::c_int>);
+    let on = |name: &str, [out, err]: [fs::File; 2], (bytes, free): Limits| {
         let mut command = lines(&scratch.0, None);
         command
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(err);
-        started(&mut command, libc::SIG_DFL, limit);
+        started(&mut command, libc::SIG_DFL, bytes);
+        if let Some(free) = free {
+            free_descriptors(&mut command, free);
+        }
         waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
         let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
         let status = output.status;
@@ -531,10 +543,41 @@ fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_
         bounded_log,
     ];
     let limit = u64::try_from(notes.len() + out.len()).expect("a length");
-    assert_eq!(on("bounded", both, Some(limit)), format!("{notes}{out}"));
-    let opened = || fs::File::create(scratch.0.join("apart")).expect("the file opens");
     assert_eq!(
-        on("apart", [opened(), opened()], None),
-        format!("{notes}{out}{reading}")
+        on("bounded", both, (Some(limit), None)),
+        format!("{notes}{out}")
     );
+    let opened = |name: &str| {
+        [(); 2].map(|()| fs::File::create(scratch.0.join(name)).expect("the file opens"))
+    };
+    let turned = format!("{notes}{out}{reading}");
+    assert_eq!(on("apart", opened("apart"), (None, None)), turned);
+    assert_eq!(on("few", opened("few"), (None, Some(3))), turned);
+}
+
+/// The child starts with `free` descriptor numbers free below its soft limit on open descriptors, which the
+/// hook sets to 3 and `free`: it asks `FD_CLOEXEC` for each number from 3 up to that limit, so a descriptor
+/// the child inherits there is closed at `exec`, and the child holds its three streams and may open `free`
+/// descriptors more.
+fn free_descriptors(command: &mut Command, free: libc::c_int) {
+    let soft = libc::rlim_t::try_from(3 + free).expect("a count of descriptors");
+    // SAFETY: the hook runs in the forked child ahead of `exec`. It calls `getrlimit`, `fcntl` with integer
+    // arguments and `setrlimit`, each a single system call that takes no lock and allocates nothing, on a
+    // local `rlimit` and on the two numbers it captured, and `last_os_error` where a limit's call fails.
+    unsafe {
+        command.pre_exec(move || {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for descriptor in 3..3 + free {
+                libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            limit.rlim_cur = soft;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
 }

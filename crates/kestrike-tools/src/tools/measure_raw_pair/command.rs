@@ -31,9 +31,10 @@
 //! the lines on standard output; and last, on standard error, its observations, the arrival's form of the
 //! volume's open part and the slot time of the wire's rate parts. An observation so takes no room ahead of a
 //! line where both streams share one bounded file. Where the two are one regular file under an offset each,
-//! [`behind::output`] writes the lines behind what standard error holds and [`Behind`] an observation behind
+//! [`Behind::output`] writes the lines behind what standard error holds and [`Behind`] an observation behind
 //! what standard output holds, so that file holds the sentences ahead, the lines and the observations in
-//! turn.
+//! turn. Both go by one comparison of the two streams, made once behind the run's reads: where it could not
+//! be made, the lines are not written, at exit 3, since they could stand over a sentence.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -42,7 +43,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::allowance::Given;
-use super::behind::{self, Behind};
+use super::behind::Behind;
 use super::raw::{Opened, Which};
 use super::schedule::{self, Schedule};
 use super::{NAME, arrival, derive, plan, record};
@@ -765,9 +766,11 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 /// its error where standard error is a file at its soft file size limit, and the run still returns 2.
 /// Where the block fails as well, `entered` writes nothing and returns 2: a write under the action SIGXFSZ
 /// had at the tool's start could end the run by the signal, and standard error is best effort.
-/// A run that goes on writes its text through [`behind::output`] and its sentences through [`Behind`], so one
-/// regular file that a caller opened once for each stream holds the sentences ahead of the text, the text
-/// and the observations in turn.
+/// A run that goes on writes its text through [`Behind::output`] and its sentences through [`Behind`], so
+/// one regular file that a caller opened once for each stream holds the sentences ahead of the text, the
+/// text and the observations in turn. The two streams are compared once, behind the run's reads and ahead
+/// of its first write, so the comparison's two descriptors are held beside no file the run reads, and the
+/// text's write takes no further descriptor of such a file.
 pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     let mut err = io::stderr();
     if let Err(error) = catch() {
@@ -777,11 +780,10 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
         return 2;
     }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    ran(
-        decided(os, arch, args),
-        behind::output,
-        &mut Behind::new(err),
-    )
+    let decided = decided(os, arch, args);
+    let mut err = Behind::new(err);
+    let out = err.output();
+    ran(decided, out, &mut err)
 }
 
 /// Writes what a run decided and returns its exit status: the sentences ahead go to `err`, then the record
