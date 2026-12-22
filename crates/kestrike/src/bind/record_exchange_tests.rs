@@ -545,7 +545,7 @@ fn a_write_with_no_file_read_reaches_no_exchange_and_takes_the_steps_it_took() {
     use RecordStep::{Create, DirectoryOpen, DirectorySync, FileSync, Link, Rename, Write};
     use std::ffi::OsStr;
     type Form = fn(&Path) -> std::io::Result<()>;
-    let forms: [(&str, bool, Form); 5] = [
+    let forms: [(&str, bool, Form); 6] = [
         ("write_kept", true, |record| {
             Mappings::write_kept(record, WRITTEN).map(drop)
         }),
@@ -555,6 +555,10 @@ fn a_write_with_no_file_read_reaches_no_exchange_and_takes_the_steps_it_took() {
         ("write_bytes_in", true, |record| {
             let held = HeldDirectory::open(record.parent().unwrap())?;
             Mappings::write_bytes_in(&held, OsStr::new("record"), WRITTEN)
+        }),
+        ("write_private_in", true, |record| {
+            let held = HeldDirectory::open(record.parent().unwrap())?;
+            Mappings::write_private_in(&held, OsStr::new("record"), WRITTEN)
         }),
         ("create_bytes", false, |record| {
             Mappings::create_bytes(record, WRITTEN)
