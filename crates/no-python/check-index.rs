@@ -79,5 +79,7 @@ fn judged() -> Result<Vec<String>, String> {
     if tree::output(&start, &["rev-parse", "--show-cdup"])? != b"\n" {
         return Err("the checkout's top directory is not the top of a Git work tree".to_owned());
     }
-    tree::judged(&start, tree::Tree::Staged)
+    // The script reads one tree, so the room of its fault lines is that tree's.
+    let mut room = tree::FOUND;
+    tree::judged(&start, tree::Tree::Staged, &mut room)
 }

@@ -19,6 +19,8 @@ pub(crate) struct Setup {
     host: Fixture,
     root: PathBuf,
     pub(crate) state: PathBuf,
+    /// When present, `stand_in` holds the calling thread's registration of stand-in volatile roots.
+    stand_in: Option<Roots>,
 }
 impl Setup {
     pub(crate) fn new() -> Self {
@@ -35,6 +37,7 @@ impl Setup {
         let state = crate::scratch::own_dir(&states(owner), "state", 0o700);
         super::prepare_state_dir(&state, owner).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let stand_in = stand_in_roots(&state);
         let mut lock = OwnerLock::acquire(&state).unwrap();
         mappings_tests::sample(None)
             .write(&state.join("mappings"))
@@ -50,6 +53,7 @@ impl Setup {
             root,
             state,
             lock,
+            stand_in,
         }
     }
     pub(crate) fn host(&self) -> &super::Host {
@@ -82,6 +86,14 @@ pub(crate) fn states(owner: u32) -> PathBuf {
         .join(".tmp/kestrike-authority-tests");
     super::prepare_state_dir(&states, owner).unwrap();
     states
+}
+pub(crate) fn stand_in_roots(state: &Path) -> Option<Roots> {
+    use std::os::fd::AsFd;
+    let held = fs::File::open(state).unwrap();
+    let kind = super::local_fs::type_of(held.as_fd()).unwrap();
+    let named = super::authority::STAND_IN_ROOTS.with_borrow(Option::is_some);
+    (super::authority::tmpfs_or_ramfs(kind) && !named)
+        .then(|| Roots::named(vec![state.parent().unwrap().join("run")]))
 }
 fn private(path: &Path, bytes: &[u8]) {
     let mut f = OpenOptions::new()
@@ -1154,6 +1166,46 @@ pub(crate) fn owner_records(setup: &Setup) -> super::authority::FreshRecords<'_>
         key: crate::failover::fresh::tests::local_record().pair().key,
         ..fresh_records(setup)
     }
+}
+
+#[test]
+fn a_local_record_written_under_a_umask_that_clears_the_owner_s_write_bit_is_one_its_reader_loads()
+{
+    use crate::failover::restart::LocalSource;
+    super::fixture::in_own_working_directory(|| {
+        let mut setup = owner_setup();
+        let record = crate::failover::fresh::tests::local_record();
+        fs::remove_file(setup.state.join("authority")).unwrap();
+        assert_eq!(
+            setup.lock.local(),
+            Err(crate::failover::restart::Local::Absent),
+            "premise: the state directory holds no record ahead of the write"
+        );
+        // SAFETY: `umask` takes the mask by value and always returns the previous mask.
+        let before = unsafe { libc::umask(0o277) };
+        let plain = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(setup.state.join("plain"))
+            .and_then(|file| file.metadata())
+            .map(|meta| meta.mode() & 0o777);
+        let written = setup.lock.persist_local(&record);
+        // SAFETY: `umask` takes `before` by value and restores the mask in effect before `umask(0o277)`.
+        unsafe { libc::umask(before) };
+        assert_eq!(
+            plain.ok(),
+            Some(0o400),
+            "premise: a plain create of mode 0600 under the umask 0277 takes its mode from the umask"
+        );
+        fs::remove_file(setup.state.join("plain")).unwrap();
+        let mode = fs::metadata(setup.state.join("authority")).map(|meta| meta.mode() & 0o777);
+        assert_eq!(
+            (written, mode.ok(), setup.lock.local()),
+            (Ok(()), Some(0o600), Ok(record)),
+            "(the write, the record's mode, the read)"
+        );
+    });
 }
 
 #[test]
@@ -5358,7 +5410,7 @@ fn a_retention_behind_a_held_directory_of_a_served_or_unread_type_removes_the_lo
 }
 
 /// A stand-in reader's answer: a file system type, or the error number of a failed read.
-type TypeAnswer = Result<super::local_fs::Magic, i32>;
+pub(crate) type TypeAnswer = Result<super::local_fs::Magic, i32>;
 
 thread_local! {
     /// The device and inode of a directory and the answer [`directory_reads`] gives for a descriptor of it.
@@ -5373,6 +5425,27 @@ fn directory_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::
             answer.map_err(std::io::Error::from_raw_os_error)
         }
         _ => super::local_fs::type_of(file),
+    }
+}
+
+/// While `Typed` lives, [`directory_reads`] gives its answer for each descriptor of one directory on the calling
+/// thread, and every other descriptor reads its own type.
+#[must_use]
+pub(crate) struct Typed(std::marker::PhantomData<*const ()>);
+
+impl Typed {
+    pub(crate) fn new(dir: &Path, answer: TypeAnswer) -> Self {
+        let meta = fs::metadata(dir).unwrap();
+        DIRECTORY_TYPE.set(Some(((meta.dev(), meta.ino()), answer)));
+        super::binder::STAND_IN_TYPE.set(Some(directory_reads));
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl Drop for Typed {
+    fn drop(&mut self) {
+        super::binder::STAND_IN_TYPE.set(None);
+        DIRECTORY_TYPE.set(None);
     }
 }
 
@@ -5637,7 +5710,8 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
  {
     use std::os::unix::fs::DirBuilderExt;
     let owner = fs::metadata("/proc/self").unwrap().uid();
-    let elsewhere = Setup::new();
+    let mut elsewhere = Setup::new();
+    drop(elsewhere.stand_in.take());
     let name = elsewhere.state.file_name().unwrap().to_owned();
     let base = PathBuf::from(format!("/run/user/{owner}")).join(&name);
     if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&base) {
@@ -5659,6 +5733,7 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
     let detour = detour(&parent, &aside, elsewhere.state.parent().unwrap());
     let outside = !elsewhere.state.starts_with("/run");
     let checked = lock.check_authority_directory();
+    let walks = detour.swaps.get();
     drop(detour);
     let swapped = parent.is_symlink() || aside.exists();
     let walked = fs::symlink_metadata(&parent).is_ok_and(|meta| meta.is_dir());
@@ -5669,9 +5744,9 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
     fs::remove_dir_all(&base).unwrap();
     assert!(outside, "the premise: the other place is outside /run");
     assert_eq!(
-        (checked, swapped, walked),
-        (Err(AdmissionError::StateDirectory), false, true),
-        "(the check, the ancestor still swapped, the ancestor a directory)"
+        (checked, swapped, walked, walks),
+        (Err(AdmissionError::StateDirectory), false, true, 0),
+        "(the check, the ancestor still swapped, the ancestor a directory, the walks reached ahead of the refusal)"
     );
 }
 
@@ -5725,10 +5800,10 @@ impl Drop for VolatileRoot {
 
 /// Dropping `Roots` clears the calling thread's stand-in volatile roots.
 #[must_use]
-struct Roots(std::marker::PhantomData<*const ()>);
+pub(crate) struct Roots(std::marker::PhantomData<*const ()>);
 
 impl Roots {
-    fn named(roots: Vec<PathBuf>) -> Self {
+    pub(crate) fn named(roots: Vec<PathBuf>) -> Self {
         assert!(
             super::authority::STAND_IN_ROOTS.with_borrow(Option::is_none),
             "a thread names one list of stand-in roots at a time"
@@ -6881,4 +6956,264 @@ fn an_authority_write_over_a_cut_staging_record_answers_durable_write_and_the_op
         "{reached:?}"
     );
     assert_eq!(left, (cut.to_vec(), false), "(the staged bytes, a record)");
+}
+
+/// A reboot that discards a tmpfs or ramfs state directory loses the `authority` record, and a host behind a
+/// committed `E = 0` then fails admission on both the connect and fresh paths. The state directory checks reject
+/// tmpfs and ramfs to prevent that loss.
+#[test]
+fn a_lost_authority_record_behind_a_simulated_e_0_commit_refuses_the_connect_and_the_fresh_path() {
+    let mut setup = Setup::earlier();
+    let (committed, cas, _) = setup.fresh(0);
+    assert_eq!((committed, cas), (Ok(()), vec!["record", "cas"]));
+    assert!(drawn(&local(&setup).unwrap()));
+    setup
+        .prepare()
+        .expect("premise: the connect preparation admits the record the fresh path wrote");
+    fs::remove_file(setup.state.join("authority")).unwrap();
+    assert_eq!(setup.prepare().unwrap_err(), AdmissionError::Record);
+    for attempt in [1, 7] {
+        let (refused, cas, steps) = setup.fresh(attempt);
+        assert_eq!(
+            (refused, cas, steps),
+            (
+                Err(FreshError::Admission(AdmissionError::AttemptConsumed)),
+                vec![],
+                vec![]
+            ),
+            "E = {attempt}"
+        );
+    }
+    assert!(!setup.state.join("authority").exists());
+    assert!(!setup.state.join("authority.tmp").exists());
+}
+
+/// The type override uses the state directory's device and inode so both checks see the same file system type.
+#[test]
+fn both_state_directory_checks_refuse_a_tmpfs_and_a_ramfs_state_directory() {
+    let mut setup = Setup::new();
+    drop(setup.stand_in.take());
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let checked = |answer: TypeAnswer| {
+        let _typed = Typed::new(&setup.state, answer);
+        (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        )
+    };
+    let (admitted, refused) = (
+        (Ok(owner), Ok(owner)),
+        (
+            Err(AdmissionError::StateDirectory),
+            Err(AdmissionError::StateDirectory),
+        ),
+    );
+    assert_eq!(
+        [
+            checked(Ok(libc::XFS_SUPER_MAGIC)),
+            checked(Ok(libc::TMPFS_MAGIC)),
+            checked(Ok(super::authority::RAMFS_MAGIC)),
+            checked(Ok(libc::EXT4_SUPER_MAGIC)),
+        ],
+        [admitted, refused, refused, admitted],
+        "(the path's rule, the held directory's check) with the directory read as XFS, tmpfs, ramfs and ext4"
+    );
+}
+
+#[test]
+fn the_type_rule_refuses_tmpfs_ramfs_and_a_failed_read_and_admits_a_disk_file_system() {
+    let rule = |kind: Result<super::local_fs::Magic, i32>| {
+        super::authority::durable_type(kind.map_err(std::io::Error::from_raw_os_error))
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [
+            rule(Ok(0x0102_1994)),
+            rule(Ok(0x8584_58f6)),
+            rule(Err(libc::EIO)),
+            rule(Ok(0x5846_5342)),
+            rule(Ok(0xef53)),
+        ],
+        [refused, refused, refused, Ok(()), Ok(())],
+        "tmpfs, ramfs, a failed read, XFS and ext4"
+    );
+}
+
+/// The path rule requires the state path to name the checked directory directly when opened.
+#[test]
+fn the_path_rule_refuses_a_state_directory_replaced_between_its_check_and_its_open() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let meta = fs::metadata(&setup.state).unwrap();
+    let aside = setup.state.with_extension("aside");
+    let swapped = |put: Put| {
+        let at = (meta.dev(), meta.ino());
+        SWAP.set(Some((at, setup.state.clone(), aside.clone(), put)));
+        super::binder::STAND_IN_TYPE.set(Some(swapping_reads));
+        let swapped = super::authority_directory(&setup.state);
+        super::binder::STAND_IN_TYPE.set(None);
+        assert!(
+            SWAP.take().is_none(),
+            "premise: the walk read the state directory's type"
+        );
+        match put {
+            Put::Directory => fs::remove_dir(&setup.state).unwrap(),
+            Put::Link => fs::remove_file(&setup.state).unwrap(),
+        }
+        fs::rename(&aside, &setup.state).unwrap();
+        swapped
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [swapped(Put::Directory), swapped(Put::Link)],
+        [refused, refused],
+        "another directory, then a link to the checked one, at the path behind the walk"
+    );
+    assert_eq!(super::authority_directory(&setup.state), Ok(owner));
+}
+
+#[derive(Clone, Copy)]
+enum Put {
+    Directory,
+    Link,
+}
+
+type Swap = ((u64, u64), PathBuf, PathBuf, Put);
+
+thread_local! {
+    static SWAP: std::cell::RefCell<Option<Swap>> = const { std::cell::RefCell::new(None) };
+}
+
+fn swapping_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    use std::os::unix::fs::DirBuilderExt;
+    let meta = fs::File::from(file.try_clone_to_owned()?).metadata()?;
+    let due = SWAP.with_borrow(|swap| {
+        swap.as_ref()
+            .is_some_and(|(at, _, _, _)| *at == (meta.dev(), meta.ino()))
+    });
+    if due && let Some((_, state, aside, put)) = SWAP.take() {
+        fs::rename(&state, &aside)?;
+        match put {
+            Put::Directory => fs::DirBuilder::new().mode(0o700).create(&state)?,
+            Put::Link => std::os::unix::fs::symlink(&aside, &state)?,
+        }
+    }
+    super::local_fs::type_of(file)
+}
+
+type Counted = ((u64, u64), usize, usize);
+
+thread_local! {
+    static COUNTED: std::cell::Cell<Option<Counted>> = const { std::cell::Cell::new(None) };
+}
+
+fn counted_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    let meta = fs::File::from(file.try_clone_to_owned()?).metadata()?;
+    match COUNTED.get() {
+        Some((at, seen, failing)) if at == (meta.dev(), meta.ino()) => {
+            COUNTED.set(Some((at, seen + 1, failing)));
+            match seen + 1 == failing {
+                true => Err(std::io::Error::from_raw_os_error(libc::EIO)),
+                false => Ok(libc::XFS_SUPER_MAGIC),
+            }
+        }
+        _ => super::local_fs::type_of(file),
+    }
+}
+
+#[test]
+fn the_path_rule_refuses_a_failed_type_read_of_the_descriptor_it_opened() {
+    let mut setup = Setup::new();
+    drop(setup.stand_in.take());
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let meta = fs::metadata(&setup.state).unwrap();
+    let judged = |failing: usize| {
+        COUNTED.set(Some(((meta.dev(), meta.ino()), 0, failing)));
+        super::binder::STAND_IN_TYPE.set(Some(counted_reads));
+        let judged = super::authority_directory(&setup.state);
+        super::binder::STAND_IN_TYPE.set(None);
+        let seen = COUNTED.take().map(|(_, seen, _)| seen);
+        (judged, seen)
+    };
+    let (admitted, reads) = judged(usize::MAX);
+    assert_eq!(admitted, Ok(owner), "premise: every read answered XFS");
+    let reads = reads.expect("premise: the counter stood");
+    assert!(
+        reads >= 2,
+        "premise: the walk and the opened descriptor read the type"
+    );
+    assert_eq!(
+        judged(reads),
+        (Err(AdmissionError::StateDirectory), Some(reads)),
+        "(the path rule, the reads seen) with the last read, the opened descriptor's, failed"
+    );
+}
+
+thread_local! {
+    static HELD_TMPFS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+fn held_tmpfs_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    use std::os::fd::AsRawFd;
+    match HELD_TMPFS.get() == Some(file.as_raw_fd()) {
+        true => Ok(libc::TMPFS_MAGIC),
+        false => Ok(libc::XFS_SUPER_MAGIC),
+    }
+}
+
+#[test]
+fn the_held_check_refuses_a_tmpfs_type_its_own_descriptor_reads_behind_a_path_that_reads_xfs() {
+    let mut setup = Setup::new();
+    drop(setup.stand_in.take());
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let held = setup
+        .lock
+        .directory()
+        .anchored()
+        .file_name()
+        .and_then(|number| number.to_str()?.parse::<i32>().ok())
+        .expect("premise: the held directory's descriptor number");
+    HELD_TMPFS.set(Some(held));
+    super::binder::STAND_IN_TYPE.set(Some(held_tmpfs_reads));
+    let checked = (
+        super::authority_directory(&setup.state),
+        setup.lock.check_authority_directory(),
+    );
+    super::binder::STAND_IN_TYPE.set(None);
+    HELD_TMPFS.set(None);
+    assert_eq!(
+        checked,
+        (Ok(owner), Err(AdmissionError::StateDirectory)),
+        "(the path's rule, the held directory's check) with the lock's descriptor alone read as tmpfs"
+    );
+}
+
+#[test]
+fn an_unread_overflow_user_id_refuses_ahead_of_the_type_rule_in_both_checks() {
+    use super::fixture::StandInOverflow;
+    let mut setup = Setup::new();
+    drop(setup.stand_in.take());
+    let judged = |overflow: StandInOverflow| {
+        let typed = Typed::new(&setup.state, Ok(libc::TMPFS_MAGIC));
+        let judged = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        );
+        drop(typed);
+        drop(overflow);
+        judged
+    };
+    let unread = judged(StandInOverflow::reading(&setup.root.join("absent")));
+    let read = judged(StandInOverflow::holding(
+        &setup.root,
+        &format!("{}\n", u32::MAX),
+    ));
+    let overflow = Err(AdmissionError::OverflowUser);
+    let directory = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [unread, read],
+        [(overflow, overflow), (directory, directory)],
+        "(authority_directory, check_authority_directory) of a state directory read as tmpfs with an absent \
+         overflow user ID file, then with an ID no file carries"
+    );
 }

@@ -533,7 +533,8 @@ fn opening_on(
         (current, own),
         (storage, &ends),
         BOUNDS,
-    );
+    )
+    .0;
     let log = storage
         .with_suffix(|log| (log.is_open(), log.recorded()))
         .expect("premise: the capture mutex is free");
