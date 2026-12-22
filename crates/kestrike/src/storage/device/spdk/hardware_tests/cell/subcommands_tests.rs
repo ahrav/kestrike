@@ -84,7 +84,8 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
             launch,
             "/x/kestrike-measure",
             (owner, Started::Binary),
-        );
+        )
+        .unwrap();
         let at = binary
             .iter()
             .position(|said| said == "/x/kestrike-measure")
@@ -96,7 +97,8 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
             launch,
             "/x/kestrike-test",
             (owner, Started::Case),
-        );
+        )
+        .unwrap();
         let at = case
             .iter()
             .position(|said| said == "/x/kestrike-test")
@@ -111,10 +113,48 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
         assert_eq!(case[at + 1..], libtest.map(str::to_owned), "{owner}");
         assert_eq!(binary[..at], case[..at], "{owner}");
     }
-    let unnamed = "storage::device::spdk::hardware_tests::cell::commands::paired";
-    assert_eq!(lane(unnamed, Started::Binary), [unnamed.to_owned()]);
-    assert!(chosen(&words(&[unnamed])).is_err());
     assert_eq!(started(), Started::Case);
+}
+
+#[test]
+fn a_binary_start_refuses_by_name_a_case_that_no_subcommand_runs() {
+    let launch = (&[][..], &[][..]);
+    for sub in Subcommand::ALL {
+        let case = sub.case_name();
+        assert_eq!(
+            lane(&case, Started::Binary),
+            Ok(vec![sub.word().to_owned()])
+        );
+        assert_eq!(lane(&case, Started::Case), Ok(units::libtest_lane(&case)));
+    }
+    let cell = "storage::device::spdk::hardware_tests::cell";
+    assert!(chosen(&words(&[&format!("{cell}::commands::paired")])).is_err());
+    for unnamed in [
+        format!("{cell}::commands::paired"),
+        format!("{cell}::commands::owner "),
+        format!("{cell}::commands"),
+        "owner".to_owned(),
+        String::new(),
+    ] {
+        let refusal = format!("{unnamed} is the case of no subcommand of kestrike-measure");
+        assert_eq!(
+            lane(&unnamed, Started::Binary),
+            Err(refusal.clone()),
+            "{unnamed:?}"
+        );
+        let launched = units::cased_words(
+            "unit",
+            1,
+            launch,
+            "/x/kestrike-measure",
+            (&unnamed, Started::Binary),
+        );
+        assert_eq!(launched, Err(refusal), "{unnamed:?}");
+        assert_eq!(
+            lane(&unnamed, Started::Case),
+            Ok(units::libtest_lane(&unnamed))
+        );
+    }
 }
 
 #[test]
@@ -234,6 +274,9 @@ fn the_binary_s_entry_exits_with_the_list_s_status_and_start_submits_its_unit_in
     let submitted = concat!(
         "    let lane = (binder.case(), super::subcommands::started());\n",
         "    let words = cased_words(&unit, base.limit_s, launch, executable, lane);\n",
+        "    let ran = words\n",
+        "        .map_err(Unlaunched::Unstarted)\n",
+        "        .and_then(|words| units.run(&words));\n",
     );
     assert_eq!(commands.matches(submitted).count(), 1);
     assert_eq!(

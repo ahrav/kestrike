@@ -8846,7 +8846,8 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
             launch,
             executable.to_str().unwrap(),
             (case, super::subcommands::Started::Case),
-        );
+        )
+        .unwrap();
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
