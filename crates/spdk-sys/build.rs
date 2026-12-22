@@ -829,17 +829,32 @@ fn captured(root: &Path, install: &select::Install, out: &Path) -> PathBuf {
     };
     emptied(&staged);
     fs::create_dir(&staged).unwrap_or_else(|e| fail(&format!("making {}: {e}", staged.display())));
+    let mut lines = String::new();
     for (name, file) in OUTPUT_FILES.iter().zip(&files) {
+        let mut bytes = Vec::new();
         let copied = select::regular(file).and_then(|opened| {
             let mut from =
                 opened.ok_or_else(|| io::Error::other("the entry is no regular file"))?;
-            io::copy(&mut from, &mut fs::File::create_new(staged.join(name))?)
+            from.read_to_end(&mut bytes)?;
+            io::Write::write_all(&mut fs::File::create_new(staged.join(name))?, &bytes)
         });
         copied.unwrap_or_else(|e| fail(&format!("copying {}: {e}", file.display())));
+        let _ = writeln!(lines, "{}  {name}", sha256::hex(&bytes));
+    }
+    let named = &sha256::hex(lines.as_bytes())[..install.output.len()];
+    if named != install.output {
+        fail(&format!(
+            "the three files of {} have the output digest {named}, which is not the name of \
+             their directory; run crates/spdk-sys/regenerate.sh on a host of this install",
+            selected.display()
+        ));
     }
     emptied(&copy);
     fs::rename(&staged, &copy)
         .unwrap_or_else(|e| fail(&format!("moving the copy of {}: {e}", selected.display())));
+    for name in OUTPUT_FILES {
+        println!("cargo::rerun-if-changed={}", copy.join(name).display());
+    }
     copy
 }
 

@@ -5968,6 +5968,9 @@ fn the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_
         selected.join("bindings.rs").display().to_string(),
         selected.join("layout.inc").display().to_string(),
         selected.join("layout_table.rs").display().to_string(),
+        handed.join("bindings.rs").display().to_string(),
+        handed.join("layout.inc").display().to_string(),
+        handed.join("layout_table.rs").display().to_string(),
     ];
     for input in &inputs {
         let line = std::format!("cargo::rerun-if-changed={input}");
@@ -6033,6 +6036,130 @@ fn the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_
         chosen,
         "the handed files are the ones selected ahead of the sweep"
     );
+}
+
+const OUTPUT_FILES: [&str; 3] = ["bindings.rs", "layout.inc", "layout_table.rs"];
+
+struct BindingsOnly {
+    krate: PathBuf,
+    out: PathBuf,
+    record: String,
+}
+
+impl BindingsOnly {
+    fn run(&self) -> (bool, String, Option<PathBuf>) {
+        let target = std::format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+        let run = Command::new(build_script())
+            .current_dir(&self.krate)
+            .env("CARGO_MANIFEST_DIR", &self.krate)
+            .env("OUT_DIR", &self.out)
+            .env("SPDK_SYS_BINDINGS_ONLY", &self.record)
+            .env("TARGET", &target)
+            .env("HOST", "elsewhere")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(run.stdout).unwrap();
+        let handed = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("cargo::rustc-env=SPDK_SYS_GENERATED="))
+            .map(PathBuf::from);
+        let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+        (run.status.success(), stderr, handed)
+    }
+}
+
+fn regenerated_for_a_build(root: &Path) -> (PathBuf, BindingsOnly, PathBuf) {
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    std::fs::create_dir(krate.join("native/patches")).unwrap();
+    regenerated(&own, &stub, &[]);
+    let (records, outputs) = generated(&krate);
+    assert!(
+        records.len() == 1 && outputs.len() == 1,
+        "{records:?} {outputs:?}"
+    );
+    let out = root.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let selected = krate
+        .join("src/generated")
+        .join(OUTPUTS)
+        .join(outputs.first().unwrap());
+    let build = BindingsOnly {
+        krate,
+        out,
+        record: records.keys().next().unwrap().clone(),
+    };
+    (stub, build, selected)
+}
+
+fn files_of(directory: &Path) -> [Option<Vec<u8>>; 3] {
+    OUTPUT_FILES.map(|name| std::fs::read(directory.join(name)).ok())
+}
+
+#[test]
+fn the_build_refuses_a_copy_whose_digest_is_not_the_name_of_its_output() {
+    let tree = Tree::new("build-digest");
+    let root = &tree.0;
+    let (_, build, selected) = regenerated_for_a_build(root);
+    let (passed, stderr, handed) = build.run();
+    assert!(passed, "{stderr}");
+    let handed = handed.unwrap();
+    let chosen = files_of(&selected);
+    assert_eq!(files_of(&handed), chosen);
+    let layout = selected.join("layout.inc");
+    let held = chosen[1].clone().unwrap();
+    let elsewhere = root.join("elsewhere.inc");
+    let rows: [(&str, &dyn Fn()); 3] = [
+        ("a file of other bytes", &|| {
+            std::fs::write(&layout, "other bytes\n").unwrap();
+        }),
+        ("the files of another output", &|| {
+            for name in OUTPUT_FILES {
+                std::fs::write(selected.join(name), std::format!("{name} of another\n")).unwrap();
+            }
+        }),
+        ("a link to a file of other bytes", &|| {
+            std::fs::write(&elsewhere, "linked bytes\n").unwrap();
+            std::fs::remove_file(&layout).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &layout).unwrap();
+        }),
+    ];
+    for (row, planted) in rows {
+        planted();
+        let words = [OsStr::new("native/output-digest.sh"), selected.as_os_str()];
+        let digest = printed(&build.krate, &words, None);
+        assert!(one_digest(&digest, 16), "{row}: {digest:?}");
+        let (passed, stderr, again) = build.run();
+        let line = std::format!(
+            "the three files of {} have the output digest {}, which is not the name of their \
+             directory",
+            selected.display(),
+            digest.trim_end()
+        );
+        assert!(
+            !passed && again.is_none() && stderr.contains(&line),
+            "{row}: {again:?} {stderr}"
+        );
+        assert_eq!(
+            files_of(&handed),
+            chosen,
+            "{row}: a refused output leaves the published copy whole"
+        );
+        std::fs::remove_file(&layout).unwrap();
+        for (name, bytes) in OUTPUT_FILES.iter().zip(&chosen) {
+            std::fs::write(selected.join(name), bytes.as_ref().unwrap()).unwrap();
+        }
+    }
+    std::fs::write(&elsewhere, &held).unwrap();
+    std::fs::remove_file(&layout).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &layout).unwrap();
+    let (passed, stderr, again) = build.run();
+    assert!(
+        passed && again.as_ref() == Some(&handed),
+        "a link to a file of the output's own bytes: {again:?} {stderr}"
+    );
+    assert_eq!(files_of(&handed), chosen);
 }
 
 #[test]
