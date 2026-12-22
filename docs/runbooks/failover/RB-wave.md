@@ -187,7 +187,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   restored canary holds no slot and is sent to no host, and the gate grades it as the gate that admitted it
   did. Where the action log holds a row under the canary's identity, that row stands in a verified canary's place, ahead of the log's other rows, if the two are one action logged
   under one admission time, and leaves an abandoned canary abandoned, and the rebuild is refused `Conflict` if
-  they differ in a field or in that time. Every rebuild is also refused `Conflict` where the log holds a retry
+  they differ in a field or in that time. On the gate of a reopen that holds the canary's row from the gate it
+  replaces (step 3), a logged row that repeats it leaves that row as the gate holds it. Every rebuild is also refused `Conflict` where the log holds a retry
   of a row that stands verified or abandoned, a row at that row's first retry identity with its host, shard and
   kind: a row that is verified or abandoned has no retry in flight. At a first rebuild that row is the canary
   the rebuild takes verified or abandoned, and at a later rebuild it is each row the gate holds verified or

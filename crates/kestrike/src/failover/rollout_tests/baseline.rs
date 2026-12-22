@@ -1456,8 +1456,6 @@ fn a_log_replayed_behind_an_install_that_restarts_its_verified_row_s_shard_is_re
     );
 }
 
-/// A `Resume` ends the carried halt and the carried release with it. The same `Rollback` behind it is an install,
-/// also where a kept baseline's takeover has halted the gate again ahead of it.
 #[test]
 fn a_resume_ends_the_carried_authorization_and_the_same_rollback_installs_behind_it() {
     let standing = (State::Halted, Some(Reason::StoreRegression));
