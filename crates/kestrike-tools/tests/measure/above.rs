@@ -317,10 +317,6 @@ fn quoted(text: &str, entry: Option<&Entry>) -> Option<String> {
     }
 }
 
-fn plain(text: &str, entry: Option<&Entry>) -> Option<String> {
-    quoted(text, entry).filter(|value| !value.contains('\\'))
-}
-
 fn unescaped(content: &str) -> Option<String> {
     let mut value = String::new();
     let mut rest = content;
@@ -376,7 +372,8 @@ pub(crate) fn paths(text: &str) -> Result<Vec<String>, String> {
             Some(Attribute::Outer) => {}
             None => continue,
         }
-        let path = plain(text, entries.get(at + 2))
+        let path = quoted(text, entries.get(at + 2))
+            .filter(|value| !value.contains('\\'))
             .ok_or_else(|| format!("line {line} holds a path attribute with no plain string"))?;
         found.push(path);
     }
