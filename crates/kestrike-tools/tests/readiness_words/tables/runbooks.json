@@ -2072,7 +2072,7 @@
   {"case": "a_committed_control_plane_runbook_keeps_the_unit_stopped_where_the_watermark_s_mount_is_unread",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}],
-   "in": ["4 with `the mount of the file watermark or of its directory could not be read`: the service did not hold the watermark to its directory's mount",
+   "in": ["4 with `the mount of the file watermark or of its directory could not be read`, or with that text for the file `watermark.tmp`: the service did not hold the watermark, or its staged file, to its directory's mount",
           "A line that names a kept staging entry and holds that text as its cause arrives here as well, ahead of any move of the staging entry. The line shows neither a cover nor its absence.",
           "Restore nothing and run no `init`; keep the unit stopped and escalate to `{escalation_owner}` with the journal's line."]},
   {"case": "a_committed_control_plane_runbook_reads_the_schema_a_start_seals_from_the_journal",

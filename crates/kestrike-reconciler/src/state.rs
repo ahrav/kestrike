@@ -130,12 +130,14 @@ impl State {
         if !crate::file::private(&meta).map_err(StateError::Io)? {
             return Err(StateError::Shared);
         }
+        kestrike::bind::reaches_held(&within(&handle, "."), handle.as_fd())
+            .map_err(StateError::Io)?;
         match handle.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(StateError::Busy),
             Err(TryLockError::Error(error)) => return Err(StateError::Io(error)),
         }
-        let kept = FileLog::new(within(&handle, WATERMARK))
+        let kept = FileLog::in_dir(handle.as_fd(), WATERMARK)
             .map_err(StateError::Io)?
             .swept(handle.as_fd());
         if !kept.is_empty() {
@@ -231,7 +233,7 @@ impl State {
     }
 
     fn file_log(&self) -> Result<FileLog, StateError> {
-        FileLog::new(self.at(WATERMARK)).map_err(StateError::Io)
+        FileLog::in_dir(self.handle.as_fd(), WATERMARK).map_err(StateError::Io)
     }
 }
 

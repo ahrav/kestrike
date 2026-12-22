@@ -88,23 +88,28 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
     crate::bind::UNREPORTED.set(libc::STATX_MNT_ID);
     let unread = look();
     crate::bind::UNREPORTED.set(0);
-    crate::bind::UNOPENED.set(Some(libc::EMFILE));
+    crate::bind::UNREAD.set(Some(libc::EMFILE));
     let closed = look();
+    crate::bind::INTERRUPTED.set(crate::bind::OPEN_RETRIES + 1);
+    let unpinned = look();
+    crate::bind::INTERRUPTED.set(0);
     let read = look();
     drop(store);
     fs::remove_dir_all(&root).unwrap();
     let no_mount_id = "the kernel reports no mount ID for the file watermark or for its directory";
-    let no_parent = "the mount of the file watermark or of its directory could not be read";
+    let no_read = "the mount of the file watermark or of its directory could not be read";
     let kept = "the staging entry \"watermark.tmp\" of its watermark";
     assert_eq!(
         (
             unread.map_err(|line| line.contains(no_mount_id)),
-            closed.map_err(|line| line.contains(no_parent)),
+            closed.map_err(|line| line.contains(no_read)),
+            unpinned.map_err(|line| line.contains("the watermark's entry cannot be read")),
             read.map_err(|line| line.contains(kept)),
         ),
-        (Err(true), Err(true), Err(true)),
-        "(the look where the load's mount ID is unread names that cause, the look where the parent's open \
-         fails names that cause, the look where both are read names the kept stage)"
+        (Err(true), Err(true), Err(true), Err(true)),
+        "(the look where the load's mount ID is unread names that cause, the look where the mount read \
+         fails names that cause, the look whose pin fails names the entry as unread, the look where all \
+         are read names the kept stage)"
     );
 }
 
@@ -190,12 +195,6 @@ fn the_record_stands_under(fault: Fault, name: &str, refused: (io::ErrorKind, bo
 }
 
 #[test]
-fn a_parent_directory_whose_open_returns_not_found_leaves_the_record_read_as_standing() {
-    let refused = (io::ErrorKind::InvalidData, true);
-    the_record_stands_under(&crate::bind::UNOPENED, "parent-unopened", refused);
-}
-
-#[test]
 fn a_pin_whose_metadata_read_returns_not_found_leaves_the_record_read_as_standing() {
     let refused = (io::ErrorKind::Other, false);
     the_record_stands_under(&crate::bind::UNEXAMINED, "pin-unexamined", refused);
@@ -220,6 +219,9 @@ fn a_marked_log_whose_read_returns_not_found_keeps_its_marks_at_a_first_run() {
     crate::storage::store::READ_ERRNO.set(Some(libc::ENOENT));
     let first = seeded(&store).map(|_| "seeded").map_err(class);
     let consumed = crate::storage::store::READ_ERRNO.take().is_none();
+    crate::storage::store::READ_ERRNO.set(Some(libc::ENOENT));
+    let reloaded = FileLog::new(path.clone()).unwrap().reload();
+    let reloaded = reloaded.map(|_| ()).map_err(|error| error.kind());
     let kept = fs::read(&path).unwrap();
     let marked = FileLog::new(path)
         .unwrap()
@@ -237,6 +239,11 @@ fn a_marked_log_whose_read_returns_not_found_keeps_its_marks_at_a_first_run() {
         first,
         Err(("other", unread.to_owned())),
         "a first run whose read of the marked log returns `NotFound`"
+    );
+    assert_eq!(
+        reloaded,
+        Err(io::ErrorKind::Other),
+        "a reload whose read of the marked log returns `NotFound`"
     );
     assert!(kept == marks, "the marked log keeps its bytes");
     assert_eq!(

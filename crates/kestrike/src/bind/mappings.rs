@@ -1085,8 +1085,13 @@ impl Mappings {
     /// [`Unconfirmed::DisplacedUncleared`], with the kind of the failure, where the look at the staging name or
     /// the unlink failed: the staging file may then stand, and the sweep of the watermark log's next open keeps
     /// a staged file that holds marks beside an absent log, over which that open is refused.
-    pub(crate) fn write_kept_over(path: &Path, bytes: &[u8], read: &File) -> io::Result<File> {
-        Self::kept(path, bytes, true, Some(read))
+    pub(crate) fn write_kept_over(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        read: &File,
+    ) -> io::Result<File> {
+        Self::kept_in(directory, name, bytes, true, Some(read))
     }
 
     /// The write of [`write_kept`](Self::write_kept); with `private` that of
@@ -1095,12 +1100,19 @@ impl Mappings {
     fn kept(path: &Path, bytes: &[u8], private: bool, read: Option<&File>) -> io::Result<File> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
-        let directory = HeldDirectory::open(parent)?;
-        let file = Self::installed_in(&directory, name, bytes, private, read)?;
+        Self::kept_in(&HeldDirectory::open(parent)?, name, bytes, private, read)
+    }
+
+    pub(crate) fn kept_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        private: bool,
+        read: Option<&File>,
+    ) -> io::Result<File> {
+        let file = Self::installed_in(directory, name, bytes, private, read)?;
         let installed = directory.links(name, &file);
-        let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
-            directory.readable()
-        }));
+        let synced = Self::synced(step(RecordStep::DirectoryOpen, || directory.readable()));
         Self::confirmed(installed, synced.map_err(Unsynced::error))?;
         Ok(file)
     }

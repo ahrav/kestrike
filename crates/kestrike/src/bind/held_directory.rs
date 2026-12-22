@@ -81,9 +81,6 @@ thread_local! {
     pub(super) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(super) static PINNED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
-    /// The next parent-directory open of [`HeldDirectory::regular_placed_at`] on the calling thread fails with
-    /// this errno.
-    pub(crate) static UNOPENED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// The next metadata read of a pin in [`reopened_regular`] on the calling thread fails with this errno.
     pub(crate) static UNEXAMINED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// Setting `UNREAD` to `Some(errno)` makes the next mount comparison in [`HeldDirectory::placed`] on this thread fail with that errno.
@@ -411,20 +408,6 @@ impl HeldDirectory {
         Err(io::Error::new(io::ErrorKind::InvalidData, cause))
     }
 
-    pub(crate) fn placed_at(path: &Path) -> io::Result<File> {
-        let (parent, name) = Self::split(path)?;
-        #[cfg(test)]
-        let failed = UNOPENED.take().map(io::Error::from_raw_os_error);
-        #[cfg(not(test))]
-        let failed = None;
-        let opened = failed.map_or_else(|| Self::open(parent), Err);
-        let unread = |error| {
-            let cause = Misplaced::Unread(name.to_owned(), error);
-            io::Error::new(io::ErrorKind::InvalidData, cause)
-        };
-        opened.map_err(unread)?.placed(name)
-    }
-
     /// `regular_placed` pins `name`, requires the pinned entry to share this directory's mount
     /// ([`shares_mount`](Self::shares_mount)), and then opens it for data as [`regular`](Self::regular) does. A
     /// file mounted at `name` stands on a different mount.
@@ -438,19 +421,6 @@ impl HeldDirectory {
     /// `regular_placed` returns an error when the reopened file and the pinned file have different [`Place`] values.
     pub(crate) fn regular_placed(&self, name: &OsStr, write: bool) -> io::Result<File> {
         reopened_regular(name, &self.placed(name)?, write)
-    }
-
-    /// `regular_placed_at` holds the directory of `path`'s last component and opens that component in it as
-    /// [`regular_placed`](Self::regular_placed) does.
-    ///
-    /// # Errors
-    ///
-    /// `regular_placed_at` propagates errors from [`split`](Self::split) and
-    /// [`regular_placed`](Self::regular_placed). It returns `InvalidData` carrying [`Misplaced::Unread`] for an
-    /// error of the parent directory's open, so `NotFound` from this function means that the entry is missing.
-    pub(crate) fn regular_placed_at(path: &Path, write: bool) -> io::Result<File> {
-        let (_, name) = Self::split(path)?;
-        reopened_regular(name, &Self::placed_at(path)?, write)
     }
 
     /// # Errors
@@ -620,7 +590,7 @@ pub(crate) fn reopened(name: &OsStr, pinned: &File, write: bool) -> io::Result<F
     let flags = access | libc::O_NONBLOCK | libc::O_NOCTTY;
     let reopen = past_pin("reopen of a pinned entry through /proc/thread-self/fd");
     let file = opened_at(None, &named, flags, 0).map_err(reopen)?;
-    let same = Place::of(&file).and_then(|opened| match opened == Place::of(pinned)? {
+    let same = same_place(&file, pinned).and_then(|same| match same {
         true => Ok(()),
         false => Err(io::Error::other(
             "the reopen through /proc/thread-self/fd reached another file than the pinned entry",
@@ -633,6 +603,35 @@ pub(crate) fn reopened(name: &OsStr, pinned: &File, write: bool) -> io::Result<F
             Err(io::Error::new(io::ErrorKind::InvalidData, cause))
         }
     }
+}
+
+fn same_place(one: &File, other: &File) -> io::Result<bool> {
+    let (first, second) = (one.metadata()?, other.metadata()?);
+    if (first.dev(), first.ino()) != (second.dev(), second.ino()) {
+        return Ok(false);
+    }
+    match (Place::of(one), Place::of(other)) {
+        (Ok(first), Ok(second)) => Ok(first.mount == second.mount),
+        (Err(error), _) | (_, Err(error)) if error.kind() != io::ErrorKind::Unsupported => {
+            Err(error)
+        }
+        _ => Ok(true),
+    }
+}
+
+pub fn reaches_held(path: &Path, held: BorrowedFd<'_>) -> io::Result<()> {
+    let held = File::from(held.try_clone_to_owned()?);
+    let same = HeldDirectory::open(path).and_then(|opened| same_place(&opened.0, &held));
+    let same = same.and_then(|same| match same {
+        true => Ok(()),
+        false => Err(io::Error::other(
+            "the path reached another directory than the held one",
+        )),
+    });
+    same.map_err(|error| {
+        let cause = Misplaced::Unread(path.as_os_str().to_owned(), error);
+        io::Error::new(io::ErrorKind::InvalidData, cause)
+    })
 }
 
 fn opened_at(

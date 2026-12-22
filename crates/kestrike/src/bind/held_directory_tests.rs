@@ -648,6 +648,22 @@ fn a_link_names_an_unnamed_file_at_a_free_name_and_refuses_a_dangling_link_or_a_
     );
 }
 
+#[test]
+fn a_record_read_by_path_returns_its_bytes_where_statx_omits_the_mount_id() {
+    let dir = scratch("no-mount-id");
+    let path = dir.join("record");
+    fs::write(&path, b"the record").unwrap();
+    super::held_directory::UNREPORTED.set(libc::STATX_MNT_ID);
+    let read = super::Mappings::read_bytes(&path, 64, |_| true);
+    super::held_directory::UNREPORTED.set(0);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        read.map_err(|error| error.to_string()),
+        Ok(b"the record".to_vec()),
+        "a read by path of a regular file whose mount ID the kernel omits"
+    );
+}
+
 type Open = fn(&HeldDirectory, &OsStr, bool) -> std::io::Result<fs::File>;
 
 #[test]

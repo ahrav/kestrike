@@ -450,6 +450,194 @@ fn log_of(dir: &Path) -> PathBuf {
     dir.join("watermark")
 }
 
+fn cause(error: &io::Error) -> &'static str {
+    match Misplaced::of(error) {
+        Some(Misplaced::OtherMount(_)) => "OtherMount",
+        Some(Misplaced::NoMountId(_)) => "NoMountId",
+        Some(Misplaced::Unread(..)) => "Unread",
+        None => "untyped",
+    }
+}
+
+fn covered(held: i32, directory: &Path, rest: &Path) -> Result<(), i32> {
+    let descriptors = Path::new("/proc/thread-self/fd");
+    mount_code(Path::new("none"), descriptors, c"tmpfs", 0)?;
+    for descriptor in 0..256 {
+        let target = match descriptor == held {
+            true => directory,
+            false => rest,
+        };
+        std::os::unix::fs::symlink(target, descriptors.join(descriptor.to_string()))
+            .map_err(|_| NO_REPORT)?;
+    }
+    Ok(())
+}
+
+fn records_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let other = root.join("other");
+    let mut held = over(&root.join("store"))?;
+    covered(held.dir.0.as_raw_fd(), &other, &other.join("shard-1"))?;
+    let loaded = held.load(&held.path(&key(1)));
+    Ok(vec![
+        format!(
+            "the load's cause: {:?}",
+            loaded.map(|_| "loaded").map_err(|error| cause(&error))
+        ),
+        refused("a record under the cover", &mut held, 1),
+    ])
+}
+
+fn open_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let (store, other) = (root.join("store"), root.join("other"));
+    covered(-1, &other, &other)?;
+    let opened = HeldDir::open(&store).map(|_| "opened");
+    let run = run_over(&store).map_err(|line| line.contains("reached another directory"));
+    Ok(vec![
+        format!(
+            "the store directory's open: {:?}",
+            opened.map_err(|error| cause(&error))
+        ),
+        format!("a run over the store: {run:?}"),
+    ])
+}
+
+fn entries(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .map(|name| (name.clone(), fs::read(dir.join(name)).unwrap()))
+        .collect();
+    entries.sort();
+    entries
+}
+
+#[test]
+fn a_store_under_a_covered_descriptor_directory_reads_and_writes_its_own_records_or_refuses() {
+    run_body(
+        "soak::store::tests::record_mount::a_store_under_a_covered_descriptor_directory_reads_and_writes_its_own_records_or_refuses",
+        DEADLINE,
+        || {
+            let root = stores("record-held-directory");
+            let before = entries(&root.join("other"));
+            let seen = rows_of(&root, records_under_covered_descriptors);
+            let after = entries(&root.join("other"));
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            let reached = "the mount of the file shard-1 or of its directory could not be read: the reopen \
+                           through /proc/thread-self/fd reached another file than the pinned entry";
+            assert_eq!(
+                seen,
+                [
+                    "the load's cause: Err(\"Unread\")".to_owned(),
+                    format!(
+                        "a record under the cover: {}; slot steps []",
+                        untaken(reached.to_owned())
+                    ),
+                ],
+                "a store reads and writes the record of its held directory or refuses under a cover of \
+                 the descriptor directory"
+            );
+            assert!(before == after, "the other store keeps its entries");
+        },
+    );
+}
+
+#[test]
+fn a_store_directory_s_open_under_a_covered_descriptor_directory_is_refused() {
+    run_body(
+        "soak::store::tests::record_mount::a_store_directory_s_open_under_a_covered_descriptor_directory_is_refused",
+        DEADLINE,
+        || {
+            let root = logs("open-descriptor-cover");
+            let before = entries(&root.join("other"));
+            let seen = rows_of(&root, open_under_covered_descriptors);
+            let after = entries(&root.join("other"));
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            assert_eq!(
+                seen,
+                [
+                    "the store directory's open: Err(\"Unread\")",
+                    "a run over the store: Err(true)",
+                ],
+                "the open of a store directory whose descriptor path reaches another directory"
+            );
+            assert!(before == after, "the other store keeps its entries");
+        },
+    );
+}
+
+fn log_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let [store, other] = ["store", "other"].map(|dir| root.join(dir));
+    let marks = |dir: &Path| FileLog::new(log_of(dir)).and_then(|log| log.load());
+    let (own, decoy) = (marks(&store), marks(&other));
+    let (own, decoy) = (own.map_err(|_| NO_STORE)?, decoy.map_err(|_| NO_STORE)?);
+    let held = HeldDir::open(&store).map_err(|_| NO_STORE)?;
+    let mut log = HeldLog::in_dir(&held).map_err(|_| NO_STORE)?;
+    log.reload().map_err(|_| NO_STORE)?;
+    covered(held.0.as_raw_fd(), &other, &log_of(&other))?;
+    let told = |read: io::Result<Watermark>| match read {
+        Ok(mark) if mark == own => Ok("the held directory's marks"),
+        Ok(mark) if mark == decoy => Ok("the decoy's marks"),
+        Ok(_) => Ok("other marks"),
+        Err(error) => Err((cause(&error), error.to_string())),
+    };
+    let shard = Shard::new(SHARD).unwrap();
+    let raised = log.raise(&own, &[Key::Shard(shard)]);
+    Ok(vec![
+        format!(
+            "premise: the stores' marks differ and the held one marks its shard: {:?}",
+            (own != decoy, own.shard_mark(shard).is_some())
+        ),
+        format!(
+            "a raise under the cover: {:?}",
+            raised.map_err(|error| error.kind())
+        ),
+        format!("a load under the cover: {:?}", told(log.load())),
+        format!("a reload under the cover: {:?}", told(log.reload())),
+    ])
+}
+
+#[test]
+fn a_log_under_a_covered_descriptor_directory_reads_its_held_directory_s_file_or_refuses() {
+    run_body(
+        "soak::store::tests::record_mount::a_log_under_a_covered_descriptor_directory_reads_its_held_directory_s_file_or_refuses",
+        DEADLINE,
+        || {
+            let root = logs("watermark-descriptor-cover");
+            let decoy = fs::read(root.join("other/watermark")).unwrap();
+            let seen = rows_of(&root, log_under_covered_descriptors);
+            let kept = fs::read(root.join("other/watermark")).unwrap();
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            let reached = "the mount of the file watermark or of its directory could not be read: the reopen \
+                           through /proc/thread-self/fd reached another file than the pinned entry";
+            assert_eq!(
+                seen,
+                [
+                    "premise: the stores' marks differ and the held one marks its shard: (true, true)"
+                        .to_owned(),
+                    "a raise under the cover: Ok(())".to_owned(),
+                    format!("a load under the cover: Err((\"Unread\", {reached:?}))"),
+                    format!("a reload under the cover: Err((\"Unread\", {reached:?}))"),
+                ],
+                "a log of a held directory reads that directory's file or refuses under a cover of the \
+                 descriptor directory"
+            );
+            assert!(decoy == kept, "the decoy keeps its bytes");
+        },
+    );
+}
+
 type Look = Result<Result<(), String>, i32>;
 
 fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
@@ -461,11 +649,29 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
     crate::storage::store::DECODED.set(Some(Box::new(move || {
         lands.set(mount_code(&source, &target, c"", libc::MS_BIND));
     })));
+    fs::hard_link(log_of(&store), store.join("second")).map_err(|_| NO_STORE)?;
     let reload = FileLog::new(log_of(&store)).and_then(|mut log| log.reload());
     let reload = reload
         .map(|_| "reloaded")
-        .map_err(|error| (error.kind(), error.to_string()));
+        .map_err(|error| (cause(&error), error.to_string()));
     landed.get()?;
+    let shard = Shard::new(SHARD).unwrap();
+    let covers = [
+        (
+            root.join("staged"),
+            format!("{}.tmp", name_of(&Key::Shard(shard))),
+        ),
+        (root.join("paged"), name_of(&Key::Page(shard, 0))),
+    ];
+    for (dir, name) in &covers {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .map_err(|_| NO_STORE)?;
+        super::staged(&dir.join(name), b"");
+        let source = other.join(name_of(&Key::Shard(shard)));
+        mount_code(&source, &dir.join(name), c"", libc::MS_BIND)?;
+    }
     mount_code(&log, &swept.join("watermark"), c"", libc::MS_BIND)?;
     let cover = fs::metadata(&log).map_err(|_| NO_STORE)?;
     let cover = (cover.dev(), cover.ino());
@@ -498,6 +704,14 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
             "the reset's look, a marked stage beside the covered log: {:?}",
             look(&swept, false, &[])?
         ),
+        format!(
+            "the reset's look, a covered stage of the shard record: {:?}",
+            look(&covers[0].0, false, &[])?
+        ),
+        format!(
+            "the reset's look, a covered first coverage page: {:?}",
+            look(&covers[1].0, false, &[])?
+        ),
     ])
 }
 
@@ -518,17 +732,31 @@ fn each_later_look_at_a_covered_watermark_answers_its_placement() {
                 "Err(\"soak store: the watermark's file cannot be held to the store directory's mount, and \
                  nothing is removed: {mounted}\")"
             );
+            let unheld = |name: &str| {
+                format!(
+                    "Err(\"soak store: an entry of the store directory cannot be held to the directory's \
+                     mount, and nothing is removed: the file {name} {OTHER_MOUNT}\")"
+                )
+            };
             assert_eq!(
                 seen,
                 [
                     format!(
-                        "a reload whose file a mount covers behind its decode: Err((InvalidData, \
+                        "a reload whose file a mount covers behind its decode: Err((\"OtherMount\", \
                          {mounted:?}))"
                     ),
                     format!(
                         "the reset's look, the covering file under a local record's name: {unplaced}"
                     ),
                     format!("the reset's look, a marked stage beside the covered log: {unplaced}"),
+                    format!(
+                        "the reset's look, a covered stage of the shard record: {}",
+                        unheld("shard-1.tmp")
+                    ),
+                    format!(
+                        "the reset's look, a covered first coverage page: {}",
+                        unheld("page-1-0")
+                    ),
                 ],
                 "each look behind the first open answers a covered watermark with its placement"
             );

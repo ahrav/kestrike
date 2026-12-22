@@ -373,12 +373,12 @@ mount point passes, since its files stand on its mount. The comparison needs
 a kernel that reports a mount ID, Linux 5.8 or later: on an earlier kernel
 `run` exits 4 with
 `state directory: the kernel reports no mount ID for the file watermark or for its directory`.
-Where the open of the directory that holds the file, a read of a mount ID
-or the comparison of the opened file with the entry it pinned fails, `run`
-exits 4 with
+Where a read of a mount ID or the comparison of the opened file with the
+entry it pinned fails, `run` exits 4 with
 `state directory: the mount of the file watermark or of its directory could not be read`
-and that failure behind it; the same step of RB-control-plane holds this
-line.
+and that failure behind it. The open of the directory gives the same text
+for the file `watermark.tmp` where it reads a staged file. The same step of
+RB-control-plane holds both lines.
 
 ## Status output
 

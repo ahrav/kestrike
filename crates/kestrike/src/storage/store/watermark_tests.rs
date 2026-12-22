@@ -266,7 +266,7 @@ fn marked(key: Key, version: u64) -> Watermark {
 }
 
 #[test]
-fn a_replaced_log_file_under_two_other_names_refuses_an_in_place_raise_as_linked() {
+fn a_replaced_log_file_under_two_other_names_refuses_an_in_place_raise_as_replaced() {
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-aliases", 0o700);
     let [path, other, one, two] = ["mark", "other", "one", "two"].map(|name| directory.join(name));
     let key = Key::Page(Shard::new(1).unwrap(), 0);
@@ -290,7 +290,7 @@ fn a_replaced_log_file_under_two_other_names_refuses_an_in_place_raise_as_linked
     assert_eq!(
         (raise, kept, loaded),
         (
-            Err((std::io::ErrorKind::InvalidData, LINKED.to_owned())),
+            Err((std::io::ErrorKind::NotFound, "entity not found".to_owned())),
             [true, true],
             Ok(theirs)
         ),
@@ -357,10 +357,10 @@ fn a_log_file_renamed_or_linked_after_the_reload_s_read_refuses_the_reload_ahead
     assert_eq!(
         seen,
         [
-            ("linked", linked.clone(), true),
+            ("linked", linked, true),
             ("renamed aside", renamed.clone(), true),
-            ("linked and replaced", renamed, true),
-            ("linked twice and replaced", linked, true),
+            ("linked and replaced", renamed.clone(), true),
+            ("linked twice and replaced", renamed, true),
             ("control", Ok(ours), false),
         ],
         "each case: the reload, with whether its error's text names the hard link, and whether the file the \

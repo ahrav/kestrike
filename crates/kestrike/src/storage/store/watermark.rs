@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
@@ -774,7 +774,7 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// file the path names, so every other name of the replaced file keeps its bytes. An in-place raise of a file with
 /// more than one hard link returns `InvalidData`.
 pub struct FileLog {
-    path: PathBuf,
+    dir: crate::bind::HeldDirectory,
     name: std::ffi::OsString,
     table: Option<Table>,
 }
@@ -918,11 +918,11 @@ impl FileLog {
                 .map_err(refused)?;
         let (mark, _, slots, _) = Watermark::decode_slots(&bytes)
             .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
+        if !held.links(&self.name, &file).map_err(refused)? {
+            return Err(refused(replaced(&held, &self.name)));
+        }
         if file.metadata().map_err(refused)?.nlink() > 1 {
             return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
-        }
-        if !held.links(&self.name, &file).map_err(refused)? {
-            return Err(refused(io::ErrorKind::NotFound.into()));
         }
         Ok((file, bytes, mark, slots))
     }
@@ -965,10 +965,10 @@ impl FileLog {
     /// Reserving that suffix keeps record paths distinct from staging paths.
     /// `new` returns `InvalidInput` for a `path` of `PATH_MAX` bytes or more, because the kernel rejects a path of
     /// that length with `ENAMETOOLONG`.
+    /// `new` propagates errors from opening the parent directory of `path`.
     pub fn new(path: PathBuf) -> io::Result<Self> {
         let (_, name) = crate::bind::HeldDirectory::split(&path)?;
         crate::bind::check_record_name(name)?;
-        let name = name.to_owned();
         let bytes = path.as_os_str().len();
         if bytes >= libc::PATH_MAX as usize {
             return Err(io::Error::new(
@@ -979,15 +979,27 @@ impl FileLog {
                 ),
             ));
         }
+        let (dir, name) = crate::bind::HeldDirectory::containing(&path)?;
         Ok(Self {
-            path,
-            name,
+            dir,
+            name: name.to_owned(),
+            table: None,
+        })
+    }
+
+    pub fn in_dir(directory: std::os::fd::BorrowedFd<'_>, name: &str) -> io::Result<Self> {
+        let name = std::ffi::OsStr::new(name);
+        crate::bind::HeldDirectory::admits(name)?;
+        crate::bind::check_record_name(name)?;
+        Ok(Self {
+            dir: crate::bind::HeldDirectory::duplicate(directory)?,
+            name: name.to_owned(),
             table: None,
         })
     }
 
     pub(crate) fn pinned(&self) -> io::Result<File> {
-        crate::bind::HeldDirectory::placed_at(&self.path)
+        self.dir.placed(&self.name)
     }
 
     #[cfg(any(test, kestrike_lab))]
@@ -1000,7 +1012,8 @@ impl FileLog {
     }
 
     pub fn entry(&self) -> io::Result<std::fs::Metadata> {
-        self.pinned()?.metadata()
+        let read = crate::bind::past_pin("metadata read of the pinned log");
+        self.pinned()?.metadata().map_err(read)
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free
@@ -1033,7 +1046,7 @@ impl FileLog {
             let index = table.slots.get(&entry).copied().unwrap_or(next);
             slots.push((entry, index, held));
         }
-        unshared(&self.path, &table.file)?;
+        unshared(&self.dir, &self.name, &table.file)?;
         for &(entry, index, held) in &slots {
             let offset = SLOT * (1 + index);
             table
@@ -1041,8 +1054,8 @@ impl FileLog {
                 .write_all_at(&slot(index, entry, held), offset as u64)?;
         }
         table.file.sync_data()?;
-        if !names(&self.path, &table.file)? {
-            return Err(replaced(&self.path));
+        if !self.dir.links(&self.name, &table.file)? {
+            return Err(replaced(&self.dir, &self.name));
         }
         table
             .slots
@@ -1063,10 +1076,7 @@ impl WatermarkLog for FileLog {
     /// parent directory's.
     fn load(&self) -> io::Result<Watermark> {
         let owner = owner()?;
-        decoded(
-            &crate::bind::HeldDirectory::regular_placed_at(&self.path, false)?,
-            owner,
-        )
+        decoded(&self.dir.regular_placed(&self.name, false)?, owner)
     }
 
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
@@ -1074,7 +1084,7 @@ impl WatermarkLog for FileLog {
     /// behind each the log holds no open file.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
-        self.table = Some(written(&self.path, mark, mark.doubled(), None)?);
+        self.table = Some(written(&self.dir, &self.name, mark, mark.doubled(), None)?);
         Ok(())
     }
 
@@ -1143,7 +1153,7 @@ impl WatermarkLog for FileLog {
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
         let owner = owner()?;
-        let file = crate::bind::HeldDirectory::regular_placed_at(&self.path, true)?;
+        let file = self.dir.regular_placed(&self.name, true)?;
         // The read is the load's, made on the descriptor the reload writes through.
         let bytes = read_log(&file, |meta| {
             #[cfg(test)]
@@ -1158,12 +1168,12 @@ impl WatermarkLog for FileLog {
         if let Some(change) = DECODED.take() {
             change();
         }
-        unshared(&self.path, &file)?;
+        unshared(&self.dir, &self.name, &file)?;
         let table = match version == FORMAT {
             true => {
                 file.write_all_at(&bytes, 0)?;
                 file.sync_data()?;
-                crate::bind::Mappings::sync_directory_of(&self.path)?;
+                crate::bind::Mappings::sync_in(&self.dir)?;
                 Table {
                     file,
                     slots,
@@ -1175,11 +1185,11 @@ impl WatermarkLog for FileLog {
                 // decoder's slot map, which holds no index of a file of this format, so they do not stand beside
                 // the encoding the record lays out.
                 drop((bytes, slots));
-                written(&self.path, &mark, capacity, Some(&file)).map_err(unconverted)?
+                written(&self.dir, &self.name, &mark, capacity, Some(&file)).map_err(unconverted)?
             }
         };
-        if !names(&self.path, &table.file)? {
-            return Err(replaced(&self.path));
+        if !self.dir.links(&self.name, &table.file)? {
+            return Err(replaced(&self.dir, &self.name));
         }
         self.table = Some(table);
         Ok(mark)
@@ -1210,14 +1220,20 @@ impl WatermarkLog for FileLog {
 /// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the path, where its
 /// mode is not 0600 or it has a second name at `written`'s look; that look's own error; the writer's error
 /// otherwise.
-fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> io::Result<Table> {
+fn written(
+    dir: &crate::bind::HeldDirectory,
+    name: &std::ffi::OsStr,
+    mark: &Watermark,
+    slots: usize,
+    read: Option<&File>,
+) -> io::Result<Table> {
     if slots > MAX_SLOTS {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let bytes = mark.encoded(slots);
     let file = match read {
-        Some(read) => crate::bind::Mappings::write_kept_over(path, &bytes, read)?,
-        None => crate::bind::Mappings::write_private(path, &bytes)?,
+        Some(read) => crate::bind::Mappings::write_kept_over(dir, name, &bytes, read)?,
+        None => crate::bind::Mappings::kept_in(dir, name, &bytes, true, None)?,
     };
     let meta = file.metadata()?;
     if meta.mode() & 0o7777 != 0o600 || meta.nlink() > 1 {
@@ -1260,17 +1276,6 @@ fn unconverted(error: io::Error) -> io::Error {
             .map_or_else(|| kind.into(), |cause| io::Error::new(kind, cause)),
         false => io::Error::new(kind, error),
     }
-}
-
-/// Whether `path` names `file` now, by device and inode: a file renamed over the path, or the path's removal or
-/// rename aside, leaves the open file under no name a later load of the path reads.
-///
-/// # Errors
-///
-/// A metadata read's error, `NotFound` among them for a path that names nothing.
-fn names(path: &Path, file: &File) -> io::Result<bool> {
-    let (held, named) = (file.metadata()?, std::fs::symlink_metadata(path)?);
-    Ok((held.dev(), held.ino()) == (named.dev(), named.ino()))
 }
 
 fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
@@ -1324,20 +1329,24 @@ fn owner() -> io::Result<u32> {
 
 /// An in-place write changes the bytes under every hard link of the file, so a reload and an in-place raise check
 /// the link count through the open `file` before they write.
-fn unshared(path: &Path, file: &File) -> io::Result<()> {
+fn unshared(
+    dir: &crate::bind::HeldDirectory,
+    name: &std::ffi::OsStr,
+    file: &File,
+) -> io::Result<()> {
+    if !dir.links(name, file)? {
+        return Err(replaced(dir, name));
+    }
     if file.metadata()?.nlink() > 1 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, Linked));
-    }
-    if !names(path, file)? {
-        return Err(replaced(path));
     }
     Ok(())
 }
 
-fn replaced(path: &Path) -> io::Error {
-    match crate::bind::HeldDirectory::placed_at(path) {
-        Err(error) if crate::bind::Misplaced::of(&error).is_some() => error,
-        _ => io::ErrorKind::NotFound.into(),
+fn replaced(dir: &crate::bind::HeldDirectory, name: &std::ffi::OsStr) -> io::Error {
+    match dir.placed(name) {
+        Ok(_) => io::ErrorKind::NotFound.into(),
+        Err(error) => error,
     }
 }
 

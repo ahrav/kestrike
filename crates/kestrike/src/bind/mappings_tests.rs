@@ -525,7 +525,7 @@ fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
         "(through a held directory, the writes of the staging name and of the record's name, the entries)"
     );
     let logs = [staging, record].map(|name| {
-        FileLog::new(std::path::Path::new("state").join(name))
+        FileLog::new(std::env::temp_dir().join(name))
             .map(drop)
             .map_err(|error| error.kind())
     });
@@ -1455,7 +1455,8 @@ fn a_private_write_whose_change_of_mode_does_not_take_is_refused_with_nothing_st
                     Mappings::write_private(path, WRITTEN)
                 }),
                 ("write_kept_over", |path, read| {
-                    Mappings::write_kept_over(path, WRITTEN, read)
+                    let (directory, name) = super::HeldDirectory::containing(path)?;
+                    Mappings::write_kept_over(&directory, name, WRITTEN, read)
                 }),
             ];
             for (form, write) in forms {
@@ -1587,7 +1588,9 @@ fn a_displaced_write_whose_cleanup_fails_says_that_its_staging_file_may_stand() 
         let stood = named.then(|| fs::metadata(&path).unwrap().ino());
         let read = fs::File::open(&other).unwrap();
         set(seam);
-        let written = Mappings::write_kept_over(&path, WRITTEN, &read);
+        let written = super::HeldDirectory::containing(&path).and_then(|(directory, name)| {
+            Mappings::write_kept_over(&directory, name, WRITTEN, &read)
+        });
         let unreached = taken();
         let left = (
             fs::read(&path).ok(),
