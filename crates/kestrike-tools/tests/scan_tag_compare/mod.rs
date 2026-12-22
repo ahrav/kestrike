@@ -16,7 +16,6 @@ use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 mod command;
-mod recorder;
 mod replay;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");

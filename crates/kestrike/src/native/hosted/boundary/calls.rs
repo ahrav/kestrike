@@ -1,0 +1,283 @@
+//! One function for each call of `kestrike.h`, and the one guard every exported item runs it under.
+//!
+//! Invariants owned by this module:
+//!
+//! - NO PANIC CROSSES: an exported item's body is one call of [`guarded`], which catches a panic of the call it runs and returns the type's own value for it, so no unwind reaches a C frame.
+//! - A REFUSAL WRITES NOTHING: every out-parameter is written by [`answer`] alone, once, behind every check and every call of the handle, so a call that returns anything but [`OK`] has written no byte through it.
+//! - HELD IN REACH, NO RETURN: a start returns a refused stage's number only where the hosted client's own rule does not read the release behind it as held in the device's reach, which is held behind the port's attach with the port's stop unproven. Where the rule reads it so, the start holds its calling thread for the life of the process and returns nothing, as the client program's start does.
+//! - THE HEAD WORDS ARE READ FIRST AND ALONE: a start reads the record's size and then its version, and nothing else of the record, until both are the library's own, and it compares them ahead of every other refusal but one, a record pointer that cannot hold the two words. A start refused there has read no other byte, formed no reference to the record, called no start of the handle and written nothing, and it spends no start of the process.
+
+use super::super::runtime::{HELD_IN_REACH, held_in_reach};
+use super::super::{Config, Counters, Runtime, StartError, StopReport};
+use super::abi::{self, OK, PANICKED, REFUSED, START_CONFIG_RECORD};
+use super::{checks, configuration, tables};
+use crate::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
+use crate::storage::device::connect::hold;
+
+/// A type an exported call returns, with the value it returns where its body panicked. A plain value alone: the guard builds none on a call that answers and drops none behind its catch.
+pub trait Guarded: Copy {
+    const PANICKED: Self;
+}
+
+impl Guarded for i32 {
+    const PANICKED: Self = PANICKED;
+}
+
+/// The version call's: zero, a number no generation of the ABI holds.
+impl Guarded for u32 {
+    const PANICKED: Self = 0;
+}
+
+/// Runs `call` and returns its answer, or the type's panic value where `call` panicked, also where the panic's payload panics in its own drop.
+pub fn guarded<T: Guarded>(call: impl FnOnce() -> T) -> T {
+    match crate::storage::contain(call) {
+        Ok(answer) => answer,
+        Err(_) => T::PANICKED,
+    }
+}
+
+/// Writes what `call` answers through `out` and returns [`OK`], or returns the number `call` refuses with, with nothing written. An `out` that is null or off `T`'s alignment is refused ahead of `call`.
+///
+/// # Safety
+///
+/// `out` is null or, where `call` answers, valid for the write of a `T`.
+unsafe fn answer<T>(out: *mut T, call: impl FnOnce() -> Result<T, i32>) -> i32 {
+    if !checks::placed(out.cast_const()) {
+        return REFUSED;
+    }
+    match call() {
+        Ok(value) => {
+            // SAFETY: `out` is not null and stands on `T`'s alignment, and by the caller's contract it is valid for this write.
+            unsafe { out.write(value) };
+            OK
+        }
+        Err(refused) => refused,
+    }
+}
+
+/// The generation of the interface's ABI.
+pub fn version() -> u32 {
+    abi::VERSION
+}
+
+/// Starts the process's hosted client from the record at `config` and writes its runtime's token through `result`.
+///
+/// The process that calls this owns the runtime, as the hosted client's own start states it: every other process the service needs is created before this call, and from it until the process exits the process is not to be forked. A refusal ahead of any native step begins no such rule: each [`REFUSED`], [`START_CONFIG_RECORD`] and a configuration the handle refuses. A start that failed behind a native step, a stop that returned and a containment each leave the rule standing. Where the port's stop stays unproven behind a refused stage, the hosted start holds the polling thread and this call does not return. Nor does it return where a refused stage's release is held in the device's reach, by the hosted client's own reading of the refusal: the port's attach was attempted, the release is held, and it shows no proven stop of the port. The call then holds the calling thread for the life of the process, behind one notice on the error stream, and writes nothing: the device may still reach the memory that release kept, so the process is to stay alive until the host or the device is confirmed contained from outside.
+///
+/// Returns [`OK`]; [`REFUSED`] for a `config` that is null or off a word's alignment; [`START_CONFIG_RECORD`] for head words that are not the library's own, whatever else the call was passed; behind matching head words [`REFUSED`] for a null or misplaced `result`, for a `config` off the record's alignment and for a record no configuration can be formed from; else the start error's number. Anything but [`OK`] wrote nothing. A stage's number that this returns says that the release behind it is not held behind the port's attach with the port's stop unproven; it does not say whether the release kept memory.
+///
+/// # Safety
+///
+/// `config` is null, off a word's alignment, or points to a record whose two head words are readable and initialized; where those are the library's own size and version and `config` stands on the record's alignment, it points to a whole record whose every member is initialized, a pointer beside a count of zero among them; each of its lists and paths whose count or length is neither zero nor above its cap is null, off its element's alignment, or points to that count of initialized elements or bytes in one allocation, each slot's list of endpoints likewise, and its credential is null or points to 32 initialized bytes; the record and what its pointers name, a slot's endpoints among them, stay allocated, and nothing writes them, while the call runs; `result` is null or, where the start comes up, valid for the write of a result.
+///
+/// # Panics
+///
+/// With a panic of the hosted start, the polling thread's own among them where it unwound during the bring-up: nothing was written and no token was given. An exported item runs this under [`guarded`], which returns [`PANICKED`] for it.
+pub unsafe fn start(config: *const abi::Config, result: *mut abi::StartResult) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe { start_over(config, result, super::super::start) }
+}
+
+/// [`start`] over `start`, the hosted start the runtime comes from: the public one, or the crate's own over the scripted stages.
+///
+/// # Safety
+///
+/// As [`start`].
+pub(super) unsafe fn start_over(
+    config: *const abi::Config,
+    result: *mut abi::StartResult,
+    start: impl FnOnce(Config) -> Result<Runtime, StartError>,
+) -> i32 {
+    let head = config.cast::<u32>();
+    if !checks::placed(head) {
+        return REFUSED;
+    }
+    // SAFETY: THE HEAD WORDS ARE READ FIRST AND ALONE. `head` is not null and stands on a word's alignment, and by the caller's contract the record's first two words are readable and initialized.
+    let (size, version) = unsafe { (head.read(), head.add(1).read()) };
+    if !checks::head_words(size, version) {
+        return START_CONFIG_RECORD;
+    }
+    let started = || {
+        if !checks::placed(config) {
+            return Err(REFUSED);
+        }
+        // SAFETY: both head words are the library's own and `config` stands on the record's alignment, so by the caller's contract it points to a whole record of this build's layout with every member initialized, whose lists, paths and credential are readable as the build reads them.
+        let config = unsafe { configuration::build(&*config) }.ok_or(REFUSED)?;
+        let runtime = start(config).map_err(|error| refused(&error))?;
+        Ok(abi::StartResult {
+            runtime: tables::admit(runtime),
+        })
+    };
+    // SAFETY: the caller's contract.
+    unsafe { answer(result, started) }
+}
+
+/// The number of a start error, for a start that returns.
+///
+/// HELD IN REACH, NO RETURN: a stage's number says nothing of the release behind it, so a release held in the device's reach would read as one that ran to its end. Where the hosted client's own rule, [`held_in_reach`], reads the refusal's release so, this does not return: it holds the calling thread for the life of the process, behind the one notice [`hold`] attempts on the error stream, with nothing written through the start's result. The hosted start has joined its polling thread by then, so the caller's thread is the one left to hold.
+fn refused(error: &StartError) -> i32 {
+    match error {
+        StartError::Stage(refusal)
+            if held_in_reach(Some(refusal.stage), &refusal.times, &refusal.release) =>
+        {
+            hold(HELD_IN_REACH)
+        }
+        StartError::Stage(_) | StartError::Config(_) | StartError::Started => {
+            abi::start_error(error)
+        }
+    }
+}
+
+/// Stops the runtime `runtime` names, which spends the token, and writes what the stop left through `report`. The stop runs with the tables' lock released, and returns as [`Runtime::stop`] does: behind the release, and not at all where the supervisor holds the polling thread behind an unproven stop of the port. A stop that returned says what it left in its report alone: admission is closed; the requests that had no terminal were given the stop's outcome only where the report holds that outcome; and what the process still holds follows the held stage, whether or not a handle was asked.
+///
+/// The token is spent ahead of the hosted stop, which is what closes admission, so a second stop is refused without a wait. A refused stop therefore does not show that admission has closed: only the stop that returned its report shows it, and a request admitted between the two reaches its one terminal by that stop.
+///
+/// Returns [`OK`], or [`REFUSED`] for a null or misplaced `report` and for a token that names no runtime, a stopped one among them.
+///
+/// # Safety
+///
+/// `report` is null or valid for the write of a report.
+///
+/// # Panics
+///
+/// With the polling thread's own panic, where it unwound, as [`Runtime::stop`] does: the token is spent, no report was written, a second stop is refused, and a handle given before still answers. An exported item runs this under [`guarded`], which returns [`PANICKED`] for it.
+pub unsafe fn stop(runtime: abi::RuntimeToken, report: *mut abi::StopReport) -> i32 {
+    let stopped = || {
+        let StopReport { outcome, release } = tables::spend(runtime).ok_or(REFUSED)?.stop();
+        let held = release.err().map(|held| held.stage);
+        Ok(abi::StopReport {
+            outcome_present: abi::presence(outcome.is_some()),
+            held_present: abi::presence(held.is_some()),
+            held: held.map_or(0, abi::release_stage),
+            outcome: outcome.map_or(0, abi::outcome),
+        })
+    };
+    // SAFETY: the caller's contract.
+    unsafe { answer(report, stopped) }
+}
+
+/// Writes the token of the handle of the runtime `runtime` names through `handle`.
+///
+/// Returns [`OK`], or [`REFUSED`] for a null or misplaced `handle` and for a token that names no runtime, a stopped one among them.
+///
+/// # Safety
+///
+/// `handle` is null or valid for the write of a token.
+pub unsafe fn handle(runtime: abi::RuntimeToken, handle: *mut abi::HandleToken) -> i32 {
+    // SAFETY: the caller's contract.
+    unsafe { answer(handle, || tables::handle(runtime).ok_or(REFUSED)) }
+}
+
+/// Writes the time on the runtime's clock, in microseconds since its start, through `now_us`.
+///
+/// Returns [`OK`], or [`REFUSED`] for a null or misplaced `now_us` and for a token that names no handle.
+///
+/// # Safety
+///
+/// `now_us` is null or valid for the write of a `u64`.
+pub unsafe fn now_us(handle: abi::HandleToken, now_us: *mut u64) -> i32 {
+    let read = || Ok(tables::resolve(handle).ok_or(REFUSED)?.now_us());
+    // SAFETY: the caller's contract.
+    unsafe { answer(now_us, read) }
+}
+
+/// Writes one snapshot of the runtime's counters through `record`, for a caller whose own size of the record is `size`.
+///
+/// Returns [`OK`], or [`REFUSED`] for a `size` that is not the library's own size of the record, for a null or misplaced `record` and for a token that names no handle.
+///
+/// # Safety
+///
+/// `record` is null or, where `size` is the library's own size of the record, valid for the write of a record.
+pub unsafe fn counters(
+    handle: abi::HandleToken,
+    size: u32,
+    record: *mut abi::CountersRecord,
+) -> i32 {
+    let read = || {
+        if !checks::sized::<abi::CountersRecord>(size) {
+            return Err(REFUSED);
+        }
+        Ok(snapshot(
+            &tables::resolve(handle).ok_or(REFUSED)?.counters(),
+        ))
+    };
+    // SAFETY: the caller's contract.
+    unsafe { answer(record, read) }
+}
+
+/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map.
+pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
+    let Counters {
+        fetch,
+        refusals,
+        entries_in_use,
+        busy,
+        late_results,
+        // The client port's six counts and the instant of their read: the record maps none of the seven and has no member for them. A C mapping of them is a change of its own, with a test of the record's layout and of the exported symbols.
+        bw_in_allowance_exceeded: _,
+        bw_out_allowance_exceeded: _,
+        pps_allowance_exceeded: _,
+        conntrack_allowance_exceeded: _,
+        linklocal_allowance_exceeded: _,
+        rx_missed: _,
+        port_read_us: _,
+    } = *counters;
+    let FetchReport {
+        get_retries,
+        ack_retries,
+        gap_acks,
+        parked_answers,
+        reordered,
+        dropped,
+        data_pressure,
+        outcomes,
+        gets_per_datagram,
+        first_send_us,
+        first_sends,
+    } = fetch.unwrap_or_default();
+    let OutcomeCounts {
+        complete,
+        missing,
+        pressure,
+        failed,
+        incomplete,
+        timed_out,
+        cancelled,
+        session_ended,
+    } = outcomes;
+    let AdmissionRefusals {
+        no_session,
+        receive_pressure,
+        request_pressure,
+        unrouted,
+    } = refusals.unwrap_or_default();
+    abi::CountersRecord {
+        entries_in_use,
+        busy,
+        late_results,
+        fetch_get_retries: get_retries,
+        fetch_ack_retries: ack_retries,
+        fetch_gap_acks: gap_acks,
+        fetch_parked_answers: parked_answers,
+        fetch_reordered: reordered,
+        fetch_dropped: dropped,
+        fetch_data_pressure: data_pressure,
+        fetch_complete: complete,
+        fetch_missing: missing,
+        fetch_pressure: pressure,
+        fetch_failed: failed,
+        fetch_incomplete: incomplete,
+        fetch_timed_out: timed_out,
+        fetch_cancelled: cancelled,
+        fetch_session_ended: session_ended,
+        fetch_gets_per_datagram: gets_per_datagram,
+        fetch_first_send_us: first_send_us,
+        fetch_first_sends: first_sends,
+        refusals_no_session: no_session,
+        refusals_receive_pressure: receive_pressure,
+        refusals_request_pressure: request_pressure,
+        refusals_unrouted: unrouted,
+        fetch_present: abi::presence(fetch.is_some()),
+        refusals_present: abi::presence(refusals.is_some()),
+    }
+}

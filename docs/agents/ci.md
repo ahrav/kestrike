@@ -1669,7 +1669,7 @@ when the step's test selection or the nightly pin changes.
   filter passes no case. A pull request that changes the controller has its
   author run that command without `--locked` on a Linux checkout under the pinned stable
   toolchain (`STABLE` of the workflow's `env` block), with the host's
-  `python3` and `git` at `/usr/bin`, and see a nonzero count of passed cases.
+  `git` at `/usr/bin`, and see a nonzero count of passed cases.
 
 The Rust gate requires every selected lane except the advisory ASan lane to
 succeed and checks that unselected heavy lanes are skipped on pull requests and
@@ -1892,8 +1892,9 @@ sanitizer cannot see is a harness result. Change no code ahead of the
 decision on a stand-in or a named skip beside the filters: decide each
 yourself, as the section "Ownership and autonomy" of `AGENTS.md` gives you
 to, and add the decision and its reason to `docs/DECISIONS.md` in the pull
-request that first rests on it, where the reviewers of "Landing" read it
-before it lands. Every invocation of the step, a refused one included,
+request that first rests on it, where the review that "Landing" has a
+landing wait for reads it before it lands. Every invocation of the step, a
+refused one included,
 first clears `tsan-run/`, `tsan-control/` and the step's record files in its
 evidence directory, so copy a hand run's evidence directory aside before
 running the step again there. Give a hand run its own `EVIDENCE`, as the job
@@ -2163,8 +2164,8 @@ inconclusive, and either keeps the column from passing. Lane credit runs
 `verify-receipts credit --read-only`, which leaves the lane's
 evidence directory and the step summary unchanged. Both commands run
 the measurement frame's check, which builds its source lister with `cargo` and
-reads each cited Python source through `python3`, so they need the pinned Rust
-toolchain and `python3`. The module documentation of
+starts no Python interpreter: it refuses a cited source whose path ends in `.py`. They need the pinned Rust
+toolchain. The module documentation of
 `crates/kestrike-tools/src/acceptance/mod.rs` states the rules.
 
 `verification/readiness/failover.json` is the failover readiness record. It
@@ -2194,7 +2195,7 @@ for a row delegated to it) and the line `NOT READY`.
 A gate without open items stays open while it reads `lifted: false`; its lift
 is a reviewed diff of the record. CI runs `bash scripts/tool.sh readiness check`,
 and `cargo test -p kestrike-tools` runs the readiness cases of the tools crate. `check` runs the
-acceptance check, which calls `cargo` and `python3`, so it needs the pinned Rust toolchain and `python3`.
+acceptance check, which calls `cargo` and starts no Python interpreter, so it needs the pinned Rust toolchain.
 Only the tools crate's library `readiness` and its cases read the record, and the module documentation of
 `crates/kestrike-tools/src/readiness/mod.rs` states the rules.
 
@@ -3621,9 +3622,21 @@ other change; the kernel also clears the set-group-ID bit of a directory
 whose group a run without `CAP_FSETID` is not in. The run's user loses no access, and
 another user of a group that shares the holding directory can then create no
 entry in those two directories. Every directory above the two keeps its
-mode: where the group or other users can write one that is not sticky, the
-scratch check of this section and the cases' own guards still refuse a
-scratch directory below it, and the cases that make one there fail. A target
+mode, and the same first call judges each of them, with each directory that
+the root's spelling leads through on the way to the holder, ahead of the
+clearing, and behind it the two as the clearing left them and the whole
+spelling again: where another account than the run's user and root
+owns one of those directories, or its group or other users can write one,
+sticky or not, `scratch_root` panics in every case that takes the root. A
+case that takes the scratch root therefore runs only under a target
+directory whose every ancestor belongs to the run's user or to root and
+takes the writes of neither its group nor other users; the scratch check of
+this section, which judges the tool's own scratch directory, still refuses
+such a mode only without the sticky bit. The hook's Cargo rows build into
+`target/tools` of the checkout, so the checkout's top and `target` stand
+above that root and its holder: in a checkout whose top or `target` its
+group can write, as one made under a umask of 002, a case of such a row that
+takes the scratch root panics until that write bit is cleared. A target
 directory with further new directories above it needs those cleared once by
 hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
 in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build,
@@ -4352,9 +4365,12 @@ require:
   host's own group of that id, `nobody` or `nogroup` under the default
   65534, fails so too. So a checkout made under a umask of 002, whose
   top, `target`, `.cargo` and tracked configuration files carry the group's
-  write bit and one group, runs the row, where the directories above its top
-  pass too: a `.cargo` or a configuration file above the top that its group
-  can write, in the pushing user's home directory for one, still fails it.
+  write bit and one group, passes this judgment, where the directories above
+  its top pass too: a `.cargo` or a configuration file above the top that its
+  group can write, in the pushing user's home directory for one, still fails
+  it. The row then starts `cargo`, and each of its cases that takes the
+  scratch root panics in such a checkout, since `scratch_root` refuses a top
+  or a `target` that its group can write.
   The row judges these files by owner, group and mode and does not follow
   what their content names: a file that a configuration includes, a
   `rustc-wrapper`, a linker or a runner. A route through a link of procfs,
@@ -4366,8 +4382,9 @@ require:
   group no search access, for a group-writable Cargo or rustup entry that
   misses a condition of the allowance (`chmod g-w`), for a `target` or `target/tools` with a write bit the top
   lacks, as Cargo makes under a umask of 002 in a checkout whose top is
-  closed to its group (`chmod g-w`, again after each `cargo clean`, or give
-  the top the group's write bit), for one of another group than the top's
+  closed to its group (`chmod g-w`, again after each `cargo clean`; giving
+  the top the group's write bit passes this judgment too, and the row's
+  cases that take the scratch root then panic), for one of another group than the top's
   (`chgrp`), for a `target/tools` of mode 0777, for a directory above the
   top that its group or other users can write, and for a `target` or
   `target/tools` linked below such a directory (push from a checkout, and
@@ -4576,7 +4593,11 @@ A change to that helper alone does not select the TLC hook row. The workspace te
 runs those cases when its workflow is enabled.
 TLC recordings that remain in the tree
 are historical inputs. To regenerate a historical recording, find the runner blob and command in
-its `recorded` header and run that command from the revision that holds the named inputs. At the
+its `recorded` header and run that command from the revision that holds the named inputs. The
+judge's replay document, `crates/kestrike-tools/src/judge_tlc/replay_recorded.json`, is the
+exception: its header names a recorder case that the tree no longer holds, and no code records
+the document again, so a row of it that must change takes an expectation worked by hand, and
+that change states the difference. At the
 current revision, the Rust tests replay the retained rows and use made inputs for the live runner.
 A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` checks that
@@ -5354,7 +5375,9 @@ pull request that cites a mutation report, follow
   ends there leaves `failure.txt` and `exit.txt` as they stand. Every other
   lane makes `EVIDENCE` at its start, behind the refusals above, and its
   `fail` and its signal handler write `failure.txt` and `exit.txt` there
-  from then on.
+  from then on. A single `rust-lane.sh quint` run or a shard also ends at an
+  `EVIDENCE` that holds `shards`, a join's directory, and writes its refusal
+  into `failure.txt` there.
   [The Quint guide](../../quint/README.md) states each refusal.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.

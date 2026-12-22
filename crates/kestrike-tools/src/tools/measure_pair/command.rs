@@ -17,15 +17,18 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::run::numbered;
+use super::cap;
+use super::run::{GET_RETRIES, MARKS, Run, Stage, numbered};
 use super::{NAME, arrivals, driven, gate, record, rows, schedule};
+use crate::fixtures::close;
 use crate::measure::input;
+use crate::measure::judge::Line;
 use crate::measure::reader::{self, Value};
 use crate::measure::sha256;
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
-use crate::tools::measure_drive::Plan;
+use crate::tools::measure_drive::{Plan, printed};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
@@ -33,10 +36,13 @@ const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 /// plan's longest line, 64 sizes of at most ten digits behind its name, holds fewer.
 const PLAN_LINE_MAX_BYTES: usize = 1 << 10;
 
+/// The flag of the client class's sustained rate.
+const SUSTAINED: &str = "--sustained-bits-per-second";
+
 const USAGE: &str =
     "usage: measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST]
-                           [--plan FILE] [--targets FILE] [--record FILE]
-                           [--member NAME=NUMBER]...
+                           [--plan FILE] [--sustained-bits-per-second N] [--targets FILE]
+                           [--record FILE] [--member NAME=NUMBER]...
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,
@@ -64,6 +70,70 @@ throughput line, and one note: the driver ran with debug assertions, and its lin
 of the kind; beside --targets it gives that note alone as well. The exit status is 0 and
 --record still states the file's counts. A driver's file
 whose header holds no member debug_assertions is refused, and the refusal names the member.
+A driver's header states the patch set of the program that ran the driver as its member patches:
+null where that program linked no native install, and otherwise the client's pair and the owner's,
+each the patch set's digest as the install gave it and as the commit gives it, with null in the
+owner's place where the run's order stated none. A driver's file is refused, with the digests it
+states, where its header holds no member patches, where a pair holds null for the install's
+digest, where a pair's two digests differ and where the owner's pair differs from the client's.
+Each line carries its file's mark as a member of the line's members, under the mark's name at
+the number 1, behind the members the run names: no_install from a driver's file whose patches is
+null, owner_unstated from one whose owner's pair is null, and no_digests from the hit gate's
+file, whose form states no digests. A line from a driver's file that states both pairs carries no
+mark. A driver's header whose members name a mark is refused, and a --member word that names one
+is a usage fault.
+A driver's row holds, behind its owner, order, the count of the run's calls that the client
+admitted ahead of it, in_flight, the count of requests the client held admitted directly behind
+its admission, itself among them, and engine_us, the instant of the engine's admission as the
+client reported it or null, which the command holds to its form and reads for nothing. A
+driver's file is refused where two of its rows hold one order, where a row holds another order
+than the count of the file's rows ahead of it by their order, which counts from 0 through the
+load and the steady phase and passes over one order for each read-back of the closing line ahead
+of the saturation, where within a phase a row that
+started behind another holds a smaller order, and where a row's in_flight stands under one more
+than the count of the rows of its phase admitted ahead of it that end behind its start, or above
+one more than the count of those that end at or behind its start, the miss that a steady fill
+answers not among them.
+Each opening and closing line of a driver's phase states what the client counted at that bound,
+read outside the phase's span: counters, six counts of the client's port in one order, the
+port's five allowance counts, of inbound bandwidth, outbound bandwidth, packets a second,
+tracked connections and link-local traffic, and then the receiving port's count of missed
+frames, each a whole
+number or null where the client gave none, and handle_counters, the client's own counters, each
+a whole number under the name the client gives it, with a counter the client does not have
+absent. Behind those two a phase line may state poll_turns, a whole number, the cumulative
+count of turns of the thread that turns the client's poll, read at that bound; a line with no
+count states no such member, the command requires it of no line and reads it for nothing, and
+a header whose members name poll_turns is refused, since the count belongs to a phase's bound.
+Between the closing line of steady and the opening line of saturation stand the opening
+and the closing line of read_back, with the same members and no row between them; the two lines
+bound the read-back's checks and open no measured phase, and the command reads them for no
+span, count, width or rate. A driver's file whose phase lines state no counters and that holds
+no lines of read_back is the earlier form: every phase line of a file is of the form of its
+first one, so a file that states counters on some lines alone is refused, and so is a row
+between the two lines of read_back. The owner's port is not read in a driven run: an owner
+reports no counters to a client, and the record says so.
+--sustained-bits-per-second gives the client class's sustained rate in bits a second on the
+wire, a whole number above 0, as the run's order states it. It is required beside a driver's
+file, which is refused without it, and taken beside the hit gate's file, where it changes no
+line. From it and the workload file the command derives the cap of each throughput row, the
+most body bytes a second of the workload's mix that the rate carries: a datagram costs its bytes
+and 42 of Ethernet, IPv4 and UDP headers; an object crosses as its metadata and body in DATA
+datagrams of at most 8,192 bytes of payload behind a header of 192; a hit of the mix costs one
+object of each class by its weight toward the client, and a fill one datagram of a header more
+for each object; the cap is the mix's body bytes over those wire bytes, times the rate over 8,
+rounded down. The rows hit-throughput and fill-throughput, under the workload file's kind,
+print the lesser of the phase's figure
+and the row's cap for value, low and high. At 3,750,000,000 bits a second and the kind's four
+classes the caps are 454,865,233 bytes a second for hits and 453,357,029 for fills. A rate
+whose product with the body bytes of the workload's mix does not stand in 128 bits gives no
+cap: beside it a driver's file is refused at exit 1 and prints no line.
+Beside each latency line it prints from a driver's file the command writes one note on standard
+error that names the row and the phase steady and states how far the client's counter
+fetch.get_retries rose over the phase, its closing reading less its opening one, or the word
+unknown where either reading is missing, as in every file of the earlier form, or the later
+is the lower. The count is of GET retries that fell due in the phase; it names no request and
+changes no member or figure of a line.
 A driver's header may state, as caller, how the driver takes the client's decisions, which a
 measuring driver states as polling: the command holds the member to a text and decides nothing
 on it, and a header without it is read.
@@ -92,14 +162,16 @@ that tape gives or other counts in its closing line than its rows give, where a 
 load or of the saturation phase, a closed loop, holds an intended send earlier than its start,
 which the refusal names by its line and its phase, where a row of a
 closed loop starts ahead of the row before
-it or the loop holds more requests in flight than the
-workload file's concurrency, where the saturation phase spans less than its saturation_s or a
+it or holds a smaller order than it, or the loop holds more requests in flight than the
+workload file's concurrency, by its stamps or by the greatest in_flight of its rows, where the
+saturation phase spans less than its saturation_s or a
 row of it starts at or behind its begin plus saturation_s in microseconds, where
 it holds no closing line, and where it ends in a failed line, which the refusal names. How many
 requests the saturation phase made is the file's word: its rows follow the tape's saturation
 section in order, from its start again where it ends. A steady
-fill is refused unless it stands directly behind a miss of its key and intended send and is
-first tried at or behind that miss's end, and a steady miss unless a fill row stands directly
+fill is refused unless it stands directly behind a miss of its key and intended send, is
+first tried at or behind that miss's end and holds a greater order than that miss, and a steady
+miss unless a fill row stands directly
 behind it. A steady GET first tried ahead of the steady GET before it is refused, since the
 driver's open loop offers its calls in the tape's order; a fill's first attempt and a steady
 row's start are held to no such order. A steady GET behind a fill is refused where it is first
@@ -136,8 +208,11 @@ file's digest, which the samples file does not attest.
 A file of either form in which a latency row counts more than 33,554,432 samples is refused,
 whichever rows a targets file selects. The workload file, a targets file and a plan file hold
 at most 1 MiB
-and the samples file at most 8 GiB, its first line at most 65,536 bytes and every other line at
-most 4,096, a line's bytes counted without its line feed.
+and the samples file at most 8 GiB. Of a driver's file each line that holds an object, its
+first line and the opening and closing lines of its phases among them, which hold a client's
+names, holds at most 65,536 bytes and each row at most 4,096; of the hit gate's file the first
+line holds at most 65,536 bytes and every other line at most 4,096. A line's bytes are counted
+without its line feed.
 --samples-sha256 gives the SHA-256 that the run stated of its samples file, 64 lowercase
 hexadecimal digits; a value of another form is a usage fault. A samples file whose bytes have
 another SHA-256 is refused by its path, with both digests in the refusal, directly behind the
@@ -169,10 +244,16 @@ driver's file, whose header names the run's members. --record creates FILE new, 
 0644 at most so that no group and no other account can write it, ahead of the
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
 each latency row, its closed-loop rates and, for a driver's file, each closed-loop phase's mean
-count of requests in flight, under held_share the share of each such phase's slot time that its
+count of requests in flight, the steady phase's greatest in_flight as that phase's count in
+flight, under held_share the share of each closed-loop phase's slot time that its
 requests of another outcome held, a number of at most three decimals rounded up, and null for
 a phase that spans no time, written also
-where the phase's throughput row gives no line, the header's debug_assertions and, where the
+where the phase's throughput row gives no line, the header's debug_assertions, each phase's two
+readings of the port's six counts with
+each count's difference, which is null where a reading is missing or the later is the lower,
+the sustained rate as given, for each of the three phases the cap that applies to it with the
+phase's figure ahead of the cap,
+the sentence that the owner's port is not read and, where the
 header states one, its caller as the header states it, so a record without that member states
 nothing of the caller's form; an entry at
 FILE is refused. The
@@ -205,7 +286,9 @@ Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, 
 written and for one whose writing is unknown, with standard output empty. Exit 2 for a usage
 fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
-returns an error; standard output may then hold part of them, and a record that --record created
+returns an error, or, where standard output is a regular file, the sync of that file's data
+behind the write or the close behind that; standard output may then hold part or all of the
+lines, and a record that --record created
 stands.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
 record at the limit is exit 1 and lines at it are exit 3.
@@ -222,6 +305,8 @@ struct Asked {
     samples_sha256: Option<String>,
     /// The plan file the words give for the run, where they give one.
     plan: Option<PathBuf>,
+    /// The client class's sustained rate in bits a second, where the words give one.
+    sustained: Option<u64>,
     targets: Option<PathBuf>,
     record: Option<PathBuf>,
     members: Vec<(String, u64)>,
@@ -259,8 +344,10 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
         return 2;
     }
     let (ended, observed) = observed(args);
+    // The lines go to a duplicate of the descriptor, as the driver's command prints its text.
     let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
-    written(&ended, &observed, &mut Behind(err, one()), out)
+    let mut err = Behind(err, one());
+    written(&ended, &observed, &mut err, out, File::sync_data, close)
 }
 
 /// Standard error for [`written`], behind what standard output holds where the two are one
@@ -296,24 +383,29 @@ impl Write for Behind {
 
 /// Writes an ending and the observation beside it, and returns the run's exit status: the
 /// ending's lines for standard error on `err`, then its text for standard output on the
-/// stream that `out` opens, then the observation's lines on `err`. The observation so stands
+/// file that `out` gives, then the observation's lines on `err`. The observation so stands
 /// behind the ending's own lines on standard error and behind the lines on standard output:
 /// where the two streams are one file under a size limit, no byte of the observation takes
-/// the room of a line. A write on `err` that fails is passed over. A text for standard output
-/// that is not written whole gives one more line on `err` and the status 3, in place of the
-/// ending's.
-fn written<Out: Write>(
+/// the room of a line. A write on `err` that fails is passed over. The text for standard
+/// output goes through the driver's command's `printed`, with `sync` and `close` as that
+/// print's two steps behind its write, and an ending that holds no such text asks for no
+/// file. A text for standard output that is not written whole, where `out` gives no file or
+/// the write, the sync or the close fails, gives one more line on `err` and the status 3, in
+/// place of the ending's.
+fn written(
     ended: &Ended,
     observed: &[String],
     err: &mut impl Write,
-    out: impl FnOnce() -> io::Result<Out>,
+    out: impl FnOnce() -> io::Result<File>,
+    sync: impl FnOnce(&File) -> io::Result<()>,
+    close: impl FnOnce(File) -> io::Result<()>,
 ) -> u8 {
     for line in &ended.err {
         let _ = writeln!(err, "{line}");
     }
     let mut code = ended.code;
     if !ended.out.is_empty()
-        && let Err(error) = out().and_then(|mut out| out.write_all(ended.out.as_bytes()))
+        && let Err(error) = out().and_then(|out| printed(out, &ended.out, sync, close))
     {
         let _ = writeln!(err, "{NAME}: the lines are not written whole: {error}");
         code = 3;
@@ -374,6 +466,10 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         if members.iter().any(|(name, _)| *name == named.0) {
             return Err(format!("--member names {:?} twice", named.0));
         }
+        if MARKS.contains(&named.0.as_str()) {
+            let name = &named.0;
+            return Err(format!("--member names {name:?}, a mark of this command"));
+        }
         members.push(named);
     }
     let names = [
@@ -381,17 +477,26 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         "--samples",
         "--samples-sha256",
         "--plan",
+        SUSTAINED,
         "--targets",
         "--record",
     ];
-    let [workload, samples, digest, plan, targets, record] = input::flags(&others, names)?;
+    let [workload, samples, digest, plan, sustained, targets, record] =
+        input::flags(&others, names)?;
     let digest = digest
         .map(|word| stated(word).ok_or("--samples-sha256 takes 64 lowercase hexadecimal digits"));
+    let sustained = sustained.map(|word| {
+        let bits = word.to_str().filter(|bits| !bits.starts_with('+'));
+        let bits = bits.and_then(|bits| bits.parse::<u64>().ok());
+        bits.filter(|bits| *bits > 0)
+            .ok_or(format!("{SUSTAINED} takes a whole number above 0"))
+    });
     Ok(Asked {
         workload: PathBuf::from(workload.ok_or("--workload is missing")?),
         samples: PathBuf::from(samples.ok_or("--samples is missing")?),
         samples_sha256: digest.transpose()?,
         plan: plan.map(PathBuf::from),
+        sustained: sustained.transpose()?,
         targets: targets.map(PathBuf::from),
         record: record.map(PathBuf::from),
         members,
@@ -443,11 +548,25 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     };
     let holds = |key: &str| header.iter().find(|(name, _)| name == key);
     let gated = ["workload", "records", "rate"];
-    let (run, plan) = if matches!(holds("form"), Some((_, Value::Integer(driven::FORM)))) {
+    let (run, plan, wire) = if matches!(holds("form"), Some((_, Value::Integer(driven::FORM)))) {
         if !asked.members.is_empty() {
             let beside = "--member stands beside a driver's file, whose header names its members";
             return Err(refused(beside.to_owned()));
         }
+        // A driver's throughput lines stand under the cap, so its file is read beside the rate
+        // the cap is derived from.
+        let bits = asked.sustained.ok_or_else(|| {
+            refused(format!(
+                "a driver's file is read beside {SUSTAINED}, the client class's sustained rate, \
+                 and the words give none"
+            ))
+        })?;
+        let caps = cap::caps(&workload, bits).ok_or_else(|| {
+            refused(format!(
+                "the product of {bits} bits a second and the body bytes of the workload's mix \
+                 does not stand in 128 bits"
+            ))
+        })?;
         let driven = driven::read(&bytes).map_err(refused)?;
         drop(bytes);
         schedule::held(&workload, &driven).map_err(refused)?;
@@ -455,7 +574,8 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         let plan = asked.plan.as_deref();
         let plan = plan.map(|path| planned(path, &workload, &driven.name));
         let plan = plan.transpose()?;
-        (driven.run(workload.population_objects()), plan)
+        let run = driven.run(workload.population_objects());
+        (run, plan, Some((bits, caps)))
     } else if gated.iter().all(|key| holds(key).is_some()) {
         if asked.plan.is_some() {
             let beside = "--plan stands beside the hit gate's file, whose cell runs no plan";
@@ -463,11 +583,12 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         }
         let mut run = gate::read(bytes, &workload).map_err(refused)?;
         run.members.clone_from(&asked.members);
-        (run, None)
+        (run, None, None)
     } else {
         return Err(refused("line 1 is no header of a samples form".to_owned()));
     };
-    let verdict = rows::lines(&workload, &run).map_err(refused)?;
+    let caps = wire.map(|(_, caps)| caps);
+    let verdict = rows::lines(&workload, &run, caps).map_err(refused)?;
     let verdict = match targets {
         Some((path, targets)) => verdict
             .select(&targets)
@@ -478,20 +599,45 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         let lines = lines.iter();
         lines.map(|line| format!("{NAME}: {what}{line}")).collect()
     };
+    // The notes on the client's retries stand behind the verdict's own.
+    let notes = verdict.notes().iter().cloned();
+    let notes = notes.chain(retried(&run, verdict.lines()));
+    let notes: Vec<String> = notes.collect();
     let ended = Ended {
         code: 0,
-        out: membered(&verdict.text(), &run.members),
-        err: prefixed(verdict.notes(), ""),
+        out: membered(&verdict.text(), &run.members, run.mark),
+        err: prefixed(&notes, ""),
     };
     let observed = prefixed(&arrivals::observed(&run), "observed: ");
     // The record is published last: the ending and the observation stand computed ahead of
     // it, so no computation of the run stands between a record that is linked and the return.
     if let Some(path) = &asked.record {
-        let text = record::text(&workload, &run, &taken, plan.as_deref());
+        let text = record::text(&workload, &run, &taken, plan.as_deref(), wire);
         let write = |file: &mut File| file.write_all(text.as_bytes());
         created(path, write, File::sync_all, linked)?;
     }
     Ok((ended, observed))
+}
+
+/// The notes of a run on the client's retries: one for each latency line among `lines`, the
+/// lines the command prints, from a driver's file, and none from the hit gate's.
+/// Each names its row and the steady phase, which every latency row stands on, and states how
+/// far the client's counter [`GET_RETRIES`] rose over that phase, or the word `unknown` where
+/// the phase's two lines do not give the rise: a reading is missing, as in a file of the
+/// earlier form, or the later one is the lower.
+fn retried(run: &Run, lines: &[Line]) -> Vec<String> {
+    let steady = run.phases.iter().find(|phase| phase.stage == Stage::Steady);
+    let Some(steady) = steady else {
+        return Vec::new();
+    };
+    let rise = steady.get_retries();
+    let rise = rise.map_or("is unknown".to_owned(), |rise| format!("is {rise}"));
+    let printed = |row: &&&str| lines.iter().any(|line| line.name() == **row);
+    // The first five rows are the latency rows, each over requests of the steady phase.
+    let latency = rows::ROWS[..5].iter().filter(printed);
+    latency
+        .map(|row| format!("{row}: phase steady: the rise of the client's {GET_RETRIES} {rise}"))
+        .collect()
 }
 
 /// Holds the plan file at `path` to the plan that the bytes of `workload` yield for `run`, the
@@ -700,12 +846,16 @@ fn linked(file: &File, held: &File, name: &CStr) -> io::Result<()> {
     }
 }
 
-/// `text` with `members` as the last member of each line's object, where the run names any.
-fn membered(text: &str, members: &[(String, u64)]) -> String {
+/// `text` with `members` as the last member of each line's object, where the run names any or
+/// its file gives a mark: the run's members in the order the run names them and, behind them,
+/// `mark` at the whole number 1. A line of a run with neither is `text`'s own.
+fn membered(text: &str, members: &[(String, u64)], mark: Option<&str>) -> String {
+    let marked = mark.map(|mark| (mark.to_owned(), 1));
+    let members: Vec<(String, u64)> = members.iter().cloned().chain(marked).collect();
     if members.is_empty() {
         return text.to_owned();
     }
-    let members = numbered(members);
+    let members = numbered(&members);
     let lines = text.lines().map(|line| {
         let body = line.strip_suffix('}').unwrap_or(line);
         format!("{body}, \"members\": {members}}}\n")

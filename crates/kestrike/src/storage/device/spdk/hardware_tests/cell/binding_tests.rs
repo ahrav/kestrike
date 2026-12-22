@@ -406,7 +406,8 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
 /// `cell` belongs in `head_form` macro bodies, binding forms, or binding cases.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
-    const HEAD_ONLY: [&str; 6] = [
+    const HEAD_ONLY: [&str; 7] = [
+        ".write_members",
         ".write_join =",
         "volume.write_join",
         "volume().write_join",
@@ -503,6 +504,7 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "volume.checkpoint_run()",
         "volume.stage_unit_run(",
         "UnitDone::Written { slot, unit, count }",
+        "(report.writes_submitted, report.write_members)",
     ] {
         assert_eq!(head.contains(item), head_form, "{item}");
         assert!(!start.contains(item), "{item}");
@@ -573,8 +575,9 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
         ("exercise_tests.rs".to_owned(), 1),
+        ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
-        ("owner_tests.rs".to_owned(), 4),
+        ("owner_tests.rs".to_owned(), 5),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 2),
         ("shape_tests.rs".to_owned(), 1),
@@ -736,6 +739,52 @@ fn the_volume_on_the_thread_s_own_cpus_is_the_fixture_s_volume() {
     let spare = crate::storage::CpuSet::from_cpus(&[3, 200]).unwrap();
     let placed = super::binding::volume_on(spare, 1 << 20, 64, 4);
     assert_eq!(placed.recovery.cpus, spare);
+}
+
+#[test]
+fn the_recovery_report_s_peak_of_warm_reads_is_read_in_the_binding_file_alone() {
+    let read = concat!("recovery_report().warm_reads", "_peak");
+    let names = |text: &str| {
+        let dense: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        dense.contains(read)
+    };
+    let (report, member) = read.split_once('.').unwrap();
+    for sample in [
+        format!("let peak = Some(volume.{read});"),
+        format!("let peak = volume\n    .{report}\n    .{member};"),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "super::binding::warm_reads_peak(warm.volume())",
+        "let warm = volume.recovery_report().warm;",
+        "assert_eq!((record.open, peak), (Opened::Warm, Some(reads)));",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["owner.rs", "owner_tests.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let forms = ["binding.rs", "binding_start.rs"];
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| !forms.contains(&path.as_str()) && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        let defined = text.matches("fn warm_reads_peak<").count();
+        assert_eq!(defined, 1, "{form}");
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    assert_eq!(recipe.matches("| `warm_reads_peak` | ").count(), 1);
+    assert!(!names(start), "binding_start.rs");
+    assert_eq!(names(head), head != start, "binding.rs");
 }
 
 #[test]
@@ -906,6 +955,7 @@ const HELD: &str = "held";
 const RUN: &str = "run";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
+const PEAK: &str = "peak";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -1032,7 +1082,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name.
-const REPLACEMENTS: [(&str, &str, &str); 61] = [
+const REPLACEMENTS: [(&str, &str, &str); 63] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1233,6 +1283,11 @@ const REPLACEMENTS: [(&str, &str, &str); 61] = [
             "    let _ = count;\n",
             "    crate::storage::UnitDone::Written { slot, unit }\n",
         ),
+    ),
+    (
+        RUN,
+        "    (report.writes_submitted, report.write_members)\n",
+        "    (report.writes_submitted, report.writes_submitted)\n",
     ),
     (
         VERDICT,
@@ -1851,6 +1906,11 @@ const REPLACEMENTS: [(&str, &str, &str); 61] = [
             "_on(cpus, payload, units, slots)\n",
         ),
         FIXTURE_START,
+    ),
+    (
+        PEAK,
+        concat!("    Some(volume.recovery_report().warm_reads", "_peak)\n",),
+        concat!("    let _ = volume;\n", "    None\n"),
     ),
     (
         SOAK,
@@ -10117,11 +10177,15 @@ impl Bound {
     }
 
     pub(crate) fn record(&self) -> Option<Vec<u8>> {
-        match std::fs::read(mappings_path(&self.state)) {
-            Ok(record) => Some(record),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => panic!("the mappings record: {error}"),
-        }
+        standing_record(&self.state)
+    }
+}
+
+pub(crate) fn standing_record(state: &std::path::Path) -> Option<Vec<u8>> {
+    match super::binding::read_bytes(&mappings_path(state), 1 << 20, |_| true) {
+        Ok(record) => Some(record),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the mappings record: {error}"),
     }
 }
 

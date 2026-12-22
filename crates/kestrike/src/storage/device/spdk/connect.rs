@@ -311,7 +311,12 @@ impl<'l, N: Native> Inspected<'l, N> {
             deadline,
             "the stop outlived its deadline at its proven disable",
         );
-        let (watchdog, undone) = unregistered(registration, arm)?;
+        let (watchdog, undone) = unregistered_within(registration, arm, || {
+            admit(
+                deadline,
+                "the stop outlived its deadline inside its unregistration",
+            );
+        })?;
         admit(
             deadline,
             "the stop outlived its deadline at its unregistration",
@@ -434,8 +439,16 @@ pub(crate) fn unregistered<'a>(
     registration: ArenaRegistration<'a>,
     arm: impl FnOnce() -> Result<Watchdog, String>,
 ) -> Result<(Watchdog, Unregistered<'a>), String> {
+    unregistered_within(registration, arm, || {})
+}
+
+fn unregistered_within<'a>(
+    registration: ArenaRegistration<'a>,
+    arm: impl FnOnce() -> Result<Watchdog, String>,
+    gate: impl Fn(),
+) -> Result<(Watchdog, Unregistered<'a>), String> {
     let watchdog = arm()?;
-    match registration.unregister(&watchdog) {
+    match registration.unregister_within(&watchdog, gate) {
         Ok(undone) => Ok((watchdog, undone)),
         Err(retained) => {
             let _ = watchdog.disarm();
@@ -533,6 +546,12 @@ pub(crate) fn admit(deadline: &Watchdog, late: &str) {
     }
 }
 
+pub(super) fn admit_within(deadline: Option<&Watchdog>, late: &str) {
+    if let Some(deadline) = deadline {
+        admit(deadline, late);
+    }
+}
+
 /// `file_size_signal_blocked` returns `true` if the call to block `SIGXFSZ` on the calling thread succeeds. While
 /// the calling thread blocks `SIGXFSZ`, `write` fails with `EFBIG` if the soft file size limit prevents it from
 /// writing even one byte. The block stays on the thread behind the call: the kernel leaves the signal of a refused
@@ -553,11 +572,21 @@ thread_local! {
 }
 
 /// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
-/// blocks `SIGXFSZ` on itself: a notice written past the file size limit would end the process and the custody
-/// with it. A thread whose mask call fails skips the notice. A notice standard error
+/// blocks `SIGXFSZ` and `SIGPIPE` on itself, by one mask call: a notice written past the file size limit, or into
+/// a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`, would end the
+/// process and the custody with it. The block stays on the thread, which parks for good, so a signal that a
+/// refused write leaves pending is never delivered. A thread whose mask call fails skips the notice. A notice
+/// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
-    if file_size_signal_blocked() {
+    let mut signals = crate::net::serving::only(libc::SIGXFSZ);
+    // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
+    // `pthread_sigmask` changes the mask of the calling thread alone.
+    let blocked = unsafe {
+        libc::sigaddset(&mut signals, libc::SIGPIPE) == 0
+            && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
+    };
+    if blocked {
         let _ = writeln!(
             std::io::stderr().lock(),
             "kestrike: {why}; custody stays held until the host is contained"

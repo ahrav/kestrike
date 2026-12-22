@@ -26,7 +26,7 @@ use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    Counts, Failure, Free, Given, Kind, Locked, START_WORDS, Start, StartError, Step, Stream,
+    Counts, Failure, Free, Given, Kind, Locked, START_WORDS, Slot, Start, StartError, Step, Stream,
     Streams, check, free_hugepages, native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
@@ -140,6 +140,8 @@ fn words_over(step: &str, state: &Path, peer: &str, pools: &[&str]) -> Vec<OsStr
         "/var/lib/kestrike/client/mappings",
         "--peer",
         peer,
+        "--shard",
+        "7",
     ];
     let sizes = [
         "--page",
@@ -393,6 +395,16 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     assert_eq!(start.config(), bringup_tests::config());
     assert_eq!(start.state, state);
     assert_eq!(start.budget, 1 << 24);
+    // The word's number is the one slot's declared shard, over the program's one client.
+    assert_eq!(start.shard, 7);
+    let slots = start.hosted().slots;
+    assert_eq!(
+        slots,
+        [Slot {
+            shard: 7,
+            endpoints: vec![0]
+        }]
+    );
     assert_eq!(start_of("start-fail", state, UNROUTED).0, Kind::StartFail);
 
     let good = words("serve", state, ROUTED);
@@ -434,6 +446,10 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
         ("--mappings", "/var/lib/kestrike/client/mappings/"),
         ("--peer", "10.0.2.7"),
         ("--peer", "10.0.2:9000"),
+        ("--shard", "seven"),
+        ("--shard", "-1"),
+        // One more than a shard number holds.
+        ("--shard", "4294967296"),
         ("--pool", "packets:8x16384"),
         ("--pool", "read-response:8"),
         ("--page", "4K"),
@@ -1238,7 +1254,7 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
     ];
     let head = ["serve", "--state", "/var/lib/kestrike/client/state"];
     let mappings = ["--mappings", "/var/lib/kestrike/client/mappings"];
-    let peer = ["--peer", "10.0.2.7:7000"];
+    let peer = ["--peer", "10.0.2.7:7000", "--shard", "7"];
     let pools = UNIT_POOLS.iter().flat_map(|pool| ["--pool", *pool]);
     let words = head.into_iter().chain(mappings).chain(peer);
     let words = words.chain(pools).chain(sizes).map(OsString::from);
@@ -3256,8 +3272,14 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 11] = [
+    let rows: [(&str, Words, &str, &str); 12] = [
         ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
+        (
+            "a shard number of zero",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--shard", "0")])),
+            "unstarted",
+            "Config(Slots)",
+        ),
         (
             "a base port whose last source port is past the port numbers",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--port", "65529")])),
@@ -3498,8 +3520,11 @@ fn a_start_removes_a_staged_record_of_the_calling_thread_s_user_where_the_leader
     let refused = super::hosted::admitted(&other.start, Duration::ZERO).map(drop);
     crate::bind::PROCFS_USER.set(None);
     assert_eq!((admitted, removed), (Ok(()), true));
-    let kept =
-        format!("the state directory: kept the staging entry \"ready.tmp\": a file of user {user}");
+    let kept = format!(
+        "the state directory: kept the staging entry \"ready.tmp\" in {}: a file of user {user}; see \
+         RB-bind-volume step 3",
+        other.state.display()
+    );
     assert_eq!(
         refused,
         Err(kept),
@@ -3518,8 +3543,12 @@ fn a_start_refuses_a_cut_staged_record_by_name_and_leaves_the_records_as_they_st
     staged_record(&client.state.join("ready.tmp"), cut);
     let stood = files(&client.state);
     let refused = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
-    let named = "the state directory: kept the staging entry \"ready.tmp\": bytes its record's proof refuses";
-    assert_eq!(refused, Err(named.to_owned()));
+    let named = format!(
+        "the state directory: kept the staging entry \"ready.tmp\" in {}: bytes its record's proof refuses; \
+         see RB-bind-volume step 3",
+        client.state.display()
+    );
+    assert_eq!(refused, Err(named));
     let left: Vec<_> = files(&client.state)
         .into_iter()
         .filter(|(name, _)| name != "bind.lock")
@@ -3547,7 +3576,9 @@ fn a_start_refuses_a_staged_record_cut_at_a_pair_boundary_by_name() {
             let stood = files(&client.state);
             let refused = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
             let named = format!(
-                "the state directory: kept the staging entry {staging:?}: bytes its record's proof refuses"
+                "the state directory: kept the staging entry {staging:?} in {}: bytes its record's proof \
+                 refuses; see RB-bind-volume step 3",
+                client.state.display()
             );
             assert_eq!(refused, Err(named), "{name} cut at {cut}");
             let left: Vec<_> = files(&client.state)

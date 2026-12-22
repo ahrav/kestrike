@@ -34,6 +34,8 @@ pub enum Family {
     RecordHeader,
     /// A recovery metadata block on a cache volume.
     RecoveryBlock,
+    /// A checkpoint unit of a slot on a cache volume.
+    CheckpointUnit,
     /// The store client's watermark log on the host.
     Watermark,
     /// The signed attachment assignment.
@@ -59,8 +61,18 @@ pub enum Family {
     AttachmentEra,
 }
 
+const CHECKPOINT_READS: (u32, u32) = (
+    crate::storage::CHECKPOINT_LEAST_READ_FORM,
+    crate::storage::CHECKPOINT_READ_FORM,
+);
+const CHECKPOINT_WRITES: u32 = crate::storage::CHECKPOINT_WRITTEN_FORM;
+const _: () = assert!(
+    crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
+    "a build that writes checkpoint form 1 declares a family version above the reads of a build that loads it within the row charge"
+);
+
 impl Family {
-    pub const COUNT: usize = 20;
+    pub const COUNT: usize = 21;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -73,6 +85,7 @@ impl Family {
         Self::Activation,
         Self::RecordHeader,
         Self::RecoveryBlock,
+        Self::CheckpointUnit,
         Self::Watermark,
         Self::Assignment,
         Self::Frame,
@@ -101,6 +114,7 @@ impl Family {
             activation,
             record_header,
             recovery_block,
+            checkpoint_unit,
             watermark,
             assignment,
             frame,
@@ -123,6 +137,7 @@ impl Family {
             Self::Activation => activation,
             Self::RecordHeader => record_header,
             Self::RecoveryBlock => recovery_block,
+            Self::CheckpointUnit => checkpoint_unit,
             Self::Watermark => watermark,
             Self::Assignment => assignment,
             Self::Frame => frame,
@@ -212,10 +227,10 @@ impl FormatSet {
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
     /// length check, whichever builds a later comparison holds. Every row passes the rule of [`FormatSet::new`]:
-    /// Each family reads every version it writes. The recovery block also reads a version above its write range,
-    /// and so does the watermark log: this build writes format 2 and reads formats 2 to 3, so [`compatible`]
-    /// admits it beside a build that reads and writes format 2 alone and beside one that reads both and writes
-    /// format 3.
+    /// Each family reads every version it writes. The recovery block and the checkpoint unit also read a version above
+    /// their write ranges, and so does the watermark log: this build writes format 2 and reads formats 2 to 3, so
+    /// [`compatible`] admits it beside a build that reads and writes format 2 alone and beside one that reads both and
+    /// writes format 3.
     ///
     /// The shard record's write range holds every version this build's writers give a record. A create introduces
     /// formats 2 and 3 alone (CREATE-WITHIN-WRITES in `records`). A successor write keeps format 4 on a stored
@@ -253,6 +268,10 @@ impl FormatSet {
                     writes: (atomic, atomic),
                 }
             }
+            Family::CheckpointUnit => Versions {
+                reads: CHECKPOINT_READS,
+                writes: (CHECKPOINT_WRITES, CHECKPOINT_WRITES),
+            },
             Family::Watermark => {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 let written = version(crate::storage::store::WATERMARK_FORMAT);

@@ -1,6 +1,6 @@
 //! The client port's six counts and their instant in the hosted client's counters.
 //!
-//! The cases over the mock port run the runtime's body on the case's own thread, over the native transport on a mock port, so each turn is the body's own and the case reads the handle between two turns: which turn took a note, and which turn's report wrote, is the case's to say. The cases over the two other transports start a polling thread.
+//! The cases over the mock port run the runtime's body on the case's own thread, over the native transport on a mock port, so each turn is the body's own and the case reads the handle between two turns: which turn took a note, and which turn's look wrote, is the case's to say. The cases over the two other transports start a polling thread.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -129,7 +129,7 @@ fn over_mock_port(
     (burst.link(), burst.report().resets)
 }
 
-/// Each count is carried. Over the native transport on the mock port, through the loan's second word, the turn's report and the handle's snapshot, a read gives each of the six as the number the port gave, six distinct numbers each in its own member. Until the first read all seven are absent; the first call leaves the note and the next finished turn makes the one read. The instant is the clock's ahead of the read's device call: it stands at or past the caller's own instant ahead of that turn, and the whole time the port's read held the thread stands between it and the clock behind the turn. A report that wrote every count as zero, or every count absent, fails here, and so does an instant taken behind the read.
+/// Each count is carried. Over the native transport on the mock port, through the loan's second word, the shell's one write and the handle's snapshot, a read gives each of the six as the number the port gave, six distinct numbers each in its own member. Until the first read all seven are absent; the first call leaves the note and the next finished turn makes the one read. The instant is the clock's ahead of the read's device call: it stands at or past the caller's own instant ahead of that turn, and the whole time the port's read held the thread stands between it and the clock behind the turn. A report that wrote every count as zero, or every count absent, fails here, and so does an instant taken behind the read.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

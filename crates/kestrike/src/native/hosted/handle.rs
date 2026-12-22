@@ -5,7 +5,7 @@
 //! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock and the counters stay readable through a handle behind a stop.
 //! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the polling thread's last report, which is held for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
 //! - A NOTE WAKES NO THREAD: [`Handle::counters`] leaves a note for the polling thread and returns its snapshot without waiting for a read of the client's port. Where the runtime's transport has a port, the next finished turn takes the note; a service that never calls the counters causes no read of the port.
-//! - ONE WRITE HOLDS ONE READ: the snapshot's seven members of the client's port, six counts and the instant of their read, change together, in the one write of a turn's report under that report's lock, so no snapshot holds counts of two reads.
+//! - ONE WRITE HOLDS ONE READ: the snapshot's seven members of the client's port, six counts and the instant of their read, change together, in one write under the lock of the turn's report, so no snapshot holds counts of two reads.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
 //! - THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths, summed by a checked addition, differ from that count, above it or below it, is refused ahead of its queueing. So a put publishes exactly the bytes written on its loan: no byte an earlier loan left in the buffer leaves with a later put, and no object leaves cut short of what its caller wrote, as two numbers passed in each other's place would cut it.
 //! - A REFUSAL CHANGES NOTHING but the count of `Busy` refusals: it starts no request and issues no ticket, and a refused put returns its entry. Its cause is numbered as the contract numbers it: 1 `Busy`, 2 `Invalid`, 3 `Stopped`.
@@ -34,7 +34,7 @@ pub(crate) struct Shell {
     noted: AtomicBool,
 }
 
-/// The client port's six counts as one read gave them, with the instant that dates that read: what the snapshot's seven members of the port hold. All seven are absent until a first read, and from the turn whose report first shows a recovery of the port begun or its link other than up.
+/// The client port's six counts as one read gave them, with the instant that dates that read: what the snapshot's seven members of the port hold. All seven are absent until a first read, and from the turn whose look at the port first finds a recovery of it begun or its link other than up.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PortRead {
     pub(crate) counts: PortCounts,
@@ -47,13 +47,16 @@ pub(crate) struct PortRead {
 struct Turns {
     /// The engine's counters as the last finished turn left them, recorded ahead of that turn's terminals; absent until one has recorded them.
     engine: Option<driver::Counters>,
-    /// The client port's counts and their instant, as the last turn that wrote them left them.
+    /// The client port's counts and their instant, as the last look that wrote them left them.
     port: PortRead,
     /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key.
     refused_reports: u64,
     /// The starts the polling side's driver did not take and the table took back.
     #[cfg(test)]
     returned_starts: u64,
+    /// The records the polling side read over every finished turn: the listed ones its pass reads, and every record where a turn listed its requests anew.
+    #[cfg(test)]
+    visited_records: u64,
     /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
     #[cfg(test)]
     leases_held: u32,
@@ -80,19 +83,11 @@ impl Shell {
         })
     }
 
-    /// Records a polling turn's report in one write: the driver's counters as the turn left them; `refused`, a count of reports that the table refused, added to the count of the turns before it; and `port`, where the turn has the port's seven members to write, the six counts of one read with that read's instant, or all seven absent. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back. ONE WRITE HOLDS ONE READ: the seven change together under the report's lock and nowhere else, so no snapshot holds counts of two reads.
-    pub(crate) fn report(
-        &self,
-        counters: driver::Counters,
-        refused: usize,
-        port: Option<PortRead>,
-    ) {
+    /// Records a polling turn's report: the driver's counters as the turn left them, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
+    pub(crate) fn report(&self, counters: driver::Counters, refused: usize) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.engine = Some(counters);
         turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
-        if let Some(port) = port {
-            turns.port = port;
-        }
     }
 
     /// Takes the note a call of the counters left, and returns whether one stood. The polling side calls it once a turn where its transport has a port; a turn that finds none stores nothing to the note.
@@ -104,6 +99,12 @@ impl Shell {
     pub(crate) fn refused(&self, refused: usize) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
+    }
+
+    /// Writes `read`, the client port's seven members: the six counts of one read with that read's instant, or all seven absent. ONE WRITE HOLDS ONE READ: the seven change together, in this one assignment under the lock of the turn's report and nowhere else, so no snapshot holds counts of two reads. The polling side calls it behind a turn's publication, for a look that read the port or ended its counts, behind the port's read and with no lock held across that read.
+    pub(crate) fn port(&self, read: PortRead) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.port = read;
     }
 
     /// The reports the table refused over every finished turn.
@@ -125,6 +126,20 @@ impl Shell {
     pub(crate) fn returned_starts(&self) -> u64 {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.returned_starts
+    }
+
+    /// Adds `visited`, the records a turn read, to the count of the turns before it.
+    #[cfg(test)]
+    pub(crate) fn visited(&self, visited: u64) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.visited_records += visited;
+    }
+
+    /// The records the polling side's passes read, turn by turn: the listed records each pass read and every record where a turn listed its requests anew. A start's or a cancel's lookup of its own entry is outside the count, and a turn adds its count ahead of publishing its reports.
+    #[cfg(test)]
+    pub(crate) fn visited_records(&self) -> u64 {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.visited_records
     }
 
     /// Notes the data leases of the receive view as a polling turn left them.
