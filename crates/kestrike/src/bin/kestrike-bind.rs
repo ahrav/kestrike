@@ -22,9 +22,9 @@ use std::process::ExitCode;
 use kestrike::bind::{
     BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EniError, EniRequest, Host,
     IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, ManifestStep, MappingsError,
-    ModuleLine, PathFault, StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture,
-    WcError, WcManifest, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id,
-    mappings_path, prepare_state_dir, serial_of,
+    ModuleLine, PathFault, Released, StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES,
+    VfioPosture, WcError, WcManifest, identities, is_cache_volume, is_eni_id, is_serial,
+    is_volume_id, mappings_path, prepare_state_dir, serial_of,
 };
 use kestrike::net::MAX_PEERS;
 
@@ -709,6 +709,7 @@ fn bind_slip(
         BindError::Mappings(
             error @ (MappingsError::Version | MappingsError::Instance | MappingsError::Boot),
         ) => record_slip(error, arguments),
+        BindError::EarlierBoot(_) => record_slip(&MappingsError::Boot, arguments),
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
         BindError::Wc(WcError::Loaded(name)) => loaded_slip(name, arguments, manifest),
         BindError::Wc(WcError::Module(name)) => module_slip(name, arguments, manifest),
@@ -1263,7 +1264,7 @@ fn main() -> ExitCode {
     let (result, kept) = match &arguments.action {
         Action::Release => {
             let (released, kept) = binder.release_kept(&arguments.others);
-            (released.map(|()| "released".to_owned()), kept)
+            (released.map(verdict), kept)
         }
         Action::Bind(manifest_path) => {
             let manifest = match WcManifest::read(manifest_path) {
@@ -1335,6 +1336,13 @@ fn main() -> ExitCode {
     };
     let report = located(&kept, &arguments.state_dir);
     ExitCode::from(ended(outcome, report, one_pipe))
+}
+
+fn verdict(released: Released) -> String {
+    match released {
+        Released::Restored => "released".to_owned(),
+        Released::Cleared { boot } => format!("cleared the record of the earlier boot {boot}"),
+    }
 }
 
 fn located<'a>(
@@ -2758,6 +2766,7 @@ mod tests {
             BindError::Mappings(MappingsError::Version) => Ok(38),
             BindError::Mappings(MappingsError::Instance) => Ok(39),
             BindError::Mappings(MappingsError::Boot) => Ok(40),
+            BindError::EarlierBoot(_) => Ok(40),
             BindError::NotRecorded(_) => Ok(41),
             BindError::Network(_) => Ok(42),
             BindError::Unrestored(_) => Ok(43),
@@ -2913,7 +2922,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 23] = [
+    const OWN: [(&str, &str); 24] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -2988,6 +2997,10 @@ mod tests {
         ("`kestrike-bind: remedy:`", "\"kestrike-bind: remedy: {}\""),
         ("`bound`", "format!(\"bound {mappings:?}\")"),
         ("`released`", "\"released\".to_owned()"),
+        (
+            "`cleared the record of the earlier boot <boot>`",
+            "format!(\"cleared the record of the earlier boot {boot}\")",
+        ),
     ];
 
     #[test]
@@ -3291,6 +3304,35 @@ mod tests {
     }
 
     #[test]
+    fn a_release_that_cleared_prints_the_clear_s_line_on_standard_output_and_exits_0() {
+        const EARLIER: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            let boot = EARLIER.to_owned();
+            let cleared = Ok::<_, String>(verdict(Released::Cleared { boot }));
+            std::process::exit(i32::from(ended(cleared, [""; 0], one_pipe)))
+        }
+        let id =
+            "tests::a_release_that_cleared_prints_the_clear_s_line_on_standard_output_and_exits_0";
+        let (reader, writer) = pipe();
+        let (status, stdout) = child(id, "cleared", writer);
+        let mut errors = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
+        let verdict_line = stdout.rsplit_once(" ... ").map(|(_, line)| line.to_owned());
+        assert_eq!(
+            (status.code(), verdict_line, errors),
+            (
+                Some(0),
+                Some(format!(
+                    "cleared the record of the earlier boot {EARLIER}\n"
+                )),
+                String::new()
+            ),
+            "(the status, standard output behind the harness's own words, standard error): {stdout}"
+        );
+        assert_eq!(verdict(Released::Restored), "released");
+    }
+
+    #[test]
     fn a_kept_staging_entry_s_line_names_its_directory_and_the_runbook_step() {
         if let Some(dir) = std::env::var_os(REPORT_CHILD) {
             let binder = Binder {
@@ -3299,7 +3341,7 @@ mod tests {
                 state_dir: PathBuf::from(&dir),
             };
             let (released, kept) = binder.release_kept(&[]);
-            let result = released.map(|()| "released".to_owned());
+            let result = released.map(verdict);
             std::process::exit(i32::from(ended(
                 result,
                 located(&kept, Path::new(&dir)),
