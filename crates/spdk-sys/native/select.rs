@@ -83,6 +83,8 @@ pub struct Install {
     pub output: String,
     /// The controlled build's lineage, or `None` for a record with no lineage line.
     pub lineage: Option<Lineage>,
+    /// The record's bytes as [`recorded`] read them.
+    pub text: String,
 }
 
 /// The lineage `text` records, or `None` when the record carries no lineage line.
@@ -484,6 +486,7 @@ pub fn recorded(root: &Path) -> io::Result<Vec<Install>> {
             output,
             record,
             lineage,
+            text,
         });
     }
     recorded.sort();

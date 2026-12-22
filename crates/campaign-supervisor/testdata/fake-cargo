@@ -51,7 +51,13 @@ test)
   if flag contract; then
     printf '{"reason":"compiler-artifact","target":{"name":"campaign_supervisor","kind":["lib"]},"profile":{"test":false},"executable":null}\n'
   fi
-  native='{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"]],"out_dir":"%s/out"}\n'
+  read='["SPDK_SYS_INSTALL_SHA256","3e394bd06b652ce042a167ad4ebe5556efe65f6d0b9eb0c1a74e5fc112e0bcad"]'
+  if flag short-install-digest; then read='["SPDK_SYS_INSTALL_SHA256","3e394bd06b652ce042a167ad4ebe5556efe65f6d0b9eb0c1a74e5fc112e0bca"]'; fi
+  if flag two-install-digests; then read="$read,$read"; fi
+  native='{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"],'$read'],"out_dir":"%s/out"}\n'
+  if flag no-install-digest; then
+    native='{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"]],"out_dir":"%s/out"}\n'
+  fi
   if flag partial-native; then
     printf '{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[],"out_dir":"%s/out"}\n' "$PWD" "$PWD"
   elif flag no-package; then
@@ -61,7 +67,7 @@ test)
   elif flag no-out-dir; then
     printf '{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"]]}\n' "$PWD" "$PWD"
   elif flag two-installs; then
-    printf '{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"],["SPDK_SYS_INSTALL","%s/install/native"]],"out_dir":"%s/out"}\n' "$PWD" "$PWD" "$PWD" "$PWD"
+    printf '{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"],["SPDK_SYS_INSTALL","%s/install/native"],'"$read"'],"out_dir":"%s/out"}\n' "$PWD" "$PWD" "$PWD" "$PWD"
   elif ! flag no-native; then
     printf "$native" "$PWD" "$PWD" "$PWD"
   fi

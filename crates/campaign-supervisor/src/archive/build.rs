@@ -89,7 +89,7 @@ const REPLY_SHOWN: usize = 256;
 ///
 /// [`Error::Incomplete`] when, after a successful build, the lockfile, the revision or the
 /// checkout's status differs from before the build, a closing checkout probe fails, or the
-/// lockfile, the executable, the native install record or the link plan is unreadable
+/// lockfile, the executable or the link plan is unreadable
 /// after it.
 ///
 /// A nonzero build exit returns [`Error::Build`] before every check after the build, even
@@ -434,10 +434,10 @@ fn native(messages: &[Message]) -> Result<Native, Error> {
         };
         env.iter()
             .filter(|(name, _)| name == "SPDK_SYS_INSTALL")
-            .map(|(_, install)| (package_id, out_dir, install))
+            .map(|(_, install)| (package_id, out_dir, install, env))
             .collect::<Vec<_>>()
     });
-    let (package, out, install) = exported.next().ok_or_else(unidentified)?;
+    let (package, out, install, env) = exported.next().ok_or_else(unidentified)?;
     if exported.next().is_some() {
         return Err(Error::Build(
             "more than one native SPDK build identity".to_owned(),
@@ -445,9 +445,16 @@ fn native(messages: &[Message]) -> Result<Native, Error> {
     }
     let install = Path::new(install);
     let record = install.file_name().ok_or_else(unidentified)?;
+    let mut read = env
+        .iter()
+        .filter(|(name, _)| name == "SPDK_SYS_INSTALL_SHA256")
+        .map(|(_, digest)| Digest::parse(digest));
+    let (Some(Some(read)), None) = (read.next(), read.next()) else {
+        return Err(unidentified());
+    };
     Ok(Native {
         install_record: text(&record.to_string_lossy())?,
-        install_record_sha256: digest(install)?,
+        install_record_sha256: read,
         link_plan_sha256: digest(&Path::new(out).join("link-plan.txt"))?,
         package: text(package)?,
     })

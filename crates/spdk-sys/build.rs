@@ -209,6 +209,10 @@ fn main() {
         "cargo::rustc-env=SPDK_SYS_INSTALL={}",
         Path::new(&manifest_dir).join(&install.record).display()
     );
+    println!(
+        "cargo::rustc-env=SPDK_SYS_INSTALL_SHA256={}",
+        sha256::hex(install.text.as_bytes())
+    );
     // Cargo reruns the script for a named path whose modification time is newer than the script's
     // last run, and on every build for a named path that is missing. So the script names what stands:
     // the record's directory and, since a directory the build's user may search and not list shows
@@ -583,6 +587,10 @@ fn bindings_only(name: &str, target: &str) {
     emit_sanitizer(target, select::recorded_sanitizer(install));
     println!("cargo::rustc-env=SPDK_SYS_GENERATED={}", output.display());
     println!("cargo::rustc-env=SPDK_SYS_INSTALL={}", record.display());
+    println!(
+        "cargo::rustc-env=SPDK_SYS_INSTALL_SHA256={}",
+        sha256::hex(install.text.as_bytes())
+    );
     println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=");
     println!("cargo::rustc-env=SPDK_SYS_PINS=bindings of {name}, no install read.");
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");

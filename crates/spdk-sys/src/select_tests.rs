@@ -5979,6 +5979,14 @@ fn the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_
             "the script names {input} as a rerun input: {stdout}"
         );
     }
+    let read = std::format!(
+        "cargo::rustc-env=SPDK_SYS_INSTALL_SHA256={}",
+        sha256(&generated.join("installs").join(record))
+    );
+    assert!(
+        stdout.lines().any(|printed| printed == read),
+        "the script hands on the digest of the record it read: {stdout}"
+    );
     let copied = || files.map(|name| std::fs::read(handed.join(name)).ok());
     assert_eq!(
         copied(),

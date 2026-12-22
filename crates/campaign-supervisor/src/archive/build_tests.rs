@@ -241,7 +241,7 @@ fn a_build_records_its_revision_dirty_state_lockfile_and_native_identity() {
     assert_eq!(provenance.native.install_record.as_str(), "native");
     assert_eq!(
         provenance.native.install_record_sha256,
-        Digest::of(b"install record\n")
+        Digest::of(b"the record the build read\n")
     );
     assert_eq!(
         provenance.native.link_plan_sha256,
@@ -856,7 +856,10 @@ fn each_build_failure_exits_with_its_class() {
         ("no-out-dir", Sim::BuildFailure, "malformed message"),
         ("no-package", Sim::BuildFailure, "malformed message"),
         ("nameless-install", Sim::BuildFailure, "unidentified"),
-        ("no-install", Sim::Incomplete, "unreadable"),
+        ("no-install-digest", Sim::BuildFailure, "unidentified"),
+        ("short-install-digest", Sim::BuildFailure, "unidentified"),
+        ("two-install-digests", Sim::BuildFailure, "unidentified"),
+        ("no-install", Sim::Incomplete, "status changed"),
         ("no-plan", Sim::Incomplete, "unreadable"),
         ("unrevise", Sim::Incomplete, "no revision"),
         ("bad-env", Sim::BuildFailure, "malformed message"),
