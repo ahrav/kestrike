@@ -3,22 +3,25 @@
 //!
 //! A [`Scratch`] removes the entries of the directory its own call made and those of no other: `own_dir`, the
 //! main crate's allocator, makes the directory under a name no entry holds, the fixture holds it open from its
-//! creation, and the drop acts only where the directory at the path is the held one. It removes the held
-//! directory's entries through the handle, and then the directory at the path by a removal that takes an
-//! empty directory alone. While the fixture lives, the held directory keeps its inode, so no other directory
-//! has its device and inode numbers.
+//! creation, and the drop acts only where the directory at the path is the held one and the process's mount
+//! table names no mount point at it or below it. It removes the held directory's entries through the handle,
+//! and then the directory at the path by a removal that takes an empty directory alone. While the fixture
+//! lives, the held directory keeps its inode, so no other directory has its device and inode numbers.
 //!
-//! The removal of the acquired directory is not atomic. Its last step names the path: it removes an empty
-//! directory that took the path behind the drop's read, and it cannot empty one that holds an entry. Where
-//! the handle's entries cannot be read through `/proc`, the drop removes no tree by name.
+//! The mount table is read once, behind the root's match: it is a snapshot, and a mount or a move made behind
+//! the read is not excluded. The removal of the acquired directory is not atomic. Its last step names the
+//! path: it removes an empty directory that took the path behind the drop's read, and it cannot empty one
+//! that holds an entry. Where the mount table, the root's canonical path or the handle's entries cannot be
+//! read, the drop removes no tree by name.
 //!
 //! The file reads `crate::scratch`, so a target that includes it by path includes the main crate's
 //! `scratch.rs` and `bind/local_fs.rs` at its root.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -27,6 +30,9 @@ use crate::scratch::own_dir;
 pub(crate) const CONFIG: &str = include_str!("../tests/fixtures/config.json");
 pub(crate) const DIRECTORY: &str = include_str!("../tests/fixtures/directory.json");
 pub(crate) const STATUS_KEY: &str = include_str!("../tests/fixtures/status.key");
+
+/// The mount table of this process, which the drop reads.
+const MOUNTS: &str = "/proc/self/mountinfo";
 
 /// A directory of this value's own under the system temporary directory, mode 0700, which the drop removes.
 /// This `Scratch` stays apart from the tools crate's checked helper: that helper is test-build
@@ -136,36 +142,95 @@ impl Scratch {
     }
 }
 
-/// The drop reads the entry at the fixture's path again and acts by what it finds there:
-///
-/// - the held directory, by its device and inode numbers: [`Scratch::clear`] removes its entries through the
-///   handle and then the directory itself;
-/// - another entry, a directory that replaced the held one among them, no entry, or a path or a handle that
-///   cannot be read: the drop removes nothing.
+/// The path a field of the mount table names. The table writes a space, a tab, a line feed and a backslash of
+/// a path as a backslash and the byte's three octal digits. Returns `None` where a backslash stands ahead of
+/// anything but three octal digits of one byte's value.
+fn unescaped(field: &[u8]) -> Option<PathBuf> {
+    let mut path = Vec::with_capacity(field.len());
+    let mut rest = field;
+    while let Some((&byte, behind)) = rest.split_first() {
+        if byte != b'\\' {
+            path.push(byte);
+            rest = behind;
+            continue;
+        }
+        let (digits, behind) = behind.split_at_checked(3)?;
+        let value = digits.iter().try_fold(0_u32, |value, &digit| {
+            matches!(digit, b'0'..=b'7').then(|| value * 8 + u32::from(digit - b'0'))
+        })?;
+        path.push(u8::try_from(value).ok()?);
+        rest = behind;
+    }
+    Some(PathBuf::from(OsString::from_vec(path)))
+}
+
+/// Whether `table`, a mount table in the form of `/proc/self/mountinfo`, parses whole and names no mount point
+/// at `root` or below it. A line parses where its fifth field, the mount point, decodes ([`unescaped`]) to an
+/// absolute path. The mount point is compared with `root` by path components, so a sibling whose name starts
+/// with the root's name is no mount below the root. No device number is read, so a bind mount of the root's
+/// own device counts as any other mount.
+fn mount_free(root: &Path, table: &[u8]) -> bool {
+    table
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .all(|line| {
+            line.split(|byte| *byte == b' ')
+                .nth(4)
+                .and_then(unescaped)
+                .is_some_and(|point| point.is_absolute() && !point.starts_with(root))
+        })
+}
+
+/// The drop is [`Scratch::cleanup`] over the process's mount table. It promises no atomic removal of the
+/// acquired directory: the table is a snapshot, the entries go one by one through the handle, and the last
+/// step names the path.
 impl Drop for Scratch {
     fn drop(&mut self) {
+        self.cleanup(Path::new(MOUNTS));
+    }
+}
+
+impl Scratch {
+    /// Removes the fixture's directory where it is the held one and holds no mount point by the mount table in
+    /// the file `mounts`. It reads the entry at the fixture's path again and acts by what it finds:
+    ///
+    /// - the held directory, by its device and inode numbers, with no mount point at its canonical path or
+    ///   below it ([`mount_free`]): [`Scratch::clear`] removes its entries through the handle and then the
+    ///   directory itself;
+    /// - another entry, a directory that replaced the held one among them, no entry, or a path or a handle
+    ///   that cannot be read: nothing is removed;
+    /// - a mount point at the root or below it, a table that cannot be read or does not parse, or a root
+    ///   whose canonical path cannot be had: nothing is removed.
+    ///
+    /// The table is read once, behind the root's match and ahead of the first removal. It is a snapshot: a
+    /// mount or a move made behind the read is not excluded.
+    pub(crate) fn cleanup(&self, mounts: &Path) {
         let stands = match (fs::symlink_metadata(&self.path), self.held.metadata()) {
             (Ok(found), Ok(held)) => {
                 found.is_dir() && (found.dev(), found.ino()) == (held.dev(), held.ino())
             }
             _ => false,
         };
-        if stands {
+        let free = stands
+            && match (fs::canonicalize(&self.path), fs::read(mounts)) {
+                (Ok(root), Ok(table)) => mount_free(&root, &table),
+                _ => false,
+            };
+        if free {
             self.clear();
         }
     }
-}
 
-impl Scratch {
     /// Removes the held directory's entries and then the directory at the fixture's path where it is empty.
+    /// It makes no check of its own: [`Scratch::cleanup`] calls it behind the root's match and the read of
+    /// the mount table.
     ///
     /// Each entry is named through the handle, as `/proc/self/fd/<descriptor>/<entry>`, and removed with the
     /// standard library's removal, which removes a link as a link. So the entries removed are the held
     /// directory's, whatever the fixture's path names by then: a directory that took the path behind the
     /// drop's read keeps its entries, and the last step, a removal of the path by name, takes it only where it
     /// is empty. Where the entries cannot be read through `/proc`, none is removed, and no tree is removed by
-    /// name in their place. The removal enters a file system mounted inside the tree and removes its entries.
-    /// A removal that fails is ignored, and what it did not remove stays.
+    /// name in their place. A removal that fails is ignored, and what it did not remove stays.
     pub(crate) fn clear(&self) {
         let through = PathBuf::from(format!("/proc/self/fd/{}", self.held.as_raw_fd()));
         for entry in fs::read_dir(&through).into_iter().flatten().flatten() {

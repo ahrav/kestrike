@@ -5,7 +5,7 @@
 
 use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::panic::{UnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -350,5 +350,81 @@ fn the_removal_goes_through_the_held_directory() {
         "left: whether the marker stands in the directory that took {}, and whether the held directory's \
          file stands",
         path.display()
+    );
+}
+
+/// `path` as a mount table writes it: a space, a tab, a line feed and a backslash each as a backslash and the
+/// byte's three octal digits.
+fn escaped(path: &Path) -> String {
+    path.to_str()
+        .unwrap()
+        .chars()
+        .map(|character| match character {
+            ' ' | '\t' | '\n' | '\\' => format!("\\{:03o}", u32::from(character)),
+            other => other.to_string(),
+        })
+        .collect()
+}
+
+/// Whether the marker in a fixture of the label `label` stands behind [`Scratch::cleanup`] under `table`. The
+/// table is written to a file with `@ROOT@` replaced by the fixture's canonical path as a mount table writes
+/// it and `@DEVICE@` by the device number of the fixture's directory; with no table the cleanup is handed a
+/// path that names no file. The fixture's drop, under the process's own table, removes what the cleanup left.
+fn stands_under(label: &str, table: Option<&str>) -> bool {
+    let tables = Scratch::new("mount-table");
+    let scratch = Scratch::new(label);
+    let marker = scratch.path().join(MARKER);
+    File::create_new(&marker).unwrap();
+    let root = fs::canonicalize(scratch.path()).unwrap();
+    let device = fs::metadata(&root).unwrap().dev();
+    let device = format!("{}:{}", libc::major(device), libc::minor(device));
+    let file = tables.path().join("table");
+    if let Some(text) = table {
+        let text = text
+            .replace("@ROOT@", &escaped(&root))
+            .replace("@DEVICE@", &device);
+        fs::write(&file, text).unwrap();
+    }
+    scratch.cleanup(&file);
+    marker.is_file()
+}
+
+/// The cleanup leaves a tree that the mount table gives a mount point, at its root or below it, and a tree
+/// whose table it cannot read whole. Each row takes a fixture with a marker and hands the cleanup a table. In
+/// the first four the table holds two mounts of the device the fixture stands on, the file system at `/` and a
+/// bind of it at the row's mount point: below the root, at the root, below a root whose name holds a space,
+/// which the table writes as `\040`, and at a sibling whose name starts with the root's name. The marker
+/// stands in the first three, and the sibling leaves the cleanup free. In the last four the table cannot be
+/// read whole, and the marker stands: a line cut short ahead of its mount point, a mount point with a broken
+/// escape, a table in the form of `/proc/mounts`, and no table.
+///
+/// A cleanup with no read of the table removes each of the seven trees that must stand. One that compares
+/// device numbers finds no other device and removes the first three, one that compares the table's text
+/// unescaped removes the third, and one that compares a text prefix leaves the fourth. One that passes over a
+/// line it cannot parse, or takes an unreadable table for an empty one, removes one of the last four.
+#[test]
+fn a_cleanup_leaves_a_tree_that_holds_a_mount_point_or_whose_table_it_cannot_read() {
+    let bound = |point: &str| {
+        format!(
+            "21 1 @DEVICE@ / / rw,relatime - xfs /dev/root rw\n\
+             22 21 @DEVICE@ /bound {point} rw,relatime - xfs /dev/root rw\n"
+        )
+    };
+    assert_eq!(
+        [
+            stands_under("mount-below", Some(&bound("@ROOT@/below"))),
+            stands_under("mount-at", Some(&bound("@ROOT@"))),
+            stands_under("mount point", Some(&bound("@ROOT@/below"))),
+            stands_under("mount-beside", Some(&bound("@ROOT@-beside"))),
+            stands_under("mount-cut-short", Some("22 21 @DEVICE@ /bound\n")),
+            stands_under("mount-escape", Some(&bound("/elsewhere\\04"))),
+            stands_under("mount-other-form", Some("/dev/root / xfs rw 0 0\n")),
+            stands_under("mount-unread", None),
+        ],
+        [true, true, true, false, true, true, true, true],
+        "left: whether the marker stands behind a cleanup whose table names a mount point below the root, at \
+         the root, below a root whose name holds a space, and beside the root; whose table holds a line cut \
+         short, a mount point with a broken escape, and a line of another form; and whose table cannot be \
+         read"
     );
 }
