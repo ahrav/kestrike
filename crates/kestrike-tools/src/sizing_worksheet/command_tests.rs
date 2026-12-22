@@ -529,6 +529,18 @@ fn an_absent_or_unknown_word_and_a_missing_or_foreign_option_are_usage_faults() 
     );
 }
 
+/// The head's member `receipt_sha256` is the SHA-256 of the receipt the evidence holds as `f3`.
+/// [`Inputs::of`] writes the digest of the receipt it plants over the head's pin in the inputs
+/// file, so each case that plants its inputs through it passes a head whose pin, with its one
+/// copy in the inputs file, is the digest of other bytes than the recorded receipt's, as a pin
+/// that a change of the receipt's bytes left behind.
+#[test]
+fn the_head_pins_the_bytes_of_the_recorded_receipt() {
+    let evidence = members(recorded("evidence"));
+    let receipt = word(evidence.get("f3").expect("the evidence holds the receipt"));
+    assert_eq!(about("receipt_sha256"), hexdigest(receipt.as_bytes()));
+}
+
 #[test]
 fn a_receipt_of_the_frame_script_s_digest_is_not_admitted_beside_the_frame_s_own() {
     let tree = one_tree();
