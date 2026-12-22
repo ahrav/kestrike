@@ -1096,7 +1096,7 @@ fn the_build_and_the_tool_s_word_give_one_digest_for_the_commit_s_patch_set() {
 /// under a selected name: a writer waits at the FIFO to hand a reader bytes, which a build or a
 /// word that read it would take for a patch. A refused build ends at status 1 with the path and
 /// the cause on standard error and hands cargo no digest. Every run of the build names
-/// `native/patches` to cargo as a rerun input of its own beside `native`. A build that dropped
+/// `native/patches` to cargo as a rerun input of its own. A build that dropped
 /// the sort or
 /// either filter, wrote a name unescaped, passed over a name the word refuses, read an entry
 /// that is no regular file, or refused a directory with no patch in it, fails here.
@@ -1109,8 +1109,6 @@ fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
     let patches = native.join("patches");
     std::fs::create_dir(&native).unwrap();
     let script = build_script();
-    // The build's status, the digest it hands cargo and the end of its standard error. Every run
-    // names the patch directory to cargo as a rerun input of its own, beside `native`.
     let built = || {
         let run = bindings_only_run(&script, NATIVE, &tree.0);
         let lines = String::from_utf8(run.stdout).unwrap();
@@ -1119,8 +1117,8 @@ fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
             lines.lines().filter(|held| **held == line).count()
         };
         assert_eq!(
-            (named("native"), named("native/patches")),
-            (1, 1),
+            ["native", "native/install.sh", "native/patches"].map(named),
+            [0, 0, 1],
             "{lines}"
         );
         let digest = lines.lines().find_map(|line| line.strip_prefix(LINE));
@@ -4542,6 +4540,40 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
             "{changed}: the refused run wrote a checked copy or the link plan"
         );
     }
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_script_watches_the_files_of_native_its_run_reads_and_no_other_entry() {
+    let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("native");
+    let mut read: BTreeSet<String> = ["generator-digest.sh", "header-digest.sh", "patches"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    for name in entries(&native) {
+        let name = name.into_string().unwrap();
+        if name.ends_with(".c") || name.ends_with(".h") {
+            read.insert(name);
+        }
+    }
+    let generator = std::fs::read_to_string(native.join("generator-digest.sh")).unwrap();
+    let hashed = generator
+        .split_whitespace()
+        .filter_map(|word| word.strip_prefix("native/"));
+    read.extend(hashed.map(String::from));
+    assert!(
+        read.contains("pattern.rs") && read.contains("shim.c"),
+        "{read:?}"
+    );
+    let warm = Warm::new("rerun-inputs");
+    let output = warm.built().out.with_file_name("output");
+    let printed = std::fs::read_to_string(&output).unwrap();
+    let watched: BTreeSet<String> = printed
+        .lines()
+        .filter_map(|line| line.strip_prefix("cargo::rerun-if-changed=native"))
+        .map(|name| name.trim_start_matches('/').to_string())
+        .collect();
+    assert_eq!(watched, read, "{printed}");
 }
 
 #[cfg(not(spdk_sys_asan))]

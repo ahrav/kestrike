@@ -121,6 +121,15 @@ const GENERATED: &str = "src/generated";
 /// The patch set the build reads, relative to the crate: the checkout's files, which are its commit's
 /// where the checkout holds no other patch.
 const PATCHES: &str = "native/patches";
+const NATIVE_INPUTS: [&str; 7] = [
+    "bindings.h",
+    "generator-digest.sh",
+    "header-digest.sh",
+    "layout_table.rs",
+    "macro_closure.rs",
+    "pattern.rs",
+    "shim.h",
+];
 /// The linker searches `OUT_DIR/archives` for the plan's checked archives.
 const COPIES: &str = "archives";
 const STAGED: &str = "archives.staged";
@@ -140,11 +149,15 @@ fn main() {
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_BINDINGS_ONLY");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVES");
-    // `native` holds the patch directory, which is named as an input of its own beside it: Cargo reads
-    // the time of a directory it may search and not list and of nothing under it, and a patch
-    // rewritten in place under such a `native` reruns the script by the patch directory's own line.
-    for path in ["build.rs", "native", PATCHES, "regenerate.sh", GENERATED] {
+    // Individual file watches limit reruns to changes of the files the script reads under `native`.
+    for path in ["build.rs", PATCHES, "regenerate.sh", GENERATED] {
         println!("cargo::rerun-if-changed={path}");
+    }
+    let sources = SHIM_SOURCES
+        .into_iter()
+        .chain([PROBE_SOURCE, REGISTRY_SOURCE]);
+    for file in NATIVE_INPUTS.into_iter().chain(sources) {
+        println!("cargo::rerun-if-changed=native/{file}");
     }
     println!(
         "cargo::rustc-env=SPDK_SYS_COMMIT_PATCHES={}",
