@@ -491,6 +491,10 @@ fn the_storage_reads_the_side_list_mark_of_the_pass_its_caller_names() {
     finish(&s, counter).unwrap();
     assert_eq!(s.capture_side_overflowed(counter), Err(CaptureError::Idle));
     let counter = s.start_capture(4, true, 1).unwrap();
+    assert_eq!(
+        s.capture_side_overflowed(counter - 1),
+        Err(CaptureError::Superseded)
+    );
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         s.submit_capture_unit(counter, || panic!("submission cut"))
             .unwrap();
@@ -541,6 +545,7 @@ fn a_removal_past_the_side_list_word_capacity_abandons_the_pass() {
         s.capture_saved(started.counter),
         Err(CaptureError::Abandoned)
     );
+    assert_eq!(s.capture_side_overflowed(started.counter), Ok(true));
 }
 #[test]
 fn checkpoint_counter_refuses_at_limit() {

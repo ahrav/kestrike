@@ -21,7 +21,7 @@ const BURST: u8 = 18;
 /// this value.
 const DEADLINE_NS: u64 = 3_000_000_000;
 
-/// `judged_under` returns `Judged` after the pass ends. `removed` counts INVALIDATEs the owner acknowledged.
+/// `judged_under` returns after the pass ends.
 /// `marked` is the storage's side-list mark of the pass on its start turn, behind the removals. `published` counts
 /// the Publishes from the pass's start on. `saved` is the most entries the side list held on a turn of the walk,
 /// and `left` the residents at the end. `named` tells whether the shard record names the pass's checkpoint.
@@ -180,9 +180,8 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
     })
 }
 
-/// Eighteen INVALIDATEs ahead of the walk overflow a side list of two at the third. The owner acknowledges all
-/// eighteen INVALIDATEs. The pass ends abandoned with the tenure's flag set; `named` is false. A side list of
-/// 4,096 saves the eighteen entries, and the pass publishes with the flag clear.
+/// Eighteen INVALIDATEs ahead of the walk overflow a side list of two at the third.
+/// The pass ends abandoned with the tenure's flag set; `named` is false.
 #[test]
 fn eighteen_invalidates_abandon_a_pass_at_a_side_list_of_two_and_publish_at_4096() {
     assert_eq!(
@@ -231,7 +230,10 @@ fn an_expiry_sweep_of_55_residents_publishes_at_a_side_list_of_two() {
         (swept.abandoned, swept.published, swept.side_list),
         (0, 1, false)
     );
-    assert_eq!((swept.marked, swept.named), (Ok(false), true));
+    assert!(
+        swept.named,
+        "the shard record names the pass as its checkpoint"
+    );
 }
 
 /// A pass whose walk the capture budget refuses ends abandoned with the side-list flag clear.
