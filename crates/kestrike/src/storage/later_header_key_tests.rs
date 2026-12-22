@@ -161,13 +161,7 @@ fn read_object(read_ahead: u8, metadata: usize, plant: Option<Plant>) -> Seen {
     seen.one_information = chunk_infos.iter().all(|info| Some(*info) == seen.info);
     // The commands ahead of an ended read return before the fixtures drop.
     settle(&mut device.volume, &device.control);
-    let report = device.volume.report();
-    let mismatches = (
-        report.header_mismatch,
-        report.lookup_false_positives,
-        report.chunk_mismatch,
-    );
-    seen.counted = (mismatches, crate::failover::report::read_defects(&report));
+    seen.counted = super::hit_tests::counted(&device);
     drop((resident, lease));
     seen
 }

@@ -963,24 +963,25 @@ fn another_key_s_whole_record_at_a_resident_s_first_extent_counts_one_read_defec
     settle(&mut dev.volume, &dev.control);
 }
 
-/// Counted once or never, on one volume. A lookup of a key nothing was published under reaches no record and
-/// starts no read, and a read of the record as written completes: neither moves a mismatch count or the count
-/// of read defects. The record with one payload byte flipped ends `ChunkMismatch`, and a record of the object's
-/// own key and allocation word under another session ends `HeaderMismatch(Session)`: each failed read moves
-/// one mismatch count by one and the read defects by one, so the two failed reads count 2 and no read counts
-/// in two places.
+/// The header, first-extent key and chunk mismatches of the volume's report, and its read defects.
+pub(super) fn counted(dev: &Device<'_, '_>) -> ((u64, u64, u64), u64) {
+    let report = dev.volume.report();
+    let mismatches = (
+        report.header_mismatch,
+        report.lookup_false_positives,
+        report.chunk_mismatch,
+    );
+    (mismatches, crate::failover::report::read_defects(&report))
+}
+
+/// Counted once or never, on one volume. A key read of a key nothing was published under, by each of the
+/// volume's two entries, is refused at its lookup and starts no read, and a read of the record as written
+/// completes: neither moves a mismatch count or the count of read defects. The record with one payload byte
+/// flipped ends `ChunkMismatch`, and a record of the object's own key and allocation word under another session
+/// ends `HeaderMismatch(Session)`: each failed read moves one mismatch count by one and the read defects by
+/// one, so the two failed reads count 2 and no read counts in two places.
 #[test]
 fn each_failed_read_counts_one_read_defect_and_a_miss_and_a_complete_read_count_none() {
-    /// The header, first-extent key and chunk mismatches of the volume's report, and its read defects.
-    fn counted(dev: &Device<'_, '_>) -> ((u64, u64, u64), u64) {
-        let report = dev.volume.report();
-        let mismatches = (
-            report.header_mismatch,
-            report.lookup_false_positives,
-            report.chunk_mismatch,
-        );
-        (mismatches, crate::failover::report::read_defects(&report))
-    }
     fn read<'s>(dev: &mut Device<'s, '_>, lease: &ExtentLease<'s, TestPlatform>) -> ReadStatus {
         let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
         drive(&mut dev.volume, &dev.control, op).status
@@ -995,11 +996,18 @@ fn each_failed_read_counts_one_read_defect_and_a_miss_and_a_complete_read_count_
     let written = extent(&storage, &dev.control, locator);
 
     let mut reader = storage.register().unwrap();
-    assert_eq!(
-        lookup(&mut reader, &key(2), RETRIES).err(),
-        Some(LookupError::Missing)
-    );
-    assert_eq!(counted(&dev), ((0, 0, 0), 0), "a plain index miss");
+    for entry in ENTRIES {
+        assert_eq!(
+            key_read(entry, &mut dev, &mut reader, &key(2)),
+            Some(KeyReadError::Lookup(LookupError::Missing)),
+            "{entry:?}"
+        );
+        assert_eq!(
+            counted(&dev),
+            ((0, 0, 0), 0),
+            "{entry:?}: a plain index miss"
+        );
+    }
     assert_eq!(read(&mut dev, &lease), ReadStatus::Complete);
     assert_eq!(counted(&dev), ((0, 0, 0), 0), "a complete read");
 
