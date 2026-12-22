@@ -1752,7 +1752,8 @@ fn forty_one_small_records_fill_one_atomic_block_and_two_sealed_blocks_and_a_one
 }
 
 /// A replay from the floor reads no block below it, so a log opens only at a suffix that starts at or above the
-/// floor it is given; below it the log is placed with admission closed.
+/// floor it is given; below it the log is placed with admission closed. An open requires the log, and a log placed
+/// below its floor keeps the requirement it had: required when it was, and unrequired otherwise.
 #[test]
 fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
     let crc = (Crc32c::detect(), shard());
@@ -1762,16 +1763,22 @@ fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
         certified: 7,
         end: 17,
     };
-    for (floor, opens) in [(8, false), (7, true), (6, true)] {
+    let rows = [(8, false), (7, true), (6, true)];
+    for ((floor, opens), required) in rows.into_iter().flat_map(|row| [(row, false), (row, true)]) {
+        let case = format!("floor {floor}, required {required}");
         let mut log = SuffixLog::default();
+        if required {
+            log.require();
+        }
         let opened = log.open(crc, (LIMITS, &layout(10)), own, floor);
-        assert_eq!((opened, log.is_open()), (opens, opens), "floor {floor}");
+        assert_eq!((opened, log.is_open()), (opens, opens), "{case}");
+        assert_eq!(log.required(), opens || required, "{case}");
         let appended = log.append(0, &insert(0, 0));
         if opens {
-            assert!(appended.is_ok(), "floor {floor}: {appended:?}");
+            assert!(appended.is_ok(), "{case}: {appended:?}");
         } else {
-            assert_eq!(appended, Err(SuffixRefusal::Closed), "floor {floor}");
-            assert_eq!((log.head(), log.durable()), (7, 7), "floor {floor}");
+            assert_eq!(appended, Err(SuffixRefusal::Closed), "{case}");
+            assert_eq!((log.head(), log.durable()), (7, 7), "{case}");
         }
     }
 }

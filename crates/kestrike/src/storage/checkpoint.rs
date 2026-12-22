@@ -715,8 +715,10 @@ pub enum WriteRefused {
     /// The read record bases no suffix of the tenure: its checkpoint's slot or unit count does not fit the set's
     /// layout, so no warm load reads it, its last suffix is the tenure's own and longer than the layout's delta
     /// region, which a warm load refuses, or a log that never opened would open at an own suffix that starts below
-    /// the lowest LSN a replay of the record reads. A retry of the opening reads the same record, so its caller
-    /// stops in place of retrying.
+    /// the lowest LSN a replay of the record reads. The first two are refused before any store request. The third
+    /// is refused behind the certifications the opening committed, which keep the record's checkpoint, its cut and
+    /// each suffix's start and end. A retry of the opening therefore reads a record the same rule refuses, so its
+    /// caller stops in place of retrying.
     Manifest,
     /// The client returned an error. The write may have committed when the error followed a request: a refusal
     /// before any request leaves the set, and every other error keeps the write's slot in it. A Confirm, a chain
