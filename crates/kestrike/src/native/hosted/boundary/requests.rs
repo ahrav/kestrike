@@ -132,7 +132,7 @@ pub unsafe fn lend(handle: abi::HandleToken, result: *mut abi::LendResult) -> i3
                 });
             }
         };
-        // BOUNDED BY THE ENTRIES, the tables' invariant: a loan holds an entry of its table, and the loans' places are as many; a place retires only behind 2^64 - 2 loans of its own, which no run reaches. The loan that found none drops here, behind the lock's release.
+        // BOUNDED BY THE ENTRIES, the tables' invariant: a loan holds an entry of its table, and the loans' places are as many; a place retires only behind 2^64 - 1 loans of its own, which no run reaches. The loan that found none drops here, behind the lock's release.
         let loan = tables::lend(handle, lent)
             .unwrap_or_else(|_unheld| panic!("the handle's loans have a place for each entry"));
         Ok(abi::LendResult {

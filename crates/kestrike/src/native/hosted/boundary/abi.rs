@@ -31,11 +31,11 @@ pub const PRESENT: u32 = 2;
 pub const LIST_CAP: u32 = u16::MAX as u32;
 /// The most bytes a path of the configuration holds.
 pub const PATH_CAP: u32 = 4096;
-/// A take or a wait found no terminal yet: the request still runs.
+/// A take found no terminal yet, ahead of the request's deadline: the request still runs. A wait never answers so.
 pub const TAKEN_PENDING: u32 = 1;
 /// A take or a wait found the request's one completion, which the tables keep under its ticket until its release.
 pub const TAKEN_DONE: u32 = 2;
-/// A take or a wait found no request under the ticket: its completion was taken, it was cancelled, or its entry holds a later request.
+/// A take or a wait found no request under the ticket. The answer tells no ground from another; among them, its completion was taken, it was cancelled, its entry holds a later request, or the ticket never named one.
 pub const TAKEN_GONE: u32 = 3;
 /// A cancel ended nothing: its ticket named no request, as one whose completion was taken or that an earlier cancel ended.
 pub const CANCEL_NOTHING: u32 = 1;
@@ -213,7 +213,7 @@ pub struct LoanToken {
     pub generation: u64,
 }
 
-/// What a get, an invalidate and a put answer: `kestrike_submit_result`. The ticket stands under `ticket_present`; absent, the call was refused for `cause`, which reads zero beside a ticket. `attempted_us` is the handle's read of its clock for the call, for a put its lend's: the read stands behind the boundary's checks of the call's arguments and its lookup of the token, which may wait on the tables' lock, and the deadline is judged at that read.
+/// What a get, an invalidate and a put answer: `kestrike_submit_result`. The ticket stands under `ticket_present`; absent, the call was refused for `cause`, which reads zero beside a ticket. `attempted_us` is the handle's read of its clock for the call, for a put its lend's: the read stands behind the boundary's checks of the call's arguments and its lookup of the token, which may wait on the tables' lock. The deadline is judged at the handle's read of its clock for the submitting call, which for a get and an invalidate is the read `attempted_us` reports and for a put is a later one, at the put: so a put made at or after its deadline is refused as invalid though its stamp stands ahead of the deadline.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubmitResult {

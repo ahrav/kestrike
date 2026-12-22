@@ -790,7 +790,7 @@ fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
     ended(runtime);
 }
 
-/// Behind a stop every call answers the stop's cause or outcome, and what a caller took or was lent ahead of it stays readable. A get, an invalidate and a lend are refused under the stopped cause, each at the time of its own call's entry, which stands between two reads of the clock around the call; a loan lent ahead of the stop still takes a write, and its put is refused under that cause, at the time of its lend, and spends it; a get that had no terminal reads the stopped outcome through a wait; and the bytes of a completion taken ahead of the stop read as they did, from the entry's buffer the completion keeps, until its one release.
+/// Behind a stop every call answers the stop's cause or outcome, and what a caller took or was lent ahead of it stays readable. A get, an invalidate and a lend are refused under the stopped cause, each with an `attempted_us` between a read of the handle's clock ahead of the call and one behind it; a loan lent ahead of the stop still takes a write, and its put is refused under that cause, with an `attempted_us` between the clock's reads ahead of its lend and behind it, and spends it; a get that had no terminal reads the stopped outcome through a wait; and the bytes of a completion taken ahead of the stop read as they did, from the entry's buffer the completion keeps, until its one release.
 #[test]
 fn every_call_behind_a_stop_answers_stopped_and_what_was_taken_or_lent_stays_readable() {
     let (runtime, handle) = owned(4);
@@ -828,7 +828,7 @@ fn every_call_behind_a_stop_answers_stopped_and_what_was_taken_or_lent_stays_rea
     assert_eq!((result.ticket_present, result.cause), refused);
     assert!(
         entered <= result.attempted_us && result.attempted_us <= clock(),
-        "a refused get states the time of its call's entry"
+        "a refused get's `attempted_us` stands between the clock's reads ahead of its call and behind it"
     );
     let mut result = sentinel::<SubmitResult>();
     let entered = clock();
@@ -839,7 +839,7 @@ fn every_call_behind_a_stop_answers_stopped_and_what_was_taken_or_lent_stays_rea
     assert_eq!((result.ticket_present, result.cause), refused);
     assert!(
         entered <= result.attempted_us && result.attempted_us <= clock(),
-        "a refused invalidate states the time of its call's entry"
+        "a refused invalidate's `attempted_us` stands between the clock's reads ahead of its call and behind it"
     );
     let mut lending = sentinel::<LendResult>();
     let entered = clock();
@@ -848,7 +848,7 @@ fn every_call_behind_a_stop_answers_stopped_and_what_was_taken_or_lent_stays_rea
     assert_eq!(lending.loan, NO_LOAN);
     assert!(
         entered <= lending.attempted_us && lending.attempted_us <= clock(),
-        "a refused lend states the time of its call's entry"
+        "a refused lend's `attempted_us` stands between the clock's reads ahead of its call and behind it"
     );
 
     let mut written = 0;
@@ -862,7 +862,7 @@ fn every_call_behind_a_stop_answers_stopped_and_what_was_taken_or_lent_stays_rea
     assert_eq!((result.ticket_present, result.cause), refused);
     assert!(
         lend_ahead <= result.attempted_us && result.attempted_us <= lend_behind,
-        "a refused put states the time of its lend"
+        "a refused put's `attempted_us` stands between the clock's reads ahead of its lend and behind it"
     );
     assert_eq!(requests::lent_release(handle, loan), REFUSED);
 
@@ -1079,7 +1079,7 @@ fn four_threads_of_gets_reach_their_terminals_while_a_fifth_stops_the_runtime() 
     );
 }
 
-/// Each outcome has a number of its own and so has each cause, and none is zero: the lists hold every member the handle has, which the boundary's two matches name with no catch-all arm.
+/// Each outcome has a number of its own and so has each cause, and none is zero. The lists hold every member the handle has at this writing; the two matches below name each member with no catch-all arm, so a later member stops the cases' build until its match names it, and the lists are extended by hand.
 #[test]
 fn each_outcome_and_each_cause_has_a_number_of_its_own() {
     let outcomes = [
@@ -1096,7 +1096,7 @@ fn each_outcome_and_each_cause_has_a_number_of_its_own() {
         Outcome::Cancelled,
         Outcome::Stopped,
     ];
-    // Names every outcome with no catch-all arm, so a later outcome stops the cases' build until the list above holds it.
+    // Names every outcome with no catch-all arm, so a later outcome stops the cases' build until this match names it. The match holds the list above to nothing: whoever adds the arm adds the member to the list by hand.
     for outcome in outcomes {
         match outcome {
             Outcome::Complete
