@@ -3942,6 +3942,43 @@ fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_lab
     assert!(ending.unpublished.is_none());
 }
 
+/// A fresh acquisition that is refused with no request to retire parks and publishes nothing behind its
+/// `Starting` status. The shard record's page cap is below the empty page here, so the fresh sequence refuses at
+/// its record checks, ahead of its bump and of the connect: the transport goes alone to the caller's stop, the
+/// park waits in the fresh role through two periods to its stop request, and no name of another shard stands on
+/// the volume's record. The cell behind the park holds the `Starting` status, which nothing took, and no status
+/// comes back unpublished. A park that published a parked status for the refusal would leave that status in the
+/// cell.
+#[test]
+fn a_fresh_acquisition_refused_with_no_request_to_retire_parks_and_publishes_nothing_behind_starting()
+ {
+    let (world, link) = (World::fresh(), Link::default());
+    rewrite(&world.store, |record| ShardRecord {
+        page_cap: NonZeroU32::new(1).expect("a cap below the empty page"),
+        ..record
+    });
+    let ran = incarnation(&world, &link, Drive::plain());
+    let ending = ran.ending.expect("a fresh role runs its sequence");
+    assert_eq!(
+        ending.exit,
+        Exit::Refused(Refusal::Fresh(fresh::Check::PageCap))
+    );
+    assert_eq!(shard_now(&world.store).attempts, 0, "ahead of the bump");
+    assert_eq!(ran.custody, Some(Handed::Transport));
+    assert_eq!(
+        (&ran.events[..], ending.left),
+        (&["told", "stop", "park", "park"][..], Some(Exit::Stopped)),
+        "the park waits through two periods to its stop request"
+    );
+    let last = link.status.take().expect("the Starting status");
+    assert_eq!(
+        (last.phase, last.ended),
+        (Phase::Starting, None),
+        "the park published nothing: the cell still holds the Starting status"
+    );
+    assert!(ending.unpublished.is_none());
+}
+
 /// A bring-up that ends short of `Live` with a request to retire served no tenure and still publishes, and its
 /// park waits in the restart role, since its tenure was acquired and the record names the host owner behind
 /// the bump. The warm volume holds an earlier build's format here, so the attach refuses it and the bring-up
@@ -6382,6 +6419,9 @@ enum Lands {
     /// Another shard's name on the volume's record in the vetting step, and then another owner on the shard's
     /// record in the caller's stop, between the refusal and the park's first role read.
     NameThenOwned,
+    /// Another shard's name on the volume's record in the vetting step, and then the shard the record named
+    /// before it again in the caller's stop, between the refusal and the park's first role read.
+    NameThenLeft,
     /// Another shard's name on the volume's record in the caller's stop, behind a refusal of the reach check,
     /// which stands ahead of the vetting step and of the sequence: the row's shard record is one of single reach.
     NameBehindReach,
@@ -6406,7 +6446,9 @@ enum Lands {
 /// reads no volume this host still owns as active under that name, and publishes nothing either. Nor does it
 /// where the shard record names another host owner by that read, written the same way: the name stands on a
 /// volume this host no longer owns, and the process of a shard another host owns is none whose silence the
-/// host's agent counts, so the host reads healthy.
+/// host's agent counts, so the host reads healthy. And where the name itself left the volume's record by that
+/// read, taken off in the caller's stop, the park's reads return the role it waits in and no name: it publishes
+/// nothing, and the host reads unhealthy past the grace.
 ///
 /// The last row is a restart that the reach check refuses ahead of its vetting step and of its sequence, over a
 /// shard record of single reach. The name lands in the caller's stop, the park's first role read returns it, and
@@ -6433,6 +6475,7 @@ fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_par
         (Lands::Name, then_holds, retire, held_at_third),
         (Lands::Retired, serving, None, silent_at_last),
         (Lands::OwnRetired, serving, None, silent_at_last),
+        (Lands::NameThenLeft, serving, None, silent_at_last),
         (Lands::NameThenMoved, serving, None, silent_at_last),
         (Lands::NameThenOwned, serving, None, healthy),
         (Lands::NameBehindReach, serving, refused, healthy),
@@ -6466,6 +6509,7 @@ fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_par
         let link = Link::default();
         let (mut turn, read) = watching(&link, holder.host, synced, another, sends);
         let key = Key::Volume(holder.volume);
+        let original = named_on(&world.store, holder.volume);
         let named = move |store: &Shared| name_lands(store, holder.volume, another);
         let retired = move |store: &Shared, names: Option<crate::net::ownership::Shard>| {
             crate::host::duties::tests::rewrite::<VolumeRecord>(store, key, |held| VolumeRecord {
@@ -6481,7 +6525,9 @@ fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_par
             seen.borrow_mut()
                 .push((role, volume.state, volume.shard == Some(another)));
             match lands {
-                Lands::Name | Lands::NameThenMoved | Lands::NameThenOwned => named(&store),
+                Lands::Name | Lands::NameThenMoved | Lands::NameThenOwned | Lands::NameThenLeft => {
+                    named(&store)
+                }
                 Lands::Retired => retired(&store, None),
                 Lands::OwnRetired => retired(&store, Some(shard)),
                 Lands::NameBehindReach => {}
@@ -6492,6 +6538,14 @@ fn a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_par
         let stopping: Box<dyn FnMut()> = Box::new(move || match lands {
             Lands::NameThenMoved => rewrite(&behind, |_| moved),
             Lands::NameThenOwned => rewrite(&behind, |_| owned),
+            Lands::NameThenLeft => {
+                crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, key, |held| {
+                    VolumeRecord {
+                        shard: original,
+                        ..held
+                    }
+                });
+            }
             Lands::NameBehindReach => named(&behind),
             Lands::Name | Lands::Retired | Lands::OwnRetired => {}
         });

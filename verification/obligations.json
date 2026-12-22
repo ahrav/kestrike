@@ -592,7 +592,8 @@
         "host::incarnation::tests::a_park_ends_when_the_name_it_published_for_leaves_and_the_host_reads_silent_past_the_next_starting_status",
         "host::incarnation::tests::a_park_s_parked_status_stands_in_the_cell_at_the_entry_of_each_store_read_behind_its_publication",
         "host::incarnation::tests::a_park_keeps_its_parked_status_through_failed_role_reads_and_ends_at_the_first_that_returns_the_name_gone",
-        "host::incarnation::tests::a_request_to_retire_holds_its_park_while_another_shard_s_name_lands_and_leaves"
+        "host::incarnation::tests::a_request_to_retire_holds_its_park_while_another_shard_s_name_lands_and_leaves",
+        "host::incarnation::tests::a_fresh_acquisition_refused_with_no_request_to_retire_parks_and_publishes_nothing_behind_starting"
       ],
       "controls": [
         {

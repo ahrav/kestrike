@@ -2709,6 +2709,7 @@
             "host::incarnation::tests::a_fall_back_whose_clear_is_refused_returns_the_unpublished_final_status_to_the_caller",
             "host::incarnation::tests::a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop",
             "host::incarnation::tests::a_final_status_the_cell_refuses_at_its_first_tries_is_handed_over_on_a_later_try",
+            "host::incarnation::tests::a_fresh_acquisition_refused_with_no_request_to_retire_parks_and_publishes_nothing_behind_starting",
             "host::incarnation::tests::a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_label_and_no_entry",
             "host::incarnation::tests::a_fresh_role_runs_to_a_stopped_exit_through_a_fresh_open",
             "host::incarnation::tests::a_hook_that_changes_nothing_on_a_turn_the_duties_ended_leaves_their_status_built_once",
