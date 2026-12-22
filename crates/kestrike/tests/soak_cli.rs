@@ -892,7 +892,12 @@ fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
 fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_names_the_release() {
     use kestrike::bind::{DeviceKind, Host, Mappings, NvmeBinding, WcManifest, WcModule};
     let Some((instance, boot)) = Host::system().shown_instance_and_boot() else {
-        eprintln!("this host shows no instance ID and boot ID; the check is unexercised here");
+        let reason = "this host shows no instance ID and boot ID";
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+        );
+        eprintln!("not run: {reason}");
         return;
     };
     let earlier = match boot.as_str() {
@@ -942,7 +947,7 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
         if case == "boot" {
             let state = fs::canonicalize(&*dir).unwrap();
             let release = format!(
-                "kestrike-soak: remedy: run kestrike-bind --release --state-dir \"{}\", ",
+                "kestrike-soak: remedy: run kestrike-bind --release --state-dir {}, ",
                 state.display()
             );
             assert_eq!(printed.len(), 2, "{stderr}");

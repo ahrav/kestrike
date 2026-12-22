@@ -331,11 +331,11 @@ mod reading_order_tests;
 // The record writer's create-only form has its callers in tests and in the lab build's provision.
 #[cfg(any(test, kestrike_lab))]
 mod record_create;
-#[cfg(test)]
-mod record_removal_tests;
 mod record_reads;
 #[cfg(test)]
 mod record_reads_tests;
+#[cfg(test)]
+mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
 mod release_record_states_tests;
@@ -411,7 +411,7 @@ pub(crate) use authority::{
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
     Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
-    private_state_dir,
+    private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};

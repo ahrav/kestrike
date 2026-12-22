@@ -351,6 +351,22 @@ pub fn mappings_path(state_dir: &Path) -> PathBuf {
     state_dir.join(MAPPINGS_NAME)
 }
 
+pub fn shell_word(path: &Path) -> Option<String> {
+    let plain = |text: &str| {
+        !text.is_empty()
+            && (text.bytes())
+                .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+:@%=,".contains(&byte))
+    };
+    let text = path.to_str()?;
+    if text.chars().any(char::is_control) {
+        return None;
+    }
+    Some(match plain(text) {
+        true => text.to_owned(),
+        false => format!("'{}'", text.replace('\'', r"'\''")),
+    })
+}
+
 /// Checks that only root or `owner` can write `state_dir` or any directory
 /// above it, or retarget a link on the way to it, so no other user can swap
 /// in a planted lock or mappings file between this check and the opens

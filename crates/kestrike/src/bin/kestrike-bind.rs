@@ -24,7 +24,7 @@ use kestrike::bind::{
     Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, ManifestStep, MappingsError,
     ModuleLine, PathFault, Released, StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES,
     VfioPosture, WcError, WcManifest, identities, is_cache_volume, is_eni_id, is_serial,
-    is_volume_id, mappings_path, prepare_state_dir, serial_of,
+    is_volume_id, mappings_path, prepare_state_dir, serial_of, shell_word,
 };
 use kestrike::net::MAX_PEERS;
 
@@ -241,22 +241,6 @@ fn choose_one(given: &Given) -> Option<Slip> {
         }
     }
     Slip::joined(parts)
-}
-
-fn quoted(path: &Path) -> Option<String> {
-    let plain = |text: &str| {
-        !text.is_empty()
-            && (text.bytes())
-                .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+:@%=,".contains(&byte))
-    };
-    let text = path.to_str()?;
-    if text.chars().any(char::is_control) {
-        return None;
-    }
-    Some(match plain(text) {
-        true => text.to_owned(),
-        false => format!("'{}'", text.replace('\'', r"'\''")),
-    })
 }
 
 const FRESH: &str = "name a --state-dir that root alone owns and can write, such as a new directory, which the tool creates with mode 0700, outside /run and /var/run where a soak follows the volume";
@@ -485,12 +469,12 @@ impl Arguments {
 
     fn others_given(&self) -> Option<String> {
         (self.others.iter())
-            .map(|other| Some(format!(" --other-state-dir {}", quoted(other)?)))
+            .map(|other| Some(format!(" --other-state-dir {}", shell_word(other)?)))
             .collect()
     }
 
     fn release_command(&self) -> String {
-        match (quoted(&self.state_dir), self.others_given()) {
+        match (shell_word(&self.state_dir), self.others_given()) {
             (Some(state_dir), Some(others)) => {
                 format!("kestrike-bind --release --state-dir {state_dir}{others}")
             }

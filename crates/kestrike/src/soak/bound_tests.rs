@@ -2077,42 +2077,55 @@ const EARLIER_RECEIPT: &[u8] = b"an earlier run's receipt\n";
 pub(super) fn another_boot(state: &Path) -> String {
     let state = fs::canonicalize(state).unwrap();
     format!(
-        "mappings: Boot\nkestrike-soak: remedy: run kestrike-bind --release --state-dir \"{}\", with each \
+        "mappings: Boot\nkestrike-soak: remedy: run kestrike-bind --release --state-dir {}, with each \
          --other-state-dir the bind gave, which clears a record of an earlier boot of this instance whose \
-         devices are on their kernel drivers, then the bind again, and then the soak",
+         devices are on their kernel drivers; once it prints that it cleared the record, run the bind again \
+         and then the soak",
         state.display()
     )
 }
 
 #[test]
-fn the_refusal_of_a_record_of_another_boot_keeps_its_first_line_and_names_the_release_of_its_directory()
- {
+fn the_remedy_of_a_record_of_another_boot_names_its_directory_as_one_shell_word_or_in_words() {
     use crate::bind::authority_tests::Setup;
+    use std::os::unix::fs::DirBuilderExt;
     let setup = Setup::new();
-    let file = setup.lock.mappings().unwrap();
-    let refused = |change: fn(&mut crate::bind::Mappings)| {
-        let mut changed = file.clone();
-        change(&mut changed);
-        changed.write(&setup.state.join("mappings")).unwrap();
-        super::bound::recorded(setup.host(), &setup.lock)
-            .map(drop)
-            .unwrap_err()
-    };
-    let boot = refused(|record| record.boot = "6f2a9a1c-0000-4000-8000-00000000000f".to_owned());
-    let lines: Vec<&str> = boot.lines().collect();
-    assert_eq!(lines.len(), 2, "{boot}");
-    assert_eq!(lines[0], "mappings: Boot");
+    let mut record = setup.lock.mappings().unwrap();
+    record.boot = "6f2a9a1c-0000-4000-8000-00000000000f".to_owned();
     let state = fs::canonicalize(&setup.state).unwrap();
-    let release = format!(
-        "kestrike-soak: remedy: run kestrike-bind --release --state-dir \"{}\", ",
+    let refused = |name: &str| {
+        let dir = state.join(name);
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        record.write(&dir.join("mappings")).unwrap();
+        let lock = OwnerLock::acquire(&dir).unwrap();
+        let refused = super::bound::recorded(setup.host(), &lock).map(drop);
+        drop(lock);
+        fs::remove_dir_all(&dir).unwrap();
+        refused.unwrap_err()
+    };
+    assert_eq!(
+        refused("plain"),
+        another_boot(&state).replacen(", with each", "/plain, with each", 1),
+        "a name of letters stands as it is"
+    );
+    let quoted = refused("a $HOME `b` it's");
+    let word = format!(
+        " --state-dir '{}/a $HOME `b` it'\\''s', with each",
         state.display()
     );
-    assert!(lines[1].starts_with(&release), "{boot}");
-    assert_eq!(boot, another_boot(&setup.state));
+    assert!(quoted.contains(&word), "{quoted}");
+    assert_eq!(quoted.lines().count(), 2, "{quoted}");
+    let worded = refused("a\nkestrike-soak: remedy: forged");
     assert_eq!(
-        refused(|record| record.instance.push('1')),
-        "mappings: Instance",
-        "a record of another instance names no release"
+        worded.lines().collect::<Vec<_>>(),
+        [
+            "mappings: Boot",
+            "kestrike-soak: remedy: run kestrike-bind --release with --state-dir naming the directory of \
+             KESTRIKE_MAPPINGS, with each --other-state-dir the bind gave, which clears a record of an \
+             earlier boot of this instance whose devices are on their kernel drivers; once it prints that it \
+             cleared the record, run the bind again and then the soak",
+        ],
+        "a name with a control character prints in no line"
     );
 }
 

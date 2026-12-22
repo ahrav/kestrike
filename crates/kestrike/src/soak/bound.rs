@@ -9,7 +9,7 @@ use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
-    private_canonical_outside_proc,
+    private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -842,12 +842,20 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
     recorded
         .check_current(&instance, &boot)
         .map_err(|error| match error {
-            MappingsError::Boot => format!(
-                "mappings: Boot\nkestrike-soak: remedy: run kestrike-bind --release --state-dir \
-                 {state_dir:?}, with each --other-state-dir the bind gave, which clears a record \
-                 of an earlier boot of this instance whose devices are on their kernel drivers, \
-                 then the bind again, and then the soak"
-            ),
+            MappingsError::Boot => {
+                let release = match shell_word(state_dir) {
+                    Some(dir) => format!("kestrike-bind --release --state-dir {dir}"),
+                    None => "kestrike-bind --release with --state-dir naming the directory of \
+                             KESTRIKE_MAPPINGS"
+                        .to_owned(),
+                };
+                format!(
+                    "mappings: Boot\nkestrike-soak: remedy: run {release}, with each \
+                     --other-state-dir the bind gave, which clears a record of an earlier boot of \
+                     this instance whose devices are on their kernel drivers; once it prints \
+                     that it cleared the record, run the bind again and then the soak"
+                )
+            }
             error => format!("mappings: {error:?}"),
         })?;
     let nvme = recorded.nvme.ok_or("the mappings record no volume")?;
