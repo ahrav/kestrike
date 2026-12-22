@@ -63,8 +63,7 @@
 //!   process running with no device while it rereads its role, and the process leaves the park with no second
 //!   attempt: through `Rerun::RoleChanged`, or, where it published a parked status over another shard's name and
 //!   read that name gone under a role that keeps the park, through `Rerun::Records`; the others end the process,
-//!   and its next incarnation derives its
-//!   role again.
+//!   and its next incarnation derives its role again.
 //! - LENT-DROPS: a value that a caller lends [`incarnation::incarnate`], [`recover::recover`],
 //!   [`recover::stand_by`] or [`serve::bring_up`] runs the caller's code as it drops, and a drop that unwinds
 //!   while another unwind passes it ends the process. The host contains the drop of four such values, each
