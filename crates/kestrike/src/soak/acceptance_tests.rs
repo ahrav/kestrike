@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Deadline, Judged, PHASE, STOPPED, Stepped, UNREAD, Unjudged, attach, concluded,
-    exit_status, limits, ordered, output, printed, reported, reserved, selected, step,
+    CHANGED, Deadline, Judged, PHASE, STOPPED, Selected, Stepped, UNREAD, Unjudged, attach,
+    concluded, exit_status, limits, ordered, output, printed, reported, reserved, selected, step,
 };
 use super::bound::{Recorded, SMOKE_BOUND, conclude, names_mappings, recorded, soak_bound};
 use super::output::{Descriptor, Output, Sink, Threaded};
@@ -4474,22 +4474,25 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
                 );
             };
             default();
-            let soak = selected(None, ignored, |_| panic!("the acceptance mode started"));
+            let soak = selected(std::iter::empty(), None, ignored, |_| {
+                panic!("the acceptance mode started")
+            });
             assert_eq!(
                 soak.map_err(|error| error.to_string()),
-                Ok(true),
+                Ok(Selected::Ran(true)),
                 "the soak run's start"
             );
             default();
             let selector = std::ffi::OsStr::new("2");
             let acceptance = selected(
+                std::iter::empty(),
                 Some(selector),
                 || panic!("the soak run started"),
                 |given| (given == selector, ignored()),
             );
             assert_eq!(
                 acceptance.map_err(|error| error.to_string()),
-                Ok((true, true)),
+                Ok(Selected::Ran((true, true))),
                 "the acceptance mode's start, with its selector"
             );
         },

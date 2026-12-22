@@ -924,6 +924,88 @@ fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
     assert!(entries(&dir).is_empty(), "a refused run created a file");
 }
 
+const HELP: &str = include_str!("../help/kestrike-soak.txt");
+
+fn refused_word(quoted: &str) -> String {
+    format!(
+        "kestrike-soak: the command line holds {quoted}, and it takes --help or -h alone; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
+    )
+}
+
+fn mode_command(mode: &str, mappings: &Path, receipt: &Path) -> Command {
+    match mode {
+        "soak" => soak_command(mappings, receipt, "1"),
+        _ => acceptance_command("1", Some(mappings)),
+    }
+}
+
+#[test]
+fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_and_the_owner_lock()
+{
+    use std::os::unix::ffi::OsStrExt;
+    const STANDING: &[u8] = b"{\"line\": \"an earlier run's evidence\"}\n";
+    const RECORD: &[u8] = b"not a mappings record";
+    let rows: [(&[&[u8]], Option<&str>); 8] = [
+        (&[b"--help"], None),
+        (&[b"-h"], None),
+        (&[b"--version"], Some("\"--version\"")),
+        (&[b"--dry-run"], Some("\"--dry-run\"")),
+        (&[b"check"], Some("\"check\"")),
+        (&[b"--frobnicate"], Some("\"--frobnicate\"")),
+        (&[b"--help", b"check"], Some("\"check\"")),
+        (&[b"\xffcheck"], Some("\"\u{fffd}check\"")),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for mode in ["soak", "acceptance"] {
+        let dir = scratch(&format!("words-{mode}"));
+        let (record, receipt) = (dir.join("mappings"), dir.join("receipt"));
+        fs::write(&record, RECORD).unwrap();
+        fs::write(&receipt, STANDING).unwrap();
+        let stand = entries(&dir);
+        for (words, refused) in rows {
+            let output = mode_command(mode, &record, &receipt)
+                .args(words.iter().map(|word| std::ffi::OsStr::from_bytes(word)))
+                .output()
+                .unwrap();
+            seen.push((
+                (mode, words),
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+                (fs::read(&receipt).unwrap(), fs::read(&record).unwrap()),
+                entries(&dir),
+            ));
+            let (status, printed, line) = match refused {
+                None => (0, HELP.to_owned(), String::new()),
+                Some(quoted) => (2, String::new(), refused_word(quoted)),
+            };
+            expected.push((
+                (mode, words),
+                Some(status),
+                printed,
+                line,
+                (STANDING.to_vec(), RECORD.to_vec()),
+                stand.clone(),
+            ));
+        }
+        let wordless = mode_command(mode, &record, &receipt).output().unwrap();
+        assert_eq!(
+            (
+                wordless.status.code(),
+                entries(&dir).contains(&"bind.lock".into())
+            ),
+            (Some(2), true),
+            "{mode}: the premise: with no word, the same variables take the owner lock: {wordless:?}"
+        );
+    }
+    assert_eq!(
+        seen, expected,
+        "((the mode and the words), the exit status, standard output, standard error, (the standing receipt's \
+         bytes, the mappings file's bytes), the state directory's entries)"
+    );
+}
+
 /// The crate's non-test binaries against the chaos catalog.
 mod chaos {
     use std::fs;

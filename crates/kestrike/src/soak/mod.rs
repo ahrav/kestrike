@@ -56,7 +56,7 @@ pub(crate) mod store;
 mod writer_tests;
 
 pub use acceptance::{
-    Judged, Unjudged, device_acceptance, exit_status, limits_as_errors, selected,
+    Judged, Selected, Unjudged, device_acceptance, exit_status, helped, limits_as_errors, selected,
 };
 #[cfg(test)]
 pub(crate) use bound::complain_within;
