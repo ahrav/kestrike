@@ -136,52 +136,18 @@ fn cut(reference: &str, cuts: &[Value]) -> Checked<String> {
 /// `LIBRARY` identifies the `--lib` transformation applied by [`library_form`].
 const LIBRARY: u8 = 16;
 
-thread_local! {
-    static LIBRARY_READ: Cell<bool> = const { Cell::new(false) };
-}
-
-const ARGUMENT_HEAD: &str = "cargo\nkani\n-p\n";
-const LISTED_HEAD: &str = "['cargo', 'kani', '-p', ";
+const ARGUMENT_HEAD: &str = "cargo\nkani\n-p\nkestrike\n";
+const SPOKEN: &str = "kani -p kestrike --exact";
+const LISTED_HEAD: &str = "['cargo', 'kani', '-p', 'kestrike', ";
 
 fn library_form(recorded: &str) -> Option<String> {
     let mut text = recorded.to_owned();
-    if let Some(rest) = text.strip_prefix(ARGUMENT_HEAD)
-        && let Some(end) = rest.find('\n')
-    {
-        text.insert_str(ARGUMENT_HEAD.len() + end + 1, "--lib\n");
+    if text.starts_with(ARGUMENT_HEAD) {
+        text.insert_str(ARGUMENT_HEAD.len(), "--lib\n");
     }
-    let mut from = 0;
-    while let Some(found) = text[from..].find("kani -p ") {
-        let word = from + found + "kani -p ".len();
-        let Some(length) = text[word..].find(' ') else {
-            break;
-        };
-        let end = word + length;
-        if text[end..].starts_with(" --exact") {
-            text.insert_str(end, " --lib");
-        }
-        from = end;
-    }
-    let mut from = 0;
-    while let Some(found) = text[from..].find(LISTED_HEAD) {
-        let item = from + found + LISTED_HEAD.len();
-        let Some(quote) = text[item..]
-            .chars()
-            .next()
-            .filter(|c| *c == '\'' || *c == '"')
-        else {
-            from = item;
-            continue;
-        };
-        let Some(length) = text[item + 1..].find(quote) else {
-            break;
-        };
-        let end = item + 1 + length + 1;
-        if text[end..].starts_with(", ") {
-            text.insert_str(end + 2, "'--lib', ");
-        }
-        from = end;
-    }
+    let text = text
+        .replace(SPOKEN, "kani -p kestrike --lib --exact")
+        .replace(LISTED_HEAD, "['cargo', 'kani', '-p', 'kestrike', '--lib', ");
     (text != recorded).then_some(text)
 }
 
@@ -229,52 +195,44 @@ static BLOBS: LazyLock<HashMap<String, (Content, bool)>> = LazyLock::new(|| {
 
 const MARKS: [&str; 5] = ["{base}", "{top}", "{kit}", "{revision}", "{sha256 "];
 
-/// `redigested` updates SHA-256 references in text blobs to reflect changes to blobs whose
-/// recorded text is free of `MARKS`.
-fn redigested(blobs: &mut HashMap<String, (Content, Option<String>)>) {
-    let library: HashMap<String, Option<String>> = blobs
-        .iter()
-        .map(|(name, (_, formed))| (name.clone(), formed.clone()))
-        .collect();
-    let mut mapped: BTreeMap<String, String> = BTreeMap::new();
-    for _ in 0..16 {
-        let wanted: BTreeMap<String, String> = blobs
-            .values()
-            .filter_map(|(content, formed)| match (content, formed) {
-                (Content::Text(recorded), Some(formed))
-                    if !MARKS.iter().any(|mark| recorded.contains(mark)) =>
-                {
-                    Some((hexdigest(recorded.as_bytes()), hexdigest(formed.as_bytes())))
-                }
-                _ => None,
-            })
-            .collect();
-        if wanted == mapped {
-            return;
-        }
-        mapped = wanted;
-        for (name, (content, formed)) in blobs.iter_mut() {
-            let Content::Text(recorded) = content else {
-                continue;
-            };
-            let mut text = library[name].clone().unwrap_or_else(|| recorded.clone());
-            for (from, to) in &mapped {
-                text = text.replace(from, to);
+fn changed_digests(blobs: &HashMap<String, (Content, Option<String>)>) -> BTreeMap<String, String> {
+    blobs
+        .values()
+        .filter_map(|(content, formed)| match (content, formed) {
+            (Content::Text(recorded), Some(formed))
+                if !MARKS.iter().any(|mark| recorded.contains(mark)) =>
+            {
+                Some((hexdigest(recorded.as_bytes()), hexdigest(formed.as_bytes())))
             }
-            *formed = (text != *recorded).then_some(text);
-        }
-    }
-    panic!("the digests of the changed blobs settle in 16 rounds");
+            _ => None,
+        })
+        .collect()
 }
 
-fn blob(name: &str) -> Checked<&'static Content> {
+fn redigested(blobs: &mut HashMap<String, (Content, Option<String>)>) {
+    let mapped = changed_digests(blobs);
+    for (content, formed) in blobs.values_mut() {
+        let Content::Text(recorded) = content else {
+            continue;
+        };
+        let mut text = formed.clone().unwrap_or_else(|| recorded.clone());
+        for (from, to) in &mapped {
+            text = text.replace(from, to);
+        }
+        *formed = (text != *recorded).then_some(text);
+    }
+    assert_eq!(
+        changed_digests(blobs),
+        mapped,
+        "a blob that holds the digest of a changed blob is itself digested by a blob"
+    );
+}
+
+fn blob(name: &str) -> Checked<(&'static Content, bool)> {
     let (content, changed) = BLOBS
         .get(name)
         .ok_or_else(|| format!("the document holds no blob {name}"))?;
-    if *changed {
-        LIBRARY_READ.set(true);
-    }
-    Ok(content)
+    Ok((content, *changed))
 }
 
 /// `Places` supplies the values of the marks `{base}`, `{top}` and `{revision}` in one case's
@@ -283,9 +241,27 @@ struct Places {
     base: String,
     top: String,
     revision: String,
+    library: Cell<bool>,
 }
 
 impl Places {
+    fn at(base: String, top: String, revision: String) -> Self {
+        Self {
+            base,
+            top,
+            revision,
+            library: Cell::new(false),
+        }
+    }
+
+    fn blob(&self, name: &str) -> Checked<&'static Content> {
+        let (content, changed) = blob(name)?;
+        if changed {
+            self.library.set(true);
+        }
+        Ok(content)
+    }
+
     fn expanded(&self, marked: &str) -> Checked<String> {
         let mut out = String::with_capacity(marked.len());
         let mut rest = marked;
@@ -306,7 +282,7 @@ impl Places {
                 rest = after;
             } else if let Some(after) = rest.strip_prefix("{sha256 ") {
                 let end = after.find('}').ok_or("a digest mark has no end")?;
-                out.push_str(&hexdigest(&self.bytes(blob(&after[..end])?)?));
+                out.push_str(&hexdigest(&self.bytes(self.blob(&after[..end])?)?));
                 rest = &after[end + 1..];
             } else {
                 out.push('{');
@@ -402,7 +378,7 @@ fn scanned(places: &Places) -> State {
 
 fn entry_of(spec: &Value, places: &Places) -> Checked<Option<Entry>> {
     let file = |name: &Value, mode: u32| -> Checked<Option<Entry>> {
-        let bytes = places.bytes(blob(text(name)?)?)?;
+        let bytes = places.bytes(places.blob(text(name)?)?)?;
         Ok(Some(Entry::File { mode, bytes }))
     };
     match spec {
@@ -601,11 +577,7 @@ impl Case {
                 .expect("the parents are made");
             fs::copy(crate_root.join(&source), &path).expect("the judge's source is copied");
         }
-        let places = Places {
-            base: format!("{root}/base"),
-            top,
-            revision,
-        };
+        let places = Places::at(format!("{root}/base"), top, revision);
         Self {
             places,
             _scratch: scratch,
@@ -876,8 +848,8 @@ struct Expected {
 fn recorded(row: &Object, places: &Places) -> Checked<Expected> {
     Ok(Expected {
         exit: count(member(row, "exit")?)?,
-        stdout: places.bytes(blob(text(member(row, "stdout")?)?)?)?,
-        stderr: places.bytes(blob(text(member(row, "stderr")?)?)?)?,
+        stdout: places.bytes(places.blob(text(member(row, "stdout")?)?)?)?,
+        stderr: places.bytes(places.blob(text(member(row, "stderr")?)?)?)?,
         written: entries(member(row, "written")?, places)?,
     })
 }
@@ -1020,6 +992,7 @@ const RECEIPT: &str = "base/evidence/receipt.json";
 /// 4: the tool's receipt binds each hashed source of the judge ahead of the compiled packages.
 /// 3: the tool names its own start in each text of [`STARTS`].
 /// 15: [`writer_words`] gives the tool's sentence for a file the writer cannot create.
+/// 16: `LIBRARY` identifies the `--lib` transformation applied by [`library_form`].
 ///
 /// `stated` also sets three values of the run: the byte position in a recorded `pins.txt` UTF-8
 /// decoding error on byte `0xff` becomes the position of the first byte `0xff` in that file; each
@@ -1031,6 +1004,7 @@ fn stated(
     places: &Places,
     before: &State,
     recorded: Expected,
+    library: bool,
 ) -> Checked<(Expected, Vec<u8>)> {
     let name = text(member(row, "name")?)?;
     let (case, number) = name
@@ -1183,6 +1157,9 @@ fn stated(
         *bytes = receipt.into_bytes();
         taken.push(4);
     }
+    if library {
+        taken.push(LIBRARY);
+    }
     taken.sort_unstable();
     taken.dedup();
     Ok((expected, taken))
@@ -1258,7 +1235,7 @@ fn compared(
 }
 
 fn row_replayed(row: &Object, places: &Places) -> Checked<Vec<u8>> {
-    LIBRARY_READ.set(false);
+    places.library.set(false);
     if text(member(row, "script")?)? != SCRIPT {
         return Err(format!(
             "the row was recorded from another blob than {SCRIPT}"
@@ -1281,11 +1258,9 @@ fn row_replayed(row: &Object, places: &Places) -> Checked<Vec<u8>> {
         other => return Err(format!("no runner takes the seam {other}")),
     };
     let written = changed(&before, &scanned(places));
-    let (expected, mut taken) = stated(row, places, &before, recorded(row, places)?)?;
+    let recorded = recorded(row, places)?;
+    let (expected, taken) = stated(row, places, &before, recorded, places.library.get())?;
     compared(&expected, &ended, &written)?;
-    if LIBRARY_READ.get() {
-        taken.push(LIBRARY);
-    }
     Ok(taken)
 }
 
@@ -1644,11 +1619,7 @@ fn the_rows_replay_under_a_caller_whose_umask_is_077() {
 fn an_executable_entry_starts_while_a_child_forked_during_its_write_lives() {
     let scratch = Scratch::new("kani-replay-writer");
     let root = scratch.0.to_str().expect("a UTF-8 scratch path");
-    let places = Places {
-        base: format!("{root}/base"),
-        top: format!("{root}/top"),
-        revision: String::new(),
-    };
+    let places = Places::at(format!("{root}/base"), format!("{root}/top"), String::new());
     let script = Entry::File {
         mode: 0o755,
         bytes: b"#!/bin/sh\nexit 7\n".to_vec(),
@@ -1697,5 +1668,29 @@ fn the_rows_replay_below_a_temporary_directory_whose_name_holds_a_space() {
     let setting = format!("TMPDIR={}", spaced.display());
     for name in ["rows_of_complete_runs_credit_the_profile", COMMAND_CASE] {
         passes_under(module_path!(), name, &[&setting]);
+    }
+}
+
+#[test]
+fn stated_takes_difference_16_from_its_caller_and_a_place_notes_each_read_of_a_changed_blob() {
+    let places = Places::at("/base".to_owned(), "/top".to_owned(), "0".repeat(40));
+    let named = |changed: bool| {
+        let mut names = BLOBS.iter().filter(|(_, (_, formed))| *formed == changed);
+        names.next().map(|(name, _)| name.as_str())
+    };
+    let (kept, changed) = (named(false).expect("a blob"), named(true).expect("a blob"));
+    places.blob(kept).unwrap();
+    assert!(!places.library.get(), "{kept}");
+    places.blob(changed).unwrap();
+    assert!(places.library.get(), "{changed}");
+    places.blob(kept).unwrap();
+    assert!(places.library.get(), "{kept}");
+    let rows = case_rows("command_arguments");
+    let row = rows.first().expect("a row");
+    for library in [false, true] {
+        let recorded = recorded(row, &places).unwrap();
+        let (_, taken) = stated(row, &places, &State::new(), recorded, library).unwrap();
+        let expected: &[u8] = if library { &[LIBRARY] } else { &[] };
+        assert_eq!(taken, expected, "{library}");
     }
 }
