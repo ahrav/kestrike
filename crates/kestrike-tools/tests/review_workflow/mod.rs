@@ -653,7 +653,7 @@ fn held_bodies(workflow: &Workflow) {
     }
 }
 
-const PROMPT: &str = "1457e4dc5430eb69fc8cc541b9539d16d9467e7b70ad104cd07bed2fb9aee24f";
+const PROMPT: &str = "89b1d087a22043aa429e3a0ee0cb9bbeef16d96a106bbe467681dc87c217c68c";
 
 /// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
 /// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
@@ -1793,7 +1793,7 @@ fn anchored(workflow: &Workflow) {
 }
 
 /// The action restores its configuration paths from the base branch and keeps the pull request's
-/// copies under `.claude-pr/`. The prompt names each of the eight paths that the action's source
+/// copies under `.claude-pr/`. The prompt names each of the nine paths that the action's source
 /// lists at the commit the workflow pins, so a reader of the checkout knows which files are the base
 /// branch's and where a line of such a file at the head stands. The case holds the pin beside the
 /// list: a change of the pin fails it until the list is read again in the action's source.
@@ -1804,11 +1804,12 @@ fn prompt_points_at_the_pr_copies_of_restored_configuration() {
 
 fn restored_paths(workflow: &Workflow) {
     let restored = "except that `.claude/`, `.mcp.json`, `.claude.json`, `.gitmodules`, `.ripgreprc`, \
-                    `CLAUDE.md`, `CLAUDE.local.md` and `.husky/` come from the base branch; the PR's \
-                    versions of those paths, when it changes them, are under `.claude-pr/`.";
+                    `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.husky/` come from the base \
+                    branch; the PR's versions of those paths, when it changes them, are under \
+                    `.claude-pr/`.";
     assert!(
         workflow.prompt.contains(restored),
-        "the prompt names the eight restored paths: {}",
+        "the prompt names the nine restored paths: {}",
         workflow.prompt
     );
     // The list is a copy of the action's own at one commit, so the case holds the commit that the
@@ -1821,7 +1822,7 @@ fn restored_paths(workflow: &Workflow) {
         .collect();
     assert_eq!(
         uses,
-        ["      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b"],
+        ["      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10"],
         "the action's pin moved: read `SENSITIVE_PATHS` of `src/github/operations/restore-config.ts` \
          at the new commit, and bring the prompt's list and this case to it"
     );

@@ -935,14 +935,14 @@ fn a_changed_sentence_on_the_list_or_the_anchors_or_a_moved_pin_of_the_action_is
         (&[(" that an inline comment carries", "")], stated),
     ];
     refuses(anchored, &rows);
-    let pin = "claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b\n";
-    let moved = "claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210c\n";
+    let pin = "claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10\n";
+    let moved = "claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a11\n";
     refuses(
         restored_paths,
         &[
             (
                 &[("`.claude.json`, ", "")],
-                "the prompt names the eight restored paths",
+                "the prompt names the nine restored paths",
             ),
             (&[(pin, moved)], "the action's pin moved"),
         ],

@@ -174,7 +174,7 @@ jobs:
           allowed_bots: kestrike-swarm
           classify_inline_comments: "false"
           prompt: |
-            Review pull request ${{ github.repository }}#${{ github.event.pull_request.number }} at head commit ${{ github.event.pull_request.head.sha }}. The checkout is that commit, except that `.claude/`, `.mcp.json`, `.claude.json`, `.gitmodules`, `.ripgreprc`, `CLAUDE.md`, `CLAUDE.local.md` and `.husky/` come from the base branch; the PR's versions of those paths, when it changes them, are under `.claude-pr/`.
+            Review pull request ${{ github.repository }}#${{ github.event.pull_request.number }} at head commit ${{ github.event.pull_request.head.sha }}. The checkout is that commit, except that `.claude/`, `.mcp.json`, `.claude.json`, `.gitmodules`, `.ripgreprc`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.husky/` come from the base branch; the PR's versions of those paths, when it changes them, are under `.claude-pr/`.
             This run was triggered by a "${{ github.event.action }}" event. Review the PR on every run, including when earlier reviews exist. This run has no shell; the workflow wrote every input you need under `${{ runner.temp }}/review/`.
 
             1. Read REVIEW.md and AGENTS.md at the repository root. REVIEW.md is the review policy, except that this run posts its findings: steps 4 and 5 replace "Stay read-only." and "Return review findings without posting comments or mutating issues."
