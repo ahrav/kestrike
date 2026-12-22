@@ -168,7 +168,7 @@ fn the_capture_s_pipe_has_a_non_blocking_reader_and_a_blocking_writer() {
 }
 
 fn status_flags(fd: &str) -> libc::c_int {
-    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).unwrap();
+    let info = std::fs::read_to_string(format!("/proc/thread-self/fdinfo/{fd}")).unwrap();
     let flags = info.lines().find_map(|line| line.strip_prefix("flags:"));
     libc::c_int::from_str_radix(flags.unwrap().trim(), 8).unwrap()
 }
@@ -195,7 +195,7 @@ fn a_tool_s_capture_holds_one_non_blocking_reader_on_the_tool_s_output_pipe() {
                 let on_it = std::fs::read_link(entry.path()).ok()? == output;
                 on_it.then(|| status_flags(entry.file_name().to_str().unwrap()))
             };
-            let fds = std::fs::read_dir("/proc/self/fd").unwrap();
+            let fds = std::fs::read_dir("/proc/thread-self/fd").unwrap();
             held = Some(
                 fds.filter_map(|entry| flags(entry.ok()?))
                     .collect::<Vec<_>>(),
@@ -1393,7 +1393,7 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
 
 fn unnamed_stage(scratch: &Scratch) -> Option<std::fs::File> {
     let under = std::fs::canonicalize(scratch.path()).unwrap();
-    let held = std::fs::read_dir("/proc/self/fd").unwrap();
+    let held = std::fs::read_dir("/proc/thread-self/fd").unwrap();
     let mut stages = held.filter_map(|entry| {
         let entry = entry.ok()?.path();
         let target = std::fs::read_link(&entry).ok()?;
@@ -2705,7 +2705,7 @@ fn image_digest(tools: &Tools) -> String {
 /// Every descriptor of this process on the inode of `tools`'s image, by its `/proc/self/fd` path.
 fn descriptors_of(tools: &Tools) -> Vec<std::path::PathBuf> {
     let image = tools.image().metadata().unwrap();
-    let held = std::fs::read_dir("/proc/self/fd").unwrap();
+    let held = std::fs::read_dir("/proc/thread-self/fd").unwrap();
     let same = |path: &std::path::PathBuf| {
         std::fs::metadata(path)
             .is_ok_and(|meta| (meta.dev(), meta.ino()) == (image.dev(), image.ino()))
@@ -2785,12 +2785,12 @@ fn the_recheck_reads_the_file_the_pin_opened_and_no_file_put_at_its_path_since()
 /// The read position of this process's one descriptor on `file`, from its `/proc/self/fdinfo` entry.
 fn position_on(file: &std::path::Path) -> u64 {
     let named = std::fs::canonicalize(file).unwrap();
-    let held = std::fs::read_dir("/proc/self/fd").unwrap();
+    let held = std::fs::read_dir("/proc/thread-self/fd").unwrap();
     let on: Vec<_> = (held.map(|entry| entry.unwrap()))
         .filter(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == named))
         .collect();
     assert_eq!(on.len(), 1, "{on:?}");
-    let info = std::path::Path::new("/proc/self/fdinfo").join(on[0].file_name());
+    let info = std::path::Path::new("/proc/thread-self/fdinfo").join(on[0].file_name());
     let info = std::fs::read_to_string(info).unwrap();
     let pos = info.lines().find_map(|line| line.strip_prefix("pos:"));
     pos.unwrap().trim().parse().unwrap()
@@ -3022,7 +3022,7 @@ fn a_targets_copy_that_a_step_refuses_or_that_holds_other_bytes_is_refused() {
     let reopened = |options: &mut OpenOptions| {
         let made = sealing();
         options
-            .open(format!("/proc/self/fd/{}", made.as_raw_fd()))
+            .open(format!("/proc/thread-self/fd/{}", made.as_raw_fd()))
             .unwrap()
     };
     let raw = |made: io::Result<Pinned>| made.err().and_then(|error| error.raw_os_error());

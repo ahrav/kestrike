@@ -199,16 +199,23 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
 
 /// A fixture's or a lock-holding test's membership in [`LIVE`]. [`Live::enter`] is its one constructor, so each
 /// value's drop ends a membership that `enter` began.
+///
+/// A value entered on a thread that [`stands_apart`] counts nothing: that thread's descriptors stand in its own
+/// table, which no other thread's child copies, so its membership would hold off starts that cannot inherit them.
+/// The value's field says whether `enter` counted it, and its drop ends the count on whichever thread drops it.
 #[must_use = "the membership ends when the value drops"]
 #[cfg(test)]
-pub(crate) struct Live(());
+pub(crate) struct Live(bool);
 
 #[cfg(test)]
 impl Live {
     pub(crate) fn enter() -> Self {
         observed(Edge::Start);
-        *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        Self(())
+        let counted = !stands_apart();
+        if counted {
+            *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        }
+        Self(counted)
     }
 }
 
@@ -216,8 +223,10 @@ impl Live {
 impl Drop for Live {
     fn drop(&mut self) {
         observed(Edge::End);
-        *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        LIVE.1.notify_all();
+        if self.0 {
+            *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+            LIVE.1.notify_all();
+        }
     }
 }
 
@@ -254,10 +263,138 @@ pub(crate) fn memberships() -> u32 {
     *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+thread_local! {
+    /// The number [`stand_apart`] gave this thread's own descriptor table, and 0 on a thread it gave none.
+    static APART: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The count of the tables [`stand_apart`] and [`descriptor_table`] have numbered.
+static TABLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `kcmp`'s type for a comparison of two tasks' descriptor tables.
+const KCMP_FILES: libc::c_int = 2;
+
+/// `kcmp` of the calling thread's descriptor table with the thread group leader's: 0 where the two are one
+/// table, the table the process's threads share unless one splits from it, a positive value where they differ,
+/// and a negative one where the kernel refuses the comparison.
+fn compared_with_leader() -> libc::c_long {
+    use super::tool::{Word, raw};
+    // SAFETY: `gettid` and `getpid` take no argument and return the caller's identifiers.
+    let (thread, leader) = unsafe { (libc::gettid(), libc::getpid()) };
+    let words = [
+        Word::from(thread),
+        Word::from(leader),
+        Word::from(KCMP_FILES),
+        0,
+        0,
+        0,
+    ];
+    // SAFETY: `kcmp` takes two task identifiers, a type and two unused words by value, reads and writes no
+    // memory of this process, returns once and changes no descriptor, mapping or thread.
+    unsafe { raw(libc::SYS_kcmp, words) }
+}
+
+/// Gives the calling thread a descriptor table of its own that holds its three standard streams alone, and
+/// records that the thread stands apart. A descriptor the thread opens from then on stands in that table, so
+/// no child that another thread starts holds a copy of it, and a child this thread starts holds a copy of no
+/// other thread's. A thread that stands apart therefore waits for no membership of [`LIVE`] and holds off none.
+///
+/// The split is `close_range(3, u32::MAX, CLOSE_RANGE_UNSHARE)`: the kernel copies the table without the range
+/// it is asked to close, so the new table never holds a reference to a descriptor another thread opened, where
+/// `unshare(CLONE_FILES)` copies the table whole and keeps every such reference until this thread closes it.
+/// Every descriptor above 2 that the thread could name before the call is closed for it: a caller calls this
+/// ahead of its first open, and a descriptor number that another thread hands it afterwards names nothing in
+/// its table. A path under `/proc/self/fd` names the leader's table from every thread, so a thread that stands
+/// apart names its own descriptors under `/proc/thread-self/fd`.
+///
+/// The call changes nothing, and the thread keeps the shared table and the guard of [`spawn_quiet`]: on the
+/// thread group's leader, on which the harness runs its own code; on a thread whose table is not the leader's
+/// or cannot be compared with it; where the kernel refuses the split; and on a thread that stands apart
+/// already. A thread that an apart thread starts shares its starter's table and reads as not apart, so its
+/// starts take the guard, which is safe and waits.
+#[cfg(test)]
+pub(crate) fn stand_apart() {
+    use super::tool::{Word, raw};
+    if APART.get() != 0 {
+        return;
+    }
+    // SAFETY: `getpid` and `gettid` take no argument and return the caller's identifiers.
+    let leader = unsafe { libc::getpid() == libc::gettid() };
+    if leader || compared_with_leader() != 0 {
+        return;
+    }
+    let words = [
+        3,
+        Word::from(u32::MAX),
+        Word::from(libc::CLOSE_RANGE_UNSHARE),
+        0,
+        0,
+        0,
+    ];
+    // SAFETY: `close_range` takes two descriptor numbers and a flag word by value and reads and writes no
+    // memory of this process. With `CLOSE_RANGE_UNSHARE` it acts on a table that the calling thread alone
+    // holds, so it closes no descriptor that another thread's code owns, and this thread calls it ahead of
+    // its first open, so it closes none that this thread's code owns either.
+    let split = unsafe { raw(libc::SYS_close_range, words) };
+    if split == 0 {
+        APART.set(1 + TABLES.fetch_add(1, Ordering::Relaxed));
+    }
+}
+
+/// A number for the descriptor table the calling thread opens its files in: 0 for the table the process
+/// shares, and the table's own number on a thread that [`stands_apart`]. A process-wide list of open files
+/// keys an entry by this number beside its own key, so that a thread takes, compares and closes only a file
+/// whose descriptor number names that file in its own table. On a thread that holds another table and did not
+/// split it itself, as one an apart thread started, each call returns a number no other call returns: such a
+/// thread's entry is found by no later call, and stays open for the life of its table.
+pub(crate) fn descriptor_table() -> u64 {
+    match APART.get() {
+        0 if compared_with_leader() <= 0 => 0,
+        0 => u64::MAX - TABLES.fetch_add(1, Ordering::Relaxed),
+        own => own,
+    }
+}
+
+/// [`stand_apart`] for the case `case`, unless `shared` names it: a case that judges the process's shared table
+/// itself, as one that reads the leader's descriptors or hands a descriptor to a thread it did not start,
+/// stays on that table and at the gate, as every case stood before the split. `case` is the case's module path
+/// and name as the compiler gives them, with the crate's name ahead; `shared` names each case as the harness
+/// lists it, without that name, and names every case of a module by the module's path with `::` at its end.
+#[cfg(test)]
+pub(crate) fn stand_apart_unless(case: &str, shared: &[&str]) {
+    let listed = case.split_once("::").map_or(case, |(_, listed)| listed);
+    let names = |name: &str| match name.strip_suffix("::") {
+        Some(_) => listed.starts_with(name),
+        None => listed == name,
+    };
+    if !shared.iter().any(|name| names(name)) {
+        stand_apart();
+    }
+}
+
+/// Whether [`stand_apart`] gave the calling thread a descriptor table of its own.
+pub(crate) fn stands_apart() -> bool {
+    APART.get() != 0
+}
+
 /// Holds off new fixtures, once none lives, for the guard's life.
 /// [`spawn_quiet`] calls [`quiet_within`] with [`QUIET`] and the process-wide [`EXPIRED`] latch.
+///
+/// On a thread that [`stands_apart`] the call waits for nothing and holds off nothing: a child that thread
+/// starts copies its own descriptor table alone, so the start holds no other thread's lock file open. The guard
+/// it returns there is of a lock that the thread alone takes, with a count of 0, which stands for the life of
+/// the process so that the guard's type is the gate's.
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
+    if stands_apart() {
+        return OWN_GATE.with(|gate| gate.lock().unwrap_or_else(PoisonError::into_inner));
+    }
     quiet_within(QUIET, &EXPIRED)
+}
+
+thread_local! {
+    /// The lock whose guard [`spawn_quiet`] returns on this thread once it stands apart: one of the thread's
+    /// own, never freed, which no other thread names.
+    static OWN_GATE: &'static Mutex<u32> = Box::leak(Box::new(Mutex::new(0)));
 }
 
 pub(super) static EXPIRED: AtomicBool = AtomicBool::new(false);

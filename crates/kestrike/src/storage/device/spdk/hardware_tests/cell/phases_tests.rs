@@ -3654,7 +3654,7 @@ pub(crate) fn held_on(end: &impl AsRawFd) -> Vec<i32> {
         Some((found.st_dev, found.st_ino))
     };
     let pipe = placed(end.as_raw_fd()).expect("an open pipe end");
-    let open = std::fs::read_dir("/proc/self/fd").unwrap();
+    let open = std::fs::read_dir("/proc/thread-self/fd").unwrap();
     let open = open.map(|entry| {
         entry
             .unwrap()

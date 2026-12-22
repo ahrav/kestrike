@@ -1892,7 +1892,7 @@ pub(super) fn unlistened(path: &Path) {
         .find(|row| row.get(3) == Some(&"00010000") && row.get(7).map(Path::new) == Some(path))
         .map(|row| format!("socket:[{}]", row[6]))
         .unwrap();
-    let fd = (std::fs::read_dir("/proc/self/fd").unwrap())
+    let fd = (std::fs::read_dir("/proc/thread-self/fd").unwrap())
         .filter_map(|entry| entry.ok())
         .find(|entry| std::fs::read_link(entry.path()).is_ok_and(|link| link == Path::new(&inode)))
         .and_then(|entry| entry.file_name().to_str()?.parse::<i32>().ok())

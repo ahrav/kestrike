@@ -186,8 +186,12 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// A held install's key: the device and inode of its directory, and its name.
-type Key = (u64, u64, String);
+/// A held install's key: the number of the descriptor table its file was opened in
+/// (`binding::descriptor_table`), the device and inode of its directory, and its name. The process's
+/// threads share one table, number 0, except a test thread that stands apart on a table of its own: an entry
+/// such a thread installed is found by that thread alone, so no thread closes the entry's descriptor number in
+/// a table where it names another file or none.
+type Key = (u64, u64, u64, String);
 
 /// `HELD` keeps the open file of each entry that [`lodged_held`] installed in this process, under the key of its
 /// directory and name, until [`remove_own`] takes it or a later held install under the same key replaces it.
@@ -196,7 +200,8 @@ static HELD: Mutex<Vec<(Key, fs::File)>> = Mutex::new(Vec::new());
 
 fn key(dir: &Path, name: &str) -> io::Result<Key> {
     let meta = fs::metadata(dir)?;
-    Ok((meta.dev(), meta.ino(), name.to_owned()))
+    let table = super::binding::descriptor_table();
+    Ok((table, meta.dev(), meta.ino(), name.to_owned()))
 }
 
 fn held() -> MutexGuard<'static, Vec<(Key, fs::File)>> {

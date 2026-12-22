@@ -644,7 +644,7 @@ fn walked_with_one_descriptor_a_level() {
     }
     put(&deepest.join("leaf"), b"made").unwrap();
     let open = || {
-        let listing = std::fs::read_dir("/proc/self/fd").unwrap();
+        let listing = std::fs::read_dir("/proc/thread-self/fd").unwrap();
         let names: std::io::Result<Vec<_>> = listing.collect();
         names.unwrap().len()
     };

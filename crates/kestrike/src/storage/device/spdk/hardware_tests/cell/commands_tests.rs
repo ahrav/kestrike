@@ -8402,7 +8402,7 @@ fn stalled_child_root(name: &str) -> Option<std::path::PathBuf> {
 pub(crate) fn filler_of(out: &std::io::PipeWriter) -> std::fs::File {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
-    let again = format!("/proc/self/fd/{}", out.as_raw_fd());
+    let again = format!("/proc/thread-self/fd/{}", out.as_raw_fd());
     let mut filling = std::fs::OpenOptions::new();
     (filling.write(true).custom_flags(libc::O_NONBLOCK))
         .open(again)

@@ -225,7 +225,7 @@ fn a_first_creation_unlocks_its_lock_while_a_duplicate_of_its_descriptor_stays_o
             let linked = std::fs::read_link(entry.path()).is_ok_and(|target| target == path);
             linked.then(|| entry.file_name().to_str().unwrap().parse::<i32>().unwrap())
         };
-        let listing = std::fs::read_dir("/proc/self/fd").unwrap();
+        let listing = std::fs::read_dir("/proc/thread-self/fd").unwrap();
         let held: Vec<i32> = listing.filter_map(named).collect();
         for fd in held {
             // SAFETY: `fd` names this case's lock file, which `made_private_by` holds open until `installing` returns.

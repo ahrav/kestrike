@@ -945,6 +945,13 @@ pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
 }
 
+/// The number of the descriptor table the calling thread opens its files in, by which a process-wide list of
+/// open files keys its entries: 0 for the table the process's threads share. The start form's bind module
+/// numbers no table and none of its threads splits from the shared one, so its form of this file answers 0.
+pub(crate) fn descriptor_table() -> u64 {
+    bind::fixture::descriptor_table()
+}
+
 /// The measure command's kinds accept a stated serial or a volume ID as a device serial.
 pub(crate) fn serial_admitted(serial: &str) -> bool {
     bind::is_serial(serial) || bind::is_volume_id(serial)

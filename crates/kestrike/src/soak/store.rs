@@ -1328,12 +1328,17 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
 #[cfg(any(test, feature = "measure"))]
 pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<LocalStore>>>);
 
-/// `SHARED` maps each directory's [`Place`] to a weak reference to its mutex-protected [`LocalStore`].
+/// `SHARED` maps each directory's [`Place`] to a weak reference to its mutex-protected [`LocalStore`], under the
+/// number of the descriptor table the store's directory was opened in (`bind::fixture::descriptor_table`). The
+/// process's threads share one table, number 0, except a test thread that stands apart on a table of its own.
+/// A store's descriptor names its directory in that table alone, and it keeps the directory's inode from reuse
+/// only while that table lives: a store that outlives a thread's own table would otherwise be found by a later
+/// directory that took the inode, with a descriptor number of a table that is gone.
 #[cfg(any(test, feature = "measure"))]
 static SHARED: std::sync::Mutex<Vec<SharedEntry>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "measure"))]
-type SharedEntry = (Place, std::sync::Weak<std::sync::Mutex<LocalStore>>);
+type SharedEntry = ((u64, Place), std::sync::Weak<std::sync::Mutex<LocalStore>>);
 
 #[cfg(any(test, feature = "measure"))]
 impl Shared {
@@ -1344,7 +1349,7 @@ impl Shared {
     ///
     /// `over` propagates the errors of [`Place::of`] and [`LocalStore::over`].
     fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
-        let place = Place::of(&dir.0)?;
+        let place = (crate::bind::fixture::descriptor_table(), Place::of(&dir.0)?);
         let mut values = SHARED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
