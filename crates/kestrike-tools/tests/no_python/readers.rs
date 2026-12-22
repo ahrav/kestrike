@@ -842,6 +842,46 @@ fn a_range_has_no_verdict_where_the_room_of_a_commit_s_lists_does_not_hold_its_f
     }
 }
 
+/// The rows of a first parent kept from the turn before are charged to a commit's room ahead
+/// of the commit's own lists. The tip here holds the scratch tree's list and the file `a.py`,
+/// and the range reads its first parent in the turn before. In a room of the tip's three
+/// lists and one byte less than the parent's rows, the parent's rows are charged first and the
+/// tip's count no longer fits, so the range ends while the tip's lists are made: the room of
+/// the fault lines holds the charge of the parent's two lines and none for the tip's. A range
+/// that charges the kept rows behind the tip's lists makes those lists whole, writes the
+/// tip's line, 40 bytes beside the three words of its `String` and 32 bytes, and refuses
+/// behind it. In the room of all five requests both commits have their lines.
+#[test]
+fn a_kept_parent_s_rows_are_charged_ahead_of_the_lists_of_the_commit_above_it() {
+    let repo = passing("no-python-range-order");
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("a.py", "x = 1\n")]);
+    let started = Cell::new(0);
+    let start = scripted(&repo, r#"exec git "$@""#, &started);
+    let since = |most: usize| {
+        let mut room = FOUND;
+        let judged = ranged(&start, &tip, &repo.base, most, &mut room);
+        (judged, FOUND - room)
+    };
+    let word = size_of::<usize>();
+    let rows = 32 * 6 * word + 3 * 2 * 32 + 149;
+    let (view, count) = (32 * 4 * word, 32 * 5 * word);
+    let (own, both) = (rows + view + count, 2 * rows + view + 2 * count);
+    let shells = [
+        "scripts/rust-lane.sh: the commit adds a shell file",
+        "verification/reach/measure.sh: the commit adds a shell file",
+    ];
+    let named = "a.py: the file's name is a Python file's";
+    let charge = |line: &str| (line.len() + 3 * word + 32) as u64;
+    let below: u64 = shells.iter().map(|line| charge(line)).sum();
+    let judged = vec![
+        (parent, shells.map(str::to_owned).to_vec()),
+        (tip.clone(), vec![named.to_owned()]),
+    ];
+    assert_eq!(since(both), (Ok(judged), below + charge(named)));
+    assert_eq!(since(own + rows - 1), (Err(LISTS_FULL.to_owned()), below));
+}
+
 /// The fault lines of a range are charged to one room across its commits. Each of the two
 /// commits here holds the file `a.py`, so each draws one line of 40 bytes, which takes its
 /// bytes, the three words of its `String` and 32 bytes for the allocator's record. A room of

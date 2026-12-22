@@ -159,7 +159,9 @@ fn kept(held: &Held, spare: &mut usize) -> Result<Kept, String> {
 /// that the run holds. `most` is the room of the lists read from port lists for each commit,
 /// which a run sets to the rule's `LISTED`: it holds the rows of the commit's list, the view and
 /// the count of its verdict, the rows of its first parent's list, though an earlier turn read
-/// them, and the count that [`gained`] makes of them.
+/// them, and the count that [`gained`] makes of them. The rows of a first parent that an
+/// earlier turn read are charged first, ahead of the commit's own lists, so the lists held at
+/// one time stay within the room.
 ///
 /// # Errors
 ///
@@ -188,22 +190,29 @@ pub fn ranged(
     // commit's first parent.
     let mut below: Option<(String, Kept)> = None;
     for (commit, parent) in commits {
-        let held = read(start, Tree::Commit(&commit))?;
+        // The rows of a first parent kept from the turn before are charged to this commit's
+        // room ahead of its own lists, so the lists held never pass the room, and a commit
+        // kept from that turn that is no first parent of this one is let go here.
         let mut spare = most;
-        let now = kept(&held, &mut spare)?;
-        let list = now.list.as_ref().ok_or_else(missing)?;
-        let mut faults = verdict(&held, list, &mut spare, room)?;
-        let before = match (parent, below.take()) {
-            (Some(parent), Some((id, tree))) if id == parent => {
+        let earlier = match below.take() {
+            Some((id, tree)) if parent.as_deref() == Some(id.as_str()) => {
                 let left = spare.checked_sub(tree.charge);
                 spare = left.ok_or_else(|| full(Spent::Listed))?;
                 Some(tree)
             }
-            (Some(parent), _) => {
+            _ => None,
+        };
+        let held = read(start, Tree::Commit(&commit))?;
+        let now = kept(&held, &mut spare)?;
+        let list = now.list.as_ref().ok_or_else(missing)?;
+        let mut faults = verdict(&held, list, &mut spare, room)?;
+        let before = match (parent, earlier) {
+            (_, Some(tree)) => Some(tree),
+            (Some(parent), None) => {
                 let parent = Tree::Commit(&parent);
                 Some(kept(&compared(start, parent, &now.shells)?, &mut spare)?)
             }
-            (None, _) => None,
+            (None, None) => None,
         };
         if let Some(before) = before {
             if let Some(earlier) = &before.list {
