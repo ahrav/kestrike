@@ -856,11 +856,58 @@ fn candidate(code: u8, cell: u8, client: usize, arg: u32, key: u8, slot: u8) -> 
 /// The bytes of key `key`'s object of `version`, sent to owner `owner`:
 /// a header naming all three, then a fill seeded by them.
 pub(crate) fn content(key: u8, version: u32, owner: u8, len: u32) -> Vec<u8> {
-    let mut out = vec![0xC1, key, owner];
-    out.extend(version.to_le_bytes());
-    let seed = u64::from(key) << 40 | u64::from(owner) << 32 | u64::from(version);
-    out.extend(payload(len as usize - out.len(), seed));
-    out
+    kept(key, version, owner, len).to_vec()
+}
+
+/// The most bytes [`KEPT`] holds, but for one object longer than them,
+/// which it holds alone: the store empties ahead of an object that would
+/// take it past them.
+const KEPT_BYTES: usize = 32 << 20;
+
+/// The objects [`kept`] built on one thread, by key, version, owner and
+/// length, and the sum of their lengths.
+struct Kept {
+    objects: std::collections::BTreeMap<(u8, u32, u8, u32), Rc<[u8]>>,
+    bytes: usize,
+}
+
+thread_local! {
+    /// This thread's kept objects. An object's bytes follow from the four
+    /// that name it alone, so a kept object is the object a fresh build
+    /// gives, and a run reads the same bytes whatever an earlier run on the
+    /// thread kept.
+    static KEPT: RefCell<Kept> = const {
+        RefCell::new(Kept {
+            objects: std::collections::BTreeMap::new(),
+            bytes: 0,
+        })
+    };
+}
+
+/// The object [`content`] gives for the four, shared: the kept one where
+/// the thread's store holds it, and otherwise built and kept. The checker
+/// holds each read and each bound record to its object, so a run asks for
+/// one object many times, and the object is built once while the store
+/// holds it.
+fn kept(key: u8, version: u32, owner: u8, len: u32) -> Rc<[u8]> {
+    let name = (key, version, owner, len);
+    KEPT.with_borrow_mut(|kept| {
+        if let Some(object) = kept.objects.get(&name) {
+            return Rc::clone(object);
+        }
+        let mut object = vec![0xC1, key, owner];
+        object.extend(version.to_le_bytes());
+        let seed = u64::from(key) << 40 | u64::from(owner) << 32 | u64::from(version);
+        object.extend(payload(len as usize - object.len(), seed));
+        let object: Rc<[u8]> = object.into();
+        if kept.bytes + object.len() > KEPT_BYTES {
+            kept.objects.clear();
+            kept.bytes = 0;
+        }
+        kept.bytes += object.len();
+        kept.objects.insert(name, Rc::clone(&object));
+        object
+    })
 }
 
 /// Changes the last byte of the read `bytes`, the effect of the misread
@@ -879,7 +926,7 @@ fn misread(bytes: &mut [u8]) -> bool {
 fn decoded(bytes: &[u8]) -> Option<(u8, u8, u32)> {
     let (key, owner, version) = header(bytes)?;
     let len = u32::try_from(bytes.len()).ok()?;
-    (content(key, version, owner, len) == bytes).then_some((key, owner, version))
+    (*kept(key, version, owner, len) == *bytes).then_some((key, owner, version))
 }
 
 /// The key, owner and version the header of `bytes` names, when `bytes`
@@ -1487,7 +1534,7 @@ impl Checker {
             .iter()
             .filter(move |(version, upload)| {
                 bytes.len() <= upload.len as usize
-                    && content(key, **version, upload.owner, upload.len)[..bytes.len()] == *bytes
+                    && kept(key, **version, upload.owner, upload.len)[..bytes.len()] == *bytes
             })
             .map(|(&version, upload)| (version, upload))
     }
