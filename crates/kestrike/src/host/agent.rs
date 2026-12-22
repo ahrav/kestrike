@@ -70,8 +70,13 @@
 //!   and the entry hold no tenure and the entry names the status's volume and shard with no serving state and the
 //!   role `Standby` or `Unrecorded`; such an entry counts toward no owned role in the producer-missing gauge, and a
 //!   `Standby` status gives no heartbeat entry, no progress credit and no baseline, whatever tenure it names. The
+//!   final status of an incarnation that ended ahead of serving (EARLY-END in [`recover`](mod@super::recover)) carries
+//!   no tenure and an entry that names none, in a phase other than `Standby`, `Parked` and `Held`. The agent seals
+//!   that entry while the status is fresh, so in the reports due within [`STALE_US`] of its receipt and ahead of
+//!   the `Starting` status of the volume's next incarnation, which replaces it, and the entry counts toward no
+//!   owned role, since its process has ended. The
 //!   producer-missing gauge counts the owned roles of the last
-//!   accepted sync with no sealed entry of a phase other than `Standby`, and reads unavailable before the first
+//!   accepted sync with no sealed entry that counts toward them, and reads unavailable before the first
 //!   accepted sync. A seal the writer refuses reports its [`SealError`] in
 //!   [`Outputs::seal_refused`], and the next turn tries again. [`Outputs::deliver`] hands the sealed bytes to a [`ReportSink`]
 //!   unchanged.
@@ -689,7 +694,20 @@ impl Agent {
             .take(MAX_ENTRIES)
             .collect();
         // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
-        // produce no owned role's entry.
+        // produce no owned role's entry. Neither does the final entry of an incarnation that ended ahead of serving
+        // (EARLY-END in `recover`), whose process has ended too: an entry with no tenure whose phase is none of
+        // `Standby`, `Parked` and `Held`.
+        #[cfg(test)]
+        let credited = tests::early_credit();
+        #[cfg(not(test))]
+        let credited = false;
+        let ended_early = |entry: &VolumeEntry| {
+            let stands = matches!(
+                entry.phase,
+                Some(Phase::Standby | Phase::Parked | Phase::Held)
+            );
+            entry.tenure.is_none() && !stands && !credited
+        };
         let produced = (self.owned.as_ref()).map(|owned| {
             producer_missing(owned.iter().map(|&(shard, volume)| {
                 (entries.iter()).any(|entry| {
@@ -698,6 +716,7 @@ impl Agent {
                         && !entry.held_restart()
                         && !entry.held_unsent()
                         && !entry.held_load()
+                        && !ended_early(entry)
                 })
             }))
         });

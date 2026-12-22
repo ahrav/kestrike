@@ -28,7 +28,13 @@
 //!   [`fall_back`](super::fallback::fall_back). Otherwise, [`bring_up`] attempts [`hand_over`] to the incarnation's
 //!   status cell before returning.
 //!   A hand-over that failed on every try comes back
-//!   in [`Unbrought::unpublished`]. Every other end of a bring-up publishes nothing.
+//!   in [`Unbrought::unpublished`].
+//! - EARLY-END: two more ends of a bring-up hand a final status over to the incarnation's status cell, with the
+//!   report entry of what the incarnation observed, as `recover` states them: a setup fault, which [`bring_up`]
+//!   hands over where its setup returns (`setup_fault_status`), and a hold short of `Live`
+//!   over a root of an unsupported version, which `ended_short` hands over (`unsupported_status`). A hand-over
+//!   that failed on every try comes back in [`Unbrought::unpublished`]. Every other end of a bring-up publishes
+//!   nothing.
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
 //!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
 //!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
@@ -64,7 +70,9 @@ use super::exit::{Exit, Rerun};
 use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
-use super::recover::{Role, Tenure, hand_over, held_load_status, survey};
+use super::recover::{
+    Role, Tenure, hand_over, held_load_status, setup_fault_status, survey, unsupported_status,
+};
 use super::renewal::Renewal;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
@@ -147,13 +155,15 @@ pub enum Custody<'s, 'a, 'm, P: Platform, D: Disk, T> {
 pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub custody: Custody<'s, 'a, 'm, P, D, T>,
-    /// A final status of HELD-LOAD that awaits its hand-over by the supervisor that receives the incarnation's end,
-    /// before the volume's next incarnation starts (STARTING-ORDER in [`super`]): the status whose hand-over failed
-    /// on every try, or the status [`fall_back`](super::fallback::fall_back) released after a clear that did not
-    /// commit.
+    /// A final status of HELD-LOAD or of EARLY-END that awaits its hand-over by the supervisor that receives the
+    /// incarnation's end, before the volume's next incarnation starts (STARTING-ORDER in [`super`]): the status
+    /// whose hand-over failed on every try, or the status [`fall_back`](super::fallback::fall_back) released after
+    /// a clear that did not commit.
     pub unpublished: Option<Box<Status>>,
-    /// The typed cause of a refused [`Volume::attach`]: its `AttachError`, as [`OpenReason::Attach`]. `None` for
-    /// every other end, but a start-up refused ahead of the attach whose unused authority unwound as it dropped:
+    /// The typed cause of a refused [`Volume::attach`]: its `AttachError`, as [`OpenReason::Attach`]. It stays
+    /// where the unused authority unwound as it dropped behind that refusal, beside the exit [`Rerun::Unwound`].
+    /// `None` for every other end, but a start-up refused ahead of the attach whose unused authority unwound as
+    /// it dropped:
     /// it keeps the fault it ended with here, as [`cause::Cause::Exit`], beside its exit [`Rerun::Unwound`]. A refused facade issue, registration, owner start or coverage install reaches the result
     /// as the text of its [`Exit::Fault`] alone, and an end short of `Live` is named by the exit and the custody.
     pub cause: Option<cause::Cause>,
@@ -178,8 +188,8 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> 
     }
 }
 
-/// Where [`bring_up`] hands over the final status of a bring-up held on a refused warm load (HELD-LOAD), and what
-/// that status names beside the load.
+/// Where [`bring_up`] hands over the final status of a bring-up held on a refused warm load (HELD-LOAD) or of an
+/// end of EARLY-END, and what that status names beside what its end observed.
 pub struct Handover<'w> {
     /// The holder of the tenure's volume, which the status and its entry name.
     pub holder: Holder,
@@ -191,8 +201,8 @@ pub struct Handover<'w> {
     pub status: &'w StatusCell,
     /// The volume's recovery status as [`recover`](super::recover::recover) or
     /// [`stand_by`](super::recover::stand_by) left it for the sequence that acquired the tenure
-    /// (STATUS-FOLLOWS-SEQUENCE). The final entry's recovery part is what it reads at the bring-up's last reading
-    /// of its turn clock.
+    /// (STATUS-FOLLOWS-SEQUENCE). A final entry's recovery part is what it reads at the bring-up's last reading
+    /// of its turn clock; a setup fault's entry, which no reading dates, carries none.
     pub recovery: RecoveryStatus,
     /// The tries [`hand_over`] takes.
     pub tries: u32,
@@ -292,7 +302,8 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// [`Volume::attach`], the facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A
 /// refused shape, a refused attach and an issued facade return the driver and leave the storage's facade and
 /// attach untouched; a refused attach also returns its `AttachError` in [`Unbrought::cause`], beside a fault text
-/// that keeps the error's `Debug` form.
+/// that keeps the error's `Debug` form, and keeps that cause where its unused authority unwinds as it drops and
+/// the exit reads [`Rerun::Unwound`].
 ///
 /// When the bootstrap or the replay ends short of `Live`:
 /// - a withdrawal that requested the flip parks as [`Exit::Retire`] at its target;
@@ -303,8 +314,15 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// - every other end is [`Exit::Held`] at that tenure.
 ///
 /// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
-/// [`Owner::start`] take the driver by value and run outside that boundary. [`Unbrought::unpublished`] holds the
-/// HELD-LOAD status if all `held.tries` hand-over attempts fail. A bring-up that ends [`Exit::Held`] on a warm load
+/// [`Owner::start`] take the driver by value and run outside that boundary. The start-up contains the drop of
+/// the tenure's unused authority, with its serving clock, until the volume's attach takes it, as `start_up`
+/// states, and the attach and the owner's start contain that drop on the paths `start_up` names for them;
+/// LENT-DROPS in [`super`] lists those paths among the drops the host contains, and every other value the caller
+/// lends here (the driver, the transport, the clock inside a volume on its other paths) drops without unwinding.
+/// [`Unbrought::unpublished`] holds the
+/// final status of HELD-LOAD or of EARLY-END if all `held.tries` hand-over attempts fail: a setup fault hands its
+/// status over ahead of the first turn, and a hold over a root of an unsupported version behind the last one. A
+/// bring-up that ends [`Exit::Held`] on a warm load
 /// refused with cause [`LoadCause::Clock`] calls `held.sink.write` once with `clock_line` before the hand-over
 /// when the owner's recovery report holds the load's `ClockReason`, and discards the call's result.
 #[expect(clippy::too_many_arguments)]
@@ -323,14 +341,25 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
-    let mut owner = start_up(
+    let started = start_up(
         gate,
         tenure,
         attachment,
         endpoint,
         budget,
         records.as_deref_mut(),
-    )?;
+    );
+    let mut owner = match started {
+        Ok(owner) => owner,
+        // A setup fault hands its final status over here, ahead of its caller's fallback and release (EARLY-END).
+        Err(mut refused) => {
+            let key = (&held.holder, held.shard, held.run);
+            let last = setup_fault_status(key, &refused.exit);
+            refused.unpublished =
+                last.and_then(|status| hand_over(held.status, status, held.tries).err());
+            return Err(refused);
+        }
+    };
     // The last reading of the turn clock, which dates the recovery part of a final status.
     let mut at = 0;
     let ended = contain(|| {
@@ -360,7 +389,10 @@ where
 /// (DECIDE-BEFORE-HAND-OVER). For a held load it then builds the final status, dated at `at`, the rise's last
 /// reading of its turn clock. Under a verdict of [`Verdict::Drop`] it retains that status for the fallback;
 /// otherwise it calls [`hand_over`] on `held.status` and stores any status that [`hand_over`] returns in
-/// [`Unbrought::unpublished`] (HELD-LOAD). If the verdict unwinds, `ended_short` returns
+/// [`Unbrought::unpublished`] (HELD-LOAD). A hold with no refused load over a root of an unsupported version
+/// builds its final status at `at` and hands it over the same way, under the phase the duties' publication
+/// states for the owner's authority state (EARLY-END); the fallback's verdict drops no checkpoint behind such a
+/// root. If the verdict unwinds, `ended_short` returns
 /// `Exit::Rerun(Rerun::Unwound)` in [`Unbrought::exit`] before building the final status.
 ///
 /// [`bring_up`] calls `ended_short` after its loop. A caller that drives [`turn_up`] directly calls `ended_short`
@@ -406,12 +438,16 @@ where
         // result inside `contain` keeps a panic from an error's destructor in the same scope as a panic from `write`.
         let _ = contain(|| drop(held.sink.write(line.as_bytes())));
     }
-    let last = held_load_status(
-        (&held.holder, held.shard, held.run),
-        (&unbrought.exit, load),
-        held.recovery,
-        at,
-    );
+    let key = (&held.holder, held.shard, held.run);
+    let last = held_load_status(key, (&unbrought.exit, load), held.recovery, at).or_else(|| {
+        // Where no held load's status is built, the owner in custody of a hold states its authority and its
+        // root's outcome (EARLY-END). An exit that is no hold reads nothing of the owner here.
+        let (true, Custody::Owner(owner)) = (held_exit, &unbrought.custody) else {
+            return None;
+        };
+        let risen = (owner.authority_state(), owner.volume_metadata_outcome());
+        unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
+    });
     if falls_back {
         unbrought.withheld = last.map(Box::new);
     } else {
@@ -671,11 +707,20 @@ pub const SINGLE_REACH_FOREIGN: &str =
 /// # Errors
 ///
 /// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. A start-up
-/// refused ahead of the attach, for a facade already issued or a refused attach shape, drops the tenure's unused
-/// authority inside an unwind boundary behind that end: a drop that unwinds there ends [`Rerun::Unwound`] with the
-/// same custody and the fault as the cause ([`Unbrought::cause`]). An unwind of the driver's code inside the
-/// attach shape's check is no refusal: it leaves the start-up with its own payload, behind the drop of the
-/// tenure's unused authority inside an unwind boundary. [`Exit::Held`]
+/// refused ahead of the attach, for a facade already issued or a refused attach shape, or by the attach ahead of
+/// its claim of the storage, drops the tenure's unused authority inside an unwind boundary behind that end: a
+/// drop that unwinds there ends [`Rerun::Unwound`] with the same custody and, as the cause
+/// ([`Unbrought::cause`]), the attach's typed error or else the fault. An unwind of the driver's code inside the
+/// attach shape's check, or of the driver's or the clock's code inside the attach ahead of its claim, is no
+/// refusal: it leaves the start-up with its own payload, behind the drop of the tenure's unused authority inside
+/// an unwind boundary, and past the driver, in this frame or in the attach's, and the transport and the nonce
+/// fill in this frame, which LENT-DROPS in [`super`] holds to a drop that does not unwind. Behind its claim the
+/// attach drops the authority itself, inside a boundary of its own, where its command table's build refuses or
+/// unwinds, and a drop that unwinds there changes neither end ([`Volume::attach_lent`]). An unwind of the
+/// transport's ring read or of the nonce fill inside the owner's start leaves the start-up with its own payload
+/// behind the drop of the bundle, with the volume that took the authority, inside a boundary of that start
+/// ([`Owner::start`]). On every other path the serving clock drops inside its volume's authority, under the same
+/// rule. [`Exit::Held`]
 /// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
 /// `None` or the tenure's enrollment supplies no read that names the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
@@ -780,15 +825,27 @@ where
         );
         return Err(unattached((authority, fencing, enrolled, named), refused));
     }
-    let volume = match Volume::attach(storage, arena, disk, clock, authority, depth, tick, budget) {
-        Ok(volume) => volume,
-        Err((error, disk)) => {
+    // The attach reads the driver and the clock too, ahead of its claim of the storage, and takes the authority
+    // out of `lent` only at that claim. A refusal ahead of it and an unwind ahead of it therefore both leave the
+    // authority here: the refusal ends through `unattached` with its typed cause, and the unwind is caught as the
+    // shape check's is. Behind the claim the attach disposes of the authority itself.
+    let mut lent = Some(authority);
+    let attached = catch_unwind(AssertUnwindSafe(|| {
+        Volume::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
+    }));
+    let volume = match attached {
+        Ok(Ok(volume)) => volume,
+        Ok(Err((error, disk))) => {
             let mut refused = fault(
                 format!("volume attach: {error:?}"),
                 Custody::Driver { disk, transport },
             );
             refused.cause = Some(cause::Cause::Open(OpenReason::Attach(error)));
-            return Err(refused);
+            return Err(unattached((lent, fencing, enrolled, named), refused));
+        }
+        Err(payload) => {
+            let _ = contain(move || drop((lent, fencing, enrolled, named)));
+            resume_unwind(payload)
         }
     };
     let issued = storage
@@ -856,19 +913,20 @@ where
     Ok(owner)
 }
 
-/// The end `refused` of a start-up that was refused ahead of the volume's attach, behind the drop of `unused`,
-/// what the tenure held beside its driver: the authority with its serving clock, the fencing and the reads. No
-/// volume took the authority there, so it drops here, inside an unwind boundary, with the custody outside it:
-/// the driver reaches the caller's stop whatever that drop does (an incarnation ends through one exit). A drop
-/// that unwinds changes the end's exit to [`Rerun::Unwound`] and nothing else of it: the fault it had stands as
-/// the refused open's cause.
+/// The end `refused` of a start-up that was refused ahead of the volume's attach or by it, behind the drop of
+/// `unused`, what the tenure held beside its driver: the authority with its serving clock, the fencing and the
+/// reads. No volume took the authority there, so it drops here, inside an unwind boundary, with the custody
+/// outside it: the driver reaches the caller's stop whatever that drop does (an incarnation ends through one
+/// exit). A drop that unwinds changes the end's exit to [`Rerun::Unwound`] and nothing else of it: the cause it
+/// carried stays, the attach's typed error of a refused attach, and an end that carried none keeps the fault it
+/// had as the refused open's cause.
 fn unattached<'s, 'a, 'm, P: Platform, D: Disk, T, U>(
     unused: U,
     mut refused: Box<Unbrought<'s, 'a, 'm, P, D, T>>,
 ) -> Box<Unbrought<'s, 'a, 'm, P, D, T>> {
     if contain(move || drop(unused)).is_err() {
         let fault = std::mem::replace(&mut refused.exit, Exit::Rerun(Rerun::Unwound));
-        refused.cause = Some(cause::Cause::Exit(fault));
+        refused.cause.get_or_insert(cause::Cause::Exit(fault));
     }
     refused
 }

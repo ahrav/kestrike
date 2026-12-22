@@ -2395,6 +2395,7 @@
             "host::agent::tests::an_answering_agent_replies_with_its_detectors_reading_and_the_bound_reply_reaches_the_detector",
             "host::agent::tests::an_entry_naming_another_volume_or_shard_is_left_out_and_counted_missing",
             "host::agent::tests::an_observer_that_suspects_itself_sends_no_nomination_and_reports_the_repair_demand",
+            "host::agent::tests::an_owned_role_whose_one_entry_is_an_early_end_s_reads_missing",
             "host::agent::tests::an_unhealthy_prober_answers_unknown",
             "host::agent::tests::control_a_heartbeat_in_kept_order_fails_the_listed_first_rule",
             "host::agent::tests::control_a_restart_grace_other_than_sixty_seconds_fails_the_rule",
@@ -2405,6 +2406,7 @@
             "host::agent::tests::probe_requests_go_only_to_probers_outside_the_suspects_partition",
             "host::agent::tests::requests_spread_over_partitions_before_a_second_prober_of_one_and_skip_a_host_without_a_probe_key",
             "host::agent::tests::successive_requests_ask_every_partition_when_more_than_max_probers_are_placed",
+            "host::agent::tests::the_control_that_credits_an_early_end_s_entry_reads_its_owned_role_produced",
             "host::agent::tests::the_control_that_skips_revalidation_fails_the_self_suspicion_scenario",
             "host::agent::tests::the_control_that_skips_the_binding_fails_the_unrequested_reply_scenario",
             "host::agent::tests::the_control_that_takes_an_older_incarnation_s_status_fails_both_late_status_traces",
@@ -2770,6 +2772,16 @@
             "host::incarnation::tests::control_duties_built_with_the_roll_cap_dropped_fail_the_four_builders_rule",
             "host::incarnation::tests::each_kind_of_exit_ends_its_incarnation_once_and_only_a_parking_exit_waits_for_its_role_to_change",
             "host::incarnation::tests::each_open_writes_exactly_one_open_line",
+            "host::incarnation::tests::early_end::a_fault_ahead_of_the_sequence_seals_no_entry",
+            "host::incarnation::tests::early_end::a_fresh_refusal_that_asks_to_retire_seals_no_entry",
+            "host::incarnation::tests::early_end::a_fresh_refusal_that_reruns_hands_over_the_entry_of_its_refusal",
+            "host::incarnation::tests::early_end::a_hold_short_of_live_over_an_unsupported_root_hands_over_the_entry_of_that_hold",
+            "host::incarnation::tests::early_end::a_process_that_ended_behind_its_starting_status_alone_seals_no_entry",
+            "host::incarnation::tests::early_end::a_rise_over_a_root_of_another_outcome_seals_no_entry_of_an_early_end",
+            "host::incarnation::tests::early_end::a_setup_fault_behind_a_standby_s_takeover_takes_the_wait_s_entry_out_of_the_reports",
+            "host::incarnation::tests::early_end::a_setup_fault_of_the_bring_up_hands_over_an_entry_with_no_recovery_part",
+            "host::incarnation::tests::early_end::the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone",
+            "host::incarnation::tests::early_end::the_final_status_of_a_fresh_refusal_is_built_for_its_two_reruns_alone",
             "host::incarnation::tests::records_the_vetting_step_refuses_are_a_refused_open_and_a_role_with_no_sequence_is_not_vetted",
             "host::incarnation::tests::serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnation",
             "host::incarnation::tests::settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds",
@@ -2980,6 +2992,7 @@
             "host::serve::tests::a_cold_restart_over_a_foreign_root_at_slot_b_alone_requests_its_retirement_and_writes_nothing",
             "host::serve::tests::a_cold_restart_over_a_volume_an_earlier_build_formatted_requests_its_retirement",
             "host::serve::tests::a_held_bring_up_whose_hand_over_fails_returns_the_final_status_unpublished",
+            "host::serve::tests::a_hold_over_an_unsupported_root_hands_over_the_phase_of_its_authority_s_state",
             "host::serve::tests::a_standing_authority_requests_the_retirement_over_a_foreign_root_at_slot_b",
             "host::serve::tests::a_warm_restart_over_a_volume_an_earlier_build_formatted_requests_its_retirement",
             "host::serve::tests::a_withdrawn_authority_holds_over_a_volume_another_build_formatted",
@@ -4603,10 +4616,13 @@
             "storage::cache::coverage::crash_tests::fence_saturated_write_failing_its_condition_with_an_unavailable_reread_keeps_the_basis",
             "storage::cache::coverage::crash_tests::fence_size_rejection_on_a_stale_basis_saturates_the_current_page",
             "storage::cache::coverage::crash_tests::fence_successor_crashing_mid_fence_keeps_every_acknowledged_entry",
+            "storage::cache::coverage::index_tests::a_merge_that_keeps_the_new_entry_alone_loses_acknowledged_entries_in_the_stored_pages",
             "storage::cache::coverage::index_tests::a_write_whose_index_answers_nothing_takes_its_chunks_from_the_page",
+            "storage::cache::coverage::index_tests::an_acknowledged_entry_stays_blocked_in_the_stored_pages_the_fencing_and_a_successor",
             "storage::cache::coverage::index_tests::an_index_off_by_one_chunk_is_caught_by_the_key_check",
             "storage::cache::coverage::index_tests::an_index_one_write_stale_is_refused_by_the_value_it_names",
             "storage::cache::coverage::index_tests::an_index_one_write_stale_under_the_current_version_fails_the_property",
+            "storage::cache::coverage::index_tests::an_index_one_write_stale_under_the_current_version_loses_no_acknowledged_entry",
             "storage::cache::coverage::index_tests::page_writes_and_acknowledgments_with_the_index_equal_those_without_it",
             "storage::cache::coverage::tests::a_page_write_merges_its_entries_in_order",
             "storage::cache::coverage::tests::stale_checkpoint_attempt_after_ack_loses_its_units_and_resurrects_nothing",
@@ -6458,9 +6474,21 @@
     },
     "kestrike-c": {
       "targets": [
+        "header",
         "load"
       ],
       "required": {
+        "header": {
+          "modules": [
+            "interface"
+          ],
+          "tests": [
+            "interface::the_header_alone_compiles_as_c11_and_as_cpp17_with_warnings_as_errors",
+            "interface::a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back",
+            "interface::the_root_holds_one_guarded_call_for_each_call_the_header_declares",
+            "interface::control_each_check_fails_on_its_planted_defect"
+          ]
+        },
         "load": {
           "modules": [
             "library"
