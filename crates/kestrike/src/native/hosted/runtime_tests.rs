@@ -3374,6 +3374,55 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
     assert!(!bound.held(), "a whole release gives the lock back");
 }
 
+/// The timer slack the kernel reports for the calling thread, in nanoseconds: the file `timerslack_ns` of the thread's own entry in the process file system, which the link `/proc/thread-self` names by the thread's ID.
+fn own_slack_ns() -> u64 {
+    let own = std::fs::read_link("/proc/thread-self").expect("the link names the calling thread");
+    let thread = own.file_name().expect("the link ends in the thread's ID");
+    let slack = std::fs::read_to_string(Path::new("/proc").join(thread).join("timerslack_ns"));
+    let slack = slack.expect("the kernel reports the calling thread's slack");
+    slack.trim().parse().expect("a count of nanoseconds")
+}
+
+/// THE THREAD WAITS AT THE LEAST TIMER SLACK: on the public start's own path over the scripted stages, the hook between two turns runs on the polling thread and reads the slack the kernel reports for that thread, one nanosecond. The thread that called the start, whose slack the polling thread took at its spawn, reads its own behind the start as it stood ahead of it, above a nanosecond.
+///
+/// The case rejects a body that leaves its thread at the slack it inherited, under which the kernel may run the timer of a wait of 100 microseconds as late as that slack behind the wait's time, and one that sets the slack of the thread that calls the start.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_polling_thread_turns_at_a_timer_slack_of_one_nanosecond_and_its_starter_keeps_its_own() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("slack");
+    let inherited_ns = own_slack_ns();
+    assert!(
+        inherited_ns > 1,
+        "the premise: the case's thread, whose slack a thread it starts takes, stands above a nanosecond: {inherited_ns}"
+    );
+    let (tell, told) = mpsc::channel();
+    let between = move || -> Box<dyn FnMut(u64)> {
+        Box::new(move |_| {
+            // The case reads the first pass alone and may have dropped its end by a later one.
+            let _ = tell.send(own_slack_ns());
+        })
+    };
+    let runtime = Scripted::new().public_with(bound.config(), between).0;
+    let runtime = runtime.expect("the start comes up");
+    let polling_ns = told.recv_timeout(PROMPT);
+    assert_eq!(
+        polling_ns,
+        Ok(1),
+        "the polling thread's slack behind its first turn"
+    );
+    assert_eq!(
+        own_slack_ns(),
+        inherited_ns,
+        "the start leaves its caller's slack as it was"
+    );
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
 /// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has.
 fn unwinding(scene: &Scripted, bound: &Bound) -> Runtime {
     let hit = Arc::new(AtomicBool::new(false));

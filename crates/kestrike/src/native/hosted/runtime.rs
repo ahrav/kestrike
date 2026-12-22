@@ -21,7 +21,8 @@
 //! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
-//! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
+//! - THE THREAD WAITS AT THE LEAST TIMER SLACK: the body sets its thread's timer slack to one nanosecond, behind the bring-up's stages and ahead of the body's first turn, so the kernel may defer the timer of a timed wait of the thread by no more than that nanosecond. A thread starts at the slack of the thread that started it, 50 microseconds where no ancestor changed it, and the kernel may run a wait's timer as late as that slack behind the wait's time: half of [`OUTSTANDING_PERIOD_US`] again on each wait of that period. The slack is the polling thread's alone: the thread that called the start and the service's other threads keep theirs, under which a caller's wait ends at its deadline. A kernel or a filter that refuses the call leaves the thread at the slack it had.
+//! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the thread's timer slack of one nanosecond; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
 
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
@@ -896,6 +897,17 @@ pub(crate) fn returned(
     });
 }
 
+/// Sets the calling thread's timer slack to one nanosecond, the least the call sets, for the rest of the thread's life. The kernel may run the timer of a thread's timed wait as late as the thread's slack behind the wait's time, and a thread starts at the slack of the thread that started it, 50 microseconds where no ancestor changed it: half of [`OUTSTANDING_PERIOD_US`] again. The slack is the calling thread's alone, so the thread that called the start and the service's other threads keep theirs, and a thread this one starts later starts at the nanosecond. A kernel or a filter that refuses the call leaves the thread at the slack it had, and the thread's periods then stand beside that slack.
+fn least_slack() {
+    // Miri has no model of the call.
+    #[cfg(not(miri))]
+    {
+        let least: libc::c_ulong = 1;
+        // SAFETY: `prctl` with `PR_SET_TIMERSLACK` reads the one operand behind the option as an `unsigned long`, reads no memory, and changes the slack of the calling thread alone.
+        let _ = unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, least) };
+    }
+}
+
 /// The runtime's body over a lent transport: charges and builds the polling side's storage, builds the source slots, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; and turns the driver until admission closes, making behind each turn the reclaim its polls asked for and calling `between` with the turn's wake time ahead of the wait. The transport stays the caller's throughout, and the driver is dropped here, with every lease it took returned inside its own turns.
 ///
 /// # Errors
@@ -966,6 +978,8 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         nonce,
     )
     .map_err(|refused| (Stage::Driver, Failure::Driver(refused)))?;
+    // THE THREAD WAITS AT THE LEAST TIMER SLACK: the slack is set behind the bring-up's stages, so a thread that a stage started took the slack this thread inherited, and ahead of the body's first turn.
+    least_slack();
     #[cfg(test)]
     if planted(Plant::AwaitsReady) {
         // The planted wait's turns make their reclaims as the loop's do.
