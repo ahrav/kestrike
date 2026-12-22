@@ -372,7 +372,12 @@ fn behind_the_limit_step(step: Step, start: Option<(u64, u64)>) -> Command {
     use std::os::unix::process::CommandExt;
 
     let mut command = Command::new("/usr/bin/env");
-    command.arg("--default-signal=XFSZ").stdin(Stdio::null());
+    // The coverage runtime writes its profile at the program's exit. Directing the profile to
+    // `/dev/null` prevents a profile write at the soft file size limit from triggering `SIGXFSZ`.
+    command
+        .arg("--default-signal=XFSZ")
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .stdin(Stdio::null());
     // SAFETY: the closure runs in the child between fork and exec. It passes an `rlimit64` of
     // its own frame to `setrlimit64` and `getrlimit64`, each a single `prlimit64` system call in
     // glibc, and reads `errno`.
@@ -488,6 +493,12 @@ fn a_refused_command_line_the_help_and_a_file_size_limit_end_with_the_tools_code
         .mode(0o700)
         .create(&out)
         .expect("the directory is made");
+    let lowered = behind_the_limit_step(Step::Soft(512), None);
+    let profile = lowered
+        .get_envs()
+        .find(|(name, _)| *name == "LLVM_PROFILE_FILE");
+    let null = std::ffi::OsStr::new("/dev/null");
+    assert_eq!(profile.and_then(|(_, path)| path), Some(null));
     let output = limited(&out.join("record.json"), Step::Soft(512), None)
         .expect("the child lowers its soft limit");
     assert_eq!(output.status.code(), Some(2));
