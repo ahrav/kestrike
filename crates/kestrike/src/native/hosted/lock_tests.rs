@@ -1412,7 +1412,7 @@ impl Timer for Probing {
     }
 }
 
-/// INSTANTS, by the side of the table's lock each clock read stands on. A submit, a lend and a put read their time at their entry, ahead of the lock, so another thread takes the lock while the read stands. A turn, a publication, a take, the stop and a wait read theirs inside the section that writes with it, so another thread gets the lock only behind that section: a time read ahead of the lock can stand before an instant another call published meanwhile.
+/// INSTANTS, by the side of the table's lock each clock read stands on. A submit, a lend and a put read their time at their entry, ahead of the lock, so another thread takes the lock while the read stands. A turn that takes work, a publication, a take, the stop and a wait read theirs inside the section that writes with it, so another thread gets the lock only behind that section: a time read ahead of the lock can stand before an instant another call published meanwhile. AN EMPTY TURN TAKES NO LOCK: a turn of a table with no work for it and an idle whose time has come read theirs with no lock, a publication of no report reads none, and a turn behind the close reads inside its section again.
 #[test]
 fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     let probe = Arc::new(Probe::default());
@@ -1432,6 +1432,28 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     let ahead = |call: &mut dyn FnMut()| free_at(PROMPT, call);
     let inside = |call: &mut dyn FnMut()| !free_at(HELD, call);
     let far_us = lock.now_us() + FAR_US;
+
+    let mut none = Vec::new();
+    let mut turned = None;
+    let empty = &mut || turned = Some(lock.drain(&mut none));
+    assert!(
+        ahead(empty),
+        "a turn with no work reads its time with no lock"
+    );
+    assert!(matches!(turned, Some((_, false))), "admission is open");
+    assert!(none.is_empty(), "an empty table hands out no work");
+    assert!(
+        ahead(&mut || lock.idle(0)),
+        "an idle whose time has come reads the clock with no lock"
+    );
+    // A publication of no report stamps nothing, so the read armed here is still owed behind the call.
+    probe.armed_us.store(1, Ordering::SeqCst);
+    assert_eq!(lock.publish(&mut Vec::new()), 0, "no report, none refused");
+    assert_eq!(
+        probe.armed_us.swap(0, Ordering::SeqCst),
+        1,
+        "a publication of no report reads no clock"
+    );
 
     let mut first = None;
     let submit = &mut || first = Some(lock.submit(KEY, Request::Get, 1, far_us));
@@ -1493,8 +1515,20 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     let wait = &mut || stopped = Some(lock.wait(second));
     assert!(inside(wait), "a wait reads its time under the lock");
     assert_eq!(done(stopped.unwrap()).terminal().outcome, Outcome::Stopped);
+    let mut work = Vec::new();
+    let mut turned = None;
+    let closed = &mut || turned = Some(lock.drain(&mut work));
+    assert!(
+        inside(closed),
+        "a turn behind the close reads its time inside its section"
+    );
+    assert!(matches!(turned, Some((_, true))), "admission is closed");
     let probers: Vec<_> = probe.probers.lock().unwrap().drain(..).collect();
-    assert_eq!(probers.len(), 8, "each of the eight calls was probed once");
+    assert_eq!(
+        probers.len(),
+        11,
+        "each of the eleven calls was probed once"
+    );
     for prober in probers {
         prober.join().unwrap();
     }
