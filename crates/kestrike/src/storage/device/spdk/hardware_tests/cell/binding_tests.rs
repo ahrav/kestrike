@@ -402,6 +402,25 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     assert_eq!(names(unclosed), ["Draw"]);
 }
 
+fn outside_head_form(text: &str) -> String {
+    let opening = concat!("head_form", "! {");
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(opening) {
+        kept.push_str(&rest[..at]);
+        let body = &rest[at + opening.len() - 1..];
+        let mut depth = 0_i32;
+        let end = body.char_indices().find(|&(_, c)| {
+            depth += i32::from(c == '{') - i32::from(c == '}');
+            c == '}' && depth == 0
+        });
+        let end = end.map(|(at, _)| at + 1).expect("a head_form body closes");
+        rest = &body[end..];
+    }
+    kept.push_str(rest);
+    kept
+}
+
 /// Direct references to the volume's `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written` in
 /// `cell` belongs in `head_form` macro bodies, binding forms, or binding cases.
 #[test]
@@ -414,24 +433,6 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         ".stage_unit_run(",
         "UnitDone::Written {",
     ];
-    let outside_head_form = |text: &str| {
-        let opening = concat!("head_form", "! {");
-        let mut kept = String::new();
-        let mut rest = text;
-        while let Some(at) = rest.find(opening) {
-            kept.push_str(&rest[..at]);
-            let body = &rest[at + opening.len() - 1..];
-            let mut depth = 0_i32;
-            let end = body.char_indices().find(|&(_, c)| {
-                depth += i32::from(c == '{') - i32::from(c == '}');
-                c == '}' && depth == 0
-            });
-            let end = end.map(|(at, _)| at + 1).expect("a head_form body closes");
-            rest = &body[end..];
-        }
-        kept.push_str(rest);
-        kept
-    };
     let held = outside_head_form(concat!(
         "a();\nsuper::binding::head_form",
         "! { x.checkpoint_run(); { y(); } }\nb();\n"
@@ -611,6 +612,183 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         }
         assert!(recipe.contains(&format!("`{row}")), "{row}");
     }
+}
+
+fn record_names(source: &str) -> std::collections::BTreeSet<String> {
+    let tokens = crate::oracle::guard_tests::tokens(source);
+    let path = [concat!("rec", "ords"), "::"];
+    let mut named = std::collections::BTreeSet::new();
+    for at in 0..tokens.len() {
+        if !tokens[at..].starts_with(&path) {
+            continue;
+        }
+        let rest = &tokens[at + path.len()..];
+        if rest.first() != Some(&"{") {
+            named.extend(rest.first().map(|name| (*name).to_owned()));
+            continue;
+        }
+        let (mut depth, mut leads) = (0_usize, true);
+        for &token in &rest[1..] {
+            match token {
+                "{" => depth += 1,
+                "}" if depth == 0 => break,
+                "}" => depth -= 1,
+                "," if depth == 0 => leads = true,
+                name if depth == 0 && leads => {
+                    named.insert(name.to_owned());
+                    leads = false;
+                }
+                _ => {}
+            }
+        }
+    }
+    named.remove("self");
+    named
+}
+
+fn top_items(source: &str) -> std::collections::BTreeSet<String> {
+    const KINDS: [&str; 9] = [
+        "struct", "enum", "union", "const", "static", "fn", "type", "trait", "mod",
+    ];
+    let tokens = crate::oracle::guard_tests::tokens(source);
+    let mut held = std::collections::BTreeSet::new();
+    let (mut depth, mut at) = (0_usize, 0);
+    while at < tokens.len() {
+        let public = at > 0 && (tokens[at - 1] == "pub" || tokens[at - 1] == ")");
+        match tokens[at] {
+            "{" | "(" | "[" => depth += 1,
+            "}" | ")" | "]" => depth = depth.saturating_sub(1),
+            kind if depth == 0 && KINDS.contains(&kind) => {
+                let name = tokens[at + 1..]
+                    .iter()
+                    .find(|token| !["fn", "unsafe", "async", "extern", "\"\""].contains(*token));
+                held.extend(name.map(|name| (*name).to_owned()));
+            }
+            "use" if depth == 0 && public => {
+                let mut last = None;
+                for &token in &tokens[at + 1..] {
+                    at += 1;
+                    match token {
+                        ";" | "," | "}" => held.extend(last.take().map(str::to_owned)),
+                        "{" | "::" | "as" => {}
+                        name => last = Some(name),
+                    }
+                    if token == ";" {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    held
+}
+
+#[test]
+fn the_record_items_that_the_shared_files_name_are_items_of_the_start_commit() {
+    let names = |text: &str| record_names(text).into_iter().collect::<Vec<_>>();
+    let single = concat!("let cap = crate::failover::rec", "ords::ATTEMPTS_MAX;");
+    assert_eq!(names(single), ["ATTEMPTS_MAX"]);
+    let grouped = concat!(
+        "use crate::failover::rec",
+        "ords::{\n    Ancestry, Layout as Laid, self,\n    nested::{Inner, Other},\n    slot_units,\n};"
+    );
+    assert_eq!(
+        names(grouped),
+        ["Ancestry", "Layout", "nested", "slot_units"]
+    );
+    let apart = concat!(
+        "use crate::failover::rec",
+        "ords;\nlet r = rec",
+        "ords::Reach::Shared;"
+    );
+    assert_eq!(names(apart), ["Reach"]);
+    let other = concat!(
+        "// rec",
+        "ords::Hidden\nlet text = \"rec",
+        "ords::Quoted\"; recorded::Step;"
+    );
+    assert_eq!(names(other), Vec::<String>::new());
+    let items = top_items(concat!(
+        "pub use crate::failover::bounds::{MAX_REGISTRANTS, Bounds as Held};\n",
+        "use crate::net::ownership::Shard;\n",
+        "pub(crate) use super::flip::volume_state;\n",
+        "pub const ATTEMPTS_MAX: u32 = 64;\n",
+        "pub struct Layout { pub slots: u32 }\n",
+        "impl Layout { pub const fn inner(&self) -> u32 { fn local() {} self.slots } }\n",
+        "pub const fn slot_units(slots: u32) -> u64 { 0 }\n",
+        "pub enum Reach { Shared }\n",
+        "mod tests { struct Hidden; }\n",
+    ));
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    assert_eq!(
+        items,
+        [
+            "ATTEMPTS_MAX",
+            "Held",
+            "Layout",
+            "MAX_REGISTRANTS",
+            "Reach",
+            "slot_units",
+            "tests",
+            "volume_state",
+        ]
+    );
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    let forms = ["binding.rs", "binding_start.rs"];
+    tree.retain(|(path, _)| !forms.contains(&path.as_str()) && !path.starts_with("binding/"));
+    for read in ["owner.rs", "binding_tests.rs", "owner_tests/reach.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let named_in = |files: &[(String, String)]| -> Vec<(String, String)> {
+        let names = |(path, text): &(String, String)| {
+            let names = record_names(&outside_head_form(text)).into_iter();
+            names.map(|name| (path.clone(), name)).collect::<Vec<_>>()
+        };
+        files.iter().flat_map(names).collect()
+    };
+    let named = named_in(&tree);
+    for (file, item) in [("owner.rs", "slot_units"), ("shape.rs", "Layout")] {
+        let found = named
+            .iter()
+            .any(|(path, name)| path == file && name == item);
+        assert!(found, "premise: {file} names {item}");
+    }
+    let Some(blob) = start_files() else {
+        return;
+    };
+    let held = top_items(&blob("failover/records.rs"));
+    for item in [
+        "ShardRecord",
+        "ATTEMPTS_MAX",
+        "slot_units",
+        "MAX_REGISTRANTS",
+    ] {
+        assert!(
+            held.contains(item),
+            "premise: the start commit holds {item}"
+        );
+    }
+    let lacking = |files: &[(String, String)]| -> Vec<String> {
+        let lacked = named_in(files)
+            .into_iter()
+            .filter(|(_, name)| !held.contains(name));
+        lacked
+            .map(|(path, name)| format!("{path}: {name}"))
+            .collect()
+    };
+    assert_eq!(lacking(&tree), Vec::<String>::new());
+    let reach = concat!("use crate::failover::rec", "ords::{Ancestry, Reach};\n");
+    let planted = [("planted.rs".to_owned(), reach.to_owned())];
+    assert_eq!(lacking(&planted), ["planted.rs: Reach"]);
+    let opening = concat!("super::binding::head_form", "! {\n");
+    let behind = [("planted.rs".to_owned(), format!("{opening}{reach}}}\n"))];
+    assert_eq!(lacking(&behind), Vec::<String>::new());
 }
 
 #[test]
@@ -2730,6 +2908,68 @@ fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
 }
 
 #[test]
+fn the_planned_record_states_each_member_of_the_start_commit_s_store_fixture() {
+    let Some(blob) = start_files() else {
+        return;
+    };
+    let fixture = blob("storage/store_tests.rs");
+    let planned = super::binding::planned_record();
+    let (spare, spare_host) = planned.spare.expect("a spare");
+    let named = [
+        format!("pub(crate) const OWNER: u64 = {};\n", planned.owner.get()),
+        format!("pub(crate) const SPARE: u64 = {};\n", spare_host.get()),
+        format!(
+            "pub(crate) fn shard() -> Shard {{\n    Shard::new({}).unwrap()\n}}\n",
+            planned.shard.get()
+        ),
+    ];
+    for stated in &named {
+        assert_eq!(fixture.matches(stated.as_str()).count(), 1, "{stated}");
+    }
+    let opening = "pub(crate) fn record() -> ShardRecord {\n    ShardRecord {\n";
+    assert_eq!(fixture.matches(opening).count(), 1);
+    let body = &fixture[fixture.find(opening).expect("the fixture") + opening.len()..];
+    let body = &body[..body.find("    }\n}\n").expect("the fixture's end")];
+    let members: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let stated = [
+        "shard: shard(),".to_owned(),
+        format!(
+            "generation: ShardGeneration::new({}).unwrap(),",
+            planned.generation.get()
+        ),
+        format!(
+            "active: VolumeId::new({:?}).unwrap(),",
+            planned.active.as_str()
+        ),
+        "owner: Host::new(OWNER).unwrap(),".to_owned(),
+        format!("attempts: {},", planned.attempts),
+        format!(
+            "spare: Some((VolumeId::new({:?}).unwrap(), Host::new(SPARE).unwrap())),",
+            spare.as_str()
+        ),
+        format!("checkpoint: {:?},", planned.checkpoint),
+        format!("cut: {},", planned.cut),
+        format!("pages: NonZeroU16::new({}).unwrap(),", planned.pages),
+        format!("page_cap: NonZeroU32::new({}).unwrap(),", planned.page_cap),
+        "namespace: crate::storage::store::sim::NAMESPACE,".to_owned(),
+        "ancestry: Default::default(),".to_owned(),
+        format!("standby: {:?},", planned.standby),
+    ];
+    assert_eq!(members, stated);
+    assert_eq!(planned.namespace, crate::storage::store::sim::NAMESPACE);
+    assert_eq!(planned.ancestry, Default::default());
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let shown = format!("{planned:?}");
+    let later = "standby: None, reach: Shared, label: None, binding: None }";
+    assert_eq!(shown.ends_with(later), head_form, "{shown}");
+    assert_eq!(shown.ends_with("standby: None }"), !head_form, "{shown}");
+}
+
+#[test]
 fn the_planned_record_and_session_are_the_store_and_recovery_fixtures() {
     assert_eq!(
         super::binding::planned_record(),
@@ -2913,68 +3153,6 @@ fn tick_uses(warm: &str) -> Vec<String> {
     (code.lines().filter(live).filter(named))
         .map(|line| line.trim_start().to_owned())
         .collect()
-}
-
-#[test]
-fn the_planned_record_states_each_member_of_the_start_commit_s_store_fixture() {
-    let Some(blob) = start_files() else {
-        return;
-    };
-    let fixture = blob("storage/store_tests.rs");
-    let planned = super::binding::planned_record();
-    let (spare, spare_host) = planned.spare.expect("a spare");
-    let named = [
-        format!("pub(crate) const OWNER: u64 = {};\n", planned.owner.get()),
-        format!("pub(crate) const SPARE: u64 = {};\n", spare_host.get()),
-        format!(
-            "pub(crate) fn shard() -> Shard {{\n    Shard::new({}).unwrap()\n}}\n",
-            planned.shard.get()
-        ),
-    ];
-    for stated in &named {
-        assert_eq!(fixture.matches(stated.as_str()).count(), 1, "{stated}");
-    }
-    let opening = "pub(crate) fn record() -> ShardRecord {\n    ShardRecord {\n";
-    assert_eq!(fixture.matches(opening).count(), 1);
-    let body = &fixture[fixture.find(opening).expect("the fixture") + opening.len()..];
-    let body = &body[..body.find("    }\n}\n").expect("the fixture's end")];
-    let members: Vec<&str> = body
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let stated = [
-        "shard: shard(),".to_owned(),
-        format!(
-            "generation: ShardGeneration::new({}).unwrap(),",
-            planned.generation.get()
-        ),
-        format!(
-            "active: VolumeId::new({:?}).unwrap(),",
-            planned.active.as_str()
-        ),
-        "owner: Host::new(OWNER).unwrap(),".to_owned(),
-        format!("attempts: {},", planned.attempts),
-        format!(
-            "spare: Some((VolumeId::new({:?}).unwrap(), Host::new(SPARE).unwrap())),",
-            spare.as_str()
-        ),
-        format!("checkpoint: {:?},", planned.checkpoint),
-        format!("cut: {},", planned.cut),
-        format!("pages: NonZeroU16::new({}).unwrap(),", planned.pages),
-        format!("page_cap: NonZeroU32::new({}).unwrap(),", planned.page_cap),
-        "namespace: crate::storage::store::sim::NAMESPACE,".to_owned(),
-        "ancestry: Default::default(),".to_owned(),
-        format!("standby: {:?},", planned.standby),
-    ];
-    assert_eq!(members, stated);
-    assert_eq!(planned.namespace, crate::storage::store::sim::NAMESPACE);
-    assert_eq!(planned.ancestry, Default::default());
-    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let shown = format!("{planned:?}");
-    let later = "standby: None, reach: Shared, label: None, binding: None }";
-    assert_eq!(shown.ends_with(later), head_form, "{shown}");
-    assert_eq!(shown.ends_with("standby: None }"), !head_form, "{shown}");
 }
 
 #[test]
