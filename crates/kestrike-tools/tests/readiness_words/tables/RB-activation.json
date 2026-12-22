@@ -1346,5 +1346,5 @@
    "out": ["ahead of that build's first start", "the build that seals the new schema"]},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "hand": "marks",
-   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 376], ["Step 5", 446], ["Step 8", 640], ["Step 11", 863], ["Step 11", 1082], ["Step 13", 1584]]}}
+   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 376], ["Step 5", 446], ["Step 8", 640], ["Step 11", 863], ["Step 11", 1083], ["Step 13", 1585]]}}
 ]}
