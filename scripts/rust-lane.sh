@@ -1368,6 +1368,7 @@ ASAN_RUN_MINUTES=119
 # installs.
 asan() {
   local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage
+  rm -f -- "$EVIDENCE/native-archive-rows.txt"
   [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -1686,7 +1687,7 @@ guest_inputs() {
 qemu() {
   local code=0 record install executable overlay initrd envelope size bound
   rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
-    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json}
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt}
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
@@ -1699,9 +1700,8 @@ qemu() {
     || fail "the artifact's install selects $NATIVE_RECORD, not the install record its reference names"
   [ "$NATIVE_ARCHIVES" = "$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" archives)" ] \
     || fail "the artifact's install holds archives $NATIVE_ARCHIVES, not the archives its reference names"
-  bound=$(bash scripts/tool.sh lane-read artifact-rows "$GUEST_ARTIFACT" "$EVIDENCE/native-archive-rows.txt" \
-    2> "$EVIDENCE/artifact-rows.txt") \
-    || fail "the artifact reference's archives_sha256 was refused: $(cat "$EVIDENCE/artifact-rows.txt")"
+  bound=$(bash scripts/tool.sh lane-read artifact-rows "$GUEST_ARTIFACT" "$EVIDENCE/native-archive-rows.txt") \
+    || fail "the artifact reference's archives_sha256 was refused: $bound"
   target_dir qemu
   unset CARGO_ENCODED_RUSTFLAGS
   RUSTFLAGS=$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" rustflags)

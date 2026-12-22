@@ -6,9 +6,10 @@
 //! sentence as its caller gave it.
 
 use std::collections::HashSet;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -17,6 +18,7 @@ use regex::Regex;
 use crate::classes::{NONSPACE, compiled};
 use crate::fixtures::close;
 use crate::json::{self, Object, Value};
+use crate::measure::sha256::is_hex;
 use crate::ownership;
 use crate::paths;
 use crate::python::{hexdigest, repr, type_name};
@@ -593,13 +595,6 @@ pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Re
     })
 }
 
-fn is_sha256(digest: &[u8]) -> bool {
-    digest.len() == 64
-        && digest
-            .iter()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// `document` supplies the artifact reference; `path` identifies it in diagnostics.
 ///
 /// # Errors
@@ -610,7 +605,9 @@ fn is_sha256(digest: &[u8]) -> bool {
 fn rows_digest(document: &Object, path: &Text) -> Result<Option<Text>, Refusal> {
     match document.get(ARCHIVE_ROWS_DIGEST) {
         None => Ok(None),
-        Some(Value::String(digest)) if is_sha256(digest.as_bytes()) => Ok(Some(digest.clone())),
+        Some(Value::String(digest)) if digest.to_str().is_some_and(is_hex) => {
+            Ok(Some(digest.clone()))
+        }
         Some(_) => Err(Refusal::Sentence(text!(
             "the artifact reference ",
             path,
@@ -619,18 +616,54 @@ fn rows_digest(document: &Object, path: &Text) -> Result<Option<Text>, Refusal> 
     }
 }
 
-/// # Errors
-///
-/// `reference_rows_digest` propagates errors from `read_json` and [`rows_digest`], and faults if
-/// the JSON root is an array or a scalar.
+/// Archive-rows files and artifact references share a 1 GiB size limit.
+const REGULAR_BYTES_MAX: u64 = 1 << 30;
+
+/// `O_NONBLOCK` lets `read_regular` open a FIFO without waiting for a writer. The descriptor
+/// check applies to the file actually opened.
+pub(super) fn read_regular(path: &Text, limit: u64) -> Result<Vec<u8>, Unread> {
+    let named = os_path(&pure(path)).ok_or(Unread::Unencodable)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&named)
+        .map_err(Unread::of)?;
+    let other = |words: String| Unread::Os(io::Error::other(words));
+    if !file.metadata().map_err(Unread::of)?.is_file() {
+        return Err(other("it is no regular file".to_owned()));
+    }
+    let mut read = Vec::new();
+    let taken = (&file).take(limit.saturating_add(1)).read_to_end(&mut read);
+    close(file).map_err(Unread::of)?;
+    taken.map_err(Unread::of)?;
+    if u64::try_from(read.len()).is_ok_and(|held| held <= limit) {
+        Ok(read)
+    } else {
+        Err(other(format!("it holds more than {limit} bytes")))
+    }
+}
+
 pub(super) fn reference_rows_digest(path: &Text) -> Result<Option<Text>, Refusal> {
-    match read_json(path, "artifact reference")? {
-        Value::Object(document) => rows_digest(&document, path),
-        other => Err(WriterFault::Reference {
+    let what = Some("artifact reference");
+    let unreadable = |reason: &str| unreadable(what, path, reason);
+    let bytes = read_regular(path, REGULAR_BYTES_MAX).map_err(|unread| match unread {
+        Unread::Unencodable => {
+            unreadable("the path holds a code point the file system cannot encode")
+        }
+        other => other.refusal(path, what),
+    })?;
+    let Ok(read) = String::from_utf8(bytes).map(newlines) else {
+        return Err(unreadable("the bytes are no UTF-8"));
+    };
+    let exhausted = || WriterFault::Exhausted { path: path.clone() };
+    match json::try_parse(&read).map_err(|_| exhausted())? {
+        Ok(Value::Object(document)) => rows_digest(&document, path),
+        Ok(other) => Err(WriterFault::Reference {
             path: path.clone(),
             found: type_name(&other),
         }
         .into()),
+        Err(error) => Err(unreadable(&error.to_string())),
     }
 }
 
@@ -641,45 +674,64 @@ fn row_name(line: &[u8]) -> Option<&[u8]> {
     let sum = sum.strip_prefix(b"\\").unwrap_or(sum);
     let (digest, rest) = sum.split_at_checked(64)?;
     let name = rest.strip_prefix(b"  ")?;
-    (is_sha256(digest) && !name.is_empty() && !name.contains(&b'\r')).then_some(name)
+    let digest = std::str::from_utf8(digest).is_ok_and(is_hex);
+    (digest && !name.is_empty() && !name.contains(&b'\r')).then_some(name)
 }
 
-/// `archive_rows` hashes the entire archive-rows file at `path`, including line feeds. Each line is
-/// a row of [`row_name`]'s form ended by one line feed, and each row names a distinct archive.
-///
-/// # Errors
-///
-/// `archive_rows` refuses with `unreadable archive rows <path>: <error>` where the read fails, with
-/// `<path> holds no Archive row` for an empty file, with
-/// `<path> ends in a line without its line feed`, with `line <n> of <path> is no Archive row` and with
-/// `line <n> of <path> names an archive that an earlier row names`. It faults for a path the file
-/// system cannot encode and for a buffer it could not allocate.
-pub(super) fn archive_rows(path: &Text) -> Result<Text, Refusal> {
-    let bytes = read_bytes(path).map_err(|unread| unread.refusal(path, Some("archive rows")))?;
-    let refused = |words: Text| Err(Refusal::Sentence(words));
-    if bytes.is_empty() {
-        return refused(text!(path, " holds no Archive row"));
-    }
-    let Some(rows) = bytes.strip_suffix(b"\n") else {
-        return refused(text!(path, " ends in a line without its line feed"));
-    };
-    let mut names = HashSet::new();
-    for (index, line) in rows.split(|byte| *byte == b'\n').enumerate() {
-        let at = index.saturating_add(1).to_string();
-        let Some(name) = row_name(line) else {
-            return refused(text!("line ", at, " of ", path, " is no Archive row"));
-        };
-        if !names.insert(name) {
-            return refused(text!(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowsGap {
+    Empty,
+    Unended,
+    NoRow(usize),
+    Repeated(usize),
+}
+
+impl RowsGap {
+    pub fn sentence(self, what: &Text) -> Text {
+        match self {
+            Self::Empty => text!(what, " holds no Archive row"),
+            Self::Unended => text!(what, " ends in a line without its line feed"),
+            Self::NoRow(at) => text!("line ", at, " of ", what, " is no Archive row"),
+            Self::Repeated(at) => text!(
                 "line ",
                 at,
                 " of ",
-                path,
+                what,
                 " names an archive that an earlier row names"
-            ));
+            ),
         }
     }
-    Ok(Text::from(hexdigest(&bytes)))
+}
+
+/// An archive-rows file holds one or more rows of [`row_name`]'s form, each ended by one line
+/// feed and each naming a distinct archive. A line number of a [`RowsGap`] counts from 1.
+pub fn archive_rows_gap(bytes: &[u8]) -> Option<RowsGap> {
+    if bytes.is_empty() {
+        return Some(RowsGap::Empty);
+    }
+    let Some(rows) = bytes.strip_suffix(b"\n") else {
+        return Some(RowsGap::Unended);
+    };
+    let mut names = HashSet::new();
+    for (index, line) in rows.split(|byte| *byte == b'\n').enumerate() {
+        let at = index.saturating_add(1);
+        let Some(name) = row_name(line) else {
+            return Some(RowsGap::NoRow(at));
+        };
+        if !names.insert(name) {
+            return Some(RowsGap::Repeated(at));
+        }
+    }
+    None
+}
+
+pub(super) fn archive_rows(path: &Text) -> Result<Text, Refusal> {
+    let bytes = read_regular(path, REGULAR_BYTES_MAX)
+        .map_err(|unread| unread.refusal(path, Some("archive rows")))?;
+    match archive_rows_gap(&bytes) {
+        Some(gap) => Err(Refusal::Sentence(gap.sentence(path))),
+        None => Ok(Text::from(hexdigest(&bytes))),
+    }
 }
 
 fn field<'a>(document: &'a Object, name: &str) -> Option<&'a Text> {

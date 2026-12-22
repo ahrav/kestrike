@@ -19,6 +19,8 @@ use super::refusal::Refusal;
 
 const INVENTORY: &str = "scripts/test-inventory.json";
 
+pub const UNPROTECTED_REFERENCE: &str = "- artifact reference holds no archives_sha256: unprotected, an archive of its install outside native-archives.txt can change under it";
+
 /// `AsanArgs` holds each `Text` argument as supplied on the command line.
 #[derive(Clone, Debug)]
 pub struct AsanArgs {

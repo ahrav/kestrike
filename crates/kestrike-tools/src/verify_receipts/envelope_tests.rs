@@ -321,6 +321,28 @@ fn an_envelope_that_omits_archives_sha256_is_read_and_named_unprotected() {
             let bare = planted(honest, &[("qualified", edit)]);
             assert_eq!(unprotected(&bare), None, "{domain:?}: {edit:?}");
         }
+        let rows = ("inputs", r#"{"native-archive-rows.txt": "0"}"#);
+        let measured = planted(honest, &[rows]);
+        assert_eq!(
+            refusals(domain, &measured, &top.0),
+            unqualified(
+                "the receipt binds native-archive-rows.txt and the envelope holds no \
+                 native.archives_sha256"
+            ),
+            "{domain:?}"
+        );
+        let pin = "- artifact reference holds no archives_sha256: unprotected, an archive of its \
+                   install outside native-archives.txt can change under it";
+        let tool = format!(r#"{{"provenance": ["- rustc", "{pin}"]}}"#);
+        let named = planted(honest, &[rows, ("tool", &tool)]);
+        let expected = match domain {
+            Domain::Qemu => Vec::new(),
+            Domain::Asan => unqualified(
+                "the receipt binds native-archive-rows.txt and the envelope holds no \
+                 native.archives_sha256",
+            ),
+        };
+        assert_eq!(refusals(domain, &named, &top.0), expected, "{domain:?}");
     }
     assert_eq!(unprotected(&parsed("[]")), None);
 }

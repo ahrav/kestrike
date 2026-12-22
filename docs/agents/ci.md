@@ -1407,13 +1407,18 @@ when the step's test selection or the nightly pin changes.
   lane's header lists them. The artifact reference among those inputs
   (`KESTRIKE_GUEST_ARTIFACT`) is written by the hardware build's own
   program, which stands outside this repository. Its member
-  `archives_sha256` is the SHA-256 of the bytes of
-  `native-archive-rows.txt`, which
-  `crates/spdk-sys/native/install.sh measure` writes into its DIR: one
-  `Archive: ` row for each static archive of the install's libdir, in the
-  byte order of the archives' names, each row ended by one line feed. The
+  `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
+  SHA-256 of the bytes of the `native-archive-rows.txt` that a successful
+  `crates/spdk-sys/native/install.sh measure` wrote into its DIR. The file
+  holds one `Archive: ` row for each entry of the install's libdir whose
+  name ends in `.a` and starts with another byte than `.`, in the byte
+  order of the names, each row ended by one line feed;
+  [the tool `native-install`](tools.md#the-tool-native-install) states the
+  form of a row. The digest names the archives as measured before the
+  lane's build. The
   reference's `archives` is the SHA-256 of `native-archives.txt`, which
-  holds the rows of the `libspdk_` and `librte_` archives. The lane
+  holds the `sha256sum` lines of the `libspdk_` archives and then of the
+  `librte_` archives, with no `Archive: ` prefix. The lane
   measures the install the reference names and starts the word
   `artifact-rows` of the tool `lane-read` on the reference and the
   `native-archive-rows.txt` it measured: it ends before any build where the
@@ -1424,15 +1429,24 @@ when the step's test selection or the nightly pin changes.
   `native-archives.txt`, ISA-L's among them, can change under such a
   reference. The protection holds for a reference that carries the member
   and for no other. The envelopes of the QEMU and ASan lanes carry the
-  digest as `native.archives_sha256` beside `native.archives`: the envelope
-  writer takes the file as `--archive-rows`, holds each of its lines to the
-  form of an `Archive: ` row, writes the file's SHA-256 for the ASan lane,
-  and for the QEMU lane writes the reference's member once it equals that
-  SHA-256 and no member for a reference without one. A receipt binds the
+  digest as `native.archives_sha256` beside `native.archives`. The lanes
+  pass the file to the envelope writer as `--archive-rows`. For the ASan
+  lane the writer holds each line of the file to the form of an `Archive: `
+  row and writes the file's SHA-256; a run without the option writes an
+  envelope without the member. For the QEMU lane the writer reads the file
+  only where the reference holds `archives_sha256`: it then requires the
+  option, holds the lines to the same form and writes the reference's
+  member once it equals the file's SHA-256. For a reference without the
+  member it writes no `native.archives_sha256`. A receipt binds the
   SHA-256 of `native-archive-rows.txt` in its `inputs`, and the receipt
   verifier refuses, as `unqualified`, an envelope whose
-  `native.archives_sha256` is another value. An envelope without the member,
-  an older one or one over a reference without `archives_sha256`, is read
+  `native.archives_sha256` is another value, bound rows that are off the
+  form of an archive-rows file, and an envelope without the member in a
+  receipt that binds the file, unless the receipt is the QEMU lane's and its
+  `tool.provenance` holds the lane's line for a reference without
+  `archives_sha256`. An envelope without the member in a receipt that
+  binds no rows file, an older one, and the QEMU lane's envelope over a
+  reference without `archives_sha256` are read
   and named unprotected: the credit's report carries the member
   `unprotected` and its summary a line of the same words. The provisioned initrd holds the guest's init as
   `/init`, and the lane appends the library test executable at

@@ -3,11 +3,9 @@
 
 use std::ffi::OsStr;
 
-use crate::qualified_envelope::{Refusal, reference_rows};
+use crate::qualified_envelope::{Refusal, UNPROTECTED_REFERENCE, reference_rows};
 use crate::text::{Text, escaped};
 use crate::tools::json_field::document::Stop;
-
-const UNPROTECTED: &str = "- artifact reference holds no archives_sha256: unprotected, an archive of its install outside native-archives.txt can change under it\n";
 
 /// # Errors
 ///
@@ -18,9 +16,11 @@ pub fn artifact_rows(artifact: &OsStr, rows: &OsStr) -> Result<String, Stop> {
         Ok(Some(digest)) => Ok(format!(
             "- artifact reference archives_sha256 {digest}: the SHA-256 of its install's archive rows\n"
         )),
-        Ok(None) => Ok(UNPROTECTED.to_owned()),
-        Err(Refusal::Sentence(sentence)) => Err(Stop::refused(sentence.to_string())),
-        Err(Refusal::Fault(fault)) => Err(Stop::refused(escaped(&fault.to_string()))),
+        Ok(None) => Ok(format!("{UNPROTECTED_REFERENCE}\n")),
+        Err(Refusal::Sentence(sentence)) => Err(Stop::exit(1, "").after(format!("{sentence}\n"))),
+        Err(Refusal::Fault(fault)) => {
+            Err(Stop::exit(1, "").after(format!("{}\n", escaped(&fault.to_string()))))
+        }
     }
 }
 

@@ -1,8 +1,9 @@
 use std::fs;
 use std::io;
 
-use super::{UNPROTECTED, artifact_rows};
+use super::artifact_rows;
 use crate::paths::tests::Scratch;
+use crate::qualified_envelope::UNPROTECTED_REFERENCE;
 use crate::tools::json_field::document::Stop;
 
 /// `sha256sum` gives [`ROWS_SHA256`] for the bytes of `ROWS`.
@@ -57,7 +58,7 @@ fn published() -> String {
 }
 
 fn refused(reason: String) -> Result<String, Stop> {
-    Err(Stop::refused(reason))
+    Err(Stop::exit(1, "").after(format!("{reason}\n")))
 }
 
 #[test]
@@ -88,7 +89,7 @@ fn a_rebuilt_isa_l_row_under_a_reference_that_holds_archives_sha256_is_refused()
 fn a_reference_that_omits_archives_sha256_is_named_unprotected_over_any_rows() {
     let line = "- artifact reference holds no archives_sha256: unprotected, an archive of its \
                 install outside native-archives.txt can change under it\n";
-    assert_eq!(UNPROTECTED, line);
+    assert_eq!(format!("{UNPROTECTED_REFERENCE}\n"), line);
     for reference in ["{}", r#"{"archives": "4", "install": "/opt/spdk"}"#] {
         for rows in [Some(ROWS), Some(REBUILT), Some("no row\n"), None] {
             let found = answered(Some(reference), rows.map(str::as_bytes));
@@ -127,8 +128,56 @@ fn an_archives_sha256_off_the_form_of_a_digest_and_an_unread_reference_are_refus
     let Err(stop) = cut.answer else {
         panic!("a reference cut short is refused");
     };
-    assert!(stop.stderr.starts_with(&opening), "{}", stop.stderr);
-    assert_eq!((stop.code, stop.named), (1, true));
+    assert!(stop.stdout.starts_with(&opening), "{}", stop.stdout);
+    assert_eq!((stop.code, stop.stderr.as_str()), (1, ""));
+}
+
+/// `sha256sum` gives [`REVERSED_SHA256`] for the rows of [`ROWS`] in reverse order.
+const REVERSED_SHA256: &str = "a1ebad084e62891ddbd05fb8daa12abcab6fd92ed478fbbb67556e88605e4ba7";
+
+#[test]
+fn the_digest_follows_the_recorded_order_of_the_rows() {
+    let reversed: String = ROWS.lines().rev().map(|row| format!("{row}\n")).collect();
+    let sorted = answered(Some(&published()), Some(reversed.as_bytes()));
+    let reason = format!(
+        "the artifact's archives_sha256 {ROWS_SHA256} differs from {REVERSED_SHA256}, the SHA-256 \
+         of the archive rows in {}",
+        sorted.rows
+    );
+    assert_eq!(sorted.answer, refused(reason));
+    let reference = holding(&format!("\"{REVERSED_SHA256}\""));
+    let recorded = answered(Some(&reference), Some(reversed.as_bytes()));
+    let line = format!(
+        "- artifact reference archives_sha256 {REVERSED_SHA256}: the SHA-256 of its install's \
+         archive rows\n"
+    );
+    assert_eq!(recorded.answer, Ok(line));
+}
+
+/// `artifact_rows` requires a regular file for each operand.
+#[test]
+fn an_operand_that_is_a_fifo_or_a_directory_is_refused_with_no_wait() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("artifact-kinds");
+    let (reference, rows) = (scratch.0.join("artifact.json"), scratch.0.join("rows.txt"));
+    fs::write(&reference, published()).expect("the reference is written");
+    fs::write(&rows, ROWS).expect("the rows are written");
+    let fifo = scratch.0.join("fifo");
+    let named = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("a path");
+    // SAFETY: `named` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    for odd in [fifo.as_path(), scratch.0.as_path()] {
+        let reason =
+            |what: &str| format!("unreadable {what} {}: it is no regular file", odd.display());
+        assert_eq!(
+            artifact_rows(reference.as_os_str(), odd.as_os_str()),
+            refused(reason("archive rows"))
+        );
+        assert_eq!(
+            artifact_rows(odd.as_os_str(), rows.as_os_str()),
+            refused(reason("artifact reference"))
+        );
+    }
 }
 
 #[test]

@@ -507,7 +507,7 @@ fn seconds(minutes: u64) -> u64 {
     minutes.checked_mul(60).unwrap()
 }
 
-const FOREIGN_ROWS: &str = "the artifact reference's archives_sha256 was refused: lane-read: ";
+const FOREIGN_ROWS: &str = "the artifact reference's archives_sha256 was refused: ";
 const UNPROTECTED: &str = "the envelope holds no native.archives_sha256: unprotected, an archive of its install outside native-archives.txt can change under it";
 
 /// A reference that holds `archives_sha256` binds the row of each archive of its install. A
@@ -602,14 +602,53 @@ fn the_verifier_refuses_archive_rows_changed_behind_the_envelope_and_names_an_ol
     let written = fx.lane.read("evidence/qualified.json");
     let member_line = format!("    \"archives_sha256\": \"{named}\",\n");
     contains(&written, &member_line);
+    let reasons = |credit: &Value| -> Vec<String> {
+        array(member(credit, "refusals"))
+            .iter()
+            .map(|row| string(row, "reason").to_owned())
+            .collect()
+    };
+    let malformed = b"no row\n";
+    replaced(&rows, malformed);
+    let claimed = written.replacen(&named, &hexdigest(malformed), 1);
+    replaced(&envelope, claimed.as_bytes());
+    let credit = fx.credit("qemu", 1, &env);
+    assert_eq!(
+        reasons(&credit),
+        ["line 1 of native-archive-rows.txt is no Archive row"]
+    );
+    replaced(&rows, &measured);
     replaced(&envelope, written.replacen(&member_line, "", 1).as_bytes());
+    let credit = fx.credit("qemu", 1, &env);
+    assert_eq!(
+        reasons(&credit),
+        [
+            "the receipt binds native-archive-rows.txt and the envelope holds no native.archives_sha256"
+        ]
+    );
+    std::fs::remove_file(&rows).expect("the rows file is removed");
     let credit = fx.credit("qemu", 0, &env);
     refusal_codes(&credit, &[], "an envelope written before the member");
     assert_eq!(string(&credit, "unprotected"), UNPROTECTED);
 }
 
-/// The lane treats a present `archives_sha256` value of `null`, `""`, or `7` as a row-digest
-/// mismatch and ends before any build.
+#[test]
+fn the_qemu_lane_still_refuses_a_listed_archive_rebuilt_under_a_reference_that_omits_archives_sha256()
+ {
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Unprotected);
+    let published = fx.archives_digest();
+    fx.rebuild("librte_eal.a");
+    assert_ne!(fx.archives_digest(), published);
+    let (lane, _) = attempt(&fx, &env, 1);
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    contains(
+        &fx.lane.read("evidence/failure.txt"),
+        "not the archives its reference names",
+    );
+}
+
+/// The lane ends before any build when a present `archives_sha256` is `null`, `""`, or `7`.
 #[test]
 fn the_qemu_lane_refuses_an_archives_sha256_that_is_null_empty_or_a_number() {
     for member in [

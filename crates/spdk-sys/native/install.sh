@@ -180,7 +180,7 @@ build_inputs() {
 }
 
 measure() (
-  local libdir=$1 includedir=$2 dir=$3 patchset inputs configure archives compilers
+  local libdir=$1 includedir=$2 dir=$3 patchset inputs configure archives compilers rows staged
   { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
       && grep '^#define RTE_MACHINE ' "$includedir/rte_build_config.h"; } \
     > "$dir/native-configure.txt" || die "the install records no configure settings"
@@ -195,11 +195,13 @@ measure() (
   compilers=$( (cd -P -- "$libdir" && readelf -p .comment ./*.a 2>/dev/null) | sed -n 's/^ *\[ *[0-9]*\] *//p' \
     | LC_ALL=C sort -u | paste -sd';') || die "measuring the static archives in $libdir"
   [ -n "$compilers" ] || die "the native archives name no compiler"
-  sed 's/^/Archive: /' <<<"$archives" > "$dir/native-archive-rows.txt" \
-    || die "writing $dir/native-archive-rows.txt failed"
-  printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Compilers: $compilers" "Configure: $configure"
-  # Printing the file keeps the rows on standard output byte-identical to the recorded ones.
-  cat -- "$dir/native-archive-rows.txt" || die "reading $dir/native-archive-rows.txt failed"
+  rows=$(sed 's/^/Archive: /' <<<"$archives") || die "composing the archive rows of $libdir failed"
+  # If native-archive-rows.txt is a symlink, the rename replaces the symlink and preserves the target's contents.
+  staged=$(mktemp -- "$dir/native-archive-rows.XXXXXX") || die "making a file for the archive rows in $dir failed"
+  { printf '%s\n' "$rows" > "$staged" && chmod -- "$(printf '%o' "$((0666 & ~$(umask)))")" "$staged" \
+    && mv -T -- "$staged" "$dir/native-archive-rows.txt"; } \
+    || { rm -f -- "$staged"; die "writing $dir/native-archive-rows.txt failed"; }
+  printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Compilers: $compilers" "Configure: $configure" "$rows"
 )
 
 normalize_include_root() {
