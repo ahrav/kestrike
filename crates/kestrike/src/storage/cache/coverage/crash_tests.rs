@@ -1212,8 +1212,9 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
 /// `fence_all` ends its reads at a page whose check withdraws and at no other result. A page read that returns no
 /// value withdraws nothing: the fence reads the page behind it and fences that page, the store having served two
 /// page reads and one page write, and the next call reads and fences the one page left (the first part). A page the
-/// store lacks withdraws with the store's error on that page's read alone: the store serves one page read and no
-/// write, so it is asked nothing of the page behind it, which stands as it was created (the second part).
+/// store lacks, the second of three, withdraws with the store's error on that page's read: the store serves two page
+/// reads and no write, so it is asked nothing of the page behind the missing one and writes nothing of the page
+/// ahead of it, whose read passed its check; both stand as they were created (the second part).
 #[test]
 fn fence_all_reads_on_behind_a_read_that_returns_no_value_and_ends_at_a_store_error() {
     let counted = |store: &Shared| {
@@ -1256,26 +1257,34 @@ fn fence_all_reads_on_behind_a_read_that_returns_no_value_and_ends_at_a_store_er
     );
     assert_eq!(page(&store, 0), fenced);
 
+    let three = ShardRecord {
+        pages: NonZeroU16::new(3).unwrap(),
+        ..record()
+    };
     let store = Shared::new();
-    let created = store
-        .clone()
-        .write(&Key::Page(shard(), 1), &Write::Create(empty.encode()));
-    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    for at in [0, 2] {
+        let created = store
+            .clone()
+            .write(&Key::Page(shard(), at), &Write::Create(empty.encode()));
+        assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    }
     let (mut client, requests) = counted(&store);
-    let mut fencing = unfenced(&later());
+    let mut fencing = Fencing::new(&three, &later(), INTERVALS).unwrap();
     let opened = requests.seen();
     assert_eq!(
         fencing.fence_all(&mut client),
         Err(Withdraw::Store(StoreError::Absent)),
-        "the store lacks page 0"
+        "the store lacks page 1"
     );
     assert_eq!(
         requests.seen(),
-        (opened.0 + 1, opened.1),
-        "the fence read the page the store lacks and no page behind it"
+        (opened.0 + 2, opened.1),
+        "the fence read page 0 and the page the store lacks, no page behind it, and wrote none"
     );
-    assert!(fencing.known(1).is_none());
-    assert_eq!(page(&store, 1), empty, "page 1 stands as created");
+    for at in [0, 2] {
+        assert!(fencing.known(at).is_none(), "page {at}");
+        assert_eq!(page(&store, at), empty, "page {at} stands as created");
+    }
 }
 
 /// The page bound is held ahead of the work it bounds, at the check and at a re-read's key index. A tenure fences
