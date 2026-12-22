@@ -465,9 +465,11 @@ fn action_trims(here: char) -> bool {
 /// gate withholds while [`quint_shards_uploaded`] answers false for the workflow's
 /// `evidence-quint` upload, and no id once it answers true. Under either answer it holds the
 /// `blocked` mapping of `declaration`, the parse that the catalog's lookup also takes, to
-/// [`quint_gates`]: through [`record_gates`] where the upload answers false, and over a
-/// declaration the checkout holds where it answers true, so a checkout with no declaration
-/// names no id under an upload that lists the directory.
+/// [`quint_gates`]: through [`record_gates`] where the upload answers false, and where it
+/// answers true over the declaration as the command's first open of it found it. That open is
+/// the lookup's where the lookup asked first, so a declaration that was read stays judged where
+/// its file is gone or replaced by now, and only a first open that found no file is no
+/// declaration: such a checkout names no id under an upload that lists the directory.
 ///
 /// # Errors
 ///
