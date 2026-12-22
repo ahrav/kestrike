@@ -296,7 +296,8 @@ fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, R
     let record = recovery_packages::parse(&data, &subject)?;
     drop(data);
     let committed = committed(root, sources)?;
-    let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)?;
+    let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)
+        .map_err(|refusal| placed(refusal, &record, None, &committed))?;
     let mut text = json::try_indented_in_order_by(&Value::Object(report), 1)?;
     text.try_reserve(1).map_err(|_| Refusal::unfit())?;
     text.push('\n');
@@ -449,8 +450,9 @@ fn judged(
         &inputs_sha256,
         &mut caller,
     );
-    let receipt =
-        Value::Object(receipt.map_err(|refusal| placed(refusal, &parsed, &inputs, &committed))?);
+    let receipt = Value::Object(
+        receipt.map_err(|refusal| placed(refusal, &parsed, Some(&inputs), &committed))?,
+    );
     let text = rendered(&receipt)?;
     let exit = ready_exit(&receipt)?;
     let Some(output) = values
@@ -464,13 +466,28 @@ fn judged(
     Ok((String::new(), exit))
 }
 
-fn placed(refusal: Refusal, record: &Value, inputs: &Value, committed: &Committed) -> Refusal {
-    match rd::inputs_place(&refusal, record, inputs, committed) {
-        Some(place) => Refusal::refused(text!(
+/// `placed` adds a second line to `refusal` where the runbook index or the inputs check names the
+/// member at fault behind it ([`rd::index_place`], [`rd::inputs_place`]): `readiness: the runbook
+/// index: ` or `readiness: the inputs file: ` and the place. `check` passes no `inputs`.
+fn placed(
+    refusal: Refusal,
+    record: &Value,
+    inputs: Option<&Value>,
+    committed: &Committed,
+) -> Refusal {
+    let indexed = rd::index_place(&refusal, committed).map(|place| ("runbook index", place));
+    let found = indexed.or_else(|| {
+        let place = rd::inputs_place(&refusal, record, inputs?, committed)?;
+        Some(("inputs file", place))
+    });
+    match found {
+        Some((file, place)) => Refusal::refused(text!(
             refusal.sentence(),
             "\n",
             TOOL,
-            ": the inputs file: ",
+            ": the ",
+            file,
+            ": ",
             place
         )),
         None => refusal,

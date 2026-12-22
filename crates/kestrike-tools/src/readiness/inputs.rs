@@ -337,13 +337,13 @@ fn shown(value: &Value) -> String {
 }
 
 /// The place `<path> holds <shown>, where it takes <taken>`.
-fn holds(path: &str, value: &Value, taken: &str) -> Text {
+pub(super) fn holds(path: &str, value: &Value, taken: &str) -> Text {
     text!(path, " holds ", shown(value), ", where it takes ", taken)
 }
 
 /// `None` where the keys of `object` are exactly `keys`; else the place of the first of `keys`
 /// that `object` lacks, or of its first key outside `keys`.
-fn miskeyed(path: &str, object: &Object, keys: &[&str]) -> Option<Text> {
+pub(super) fn miskeyed(path: &str, object: &Object, keys: &[&str]) -> Option<Text> {
     if keyed(object, keys) {
         return None;
     }

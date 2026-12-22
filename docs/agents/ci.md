@@ -2452,7 +2452,10 @@ the inputs check refuses ends `judge` at exit 2 with two lines on standard
 error: the rule's sentence, and `readiness: the inputs file: ` with the member
 at fault as a path from the file's top, what it holds and what it takes, as
 `reviews[0].grade holds 'PASS', where it takes one of VERIFIED, FAILED, STALE,
-MISSING and UNVERIFIED`; a list's entries count from 0. Like `check`, it needs the
+MISSING and UNVERIFIED`; a list's entries count from 0. `check` and `judge`
+write such a second line, `readiness: the runbook index: `, behind the refusal
+of an index entry's `verified_revision` that is no commit and of a `rehearsal`
+of other keys than the five it takes. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files and the committed
 evidence from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another

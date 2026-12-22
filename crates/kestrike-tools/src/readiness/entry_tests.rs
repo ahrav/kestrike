@@ -10,7 +10,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use super::{GUIDE, check_entry, check_rehearsal, read_index};
+use super::{GUIDE, check_entry, check_rehearsal, entry_place, fields, read_index};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{MAX_DEPTH, Object, Value};
 use crate::measurement_frame::Sources;
@@ -2287,4 +2287,66 @@ fn a_page_whose_status_cell_names_another_status_than_its_entry_stores_is_refuse
         "| Row | Contents |\n| --- | --- |\n| Owner | x |\n| Revision | x |\n| Status | VERIFIED |",
     ];
     assert_eq!(paged(&planted, unheaded, "DRAFT"), Ok(None));
+}
+
+/// The entry is the verified one of a recorded row that passes. Each slip keeps the first line the
+/// recorded rows hold for its rule, and its place is worked by hand. A place that names the first
+/// entry of the slip's id fails the first slip, whose list holds the passing entry ahead of it.
+#[test]
+fn a_place_names_each_slip_of_a_recorded_rehearsal_behind_its_first_line() {
+    let rows = rows();
+    let row = named(
+        &rows,
+        "a_verified_entry_needs_a_met_tabletop_rehearsal_with_its_paths 11",
+    );
+    let Value::Array(entries) = member(row.args, "entries") else {
+        panic!("{}: the entries are a list", row.name);
+    };
+    let passing = object(entries.first(), row.name);
+    let name = Text::from("RB-hold-device");
+    let defined = ["rb-hold-device", "rb-hold-store"]
+        .map(str::to_owned)
+        .into();
+    assert_eq!(fields(&name, passing), Ok(()));
+    assert_eq!(check_rehearsal(&name, passing, &defined), Ok(()));
+    let placed = |entries: &[&Object], refusal: &Refusal| {
+        let entries: Vec<Value> = entries
+            .iter()
+            .map(|entry| Value::Object((*entry).clone()))
+            .collect();
+        entry_place(&entries, refusal).map(|place| place.to_string())
+    };
+    let mut revised = passing.clone();
+    revised.insert("verified_revision", Value::String(Text::from("46")));
+    let refusal = fields(&name, &revised).expect_err("a Revision row is no commit");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "malformed runbook index: runbook RB-hold-device verified_revision is neither null nor a \
+         commit"
+    );
+    assert_eq!(
+        placed(&[passing, &revised], &refusal).as_deref(),
+        Some(
+            "entries[1].verified_revision holds '46', where it takes null or the commit the \
+             rehearsal ran at, 40 digits of 0-9 and a-f, which the runbook's Revision row is not"
+        )
+    );
+    let mut undigested = passing.clone();
+    let Some(Value::Object(rehearsal)) = undigested.get_mut("rehearsal") else {
+        panic!("{}: the entry records a rehearsal", row.name);
+    };
+    rehearsal.remove("record_sha256");
+    let refusal = check_rehearsal(&name, &undigested, &defined).expect_err("a key is absent");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "malformed runbook index: runbook RB-hold-device rehearsal is neither null nor ['author', \
+         'date', 'executor', 'record_sha256', 'result']"
+    );
+    assert_eq!(
+        placed(&[&undigested], &refusal).as_deref(),
+        Some("entries[0].rehearsal lacks the key 'record_sha256'")
+    );
+    assert_eq!(placed(&[passing], &refusal), None);
+    let other = Refusal::refused(Text::from("malformed runbook index: another rule"));
+    assert_eq!(placed(&[&revised, &undigested], &other), None);
 }

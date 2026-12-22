@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::inputs;
 use super::record::{keyed, listed, refused_index};
 use super::{
     ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
@@ -109,12 +110,7 @@ pub fn check_rehearsal(
         _ => None,
     };
     if rehearsal.is_none() && *held != Value::Null {
-        return Err(refused_index(text!(
-            "runbook ",
-            name,
-            " rehearsal is neither null nor ",
-            listed(REHEARSAL_KEYS)
-        )));
+        return Err(unrehearsed(name));
     }
     if let Some(members) = rehearsal {
         rehearsed(name, members)?;
@@ -142,6 +138,66 @@ pub fn check_rehearsal(
         rehearsal.map(|[.., result]| result),
         file,
     )
+}
+
+/// The refusal of a `rehearsal` of the runbook `name` that is neither null nor an object of exactly
+/// [`REHEARSAL_KEYS`].
+fn unrehearsed(name: &Text) -> Refusal {
+    refused_index(text!(
+        "runbook ",
+        name,
+        " rehearsal is neither null nor ",
+        listed(REHEARSAL_KEYS)
+    ))
+}
+
+/// The refusal of a `verified_revision` of the runbook `name` that [`revised`] refuses.
+fn unrevised(name: &Text) -> Refusal {
+    refused_index(text!(
+        "runbook ",
+        name,
+        " verified_revision is neither null nor a commit"
+    ))
+}
+
+/// Whether `revision` is null or a text that [`COMMIT`] matches whole.
+fn revised(revision: &Value) -> bool {
+    match revision {
+        Value::Null => true,
+        Value::String(revision) => COMMIT.fullmatch(revision),
+        _ => false,
+    }
+}
+
+/// `entry_place` names the member at fault behind `refusal` where it is the refusal of an entry's
+/// `verified_revision` or of the keys of its `rehearsal`: the member of the first such entry of
+/// `entries`, as a path from the index's top with the entries counted from 0, with what a
+/// `verified_revision` holds and takes or the key a `rehearsal` lacks or does not take. It returns
+/// `None` for every other refusal.
+pub fn entry_place(entries: &[Value], refusal: &Refusal) -> Option<Text> {
+    entries.iter().enumerate().find_map(|(index, entry)| {
+        let Value::Object(entry) = entry else {
+            return None;
+        };
+        let Some(Value::String(name)) = entry.get("id") else {
+            return None;
+        };
+        let revision = entry.get("verified_revision");
+        if let Some(held) = revision.filter(|held| !revised(held) && *refusal == unrevised(name)) {
+            let path = format!("entries[{index}].verified_revision");
+            let taken = "null or the commit the rehearsal ran at, 40 digits of 0-9 and a-f, which \
+                         the runbook's Revision row is not";
+            return Some(inputs::holds(&path, held, taken));
+        }
+        match entry.get("rehearsal") {
+            Some(Value::Object(held)) if *refusal == unrehearsed(name) => inputs::miskeyed(
+                &format!("entries[{index}].rehearsal"),
+                held,
+                &REHEARSAL_KEYS,
+            ),
+            _ => None,
+        }
+    })
 }
 
 /// `rehearsal_members` returns the members of `rehearsal` in the order of [`REHEARSAL_KEYS`] where
@@ -673,15 +729,9 @@ fn fields(name: &Text, entry: &Object) -> Result<(), Refusal> {
     need_index(*recorded == Value::Null || digest(recorded), || {
         runbook(" verified_sha256 is neither null nor a SHA-256")
     })?;
-    let revision = member(entry, "verified_revision")?;
-    let committed = match revision {
-        Value::Null => true,
-        Value::String(revision) => COMMIT.fullmatch(revision),
-        _ => false,
-    };
-    need_index(committed, || {
-        runbook(" verified_revision is neither null nor a commit")
-    })?;
+    if !revised(member(entry, "verified_revision")?) {
+        return Err(unrevised(name));
+    }
     let rungs = match member(entry, "rungs")? {
         Value::Array(rungs) => rungs
             .iter()

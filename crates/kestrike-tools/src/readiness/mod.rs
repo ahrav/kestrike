@@ -735,7 +735,7 @@ pub use effect::{
     EFFECT, Effect, HEADER, HEADER_ROWS, Readings, live_rungs, plain, plainly, read_lines,
     readings, routed, shown, stated_effect, stated_status, unlived,
 };
-pub use entry::{check_entry, check_rehearsal, read_index};
+pub use entry::{check_entry, check_rehearsal, entry_place, read_index};
 pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};
 pub use gameday_grade::{CONFIRMS, Confirm, confirmation, gameday_grade, independent, unjudged};
 pub use gamedays::{GAMEDAY_JUDGES, check_fis, check_gameday_catalog, check_gamedays};
@@ -755,7 +755,9 @@ pub use marks::{
 };
 pub use pin::pinned;
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
-pub use receipt::{Caller, ENVELOPE, Shown, evidence_identity, inputs_place, judge, objectives_of};
+pub use receipt::{
+    Caller, ENVELOPE, Shown, evidence_identity, index_place, inputs_place, judge, objectives_of,
+};
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,
     DELEGATE, DELEGATED_FAILURE_CLASSES, DOMAINS, END, ENTRY_KEYS, FAILURE_CLASSES, FLOOR_ITEMS,

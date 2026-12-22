@@ -109,10 +109,11 @@ For one that links sections it is the SHA-256 of the 32-byte SHA-256 digests of
 its bytes and of each section it links, in this README's order, so each part is
 bound by itself. Where a linked section cites a production source file, the
 digest is the SHA-256 of that 32-byte digest followed, for each such file in
-path order, by its path, the section anchor and the symbol of each declaration
-`index.json` anchors in it under `sections` for a cited line the runbook
-links, each behind a NUL byte, a NUL byte and the 32-byte SHA-256 of the
-file. The entry so records those files and the declaration each linked section
+path order, by its path and each pair of a section anchor and the symbol of a
+declaration `index.json` anchors in it under `sections` for a cited line the
+runbook links, the pairs in ascending order of anchor and then symbol and one
+NUL byte after the path, each anchor and each symbol, and then by the 32-byte
+SHA-256 of the file. The entry so records those files and the declaration each linked section
 names in them as its own rehearsal met them, and reads `STALE` when one of
 them changes afterwards or moves to another section. `bash scripts/tool.sh readiness digest docs/runbooks/failover/<file>`
 prints the digest of a runbook as it stands; a rehearsal record takes its
@@ -182,6 +183,48 @@ only on the form it can read in full, and every other form is held:
   text), the guide reaches every procedure it names anywhere. The scan reads
   one line at a time, so write an alarm's id and its procedures on one line,
   as a decision row does, and write the procedures as plain inline links.
+
+### Recording a rehearsal
+
+A rehearsal enters `index.json` as an edit of its runbook's entry:
+
+- `status` reads `VERIFIED`, or `VERIFIED WITH LIMITATIONS` with each limit as
+  a text of `limitations`. `VERIFIED` keeps `limitations` empty. A rehearsal
+  whose `result` is not `MET` leaves the entry `DRAFT`, with the `sha256` of
+  each action null.
+- `verified_sha256` is the line `readiness digest` prints for the runbook.
+  Set the runbook's header rows `Status` and `Revision` first: the digest
+  covers those bytes, and a row set afterwards reads the entry `STALE`.
+- `verified_revision` is the 40-hex commit the rehearsal ran against. The
+  runbook's `Revision` row keeps its own number.
+- `rungs` lists `tabletop`, and beside it `isolated-live` or `game-day` where
+  the rehearsal reached that rung.
+- `paths` lists the anchors of the headings the rehearsal exercised, as the
+  page links them: the heading in lower case, each space as a hyphen and
+  every mark other than a letter, a digit, `-` and `_` left out, as
+  `step-g2-open-the-procedure`.
+- `rehearsal` holds `record_sha256`, the SHA-256 of the rehearsal record's
+  file; the handles `executor` and `author`; `date`, as YYYY-MM-DD; and
+  `result`, one of `MET`, `PARTIAL`, `NOT_MET` and `INVALID`.
+- The `sha256` of each action is the SHA-256 of the file its `path` names.
+
+The rungs differ in what the executor touches. At `tabletop` the executor
+walks each step against the runbook's text and the reports it names, says what
+each command would do and what it would read, and runs no command that reaches
+a host, a volume or the store. At `isolated-live` the executor runs each step
+as written, against hosts, volumes and a store that serve no production
+traffic and that the rehearsal alone uses. At `game-day` the executor runs
+each step as written in staging, inside a run of a package of the game-day
+catalog and against the fault that package injects. An entry lists the rungs
+its rehearsal reached; `check` takes the list as the recorder's word and reads
+no rehearsal record.
+
+`bash scripts/tool.sh readiness pin` then writes `runbooks_sha256` from the
+changed index. `check` refuses the first member it cannot take and names it.
+Behind the refusal of a `verified_revision` that is no commit, such as the
+runbook's `Revision` number, and of a `rehearsal` of other keys, such as one
+without `record_sha256`, a second line, `readiness: the runbook index: `,
+names the member at fault as a path from the index's top.
 
 ## Changing a runbook or the rows it answers
 

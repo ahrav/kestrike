@@ -8,7 +8,8 @@ use std::sync::LazyLock;
 
 use super::{
     Committed, Confirm, DOMAINS, GAMEDAY, Judges, RESOLVED, check, check_inputs, class_cells,
-    grade_item, lift_contradictions, misplaced, read_index, register, valid_until, verdict,
+    entry_place, grade_item, lift_contradictions, misplaced, read_index, register, valid_until,
+    verdict,
 };
 use crate::gameday::PACKAGE;
 use crate::hit_gate::{Kind, Refusal};
@@ -357,6 +358,12 @@ pub fn inputs_place(
     let own = check_inputs(inputs, record, &ctx.context, &ids, &rehearsed).err()?;
     let found = misplaced(inputs, record, &ctx.context, &ids, &rehearsed).ok()??;
     (own == *refusal).then(|| found.place().clone())
+}
+
+/// `index_place` returns the place [`entry_place`] gives `refusal` among the entries of the runbook
+/// index that `ctx` holds for its pin, and `None` where the index does not read.
+pub fn index_place(refusal: &Refusal, ctx: &Committed) -> Option<Text> {
+    entry_place(&index_entries(ctx).ok()?, refusal)
 }
 
 fn lanes(inputs: &Object, revision: &Text, judges: &mut dyn Judges) -> Result<Vec<Value>, Refusal> {
