@@ -1663,15 +1663,17 @@ mod words {
         let flipped = format!("{}{last}", &fill[0][..fill[0].len() - 1]);
         let wrong = get.replacen(&fill[0], &flipped, 1);
         let short = concurrent.replacen("4/100;", "3/100;", 1);
-        // Three statuses the check does not read, each written as a line: a first word that only begins with `ok`, a word that is no pair, and a key given twice, a wrong value first and the right one last.
+        // Four statuses the check does not read, each written as a line: a first word that only begins with `ok`, a word that is no pair, a pair with no key, and a key given twice, a wrong value first and the right one last.
         let good = status(&get, published, &concurrent);
         let tagged = good.replacen("ok", "okay", 1);
         let stray = good.replacen(" miss=", " stray miss=", 1);
+        let keyless = good.replacen(" miss=", " =x miss=", 1);
         let twice = good.replacen(" miss=", " miss=255.7:Expired miss=", 1);
         let cases = [
             (status(&get, published, &concurrent), result(true, "null")),
             (tagged, result(false, "\"check:status\"")),
             (stray, result(false, "\"check:status\"")),
+            (keyless, result(false, "\"check:status\"")),
             (twice, result(false, "\"check:status\"")),
             (
                 status(&wrong, published, &concurrent),

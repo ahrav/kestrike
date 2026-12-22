@@ -347,10 +347,14 @@
 //!   admits always stops the start, also where the first put or a submit
 //!   failed; the reply then grades the load. The put and the gets share the
 //!   session's slot cap, the smaller of `--slots` and the cap the owner
-//!   advertises: a request above it waits unadmitted. The owner's share for
-//!   one peer is a limit of the owner's own: a request above it is admitted
-//!   here and refused there under pressure. A load that passes either fails
-//!   its reply. Its reply goes out behind the
+//!   advertises: a request above it waits unadmitted, and a load that
+//!   passes it fails its reply. The owner's share for one peer is a limit
+//!   of the owner's own: a request above it is admitted here and refused
+//!   there under pressure. Where that refusal reaches the request ahead of
+//!   the stop, the reply fails; where the stop comes first, the request
+//!   reads `Stopped` with its admission and the reply does not tell it
+//!   from a request under the share, so an order keeps the load at or
+//!   under the owner's share. Its reply goes out behind the
 //!   release and the attempt at the `end` record, ahead of the start's
 //!   exit: `prepared`, how the first put ended;
 //!   `put` and `gets`, each outcome with `admitted` or `unadmitted`; and
@@ -382,7 +386,7 @@
 //! seed and cycle give and
 //! asks a read of each, and no word gives it the places an order expects.
 //! A status is read only where its first word is `ok`, whole, and every
-//! other word is a pair of a key given once. `ok` is true only where the
+//! other word is a pair of a key, not empty, given once. `ok` is true only where the
 //! fill set's
 //! four puts read `Published`, the start's put fact holds one put or more
 //! and each of its puts is of the generation that seed and cycle give,

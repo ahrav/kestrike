@@ -267,12 +267,13 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     for unread in [Some(failed), Some(""), None] {
         assert_eq!(check(unread, SEED, CYCLE, (4, 100)), Some("check:status"));
     }
-    // So is a line whose first word only begins with `ok`, one that holds a word that is no pair, and one that gives a key twice, a wrong value first and the right one last. Each is written here as a line, since a map holds a key once.
+    // So is a line whose first word only begins with `ok`, one that holds a word that is no pair, one that holds a pair with no key, and one that gives a key twice, a wrong value first and the right one last. Each is written here as a line, since a map holds a key once.
     let good = line(&whole);
     let tagged = good.replacen("ok", "okay", 1);
     let stray = good.replacen(" miss=", " stray miss=", 1);
+    let keyless = good.replacen(" miss=", " =x miss=", 1);
     let twice = good.replacen(" miss=", " miss=255.7:Expired miss=", 1);
-    for unread in [&tagged, &stray, &twice] {
+    for unread in [&tagged, &stray, &keyless, &twice] {
         assert_ne!(unread, &good);
         let read = check(Some(unread), SEED, CYCLE, (4, 100));
         assert_eq!(read, Some("check:status"), "{unread}");
@@ -933,7 +934,9 @@ fn a_frame_sent_a_byte_at_a_time_ends_at_its_bound_and_the_service_takes_the_nex
         let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
         let _stops = Stops(&stopped);
         let began = Instant::now();
-        let mut slow = UnixStream::connect(state.join(SOCKET)).unwrap();
+        // The slow peer connects through the held directory, so its path fits a socket address whatever the scratch root's length.
+        let through = held(&state);
+        let mut slow = UnixStream::connect(through.anchored().join(SOCKET)).unwrap();
         let trickle = scope.spawn(move || {
             for _ in 0..40 {
                 if slow.write_all(b"s").is_err() {
@@ -1006,14 +1009,19 @@ fn a_reply_and_a_line_that_move_in_parts_end_at_their_one_bound() {
         assert_eq!(&slow.join().expect("the slow service ends"), b"status\n");
     });
     let (writer, mut reader) = UnixStream::pair().expect("a pair of streams");
+    // The reader's reads are bounded, so a writer that sent no byte leaves it no read to stay in: every schedule ends with a verdict.
+    let bounded = reader.set_read_timeout(Some(Duration::from_millis(50)));
+    bounded.expect("a read that waits no longer than its bound");
     let written = AtomicBool::new(false);
     thread::scope(|scope| {
         let taken = scope.spawn(|| {
             let (began, mut taken, mut part) = (Instant::now(), 0, [0; 1024]);
             while !written.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(5) {
                 match reader.read(&mut part) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break,
                     Ok(count) => taken += count,
+                    // A read that met no byte inside its bound looks at the writer's end again.
+                    Err(_) => {}
                 }
                 thread::sleep(Duration::from_millis(20));
             }
@@ -1120,7 +1128,10 @@ fn a_word_whose_connect_finds_the_queue_full_ends_at_its_bound() {
     let listener = listening(&held(&state)).expect("the socket binds");
     // SAFETY: `listener` keeps the socket's descriptor open through the call, which takes integers alone.
     assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
-    let _queued = UnixStream::connect(state.join(SOCKET)).expect("the queue's one place");
+    // The queue's one connection goes through the held directory, so its path fits a socket address whatever the scratch root's length.
+    let through = held(&state);
+    let queued = UnixStream::connect(through.anchored().join(SOCKET));
+    let _queued = queued.expect("the queue's one place");
     let (refused, waited) = thread::scope(|scope| {
         let asking = scope.spawn(|| {
             let began = Instant::now();

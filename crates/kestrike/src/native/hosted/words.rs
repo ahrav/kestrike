@@ -10,10 +10,10 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{BufReader, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -463,19 +463,19 @@ impl Service {
             }
             Ask::Get { seed, limit } => {
                 let deadline_us = deadline(handle, limit);
-                let objects: Vec<Object> = Object::fill(seed)
-                    .into_iter()
-                    .chain(self.published.iter().copied())
-                    .collect();
+                // The walk copies no object: its length is the two sets' lengths, and it takes each object as the chain gives it.
+                let fill = Object::fill(seed);
+                let count = fill.len() + self.published.len();
+                let objects = fill.iter().chain(self.published.iter());
                 // A step ends at its deadline: a read at or behind it is not started, and a walk the deadline cut fails the step, whatever the reads it made read.
                 let started = |object: &Object| {
                     (handle.now_us() < deadline_us).then(|| read(handle, *object, deadline_us))
                 };
-                let reads: Vec<_> = objects.iter().map_while(started).collect();
+                let reads: Vec<_> = objects.map_while(started).collect();
                 let text = joined(reads.iter().map(|(_, fact, _)| fact.clone()));
                 let us = joined(reads.iter().map(|(.., us)| us.to_string()));
                 self.facts.insert("get", text.clone());
-                let whole = reads.len() == objects.len();
+                let whole = reads.len() == count;
                 let passed = whole && reads.iter().all(|(exact, ..)| *exact);
                 reply(
                     passed,
@@ -726,7 +726,7 @@ pub(crate) fn listening(state: &HeldDirectory) -> std::io::Result<UnixListener> 
     placed
 }
 
-/// Removes what an earlier start left of its staging directory in the state directory `state`: a directory at [`STAGING`] that an owner `trusted` admits owns, that neither its group nor others can write, and that holds nothing or one socket named [`SOCKET`]. Any other entry at that name is not a start's: it is read with no link followed, and the start is refused with the entry and what it holds as they stand.
+/// Removes what an earlier start left of its staging directory in the state directory `state`: a directory at [`STAGING`] that an owner `trusted` admits owns, that neither its group nor others can write, that stands on the state directory's own mount, and that holds nothing or one socket named [`SOCKET`] that an owner `trusted` admits owns. Any other entry at that name is not a start's: it is read with no link followed, and the start is refused with the entry and what it holds as they stand.
 ///
 /// # Errors
 ///
@@ -744,9 +744,15 @@ pub(super) fn unstaged(state: &HeldDirectory, trusted: Trusted) -> Result<(), St
         return Err(refused());
     }
     let staging = state.subdirectory(name).map_err(unread)?;
+    // What a start left stands on the state directory's own mount, and its one socket is one that the rule's owner owns.
+    let listed = staging.readable().map_err(unread)?;
+    if !state.shares_mount(&listed).map_err(unread)? {
+        return Err(refused());
+    }
     let bound = |name: &OsString| {
         let entry = staging.link_metadata(name);
-        name == socket && entry.is_ok_and(|entry| entry.file_type().is_socket())
+        let left = |entry: Metadata| entry.file_type().is_socket() && trusted.admits(entry.uid());
+        name == socket && entry.is_ok_and(left)
     };
     match staging.names().map_err(unread)?.as_slice() {
         [] => {}
@@ -930,7 +936,7 @@ pub(crate) fn passed(reply: &str) -> Option<&str> {
 
 /// `check requests`: holds the facts of `status`, a served start's reply to `status`, to the facts this call derives from its own words, and returns the reason code of the first that was not read or does not hold, `check:` with the fact's name, or `None` where all hold. THE SEED GIVES EVERY BYTE: the bytes and the digests of the expected readings are formed here, from `seed` and `cycle` alone. Which puts the start made is the status's own word: the check takes the set of puts from the put fact, holds each to the generation this seed and cycle give, their sum, and asks a read of each.
 ///
-/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key given once; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these; `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
+/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key, not empty, given once; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these; `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
 pub(crate) fn check(
     status: Option<&str>,
     seed: u32,
@@ -941,12 +947,12 @@ pub(crate) fn check(
         return Some("check:status");
     };
     let mut facts = BTreeMap::new();
-    // The pairs stand behind `ok`, each behind one space. A word that is no pair, and a key given twice, make the status one this check does not read.
+    // The pairs stand behind `ok`, each behind one space. A word that is no pair, a pair with no key, and a key given twice, make the status one this check does not read.
     for pair in pairs.split(' ').skip(1) {
         let Some((key, value)) = pair.split_once('=') else {
             return Some("check:status");
         };
-        if facts.insert(key, value).is_some() {
+        if key.is_empty() || facts.insert(key, value).is_some() {
             return Some("check:status");
         }
     }
