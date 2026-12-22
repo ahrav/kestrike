@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use super::{FILES, RULE, Refused, named, named_output, read, unnamed, unnamed_outputs};
+use super::{FILES, RULE, Refused, named, named_output, read, tree_word, unnamed, unnamed_outputs};
 use crate::paths::tests::Scratch;
 use crate::red_green::evidence::tests::mkfifo;
 use crate::tools::json_field::document::Stop;
@@ -201,6 +201,62 @@ fn the_answer_is_each_output_that_no_record_names_in_byte_order() {
     );
 }
 
+#[test]
+fn a_directory_short_of_a_file_is_answered_where_no_record_names_it_and_refused_where_one_does() {
+    for kept in 0..FILES.len() {
+        let tree = tree("outputs-short");
+        for name in [UNNAMED, OTHER] {
+            for file in &FILES[kept..] {
+                fs::remove_file(tree.generated.join("outputs").join(name).join(file)).unwrap();
+            }
+        }
+        assert_eq!(
+            refusal(tree.answer()),
+            other_entries(&tree, OTHER),
+            "a named output of {kept} files"
+        );
+        fs::remove_file(tree.generated.join("installs/.hidden")).unwrap();
+        assert_eq!(
+            tree.answer(),
+            Ok(format!("{UNNAMED}\n{OTHER}\n")),
+            "two unnamed directories of {kept} files"
+        );
+    }
+}
+
+#[test]
+fn tree_takes_three_directories_and_refuses_a_link_a_file_and_an_absent_one_by_its_name() {
+    let made = tree("outputs-tree");
+    let generated = &made.generated;
+    assert_eq!(tree_word(generated.as_os_str()), Ok(String::new()));
+    let elsewhere = generated.with_file_name("elsewhere");
+    for name in ["installs", "outputs"] {
+        let directory = generated.join(name);
+        let no_directory = format!("{} is no directory", directory.display());
+        fs::rename(&directory, &elsewhere).unwrap();
+        let reason = refusal(tree_word(generated.as_os_str()));
+        let head = format!("{} cannot be listed: ", directory.display());
+        assert!(reason.starts_with(&head), "an absent {name}: {reason}");
+        symlink(&elsewhere, &directory).unwrap();
+        let linked = refusal(tree_word(generated.as_os_str()));
+        assert_eq!(linked, no_directory, "a linked {name}");
+        fs::remove_file(&directory).unwrap();
+        fs::write(&directory, "").unwrap();
+        let file = refusal(tree_word(generated.as_os_str()));
+        assert_eq!(file, no_directory, "a file at {name}");
+        fs::remove_file(&directory).unwrap();
+        fs::rename(&elsewhere, &directory).unwrap();
+    }
+    let linked = generated.with_file_name("linked");
+    symlink(generated, &linked).unwrap();
+    assert_eq!(
+        refusal(tree_word(linked.as_os_str())),
+        format!("{} is no directory", linked.display())
+    );
+    assert_eq!(tree_word(generated.as_os_str()), Ok(String::new()));
+    assert_eq!(made.answer(), Ok(format!("{UNNAMED}\n")));
+}
+
 type Planted = fn(&Tree) -> String;
 
 fn irregular(tree: &Tree, name: &str) -> String {
@@ -214,8 +270,8 @@ fn irregular(tree: &Tree, name: &str) -> String {
 fn no_output(tree: &Tree, name: &str) -> String {
     let entry = tree.generated.join("outputs").join(name);
     format!(
-        "the entry {} is no output, so every output stays: an output is a directory of the file \
-         system of {}, named by 16 lowercase hexadecimal digits",
+        "the entry {} is no output, so every output stays: an output is a directory of the mount \
+         of {}, named by 16 lowercase hexadecimal digits",
         entry.display(),
         tree.generated.join("outputs").display()
     )

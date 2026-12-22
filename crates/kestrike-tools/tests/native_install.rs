@@ -158,6 +158,8 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["cleared", "true"],
         &["cleared", "true", "--"],
         &["scratch", "/a"],
+        &["tree"],
+        &["tree", "/a", "/b"],
         &["named-output"],
         &["named-output", "/a", "/b"],
         &["unnamed-outputs"],
@@ -900,4 +902,88 @@ fn prefix_refuses_a_spelling_through_a_procfs_under_another_mount_point() {
         );
     }
     assert!(fs::read_dir(&empty).unwrap().next().is_none());
+}
+
+fn planted_output(outputs: &Path, name: &str) -> PathBuf {
+    let output = outputs.join(name);
+    fs::create_dir_all(&output).unwrap();
+    for file in ["bindings.rs", "layout.inc", "layout_table.rs"] {
+        fs::write(output.join(file), file).unwrap();
+    }
+    output
+}
+
+#[test]
+fn tree_and_the_sweep_s_word_refuse_a_bind_mount_of_the_tree_s_own_file_system() {
+    let case = Case::new();
+    let generated = case.0.join("generated");
+    let (installs, outputs) = (generated.join("installs"), generated.join("outputs"));
+    fs::create_dir_all(&installs).unwrap();
+    let (named, unnamed) = ("0123456789abcdef", "00000000000000aa");
+    let record = installs.join("own");
+    fs::write(&record, format!("Output: {named}\n")).unwrap();
+    planted_output(&outputs, named);
+    let mounted = planted_output(&outputs, unnamed);
+    let aside = planted_output(&case.0, "aside");
+    let script = "mount --bind \"$1\" \"$2\" || exit 77; binary=$3 top=$4; shift 4; \
+                  exec \"$binary\" \"$top\" native-install \"$@\"";
+    let under = |over: &Path, words: &[&OsStr]| {
+        let mut command = Command::new("unshare");
+        command
+            .args([
+                "--user",
+                "--map-root-user",
+                "--mount",
+                "sh",
+                "-c",
+                script,
+                "sh",
+            ])
+            .args([&aside, over, Path::new(BINARY), top()])
+            .args(words)
+            .stdin(Stdio::null());
+        let output = bounded(command, LIMIT);
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    let tree = [OsStr::new("tree"), generated.as_os_str()];
+    let sweep = [
+        OsStr::new("unnamed-outputs"),
+        generated.as_os_str(),
+        record.as_os_str(),
+    ];
+    assert_eq!(ran(&tree), (Some(0), String::new(), String::new()));
+    assert_eq!(
+        ran(&sweep),
+        (Some(0), format!("{unnamed}\n"), String::new())
+    );
+    let another = format!(
+        "native-install: {} stands on another mount than {}\n",
+        outputs.display(),
+        generated.display()
+    );
+    let no_output = format!(
+        "native-install: the entry {} is no output, so every output stays: an output is a \
+         directory of the mount of {}, named by 16 lowercase hexadecimal digits\n",
+        mounted.display(),
+        outputs.display()
+    );
+    for (over, words, line) in [
+        (&outputs, &tree[..], &another),
+        (&mounted, &sweep[..], &no_output),
+    ] {
+        let (code, stdout, stderr) = under(over, words);
+        if code == Some(77) || stderr.starts_with("unshare: ") {
+            eprintln!("skipped: this user binds no directory in a namespace of its own: {stderr}");
+            return;
+        }
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (Some(1), "", line.as_str()),
+            "{words:?}"
+        );
+    }
 }

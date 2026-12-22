@@ -143,9 +143,18 @@ fn read(found: &libc::statx) -> io::Result<Seen> {
 
 /// `view` follows links in `path`.
 fn view(path: &Path) -> io::Result<Seen> {
+    seen(path, 0)
+}
+
+/// If the final component of `path` is a symlink, `entry` reads the symlink's own metadata.
+pub(super) fn entry(path: &Path) -> io::Result<Seen> {
+    seen(path, libc::AT_SYMLINK_NOFOLLOW)
+}
+
+fn seen(path: &Path, flags: libc::c_int) -> io::Result<Seen> {
     let name = CString::new(path.as_os_str().as_bytes())?;
     let mask = libc::STATX_INO | libc::STATX_MNT_ID | libc::STATX_UID | libc::STATX_MODE;
-    read(&statx(libc::AT_FDCWD, Some(&name), 0, mask)?)
+    read(&statx(libc::AT_FDCWD, Some(&name), flags, mask)?)
 }
 
 /// `canonicalize` resolves link text, but the kernel follows `/proc/<pid>/root` into the named

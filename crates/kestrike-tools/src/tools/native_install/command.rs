@@ -8,7 +8,7 @@ use super::NAME;
 use super::apply::applied;
 use super::cleared::cleared;
 use super::digest::answered;
-use super::outputs::{named_output, unnamed_outputs};
+use super::outputs::{named_output, tree_word, unnamed_outputs};
 use super::prefix::{identity, judged};
 use super::register::arm_part;
 use super::scratch::scratch;
@@ -26,6 +26,7 @@ usage: native-install apply ROOT COPY TREE
        native-install patches ROOT
        native-install prefix PREFIX
        native-install scratch
+       native-install tree GENERATED
        native-install unnamed-outputs GENERATED RECORD";
 
 /// # Errors
@@ -53,6 +54,7 @@ pub fn answer(args: &[OsString]) -> Result<String, Stop> {
         ("patches", [root]) => patches(root),
         ("prefix", [prefix]) => judged(prefix),
         ("scratch", []) => scratch(),
+        ("tree", [generated]) => tree_word(generated),
         ("unnamed-outputs", [generated, record]) => unnamed_outputs(generated, record),
         _ => Err(Stop::exit(2, USAGE)),
     }

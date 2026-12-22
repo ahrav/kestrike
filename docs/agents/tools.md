@@ -3927,6 +3927,7 @@ bash scripts/tool.sh native-install named-output RECORD
 bash scripts/tool.sh native-install patches ROOT
 bash scripts/tool.sh native-install prefix PREFIX
 bash scripts/tool.sh native-install scratch
+bash scripts/tool.sh native-install tree GENERATED
 bash scripts/tool.sh native-install unnamed-outputs GENERATED RECORD
 ```
 
@@ -4099,7 +4100,8 @@ no install record of `GENERATED/installs` names, one a line in the byte order of
 scripts write, and at any other tree it exits 1 with one line that names the entry, so the sweep
 removes nothing:
 
-- `installs` and `outputs` are directories and no links.
+- GENERATED, `installs` and `outputs` are directories and no links, on one device and one
+  mount: the form the word `tree` holds.
 - Each entry of `installs`, a dot name among them, is a regular file and no link. The word opens
   it once, without a wait at a FIFO, and reads its type and its bytes from that descriptor. It
   holds one line that opens with `Output: `, with 16 lowercase hexadecimal digits behind it, and
@@ -4107,10 +4109,14 @@ removes nothing:
   bytes: an empty second `Output: ` line and a NUL among the digits are refusals.
 - RECORD, the record the run renamed, is one of the entries. A listing that fails or lacks it,
   an empty one among them, is a refusal.
-- Each entry of `outputs` is a directory and no link, on the file system of `outputs`, under a
-  name of 16 lowercase hexadecimal digits, and holds `bindings.rs`, `layout.inc` and
-  `layout_table.rs` as regular files and nothing else.
-- Each output that a record names stands in `outputs`.
+- Each entry of `outputs` is a directory and no link, on the device and the mount of `outputs`,
+  under a name of 16 lowercase hexadecimal digits, and holds regular files named `bindings.rs`,
+  `layout.inc` or `layout_table.rs` and nothing else.
+- Each output that a record names stands in `outputs` and holds all three files.
+
+A directory that no record names is in the answer with two, one or none of the three files as
+well: a removal that stopped between two files leaves such a directory, and the next sweep
+removes it.
 
 The refusals read
 `native-install: the install record ENTRY is no regular file, so every output stays`,
@@ -4119,12 +4125,22 @@ The refusals read
 `native-install: DIRECTORY cannot be listed, so every output stays: <error>`,
 `native-install: DIRECTORY lists no install record RECORD, so every output stays`,
 `native-install: DIRECTORY is no directory, so every output stays`,
-`native-install: the entry ENTRY is no output, so every output stays: an output is a directory of the file system of DIRECTORY, named by 16 lowercase hexadecimal digits`,
+`native-install: DIRECTORY stands on another mount than GENERATED, so every output stays`,
+`native-install: the entry ENTRY is no output, so every output stays: an output is a directory of the mount of DIRECTORY, named by 16 lowercase hexadecimal digits`,
 `native-install: the output ENTRY holds other entries than the regular files bindings.rs, layout.inc, layout_table.rs, so every output stays` and
 `native-install: the install record ENTRY names the output NAME, which DIRECTORY lacks, so every output stays`.
 The rule reads the tree by its names behind the records' open, so an entry of `outputs`
 exchanged between the word's read and the script's removal is outside it; the lock orders the
-programs that take it.
+programs that take it. The word reads the mount of an entry from the kernel's `statx`, as the
+word `prefix` does, and compares devices alone where the kernel reports no mount: a bind mount
+of the tree's own file system at `outputs` or at an entry of it is a refusal.
+
+`tree GENERATED` prints nothing and exits 0 where GENERATED, `GENERATED/installs` and
+`GENERATED/outputs` are directories and no links, on one device and one mount. Otherwise it
+exits 1 with `native-install: DIRECTORY is no directory`,
+`native-install: DIRECTORY stands on another mount than GENERATED` or
+`native-install: DIRECTORY cannot be listed: <error>`, the last for a directory that does not
+stand or cannot be looked up. `unnamed-outputs` holds the same rule by the same function.
 
 `named-output RECORD` prints the name that one record names by the same parse and exits 1 with
 ``native-install: RECORD is no install record: a record holds one `Output: ` line of 16 lowercase hexadecimal digits and a carriage return only before a line feed``
