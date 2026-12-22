@@ -6,7 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1950,21 +1950,11 @@ fn closed(
     close: fn(File) -> io::Result<()>,
     line: &str,
 ) -> (u8, Vec<String>, (Duration, Duration), String) {
-    written(command, Kernel::REAL.ended, close, line)
-}
-
-fn written(
-    command: &[&str],
-    ended: fn(&File, ExitStatus) -> io::Result<()>,
-    close: fn(File) -> io::Result<()>,
-    line: &str,
-) -> (u8, Vec<String>, (Duration, Duration), String) {
     let scratch = Scratch::new("lane-supervise");
     let end = scratch.0.join("end");
     let (lines, spans) = (RefCell::new(Vec::new()), Spans::new());
     let kernel = Kernel {
         held: &|pid| spans.held(pid),
-        ended,
         close,
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
@@ -2070,24 +2060,80 @@ const ABSENT: &str = "/kestrike-absent/program";
 
 const PART: Duration = Duration::from_secs(3);
 
-/// The write and the close each sleep `PART`, which is less than `BOUND`, and together they sleep
-/// more than `BOUND`. The write and close share one deadline.
+/// The scripted clock of the combined case reads `PACE` microseconds past its origin.
+static PACE: AtomicU64 = AtomicU64::new(0);
+
+/// `STAGE` tracks the writer: 0 before the write signals, 1 during the write's delay, 2 before
+/// the file drops, and 3 after it drops.
+static STAGE: AtomicU8 = AtomicU8::new(0);
+
+/// `paced` returns once the scripted clock reads `time` past its origin, or at `HANG` on the
+/// real clock.
+fn paced(time: Duration) {
+    let began = Instant::now();
+    while Duration::from_micros(PACE.load(Ordering::SeqCst)) < time && began.elapsed() < HANG {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The write targets `PART` and the close targets twice `PART` on the scripted clock, so `BOUND`
+/// falls between the two. `pause` advances that clock when it observes a nonzero `STAGE` or
+/// `HANG` has elapsed since `origin`. If the clock reaches the sampled nonzero stage's target,
+/// `pause` waits up to `HANG` for `STAGE` to change. The wait for the two calls ends at `BOUND`
+/// on the scripted clock with `STAGE` still 2: the write and close share one deadline.
 #[test]
 fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unread_exit() {
-    let (code, lines, spans, end) = written(
-        &["sh", "-c", "exit 5"],
-        |file, status| {
+    let scratch = Scratch::new("lane-supervise");
+    let end = scratch.0.join("end");
+    let (lines, origin) = (RefCell::new(Vec::new()), Instant::now());
+    let now = || origin + Duration::from_micros(PACE.load(Ordering::SeqCst));
+    let pause = |time: Duration| {
+        let stage = STAGE.load(Ordering::SeqCst);
+        if stage == 0 && origin.elapsed() < HANG {
+            return (Kernel::REAL.pause)(time);
+        }
+        let step = u64::try_from(time.as_micros()).expect("a pause fits 64 bits");
+        let read = Duration::from_micros(PACE.fetch_add(step, Ordering::SeqCst) + step);
+        let began = Instant::now();
+        while stage > 0
+            && read >= PART * u32::from(stage)
+            && STAGE.load(Ordering::SeqCst) == stage
+            && began.elapsed() < HANG
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    };
+    let kernel = Kernel {
+        pause: &pause,
+        ended: |file, status| {
             let wrote = stated(file, status);
-            thread::sleep(PART);
+            STAGE.store(1, Ordering::SeqCst);
+            paced(PART);
+            STAGE.store(2, Ordering::SeqCst);
             wrote
         },
-        |file| {
-            thread::sleep(PART);
+        close: |file| {
+            paced(PART + PART);
             drop(file);
+            STAGE.store(3, Ordering::SeqCst);
             Ok(())
         },
-        "exit 5\n",
-    );
+        now: &now,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&["sh", "-c", "exit 5"]);
+    let request = Request {
+        end: Some(&end),
+        stated: BOUND,
+        ..requested(Duration::from_secs(30), "30", &command)
+    };
+    let code = supervised(&request, &kernel, &Interrupt::new());
+    let ended = (PACE.load(Ordering::SeqCst), STAGE.load(Ordering::SeqCst));
+    let both = u64::try_from((PART + PART).as_micros()).expect("both parts fit 64 bits");
+    PACE.store(both, Ordering::SeqCst);
+    let lines = lines.into_inner();
     assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
     assert!(
         lines[0].starts_with("deadline: the end of sh (")
@@ -2095,8 +2141,11 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
                 .ends_with(") was not written to its end file: the call did not return within 5s"),
         "{lines:?}"
     );
-    assert!(at_the_bound(spans), "{spans:?}");
-    assert_eq!(end, "exit 5\n");
+    let bound = u64::try_from(BOUND.as_micros()).expect("the bound fits 64 bits");
+    let read = "the scripted clock and the writer's call at the end of the wait";
+    assert_eq!(ended, (bound, 2), "{read}");
+    let stated = std::fs::read_to_string(&end).expect("the end file reads");
+    assert_eq!(stated, "exit 5\n");
 }
 
 fn unclosed(lines: &[String], error: &str) -> bool {
