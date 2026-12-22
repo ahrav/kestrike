@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -194,42 +194,42 @@ the deployment runs on AArch64.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
-| Steps 7, 9 and 10's conditions | Step 7 | 539 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
-| Steps 7, 9 and 10's conditions | Step 9 | 713 | a store client that keeps its observed checkpoint presence across its own restart |
-| Steps 7, 9 and 10's conditions | Step 9 | 762 | the bound of a recovery adopted against its measured figure with its margin |
-| Steps 7, 9 and 10's conditions | Step 10 | 817 | the stated rollout of a change of the report schema |
+| Steps 7, 9 and 10's conditions | Step 7 | 550 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
+| Steps 7, 9 and 10's conditions | Step 9 | 724 | a store client that keeps its observed checkpoint presence across its own restart |
+| Steps 7, 9 and 10's conditions | Step 9 | 773 | the bound of a recovery adopted against its measured figure with its margin |
+| Steps 7, 9 and 10's conditions | Step 10 | 828 | the stated rollout of a change of the report schema |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
-| Step 11's launch records | Step 11 | 861 | the read of a host's launch record |
+| Step 11's launch records | Step 11 | 872 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables and the command that prints the sets, with their access |
-| Step 11's format sets | Step 11 | 949 | the read of a release's listed sets and of a build's declared set |
+| Step 11's format sets | Step 11 | 960 | the read of a release's listed sets and of a build's declared set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
-| Step 11's reconciler builds | Step 11 | 864 | the read of each zone's reconciler build and the set it declares |
-| Step 11's reconciler builds | Step 11 | 918 | the read of the reconciler's running build, its executables and their sets |
-| Step 11's gate and controller evidence | Step 11 | 981 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1008 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1035 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1043 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1045 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1052 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 994 | the read that binds a deployed build's digest to its source revision |
-| Step 11's executables | Step 11 | 935 | the reads of the status schema an executable seals ahead of its start and of the evaluator's readers |
-| Step 11's descriptor reads | Step 11 | 1056 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1137 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1274 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's reconciler builds | Step 11 | 875 | the read of each zone's reconciler build and the set it declares |
+| Step 11's reconciler builds | Step 11 | 929 | the read of the reconciler's running build, its executables and their sets |
+| Step 11's gate and controller evidence | Step 11 | 992 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1019 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1046 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1054 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1056 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1063 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1005 | the read that binds a deployed build's digest to its source revision |
+| Step 11's executables | Step 11 | 946 | the reads of the status schema an executable seals ahead of its start and of the evaluator's readers |
+| Step 11's descriptor reads | Step 11 | 1067 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1148 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 1285 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.3 to 12.9) |
-| Step 12's clock contract | Step 12 | 1267 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1268 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1289 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1302 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1316 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1232 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's clock contract | Step 12 | 1278 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1279 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1300 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1313 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1327 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1243 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1328 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1333 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1347 | a reader that trusts a reading on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1368 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1378 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1339 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1344 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1358 | a reader that trusts a reading on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1379 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1389 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -435,7 +435,14 @@ the deployment runs on AArch64.
   version tells no such reader apart. Confirm that the evaluator the deployment runs loads the catalog the change
   ships, fires `owner-stalled` on the row's control, a served count that stays flat for six consecutive reports
   of one tenure behind a baseline report, and stays silent on its clean twin, where the count rises on the
-  report that would fill the six. A sealed refusal is not yet a ticket of `fresh-refused`: the row fires on
+  report that would fill the six. `shard-blocked` and `store-unread` state `again`, a member that a reader of
+  the row shape as it stood before it does not hold, and the version tells no such reader apart either. Confirm
+  that the evaluator build the deployment runs, with the catalog bytes the change ships, fires `shard-blocked`
+  once over three statuses that count a blocked shard, 29 that count none and three that count one, and twice
+  over a second history, from a fresh state, where 30 that count none stand between the two runs of three. The
+  statuses that count none read their store (`zones.flags.store` true), since the row's guard holds a zero
+  whose store read was incomplete. The row's control pair does not show this: it fires once under either rule.
+  A sealed refusal is not yet a ticket of `fresh-refused`: the row fires on
   three consecutive reports of the refusal, and a build that seals a refusal on each failed attempt and puts a
   report that reads the next attempt in flight, or one that omits the entry, between them ends the run of three
   each time, so its retry loop opens no ticket. So credit `fresh-refused` for the build and the configuration
@@ -451,7 +458,8 @@ the deployment runs on AArch64.
   tenure, and the operator file's `{stall_window}` states that window for the zone as six times its configured
   `report_period_us`. Each zone's `silent_periods` reads 6, and its `report_period_us` is longer than `STALE_US`.
   The alarm evaluator the deployment runs loads the catalog the change ships, and it fires `owner-stalled` on
-  the row's control and stays silent on its clean twin, or a named monitor reads the stalled owner. A fresh
+  the row's control and stays silent on its clean twin, or a named monitor reads the stalled owner. It fires
+  `shard-blocked` once over the history with 29 clear statuses and twice over the one with 30. A fresh
   acquisition that refuses and reruns at `E = 0`, kept refusing across the run of three of `fresh-refused` at
   the zone's configured `report_period_us`, opens that row's ticket through the publisher and the sealer of the
   build each owner host runs behind the change and through that evaluator, or a named monitor is shown to open
@@ -471,7 +479,9 @@ the deployment runs on AArch64.
   That evaluator loads the catalog and raises nothing on the row's control, as a reader that skips a condition
   it does not hold does, or fires on its clean twin: the row does not read the stalled owner there as the
   catalog states it, and the gate stays closed until that evaluator fires the row on its control and stays
-  silent on its clean twin, or a named monitor reads the state. The retry loop of a fresh acquisition that keeps
+  silent on its clean twin, or a named monitor reads the state. That evaluator fires `shard-blocked` twice over
+  the history with 29 clear statuses, as a reader that skips `again` does, or once over the one with 30: the
+  gate stays closed until that evaluator fires the row as the catalog states it. The retry loop of a fresh acquisition that keeps
   refusing at `E = 0` opens no ticket of `fresh-refused` through the build each owner host runs behind the
   change and that evaluator: the row has no credit there, and the gate stays closed until that loop opens the
   row's ticket there or a named monitor is shown to open the procedure for that loop.
@@ -486,6 +496,7 @@ the deployment runs on AArch64.
   sealed refusal and copied fixture entries give no credit for the row;
   the build of the alarm evaluator the deployment runs, with the SHA-256 of the catalog it loaded, its firing of
   `owner-stalled` on the row's control and its silence on the clean twin;
+  its firings of `shard-blocked` over the two histories of the `again` check, each with the status it fired on;
   the publishers read for an entry of `unsupported` in phase `starting`, `standby` or `closing`, with what each
   can publish; the stall row's window with its basis as the Action states it: six reports, an assumed number
   ruled in the owner's place, with no measured span; and for each zone its `silent_periods` and
