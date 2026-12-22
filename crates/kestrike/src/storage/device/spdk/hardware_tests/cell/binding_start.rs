@@ -280,6 +280,10 @@ pub(crate) fn run_written(slot: u32, unit: u32, count: u32) -> crate::storage::U
     crate::storage::UnitDone::Written { slot, unit }
 }
 
+pub(crate) fn payload_written(report: &crate::storage::VolumeReport) -> (u64, u64) {
+    (report.writes_submitted, report.writes_submitted)
+}
+
 macro_rules! forward_single_reach {
     () => {};
 }
