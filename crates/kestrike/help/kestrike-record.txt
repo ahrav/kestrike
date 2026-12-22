@@ -13,11 +13,11 @@ the store writes it, each number in decimal with no leading zero:
 
 Standard input holds the bytes of the item's val, the record's encoding, at
 most 409600 bytes, the store's item limit. The command reads no store, no
-file and no credential, and it waits on no keyboard: where standard input is
-a terminal it exits 2 at once, since a terminal holds no value. In bash, a
-strongly consistent read of the store,
-under the operator file's store-read profile, Region and table, gives the
-item's ver, val and wid from one reply, as in the commands below. Enter the
+file and no credential. Given a key, it waits on no keyboard: where standard
+input is a terminal it exits 2 at once, since a terminal holds no value. In
+bash, a strongly consistent read of the store, under the operator file's
+store-read profile, Region and table, gives the item's ver, val and wid from
+one reply, as in the commands below. Enter the
 commands whole, then type or paste the key, as shard#7, on one line where
 they wait. The commands read the key in their own subshell, into a name they
 unset there first, as a name reference and then as a variable, so no value,

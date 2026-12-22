@@ -3,7 +3,7 @@
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
@@ -1071,22 +1071,27 @@ fn terminal() -> (OwnedFd, OwnedFd) {
     unsafe { (OwnedFd::from_raw_fd(controller), OwnedFd::from_raw_fd(end)) }
 }
 
-/// The terminal's keyboard holds a line and an end of input before the command starts, so a command that read
-/// its terminal would end on those bytes with status 1 and the refusal of a value of 2 bytes. The command reads
-/// none of them: it ends with status 2 and names the terminal.
+/// The terminal's keyboard holds a line and an end of input before the command starts. A command that read its
+/// terminal would take that line: one that judged what it read would end with status 1 on a value of 2 bytes,
+/// and one that read first and named the terminal afterwards would leave the keyboard's next line as the
+/// terminal's first. The command ends with status 2, names the terminal and leaves the line unread.
 #[test]
 fn a_terminal_as_standard_input_exits_2_with_the_usage_and_no_byte_read() {
     let (controller, end) = terminal();
     let mut keyboard = File::from(controller);
+    let mut unread = File::from(end.try_clone().unwrap());
     keyboard.write_all(b"x\n\x04").unwrap();
     let output = command(&["shard#7"]).stdin(end).output().unwrap();
-    drop(keyboard);
     assert_usage("a terminal as standard input", &output);
     let stderr = text(&output.stderr);
     assert!(
         stderr.starts_with("kestrike-record: standard input is a terminal, "),
         "{stderr}"
     );
+    keyboard.write_all(b"y\n").unwrap();
+    let mut line = [0; 8];
+    let read = unread.read(&mut line).unwrap();
+    assert_eq!(&line[..read], b"x\n", "the command read its terminal");
 }
 
 /// A test's own directory under the scratch base. `Scratch` attempts to remove it on normal return and during
