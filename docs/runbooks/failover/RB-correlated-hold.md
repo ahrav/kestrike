@@ -60,7 +60,8 @@ pending receipt step 2 admits, does not wait for it.
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`
   and
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`.
-  Join the two listings by volume id and classify each volume as `volume_health` does
+  Join them by volume id with the form of
+  [joining the zone's two volume listings](README.md#joining-the-zones-two-volume-listings) and classify each volume as `volume_health` does
   (`failover/zone_loop/evidence.rs`). Status checks `insufficient-data`, or a volume the status listing leaves out,
   read no value whatever the state, and end an `error` run. Among the volumes with a value, state `error`,
   `creating`, `deleting` or `deleted`, or status checks `warning` or `impaired`, read impaired, and state `error`

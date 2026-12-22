@@ -609,6 +609,46 @@ with the refusal's line, read 1 for the segment and read 2 for the marker device
 as blocked with it, since the run reports none.
 The text of the module `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states these lines and statuses.
 
+### Joining the zone's two volume listings
+
+A step that judges the zone's volumes reads two listings: `describe-volumes` gives each volume's state, and
+`describe-volume-status` its status checks. The form below makes both listings under the zone filter, in bash,
+and prints one line a volume: the volume's id, its state and its status, with a tab between them, in the byte
+order of the ids.
+
+```bash
+(
+  umask 077; dir=$(mktemp -d) && cd "$dir" || { echo 'listing failed'; exit 2; }
+  echo "listings: $dir" >&2
+  aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} \
+      --filters Name=availability-zone,Values={zone_name} \
+      --query 'Volumes[].[VolumeId, State]' --output text > volumes &&
+    aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} \
+      --filters Name=availability-zone,Values={zone_name} \
+      --query 'VolumeStatuses[].[VolumeId, VolumeStatus.Status]' --output text > statuses &&
+    LC_ALL=C sort volumes > volumes.sorted && LC_ALL=C sort statuses > statuses.sorted ||
+    { echo 'listing failed'; exit 2; }
+  LC_ALL=C join -t $'\t' -a 1 -e none -o 0,1.2,2.2 volumes.sorted statuses.sorted
+)
+```
+
+Enter the form whole and add no option to it: `--query` prints the rows alone, so a listing that an added
+`--max-items` cut carries no mark of the cut. The form works in a new directory that `mktemp -d` makes and
+names it on standard error; the two listings and their sorted copies stay there for the step's evidence. A
+volume that the status listing leaves out prints `none` in the place of its status, and a step reads `none`
+as it reads `insufficient-data`: the volume has no health value. A status row for a volume that the first
+listing lacks prints no line. `listing failed`, with exit status 2, means that the directory, a listing or a
+sort failed, which the message on standard error names: the step then holds no joined listing and takes its
+path for a listing that fails. The two sorts and the join run under `LC_ALL=C`, written ahead of each
+command, so the three agree on one byte order whatever locale the shell holds.
+
+The form ran 5 times against a stand-in endpoint, a local server that answers the two EC2 actions with fixed
+replies, under AWS CLI 2.38.0, bash 5.2 and GNU coreutils 8.32 on an aarch64 host. The replies held four
+volumes on two pages, in another order than their ids', with a status row for three of them and a status row
+for a fifth volume. Each run printed the same four lines in id order, with `none` for the volume that had no
+status row, and exited 0. One further run for each listing, answered with an error, printed `listing failed`
+and exited 2. The form has not run against EC2.
+
 ## Parameters
 
 Every name in braces is a parameter, resolved from the operator file outside
