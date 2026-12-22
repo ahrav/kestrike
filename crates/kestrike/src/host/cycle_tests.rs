@@ -2,15 +2,43 @@
 //! unavailable carries a tally that ends the cycle, and no other outcome of a request does.
 
 use super::CycleEnd;
-use crate::failover::records::{CoveragePage, ShardRecord};
+use crate::failover::loss::Receipt;
+use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::standbys::{Census, Zone};
 use crate::host::Exit;
-use crate::storage::store::sim::Arm;
-use crate::storage::store::tally_tests::totals;
-use crate::storage::store::{Key, Refusal, StoreError, Tallied, Tally};
+use crate::net::ownership::Shard;
+use crate::storage::store::sim::{Arm, MemLog, Shared};
+use crate::storage::store::tally_tests::{nonzero, totals};
+use crate::storage::store::{
+    Client, Key, RecordClass, Refusal, StoreError, Tallied, Tally, Tracked,
+};
 use crate::storage::store_tests::{UNKNOWN, client, seeded, shard};
+
+/// Fails `count` reads of `key` as unavailable through `owner` and returns what its tally gained over them:
+/// that count under the key's record class and nothing else.
+#[track_caller]
+fn unavailable<R: Tracked>(
+    owner: &mut Client<Shared, MemLog>,
+    store: &Shared,
+    key: Key,
+    count: u64,
+) -> Tally {
+    let before = owner.outcomes();
+    for _ in 0..count {
+        store.schedule(Arm::Unavailable);
+        let failed = owner.read::<R>(key).map(drop);
+        assert_eq!(failed, Err(StoreError::Unavailable), "{key:?}");
+    }
+    let gained = owner.outcomes().since(&before);
+    let cell = (RecordClass::of(&key), Tallied::Unavailable, count);
+    assert_eq!(nonzero(gained), [cell]);
+    gained
+}
 
 /// A bump whose outcome is unknown, under a timeout and under a failure reply, each in the arm that commits
 /// and in the arm that does not, ends the cycle as unknown, read from the client's own tally behind the call.
+/// A page create that ends unknown ends it the same way from a tally that counts under the page class alone,
+/// at a count of one and of two.
 #[test]
 fn a_write_of_unknown_outcome_ends_the_cycle_as_unknown() {
     for arm in UNKNOWN {
@@ -26,23 +54,38 @@ fn a_write_of_unknown_outcome_ends_the_cycle_as_unknown() {
             "{arm:?}"
         );
     }
+    let store = seeded();
+    let mut owner = client(&store);
+    let page = Key::Page(Shard::new(shard().get() + 1).unwrap(), 0);
+    for count in [1, 2] {
+        store.schedule(Arm::Timeout { commit: false });
+        let created = owner.create(page, CoveragePage::default()).map(drop);
+        assert_eq!(created, Err(StoreError::Unknown));
+        let cell = (RecordClass::Page, Tallied::Unknown, count);
+        assert_eq!(nonzero(owner.outcomes()), [cell]);
+        assert_eq!(CycleEnd::of(&owner.outcomes()), Some(CycleEnd::Unknown));
+    }
 }
 
-/// A read the store fails as unavailable ends the cycle as unavailable, under the record class of a shard
-/// record and of a coverage page alike.
+/// A read the store fails as unavailable ends the cycle as unavailable under each record class, at a count
+/// of one and of two, each read from a gain that counts under that class alone.
 #[test]
 fn a_read_that_fails_as_unavailable_ends_the_cycle_as_unavailable() {
     let store = seeded();
     let mut owner = client(&store);
-    owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
-    store.schedule(Arm::Unavailable);
-    let failed = owner.read::<ShardRecord>(Key::Shard(shard())).map(drop);
-    assert_eq!(failed, Err(StoreError::Unavailable));
-    assert_eq!(CycleEnd::of(&owner.outcomes()), Some(CycleEnd::Unavailable));
-    let mut owner = client(&store);
-    store.schedule(Arm::Unavailable);
-    let failed = owner.read::<CoveragePage>(Key::Page(shard(), 0)).map(drop);
-    assert_eq!(failed, Err(StoreError::Unavailable));
+    let volume = Key::Volume(VolumeId::new("vol-0f").unwrap());
+    for count in [1, 2] {
+        let gains = [
+            unavailable::<ShardRecord>(&mut owner, &store, Key::Shard(shard()), count),
+            unavailable::<VolumeRecord>(&mut owner, &store, volume, count),
+            unavailable::<CoveragePage>(&mut owner, &store, Key::Page(shard(), 0), count),
+            unavailable::<Census>(&mut owner, &store, Key::Standbys(Zone(3)), count),
+            unavailable::<Receipt>(&mut owner, &store, Key::Replacement(shard()), count),
+        ];
+        for gained in gains {
+            assert_eq!(CycleEnd::of(&gained), Some(CycleEnd::Unavailable));
+        }
+    }
     assert_eq!(CycleEnd::of(&owner.outcomes()), Some(CycleEnd::Unavailable));
 }
 
@@ -81,7 +124,7 @@ fn a_committed_an_absent_and_a_refused_request_end_no_cycle() {
         other.bump(&stale).map(drop),
         Err(StoreError::Refused(Refusal::Condition))
     ));
-    let absent = Key::Shard(crate::net::ownership::Shard::new(8).unwrap());
+    let absent = Key::Shard(Shard::new(8).unwrap());
     assert_eq!(
         owner.read::<ShardRecord>(absent).map(drop),
         Err(StoreError::Absent)
@@ -92,23 +135,42 @@ fn a_committed_an_absent_and_a_refused_request_end_no_cycle() {
     }
 }
 
-/// The rule over each cell of a tally: a count of unknown outcomes or of unavailable reads ends the cycle,
-/// unknown ahead of unavailable where a tally holds both, and every other cell alone ends none. The exit an
-/// end gives a serving turn's hook is a fault that holds the end's words, a kind that asks for no park.
+/// The rule over each outcome a client tallies, its count held under the shard class: a count of unknown
+/// outcomes or of unavailable reads ends the cycle, at one, at two and at the count's limit, and every other
+/// outcome alone ends none. Unknown stands ahead of unavailable where a tally holds both, under one record
+/// class or under two. The exit an end gives a serving turn's hook is a fault that holds the end's words, a
+/// kind that asks for no park.
 #[test]
 fn each_tallied_outcome_ends_the_cycle_exactly_where_it_is_unknown_or_unavailable() {
     for (at, outcome) in Tallied::ALL.into_iter().enumerate() {
-        let mut cells = [0; Tallied::ALL.len()];
-        cells[at] = 1;
         let expected = match outcome {
             Tallied::Unknown => Some(CycleEnd::Unknown),
             Tallied::Unavailable => Some(CycleEnd::Unavailable),
             _ => None,
         };
-        assert_eq!(CycleEnd::of(&totals(cells)), expected, "{outcome:?}");
+        for count in [1, 2, u64::MAX] {
+            let mut cells = [0; Tallied::ALL.len()];
+            cells[at] = count;
+            let end = CycleEnd::of(&totals(cells));
+            assert_eq!(end, expected, "{outcome:?} at {count}");
+        }
     }
     let both = totals([1; Tallied::ALL.len()]);
     assert_eq!(CycleEnd::of(&both), Some(CycleEnd::Unknown));
+    let store = seeded();
+    let mut owner = client(&store);
+    let volume = Key::Volume(VolumeId::new("vol-0f").unwrap());
+    unavailable::<VolumeRecord>(&mut owner, &store, volume, 2);
+    store.schedule(Arm::Timeout { commit: false });
+    let page = Key::Page(Shard::new(shard().get() + 1).unwrap(), 0);
+    let created = owner.create(page, CoveragePage::default()).map(drop);
+    assert_eq!(created, Err(StoreError::Unknown));
+    let cells = [
+        (RecordClass::Volume, Tallied::Unavailable, 2),
+        (RecordClass::Page, Tallied::Unknown, 1),
+    ];
+    assert_eq!(nonzero(owner.outcomes()), cells);
+    assert_eq!(CycleEnd::of(&owner.outcomes()), Some(CycleEnd::Unknown));
     for end in [CycleEnd::Unknown, CycleEnd::Unavailable] {
         let exit = end.exit();
         assert_eq!(exit, Exit::Fault(end.to_string()));
