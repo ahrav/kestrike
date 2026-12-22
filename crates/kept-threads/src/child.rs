@@ -16,7 +16,8 @@
 //! cleanup, and the child can outlive the parent.
 //!
 //! Cleanup attempts `SIGKILL` if the supervisor is unsettled.
-//! If the supervisor remains unsettled after the `SIGKILL` attempt, cleanup waits up to [`GRACE`] for the child to exit.
+//! If the supervisor remains unsettled after the `SIGKILL` attempt, cleanup polls for the child's exit until a deadline of [`GRACE`], which it checks between waits.
+//! After a refused `SIGKILL` and a poll that leaves the child unreaped, the handoff to `UNREAPED` makes one more nonblocking reap attempt.
 //! Cleanup moves a child that it leaves unreaped to `UNREAPED`, and
 //! [`ExactChild::finish`] returns [`Outcome::Unreaped`] for that child.
 //!
