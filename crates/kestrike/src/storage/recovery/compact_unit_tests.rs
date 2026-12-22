@@ -1571,6 +1571,52 @@ fn opened_windows(slot: &Slot, units: &[Option<&[u8]>]) -> (SlotLoad, Vec<Window
     (load, held, super::checkpoint::OPENED.take().unwrap())
 }
 
+#[test]
+fn reads_landed_out_of_order_over_many_destinations_queue_one_set_of_facts_within_the_estimate() {
+    let write = BlockWrite::Atomic;
+    let named = 12;
+    let rows = rows_of(&one_tenure(2, sized));
+    let units: Units = (1..=2)
+        .map(|at| sealed(write, CAPTURE, at, &data_payload(&rows[at - 1..at], ALL)))
+        .collect();
+    let charged = |destinations: usize, held: usize| {
+        SlotDecode::bytes((named, named), &limits(), destinations, (held, UNIT_LEN)).unwrap()
+    };
+    let fed = |destinations: usize| {
+        let slot = (limits(), named);
+        Fed::reading_under(write, named as usize, slot, destinations, (READER, CAPTURE))
+    };
+    let queued = |destinations: usize| {
+        let mut fed = fed(destinations);
+        fed.land(0, &[]);
+        let live = crate::instrument::live_bytes();
+        fed.land_unapplied(1, &units[..1]);
+        crate::instrument::live_bytes().wrapping_sub(live)
+    };
+    let (few, many) = (64, 1024);
+    let window = |destinations: usize| charged(destinations, 1) - charged(destinations, 0);
+    let (live, room) = (queued(many) - queued(few), window(many) - window(few));
+    assert!(
+        live <= room,
+        "one queued window holds {live} heap bytes for {} destinations beside {room} charged",
+        many - few
+    );
+    let live = crate::instrument::live_bytes();
+    crate::instrument::reset_peak();
+    let mut fed = fed(many);
+    fed.land(2, &units[1][..]);
+    fed.land(1, &units[0][..]);
+    fed.land(0, &[]);
+    let load = fed.finish();
+    let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+    assert!(cold(&load.load()), "the slot of twelve named units");
+    let charged = charged(many, 2);
+    assert!(
+        peak <= charged,
+        "{peak} heap bytes at the peak beside {charged} charged"
+    );
+}
+
 /// For an entry left open, the window reserves one extent per row from the entry's opening row through the window's
 /// end. The slot and its twin load the same entries in the same order.
 #[test]

@@ -2583,6 +2583,7 @@ impl SlotDecode {
             Done::Dest(mut job) if ours(&job.context) => {
                 self.confirmed[job.dest] += job.applied;
                 self.helper_failed |= job.refused;
+                job.windows.reserve_exact(self.queues[job.dest].len());
                 job.windows.append(&mut self.queues[job.dest]);
                 self.queues[job.dest] = job.windows;
                 self.homes[job.dest] = Some(job.guard);
@@ -2654,6 +2655,9 @@ impl SlotDecode {
             if let Some(empty) = &empty {
                 facts.clear(empty);
             }
+            // Spare queue capacity counts toward heap usage at every destination; the memory estimate charges for
+            // queued fact sets.
+            self.queues[dest].reserve_exact(1);
             self.queues[dest].push(facts);
         }
         self.stitched += 1;
