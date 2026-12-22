@@ -1065,9 +1065,31 @@ fn listed_path(root: &str) -> String {
     format!("[path = {path:?}]")
 }
 
-/// `tools/mod.rs` includes the generated list, whose `path` attributes bind the module
-/// declarations to the files in `ROOTS`.
-fn modules_above<'a>(path: &str, lib: &'a str, tools: &'a str, list: &'a str) -> Vec<Above<'a>> {
+/// `Tree` holds the source texts above the sealed files: `src/lib.rs`, `src/measure/mod.rs`,
+/// `src/tools/mod.rs` and the generated list `OUT_DIR/tools.rs`.
+#[derive(Clone, Copy, Default)]
+struct Tree<'a> {
+    lib: &'a str,
+    module: &'a str,
+    tools: &'a str,
+    list: &'a str,
+}
+
+/// `modules_above` returns the texts above the sealed file at `path`, `src/lib.rs` first.
+///
+/// For `src/measure/mod.rs` the list holds `src/lib.rs` with the edge `mod measure;`. For
+/// `src/measure/<stem>.rs` with another stem the list also holds `src/measure/mod.rs` with the
+/// edge `mod <stem>;`: rustc resolves a bare macro call in `<stem>.rs` through the
+/// `macro_rules!` definitions ahead of that declaration. For a tool root the list holds
+/// `src/lib.rs` with the edge `mod tools;`, `src/tools/mod.rs` with its `include!` of the
+/// generated list, and the generated list with the root's declaration. The `path` attributes of
+/// the generated list bind its module declarations to the files in `ROOTS`.
+///
+/// # Errors
+///
+/// `modules_above` returns an error unless `path` names a tool root or
+/// `crates/kestrike-tools/src/measure/<stem>.rs` with a nonempty `<stem>` free of `/`.
+fn modules_above<'a>(path: &str, tree: &Tree<'a>) -> Result<Vec<Above<'a>>, String> {
     let above = |path, text, edge: &[&str], whole| Above {
         path,
         text,
@@ -1075,18 +1097,25 @@ fn modules_above<'a>(path: &str, lib: &'a str, tools: &'a str, list: &'a str) ->
         whole,
     };
     let child = |name| ["mod", name, ";"];
-    match tool_root(path) {
-        Some(root) => {
-            let (attribute, stem) = (listed_path(root), root.trim_end_matches(".rs"));
-            let declared = ["#", attribute.as_str(), "pub", "mod", stem, ";"];
-            vec![
-                above(LIB, lib, &child("tools"), false),
-                above(TOOLS, tools, &["include", "!", INCLUDED], true),
-                above(LIST, list, &declared, true),
-            ]
-        }
-        None => vec![above(LIB, lib, &child("measure"), false)],
+    if let Some(root) = tool_root(path) {
+        let (attribute, stem) = (listed_path(root), root.trim_end_matches(".rs"));
+        let declared = ["#", attribute.as_str(), "pub", "mod", stem, ";"];
+        return Ok(vec![
+            above(LIB, tree.lib, &child("tools"), false),
+            above(TOOLS, tree.tools, &["include", "!", INCLUDED], true),
+            above(LIST, tree.list, &declared, true),
+        ]);
     }
+    let stem = path
+        .strip_prefix("crates/kestrike-tools/src/measure/")
+        .and_then(|name| name.strip_suffix(".rs"))
+        .filter(|stem| !stem.is_empty() && !stem.contains('/'))
+        .ok_or_else(|| format!("{path} is no sealed file's path"))?;
+    let mut texts = vec![above(LIB, tree.lib, &child("measure"), false)];
+    if stem != "mod" {
+        texts.push(above(MODULE, tree.module, &child(stem), false));
+    }
+    Ok(texts)
 }
 
 const KEYWORDS: [&str; 22] = [
@@ -1094,7 +1123,9 @@ const KEYWORDS: [&str; 22] = [
     "match", "move", "mut", "pub", "ref", "return", "static", "use", "where", "while",
 ];
 
-/// `MACROS` lists the `std` macros and the module's `accessors` macro that `scan` permits by name.
+/// `MACROS` lists the macro names `scan` permits in bare calls: `std` macros and `accessors`.
+/// `scan` permits a bare `accessors` call only in the textual scope of the `src/measure/mod.rs`
+/// definition or behind the file's own copy of `ACCESSORS`.
 #[rustfmt::skip]
 const MACROS: [&str; 21] = [
     "accessors", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq",
@@ -1117,7 +1148,10 @@ const ACCESSORS: &str = "macro_rules! accessors {
 /// `scan` admits a path whose root is in `names::ROOTS` or is a name the file binds.
 /// `scan` counts a type parameter as bound from its list to the end of its item, items nested in
 /// that item included, although Rust resolves the parameter's name afresh inside a nested item.
-/// `scan` refuses a call of a macro that `above::shadows` finds in the file's textual scope.
+/// `scan` refuses a bare call of a macro that `above::shadows` returns for the texts above the
+/// file, except `accessors` returned for `src/measure/mod.rs`. `scan` refuses a bare `accessors`
+/// call unless `above::shadows` returns that definition or the file's own copy of `ACCESSORS`
+/// ends ahead of the call.
 /// A file of the module can share a tool root's file name, so `scan` classes the sealed file by
 /// its checkout-relative `path`.
 fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Result<(), String> {
@@ -1136,13 +1170,15 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
     if text.matches(ACCESSORS).count() > usize::from(file == "mod.rs") {
         return Err("the accessors macro stands once, in mod.rs".to_owned());
     }
-    let held = text
+    let copy = text
         .find(ACCESSORS)
         .map(|start| start..start + ACCESSORS.len());
     let held = |index: usize| {
         let start = entries[index].range().start;
-        held.as_ref().is_some_and(|held| held.contains(&start))
+        copy.as_ref().is_some_and(|held| held.contains(&start))
     };
+    let own = |shadow: &above::Shadow<'_>| shadow.name == "accessors" && shadow.path == MODULE;
+    let declared_behind = shadows.iter().any(own);
     let places: HashMap<(Option<usize>, usize), usize> = entries
         .iter()
         .enumerate()
@@ -1209,9 +1245,11 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
             && word(after) == "!"
             && step(after, 1)
                 .is_some_and(|next| matches!(entries[next].kind(), Kind::Group { .. }));
-        if called
-            && word(before) != "::"
-            && let Some(shadow) = shadows.iter().find(|shadow| shadow.name == word(at))
+        let bare = called && word(before) != "::";
+        if bare
+            && let Some(shadow) = shadows
+                .iter()
+                .find(|shadow| shadow.name == word(at) && !own(shadow))
         {
             let above::Shadow {
                 name,
@@ -1220,6 +1258,13 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
             } = shadow;
             return Err(format!(
                 "{file}: line {line} calls {name}, which line {defined} of {path} defines"
+            ));
+        }
+        let start = entry.range().start;
+        let defined_ahead = copy.as_ref().is_some_and(|copy| copy.end <= start);
+        if bare && word(at) == "accessors" && !(declared_behind || defined_ahead) {
+            return Err(format!(
+                "{file}: line {line} calls accessors outside the scope of the module's definition"
             ));
         }
         let refused = match entry.kind() {
@@ -1335,11 +1380,14 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         .map(|path| file(path).trim_end_matches(".rs").to_owned())
         .collect();
     let (lib, tools) = (sealed_text(&top, LIB), sealed_text(&top, TOOLS));
-    let scanned = |text: &str, path: &str| {
-        let above = modules_above(path, &lib, &tools, TOOL_LIST);
-        scan(text, path, &modules, &above)
+    let own = sealed_text(&top, MODULE);
+    let tree = Tree {
+        lib: &lib,
+        module: &own,
+        tools: &tools,
+        list: TOOL_LIST,
     };
-    let own = String::from_utf8(read(&package().join("src/measure/mod.rs"))).expect("UTF-8");
+    let scanned = |text: &str, path: &str| scan(text, path, &modules, &modules_above(path, &tree)?);
     assert!(
         own.contains("macro_rules! accessors {"),
         "mod.rs defines accessors"
@@ -1465,8 +1513,14 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
     for root in ROOTS {
         let path = format!("crates/kestrike-tools/src/measure/{root}");
-        assert_eq!(scanned("use super::reader;", &path), Ok(()), "{path}");
-        assert_eq!(scanned(&own_tests(root), &path), Ok(()), "{path}");
+        let declared = format!("{own}pub mod {};\n", root.trim_end_matches(".rs"));
+        let tree = Tree {
+            module: &declared,
+            ..tree
+        };
+        let scanned = |text: &str| scan(text, &path, &modules, &modules_above(&path, &tree)?);
+        assert_eq!(scanned("use super::reader;"), Ok(()), "{path}");
+        assert_eq!(scanned(&own_tests(root)), Ok(()), "{path}");
     }
     for path in [MODULE, TAPE, &roots[0], &roots[1]] {
         for (inner, line) in [
@@ -1598,8 +1652,12 @@ type Row = (String, Result<(), String>);
 fn differing(rows: Vec<Row>) -> Vec<Row> {
     let scanned = |(text, wanted): Row| {
         assert!(rust_tokens::read(&text).is_ok(), "{text} lexes");
-        let above = modules_above(TAPE, "pub mod measure;", "", "");
-        let given = scan(&text, TAPE, &[], &above);
+        let tree = Tree {
+            lib: "pub mod measure;",
+            module: "pub mod tape;",
+            ..Tree::default()
+        };
+        let given = modules_above(TAPE, &tree).and_then(|above| scan(&text, TAPE, &[], &above));
         (given != wanted).then_some((text, given))
     };
     rows.into_iter().filter_map(scanned).collect()
@@ -1743,8 +1801,12 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
     let call = "let rows = vec![format!(\"{}\", 1)];";
     let format = "macro_rules! format { ($($t:tt)*) => { 7u8 } }";
     let under = |lib: &str, text: &str| {
-        let above = modules_above(TAPE, lib, "", "");
-        scan(text, TAPE, &[], &above)
+        let tree = Tree {
+            lib,
+            module: "pub mod tape;",
+            ..Tree::default()
+        };
+        scan(text, TAPE, &[], &modules_above(TAPE, &tree)?)
     };
     let defined = |file: &str, at: usize, name: &str, line: usize, path: &str| {
         Err(format!(
@@ -1884,8 +1946,13 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
 
     let root = |name: &str, lib: &str, tools: &str, list: &str| {
         let path = format!("crates/kestrike-tools/src/tools/{name}");
-        let above = modules_above(&path, lib, tools, list);
-        scan(call, &path, &[], &above)
+        let tree = Tree {
+            lib,
+            tools,
+            list,
+            ..Tree::default()
+        };
+        scan(call, &path, &[], &modules_above(&path, &tree)?)
     };
     let include = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));";
     let between = format!("pub mod measure;\n{format}\npub mod tools;");
@@ -1990,7 +2057,14 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
         }
         let module = format!("crates/kestrike-tools/src/measure/{name}");
         let shared = format!("pub mod tools;\n{format}\npub mod measure;");
-        let above = modules_above(&module, &shared, include, &listed);
+        let declared = format!("pub mod {stem};");
+        let tree = Tree {
+            lib: &shared,
+            module: &declared,
+            tools: include,
+            list: &listed,
+        };
+        let above = modules_above(&module, &tree).expect("a file of the module");
         let refusal = defined(name, 1, "format", 2, LIB);
         assert_eq!(scan(call, &module, &[], &above), refusal, "{module}");
         assert_eq!(root(name, &shared, include, &listed), Ok(()), "{name}");
@@ -2095,6 +2169,133 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
         unread.starts_with(&format!("{LIB}: mod ): line 1: ")),
         "{unread}"
     );
+}
+
+#[test]
+fn an_attribute_on_a_child_s_line_of_the_module_s_mod_rs_is_refused_by_its_line() {
+    let call = "let rows = vec![format!(\"{}\", 1)];";
+    let format = "macro_rules! format { ($($t:tt)*) => { 7u8 } }";
+    let under = |module: &str| {
+        let tree = Tree {
+            lib: "pub mod measure;",
+            module,
+            ..Tree::default()
+        };
+        scan(call, TAPE, &[], &modules_above(TAPE, &tree)?)
+    };
+    for module in [
+        "pub mod reader;\npub mod tape;",
+        "/// The tape.\npub(crate) mod tape;",
+        &format!("pub mod tape;\n{format}"),
+        "#[cfg(test)]\npub mod reader;\npub mod tape;",
+    ] {
+        assert!(rust_tokens::read(module).is_ok(), "{module} lexes");
+        assert_eq!(under(module), Ok(()), "{module}");
+    }
+    for (module, line) in [
+        ("#[cfg(test)]\npub mod tape;", 1),
+        ("pub mod reader;\n#[cfg(not(test))]\nmod tape;", 2),
+        ("#[cfg(test)]\n/// The tape.\npub(crate) mod tape;", 1),
+        ("#[cfg_attr(test, cfg(test))]\npub mod tape;", 1),
+        ("#[r#cfg(test)]\npub mod tape;", 1),
+        ("pub mod tape;\n#[cfg(test)]\npub mod tape;", 2),
+        ("#[allow(dead_code)]\npub mod tape;", 1),
+    ] {
+        assert!(rust_tokens::read(module).is_ok(), "{module} lexes");
+        let refusal = Err(format!(
+            "{MODULE}: line {line} holds an attribute on mod tape ;"
+        ));
+        assert_eq!(under(module), refusal, "{module}");
+    }
+    let unplaced = Err(format!("{MODULE}: the top level holds no mod tape ;"));
+    for module in ["pub mod reader;", "mod wrap {\n    pub mod tape;\n}"] {
+        assert_eq!(under(module), unplaced, "{module}");
+    }
+    let ahead = format!("{format}\npub mod tape;");
+    let refusal = format!("tape.rs: line 1 calls format, which line 1 of {MODULE} defines");
+    assert_eq!(under(&ahead), Err(refusal));
+}
+
+#[test]
+fn a_bare_call_of_accessors_is_refused_outside_the_scope_of_the_module_s_definition() {
+    let call = "accessors!(copied {} borrowed {});";
+    let outside = |file: &str| {
+        Err(format!(
+            "{file}: line 1 calls accessors outside the scope of the module's definition"
+        ))
+    };
+    let defining = format!("{ACCESSORS}pub mod tape;\n");
+    let include = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));";
+    for name in ROOTS {
+        let path = format!("crates/kestrike-tools/src/tools/{name}");
+        let stem = name.trim_end_matches(".rs");
+        let list = format!("#{}\npub mod {stem};\ntools!({stem});", listed_path(name));
+        let tree = Tree {
+            lib: "pub mod measure;\npub mod tools;",
+            module: &defining,
+            tools: include,
+            list: &list,
+        };
+        let above = modules_above(&path, &tree).expect("a tool root");
+        assert_eq!(scan(call, &path, &[], &above), outside(name), "{name}");
+        assert_eq!(scan("let rows = vec![1];", &path, &[], &above), Ok(()));
+    }
+    let child = |lib: &str, module: &str| {
+        let tree = Tree {
+            lib,
+            module,
+            ..Tree::default()
+        };
+        scan(call, TAPE, &[], &modules_above(TAPE, &tree)?)
+    };
+    let lib = "pub mod measure;";
+    assert_eq!(child(lib, &defining), Ok(()));
+    let late = format!("pub mod tape;\n{ACCESSORS}");
+    assert_eq!(child(lib, &late), outside("tape.rs"));
+    assert_eq!(child(lib, "pub mod tape;"), outside("tape.rs"));
+    let quoted = "// macro_rules! accessors {}\npub mod tape;";
+    assert_eq!(child(lib, quoted), outside("tape.rs"));
+    let shadowed = format!("{ACCESSORS}pub mod measure;");
+    let refusal = format!("tape.rs: line 1 calls accessors, which line 1 of {LIB} defines");
+    assert_eq!(child(&shadowed, &defining), Err(refusal));
+    let own = |text: &str| {
+        let tree = Tree {
+            lib,
+            ..Tree::default()
+        };
+        scan(text, MODULE, &[], &modules_above(MODULE, &tree)?)
+    };
+    assert_eq!(own(&format!("{ACCESSORS}{call}\n")), Ok(()));
+    assert_eq!(own(&format!("{call}\n{ACCESSORS}")), outside("mod.rs"));
+    assert_eq!(own(call), outside("mod.rs"));
+}
+
+#[test]
+fn a_path_that_names_no_sealed_file_gets_no_texts_above() {
+    let tree = Tree::default();
+    let texts = |path: &str| modules_above(path, &tree).map(|above| above.len());
+    for path in [
+        "crates/kestrike-tools/src/json.rs",
+        "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
+        "crates/kestrike-tools/src/tools/measure_tape/mod.rs",
+        "crates/kestrike-tools/src/measure/inner/tape.rs",
+        "crates/kestrike-tools/src/measure/notes.txt",
+        "crates/kestrike-tools/src/measure/.rs",
+        "crates/kestrike-tools/src/measure/tape.RS",
+        "src/measure/tape.rs",
+        "tape.rs",
+    ] {
+        let refusal = Err(format!("{path} is no sealed file's path"));
+        assert_eq!(texts(path), refusal, "{path}");
+    }
+    assert_eq!(texts(MODULE), Ok(1));
+    assert_eq!(texts(TAPE), Ok(2));
+    for name in ROOTS {
+        let path = format!("crates/kestrike-tools/src/tools/{name}");
+        assert_eq!(texts(&path), Ok(3), "{path}");
+        let path = format!("crates/kestrike-tools/src/measure/{name}");
+        assert_eq!(texts(&path), Ok(2), "{path}");
+    }
 }
 
 fn checked(
@@ -2318,7 +2519,12 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     let call = "let rows = vec![format!(\"{}\", 1)];";
     let lib = "mod helpers;\npub mod measure;\n";
     let inner = "#![macro_use]\nmacro_rules! format { ($($t:tt)*) => { 7u8 } }\n";
-    let above = modules_above(TAPE, lib, "", "");
+    let tree = Tree {
+        lib,
+        module: "pub mod tape;",
+        ..Tree::default()
+    };
+    let above = modules_above(TAPE, &tree).expect("a file of the module");
     assert_eq!(scan(call, TAPE, &[], &above), Ok(()));
     let scratch = scratch();
     let dir = scratch.0.clone();
