@@ -199,24 +199,11 @@ fi
 record=$(mktemp src/generated/record.XXXXXX)
 printf '%s\nHeader digest: %s\nOutput: %s\n' "$target_line" "$digest" "$output" >"$record"
 chmod 0644 -- "$record"
-mv -T -- "$record" "$install"
-named() {
-  { cat -- "$1" && printf x; } | LC_ALL=C sed -n '$s/x$//;$!s/\r$//;/\r/{s/.*/\r/;H;};/^Output: /{s///;H;};${x;s/^\n//;p;}'
-}
-shopt -s dotglob
-entries=(src/generated/installs/*)
-shopt -u dotglob
-names=$'\n'
-for entry in "${entries[@]}"; do
-  [[ -f $entry ]] \
-    || { echo "regenerate.sh: the install record $entry is no regular file, so every output stays" >&2; exit 1; }
-  name=$(named "$entry") \
-    || { echo "regenerate.sh: reading the install records failed, so every output stays" >&2; exit 1; }
-  [[ $name =~ ^[0123456789abcdef]{16}$ ]] \
-    || { echo "regenerate.sh: the install record $entry names no output, so every output stays: a record holds one \`Output: \` line of 16 hexadecimal digits and a carriage return only before a line feed" >&2; exit 1; }
-  names+=$name$'\n'
-done
-for dir in src/generated/outputs/*/; do
-  dir=${dir%/}
-  [[ $names == *$'\n'"${dir##*/}"$'\n'* ]] || rm -r "$dir"
-done
+mv -fT -- "$record" "$install"
+unnamed=$(command env -u BASH_ENV bash ../../scripts/tool.sh native-install unnamed-outputs src/generated "$install" {lock}>&-) \
+  || { echo "regenerate.sh: reading the install records failed, so every output stays" >&2; exit 1; }
+[[ $unnamed =~ ^([0123456789abcdef]{16}($'\n'[0123456789abcdef]{16})*)?$ ]] \
+  || { echo "regenerate.sh: native-install unnamed-outputs answered \`$unnamed\`, which is no list of output names, so every output stays" >&2; exit 1; }
+while IFS= read -r name; do
+  [[ -z $name ]] || rm -rf -- "src/generated/outputs/$name"
+done <<<"$unnamed"

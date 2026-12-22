@@ -5504,6 +5504,51 @@ fn the_regeneration_stops_at_an_install_record_it_cannot_read_whichever_record_n
     assert_eq!(generated(&krate).1, outputs, "the sweep removed an output");
 }
 
+#[test]
+fn the_regeneration_stops_at_an_installs_directory_it_cannot_list_under_a_caller_s_nullglob() {
+    let tree = Tree::new("regenerate-unlisted");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let outputs = output_names(&krate);
+    assert_eq!(outputs.len(), 1, "{outputs:?}");
+    let installs = krate.join("src/generated/installs");
+    let startup = root.join("startup.sh");
+    std::fs::write(&startup, "shopt -s nullglob\n").unwrap();
+    set_mode(&installs, 0o300);
+    let listed = std::fs::read_dir(&installs).is_ok();
+    let refused = regeneration(&own, &stub, &[("BASH_ENV", startup.as_os_str())]);
+    set_mode(&installs, 0o700);
+    if listed {
+        std::eprintln!("skipped: this user lists a mode 0300 directory, as root does");
+        return;
+    }
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(
+        output_names(&krate),
+        outputs,
+        "the sweep removed an output beside an installs directory it cannot list: {stderr}"
+    );
+    assert!(
+        !refused.status.success(),
+        "the regeneration exited 0 beside an installs directory it cannot list"
+    );
+    assert!(
+        stderr.contains("installs cannot be listed, so every output stays"),
+        "{stderr}"
+    );
+}
+
+fn planted_output(tree_of: &Path, name: &str) {
+    let output = tree_of.join(OUTPUTS).join(name);
+    std::fs::create_dir(&output).unwrap();
+    for file in ["bindings.rs", "layout.inc", "layout_table.rs"] {
+        std::fs::write(output.join(file), std::format!("{file} of {name}\n")).unwrap();
+    }
+}
+
 fn recording_flock(stub: &Path) {
     executable(
         stub,
@@ -5566,7 +5611,7 @@ fn the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names()
     let tree_of = krate.join("src/generated");
     let (second, unnamed) = ("5ec05ec05ec05ec0", "0ddba110ddba1100");
     for name in [second, unnamed] {
-        std::fs::create_dir(tree_of.join(OUTPUTS).join(name)).unwrap();
+        planted_output(&tree_of, name);
     }
     let pending = tree_of.join("record.second");
     let text =
@@ -5675,11 +5720,9 @@ fn the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record() 
     ];
     for (name, text, output) in &rows {
         std::fs::write(tree_of.join("installs").join(name), text).unwrap();
-        std::fs::create_dir(tree_of.join(OUTPUTS).join(output)).unwrap();
+        planted_output(&tree_of, output);
     }
-    for unnamed in ["AAAAAAAAAAAAAAAA", "4444444444444444"] {
-        std::fs::create_dir(tree_of.join(OUTPUTS).join(unnamed)).unwrap();
-    }
+    planted_output(&tree_of, "4444444444444444");
     let startup = root.join("startup.sh");
     std::fs::write(&startup, "shopt -s nocasematch\n").unwrap();
     regenerated(&own, &stub, &[("BASH_ENV", startup.as_os_str())]);
@@ -5742,12 +5785,18 @@ fn the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_a
             std::format!("Target: r.\rOutput: {kept}\n{head}Output: {other}\n"),
         ),
         ("unended", std::format!("Target: r. {head}Output: {kept}\r")),
+        (
+            "trailing",
+            std::format!("Target: r. {head}Output: {kept}\nOutput: \n"),
+        ),
     ];
     let mut expected = output_names(&krate);
     expected.insert(kept.to_string());
     let mut passed_over = Vec::new();
     for (name, text) in &rows {
-        std::fs::create_dir_all(tree_of.join(OUTPUTS).join(kept)).unwrap();
+        if !tree_of.join(OUTPUTS).join(kept).exists() {
+            planted_output(&tree_of, kept);
+        }
         let record = tree_of.join("installs").join(name);
         std::fs::write(&record, text).unwrap();
         let refused = regeneration(&own, &stub, &[]);
@@ -5775,8 +5824,9 @@ fn a_fifo_among_the_install_records_stops_the_build_s_read_and_the_sweep_without
     let own = root.join("own");
     let krate = own.join("crates/spdk-sys");
     regenerated(&own, &stub, &[]);
-    let outputs = output_names(&krate);
     let tree_of = krate.join("src/generated");
+    planted_output(&tree_of, "0ddba110ddba1100");
+    let outputs = output_names(&krate);
     let fifo = tree_of.join("installs/fifo");
     let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(made.success(), "mkfifo {}", fifo.display());

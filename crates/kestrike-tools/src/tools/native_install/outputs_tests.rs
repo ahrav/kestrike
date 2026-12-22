@@ -230,7 +230,27 @@ fn other_entries(tree: &Tree, name: &str) -> String {
     )
 }
 
-const REFUSED: [(&str, Planted); 14] = [
+fn no_directory(tree: &Tree, name: &str) -> String {
+    let directory = tree.generated.join(name);
+    format!(
+        "{} is no directory, so every output stays",
+        directory.display()
+    )
+}
+
+const REFUSED: [(&str, Planted); 16] = [
+    ("a linked installs directory", |tree| {
+        let installs = tree.generated.join("installs");
+        fs::rename(&installs, tree.generated.join("elsewhere")).unwrap();
+        symlink("elsewhere", &installs).unwrap();
+        no_directory(tree, "installs")
+    }),
+    ("a linked outputs directory", |tree| {
+        let outputs = tree.generated.join("outputs");
+        fs::rename(&outputs, tree.generated.join("elsewhere")).unwrap();
+        symlink("elsewhere", &outputs).unwrap();
+        no_directory(tree, "outputs")
+    }),
     ("a linked record", |tree| {
         symlink("own", tree.generated.join("installs/linked")).unwrap();
         irregular(tree, "linked")

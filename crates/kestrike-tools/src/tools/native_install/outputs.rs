@@ -4,6 +4,7 @@
 //!
 //! `unnamed-outputs` prints names only when the tree has this form:
 //!
+//! - `GENERATED/installs` and `GENERATED/outputs` are directories.
 //! - Every entry in `installs`, including each dot-prefixed entry, is an install record: a
 //!   regular file that holds exactly one `Output: ` line with a 16-digit lowercase hexadecimal
 //!   value, and in which every carriage return immediately precedes a line feed. RECORD is one
@@ -181,8 +182,14 @@ pub(super) fn standing(outputs: &Path) -> Result<BTreeSet<String>, String> {
 /// `unnamed` returns the sentence of [`recorded`] or of [`standing`], or a sentence naming a
 /// record whose output `GENERATED/outputs` lacks.
 pub(super) fn unnamed(generated: &Path, record: &Path) -> Result<BTreeSet<String>, String> {
-    let outputs = generated.join("outputs");
-    let recorded = recorded(&generated.join("installs"), record)?;
+    let (installs, outputs) = (generated.join("installs"), generated.join("outputs"));
+    for directory in [&installs, &outputs] {
+        let kind = fs::symlink_metadata(directory).map_err(unlisted(directory))?;
+        if !kind.is_dir() {
+            return Err(format!("{} is no directory, {STAYS}", directory.display()));
+        }
+    }
+    let recorded = recorded(&installs, record)?;
     let mut standing = standing(&outputs)?;
     for (name, record) in recorded {
         if !standing.remove(&name) {
