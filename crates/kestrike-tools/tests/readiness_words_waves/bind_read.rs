@@ -49,14 +49,14 @@ const HOST_LIMIT: Duration = Duration::from_secs(900);
 /// A case's directory under the scratch root. Dropping it opens each directory under it for its
 /// owner, and the helper it holds then tries to remove it by the path it was made at, ignoring a
 /// failed removal, on a case's pass and on its failure alike.
-struct Tree(Scratch);
+pub(super) struct Tree(Scratch);
 
 impl Tree {
     /// The path stands in a shell script and in a pattern of `grep -E` as text, so the case asks that
     /// it holds letters, digits, `/`, `.`, `_` and `-` alone. The path is the one the checked
     /// helper made, below the scratch root's resolved path: where the root is reached through a
     /// link, the assertion reads the path the link leads to and not the link's own spelling.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let made = Scratch::within(scratch_root(), "readiness-words-bind");
         let plain = made.0.to_str().is_some_and(|path| {
             path.chars()
@@ -70,7 +70,7 @@ impl Tree {
         Self(made)
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0.0
     }
 }
@@ -96,14 +96,14 @@ fn opened(directory: &Path) {
 
 /// What a shell's run left: the code it exited with, and what it wrote to standard output and to
 /// standard error.
-struct Ran {
-    code: Option<i32>,
-    out: String,
-    err: String,
+pub(super) struct Ran {
+    pub(super) code: Option<i32>,
+    pub(super) out: String,
+    pub(super) err: String,
 }
 
 impl Ran {
-    fn lines(&self) -> Vec<&str> {
+    pub(super) fn lines(&self) -> Vec<&str> {
         self.out.lines().collect()
     }
 }
@@ -137,7 +137,7 @@ fn shell_within(
 }
 
 /// [`shell_within`] at [`LIMIT`], for a run over a fixture.
-fn shell(script: &str, arguments: &[&str], variables: &[(&str, &str)]) -> Ran {
+pub(super) fn shell(script: &str, arguments: &[&str], variables: &[(&str, &str)]) -> Ran {
     shell_within(LIMIT, script, arguments, variables)
 }
 
