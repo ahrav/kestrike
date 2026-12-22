@@ -866,7 +866,8 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
 /// does ([`declarations`]), once for each pair of a file and the directory
 /// it owns, so a file reached as two modules resolves the children of
 /// each. `clients_closed_tests::binary_sources` walks the same
-/// declarations for the binaries and refuses `path` and `include!`.
+/// declarations for the binaries, follows one form of `path` and refuses
+/// every other form and `include!`.
 fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<'a>>, Vec<String>) {
     let mut sources: BTreeMap<&str, &str> = BTreeMap::new();
     let mut found = Vec::new();
