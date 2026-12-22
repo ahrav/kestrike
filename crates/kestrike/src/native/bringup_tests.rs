@@ -1168,7 +1168,7 @@ pub(super) fn hosted_started(
     given: Given<'_>,
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
     counts: &Counts,
-    at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), String>,
+    at_ready: impl FnOnce(&Record, &hosted::Handle) -> Result<(), hosted::Unserved>,
 ) -> Ran {
     let latch = process_latch();
     let reserve = move || Reservation::of(latch);

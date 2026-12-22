@@ -149,7 +149,10 @@
 //!   adds around the bring-up's own, `Thread`, `Memory` and `Driver`, and
 //!   reads `unstarted` for a start that reached no stage, one the hosted
 //!   configuration's checks refused among them; an arena the words give no
-//!   valid configuration reads the arena's stage. `start_us` runs from
+//!   valid configuration reads the arena's stage. A served start that
+//!   came up and whose service of the request words then failed reads
+//!   `Service` there beside `ready=true`: ready is a fact of the start's
+//!   history, and the verdict is held to both. `start_us` runs from
 //!   behind the first count to the end of the bring-up's last stage, and so
 //!   holds the configuration's checks, the table's allocation and the
 //!   polling thread's start ahead of the first stage.
@@ -297,6 +300,8 @@ pub(super) mod runtime;
 mod runtime_tests;
 mod trust;
 mod words;
+#[cfg(test)]
+pub(crate) use words::ACCEPTS;
 
 pub use config::{Config, ConfigError, Dataplane, PrincipalKey, Slot};
 pub use handle::{
@@ -1103,7 +1108,8 @@ pub(crate) struct End {
     /// Whether the start reached its body and reported ready.
     ready: bool,
     /// The acquisition stage that refused, `none` for a start that came up
-    /// and `unstarted` for one that reached no stage.
+    /// and `unstarted` for one that reached no stage; [`SERVICE`] for a
+    /// served start that came up and whose service failed behind ready.
     failed: String,
     /// The release stage that held, `none` for a release that ran to its end.
     held: String,
@@ -1126,7 +1132,7 @@ pub(crate) struct End {
 impl End {
     /// STATUS for the start's own word: the first fact of the rule that
     /// fails, and `None` for a start that met it. A served start reported
-    /// ready with no stage refused, a failed start failed at its stations;
+    /// ready with no stage refused and its service did not fail, a failed start failed at its stations;
     /// `unmet` reports a held release before checking the counts.
     /// The arena count equals the first count less the arena's backing pages, of the words' page size alone.
     /// The level equals the first count minus the environment's share.
@@ -1138,6 +1144,10 @@ impl End {
         let at_stations = self.failed == format!("{:?}", bringup::Stage::Stations);
         match self.kind {
             Kind::Serve if !self.ready => return Some("ready went unreported"),
+            // READY is a fact of the start's history, so a service that failed behind it is no ready that went unreported.
+            Kind::Serve if self.failed == SERVICE => {
+                return Some("the service failed behind ready");
+            }
             Kind::Serve if !came_up => return Some("a served start names a stage that refused"),
             Kind::StartFail if self.ready || !at_stations => {
                 return Some("the start did not fail at its stations");
@@ -1543,6 +1553,17 @@ pub(crate) struct Ran {
     pub(crate) native: Option<String>,
 }
 
+/// The value an end record's `failed` holds for a served start that came up and whose service then failed.
+const SERVICE: &str = "Service";
+
+/// Why the body of a served start returned otherwise than behind its stop, with the reason's line for the error stream.
+pub(crate) enum Unserved {
+    /// Ready went unreported: the end record reads `ready=false`.
+    Unready(String),
+    /// The service failed behind a ready that was reported: the end record keeps `ready=true` and its `failed` reads [`SERVICE`].
+    Failed(String),
+}
+
 /// The value an end record's `failed` holds for a start `refused`: the
 /// bring-up's stage, by its name; `Thread`, `Memory` or `Driver` for a
 /// stage the hosted start adds around the bring-up's; and `unstarted` for
@@ -1570,8 +1591,8 @@ fn failed_at(refused: &StartError) -> String {
 /// ahead of what it builds. `at_ready` gets the
 /// ready record of a `serve` that came up, once it is published, and a
 /// handle to the runtime's requests, on the calling thread, and returns
-/// when the stop was asked for; its error says why ready went unreported.
-/// The
+/// when the stop was asked for; its error says why ready went unreported,
+/// or why the service failed behind it. Either way the
 /// calling thread then stops the runtime, whose polling thread runs the
 /// one release path. SIGNAL: this writes no line on the error stream.
 /// What the start has to say, an unpublished ready record and an
@@ -1594,7 +1615,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     reserve: impl FnOnce() -> Option<Reservation<'static>>,
     bench: impl FnOnce() -> Bench<S, P> + Send + 'static,
     counts: &Counts,
-    at_ready: impl FnOnce(&Record, &Handle) -> Result<(), String>,
+    at_ready: impl FnOnce(&Record, &Handle) -> Result<(), Unserved>,
 ) -> Ran {
     let Given {
         kind,
@@ -1631,7 +1652,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             crossed: bench.crossed,
         })
     };
-    let mut unready = None;
+    let mut unserved = None;
     let config = words.hosted(credential);
     let (ready, refused, release, times) = match runtime::start_over(config, reserve, rig) {
         Ok(runtime) => {
@@ -1648,11 +1669,14 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
                     .with("second", second)
                     .with("start_us", took.as_micros())
                     .timed(&times);
-                let ready = record
+                let ended = record
                     .publish(state, READY)
+                    .map_err(Unserved::Unready)
                     .and_then(|()| at_ready(&record, &runtime.handle()));
-                unready = ready.as_ref().err().cloned();
-                ready.is_ok()
+                // READY is a fact of the start's history: a service that failed behind it leaves it reported.
+                let ready = !matches!(ended, Err(Unserved::Unready(_)));
+                unserved = ended.err();
+                ready
             };
             // The stop returns behind the release, which its polling thread runs.
             (ready, None, runtime.stop().release, times)
@@ -1671,11 +1695,17 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     let third = count(counts);
     let holds = |held: &Held<Infallible>| format!("{:?}", held.stage);
     let seen = std::mem::take(&mut *shared(&seen));
+    // A start that came up names no stage that refused; one whose service then failed names the service.
+    let unrefused = if matches!(unserved, Some(Unserved::Failed(_))) {
+        SERVICE
+    } else {
+        "none"
+    };
     let end = End {
         kind,
         run: run.to_owned(),
         ready,
-        failed: refused.as_ref().map_or("none".to_owned(), failed_at),
+        failed: refused.as_ref().map_or(unrefused.to_owned(), failed_at),
         held: release.as_ref().err().map_or("none".to_owned(), holds),
         page: words.page,
         backing: words.backing(),
@@ -1695,7 +1725,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     if runtime::held_in_reach(refused_at, &times, &release) {
         hold(runtime::HELD_IN_REACH);
     }
-    let mut unsaid: Vec<String> = unready.into_iter().collect();
+    let line = |(Unserved::Unready(line) | Unserved::Failed(line))| line;
+    let mut unsaid: Vec<String> = unserved.into_iter().map(line).collect();
     unsaid.extend(published.as_ref().err().cloned());
     match &refused {
         // The bring-up's own error, as it reads.
@@ -1774,6 +1805,11 @@ pub(crate) struct Locked<'a> {
     pub(crate) locks: Locks,
 }
 
+/// The error of a ready that went unreported for the reason `error`.
+fn unready(error: impl std::fmt::Display) -> Unserved {
+    Unserved::Unready(format!("ready went unreported: {error}"))
+}
+
 /// A start under SIGNAL: the guard, the start, and for a `serve` that came
 /// up the socket of its request words, the ready line, the service
 /// manager's notify, the service of those words until its stop, and a
@@ -1788,7 +1824,11 @@ pub(crate) struct Locked<'a> {
 /// behind a line that went out whole. A line that did not, and a socket
 /// of the request words that could not be bound ahead of it, is the error of
 /// a ready that went unreported: no notify, no service and no wait for a stop, the
-/// runtime stopped and an end record that reads `ready=false`. The ready
+/// runtime stopped and an end record that reads `ready=false`. A service
+/// whose listener fails behind a ready that was reported ends the start
+/// the same way, by the one stop and the one release, with an end record
+/// that keeps `ready=true`, names the service as what failed and reads
+/// `ok=false`, so the start ends at 1 over a release that held nothing. The ready
 /// record published ahead of the line is no proof that the line went
 /// out. The last lines run on one helper thread
 /// behind the end record's publication, as a best effort the starter
@@ -1845,14 +1885,22 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     let at_ready = |ready: &Record, handle: &Handle| {
         // The socket stands ahead of the ready line, so a word that follows the line finds its service. It is bound through the state directory this start holds, the one its records stand in.
         let listener = words::listening(held)
-            .map_err(|error| format!("ready went unreported: the requests' socket: {error}"))?;
+            .map_err(|error| unready(format_args!("the requests' socket: {error}")))?;
         let line = format!("{}\n", ready.line("READY"));
         printed(&mut out, line, TOLD)
             .and_then(|()| notify.map_or(Ok(()), notified))
-            .map_err(|error| format!("ready went unreported: {error}"))?;
-        // The start serves its requests until the service manager's stop or a loaded stop.
-        loaded = words::served(&listener, handle, Serving::requested);
-        Ok(())
+            .map_err(unready)?;
+        // The start serves its requests until the service manager's stop or a loaded stop, or until its listener fails.
+        match words::served(&listener, handle, Serving::requested) {
+            words::Served::Stopped => Ok(()),
+            words::Served::Loaded(requests, asker) => {
+                loaded = Some((requests, asker));
+                Ok(())
+            }
+            words::Served::Failed(error) => Err(Unserved::Failed(format!(
+                "the service failed behind ready: the requests' socket: {error}"
+            ))),
+        }
     };
     let Ran {
         end,

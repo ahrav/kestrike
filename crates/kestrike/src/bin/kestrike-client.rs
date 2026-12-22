@@ -167,9 +167,9 @@
 //! them again, publishes the `ready` record with each stage's time, prints
 //! its `READY` line and, where the variable `NOTIFY_SOCKET` names the
 //! service manager's socket, sends `READY=1` there. It then answers its
-//! request words until SIGTERM or the word `loaded-stop`, stops its runtime, whose polling thread releases the dataplane in order, reads the free hugepages a
+//! request words until SIGTERM or the word `loaded-stop`, or until its listener fails, stops its runtime, whose polling thread releases the dataplane in order, reads the free hugepages a
 //! third time, publishes the `end` record and prints its `END` line. It
-//! exits 0 only where it reported ready, the release ran to its end, the
+//! exits 0 only where it reported ready, its service did not fail, the release ran to its end, the
 //! count behind the arena's stage is the first count less the arena's
 //! backing pages, the
 //! third count is at or above the level and the second count is lower than the level. A notify socket
@@ -305,7 +305,14 @@
 //! its reply, is not run. A reply holds at most 4,096 bytes with its line
 //! feed; one that would pass them is answered `failed code=check:frame`,
 //! which a status reaches near the 35th put of a start whose `get` read
-//! each of them.
+//! each of them. Once the puts a start keeps fill such a frame by
+//! themselves, a further `put` is refused with that same line ahead of
+//! its submit, so what a start keeps of its puts has that bound.
+//! An accept that a signal cut, or whose connection was lost ahead of it,
+//! is tried again. A listener that fails otherwise ends the service and
+//! with it the start: it stops and releases as by its stop and ends at 1,
+//! with an `end` record that keeps `ready=true` and whose `failed` reads
+//! `Service`.
 //! `--seed` gives every key and every byte, through the content generator
 //! of `kestrike::soak`: object `n` of the fill set is the generator's
 //! number `n`, from 1, at the seed's generation; the object of a `put` is
@@ -433,7 +440,8 @@
 //! `Memory` and `Driver`, the stages of its client's runtime around
 //! them: the polling thread the system refused, the client's memory
 //! and the client's driver, which a budget that holds the bring-up's
-//! stages and not the client fails at), `held` (the release stage that held, or `none`), `page`
+//! stages and not the client fails at; and `Service` for a served start
+//! that came up and whose service of the request words then failed), `held` (the release stage that held, or `none`), `page`
 //! (the `--page` size, `2048kB` or `1048576kB`), `backing` (the pages of
 //! that size the `--pool` words back the arena with, or `none` where the
 //! words give the arena no valid configuration), `first`,

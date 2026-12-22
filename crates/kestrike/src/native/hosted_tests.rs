@@ -26,9 +26,9 @@ use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS, Slot, Start,
-    StartError, Step, Stream, Streams, check, credential as credential_of, free_hugepages, native,
-    native_stages, notified, parse, run_client, served_run,
+    ACCEPTS, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS,
+    Slot, Start, StartError, Step, Stream, Streams, Unserved, check, credential as credential_of,
+    free_hugepages, native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
@@ -40,6 +40,7 @@ const SERVED: &str =
     "native::hosted_tests::the_service_manager_s_ready_and_stop_reach_a_served_start";
 const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
+const FAULTED: &str = "native::hosted_tests::a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one";
 const UNGUARDED: &str =
     "native::hosted_tests::a_start_the_signal_guard_refuses_gives_its_locks_back";
 const SECOND: &str = "native::hosted_tests::a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s_handler";
@@ -390,7 +391,7 @@ fn run_over(
         ready_at = Some(scene.steps());
         ready
             .then_some(())
-            .ok_or_else(|| "the case's ready step reports none".to_owned())
+            .ok_or_else(|| Unserved::Unready("the case's ready step reports none".to_owned()))
     });
     let (unread, reads) = std::mem::take(&mut *script.lock().unwrap());
     assert!(unread.is_empty(), "the start read every scripted count");
@@ -2286,9 +2287,25 @@ fn a_start_refuses_a_staging_entry_it_did_not_leave_and_removes_an_earlier_start
         [("requests".to_owned(), b"a file".to_vec())]
     );
     std::fs::remove_file(staging.join("requests")).unwrap();
+    client.went_on(
+        &client.admit(Duration::ZERO),
+        "a staging directory that holds nothing",
+    );
+    assert!(!staging.exists(), "the empty staging directory went");
+    private.create(&staging).unwrap();
     let held = std::fs::File::open(&staging).unwrap();
     let through = format!("/proc/self/fd/{}/requests", held.as_raw_fd());
     drop(std::os::unix::net::UnixListener::bind(through).unwrap());
+    std::fs::write(staging.join("other"), b"an entry more").unwrap();
+    refused("a directory that holds a socket and one entry more");
+    let socket = std::fs::symlink_metadata(staging.join("requests")).unwrap();
+    let stands = std::os::unix::fs::FileTypeExt::is_socket(&socket.file_type());
+    assert!(stands, "the socket stands");
+    assert_eq!(
+        std::fs::read(staging.join("other")).unwrap(),
+        b"an entry more"
+    );
+    std::fs::remove_file(staging.join("other")).unwrap();
     client.went_on(
         &client.admit(Duration::ZERO),
         "a staging directory an earlier start left",
@@ -2856,6 +2873,58 @@ fn a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one(
         let kept = OwnerLock::acquire(&state).map(drop);
         let kept = kept.map_err(|error| error.kind());
         assert_eq!(kept, Err(std::io::ErrorKind::WouldBlock));
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// In a process of its own, a served start whose listener fails behind
+/// its ready line asks for no further accept: it stops its runtime by the
+/// one stop, releases, and ends at 1. The case makes the first accept
+/// fail with the error of a process that has no descriptor left, and a
+/// second one stands behind it untaken. The end record keeps
+/// `ready=true`, names the service as what failed and reads `ok=false`
+/// over a release that held nothing, and the start says why behind it.
+///
+/// The case rejects a service that reads every error of its accept as an
+/// empty queue, which leaves the unit ready while each word times out.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one() {
+    crate::exact_child::run(FAULTED, DEADLINE, || {
+        let state = scratch("faulted");
+        let read = scripted(&served_counts());
+        let failed = || Err(std::io::Error::from_raw_os_error(libc::EMFILE));
+        ACCEPTS.set(VecDeque::from([failed(), failed()]));
+        let served = serve_guarded(&state, read, None);
+        assert_eq!(ACCEPTS.take().len(), 1, "one accept was asked for");
+        assert_eq!(served.status, 1);
+        let lines = served.lines;
+        assert_eq!(
+            lines.len(),
+            2,
+            "the ready line, then the end line: {lines:?}"
+        );
+        assert!(
+            lines[0].starts_with("READY format=1 word=serve"),
+            "{lines:?}"
+        );
+        let end = record(&state, "end");
+        let facts = ["ready", "failed", "held", "ok"].map(|key| value(&end, key));
+        assert_eq!(facts, ["true", "Service", "none", "false"]);
+        let said = served.said;
+        assert_eq!(said.len(), 2, "{said:?}");
+        let failed = "kestrike-client: the service failed behind ready: the requests' socket: ";
+        assert!(said[0].0.starts_with(failed), "{said:?}");
+        let unmet =
+            "kestrike-client: the start ended otherwise than at 0: the service failed behind ready";
+        assert_eq!(said[1].0, unmet);
+        assert!(
+            said.iter().all(|(_, stood)| *stood),
+            "the end record stood where each line was written: {said:?}"
+        );
         let _ = std::fs::remove_dir_all(&state);
     });
 }

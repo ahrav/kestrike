@@ -2,6 +2,7 @@
 //!
 //! Every expected reading is formed here from the content generator and SHA-256 directly, and from none of the module's own functions.
 
+use std::collections::VecDeque;
 use std::io::Read as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -635,7 +636,9 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
             reply
         });
         let ended = service.join().expect("the service returns");
-        let (loaded, stream) = ended.expect("the loaded stop ends the service");
+        let Served::Loaded(loaded, stream) = ended else {
+            panic!("the loaded stop ends the service");
+        };
         assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
         told(&stream, &loaded.reply(&counts(8, 3, 8), true)).unwrap();
         let reply = asker.join().unwrap().expect("the reply reaches its asker");
@@ -674,7 +677,8 @@ fn the_service_ends_between_two_connections_once_its_stop_reads_true() {
         let _stops = Stops(&stopped);
         assert_eq!(asked(&state, rule(), "status", LIMIT).as_deref(), Ok("ok"));
         stopped.store(true, Ordering::SeqCst);
-        assert!(service.join().expect("the service returns").is_none());
+        let ended = service.join().expect("the service returns");
+        assert!(matches!(ended, Served::Stopped));
     });
     drop(runtime);
 }
@@ -754,7 +758,7 @@ fn a_loaded_stop_s_reply_asks_an_admission_of_the_put_and_of_each_get() {
     }
 }
 
-/// ONE LINE EACH WAY holds a reply to the frame its reader takes: a status that grew past the frame's bytes is answered by a short line that reads `failed` with `check:frame`, so the asker gets that reason and no cut frame. Each of 320 puts has a limit of one millisecond; whatever it ends as, its fact joins the start's put fact, which then passes the frame.
+/// ONE LINE EACH WAY holds a reply to the frame its reader takes: a status that grew past the frame's bytes is answered by a short line that reads `failed` with `check:frame`, so the asker gets that reason and no cut frame. Each of 320 puts has a limit of one millisecond; whatever it ends as, its fact joins the start's put fact, which then passes the frame, and the last of them, behind that, is refused with the same line. The puts go sixteen at a time, each batch read to its end inside a bound and dropped ahead of the next, so the case holds sixteen streams at the most.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -773,23 +777,32 @@ fn a_reply_that_passes_the_frame_is_answered_by_a_short_failed_line() {
     thread::scope(|scope| {
         let service = scope.spawn(|| served(&listener, &handle, || stopped.load(Ordering::SeqCst)));
         let _stops = Stops(&stopped);
-        let puts: Vec<UnixStream> = (0..320)
-            .map(|put| {
+        let mut replies = Vec::new();
+        for batch in 0..20 {
+            let asking = |put| {
                 let mut asker = UnixStream::connect(through.anchored().join(SOCKET)).unwrap();
-                let place = put % 155;
+                asker.set_read_timeout(Some(LIMIT)).unwrap();
+                let place = (batch * 16 + put) % 155;
                 let line = format!("put --seed 7 --cycle 3 --place {place} --limit-ms 1\n");
                 asker.write_all(line.as_bytes()).unwrap();
                 asker
-            })
-            .collect();
-        let answered = puts.into_iter().all(|mut asker| {
-            let mut reply = String::new();
-            asker.read_to_string(&mut reply).is_ok() && reply.ends_with('\n')
-        });
+            };
+            let askers: Vec<UnixStream> = (0..16).map(asking).collect();
+            for mut asker in askers {
+                let mut reply = String::new();
+                let read = asker.read_to_string(&mut reply);
+                replies.push((read.is_ok(), reply));
+            }
+        }
         let status = asked(&state, rule(), "status", LIMIT);
         stopped.store(true, Ordering::SeqCst);
-        assert!(service.join().expect("the service returns").is_none());
-        assert!(answered, "each put is answered");
+        let ended = service.join().expect("the service returns");
+        assert!(matches!(ended, Served::Stopped));
+        let answered = |(read, reply): &(bool, String)| *read && reply.ends_with('\n');
+        assert_eq!(replies.len(), 320);
+        assert!(replies.iter().all(answered), "each put is answered");
+        let last = replies.last().map(|(_, reply)| reply.as_str());
+        assert_eq!(last, Some("failed code=check:frame\n"));
         assert_eq!(status.as_deref(), Ok("failed code=check:frame"));
     });
     drop(runtime);
@@ -865,12 +878,76 @@ fn a_step_whose_asker_left_is_not_run() {
         let _stops = Stops(&stopped);
         let status = asked(&state, rule(), "status", LIMIT);
         stopped.store(true, Ordering::SeqCst);
-        assert!(service.join().expect("the service returns").is_none());
+        let ended = service.join().expect("the service returns");
+        assert!(matches!(ended, Served::Stopped));
         assert_eq!(
             status.as_deref(),
             Ok("ok"),
             "the miss of the asker that left"
         );
+    });
+    drop(runtime);
+}
+
+/// The listing of a staging directory is read no further than its second entry: a listing of none, of one and of more each read as such, a listing of five entries is asked for two, and an entry that cannot be read is the listing's error and no end of it.
+///
+/// The case rejects a start that takes every name of its staging directory to learn that it holds more than the one socket.
+#[test]
+fn a_listing_is_asked_for_no_third_entry_and_an_entry_it_cannot_read_is_its_error() {
+    let entry = |name: u32| -> std::io::Result<u32> { Ok(name) };
+    let unread = || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    let none = std::iter::empty::<std::io::Result<u32>>();
+    assert_eq!(sole(none).unwrap(), Listed::Empty);
+    assert_eq!(sole([entry(7)].into_iter()).unwrap(), Listed::One(7));
+    let mut asked = 0;
+    let counting = (0..5).map(|name| {
+        asked += 1;
+        entry(name)
+    });
+    assert_eq!(sole(counting).unwrap(), Listed::More);
+    assert_eq!(asked, 2, "the entries asked for");
+    let kind = |listed: std::io::Result<Listed<u32>>| listed.map_err(|error| error.kind());
+    let denied = Err(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(kind(sole([unread()].into_iter())), denied);
+    assert_eq!(kind(sole([entry(7), unread()].into_iter())), denied);
+}
+
+/// An accept that a signal cut, and one whose connection was lost ahead of it, are each tried again: the word behind them is answered, and the service ends by its stop with every accept the case gave it taken.
+///
+/// The case rejects a service that ends on every error of its accept, which a signal's arrival at the starter would then stop.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_accept_that_was_cut_or_lost_its_connection_is_tried_again_and_the_next_word_is_answered() {
+    let scratch = Scratch::new("words");
+    let state = scratch.path("");
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let listener = listening(&held(&state)).expect("the socket binds");
+    let (mut asker, accepted) = UnixStream::pair().expect("a pair of streams");
+    asker.write_all(b"status\n").unwrap();
+    asker.set_read_timeout(Some(LIMIT)).unwrap();
+    let stopped = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let (listener, handle, stopped) = (&listener, &handle, &stopped);
+        let service = scope.spawn(move || {
+            let cut = std::io::Error::from(std::io::ErrorKind::Interrupted);
+            let lost = std::io::Error::from(std::io::ErrorKind::ConnectionAborted);
+            ACCEPTS.set(VecDeque::from([Err(cut), Err(lost), Ok(accepted)]));
+            let ended = served(listener, handle, || stopped.load(Ordering::SeqCst));
+            (ended, ACCEPTS.take().len())
+        });
+        let _stops = Stops(stopped);
+        let mut reply = String::new();
+        let read = asker.read_to_string(&mut reply);
+        stopped.store(true, Ordering::SeqCst);
+        let (ended, untaken) = service.join().expect("the service returns");
+        assert_eq!((read.ok(), reply.as_str()), (Some(3), "ok\n"));
+        assert!(matches!(ended, Served::Stopped));
+        assert_eq!(untaken, 0, "each accept the case gave was taken");
     });
     drop(runtime);
 }
@@ -901,7 +978,8 @@ fn a_state_directory_whose_path_passes_a_socket_address_serves_a_word() {
         let _stops = Stops(&stopped);
         let status = asked(&state, rule(), "status", LIMIT);
         stopped.store(true, Ordering::SeqCst);
-        assert!(service.join().expect("the service returns").is_none());
+        let ended = service.join().expect("the service returns");
+        assert!(matches!(ended, Served::Stopped));
         assert_eq!(status.as_deref(), Ok("ok"));
     });
     drop(runtime);
@@ -1025,7 +1103,8 @@ fn a_frame_sent_a_byte_at_a_time_ends_at_its_bound_and_the_service_takes_the_nex
         let status = asked(&state, rule(), "status", LIMIT);
         let waited = began.elapsed();
         stopped.store(true, Ordering::SeqCst);
-        assert!(service.join().expect("the service returns").is_none());
+        let ended = service.join().expect("the service returns");
+        assert!(matches!(ended, Served::Stopped));
         assert_eq!(status.as_deref(), Ok("ok"));
         assert!(
             waited < TOLD + Duration::from_secs(3),

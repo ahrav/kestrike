@@ -30,6 +30,8 @@ use super::{
 thread_local! {
     /// The first worker of a threaded step on the calling thread that asks the system for a stack no address space holds, so the system refuses its thread and those of the workers behind it: the cases' control of a worker that does not start.
     pub(super) static UNSTARTED: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// What a case gives the service on the calling thread for its next accepts, in their order and ahead of its listener's own: the seam through which a case makes an accept fail.
+    pub(crate) static ACCEPTS: std::cell::RefCell<std::collections::VecDeque<std::io::Result<UnixStream>>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
 }
 
 /// The state directory's entry a served start listens at.
@@ -748,22 +750,43 @@ pub(super) fn unstaged(state: &HeldDirectory, trusted: Trusted) -> Result<(), St
         return Err(refused());
     }
     let staging = state.subdirectory(name).map_err(unread)?;
-    // What a start left stands on the state directory's own mount, and its one socket is one that the rule's owner owns.
-    let listed = staging.readable().map_err(unread)?;
-    if !state.shares_mount(&listed).map_err(unread)? {
+    // What a start left stands on the state directory's own mount. The descriptor of that comparison goes back ahead of the listing, which opens one of its own.
+    let mounted = staging
+        .readable()
+        .and_then(|listed| state.shares_mount(&listed));
+    if !mounted.map_err(unread)? {
         return Err(refused());
     }
+    // Its one socket is one that the rule's owner owns.
     let bound = |name: &OsString| {
         let entry = staging.link_metadata(name);
         let left = |entry: Metadata| entry.file_type().is_socket() && trusted.admits(entry.uid());
         name == socket && entry.is_ok_and(left)
     };
-    match staging.names().map_err(unread)?.as_slice() {
-        [] => {}
-        [one] if bound(one) => staging.unlink(socket).map_err(unread)?,
-        _ => return Err(refused()),
+    let entries = std::fs::read_dir(staging.anchored()).map_err(unread)?;
+    match sole(entries.map(|entry| entry.map(|entry| entry.file_name()))).map_err(unread)? {
+        Listed::Empty => {}
+        Listed::One(one) if bound(&one) => staging.unlink(socket).map_err(unread)?,
+        Listed::One(_) | Listed::More => return Err(refused()),
     }
     std::fs::remove_dir(state.anchored().join(name)).map_err(unread)
+}
+
+/// What a directory's listing gave, read no further than its second entry.
+#[derive(Debug, PartialEq, Eq)]
+enum Listed<N> {
+    Empty,
+    One(N),
+    More,
+}
+
+/// Whether `entries` gives no entry, one, or more than one. It asks for a second entry only behind a first and for no third, so its work does not grow with the directory, and an entry that could not be read is its error and no end of the listing.
+fn sole<N>(mut entries: impl Iterator<Item = std::io::Result<N>>) -> std::io::Result<Listed<N>> {
+    let Some(first) = entries.next().transpose()? else {
+        return Ok(Listed::Empty);
+    };
+    let second = entries.next().transpose()?;
+    Ok(second.map_or(Listed::One(first), |_| Listed::More))
 }
 
 /// The reads and the writes of one frame on a stream, all inside one bound: each waits for what is left of the bound and fails as timed out once nothing is left. A socket's own timeout bounds one call, so a frame that arrives or leaves in parts, each inside that timeout, would otherwise take any time; a call a signal interrupted comes back here and waits for what is left, not for the whole bound again.
@@ -824,18 +847,42 @@ fn left(mut stream: &UnixStream) -> bool {
     matches!(probed, Ok(0))
 }
 
-/// ONE LINE EACH WAY: answers the requests that reach `listener` through `handle`, one connection at a time on the calling thread. It returns `None` once `stopped` reads true between two connections, and a loaded stop's requests with the connection that awaits their reply once that word asked for the stop. A step runs to its end ahead of the next read of `stopped`, so a stop waits for the step under way, no longer than that step's limit, and a stop that came while a frame arrived is taken ahead of that frame's step. A connection that sends no whole frame within [`TOLD`] of its accept gets no reply, however its bytes arrive, words the step's reader refuses get the code `check:words`, a step whose asker closed its end ahead of it is not run, and a reply that passes the frame is answered by the code `check:frame`.
+/// How a served start's service ended.
+pub(crate) enum Served {
+    /// The start's stop read true, between two connections or while a frame arrived.
+    Stopped,
+    /// A loaded stop asked for the stop: its requests, and the connection that awaits their reply.
+    Loaded(Loaded, UnixStream),
+    /// The listener's accept failed with an error that the next accept does not clear.
+    Failed(std::io::Error),
+}
+
+/// ONE LINE EACH WAY: answers the requests that reach `listener` through `handle`, one connection at a time on the calling thread. It ends as [`Served::Stopped`] once `stopped` reads true between two connections, and as [`Served::Loaded`] once that word asked for the stop. A step runs to its end ahead of the next read of `stopped`, so a stop waits for the step under way, no longer than that step's limit, and a stop that came while a frame arrived is taken ahead of that frame's step. A connection that sends no whole frame within [`TOLD`] of its accept gets no reply, however its bytes arrive, words the step's reader refuses get the code `check:words`, a step whose asker closed its end ahead of it is not run, and a reply that passes the frame is answered by the code `check:frame`.
+///
+/// An accept with no connection waiting is tried again behind one turn, and one that a signal cut or whose connection was lost ahead of it is tried again at once, each behind a read of `stopped`. Any other error of the accept is the listener's own, which the next accept would meet again: the service ends as [`Served::Failed`] with it and asks for no further accept, so a start whose listener failed does not stay ready while every word times out.
 pub(crate) fn served(
     listener: &UnixListener,
     handle: &Handle,
     stopped: impl Fn() -> bool,
-) -> Option<(Loaded, UnixStream)> {
+) -> Served {
+    let accept = || listener.accept().map(|(stream, _)| stream);
+    #[cfg(test)]
+    let accept = || {
+        let given = ACCEPTS.with_borrow_mut(std::collections::VecDeque::pop_front);
+        given.unwrap_or_else(accept)
+    };
     let mut service = Service::default();
     while !stopped() {
-        let Ok((stream, _)) = listener.accept() else {
-            // No connection waits, or one was lost ahead of its accept.
-            std::thread::park_timeout(TURN);
-            continue;
+        let stream = match accept() {
+            Ok(stream) => stream,
+            Err(error) => match error.kind() {
+                std::io::ErrorKind::WouldBlock => {
+                    std::thread::park_timeout(TURN);
+                    continue;
+                }
+                std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted => continue,
+                _ => return Served::Failed(error),
+            },
         };
         let mut frame = Vec::new();
         // The frame's bound runs from the accept, over every read of it.
@@ -859,10 +906,10 @@ pub(crate) fn served(
         match answer {
             // A reply its asker did not take is the asker's to miss.
             Answer::Reply(line) => drop(told(&stream, &framed(line))),
-            Answer::Stop(loaded) => return Some((loaded, stream)),
+            Answer::Stop(loaded) => return Served::Loaded(loaded, stream),
         }
     }
-    None
+    Served::Stopped
 }
 
 /// The entry [`SOCKET`] of the state directory `held`, pinned with no link followed, where it is a socket that an owner `trusted` admits owns and that neither its group nor others can write: the entry a served start of root or of this user binds. A link, an entry of another kind and a socket of another owner are refused here, ahead of any byte sent.
