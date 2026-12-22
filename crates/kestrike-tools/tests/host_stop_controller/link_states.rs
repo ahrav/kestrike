@@ -271,7 +271,8 @@ fn a_restoration_whose_link_returns_an_error_is_written_unwritten_or_may_stand()
     assert_eq!((exit, err.as_str(), stands), (0, "", true), "{out}");
     assert!(
         out.ends_with(&format!(
-            "host-stop-controller: {TARGET} runs again with both status checks ok\n"
+            "host-stop-controller: {TARGET} runs again with both status checks ok; a new run \
+             takes a new export of the snapshot, cut after this start\n"
         )),
         "{out}"
     );

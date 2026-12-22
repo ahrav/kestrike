@@ -194,7 +194,10 @@ wait ahead of the start (`wait N s, then start the instance and run restore`). `
 marks by the pathname `DIR/injection`: its lock excludes a run, a seal and another restore of the directory it
 opened, it refuses once it holds the lock where a lookup of that name finds another entry than the directory it
 locked, keeping that directory under that name until `restore` ends is the operator's, and exit 0 says the mark
-stands in the directory so named when the mark was linked.
+stands in the directory so named when the mark was linked. The exit-0 line ends with `; a new run takes a new export of
+the snapshot, cut after this start`: the stop and this start changed the target's roles, and none of `run`'s reads
+ahead of its stop yields the target's launch time, so the line names the slip of a second run over the earlier export
+and `run` leaves it unrefused.
 
 `seal`, run by the operator once the run window has ended and every collection named in `DIR/coverage.json` is in DIR,
 makes no AWS call and refuses: an empty evidence path; an evidence root or `injection/` that is a link, no directory or

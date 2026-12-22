@@ -195,7 +195,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         let mut line = Text::from(TOOL);
         line.push_text(&instance);
-        line.push_str(" runs again with both status checks ok");
+        line.push_str(
+            " runs again with both status checks ok; a new run takes a new export of the \
+             snapshot, cut after this start",
+        );
         self.cx.say(Stream::Out, &line);
         Ok(0)
     }

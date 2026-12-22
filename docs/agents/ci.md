@@ -3079,7 +3079,12 @@ them at that restore. `restore` serves runs of this
 controller: it refuses an abort mark whose `detail` ends otherwise, which
 includes one another writer made, such as the simulation export's.
 `restore` writes the mark once a status read shows the target running with
-both checks `ok`, and dates it from the target's `describe-instances` record:
+both checks `ok`, and its exit-0 line ends with
+`; a new run takes a new export of the snapshot, cut after this start`: the
+stop and this start changed the target's roles, and none of `run`'s reads
+ahead of its stop yields the target's launch time, so the line names the slip
+of a second run over the earlier export and `run` leaves it unrefused.
+`restore` dates the mark from the target's `describe-instances` record:
 the record's `LaunchTime` less the clock difference the controller admits
 (`SKEW_SECONDS`), and at least the latest time among the stop request, the
 stopped report and the abort mark. That is the earliest time at which the

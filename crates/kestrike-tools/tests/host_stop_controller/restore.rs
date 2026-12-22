@@ -52,7 +52,8 @@ fn restore_writes_restoration_once_the_target_runs_with_both_checks_ok() {
     assert_eq!(case.restore(None), 0, "{}", case.output());
     assert!(
         case.stdout().ends_with(&format!(
-            "host-stop-controller: {TARGET} runs again with both status checks ok\n"
+            "host-stop-controller: {TARGET} runs again with both status checks ok; a new run \
+             takes a new export of the snapshot, cut after this start\n"
         )),
         "{}",
         case.stdout()
