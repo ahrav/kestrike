@@ -142,9 +142,9 @@ patterns! {
     STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\z";
     SUMMARY = r"\A\s*(?:[^\s]+\s+)?states\s+generated";
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
-    SEARCHED = r"\A\s*The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search\s+is\b";
-    TRAILER = r"\A(?:Back\s+to\s+state(?:\d|[^\w]|\z)|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search\s+is\b|(?:[^\s]+\s+)?states\s+generated|State [^\s:]+: )";
-    ENDED = r"\A(?:Finished in |\[(?:ok|violation)\]|Trace exploration spec path:|The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search\s+is\b|(?:[^\s]+\s+)?states\s+generated)";
+    SEARCHED = r"\A\s*The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search(?:[^\w]|\z)";
+    TRAILER = r"\A(?:Back\s+to\s+state(?:\d|[^\w]|\z)|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search(?:[^\w]|\z)|(?:[^\s]+\s+)?states\s+generated|State [^\s:]+: )";
+    ENDED = r"\A(?:Finished in |\[(?:ok|violation)\]|Trace exploration spec path:|The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search(?:[^\w]|\z)|(?:[^\s]+\s+)?states\s+generated)";
     LABEL = r"\AState ([^\s:]+): ";
     HEADING = r"\A\s*State\s+(?:[^\s:]+\s*:.?|:(?:\s|\z)|\d+(?:[^:]|\z))";
 }

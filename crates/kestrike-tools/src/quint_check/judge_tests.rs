@@ -1376,14 +1376,23 @@ fn a_depth_line_directly_below_the_summary_is_whole_or_refused_for_every_case() 
         depth(&format!("{sentence} 5.\n{sentence} 5 or more.")),
         Ok(Some(five))
     );
+    let search = sentence.strip_suffix(" is").unwrap();
     for none in [
         "Finished in 01s at (2026-01-01 00:00:00)".to_owned(),
-        format!("{sentence}land"),
+        format!("{search}ing is 5."),
+        format!("{search}_is 5."),
         format!("note: {sentence} 5."),
     ] {
         assert_eq!(depth(&none), Ok(Some(Value::Null)), "{none}");
     }
     for damaged in [
+        format!("{sentence}land"),
+        search.to_owned(),
+        format!("{search} i"),
+        format!("{search}: 5."),
+        format!("{sentence}\u{301} 5."),
+        format!("{sentence}\u{200c} 5."),
+        format!("{search}\u{301} is 5."),
         format!("{sentence} 5 or more."),
         format!("{sentence} 5.5."),
         format!("{sentence} -5."),
@@ -1391,7 +1400,8 @@ fn a_depth_line_directly_below_the_summary_is_whole_or_refused_for_every_case() 
         format!("  {sentence} 5."),
     ] {
         let refused = format!(
-            "stray: the log's depth line is '{damaged}', not one of the form '{sentence} <depth>'"
+            "stray: the log's depth line is {}, not one of the form '{sentence} <depth>'",
+            python::repr(&Value::String(damaged.as_str().into()))
         );
         assert_eq!(
             depth(&damaged),
