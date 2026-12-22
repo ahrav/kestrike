@@ -7,7 +7,8 @@
 //! Each text has an `edge`, the run of tokens at its top level that leads down to the sealed file.
 //! `shadows` compares an `edge` token by token and a group by the tokens inside it. It treats
 //! groups as equal when they differ only in inter-token spacing or non-doc comments. `shadows`
-//! rejects a text whose top level lacks its `edge`.
+//! rejects a text whose top level lacks its `edge`. When `optional` is set, `shadows` skips such a
+//! text.
 //!
 //! `shadows` checks the item boundary because an `edge` can also match a token sequence inside
 //! another item. Walking back from the `edge` over the top-level tokens, `shadows` stops at a `;`,
@@ -44,12 +45,14 @@
 use kestrike_tools::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Tokens};
 
 /// `path` names the text in a refusal. `edge` holds the spelling of each token of the run, where a
-/// group's spelling is its whole text.
+/// group's spelling is its whole text. When `optional` is set and the top level of `text` lacks
+/// the `edge`, `shadows` skips the text.
 pub(crate) struct Above<'a> {
     pub(crate) path: &'a str,
     pub(crate) text: &'a str,
     pub(crate) edge: Vec<String>,
     pub(crate) whole: bool,
+    pub(crate) optional: bool,
 }
 
 /// `path` and `line` locate the `macro_rules!` definition.
@@ -167,6 +170,7 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
         text,
         edge,
         whole,
+        optional,
     } in above
     {
         let (path, text) = (*path, *text);
@@ -192,10 +196,12 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
             found && !wanted.is_empty()
         };
         let places: Vec<usize> = (0..tops.len()).filter(leads).collect();
-        let last = places
-            .last()
-            .map(|place| tops[*place])
-            .ok_or_else(|| format!("{path}: the top level holds no {named}"))?;
+        let Some(last) = places.last().map(|place| tops[*place]) else {
+            if *optional {
+                continue;
+            }
+            return Err(format!("{path}: the top level holds no {named}"));
+        };
         let word = |index: usize| entries.get(index).map_or("", |entry| spelled(text, entry));
         for place in &places {
             for before in (0..*place).rev() {
