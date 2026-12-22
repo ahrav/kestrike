@@ -2938,13 +2938,35 @@ fn a_simulation_s_and_a_replay_s_report_lines_start_behind_any_line_break() {
     let witness = log.lines().find(witnessed).unwrap();
     let foreign = format!("foreign{witness}");
     let other = "simulation: the simulation reported no trace lengths or other witnesses";
-    let replay = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
-    let replayed = text(get(replay, "log"));
-    let counted = rejudged(replay, replayed);
-    assert!(counted.is_ok(), "{counted:?}");
-    let (report, agreed) = ("core replay: ", "agreement=all\n");
-    for held in [report, agreed] {
-        assert_eq!(replayed.matches(held).count(), 1, "{held}");
+    let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let agreed = "agreement=all\n";
+    let replays = [
+        (
+            core,
+            "core replay: ",
+            "tenure-replay: core replay failed or reported no agreement",
+        ),
+        (
+            connect,
+            "q1 connect replay: ",
+            "connect-replay: the Connect replay diverged, failed or reported no agreement",
+        ),
+    ];
+    for (replay, report, unread) in replays {
+        let replayed = text(get(replay, "log"));
+        assert!(rejudged(replay, replayed).is_ok());
+        for held in [report, agreed] {
+            assert_eq!(replayed.matches(held).count(), 1, "{held}");
+        }
+        let joined = replayed.replace(report, &format!("note: {report}"));
+        assert_eq!(
+            rejudged(replay, &joined),
+            Err(Refused::Mismatch(unread.into()))
+        );
     }
     for ahead in breaks() {
         let moved = log.replace(lengths, &format!("note{ahead}{lengths}"));
@@ -2955,10 +2977,14 @@ fn a_simulation_s_and_a_replay_s_report_lines_start_behind_any_line_break() {
             Err(Refused::Mismatch(other.into())),
             "{ahead:?}"
         );
-        let moved = replayed.replace(report, &format!("note{ahead}{report}"));
-        assert_eq!(rejudged(replay, &moved), counted, "{ahead:?}");
-        let ended = replayed.replace(agreed, &format!("agreement=all{ahead}note\n"));
-        assert_eq!(rejudged(replay, &ended), counted, "{ahead:?}");
+        for (replay, report, _) in replays {
+            let replayed = text(get(replay, "log"));
+            let counted = rejudged(replay, replayed);
+            let moved = replayed.replace(report, &format!("note{ahead}{report}"));
+            assert_eq!(rejudged(replay, &moved), counted, "{ahead:?}");
+            let ended = replayed.replace(agreed, &format!("agreement=all{ahead}note\n"));
+            assert_eq!(rejudged(replay, &ended), counted, "{ahead:?}");
+        }
     }
 }
 
