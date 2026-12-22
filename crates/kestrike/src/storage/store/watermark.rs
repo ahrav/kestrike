@@ -1046,8 +1046,7 @@ impl WatermarkLog for FileLog {
     fn load(&self) -> io::Result<Watermark> {
         let owner = owner()?;
         let file = crate::bind::HeldDirectory::regular_placed_at(&self.path, false)?;
-        let bytes =
-            crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))?;
+        let bytes = read_log(&file, |meta| private(meta, owner))?;
         Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
     }
 
@@ -1125,7 +1124,7 @@ impl WatermarkLog for FileLog {
         let owner = owner()?;
         let file = crate::bind::HeldDirectory::regular_placed_at(&self.path, true)?;
         // The read is the load's, made on the descriptor the reload writes through.
-        let bytes = crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| {
+        let bytes = read_log(&file, |meta| {
             #[cfg(test)]
             if let Some(change) = SIZED.take() {
                 change();
@@ -1256,8 +1255,21 @@ fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o777 == 0o600 && meta.uid() == owner
 }
 
+fn read_log(file: &File, accept: impl FnOnce(&std::fs::Metadata) -> bool) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    let failed = READ_ERRNO.take().map(io::Error::from_raw_os_error);
+    #[cfg(not(test))]
+    let failed = None;
+    let read = || crate::bind::Mappings::read_opened(file, LOAD_LIMIT, accept);
+    failed
+        .map_or_else(read, Err)
+        .map_err(crate::bind::past_pin("read of the opened log"))
+}
+
 #[cfg(test)]
 thread_local! {
+    /// Setting `READ_ERRNO` to `Some(errno)` makes the next `read_log` call on this thread fail with that errno.
+    pub(crate) static READ_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// The errno a case scripts for the next lookup of the user the log runs as, which fails with it.
     pub(crate) static OWNER_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }

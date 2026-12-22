@@ -84,6 +84,8 @@ thread_local! {
     /// The next parent-directory open of [`HeldDirectory::regular_placed_at`] on the calling thread fails with
     /// this errno.
     pub(crate) static UNOPENED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// The next metadata read of a pin in [`reopened_regular`] on the calling thread fails with this errno.
+    pub(crate) static UNEXAMINED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 impl Place {
@@ -551,15 +553,30 @@ impl HeldDirectory {
     }
 }
 
+/// `past_pin` maps `NotFound` from `step` to `Other` so callers can distinguish a failed step behind a pin from a missing entry.
+pub(crate) fn past_pin(step: &'static str) -> impl Fn(io::Error) -> io::Error {
+    move |error| match error.kind() {
+        io::ErrorKind::NotFound => io::Error::other(format!("the {step} found no entry: {error}")),
+        _ => error,
+    }
+}
+
 /// `pinned` must be an `O_PATH` descriptor. For a symbolic link, `reopened_regular` returns `ELOOP`, matching an
 /// `O_NOFOLLOW` open. For a directory it returns `EISDIR` under `write`, matching a write open of a directory, and
 /// `InvalidData` otherwise. Other nonregular files also yield `InvalidData`.
 ///
 /// # Errors
 ///
-/// `reopened_regular` propagates errors from `pinned.metadata()` and [`reopened`].
+/// `reopened_regular` maps `NotFound` from `pinned.metadata()` to `Other` through [`past_pin`] and propagates errors from [`reopened`].
 pub(crate) fn reopened_regular(name: &OsStr, pinned: &File, write: bool) -> io::Result<File> {
-    let kind = pinned.metadata()?.file_type();
+    #[cfg(test)]
+    let failed = UNEXAMINED.take().map(io::Error::from_raw_os_error);
+    #[cfg(not(test))]
+    let failed = None;
+    let meta = failed.map_or_else(|| pinned.metadata(), Err);
+    let kind = meta
+        .map_err(past_pin("metadata read of a pinned entry"))?
+        .file_type();
     if kind.is_symlink() {
         return Err(io::Error::from_raw_os_error(libc::ELOOP));
     }
@@ -590,12 +607,8 @@ pub(crate) fn reopened(name: &OsStr, pinned: &File, write: bool) -> io::Result<F
     let named = CString::new(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
         .expect("a decimal descriptor path holds no NUL byte");
     let flags = access | libc::O_NONBLOCK | libc::O_NOCTTY;
-    let file = opened_at(None, &named, flags, 0).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => io::Error::other(format!(
-            "the reopen of a pinned entry through /proc/thread-self/fd found no entry: {error}"
-        )),
-        _ => error,
-    })?;
+    let reopen = past_pin("reopen of a pinned entry through /proc/thread-self/fd");
+    let file = opened_at(None, &named, flags, 0).map_err(reopen)?;
     let same = Place::of(&file).and_then(|opened| match opened == Place::of(pinned)? {
         true => Ok(()),
         false => Err(io::Error::other(

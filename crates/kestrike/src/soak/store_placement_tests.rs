@@ -139,9 +139,10 @@ fn a_log_whose_mount_id_the_kernel_omits_is_refused_at_its_load_and_its_reload_a
     );
 }
 
-#[test]
-fn a_parent_directory_whose_open_returns_not_found_leaves_the_record_read_as_standing() {
-    let root = state("parent-unopened");
+type Fault = &'static std::thread::LocalKey<std::cell::Cell<Option<i32>>>;
+
+fn the_record_stands_under(fault: Fault, name: &str, refused: (io::ErrorKind, bool)) {
+    let root = state(name);
     let directory = root.join("store");
     DirBuilder::new().mode(0o700).create(&directory).unwrap();
     let owner = fs::metadata("/proc/self").unwrap().uid();
@@ -152,7 +153,7 @@ fn a_parent_directory_whose_open_returns_not_found_leaves_the_record_read_as_sta
         Outcome::Committed(Version::FIRST),
         "premise: the record stands"
     );
-    let unopened = || crate::bind::UNOPENED.set(Some(libc::ENOENT));
+    let unopened = || fault.set(Some(libc::ENOENT));
     unopened();
     let loaded = store.load(&store.path(&key));
     let loaded = loaded.map_err(|error| (error.kind(), Misplaced::of(&error).is_some()));
@@ -160,23 +161,74 @@ fn a_parent_directory_whose_open_returns_not_found_leaves_the_record_read_as_sta
     let read = store.read(&key);
     unopened();
     let created = store.write(&key, &Write::Create(b"b".to_vec()));
-    let consumed = crate::bind::UNOPENED.take().is_none();
+    let consumed = fault.take().is_none();
     let stands = store.read(&key).map(|item| item.map(|item| item.value));
     drop(store);
     fs::remove_dir_all(&root).unwrap();
-    assert!(consumed, "premise: each call met the parent's failed open");
+    assert!(consumed, "premise: each call met the failed step");
     assert_eq!(
         (loaded, read, created),
         (
-            Err((io::ErrorKind::InvalidData, true)),
+            Err(refused),
             Err(Unavailable),
             Outcome::NotCommitted(Refusal::Unsent),
         ),
-        "(the load, the read, a create) where the parent directory's open returns `NotFound`"
+        "(the load, the read, a create) where the step returns `NotFound`"
     );
     assert_eq!(
         stands,
         Ok(Some(b"a".to_vec())),
         "the record keeps its value"
+    );
+}
+
+#[test]
+fn a_parent_directory_whose_open_returns_not_found_leaves_the_record_read_as_standing() {
+    let refused = (io::ErrorKind::InvalidData, true);
+    the_record_stands_under(&crate::bind::UNOPENED, "parent-unopened", refused);
+}
+
+#[test]
+fn a_pin_whose_metadata_read_returns_not_found_leaves_the_record_read_as_standing() {
+    let refused = (io::ErrorKind::Other, false);
+    the_record_stands_under(&crate::bind::UNEXAMINED, "pin-unexamined", refused);
+}
+
+#[test]
+fn a_marked_log_whose_read_returns_not_found_keeps_its_marks_at_a_first_run() {
+    let root = state("log-unread");
+    let directory = root.join("store");
+    DirBuilder::new().mode(0o700).create(&directory).unwrap();
+    let marks = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    let path = directory.join("watermark");
+    written(&path, marks);
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let store = LocalStore::over(HeldDir::open(&directory).unwrap(), owner).unwrap();
+    crate::storage::store::READ_ERRNO.set(Some(libc::ENOENT));
+    let first = seeded(&store).map(|_| "seeded").map_err(class);
+    let consumed = crate::storage::store::READ_ERRNO.take().is_none();
+    let kept = fs::read(&path).unwrap();
+    let marked = FileLog::new(path)
+        .unwrap()
+        .load()
+        .map(|mark| mark != Watermark::default());
+    drop(store);
+    fs::remove_dir_all(&root).unwrap();
+    assert!(
+        consumed,
+        "premise: the first run's load met the failed read"
+    );
+    let unread = "soak watermark: the read of the opened log found no entry: No such file or directory (os \
+                  error 2)";
+    assert_eq!(
+        first,
+        Err(("other", unread.to_owned())),
+        "a first run whose read of the marked log returns `NotFound`"
+    );
+    assert!(kept == marks, "the marked log keeps its bytes");
+    assert_eq!(
+        marked.ok(),
+        Some(true),
+        "the log loads its marks once the read succeeds"
     );
 }
