@@ -2,6 +2,7 @@
 
 use super::baseline::{TAKEOVER, read, unfinished, unreleased_rows};
 use super::gate::{admitted_pairs, solo, tick};
+use super::handover::canary_on_basic;
 use super::rules::{gate_with, handoff, two_in_flight};
 use super::*;
 use crate::net::ownership::ShardGeneration;
@@ -311,6 +312,28 @@ fn a_handed_canary_keeps_the_row_the_reopen_took_and_one_that_differs_refuses_th
             Some(Reason::StoreRegression)
         ),
         "a canary logged under another time than the held row is another action under its identity"
+    );
+}
+
+#[test]
+fn a_logged_row_that_repeats_a_verified_canary_the_reopen_took_leaves_that_row_verified() {
+    let (mut replaced, mut world, canary) = canary_on_basic();
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED);
+    world.inputs.store_alarm = false;
+    let handed = replaced
+        .members()
+        .expect("the canary short of full evidence is handed on");
+    assert!(handed.canary.is_some_and(|row| !row.abandoned));
+    let kept: Vec<Kept> = replaced.kept().collect();
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    let taken = gate.rebuild([canary], [], kept, Some(handed.clone()), world.now_us);
+    assert_eq!(
+        (taken, unreleased_rows(&gate), gate.members()),
+        (Ok(()), Vec::new(), Some(handed)),
+        "the row the gate holds from the gate it replaces stays verified under a log that still holds it"
     );
 }
 
