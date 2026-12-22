@@ -503,7 +503,7 @@ fn a_role_change_while_a_standby_waits_ends_its_begin_with_no_sequence_of_the_ne
 }
 
 /// A named standby whose live attach holds no enrolled pair enrolls through the branch. The step that persists
-/// the local record, which `begin` was given, is asked once, with the key of that attach; the wait's one write
+/// the local record, which `begin` was given, is asked once, with the key of that attach; the wait
 /// enrolls the pair of the record that step answered; and the wait goes on to its stop with no device
 /// connected.
 #[test]
@@ -739,7 +739,7 @@ fn control_a_park_that_ends_at_once_and_stores_no_stop_fails_the_one_view_period
 
 /// The driver lends the wait the caller's step that persists the local record. Through the driver a named
 /// standby whose live attach holds no enrolled pair enrolls as it does through `begin`: the caller's step is
-/// asked once, with the key of that attach, the wait's one write enrolls the pair of the record the step
+/// asked once, with the key of that attach, the wait enrolls the pair of the record the step
 /// answered, and the wait goes on to its stop request with no device connected and no call of the caller's
 /// stop. Where the driver lends a step of its own, the caller's is never asked and the pair stays out of the
 /// volume record.

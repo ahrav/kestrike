@@ -1540,6 +1540,12 @@ when the step's test selection or the nightly pin changes.
   the 18 standbys reach cases of a planned transfer past a root's prefix,
   which took 187 case-seconds at four workers four at a time on that host
   under those builds,
+  the 251 standbys cases that check the model whose end writes the shard
+  record back, which took 4,869 case-seconds at eight workers, two at a time,
+  on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0, Apalache 0.62.1
+  and that host's aarch64 builds of Temurin 21.0.12.1 and Node.js v24.22.3,
+  beside the same 251 cases of the model before that write-back, which ran at
+  once with them in the same way and took 4,734, one run of each,
   the three standbys cases of the fresh contender's order, which took 22
   case-seconds one case at a time on that host under those builds with
   Node.js v24.22.3, beside other checks,
