@@ -105,14 +105,8 @@ use crate::storage::{OpenReason, Session};
 /// The soak store's directory under the state directory.
 pub const STORE_DIR: &str = "soak-store";
 
-macro_rules! restore {
-    () => {
-        "restore the soak store that last attached this volume, or bind a replacement volume into a new state directory"
-    };
-}
-
 /// The operator step for a store refusal that every later run repeats.
-pub(super) const RESTORE: &str = restore!();
+pub(super) const RESTORE: &str = "restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
 /// A link-count refusal during reload means the watermark file decoded successfully.
 const UNLINK: &str = "the file decodes, so keep it: remove its other names, which `find -samefile` lists on its mount, and run again";
@@ -122,25 +116,13 @@ const UNLINK: &str = "the file decodes, so keep it: remove its other names, whic
 const UNLINK_RECORD: &str =
     "remove its other names, which `find -samefile` lists on its mount, and run again";
 
-const PRIVATE_WATERMARK: &str = concat!(
-    "where the file is this store's own watermark, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise ",
-    restore!()
-);
+const PRIVATE_WATERMARK: &str = "where the file is this store's own watermark, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
-pub(super) const PRIVATE_STORE: &str = concat!(
-    "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: ",
-    restore!()
-);
+pub(super) const PRIVATE_STORE: &str = "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
-const PRIVATE_RECORD: &str = concat!(
-    "where the file is this store's own record, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise ",
-    restore!()
-);
+const PRIVATE_RECORD: &str = "where the file is this store's own record, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
-const UNREAD_RECORD: &str = concat!(
-    "a record file whose slots hold no whole record, as a record cut short or zeroed is, does not come back by a further run: ",
-    restore!()
-);
+const UNREAD_RECORD: &str = "a record file whose slots hold no whole record, as a record cut short or zeroed is, does not come back by a further run: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
 /// The step for a shard record this binary's codec refuses. A record of another format version refuses by its length
 /// or version, and restoring the store keeps that format, so the run needs the binary that wrote it or a new state
