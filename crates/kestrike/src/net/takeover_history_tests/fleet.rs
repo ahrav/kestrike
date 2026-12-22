@@ -3644,8 +3644,7 @@ impl Flight {
     /// Keeps the route's high-water and the client's admission at the first turn that surfaced a byte; the client
     /// admitted the response while its route refused no frame since the send.
     /// That turn appends the flight's `Event::Surfaced` row to `events` through `Surfaced::reserve`.
-    /// A later turn with new bytes reserves a new row when `high_water > Some(self.tenure)` and
-    /// `kept.high_water != high_water`, with `accepted` true: the client surfaced a fragment of a deposed tenure.
+    /// When `high_water > Some(self.tenure)`, the client has surfaced bytes from a deposed tenure.
     fn surface(
         &mut self,
         unrouted: u32,
@@ -3662,7 +3661,7 @@ impl Flight {
                 let accepted = unrouted == self.unrouted;
                 self.surfaced = Some(super::Surfaced::reserve(events, high_water, accepted));
             }
-            Some(kept) if deposed && kept.high_water != high_water => {
+            Some(kept) if deposed && !(kept.accepted && kept.high_water == high_water) => {
                 self.surfaced = Some(super::Surfaced::reserve(events, high_water, true));
             }
             Some(_) => {}
@@ -5026,9 +5025,9 @@ impl<'c> Fleet<'c> {
     fn land(&mut self, serving: &Serving<'_>, flight: Flight, ended: (Fetched, Decider)) {
         let (outcome, decided_by) = ended;
         let accepted = serving.unrouted == flight.unrouted;
-        let exact =
-            outcome == Fetched::Complete && flight.bytes == content(flight.n, first(flight.n));
-        let whole = match outcome {
+        let whole = flight.bytes == content(flight.n, first(flight.n));
+        let exact = outcome == Fetched::Complete && whole;
+        let stamped = match outcome {
             Fetched::Incomplete(_) => flight.cut_whole(),
             _ => exact && accepted,
         };
@@ -5042,7 +5041,7 @@ impl<'c> Fleet<'c> {
         let world = &mut self.cells[at].world;
         let got = (outcome, flight.bytes, accepted, decided_by);
         serving.record(world, n, &[first(n)], got, flight.surfaced);
-        if whole {
+        if stamped {
             assert_eq!(
                 serving.tenure, flight.tenure,
                 "a GET settles under the tenure it was sent to"
@@ -5221,7 +5220,7 @@ impl<'c> Fleet<'c> {
             Purpose::Sweep => {
                 self.swept += u32::from(served);
                 self.swept_missing += u32::from(missing);
-                self.swept_whole += u32::from(whole);
+                self.swept_whole += u32::from(served || whole);
             }
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),

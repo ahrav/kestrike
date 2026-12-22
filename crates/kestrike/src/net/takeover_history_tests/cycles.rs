@@ -2828,9 +2828,7 @@ fn judged(world: &World) -> Judgment {
         let damaged = (world.events[window[0]..window[1]].iter()).position(row);
         let reads_after = damaged.is_some_and(|at| {
             let later = &world.events[window[0] + at..window[1]];
-            later
-                .iter()
-                .any(|event| matches!(event, Event::Read { .. }))
+            later.iter().any(|event| event.answered().is_some())
         });
         assert!(
             !reads_after,

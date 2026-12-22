@@ -15488,12 +15488,13 @@ fn a_whole_read_that_ends_failed_stamps_its_tenure_s_admission_and_settles_unser
                 ..
             },
             Event::Read {
-                answer: Answer::Refused,
+                accepted: true,
+                answer: Answer::Receipt,
                 ..
             },
         ] = &fleet.cells[at].world.events[events..]
         else {
-            panic!("the GET added no failed read in its reserved row with the owner's refusal");
+            panic!("the GET added no failed read in its reserved row with the owner's ERROR");
         };
         assert!(*label == first(n), "the object's first label");
         assert_eq!(bytes, &whole);
@@ -15546,24 +15547,35 @@ fn a_sweep_get_cut_behind_an_invalidated_object_s_whole_bytes_counts_a_stale_hit
         );
         let serving = live[at].as_ref().expect("the boot tenure");
         let cut_short = (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait);
-        let arms = [(1, 0, 1), (1, 4, 0), (6, 0, 0)];
-        for (n, short, stale) in arms {
+        let complete = (Fetched::Complete, Decider::Owner);
+        let arms = [
+            (1, 0, 0, cut_short, 1),
+            (1, 0, 1, cut_short, 1),
+            (1, 4, 0, cut_short, 0),
+            (6, 0, 0, cut_short, 0),
+            (1, 0, 0, complete, 1),
+        ];
+        for (n, short, refused, ended, stale) in arms {
             let whole = content(n, first(n));
             let mut flight = flight_to(fleet, serving, (at, n), Purpose::Sweep);
             flight.bytes = whole[..whole.len() - short].to_vec();
             let world = &mut fleet.cells[at].world;
-            flight.surface(serving.unrouted, world.high_water(), &mut world.events);
+            let unrouted = serving.unrouted + refused;
+            flight.surface(unrouted, world.high_water(), &mut world.events);
+            assert_eq!(
+                flight.cut_whole(),
+                short == 0 && refused == 0,
+                "object {n}: the stamp reads the first byte's admission"
+            );
             let (swept, exposed, hits) = (fleet.swept, fleet.swept_whole, fleet.log.stale_hits);
-            fleet.land(serving, flight, cut_short);
-            assert_eq!(fleet.swept, swept, "object {n}: a cut GET serves no sweep");
+            fleet.land(serving, flight, ended);
+            let served = u32::from(ended == complete);
+            assert_eq!(fleet.swept, swept + served, "object {n}: {ended:?}");
             let whole_bytes = u32::from(short == 0);
             assert_eq!(fleet.swept_whole, exposed + whole_bytes, "object {n}");
             fleet.stale_hit(at, n, exposed);
-            assert_eq!(
-                fleet.log.stale_hits,
-                hits + stale,
-                "object {n} short {short}"
-            );
+            let arm = format!("object {n} short {short} refused {refused} {ended:?}");
+            assert_eq!(fleet.log.stale_hits, hits + stale, "{arm}");
         }
         met = true;
         Ok(())
@@ -15628,7 +15640,8 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
                 false => Some(tenure),
             };
             flight.bytes = whole.clone();
-            flight.surface(serving.unrouted, route, &mut world.events);
+            let refused = serving.unrouted + u32::from(deposed);
+            flight.surface(refused, route, &mut world.events);
             let row = match deposed {
                 true => place + 2,
                 false => place,
@@ -15662,11 +15675,49 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
                 ),
             }
         }
+        let at = 2;
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let later = Tenure {
+            g: serving.tenure.g,
+            a: serving.tenure.a + 2,
+        };
+        let refused = serving.unrouted + 1;
+        let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
+        let world = &mut fleet.cells[at].world;
+        let activation = Event::Activate {
+            tenure: later,
+            cut: None,
+        };
+        world.events.push(activation);
+        let place = world.events.len();
+        let steps = [
+            (whole.len() / 2, false, place),
+            (whole.len() - 4, true, place + 1),
+            (whole.len(), true, place + 1),
+        ];
+        for (len, accepted, row) in steps {
+            flight.bytes = whole[..len].to_vec();
+            flight.surface(refused, Some(later), &mut world.events);
+            let kept = flight.surfaced.expect("the flight's reading");
+            assert_eq!(
+                (kept.high_water, kept.accepted, kept.place),
+                (Some(later), accepted, row),
+                "{len} bytes under the later route"
+            );
+            assert_eq!(world.events.len(), row + 1, "{len} bytes");
+        }
+        fleet.land(serving, flight, cut_short);
+        let judged = check_clients(&fleet.cells[at].world.history(None));
+        assert_eq!(
+            judged.unwrap_err().violated(),
+            Some((Obligation::History, below)),
+            "a rejected first reading at the later route"
+        );
         met = true;
         Ok(())
     });
     ran.expect("a run inside the limits");
-    assert!(met, "both flights settled");
+    assert!(met, "every flight settled");
 }
 
 #[test]

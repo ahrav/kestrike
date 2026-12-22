@@ -230,7 +230,11 @@ enum Answer {
     /// `Unanswered` retains `decided_by` for a zero-byte GET when `accepted && decided_by != Decider::Owner`.
     /// [`Event::record`] maps `Decider::Wait`, `Decider::Cancel` and `Decider::Session` to
     /// `NoInformation::TimedOut`, `NoInformation::Cancelled` and `NoInformation::Dropped`, respectively.
+    /// `Serving::record` maps `Failed(TooLarge)` to `Refused` regardless of `accepted`: the client ends that GET
+    /// when a START manifest exceeds the metadata cap or the body cap.
     Unanswered(Decider),
+    /// `Receipt` is the owner's ERROR that `Serving::record` appends behind an `Incomplete` read in a reserved row.
+    Receipt,
 }
 
 /// One recorded event of a shard's history.
@@ -339,6 +343,17 @@ const CUT_ENDS: [Status; 5] = [
 type Got = (Fetched, Vec<u8>, bool, Decider);
 
 impl Event {
+    fn answered(&self) -> Option<(Tenure, u8)> {
+        match self {
+            Self::Read {
+                answer: Answer::Unanswered(_) | Answer::Receipt,
+                ..
+            } => None,
+            Self::Read { n, tenure, .. } => Some((*tenure, *n)),
+            _ => None,
+        }
+    }
+
     /// The object the event is about; `None` for an event every group's history holds.
     fn object(&self) -> Option<u8> {
         match self {
@@ -435,7 +450,7 @@ impl Event {
                         script.lookup(key, Outcome::Missing, None);
                         None
                     }
-                    Answer::Refused => {
+                    Answer::Refused | Answer::Receipt => {
                         let refused = Outcome::NoInformation(NoInformation::Refused);
                         script.lookup(key, refused, None);
                         None
@@ -1517,7 +1532,13 @@ impl World {
                 } if from == cut => *by,
                 Event::Read {
                     tenure: by, answer, ..
-                } if !matches!(answer, Answer::Refused | Answer::Unanswered(_)) => *by,
+                } if !matches!(
+                    answer,
+                    Answer::Refused | Answer::Unanswered(_) | Answer::Receipt
+                ) =>
+                {
+                    *by
+                }
                 Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
                     by.unwrap_or(active)
                 }
@@ -1538,10 +1559,8 @@ impl World {
     /// does.
     fn damage_outside_reads(&self) {
         let reads: Vec<(usize, Tenure, u8)> = (self.events.iter().enumerate())
-            .filter_map(|(at, event)| match event {
-                Event::Read { n, tenure, .. } => Some((at, *tenure, *n)),
-                _ => None,
-            })
+            .filter_map(|(at, event)| Some((at, event.answered()?)))
+            .map(|(at, (tenure, n))| (at, tenure, n))
             .collect();
         for (at, event) in self.events.iter().enumerate() {
             let row = match event {
@@ -1600,7 +1619,9 @@ impl World {
                     | Answer::Unreadable(_)
                     | Answer::Cut(..)
                     | Answer::Failed(..) => (*n, "a hit that was served no byte"),
-                    Answer::Missing | Answer::Refused | Answer::Unanswered(_) => continue,
+                    Answer::Missing | Answer::Refused | Answer::Unanswered(_) | Answer::Receipt => {
+                        continue;
+                    }
                 },
                 // A witness names the object of its next `Publish`, and that row is refused above where the
                 // world does not list the object.
@@ -1857,6 +1878,53 @@ fn a_volume_loss_row_between_two_reads_of_one_tenure_is_refused() {
     world.events.push(Event::VolumeLost);
     world.events.push(missed(1, tenure));
     world.damage_outside_reads();
+}
+
+#[test]
+#[should_panic(expected = "read before the damage on unit 7 and never read object 1")]
+fn a_get_its_client_ended_with_no_reply_is_no_read_before_a_damage_row() {
+    let mut world = World::new(4, false);
+    let tenure = Tenure { g: 3, a: 10 };
+    (world.events).extend((2..=4).map(|n| missed(n, tenure)));
+    world.events.push(Event::Read {
+        n: 1,
+        tenure,
+        high_water: Some(tenure),
+        accepted: true,
+        answer: Answer::Unanswered(Decider::Wait),
+    });
+    world.events.push(Event::Damaged { unit: 7 });
+    world.damage_outside_reads();
+}
+
+#[test]
+fn an_owner_s_error_behind_a_damage_row_is_no_second_read_and_a_refusal_is() {
+    let tenure = Tenure { g: 3, a: 10 };
+    let between = "damage on unit 7 lies between two reads of one tenure";
+    let answers: [fn() -> Answer; 3] = [
+        || Answer::Receipt,
+        || Answer::Unanswered(Decider::Wait),
+        || Answer::Refused,
+    ];
+    for (kind, answer) in answers.into_iter().enumerate() {
+        let mut world = World::new(4, false);
+        (world.events).extend((1..=4).map(|n| missed(n, tenure)));
+        world.events.push(Event::Damaged { unit: 7 });
+        world.events.push(Event::Read {
+            n: 1,
+            tenure,
+            high_water: Some(tenure),
+            accepted: true,
+            answer: answer(),
+        });
+        let premise = std::panic::AssertUnwindSafe(|| world.damage_outside_reads());
+        let refused = std::panic::catch_unwind(premise).err();
+        let said = refused.and_then(|refusal| refusal.downcast_ref::<String>().cloned());
+        match kind {
+            2 => assert_eq!(said.as_deref(), Some(between)),
+            _ => assert_eq!(said, None, "answer {kind}"),
+        }
+    }
 }
 
 /// `tenure` activates the seeded cut of `world` and drops it behind a refused read of object `refused`.
@@ -2692,7 +2760,7 @@ impl<'w> Serving<'w> {
     /// Records the outcome of a GET of object `n` in `world.events` and returns whether the read completed.
     /// When `surfaced` is `Some` and the outcome is `Incomplete`, the read uses `surfaced.high_water` and
     /// `surfaced.accepted` and takes the row at `surfaced.place`. When `decided_by` is `Decider::Owner`, `record`
-    /// then appends an [`Answer::Refused`] read using `(world.high_water(), accepted)` captured at the call.
+    /// then appends an [`Answer::Receipt`] read using `world.high_water()` captured at the call and `accepted` true.
     ///
     /// # Panics
     ///
@@ -2730,6 +2798,7 @@ impl<'w> Serving<'w> {
                 Answer::Cut(begun(&bytes), bytes)
             }
             Fetched::Incomplete(_) => Answer::Failed(begun(&bytes), bytes),
+            Fetched::Failed(Status::TooLarge) => Answer::Refused,
             _ if accepted && decided_by != Decider::Owner => Answer::Unanswered(decided_by),
             Fetched::Failed(Status::IntegrityError) => Answer::Unreadable(labels[0]),
             Fetched::Missing => Answer::Missing,
@@ -2756,8 +2825,8 @@ impl<'w> Serving<'w> {
                         n,
                         tenure: self.tenure,
                         high_water: at_call.0,
-                        accepted: at_call.1,
-                        answer: Answer::Refused,
+                        accepted: true,
+                        answer: Answer::Receipt,
                     });
                 }
             }
@@ -4518,9 +4587,11 @@ fn a_get_its_client_ended_with_no_frame_received_joins_the_history_as_no_reply()
         (Decider::Session, Status::SessionMismatch),
         (Decider::Wait, Status::TimedOut),
         (Decider::Cancel, Status::Cancelled),
+        (Decider::Cancel, Status::TooLarge),
         (Decider::Owner, Status::SessionMismatch),
     ];
     for (decided_by, status) in arms {
+        let replied = decided_by == Decider::Owner || status == Status::TooLarge;
         let mut world = World::new(4, false);
         serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
@@ -4552,10 +4623,10 @@ fn a_get_its_client_ended_with_no_frame_received_joins_the_history_as_no_reply()
                 panic!("the GET added no single read to the history");
             };
             let unanswered = matches!(answer, Answer::Unanswered(by) if *by == decided_by);
-            assert_eq!(unanswered, decided_by != Decider::Owner, "{decided_by:?}");
+            assert_eq!(unanswered, !replied, "{decided_by:?} {status:?}");
             assert!(unanswered || matches!(answer, Answer::Refused));
         });
-        if decided_by == Decider::Owner {
+        if replied {
             assert_eq!(violated(world.judged()), (Obligation::History, below));
             continue;
         }
@@ -4568,12 +4639,36 @@ fn a_get_its_client_ended_with_no_frame_received_joins_the_history_as_no_reply()
 }
 
 #[test]
-fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_where_it_arrived() {
+fn a_read_whose_owner_s_error_stands_behind_a_damage_row_passes_the_premise() {
+    let mut world = World::new(4, false);
+    serve_taken(&mut world, c_host(), |world, c, _| {
+        assert_eq!(c.read_all(world).len(), 4);
+        let high_water = world.high_water();
+        let first_byte = Surfaced::reserve(&mut world.events, high_water, true);
+        world.events.push(Event::Damaged { unit: 7 });
+        let failed = Fetched::Incomplete(Status::IntegrityError);
+        let got = (failed, content(1, first(1)), true, Decider::Owner);
+        c.record(world, 1, &[first(1)], got, Some(first_byte));
+        let receipt = matches!(
+            world.events.last(),
+            Some(Event::Read {
+                answer: Answer::Receipt,
+                ..
+            })
+        );
+        assert!(receipt, "the owner's ERROR joined behind the damage row");
+        world.damage_outside_reads();
+    });
+}
+
+#[test]
+fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
     let below = "a client accepted a response tagged below its high-water";
     let arms = [
         (Decider::Owner, true),
         (Decider::Owner, false),
         (Decider::Wait, true),
+        (Decider::Wait, false),
     ];
     for (decided_by, accepted) in arms {
         let mut world = World::new(4, false);
@@ -4612,20 +4707,20 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_where_it_arrived() {
                     tenure,
                     high_water,
                     accepted,
-                    answer: Answer::Refused,
+                    answer: Answer::Receipt,
                     ..
                 } => (*tenure, *high_water, *accepted),
-                _ => panic!("{decided_by:?}: another row than the owner's refusal joined"),
+                _ => panic!("{decided_by:?}: another row than the owner's ERROR joined"),
             });
             let arrived: Vec<_> = arrived.collect();
-            let refusal = (c.tenure, Some(later), accepted);
+            let refusal = (c.tenure, Some(later), true);
             match decided_by {
                 Decider::Owner => assert_eq!(arrived, [refusal]),
                 _ => assert_eq!(arrived, [], "{decided_by:?}"),
             }
         });
-        match (decided_by, accepted) {
-            (Decider::Owner, true) => {
+        match decided_by {
+            Decider::Owner => {
                 assert_eq!(violated(world.judged()), (Obligation::History, below));
             }
             _ => drop(
@@ -4712,10 +4807,6 @@ fn control_a_client_that_checks_no_route_accepts_a_deposed_tenures_reply_and_fai
             let completed = c.record(world, 1, &[first(1)], got, None);
             assert_eq!(completed, complete, "{strategy:?}");
             if !planted {
-                assert!(
-                    !completed,
-                    "{strategy:?}: the deposed reply completed no read"
-                );
                 let Some(Event::Read {
                     accepted, answer, ..
                 }) = world.events.last()
