@@ -405,19 +405,20 @@ fn status_fields_and_fixtures() {
         .collect();
     assert!(missing.is_empty(), "fields without a unit: {missing:?}");
     assert_eq!(LSN_END_MAX, LSN_LIMIT + 1);
-    for (budget, name, limit) in [
-        ("attempts", "ATTEMPTS_MAX", u64::from(ATTEMPTS_MAX)),
-        ("generation", "GENERATION_MAX", part::GENERATION_MAX),
-        ("lsn", "LSN_LIMIT + 1", LSN_END_MAX),
+    assert_eq!(part::LSN_END_LIMITS, [(1 << 32) - 1, (1 << 48) - 1]);
+    let own = "a reader refuses any other limit";
+    let either = "a reader admits this limit and 2^48 - 1, one past the last LSN a position names, and refuses \
+                  any other limit";
+    for (budget, name, limit, readers) in [
+        ("attempts", "ATTEMPTS_MAX", u64::from(ATTEMPTS_MAX), own),
+        ("generation", "GENERATION_MAX", part::GENERATION_MAX, own),
+        ("lsn", "LSN_LIMIT + 1", LSN_END_MAX, either),
     ] {
         let above = limit.checked_next_power_of_two().unwrap();
         let below = above.checked_sub(limit).unwrap();
         assert_eq!(
             units[&format!("zones.budgets.{budget}.limit")],
-            format!(
-                "{name}, 2^{} - {below}; a reader refuses any other limit",
-                above.trailing_zeros()
-            ),
+            format!("{name}, 2^{} - {below}; {readers}", above.trailing_zeros()),
             "the unit of the {budget} limit names its constant and states its value"
         );
     }
@@ -448,7 +449,10 @@ fn status_fields_and_fixtures() {
         (units["zones.budgets.lsn"].as_str()).is_some_and(|unit| unit.starts_with(next)),
         "the unit of zones.budgets.lsn opens with the highest next LSN and a record's next LSN"
     );
-    assert_eq!(units["zones.budgets.lsn.used"], "the highest next LSN");
+    assert_eq!(
+        units["zones.budgets.lsn.used"],
+        "the highest next LSN, capped at the limit"
+    );
     for (name, refusal) in contract["refusals"].as_object().unwrap() {
         let bytes = unhex(refusal["bytes"].as_str().unwrap());
         let error = StatusReader::default().accept(&bytes, key_of).unwrap_err();
@@ -929,6 +933,33 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         known(30, LSN_LIMIT + 1),
         "the second zone keeps its own LSN budget"
     );
+    const READ_END: u64 = (1 << 48) - 1;
+    let wide = refused(|z| {
+        z[0].budgets.lsn = known(READ_END, READ_END);
+        z[1].budgets.lsn = known(30, READ_END);
+    });
+    let accepted = StatusReader::default()
+        .accept(&wide.unwrap(), key_of)
+        .unwrap();
+    assert_eq!(
+        [accepted.zones[0].budgets.lsn, accepted.zones[1].budgets.lsn],
+        [known(READ_END, READ_END), known(30, READ_END)],
+        "an LSN budget of limit 2^48 - 1 seals and accepts, at its limit and below it"
+    );
+    assert_eq!(
+        refused(|z| z[0].budgets.lsn = known(READ_END + 1, READ_END)),
+        field,
+        "an LSN budget whose next LSN passes the limit 2^48 - 1"
+    );
+    for (limit, why) in [
+        (READ_END + 1, "an LSN budget of limit 2^48"),
+        (READ_END - 1, "an LSN budget of limit 2^48 - 2"),
+        (1 << 32, "an LSN budget of limit 2^32"),
+    ] {
+        let mut zones = vec![sample(1, 3), sample(2, 2)];
+        zones[0].budgets.lsn = known(30, limit);
+        assert_eq!(writer().seal(&zones, SEALED, 0), field, "{why}");
+    }
     assert_eq!(
         refused(|z| z[0].census = known(4097, 64)),
         field,
@@ -1000,7 +1031,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let reasons = crate::failover::rollout::Reason::COUNT as u8;
     let ended = row - 9;
     let enrolling = row - 5;
-    let cases: [Edit<'_>; 28] = [
+    let cases: [Edit<'_>; 30] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "one more shard enrolling past the stuck bound than shards that read enrolling",
@@ -1123,6 +1154,18 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
             ReportError::Field,
         ),
         (
+            "an LSN budget of limit 2^40 - 1",
+            &[(lsn + 12, 0xFF)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "an LSN budget of limit 2^49 - 1",
+            &[(lsn + 10, 0x01), (lsn + 11, 0xFF), (lsn + 12, 0xFF)],
+            0,
+            ReportError::Field,
+        ),
+        (
             "an LSN budget whose next LSN, 2^32 + 30, passes its limit",
             &[(lsn + 4, 0x01)],
             0,
@@ -1186,6 +1229,9 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         "bytes after the last part"
     );
     assert!(edited(&[], 0).is_ok());
+    let wide = edited(&[(lsn + 11, 0xFF), (lsn + 12, 0xFF)], 0)
+        .expect("an LSN budget of limit 2^48 - 1 accepts");
+    assert_eq!(wide.zones[0].budgets.lsn, known(30, (1 << 48) - 1));
     let over = edited(&[(pairs + 8, 0xFF)], 0).expect("pairs above the summed pair cap accept");
     assert_eq!(over.zones[0].attaches.pairs, known(0xFF, 64));
     assert_eq!(

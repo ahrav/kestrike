@@ -156,6 +156,14 @@ pub const GENERATION_MAX: u64 = u32::MAX as u64 - 1;
 /// The highest end a shard record can hold, one past the last LSN a journal can issue, the limit of the LSN budget.
 pub const LSN_END_MAX: u64 = crate::storage::LSN_LIMIT + 1;
 
+/// A reader accepts `NARROW_END` or `LSN_READ_LIMIT + 1` as the LSN budget limit.
+pub const LSN_END_LIMITS: [u64; 2] = [
+    crate::failover::records::NARROW_END,
+    crate::storage::LSN_READ_LIMIT + 1,
+];
+
+const _: () = assert!(LSN_END_MAX == LSN_END_LIMITS[0] || LSN_END_MAX == LSN_END_LIMITS[1]);
+
 /// The survey blockers, one count slot each.
 pub const BLOCKERS: usize = Blocker::COUNT;
 /// The needs, one count slot each.

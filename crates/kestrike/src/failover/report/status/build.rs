@@ -624,7 +624,7 @@ impl<'a> Builder<'a> {
                     limit: GENERATION_MAX,
                 },
                 lsn: Members::Known {
-                    used: lsn,
+                    used: lsn.min(LSN_END_MAX),
                     limit: LSN_END_MAX,
                 },
             };

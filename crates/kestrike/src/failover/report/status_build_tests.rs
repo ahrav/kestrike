@@ -2245,6 +2245,45 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
     crate::failover::report::status::tests::sealed(std::slice::from_ref(&part));
 }
 
+#[test]
+fn a_next_lsn_past_the_limit_seals_at_the_limit() {
+    use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
+    use crate::net::ownership::session_of;
+    const LIMIT: u64 = (1 << 32) - 1;
+    let session = session_of(u32::try_from(record().generation.get()).unwrap(), 2);
+    let ending_at = |end: u64| {
+        let mut records = records(5, v3(), vec![]);
+        records.active.volume = records.record.active;
+        let r = &mut records.record;
+        r.attempts = 1;
+        r.checkpoint = Some(NamedCheckpoint {
+            slot: 0,
+            session,
+            capture: 1,
+            units: 1,
+        });
+        r.cut = LIMIT - 8;
+        let suffix = Suffix {
+            session,
+            start: LIMIT - 8,
+            certified: LIMIT - 8,
+            end,
+        };
+        r.ancestry = Ancestry::new(&[suffix]).unwrap();
+        [(row(5, ShardState::Protected, None), Some(records))]
+    };
+    for (end, used, why) in [
+        (LIMIT - 1, LIMIT - 1, "a chain that ends below the limit"),
+        (LIMIT, LIMIT, "a chain that ends at the limit"),
+        (LIMIT + 1, LIMIT, "a chain that ends one past the limit"),
+        ((1 << 48) - 1, LIMIT, "a chain that ends at 2^48 - 1"),
+    ] {
+        let part = build(&[], &ending_at(end), &mut Memory::default(), &wide(), 5);
+        assert_eq!(part.budgets.lsn, known(used, LIMIT), "{why}");
+        crate::failover::report::status::tests::sealed(std::slice::from_ref(&part));
+    }
+}
+
 /// Each source's completeness, each hold and the cap warning reaches its own flag of the part and no other.
 #[test]
 fn each_source_and_hold_sets_its_own_flag() {
