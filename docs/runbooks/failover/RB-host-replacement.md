@@ -296,7 +296,13 @@ For the shard of each role, the named host:
    was sealed before the host's process withdrew from the tenure it lost. That report reads the host live for
    the fresh window, also where the host stopped while its instance still lists running. While it is the
    host's last accepted report, the planner reserves the shard's census entry for this host on no tick,
-   whether or not the host is the shard's incumbent. Count the host for the shard from its first accepted
+   whether or not the host is the shard's incumbent. Where such an entry leaves the host's reports beside
+   `producer.missing` above zero, the planner holds the host out until an accepted report holds an entry
+   of the shard and volume again or the volume record holds no live attach of the host: the host's agent seals
+   an entry for a fresh status alone and counts the role while its last sync names the host the shard's owner,
+   so that report shows a process that stopped sealing (UNREPORTED-KEPT in `failover/zone_loop/evidence.rs`).
+   A report that omits the entry beside a gauge that counts none, a handoff's former owner's, holds nobody out.
+   Count the host for the shard from its first accepted
    report that holds no such entry: the entry of an owner process that withdrew or closed reads `withdrawn` or
    `closed`, and the entry of a host in its standby wait reads no serving state (`standing` in
    `host/recover.rs`);
