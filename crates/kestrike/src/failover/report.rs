@@ -662,8 +662,8 @@ pub struct VolumeEntry {
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
     /// The state of the volume's last read record.
     pub volume_state: Option<VolumeState>,
-    /// The serving state when the producer builds the entry. When the producer builds the entry without a serving
-    /// state, the codec encodes all four flags as `false`.
+    /// `None` makes `withheld`, `quarantine`, `flip` and `spent` unavailable.
+    /// The codec carries an unavailable flag as `false` and refuses an entry that sets one with [`ReportError::Flag`].
     pub serving: Option<serving::State>,
     /// Readiness is withheld; bit 0 of the flags byte.
     pub withheld: bool,
