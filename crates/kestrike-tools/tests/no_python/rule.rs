@@ -1,8 +1,8 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    self, Finding, LEFT, LEFT_PATH, faults, faults_within, gained, invokes, launches, listed,
-    scanned, starts,
+    self, Finding, LEFT, LEFT_PATH, bounded, faults, faults_within, gained, invokes, launches,
+    listed, scanned, starts,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -1745,4 +1745,33 @@ fn a_source_whose_pieces_pass_the_limit_has_no_list_of_starting_lines() {
     assert_eq!(invokes(source, first), Some(vec![line]));
     assert_eq!(invokes(source, first - 1), None);
     assert_eq!(invokes(b"fn run() {}\n", 8), Some(Vec::new()));
+}
+
+/// A finding of a line is charged to the room it is given, with each byte it copies: seven more
+/// bytes of the line, or five of the path, are seven or five more of the charge. A room of
+/// exactly the charge is left empty, and a room one byte short gives no findings and keeps what
+/// it held. The copies stand behind reservations that can fail, so under a limit on the
+/// process's memory a reading that charged nothing, or the same for every line, ends with the
+/// refusal of a tree over its bound all the same: this case holds the charge under no limit.
+#[test]
+fn a_finding_of_a_line_is_charged_to_the_room_with_the_bytes_it_copies() {
+    let read = |path: &str, line: &str, room: &mut u64| {
+        bounded(path.as_bytes(), Some(line.as_bytes()), room)
+    };
+    let charge = |path: &str, line: &str| {
+        let mut room = u64::MAX;
+        let found = read(path, line, &mut room).expect("the room holds the finding");
+        assert_eq!(found, [starting(path, line)]);
+        u64::MAX - room
+    };
+    let (path, line) = ("scripts/run", "python3 tools/demo");
+    let whole = charge(path, line);
+    assert_eq!(charge(path, "python3 tools/demo --fast"), whole + 7);
+    assert_eq!(charge("scripts/more/run", line), whole + 5);
+    let mut exact = whole;
+    assert!(read(path, line, &mut exact).is_ok());
+    assert_eq!(exact, 0);
+    let mut short = whole - 1;
+    assert!(read(path, line, &mut short).is_err());
+    assert_eq!(short, whole - 1);
 }
