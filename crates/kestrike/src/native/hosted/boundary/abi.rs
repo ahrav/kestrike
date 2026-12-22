@@ -6,7 +6,7 @@
 //! - ZERO NAMES NOTHING: no enumeration and no presence member holds the number zero.
 //! - A NUMBER STAYS: each enumeration is numbered by a match with no catch-all arm, so a later member of the hosted client stops the build here until it takes the next free number of its range, and moves none. Where a caller passes an enumeration in, a second match reads the word back, and it is the cases, over every member, that hold it to the first: the compiler holds the numbering's direction alone. An outcome's number is the one its own enumeration gives it, and the match holds its members alone.
 
-use super::super::{ConfigError, Outcome, Stage, StartError};
+use super::super::{ConfigError, Outcome, Refusal, Stage, StartError, Taken as Found};
 use crate::native::bringup::{self, ReleaseStage};
 use crate::net::{EndpointConfigError, FetchLadderError, PacketPoolError};
 use crate::storage::{BufferConfigError, HugepageSize, PoolKind};
@@ -23,6 +23,8 @@ pub const PANICKED: i32 = 2;
 pub const START_STARTED: i32 = 3;
 /// A start whose configuration record's head words differ from the library's own size and version: the configuration's start error, under a number no field of the handle's configuration holds.
 pub const START_CONFIG_RECORD: i32 = 100;
+/// A start whose count of entries is refused: by the handle's checks of `entries`, or by the boundary where it could not reserve its own places for that many entries. The two share the number, and neither spent the process's start.
+pub(super) const START_CONFIG_ENTRIES: i32 = 122;
 /// A presence member's value for a value that is absent.
 pub const ABSENT: u32 = 1;
 /// A presence member's value for a value that is present.
@@ -31,6 +33,16 @@ pub const PRESENT: u32 = 2;
 pub const LIST_CAP: u32 = u16::MAX as u32;
 /// The most bytes a path of the configuration holds.
 pub const PATH_CAP: u32 = 4096;
+/// A take found no terminal yet, ahead of the request's deadline: the request still runs. A wait never answers so.
+pub const TAKEN_PENDING: u32 = 1;
+/// A take or a wait found the request's one completion, which the tables keep under its ticket until its release.
+pub const TAKEN_DONE: u32 = 2;
+/// A take or a wait found no request under the ticket. The answer tells no ground from another; among them, its completion was taken, it was cancelled, its entry holds a later request, or the ticket never named one.
+pub const TAKEN_GONE: u32 = 3;
+/// A cancel ended nothing: its ticket named no request, as one whose completion was taken or that an earlier cancel ended.
+pub const CANCEL_NOTHING: u32 = 1;
+/// This cancel gave up its ticket's answer: an unread completion is discarded, and a later take or wait reads gone. It says nothing of what the request did at the owner: a cancelled put may still publish or have published, and an invalidate that was sent may have applied.
+pub const CANCEL_ENDED: u32 = 2;
 
 /// One pool of the arena: `kestrike_pool`.
 #[repr(C)]
@@ -187,6 +199,85 @@ pub struct CountersRecord {
     pub refusals_present: u32,
 }
 
+/// The name of one request, the handle's own ticket member for member: `kestrike_ticket`. It is compared by its members, never by its bytes. It names a request within the handle it came from and holds no mark of that handle: a pair kept across a restart of the process, or passed beside another handle's token, can name another request.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ticket {
+    pub entry: u32,
+    pub generation: u64,
+}
+
+/// The name of one lent buffer of a handle, until its put or its release spends it: `kestrike_loan_token`. It names a loan within the handle it came from and holds no mark of that handle: a pair kept across a restart of the process, or passed beside another handle's token, can name another loan.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoanToken {
+    pub slot: u32,
+    pub generation: u64,
+}
+
+/// What a get, an invalidate and a put answer: `kestrike_submit_result`. The ticket stands under `ticket_present`; absent, the call was refused for `cause`, which reads zero beside a ticket. `attempted_us` is the handle's read of its clock for the call, for a put its lend's: the read stands behind the boundary's checks of the call's arguments and its lookup of the token, which may wait on the tables' lock. The deadline is judged at the handle's read of its clock for the submitting call, which for a get and an invalidate is the read `attempted_us` reports and for a put is a later one, at the put: so a put made at or after its deadline is refused as invalid though its stamp stands ahead of the deadline.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubmitResult {
+    pub ticket: Ticket,
+    pub attempted_us: u64,
+    pub ticket_present: u32,
+    pub cause: u8,
+}
+
+/// What a lend answers: `kestrike_lend_result`. The loan stands under `loan_present`; absent, the lend was refused for `cause` at `attempted_us`, and both read zero beside a loan. `attempted_us` is the handle's read of its clock for the lend, which stands behind the boundary's check of the out-parameter and its lookup of the token, as a submit's does.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LendResult {
+    pub loan: LoanToken,
+    pub attempted_us: u64,
+    pub loan_present: u32,
+    pub cause: u8,
+}
+
+/// What a put states beside its loan: `kestrike_put`. The key is 32 bytes behind a pointer.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Put {
+    pub key: *const u8,
+    pub version: u64,
+    pub intended_us: u64,
+    pub deadline_us: u64,
+    pub metadata_len: u32,
+    pub body_len: u32,
+    pub ttl_ms: u32,
+}
+
+/// One request's completion: `kestrike_completion`. `bytes` points to `metadata_len + body_len` bytes and is null where that sum is zero; the status, the endpoint, the allocation and the admission's time each stand under a presence member, and an absent one reads zero and says nothing. `bytes` points into the entry's buffer that the kept completion holds: it is valid from the take or the wait that wrote the record until `completion_release` names the request's ticket, and no longer, and a copy of the record keeps nothing alive.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Completion {
+    pub bytes: *const u8,
+    pub allocation: u64,
+    pub intended_us: u64,
+    pub attempted_us: u64,
+    pub admitted_us: u64,
+    pub decided_us: u64,
+    pub end_us: u64,
+    pub metadata_len: u32,
+    pub body_len: u32,
+    pub endpoint: u32,
+    pub status_present: u32,
+    pub endpoint_present: u32,
+    pub allocation_present: u32,
+    pub admitted_present: u32,
+    pub status: u16,
+    pub outcome: u8,
+}
+
+/// What a take or a wait found: `kestrike_taken`. `completion` says something only where `state` reads [`TAKEN_DONE`]; under the other two its presence members read absent and every other member zero.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Taken {
+    pub completion: Completion,
+    pub state: u32,
+}
+
 /// The number `kestrike_start` returns for `error`: one for each kind, for a refused configuration one for each field name the handle gives, and for a refused stage the stage.
 pub fn start_error(error: &StartError) -> i32 {
     match error {
@@ -245,7 +336,7 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::BackoffCeiling => 119,              // `backoff_ceiling_us`
         Refused::SilenceFloor => 120,                // `silence_floor_us`
         Refused::EntryRoom => 121,                   // `body_cap`
-        Refused::Entries | Refused::EntryBytes(_) => 122, // `entries`
+        Refused::Entries | Refused::EntryBytes(_) => START_CONFIG_ENTRIES, // `entries`
         Refused::EngineBytes { .. } => 123,          // `dataplane.engine_bytes`
         Refused::Slots => 124,                       // `slots`
     }
@@ -377,5 +468,29 @@ pub fn outcome(outcome: Outcome) -> u8 {
         | Outcome::Expired
         | Outcome::Cancelled
         | Outcome::Stopped => outcome as u8,
+    }
+}
+
+/// The number of a refusal's cause: the one the contract gives it, which its own enumeration holds, 1 to 3 for the three the handle has. The match names every member and no catch-all arm, as [`outcome`]'s does; 4 stays free for a containment's, which the header states.
+pub fn cause(cause: Refusal) -> u8 {
+    match cause {
+        Refusal::Busy | Refusal::Invalid | Refusal::Stopped => cause as u8,
+    }
+}
+
+/// The state a take or a wait writes for what it found.
+pub fn taken(found: &Found) -> u32 {
+    match found {
+        Found::Pending => TAKEN_PENDING,
+        Found::Done(_) => TAKEN_DONE,
+        Found::Gone => TAKEN_GONE,
+    }
+}
+
+/// What a cancel writes: [`CANCEL_ENDED`] where this call gave up its ticket's answer, which says nothing of the request's effect at the owner, and [`CANCEL_NOTHING`] where the ticket named no request.
+pub fn cancelled(ended: bool) -> u32 {
+    match ended {
+        false => CANCEL_NOTHING,
+        true => CANCEL_ENDED,
     }
 }

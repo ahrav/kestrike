@@ -2054,7 +2054,7 @@ pub(crate) fn admitted_on(
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
     let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
-        let kept = crate::bind::KeptStaging::joined(&kept);
+        let kept = crate::bind::KeptStaging::joined(&kept, &words.state, crate::bind::KEPT_ACT);
         return Err(format!("the state directory: {kept}"));
     }
     // RECORDS: the name of the requests' socket is the start's own only as a socket. An entry of another kind under it is not this program's, so the start refuses it here, ahead of the removal of the records, and leaves it and them as they stand.
