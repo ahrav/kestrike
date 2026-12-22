@@ -132,7 +132,7 @@ Beside the section, three rules hold:
   not exercise these contracts.
   Read
   [The test inventory and the obligation catalog](docs/agents/ci.md#the-test-inventory-and-the-obligation-catalog)
-  before you edit the catalog, before you repair one that `check` refuses,
+  before you edit or repair the catalog, `verification/obligations.json`,
   and when `check` refuses another change.
   After a
   change to the catalog, or a merge that touched it, run `check` on the
@@ -171,9 +171,8 @@ Beside the section, three rules hold:
   path of a formal target or the Quint lane's
   `verification/quint/expected.json`, run
   `bash scripts/tool.sh verify-receipts admit --base origin/main`.
-  Read [Ledger admission](docs/agents/ci.md#ledger-admission) before you add
-  a ledger or change an entry's status, and when the admission refuses a
-  change.
+  Read [Ledger admission](docs/agents/ci.md#ledger-admission) before such a
+  change and when the admission refuses one.
   A run that names its ledgers reads those alone and holds the list to no
   base, and no run reads a ledger that neither the list nor the command
   names: a change that adds a ledger adds its path to the list in the same
@@ -184,9 +183,9 @@ Beside the section, three rules hold:
 - Judge a row of a verification ledger with
   `bash scripts/tool.sh verify-receipts row`, the tree's one row judge, and
   add no second one: a further lane is one arm of that command.
-  Read [The row judge](docs/agents/ci.md#the-row-judge) before you write a
-  row's `judge` or start the command, and when a run exits above 0 or is
-  killed.
+  Read [The row judge](docs/agents/ci.md#the-row-judge) before you write or
+  edit a row, start the command or cite a run's result, and when a run exits
+  above 0 or is killed.
   `bash scripts/tool.sh verify-receipts -h` states the
   command.
 - Before pushing changes to `verification/verus/inventory.json` or any source
@@ -233,7 +232,9 @@ Beside the section, three rules hold:
   libraries, which hold the judges' copies of the supervisor's tables to those
   four files.
   Read [The pre-push rows](docs/agents/chaos.md#the-pre-push-rows) when the
-  pre-push hook runs or refuses a row for one of these changes.
+  pre-push hook selects, runs or refuses a chaos row, a row that it selects
+  with no change of the listed paths among them, and where the
+  delegated-scope case of `chaos_recorded::` fails.
 - Before pushing a change to `verification/models/links.json`, a model it
   enrolls, a file one of its rows names or the tools crate's
   library sources under `crates/kestrike-tools/src/`, run

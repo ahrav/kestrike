@@ -3336,10 +3336,9 @@ the committed census takes about 5 s.
 
 ## The test inventory and the obligation catalog
 
-Read this section before you edit the obligation catalog, before you repair
-a catalog that `check` refuses, and when `check` refuses another change. The
-rule stands in `AGENTS.md`, and `check` is
-`bash scripts/tool.sh select-tests check`.
+Read this section before you edit or repair the obligation catalog, and when
+`check` refuses another change. The rule stands in `AGENTS.md`, and `check`
+is `bash scripts/tool.sh select-tests check`.
 
 The obligation catalog,
 `verification/obligations.json`, stands in one form: its records in the byte
@@ -3388,10 +3387,12 @@ and for none of the other changes.
 
 ## Ledger admission
 
-Read this section before you add a ledger or change an entry's status, and
-when the admission refuses a change. The rule stands in `AGENTS.md`, with
-what a run that names its ledgers reads and what a change that adds a ledger
-owes. The admission is
+Read this section before a change that the ledger rule of `AGENTS.md` names:
+adding a ledger, a change of the list of ledgers alone, a new entry of a
+listed ledger, an edit of a row's statement or mutant and a change of an
+entry's status are among them. Read it as well when the admission refuses a
+change. The rule stands in `AGENTS.md`, with what a run that names its
+ledgers reads and what a change that adds a ledger owes. The admission is
 `bash scripts/tool.sh verify-receipts admit --base origin/main`, and the
 list is the list of ledgers, `verification/ledgers.txt`.
 With no
@@ -3482,8 +3483,9 @@ hosted admission step runs `admit` with a base and no
 
 ## The row judge
 
-Read this section before you write a row's `judge` or start the row judge,
-and when a run of it exits above 0 or is killed. The row judge is
+Read this section before you write or edit a row of a verification ledger,
+start the row judge or cite a run's result, and when a run of it exits above
+0 or is killed. The row judge is
 `bash scripts/tool.sh verify-receipts row`.
 Its words
 are the row's own `judge`: `--ledger <path> [--project <path>] --row <id>

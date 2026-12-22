@@ -193,8 +193,10 @@ a separator, as in `20261123-2207`.
 
 ## The pre-push rows
 
-Read this section when the pre-push hook runs or refuses a row for a chaos
-change. The rule for such a change stands in `AGENTS.md`, and its contract
+Read this section when the pre-push hook selects, runs or refuses a chaos
+row, a row that it selects with no change of the paths the chaos rule lists
+among them, and where the delegated-scope case of `chaos_recorded::` fails.
+The rule for a chaos change stands in `AGENTS.md`, and its contract
 check is
 `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
 With `git config --local core.hooksPath .githooks`, the pre-push hook runs
