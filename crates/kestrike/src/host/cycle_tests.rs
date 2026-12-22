@@ -138,8 +138,8 @@ fn a_committed_an_absent_and_a_refused_request_end_no_cycle() {
 /// The rule over each outcome a client tallies, its count held under the shard class: a count of unknown
 /// outcomes or of unavailable reads ends the cycle, at one, at two and at the count's limit, and every other
 /// outcome alone ends none. Unknown stands ahead of unavailable where a tally holds both, under one record
-/// class or under two. The exit an end gives a serving turn's hook is a fault that holds the end's words, a
-/// kind that asks for no park.
+/// class or under two. The exit an end gives a serving turn's hook is a fault that holds that end's own
+/// words, stated here letter for letter, a kind that asks for no park.
 #[test]
 fn each_tallied_outcome_ends_the_cycle_exactly_where_it_is_unknown_or_unavailable() {
     for (at, outcome) in Tallied::ALL.into_iter().enumerate() {
@@ -171,9 +171,16 @@ fn each_tallied_outcome_ends_the_cycle_exactly_where_it_is_unknown_or_unavailabl
     ];
     assert_eq!(nonzero(owner.outcomes()), cells);
     assert_eq!(CycleEnd::of(&owner.outcomes()), Some(CycleEnd::Unknown));
-    for end in [CycleEnd::Unknown, CycleEnd::Unavailable] {
+    let words = [
+        (CycleEnd::Unknown, "cycle: a store request ended unknown"),
+        (
+            CycleEnd::Unavailable,
+            "cycle: a store request failed as unavailable",
+        ),
+    ];
+    for (end, words) in words {
         let exit = end.exit();
-        assert_eq!(exit, Exit::Fault(end.to_string()));
+        assert_eq!(exit, Exit::Fault(words.to_owned()));
         assert!(!exit.parks());
     }
 }
