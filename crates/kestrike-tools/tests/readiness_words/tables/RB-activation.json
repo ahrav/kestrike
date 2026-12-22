@@ -1261,5 +1261,14 @@
   {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
    "document": "crates/kestrike/src/storage/volume/clock.rs",
    "region": [{"after": "fn recovery_sample("}, {"before": "fn pair_serves("}],
-   "order": ["let before = self.storage.platform.now_ticks();", "let reading = self.clock.provider.read();", "(before, reading)"]}
+   "order": ["let before = self.storage.platform.now_ticks();", "let reading = self.clock.provider.read();", "(before, reading)"]},
+  {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
+   "document": "crates/kestrike/src/storage/portable/segment_v2.rs",
+   "region": [{"after": "fn verdict(&mut self, snapshot: (u16, Body), clocks: &Clocks) -> Option<Untrusted> {"}, {"before": "\n    }\n"}],
+   "order": ["return Some(Untrusted::Disrupted),", "return Some(Untrusted::Stale);", "return Some(Untrusted::DisruptionSupportOff);", "return Some(Untrusted::MarkerUnavailable);", "return Some(Untrusted::MarkerMismatch);", "return Some(Untrusted::NoWriterUpdate),"],
+   "ends": "(!self.host.writer_stores_ordered()).then_some(Untrusted::UnorderedWriter)"},
+  {"case": "a_committed_activation_blocks_a_warm_restart_on_a_clock_the_shipped_reader_cannot_trust",
+   "document": "crates/kestrike/src/storage/volume/attach.rs",
+   "region": [],
+   "in": ["if clock.scale() != storage.clock.scale {\n            return Err(AttachError::ClockScale {"]}
 ]}

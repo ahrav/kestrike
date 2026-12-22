@@ -3023,5 +3023,13 @@
    "document": "docs/runbooks/failover/index.json",
    "region": [{"member": ["entries", {"id": "RB-hold-device"}, "actions", "*", "symbol"]}],
    "in": ["pub fn device_acceptance",
-          "pub(crate) fn hold"]}
+          "pub(crate) fn hold"]},
+  {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
+   "document": "crates/kestrike/src/storage/volume/warm.rs",
+   "region": [{"after": "pub(super) fn convert(job: Convert) -> Converted {"}, {"before": "\n}\n"}],
+   "order": ["Err(Withheld::Malformed) => LoadCause::Saved,", "_ if extents.len() != 1 => LoadCause::Limit,", "_ => LoadCause::Clock,", "let (Some(payload), true) = (payload, admitted) else {"]},
+  {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
+   "document": "crates/kestrike/src/host/recover.rs",
+   "region": [{"after": "pub fn held_load_status("}, {"before": "\n}\n"}],
+   "order": ["phase: Some(Phase::Held),", "ended: Some(Exited::Held),", "metadata: Some(Metadata::Unloadable),", "load_refusal: Some(load.refusal),", "load_cause: load.cause,", "retention: load.retention,", "served: Some(load.served),"]}
 ]}
