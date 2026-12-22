@@ -756,6 +756,15 @@ fn a_script_s_text_names_the_interpreter_behind_an_exec_by_its_absolute_path() {
         let source = format!("fn plant() {{\n    script(&path, r#\"#!/bin/sh\n{line}\n\"#);\n}}\n");
         assert_eq!(launched(&source), [] as [&str; 0], "{source}");
     }
+    // A word may go on behind the mark that closes its quoted part: the pair of marks here
+    // adds nothing, so the word is the interpreter's path. The line is written by hand. A
+    // reader that takes a quoted path only where the word ends behind the closing mark passes
+    // it.
+    let joined = "fn plant() {\n    script(&path, \"#!/bin/sh\\nexec '/opt/test venv/bin/python3'''\\n\");\n}\n";
+    assert_eq!(
+        launched(joined),
+        ["    script(&path, \"#!/bin/sh\\nexec '/opt/test venv/bin/python3'''\\n\");"]
+    );
 }
 
 /// A reader that took a comment or a literal for code, or lost its place behind a char literal,
