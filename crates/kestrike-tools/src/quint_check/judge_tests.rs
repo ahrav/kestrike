@@ -117,10 +117,6 @@ fn dispatched(row: &Value) -> Dispatched {
     (session, steps, bound)
 }
 
-fn recorded_verdict(row: &Value) -> Result<Object, Refused> {
-    rejudged(row, text(get(row, "log")))
-}
-
 fn case(row: &Value) -> Case {
     let declared = get(row, "case");
     assert_eq!(object(declared).len(), 16, "{}", source(row));
@@ -155,7 +151,7 @@ fn rule_rows<'r>(rows: &'r [Value], rule: &str) -> Vec<&'r Value> {
 
 fn hold_row(row: &Value) {
     let at = source(row);
-    let judged = recorded_verdict(row);
+    let judged = rejudged(row, text(get(row, "log")));
     match (object(row).get("facts"), judged) {
         (Some(facts), Ok(judged)) => assert_eq!(&Value::Object(judged), facts, "{at}"),
         (None, Err(refused)) => {
@@ -639,7 +635,7 @@ fn judge_takes_the_dispatch_values_of_its_case() {
         let (log, status) = (text(get(row, "log")), get(row, "status"));
         assert_eq!(
             judge(&DISPATCH, &case, log, status, &session),
-            recorded_verdict(row),
+            rejudged(row, log),
             "{}",
             source(row)
         );
