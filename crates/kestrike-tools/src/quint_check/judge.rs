@@ -238,7 +238,6 @@ struct Trace<'l> {
     states: BTreeMap<Integer, &'l str>,
     ending: Ending<'l>,
     rising: bool,
-    unnumbered: Option<&'l str>,
 }
 
 /// `blocks` keeps the last state text for each state number.
@@ -320,17 +319,10 @@ fn blocks<'l>(
     }
     let kept = printed.values();
     let rising = kept.clone().zip(kept.skip(1)).all(|(low, high)| low < high);
-    let label = |line: &Line<'l>| {
-        LABEL
-            .find(line.text)
-            .filter(|_| !HEADER.is_match(line.text))
-    };
-    let unnumbered = lines.iter().find_map(label);
     Ok(Trace {
         states,
         ending,
         rising,
-        unnumbered: unnumbered.map(|label| label.as_str()),
     })
 }
 
@@ -839,25 +831,28 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let counts = Value::Array(counts.into_iter().map(Value::Integer).collect());
     let depth = depth.map_or(Value::Null, Value::Integer);
     let mut facts = members([("states", counts), ("depth", depth)]);
-    let mut trace = None;
-    if !ok {
+    let trace = if ok {
+        None
+    } else {
         if let Some(header) = stray_header(&lines) {
             let header = quoted(header);
             refuse! { Mismatch, name, "the violation's trace holds the state header {header}, not one of the form 'State <label>: '" }
         }
-        let read = blocks(log, &lines, name, invariant)?;
-        let states = read.states.len();
-        facts.insert("trace", Value::Integer(Integer::from(states)));
-        violated(case, &lines, states, bound)?;
-        if let Some(header) = read.unnumbered {
-            let header = quoted(header);
+        let trace = blocks(log, &lines, name, invariant)?;
+        let length = trace.states.len();
+        facts.insert("trace", Value::Integer(Integer::from(length)));
+        violated(case, &lines, length, bound)?;
+        let numbered = |line: &&Line<'_>| HEADER.is_match(line.text);
+        let labels = lines.iter().filter(|line| !numbered(line));
+        if let Some(header) = labels.filter_map(|line| LABEL.find(line.text)).next() {
+            let header = quoted(header.as_str());
             refuse! { Mismatch, name, "the violation's trace holds the state header {header}, whose label is no state number" }
         }
-        if read.states.contains_key(&Integer::from(0u64)) {
+        if trace.states.contains_key(&Integer::from(0u64)) {
             refuse! { Mismatch, name, "the violation's trace holds a state 0, and TLC numbers a trace's states from 1" }
         }
-        trace = Some(read);
-    }
+        Some(trace)
+    };
     if f.lasso {
         let Some(trace) = trace.filter(|_| !invariant) else {
             return Err(Refused::Mismatch(NO_LASSO.into()));
