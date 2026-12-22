@@ -2352,11 +2352,18 @@ fn judge(
             let mut drops = (evidence.drops.iter()).filter(|drop| drop.shard == row.shard);
             drops.any(|drop| drop.tenure < tenure)
         };
+        let history = (evidence.histories.iter()).find(|(of, _)| *of == row.shard);
+        let started_cold = |tenure: Tenure| {
+            let named = history.and_then(|(_, versions)| first_naming(versions, tenure));
+            named.is_some_and(|version| version.checkpoint.is_none())
+        };
         let listed = |recovered: &Recovered| {
             let missed = (shard.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
             let missed = missed.count() as u64;
             (recovered.sweep).is_none_or(|(asked, served)| {
-                match asked == 0 && behind_a_drop(recovered.tenure) {
+                let excepted =
+                    asked == 0 && behind_a_drop(recovered.tenure) && started_cold(recovered.tenure);
+                match excepted {
                     true => missed == 0,
                     false => u64::from(served) + missed == u64::from(asked),
                 }
@@ -3585,11 +3592,18 @@ fn restored_a_suffix(history: &[ShardRecord], recoveries: &[Recovered]) -> bool 
         return false;
     };
     recoveries.iter().skip(1).any(|recovered| {
-        let Tenure { g, a } = recovered.tenure;
-        (history.iter())
-            .find(|record| (record.generation.get(), u64::from(record.attempts) * 2) == (g, a))
+        first_naming(history, recovered.tenure)
             .is_some_and(|bump| bump.checkpoint == seed.checkpoint)
     })
+}
+
+/// A tenure loads the checkpoint named by its first matching `ShardRecord`, or starts cold where that record names
+/// none.
+fn first_naming(history: &[ShardRecord], tenure: Tenure) -> Option<&ShardRecord> {
+    let named = |record: &&ShardRecord| {
+        (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a)
+    };
+    history.iter().find(named)
 }
 
 fn accounted(accounts: &[Preserved], recoveries: &[Recovered]) -> bool {

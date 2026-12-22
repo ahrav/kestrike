@@ -1112,6 +1112,15 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
         let failed = Verdict::Fail(backing, format!("shard {shard}"));
         (failed.clone(), failed)
     };
+    let named_by = |version: &ShardRecord| {
+        super::owners::tenure_at(crate::failover::retire::Target::of(version))
+    };
+    let unname_the_checkpoint = |report: &mut Report, at: usize, tenure: Tenure| {
+        let (_, versions) = &mut report.evidence.histories[at];
+        let first = versions.iter_mut().find(|v| named_by(v) == tenure);
+        let named = first.expect("a version that names the tenure");
+        assert!(named.checkpoint.take().is_some(), "a warm load");
+    };
     let relabeled = |report: &mut Report, at: usize, from: usize| {
         let shard = report.evidence.retention[at].shard;
         report.evidence.retention[at] = Retention {
@@ -1216,6 +1225,7 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
         report.evidence.drops[0].tenure = Tenure::INITIAL;
         report.shards[4].recoveries[0].sweep = Some((0, 1));
         report.evidence.retention[4].sweeps[0] = Some((0, 1));
+        unname_the_checkpoint(report, 4, own.tenure);
     };
 
     let restarts = passing(&Config::six(1));
@@ -1283,9 +1293,44 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
             .push((behind.tenure, 2));
     };
     let served_cold: Edit<'_> = &|report| resized_behind(report, (0, 1));
+    let versions = &cleared.evidence.histories[hosts::FAULTED].1;
+    let own: Vec<_> = (versions.iter())
+        .filter(|version| named_by(version) == behind.tenure)
+        .collect();
+    assert!(!own.is_empty() && own.iter().all(|version| version.checkpoint.is_none()));
+    let unnamed_cold: Edit<'_> = &|report| {
+        served_cold(report);
+        let (_, versions) = &mut report.evidence.histories[hosts::FAULTED];
+        versions.retain(|version| named_by(version) != behind.tenure);
+    };
+    let published_later: Edit<'_> = &|report| {
+        served_cold(report);
+        let (_, versions) = &mut report.evidence.histories[hosts::FAULTED];
+        let last = versions.last().copied().expect("a version of the record");
+        assert_eq!(named_by(&last), behind.tenure);
+        versions.push(ShardRecord {
+            checkpoint: Some(recorded.checkpoint),
+            ..last
+        });
+    };
+
+    let (emptied, _) = super::driven::taken_over_from_no_entry();
+    let taken_over = emptied.shards[0].recoveries[1];
+    assert_eq!(taken_over.sweep, Some((0, 0)));
+    assert!(Tenure::INITIAL < taken_over.tenure);
+    assert_eq!(read(emptied), (Verdict::Pass, Verdict::Pass));
+    let served_warm: Edit<'_> = &|report| {
+        report.evidence.drops.push(Dropped {
+            shard: report.shards[0].placement.shard,
+            tenure: Tenure::INITIAL,
+            ..dropped
+        });
+        report.shards[0].recoveries[1].sweep = Some((0, 1));
+        report.evidence.retention[0].sweeps[1] = Some((0, 1));
+    };
 
     type Arm<'e> = (&'e str, &'e Report, Edit<'e>, (Verdict, Verdict));
-    let arms: [Arm<'_>; 24] = [
+    let arms: [Arm<'_>; 27] = [
         (
             "a planned run's short boot sweep beside a copy of the next shard's passing row under its shard's id",
             &planned,
@@ -1423,6 +1468,24 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
             &cleared,
             served_cold,
             (Verdict::Pass, exited.clone()),
+        ),
+        (
+            "a sweep above a recorded drop that asked no object and served one, at a tenure that no version of the record names",
+            &cleared,
+            unnamed_cold,
+            unbacked_exit(4),
+        ),
+        (
+            "a sweep above a recorded drop that asked no object and served one, at a tenure whose later version names a checkpoint",
+            &cleared,
+            published_later,
+            (Verdict::Pass, exited.clone()),
+        ),
+        (
+            "a sweep above a recorded drop, at a tenure that loaded a checkpoint of no entry, that asked no object and served one",
+            emptied,
+            served_warm,
+            unbacked(1),
         ),
         (
             "a planned run's rows in the other order",
