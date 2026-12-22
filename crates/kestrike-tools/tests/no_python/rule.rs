@@ -709,6 +709,35 @@ fn a_script_s_text_names_the_interpreter_behind_an_exec_by_its_absolute_path() {
         let first = line.lines().next().expect("a first line").to_owned();
         assert_eq!(launched(&format!("fn plant() {{\n{line}\n}}\n")), [first]);
     }
+    // The label of a case arm may be the word `exec`, and the arm's own `exec` stands behind
+    // it: a reader that takes the word behind the first `exec` for its path and reads on behind
+    // it passes the arm. A path in quote marks may hold white space: a reader that cuts the
+    // word at the white space takes `/opt/test` for the path and passes it. Each line is
+    // written by hand.
+    let arm = "fn plant() {\n    script(&path, \"#!/bin/sh\\ncase \\\"$1\\\" in\\nexec) exec /usr/bin/python3 \
+               \\\"$@\\\" ;;\\nesac\\n\");\n}\n";
+    assert_eq!(
+        launched(arm),
+        [
+            "    script(&path, \"#!/bin/sh\\ncase \\\"$1\\\" in\\nexec) exec /usr/bin/python3 \\\"$@\\\" \
+             ;;\\nesac\\n\");"
+        ]
+    );
+    let spaced = "fn plant() {\n    script(&path, \"#!/bin/sh\\nexec '/opt/test venv/bin/python3'\\n\");\n}\n";
+    assert_eq!(
+        launched(spaced),
+        ["    script(&path, \"#!/bin/sh\\nexec '/opt/test venv/bin/python3'\\n\");"]
+    );
+    // Two controls: an arm of that label that starts another program, and a quoted program
+    // with the interpreter's path as its argument. A reader that takes any word behind an
+    // `exec` of the line for its path refuses both.
+    for text in [
+        "#!/bin/sh\\ncase $1 in\\nexec) echo /usr/bin/python3 ;;\\nesac\\n",
+        "#!/bin/sh\\nexec '/opt/test venv/bin/tool' /usr/bin/python3\\n",
+    ] {
+        let source = format!("fn plant() {{\n    script(&path, \"{text}\");\n}}\n");
+        assert_eq!(launched(&source), [] as [&str; 0], "{source}");
+    }
 }
 
 /// A reader that took a comment or a literal for code, or lost its place behind a char literal,

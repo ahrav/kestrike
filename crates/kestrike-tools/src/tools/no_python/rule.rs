@@ -314,25 +314,32 @@ fn spelled(text: &[u8], escapes: bool) -> Vec<u8> {
 }
 
 /// `executes` tells whether the word behind an `exec` of `line`, a line of a script's text, is an
-/// absolute path to a Python interpreter, the quote marks around the word aside. A word ends at
-/// white space and at a shell operator: `;`, `&`, `|`, `<`, `>`, `(` and `)`.
+/// absolute path to a Python interpreter. A word ends at white space and at a shell operator:
+/// `;`, `&`, `|`, `<`, `>`, `(` and `)`. The word behind an `exec` counts with the quote marks at
+/// its ends aside and, where it opens with a quote mark, as the bytes up to the mark that closes
+/// it as well, white space among them. The reader looks at the word behind each `exec` and takes
+/// it for no more than that, so an `exec` behind an `exec` is read as one: the label of a case
+/// arm, as in `exec) exec /usr/bin/python3`, hides no start.
 fn executes(line: &[u8]) -> bool {
     let ends = |byte: &u8| byte.is_ascii_whitespace() || b";&|<>()".contains(byte);
-    let mut words = line.split(ends).filter(|word| !word.is_empty());
     let quote = |byte: &u8| matches!(byte, b'"' | b'\'');
-    while let Some(word) = words.next() {
-        if word != b"exec" {
-            continue;
+    let named = |path: &[u8]| path.starts_with(b"/") && program(path);
+    let (mut rest, mut behind) = (line, false);
+    while let Some(from) = rest.iter().position(|byte| !ends(byte)) {
+        rest = &rest[from..];
+        let length = rest.iter().position(ends).unwrap_or(rest.len());
+        let given = &rest[..length];
+        if behind {
+            let from = given.iter().take_while(|byte| quote(byte)).count();
+            let to = given.len() - given.iter().rev().take_while(|byte| quote(byte)).count();
+            let whole = rest[1..].split(|byte| *byte == rest[0]).next();
+            let quoted = quote(&rest[0]) && whole.is_some_and(named);
+            if quoted || named(given.get(from..to).unwrap_or_default()) {
+                return true;
+            }
         }
-        let Some(given) = words.next() else {
-            return false;
-        };
-        let from = given.iter().take_while(|byte| quote(byte)).count();
-        let to = given.len() - given.iter().rev().take_while(|byte| quote(byte)).count();
-        let path = given.get(from..to).unwrap_or_default();
-        if path.starts_with(b"/") && program(path) {
-            return true;
-        }
+        behind = given == b"exec";
+        rest = &rest[length..];
     }
     false
 }
