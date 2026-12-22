@@ -455,7 +455,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// # A first program
 ///
-/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes it: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that does not stand, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives on a host whose network device `kestrike-bind` has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike; its path is absolute and names a `mappings` file, which the configuration's check of the path's form takes, so the refusal it reads is the start's own, behind every check of the configuration. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints that refusal and returns as well, and it panics on every other refusal. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
+/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes it: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that does not stand, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives on a host whose network device `kestrike-bind` has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. Lines that the rendered program omits give the same configuration a budget of no byte ahead of the start and hold its refusal to the last of the configuration's checks, the entries' debit: every check ahead of that one took the example's values, the check of the mappings path's form among them, so the refusal the program reads is the start's own. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints that refusal and returns as well, and it panics on every other refusal. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
 ///
 /// ```
 /// use std::net::Ipv4Addr;
@@ -464,8 +464,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// use kestrike::native::DmaPolicy;
 /// use kestrike::native::hosted::{
-///     Config, ConfigError, Dataplane, Outcome, PrincipalKey, Runtime, Slot, Stage, StartError, Taken,
-///     start,
+///     Config, ConfigError, Dataplane, Outcome, PrincipalKey, Runtime, Slot, Stage, StartError,
+///     StopReport, Taken, start,
 /// };
 /// use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
 /// use kestrike::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
@@ -536,6 +536,19 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     silence_floor_us: 1_000_000,
 /// };
 ///
+/// # // The same configuration with a budget of no byte: the last of the configuration's checks, the
+/// # // entries' debit, refuses it, so every check ahead of that one took the example's values, the
+/// # // check of the mappings path's form among them.
+/// # let short = Config {
+/// #     dataplane: Dataplane { engine_bytes: 0, ..config.dataplane.clone() },
+/// #     ..config.clone()
+/// # };
+/// # match start(short) {
+/// #     Err(StartError::Config(ConfigError::EngineBytes { .. })) => {}
+/// #     Err(refused) => panic!("{refused:?}"),
+/// #     Ok(_) => panic!("a budget of no byte held the entries' debit"),
+/// # }
+/// #
 /// let runtime: Runtime = match start(config) {
 ///     Ok(runtime) => runtime,
 ///     Err(StartError::Config(ConfigError::Mappings(cause))) => {
@@ -546,8 +559,9 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         println!("the start refused its polling thread: {:?}", refusal.cause);
 ///         return;
 ///     }
-///     // A refused stage holds its `release`: a service reads it before its process ends, as it
-///     // reads the stop's report.
+///     // A stage refused behind the thread's carries the start's `release`. A service reads it
+///     // before its process ends: held with no `Undo` among the stages that ran, it leaves memory
+///     // the device may still reach, as such a stop's report does.
 ///     Err(refused) => panic!("{refused:?}"),
 /// };
 ///
@@ -566,10 +580,11 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         unreachable!("a wait answers a held ticket with its completion")
 ///     }
 /// }
-/// // A service reads the report before its process ends: where `release` is held and `outcome` is
-/// // absent, the device may still reach memory the release kept, and the process stays alive until
-/// // the host or the device is confirmed contained from outside.
-/// println!("{:?}", runtime.stop());
+/// // A service reads the report before its process ends. Where `release` is held and `outcome` is
+/// // absent, the device may still reach memory the release kept, and the service keeps its process
+/// // alive until the host or the device is confirmed contained from outside.
+/// let report: StopReport = runtime.stop();
+/// println!("{:?}, {:?}", report.outcome, report.release);
 /// ```
 ///
 /// # Errors
