@@ -1136,6 +1136,18 @@ fn tlc_s_stuttering_marker_ends_the_trace_and_leaves_its_labels() {
             Some(2),
             Err("stray: the violation's trace holds 2 states, not states 1 to 2 in order"),
         ),
+        (
+            format!("{first}State 3: <step>\n/\\ x = 1\n\nState 4: Stuttering\n"),
+            None,
+            Ok(2),
+        ),
+        (
+            format!("{first}State 3: <step>\n/\\ x = 1\n\nState 3: Stuttering\n"),
+            None,
+            Err(
+                "stray: the trace's stuttering marker is numbered 3, not one past the state before it",
+            ),
+        ),
     ] {
         let found = verdict(
             &temporal(declared),
