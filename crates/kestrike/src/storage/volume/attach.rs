@@ -373,7 +373,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// The first failing check wins, and each refusal returns `disk` with `budget` unchanged and drops `clock`: `TornDown`, `Closed` once the storage's admission closed, `MissingKind` for the first storage kind the arena lacks, `ZeroTickField`, `Table` for the geometry, a zero depth, a depth above the device's, or an invalid reservation reserve, `VolumeExceedsDevice`, `BurstAboveDepth`, `ReadCommandsOutOfRange`, `ReadAheadOutOfRange`, `NoAttachFacts`, `Profile`, `Metadata`, `ZeroMetadataField`, `RecoveryLimits`, `MaintenanceShort`, `MetadataCommandsOutOfRange`, with a warm source `NamedSlot` and then `RecoveryLimits` for limits short of its read, `ClockScale`, `ChunkLenNotDividingBuffer`, `ReadCommandFit`, `WriteJoin`, `ReceiveBuffersBelowFills`, `Envelope`, `AuthoritySession` when the machine was built from another session, `AuthorityBounds` when the machine or driver limits disagree with the serving bounds, `RecoveryLimits` when the recovery I/O share's owner part is short of the largest recovery read plus one suffix block or the share is invalid, then `AlreadyAttached`.
-    /// `attach` takes the authority by value, so an authority no volume took drops in this function's own frame: ahead of a refusal's return, and as an unwind of the driver's or the clock's code inside a check passes it. A caller that keeps the authority through those ends lends it to the crate-visible `attach_lent`.
+    /// `attach` takes the authority by value, and an authority that no volume took drops inside an unwind boundary. Ahead of the claim of the storage the checks borrow it: behind a refusal, and behind an unwind of the driver's or the clock's code inside a check, this function drops it ahead of the refusal's return and ahead of the resume of the unwind's own payload. Behind the claim the attach drops it the same way where the command table's build refuses or unwinds. A drop that unwinds is contained and changes neither end: a refusal returns its error and `disk` with `budget` unchanged, and an unwind goes on with its own payload. A caller that keeps the authority through a refusal or an unwind ahead of the claim lends it to the crate-visible `attach_lent`.
     #[expect(
         clippy::too_many_arguments,
         reason = "attach takes explicit clock and authority inputs with its device and budgets"
@@ -388,8 +388,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         tick: TickConfig,
         budget: &mut EngineBudget,
     ) -> Result<Self, (AttachError, D)> {
+        // The slot stands outside the boundary, so an authority the attach did not take at its claim is still in
+        // it behind a refusal and behind an unwind. It drops inside a boundary of its own, where a drop that
+        // unwinds reaches neither the result nor the payload.
         let mut lent = Some(authority);
-        Self::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
+        let attached = catch_unwind(AssertUnwindSafe(|| {
+            Self::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
+        }));
+        let _ = contain(move || drop(lent));
+        match attached {
+            Ok(attached) => attached,
+            Err(payload) => resume_unwind(payload),
+        }
     }
 
     /// [`attach`](Self::attach) over an authority its caller lends in `lent`. The attach takes the authority out of `lent` at its claim of the storage, the point from which the storage's words are published under it.

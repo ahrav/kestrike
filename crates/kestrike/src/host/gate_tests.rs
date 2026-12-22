@@ -33,7 +33,7 @@ use crate::storage::volume_fixture::{MEDIA, TICK, facts_for, pools_with};
 use crate::storage::warm_sim::{storage_changed, storage_with_fills};
 use crate::storage::{
     AttachError, AttachShape, BufferArena, Disk, EngineBudget, MetadataOutcome, OpenReason,
-    Operation, Readiness, ShapeMember, ShapeRefusal, Storage, TableError,
+    Operation, Readiness, ShapeMember, ShapeRefusal, Storage, TableError, Volume,
 };
 
 const EBS: AttachShape = AttachShape::EBS;
@@ -644,6 +644,76 @@ fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_
         };
         drop(release(custody, &control));
     }
+}
+
+/// The by-value attach, whose caller keeps no slot of its own, drops an authority that no volume took inside an
+/// unwind boundary, and what that drop stood beside leaves whole. Under a serving clock whose drop unwinds, the
+/// first read of the driver's reservation limits unwinds in the checks, ahead of the claim: the caller receives
+/// the read's own payload. On a closed storage the attach refuses `Closed` and hands back the driver it was
+/// given, which holds the case's registry beside the case. On both ends the budget stands and the clock drops
+/// once, while its thread is not panicking. Where the authority stands in the attach's own frame, the clock
+/// drops as the read's unwind passes it, which a clock whose drop always unwinds turns into a second panic, and
+/// behind the refusal its unwind leaves the attach in the refusal's place. The recovery reads the limits too,
+/// so the case sets the driver's plant behind it.
+#[test]
+fn the_attach_by_value_contains_the_drop_of_an_authority_that_no_volume_took() {
+    let ends = [false, true].map(|closed| {
+        let gate = HostGate::serving();
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
+        let arena = arena(EBS.buffer_bytes, EBS.buffer_bytes);
+        let clock = Driving::new(&control, []);
+        let watch = Watch::default();
+        let serving = Box::new(WatchedClock {
+            watch: Rc::clone(&watch),
+            unwinds: true,
+        });
+        let Tenure {
+            authority, disk, ..
+        } = acquired_on(&gate, disk, &arena, &clock, serving);
+
+        let storage = storage_of(EBS);
+        if closed {
+            storage.close();
+        }
+        let mut budget = EngineBudget::new(1 << 26);
+        LIMITS_UNWIND_BEHIND.set((!closed).then_some(0));
+        let refused = catch_unwind(AssertUnwindSafe(|| {
+            Volume::attach(
+                &storage,
+                &arena,
+                disk,
+                ScriptedClock::trusted(),
+                authority,
+                EBS.table_depth,
+                TICK,
+                &mut budget,
+            )
+            .err()
+        }));
+        LIMITS_UNWIND_BEHIND.set(None);
+        // The payload of an unwind that left the attach, or the error of its refusal and `None` for a volume.
+        let end = match &refused {
+            Ok(refused) => Ok(refused.as_ref().map(|(error, _)| *error)),
+            Err(payload) => Err(payload.downcast_ref::<&str>().copied()),
+        };
+        // The registry's holders while the attach's result stands: the case, and the driver where it came back.
+        let holders = Rc::strong_count(&registry);
+        (end, holders, budget.used(), watch.take())
+    });
+    assert_eq!(
+        ends,
+        [
+            (
+                Err(Some("the driver's reservation limits unwound")),
+                1,
+                0,
+                vec![("clock", false)]
+            ),
+            (Ok(Some(AttachError::Closed)), 2, 0, vec![("clock", false)]),
+        ],
+        "the end of each attach, the registry's holders, the budget's use and the watched drops"
+    );
 }
 
 /// A transport whose ring read unwinds.
