@@ -87,10 +87,13 @@ It prints one finding a line as `<row>: <code>: <detail>` and exits 1, or prints
 nothing and exits 0. Exit 2 means an input was unreadable, a flag lacks its
 companion, or the check itself failed.
 
-A fence probe runs with the installed skill's probe script, probe_fence.py, as
-the identity the campaign runs as, and writes the fence's receipt. The script starts
+A fence probe runs with the tool `probe-fence`, as
+the identity the campaign runs as, and writes the fence's receipt. The tool starts
 the row's `probe.identity` and `probe.command` as written, with the campaign's
-credentials, and removes the earlier receipt first. For the four credential fences
+credentials, and removes the earlier receipt first. It writes a receipt only for a
+probe that was refused with the row's expected text, so a probe that was not refused
+leaves the fence with no receipt, which the contract check reports as `probe-missing`.
+For the four credential fences
 of the contract's base both strings start `bash scripts/tool.sh chaos-reach-probe` from the
 working tree, which builds the probe from the checkout's sources. The commands the probe
 starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists. The probe
@@ -103,7 +106,7 @@ probed by the harness's dry-run form on an existing run id,
 `bash scripts/tool.sh chaos-run-scenario ks-upload-no-fault fences --dry-run`, with its
 identity read as `bash scripts/tool.sh chaos-reach-probe identity`.
 
-Run the probe script only when both of these hold:
+Run the tool only when both of these hold:
 
 - both strings equal the row at the pull request's base, or at the freeze once one
   exists, and either start with `bash scripts/tool.sh chaos-reach-probe` or are the two
@@ -117,16 +120,21 @@ git diff --quiet <base> -- scripts/tool.sh Cargo.toml Cargo.lock .cargo crates/k
 ```
 
 A new or changed probe string, and a new or changed file among those paths, wait
-for review of that exact revision before the probe script runs; the reviewed commit
+for review of that exact revision before the tool runs; the reviewed commit
 then serves as `<base>`. This rule binds an operator, and a deliberate edit by the
-same identity stays the reach that `trusted_base` lists:
+same identity stays the reach that `trusted_base` lists. The command runs from the
+repository root:
 
 ```sh
-python3 <skill-dir>/scripts/probe_fence.py chaos/ledger.json <fence-id>
+bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>
 ```
 
 Exit 0 means refused with the expected text, and only then does the fence stand.
-On any other exit, stop that step and ask the workstream's lead. A receipt records
+On any other exit, stop that step and ask the workstream's lead: exit 1 means the
+probe was not refused, and exit 2 that the tool could not read the row or write the
+receipt, that a command did not start or ran past 120 seconds, or that the identity
+command failed. Either leaves the fence with no receipt and one line of cause on
+standard error. A receipt records
 no digest of the probe's sources: `scripts/tool.sh` builds the whole tools crate,
 `crates/kestrike-tools/`, with the workspace's `Cargo.toml`, `Cargo.lock` and `.cargo/`,
 and runs the probe from that build, so a change to any of those files or to a fence row is
@@ -521,7 +529,7 @@ the coordinator starts a worker.
 | --- | --- |
 | The harness, the judges, the receipts and the rendered briefs are out of the sessions' reach | Lacking. One Unix user runs the sessions and the harness and can write every frozen path, `chaos/runs/` and `chaos/receipts/`. The contract check with the freeze id compares the frozen paths with the freeze commit and each ledger row's frozen fields with the freeze's rows, so it finds an edit to them after the fact. Under `chaos/runs/` and `chaos/receipts/` it checks only that the records present agree: the evidence with the digests its receipts name, each receipt with its row, judges and harness, and each run directory with its receipt directory. It reads each receipt's outcome as written, reruns no judge, and cannot see a run whose evidence and receipts were both removed. The rendered briefs stand outside the checkout, writable by the same user; the digests the final report records find a change to them |
 | A run started the loop's way | The harness in a delegated scope, as "Run a scenario" above shows; one run at a time |
-| A probe command that records a fence's receipt | `python3 <skill-dir>/scripts/probe_fence.py chaos/ledger.json <fence-id>`, with the skill `chaos-enrollment`, run as the campaign's user |
+| A probe command that records a fence's receipt | `bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>`, the tool `probe-fence` of the tools crate, run as the campaign's user |
 | A worker with its own context, and the audit skill where it runs | The agent host's sub-agent tool, a general-purpose agent that starts with `worker-prompt.md`, the path of `run-rules.md` and its one item; the plugin `chaos-testing` is installed |
 | A place for stop notes the owner reads, and an answer the sessions cannot write | Lacking for the answer. Stop notes go to the draft pull request of the campaign's branch, and the owner answers in its review. The sessions hold the owner's GitHub login, so a review or a comment there is the owner's answer only when the owner confirms it outside the sessions |
 | The rules read again after a compaction | Lacking: no project-root pointer or session-start hook names `run-rules.md`. The coordinator reads the file again at each iteration, as rule 10 asks |
