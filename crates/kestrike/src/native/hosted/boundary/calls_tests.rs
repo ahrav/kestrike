@@ -613,10 +613,44 @@ fn refused_at(stage: Stage) -> StartError {
 const HELD_NOTICE: &str =
     "the release of the client's dataplane held with its port's stop unproven";
 
-/// What a start over a refusal did: the number it returned, or the notice it gave the parking function ahead of its hold, with whether its result stood untouched then.
-type Ended = Result<i32, (String, bool)>;
+/// The line of that notice on the error stream, as the C interface's header and guide state it, with its end.
+const HELD_LINE: &str = "kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained\n";
 
-/// Runs the boundary's start, on a thread of its own, over a hosted start that refuses `stage` with `release` behind it and `times` as the stages that completed, and says how it ended. A start that returned has ended its thread, which this joins. A start that holds its thread does not return: the thread stays parked behind the case, as the parking function leaves it, and the case reads the function's own hook for the notice.
+/// What the parking function's hook read on the thread that holds, behind the notice's attempt and ahead of the park: the notice it was given, whether the start's result stood untouched then, and whether `SIGPIPE` stood pending on that thread. The thread blocks the signal ahead of its notice, so a write that a pipe nobody reads refused leaves the signal pending there, and a write that was taken, or none, leaves it clear.
+#[derive(Debug, PartialEq, Eq)]
+struct Holding {
+    notice: String,
+    untouched: bool,
+    pipe_pending: bool,
+}
+
+/// A hold with the client program's notice and the result untouched, whose write left `SIGPIPE` pending or clear.
+fn holding(pipe_pending: bool) -> Holding {
+    Holding {
+        notice: HELD_NOTICE.to_owned(),
+        untouched: true,
+        pipe_pending,
+    }
+}
+
+/// Whether `signal` stands pending on the calling thread.
+fn pending(signal: libc::c_int) -> bool {
+    let mut set = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `sigpending` writes the whole set it is given, and `sigismember` reads the set it wrote.
+    unsafe {
+        assert_eq!(
+            libc::sigpending(set.as_mut_ptr()),
+            0,
+            "the pending set is read"
+        );
+        libc::sigismember(set.as_ptr(), signal) == 1
+    }
+}
+
+/// What a start over a refusal did: the number it returned, or what the parking function's hook read ahead of its hold.
+type Ended = Result<i32, Holding>;
+
+/// Runs the boundary's start, on a thread of its own, over a hosted start that refuses `stage` with `release` behind it and `times` as the stages that completed, and says how it ended. A start that returned has ended its thread, which this joins. A start that holds its thread does not return: the thread stays parked to the end of its process, so each case that reaches a hold runs its body in a process of its own, and the thread's handle is never dropped, so nothing detaches it. The case reads the parking function's own hook for what the hold left.
 fn refused_with(
     stage: Stage,
     times: Vec<(bringup::Stage, u64)>,
@@ -629,7 +663,11 @@ fn refused_with(
         let out = result.out();
         let held = tell.clone();
         crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-            let _ = held.send(Err((why.to_owned(), result.untouched())));
+            let _ = held.send(Err(Holding {
+                notice: why.to_owned(),
+                untouched: result.untouched(),
+                pipe_pending: pending(libc::SIGPIPE),
+            }));
         })));
         let refusal = move |_: Config| Err(StartError::stage(stage, cause(), release, times));
         let _ = tell.send(Ok(start_over(&valid.record, out, refusal)));
@@ -638,14 +676,32 @@ fn refused_with(
         .expect("the start returns or holds its thread inside the bound");
     match ended {
         Ok(_) => start.join().expect("a start that returned ends its thread"),
-        Err(_) => assert!(!start.is_finished(), "a start that holds keeps its thread"),
+        Err(_) => {
+            assert!(!start.is_finished(), "a start that holds keeps its thread");
+            std::mem::forget(start);
+        }
     }
     ended
 }
 
+/// The case below by its whole name: it runs in a process of its own.
+const HELD_IN_THE_DEVICE_S_REACH: &str = "native::hosted::boundary::calls_tests::a_refused_start_returns_its_stage_s_number_but_for_a_release_held_in_the_device_s_reach";
+
 /// One acquisition failure, a refused stage, with each kind of release behind it. A release that ran to its end, one held behind the port's proven stop, which its stages show by the registration's undo, and an unproven hold of a start refused ahead of the port's attach each return the stage's number: none is held behind the port's attach with the port's stop unproven. An unproven hold behind the port's attach, by the attach's time among the refusal's or by a refusal at the attach itself, does not return: the start gives the parking function the client program's notice and holds its thread, with its result untouched. A boundary that returned the number there, as it does for the others, would read to a C caller as a release that ran to its end.
+///
+/// The case runs in a process of its own: a hold writes its notice to the process's error stream, past the test harness's capture, and keeps its thread parked to the process's end. Each holding row stands the error stream on a pipe the case reads to its end: the notice is taken, so no signal of a refused write stands on the holding thread, and what the stream took is the one line the header and the guide state, whole.
 #[test]
 fn a_refused_start_returns_its_stage_s_number_but_for_a_release_held_in_the_device_s_reach() {
+    crate::exact_child::run(
+        HELD_IN_THE_DEVICE_S_REACH,
+        PROMPT,
+        held_in_the_device_s_reach,
+    );
+}
+
+/// The body of the case above, in its child.
+fn held_in_the_device_s_reach() {
+    use std::io::Read as _;
     let attach = bringup::Stage::PortAttach;
     let attached = vec![(bringup::Stage::Arena, 1), (attach, 2)];
     let unproven = || {
@@ -685,7 +741,7 @@ fn a_refused_start_returns_its_stage_s_number_but_for_a_release_held_in_the_devi
         let number = abi::start_error(&refused_at(stage));
         assert_eq!(refused_with(stage, times, release), Ok(number), "{form}");
     }
-    let holding = [
+    let parked = [
         (
             "an unproven hold behind the port's attach",
             Stage::Driver,
@@ -697,24 +753,37 @@ fn a_refused_start_returns_its_stage_s_number_but_for_a_release_held_in_the_devi
             vec![(bringup::Stage::Arena, 1)],
         ),
     ];
-    for (form, stage, times) in holding {
-        let held = Err((HELD_NOTICE.to_owned(), true));
-        assert_eq!(refused_with(stage, times, unproven()), held, "{form}");
+    for (form, stage, times) in parked {
+        let (mut read, write) = std::io::pipe().expect("a pipe");
+        let held = crate::exact_child::on_standard_error(write.as_fd(), || {
+            refused_with(stage, times, unproven())
+        });
+        drop(write);
+        let mut line = String::new();
+        (read.read_to_string(&mut line)).expect("the error stream's bytes are read");
+        assert_eq!(held.ok(), Some(Err(holding(false))), "{form}");
+        assert_eq!(line, HELD_LINE, "{form}");
     }
 }
 
 /// The case below by its whole name: it runs in a process of its own.
 const HELD_ON_A_CLOSED_PIPE: &str = "native::hosted::boundary::calls_tests::a_start_that_holds_outlives_its_notice_on_a_pipe_nobody_reads";
 
-/// A start that holds is alive behind its notice's one attempt, also under a C host's signals. Such a host keeps the default action of `SIGPIPE`, which ends the process, where a program Rust starts ignores the signal; so the case runs in a process of its own, sets the signal back to its default action, and makes its standard error a pipe whose read end is closed. A notice written there raises the signal on the thread that writes. The start is refused behind the port's attach with its release held and unproven, and the parking function's hook answers behind the attempt, with the notice and the result untouched: the process lives. A hold that leaves the signal unblocked dies of it ahead of the hook, which ends the child and fails the case.
+/// A start that holds is alive behind its notice's one attempt, also under a C host's signals. Such a host keeps the default action of `SIGPIPE`, which ends the process, where a program Rust starts ignores the signal; so the case runs in a process of its own, sets the signal back to its default action, unblocks it on the thread that launches the start's thread, which takes that thread's mask, and makes its standard error a pipe whose read end is closed. A notice written there raises the signal on the thread that writes. The start is refused behind the port's attach with its release held and unproven, and the parking function's hook answers behind the attempt, with the notice, the result untouched and the signal pending on the holding thread: the write was made and refused, and the process lives. A hold that leaves the signal unblocked dies of it ahead of the hook, which ends the child and fails the case, whatever mask the case's process was started under; a hold that skips its write leaves no signal pending.
 #[test]
 fn a_start_that_holds_outlives_its_notice_on_a_pipe_nobody_reads() {
     crate::exact_child::run(HELD_ON_A_CLOSED_PIPE, PROMPT, || {
         let (read, write) = std::io::pipe().expect("a pipe");
         drop(read);
-        // SAFETY: the default action is a valid one for `SIGPIPE`, and this process runs this case alone.
-        let ignored = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        let signal = crate::net::serving::only(libc::SIGPIPE);
+        // SAFETY: the default action is a valid one for `SIGPIPE`, and this process runs this case alone; `signal` is an initialized set, a null old mask is valid, and `pthread_sigmask` changes the mask of the calling thread alone.
+        let (ignored, unblocked) = unsafe {
+            let ignored = libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            let unblocked = libc::pthread_sigmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut());
+            (ignored, unblocked)
+        };
         assert_ne!(ignored, libc::SIG_ERR, "the signal's action is set");
+        assert_eq!(unblocked, 0, "the signal is unblocked on this thread");
         let held = crate::exact_child::on_standard_error(write.as_fd(), || {
             let attached = vec![(bringup::Stage::Arena, 1), (bringup::Stage::PortAttach, 2)];
             let unproven = Err(Held {
@@ -726,7 +795,7 @@ fn a_start_that_holds_outlives_its_notice_on_a_pipe_nobody_reads() {
         });
         // SAFETY: `ignored` is the action the process held for the signal before the case set it.
         unsafe { libc::signal(libc::SIGPIPE, ignored) };
-        let alive = Some(Err((HELD_NOTICE.to_owned(), true)));
+        let alive = Some(Err(holding(true)));
         assert_eq!(held.ok(), alive, "the hold answers behind its notice");
     });
 }
