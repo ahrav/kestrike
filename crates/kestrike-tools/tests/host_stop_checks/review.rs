@@ -54,8 +54,6 @@ enum Place {
     Inside,
     /// The record stands beside the evidence directory under a name that begins with the directory's.
     Beside,
-    /// The record is not given.
-    None,
     /// The record's path names no file.
     NoRecord,
     /// The abort mark's path names no file.
@@ -97,9 +95,8 @@ fn reviewed(
     if place == Place::NoAbort {
         std::fs::remove_file(&abort_path).expect("the mark goes");
     }
-    let given = (place != Place::None).then_some(path.as_path());
     let found = check_reviewed(
-        given,
+        Some(path.as_path()),
         &abort_path,
         &scratch.0.join("evidence"),
         &steps(),

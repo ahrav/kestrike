@@ -278,7 +278,8 @@ pub(crate) fn holds_marks(file: &File) -> io::Result<()> {
 }
 
 pub(crate) fn tmpfs_mount() -> Option<PathBuf> {
-    let table = fs::read_to_string("/proc/self/mountinfo").expect("the mount table reads");
+    let table = fs::read("/proc/self/mountinfo").expect("the mount table reads");
+    let table = String::from_utf8_lossy(&table);
     let kind = table
         .lines()
         .filter_map(|line| {
@@ -289,13 +290,21 @@ pub(crate) fn tmpfs_mount() -> Option<PathBuf> {
     match kind {
         Some("tmpfs") => Some(PathBuf::from("/dev/shm")),
         other => {
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "{NO_TMPFS}{other:?}"
+            );
             println!("{NO_TMPFS}{other:?}");
             None
         }
     }
 }
 
-pub(crate) const NO_TMPFS: &str = "the mount table holds no tmpfs at /dev/shm: ";
+const NO_TMPFS: &str = "the mount table holds no tmpfs at /dev/shm: ";
+
+fn serves(_: &Path, file: &File) -> io::Result<()> {
+    holds_marks(file).and_then(|()| takes_o_direct(file))
+}
 
 /// `takes_o_direct` calls `F_GETFL` on `file` and, on success, passes the returned flags plus
 /// `O_DIRECT` to `F_SETFL`: the calls a synced read makes on the file it reads.
@@ -634,10 +643,7 @@ pub(crate) fn scratch(label: &str) -> Scratch {
     let parent = PARENT.get_or_init(|| {
         let own = || crate::scratch_support::scratch_root().to_path_buf();
         let tried = iter::once(std::env::temp_dir()).chain(iter::once_with(own));
-        direct_scratch(tried, |_, file| {
-            holds_marks(file).and_then(|()| takes_o_direct(file))
-        })
-        .map_err(|ended| ended.to_string())
+        direct_scratch(tried, serves).map_err(|ended| ended.to_string())
     });
     let parent = parent
         .as_deref()
@@ -738,6 +744,12 @@ fn a_temporary_directory_on_tmpfs_is_skipped_for_cargo_s_directory() {
     let Some(mount) = tmpfs_mount() else {
         return;
     };
+    let alone = shown(direct_scratch([mount.clone()], serves));
+    let skipped = format!(
+        "{} is on tmpfs, where run refuses an evidence directory",
+        mount.display()
+    );
+    assert_eq!(alone, Err(ending(&mount.display().to_string(), &skipped)));
     let executable = std::env::current_exe().expect("the test executable");
     let mut command = Command::new(&executable);
     let id = crate::case_id(module_path!(), CANDIDATES);
