@@ -1006,15 +1006,15 @@
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [],
-   "count": {"`TBD - BLOCKS EXECUTION`": 45}},
+   "count": {"`TBD - BLOCKS EXECUTION`": 47}},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"after": "| What the mark waits for | Step | Line | The read, proof or condition |"}, {"before": "### Step 1: "}],
-   "count": {"| Required access |": 6, "| Step 7 |": 1, "| Step 9 |": 2, "| Step 10 |": 1, "| Step 11 |": 13, "| Step 12 |": 13}},
+   "count": {"| Required access |": 7, "| Step 7 |": 1, "| Step 9 |": 2, "| Step 10 |": 1, "| Step 11 |": 14, "| Step 12 |": 13}},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "11"}],
-   "count": {"`TBD - BLOCKS EXECUTION`": 15}},
+   "count": {"`TBD - BLOCKS EXECUTION`": 16}},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"after": "The table below lists each mark"}, {"before": "| What the mark waits for | Step | Line | The read, proof or condition |"}, {"flat": true}],
@@ -1346,5 +1346,5 @@
    "out": ["ahead of that build's first start", "the build that seals the new schema"]},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "hand": "marks",
-   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 376], ["Step 5", 446], ["Step 8", 640], ["Step 11", 863], ["Step 11", 1083], ["Step 13", 1585]]}}
+   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 378], ["Step 5", 448], ["Step 8", 642], ["Step 11", 865], ["Step 11", 1114], ["Step 13", 1616]]}}
 ]}
