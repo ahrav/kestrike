@@ -1350,12 +1350,29 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.stalled,
             self.missing,
         );
-        if writeln!(self.receipt, "{line}").is_err() {
-            self.fail(SoakFailure::Receipt);
-        }
         self.window += 1;
         self.settled = 0;
         self.stepped = 0;
+        self.record(&line);
+    }
+
+    fn record(&mut self, line: &str) {
+        let begun = Instant::now();
+        let mut written = writeln!(self.receipt, "{line}").and_then(|()| self.receipt.flush());
+        while let Err(error) = &written
+            && error.kind() == std::io::ErrorKind::WouldBlock
+            && begun.elapsed() <= self.config.patience
+        {
+            if self.closing {
+                std::thread::sleep(Duration::from_millis(1));
+            } else {
+                self.poll();
+            }
+            written = self.receipt.flush();
+        }
+        if written.is_err() {
+            self.fail(SoakFailure::Receipt);
+        }
     }
 
     /// An outstanding write keeps the fill open while `filling.begun.elapsed() <= self.config.patience`, and at any
@@ -1500,12 +1517,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.stalled,
             self.missing,
         );
-        if writeln!(self.receipt, "{line}")
-            .and_then(|()| self.receipt.flush())
-            .is_err()
-        {
-            self.fail(SoakFailure::Receipt);
-        }
+        self.record(&line);
         Ended {
             closed: if drained {
                 Closed::Drained(self.volume)

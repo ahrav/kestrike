@@ -479,6 +479,13 @@ impl OwnerLock {
         &self.directory
     }
 
+    /// The kernel releases the file lock when the last descriptor held by the `OwnerLock` or its shares closes.
+    pub(crate) fn share(&self) -> io::Result<OwnerLockShare> {
+        self._file
+            .try_clone()
+            .map(|file| OwnerLockShare { _file: file })
+    }
+
     /// `take_kept` returns the staging entries the acquisition sweep retained, and leaves the lock holding none.
     pub(crate) fn take_kept(&mut self) -> Vec<KeptStaging> {
         std::mem::take(&mut self.kept)
@@ -508,6 +515,11 @@ impl OwnerLock {
     ) -> Result<Mappings, MappingsError> {
         Mappings::read_in_where(&self.directory, OsStr::new(MAPPINGS_NAME), accept)
     }
+}
+
+#[derive(Debug)]
+pub(crate) struct OwnerLockShare {
+    _file: File,
 }
 
 /// The refusal of an owner lock whose file another user owns than the directory it stands in, which
