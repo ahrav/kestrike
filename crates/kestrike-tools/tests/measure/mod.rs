@@ -2629,6 +2629,14 @@ fn a_binary_root_that_declares_the_module_is_a_text_above_the_sealed_files() {
     assert_eq!(inner, Err(refusal));
     let unread = under("mod measure; )").expect_err("the binary's root lexes no further");
     assert!(unread.starts_with(&format!("{MAIN}: line 1: ")), "{unread}");
+    for main in [
+        format!("{format}\nmod measure {{\n    pub mod tape;\n}}"),
+        format!("fn main() {{}}\npub(crate) mod measure {{\n    {format}\n    pub mod tape;\n}}"),
+    ] {
+        assert!(rust_tokens::read(&main).is_ok(), "{main} lexes");
+        let refusal = format!("{MAIN}: line 2 holds mod measure ; in another form");
+        assert_eq!(under(&main), Err(refusal), "{main}");
+    }
     let include = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));";
     for name in ROOTS {
         let path = format!("crates/kestrike-tools/src/tools/{name}");
@@ -2656,6 +2664,9 @@ fn a_binary_root_that_declares_the_module_is_a_text_above_the_sealed_files() {
         let refusal =
             format!("{TOOLS}: include ! {INCLUDED} calls env, which line 1 of {MAIN} defines");
         assert_eq!(root(env), Err(refusal), "{name}");
+        let inline = format!("{format}\nmod tools {{\n    pub mod {stem};\n}}");
+        let refusal = format!("{MAIN}: line 2 holds mod tools ; in another form");
+        assert_eq!(root(&inline), Err(refusal), "{name}");
     }
 }
 

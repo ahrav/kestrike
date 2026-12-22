@@ -7,8 +7,9 @@
 //! Each text has an `edge`, the run of tokens at its top level that leads down to the sealed file.
 //! `shadows` compares an `edge` token by token and a group by the tokens inside it. It treats
 //! groups as equal when they differ only in inter-token spacing or non-doc comments. `shadows`
-//! rejects a text whose top level lacks its `edge`. When `optional` is set, `shadows` skips such a
-//! text.
+//! rejects a text whose top level lacks its `edge`. When `optional` is set, `shadows` rejects such
+//! a text if its top level matches the nonempty prefix consisting of every `edge` token but the
+//! last, and skips it otherwise.
 //!
 //! `shadows` checks the item boundary because an `edge` can also match a token sequence inside
 //! another item. Walking back from the `edge` over the top-level tokens, `shadows` stops at a `;`,
@@ -46,7 +47,8 @@ use kestrike_tools::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Token
 
 /// `path` names the text in a refusal. `edge` holds the spelling of each token of the run, where a
 /// group's spelling is its whole text. When `optional` is set and the top level of `text` lacks
-/// the `edge`, `shadows` skips the text.
+/// the `edge`, `shadows` rejects the text if the top level matches a nonempty prefix consisting of
+/// every `edge` token but the last, and skips the text otherwise.
 pub(crate) struct Above<'a> {
     pub(crate) path: &'a str,
     pub(crate) text: &'a str,
@@ -238,20 +240,28 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
         let spellings: Vec<&str> = spellings.collect();
         let calls = spellings.windows(2).filter(|pair| pair[1] == "!");
         let calls: Vec<&str> = calls.map(|pair| pair[0]).collect();
-        let leads = |place: &usize| {
-            let found = wanted.iter().enumerate().all(|(by, wanted)| {
+        let holds = |count: usize, place: &usize| {
+            let found = wanted[..count].iter().enumerate().all(|(by, wanted)| {
                 tops.get(place + by).is_some_and(|at| {
                     run(text, inside(entries, *at), *at).eq(wanted.iter().copied())
                 })
             });
-            found && !wanted.is_empty()
+            found && count > 0
         };
-        let places: Vec<usize> = (0..tops.len()).filter(leads).collect();
+        let whole_edge = |place: &usize| holds(wanted.len(), place);
+        let places: Vec<usize> = (0..tops.len()).filter(whole_edge).collect();
         let Some(last) = places.last().map(|place| tops[*place]) else {
-            if *optional {
-                continue;
+            if !*optional {
+                return Err(format!("{path}: the top level holds no {named}"));
             }
-            return Err(format!("{path}: the top level holds no {named}"));
+            let opened = |place: &usize| holds(wanted.len().saturating_sub(1), place);
+            match (0..tops.len()).find(opened) {
+                Some(place) => {
+                    let line = entries[tops[place]].line();
+                    return Err(format!("{path}: line {line} holds {named} in another form"));
+                }
+                None => continue,
+            }
         };
         let word = |index: usize| entries.get(index).map_or("", |entry| spelled(text, entry));
         for place in &places {
