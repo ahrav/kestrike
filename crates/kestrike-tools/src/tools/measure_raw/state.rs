@@ -469,6 +469,11 @@ impl State {
     /// link and behind a withdrawal. A withdrawal whose unlink fails behind its move syncs that
     /// move: its refusal names `<name>.withdrawn` as the name that may stand, and `name` as well
     /// where that sync fails or `go` refuses it.
+    ///
+    /// After a withdrawal unlinks `name`, `published` calls `go` and, if `go` succeeds,
+    /// `synced(held)`, whatever the removal of `<name>.tmp` returned. If removing `<name>.tmp`
+    /// fails and either `go` or `synced` fails, `published` reports the removal error before
+    /// the `go` or `synced` error.
     pub(super) fn published(
         &self,
         name: &str,
@@ -560,10 +565,19 @@ impl State {
         let aside = retired.as_ref().err().and_then(|left| left.aside.clone());
         let staged =
             cleared().map_err(|left| io::Error::other(format!("{staging} is not removed: {left}")));
+        let both =
+            |first: io::Error, second: io::Error| io::Error::other(format!("{first}; {second}"));
         let withdrawn = match (retired.map_err(stated), staged) {
-            (Ok(()), Ok(())) => go().and_then(|()| synced(held)).map_err(unsynced),
-            (Err(first), Ok(())) | (Ok(()), Err(first)) => Err(first),
-            (Err(first), Err(second)) => Err(io::Error::other(format!("{first}; {second}"))),
+            (Ok(()), staged) => {
+                let synced = go().and_then(|()| synced(held)).map_err(unsynced);
+                match (staged, synced) {
+                    (Ok(()), synced) => synced,
+                    (Err(first), Ok(())) => Err(first),
+                    (Err(first), Err(second)) => Err(both(first, second)),
+                }
+            }
+            (Err(first), Ok(())) => Err(first),
+            (Err(first), Err(second)) => Err(both(first, second)),
         };
         let left = match withdrawn {
             Ok(()) => {

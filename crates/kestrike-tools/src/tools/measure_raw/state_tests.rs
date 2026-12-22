@@ -1167,6 +1167,68 @@ fn a_withdrawal_removes_the_staged_file_whatever_the_record_s_removal_returns() 
 }
 
 #[test]
+fn a_withdrawal_that_unlinks_the_record_is_synced_where_the_staged_file_s_removal_fails() {
+    let scratch = Scratch::new("measure-raw-state-unlink-synced");
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    let left = ["cell-record.tmp", "cell-record.tmp.withdrawn"];
+    let refused = "left at its bound";
+    for (case, unsynced) in [
+        ("synced", None),
+        ("unsynced", Some(failed.to_string())),
+        ("refused", Some(refused.to_owned())),
+    ] {
+        let path = directory(&scratch, &format!("state-{case}"), 0o700);
+        let state = State::admitted(&path, &free).expect("the directory is admitted");
+        fs::write(path.join(left[1]), b"another writer's\n").expect("the aside name is taken");
+        let record = path.join(RECORD);
+        let installed = std::cell::Cell::new(false);
+        let go = || {
+            let stands = record.exists();
+            installed.set(installed.get() || stands);
+            match case == "refused" && installed.get() && !stands {
+                true => Err(io::Error::other(refused)),
+                false => Ok(()),
+            }
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let counted = |held: &File| {
+            seen.borrow_mut().push(names(&path));
+            match case == "unsynced" {
+                true => Err(io::Error::from_raw_os_error(libc::EIO)),
+                false => held.sync_all(),
+            }
+        };
+        let reason = state
+            .published(RECORD, b"{\"exit\": 0}\n", &counted, &go)
+            .expect_err("the staged file's removal fails");
+        let syncs: &[[&str; 2]] = match case == "refused" {
+            true => &[],
+            false => &[left],
+        };
+        assert_eq!(
+            *seen.borrow(),
+            syncs,
+            "{case}: the one directory sync stands behind the record's unlink"
+        );
+        let unstaged = format!(
+            "cell-record: {exists}; the installed entry is not removed for certain: \
+             cell-record.tmp is not removed: {exists}"
+        );
+        let stands = match unsynced {
+            None => String::new(),
+            Some(cause) => format!("; its removal is not synced: {cause}"),
+        };
+        assert_eq!(
+            reason,
+            format!("{unstaged}{stands}, so cell-record may stand"),
+            "{case}"
+        );
+        assert_eq!(names(&path), left, "{case}");
+    }
+}
+
+#[test]
 fn a_copy_or_a_read_refused_ahead_of_its_first_step_touches_no_entry() {
     let scratch = Scratch::new("measure-raw-state-left-read");
     let path = directory(&scratch, "state", 0o700);
