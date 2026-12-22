@@ -2920,16 +2920,16 @@ fn two_hundred_turns_beside_one_get_read_at_most_402_records_of_a_table_of_1_024
     let _shut = gate.stall();
     // The owner takes no further turn, so nothing decides the get the thread is given.
     gate.silent.store(true, Ordering::SeqCst);
-    // The get stands in the table's highest entry, so a pass that stops at a mark, or at the highest entry it drives, reads the table whole. The table lends its entries in the order they were freed, and a queued get's cancel frees its entry at once, so the draws reach every entry.
-    let drawn = (0..1_024).find_map(|_| {
-        let drawn = get(&handle, KEY);
-        if drawn.entry == 1_023 {
-            return Some(drawn);
-        }
-        assert!(handle.cancel(drawn), "a queued get is cancelled");
-        None
-    });
-    let held = drawn.expect("the premise: one rotation of the table's entries lends its highest");
+    // The get stands in the table's highest entry, so a pass that stops at a mark, or at the highest entry it drives, reads the table whole. The table lends the entry freed last first, so an entry no request has taken stands behind every entry one has, and the highest stands last: behind loans of the 1,023 entries ahead of it the get takes the highest, and the loans go back.
+    let below: Vec<_> = (0..1_023)
+        .map(|_| handle.lend().expect("an entry is free"))
+        .collect();
+    let held = get(&handle, KEY);
+    assert_eq!(
+        held.entry, 1_023,
+        "the premise: behind loans of every other entry the get stands in the highest"
+    );
+    drop(below);
     let (read, allocated) = (
         runtime.visited_records(),
         gate.allocations.load(Ordering::SeqCst),
@@ -3017,10 +3017,10 @@ fn every_entry(handle: &Handle) -> [Ticket; 8] {
     [(); 8].map(|()| get(handle, KEY))
 }
 
-/// Frees the eight entries of a link's table in the order of `entries`, which is then the order the table lends them in: a queued get is drawn into each entry while the polling thread waits at its gate, and a queued get's cancel frees its entry at once.
+/// Frees the eight entries of a link's table so that the table lends them in the order of `entries`: a queued get is drawn into each entry while the polling thread waits at its gate, a queued get's cancel frees its entry at once, and the table lends the entry freed last first, so the cancels run from the last of `entries` to the first.
 fn lend_in(handle: &Handle, entries: [u32; 8]) {
     let drawn = every_entry(handle);
-    for entry in entries {
+    for entry in entries.into_iter().rev() {
         let queued = drawn.iter().find(|ticket| ticket.entry == entry);
         let queued = *queued.expect("a get stands in each entry");
         assert!(handle.cancel(queued), "a queued get is cancelled");
@@ -3043,9 +3043,9 @@ fn retired_in_one_turn(gate: &Gate, handle: &Handle, from: u64, to: u64) {
     panic!("the cancelled gets retire: the table still holds {from} requests");
 }
 
-/// A turn's reports stand in entry order, whatever the order of the starts. The case frees the table's entries so that it lends entry 7, then 5, then 6, and three gets take them in that order: the driver holds them behind an owner that takes no turn, started 7, 5, 6. The caller cancels the get of entry 5 alone, and a cancel discards its get's terminal, so the turn that reports the retirement frees the entry: that turn's pass takes the lowest entry off its list and moves the two above it down. The caller then cancels the other two, and one turn reports both retirements. The table frees entries in the order of a turn's reports and lends them in the order they were freed: behind the five entries that stood free, the next requests take 5, 6 and 7. A list in the order of the starts frees them 5, 7, 6, and a pass that cuts its list without moving the entries above a retired one never reports entry 7 again, so that entry stays occupied. Each cancel also finds its own start by its entry, since each get ends at its own cancel and no other request stands.
+/// A turn's reports stand in entry order, whatever the order of the starts. The case frees the table's entries so that it lends entry 7, then 5, then 6, and three gets take them in that order: the driver holds them behind an owner that takes no turn, started 7, 5, 6. The caller cancels the get of entry 5 alone, and a cancel discards its get's terminal, so the turn that reports the retirement frees the entry: that turn's pass takes the lowest entry off its list and moves the two above it down. The caller then cancels the other two, and one turn reports both retirements. The table frees entries in the order of a turn's reports and lends the one freed last first: ahead of the five entries that stood free, the next requests take 7, 6 and 5. A list in the order of the starts frees them 5, 7, 6, and a pass that cuts its list without moving the entries above a retired one never reports entry 7 again, so that entry stays occupied. Each cancel also finds its own start by its entry, since each get ends at its own cancel and no other request stands.
 ///
-/// Eight gets then start in one turn in the order 4, 5, 6, 7, 2, 3, 1, 0. The first four move no place of the list and the fifth moves four. The sixth would move four more, which reaches the table's eight entries, so it and the two behind it write their records alone, and the turn lists what it drives anew from its records and allocates nothing: it reads 16 records, every record once to list them and each listed one once in its pass, and the turn behind it reads eight. Cancelled, the four gets the engine never held, in entries 0 to 3, retire a turn ahead of the four it held, so that turn's pass moves four entries down, and the table lends its entries from 0 up. A turn that leaves a start at or past the bound unlisted never reports it, so its entry stays occupied, and a list in the order of the starts frees the first four 2, 3, 1, 0.
+/// Eight gets then start in one turn in the order 4, 5, 6, 7, 2, 3, 1, 0. The first four move no place of the list and the fifth moves four. The sixth would move four more, which reaches the table's eight entries, so it and the two behind it write their records alone, and the turn lists what it drives anew from its records and allocates nothing: it reads 16 records, every record once to list them and each listed one once in its pass, and the turn behind it reads eight. Cancelled, the four gets the engine never held, in entries 0 to 3, retire a turn ahead of the four it held, so that turn's pass moves four entries down, and the table lends its entries from 7 down. A turn that leaves a start at or past the bound unlisted never reports it, so its entry stays occupied, and a list in the order of the starts frees the first four 2, 3, 1, 0.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3081,7 +3081,7 @@ fn a_turn_s_retirements_free_their_entries_in_entry_order_whatever_the_order_of_
     let lent = every_entry(&handle);
     assert_eq!(
         lent.map(|ticket| ticket.entry),
-        [4, 3, 2, 1, 0, 5, 6, 7],
+        [7, 6, 5, 4, 3, 2, 1, 0],
         "the turn's retirements stand in entry order"
     );
     for queued in lent {
@@ -3125,7 +3125,7 @@ fn a_turn_s_retirements_free_their_entries_in_entry_order_whatever_the_order_of_
     let lent = every_entry(&handle);
     assert_eq!(
         lent.map(|ticket| ticket.entry),
-        [0, 1, 2, 3, 4, 5, 6, 7],
+        [7, 6, 5, 4, 3, 2, 1, 0],
         "each turn's retirements stand in entry order"
     );
     for queued in lent {

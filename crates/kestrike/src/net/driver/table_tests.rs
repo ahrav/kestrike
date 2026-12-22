@@ -654,28 +654,33 @@ fn a_call_with_several_causes_is_refused_for_the_first_in_order() {
     );
 }
 
-/// Entries are reused in the order they were freed: a freed entry goes last among the free ones, whether a cancel, an unlend or a refused put freed it, so the entries serve in turn. The loan a refused `submit` took goes back first, for a put, for a deadline at the call and for a reversed interval, so the next tickets name the entries they would have named with no refused call. The table holds four entries, so the three refused calls are no whole turn of the free ones.
+/// The entry freed last is lent first, whether a cancel, an unlend or a refused put freed it, so a table larger than the requests in flight serves them from the entries it used last and leaves the others as they stand. The loan a refused `submit` took goes back first as well, for a put, for a deadline at the call and for a reversed interval, so the next tickets name the entries they would have named with no refused call. The table holds four entries. A table that appends a freed entry lends entry 1 to the second get, and one that puts a refused submit's loan behind the free ones lends entry 3 first at the end.
 #[test]
-fn a_freed_entry_serves_last_and_a_refused_submit_keeps_the_order() {
+fn the_entry_freed_last_serves_first_and_a_refused_submit_keeps_the_order() {
     let mut table = Table::new(4, LIMITS);
     let first = get(&mut table, 1, 10, 100).unwrap();
     assert!(table.cancel(first));
     let second = get(&mut table, 2, 11, 100).unwrap();
     assert_eq!(
-        (first.entry, second.entry),
-        (0, 1),
-        "the entry a cancel freed waits behind the free ones"
+        (
+            (first.entry, first.generation),
+            (second.entry, second.generation)
+        ),
+        ((0, 1), (0, 2)),
+        "the entry a cancel freed serves the next request, at its next generation"
+    );
+
+    // Entry 0 holds the second get; an unlend frees entry 1 and a refused put frees entry 2 behind it.
+    let unlent = table.lend(12).unwrap();
+    let refused = table.lend(13).unwrap();
+    table.unlend(unlent);
+    assert_eq!(
+        table.put(refused, KEY, put(5, 1, 1), 1, 100, 14),
+        Err(Refusal::Invalid)
     );
     assert!(table.cancel(second));
 
-    let lent = table.lend(12).unwrap();
-    table.unlend(lent);
-    let lent = table.lend(13).unwrap();
-    assert_eq!(
-        table.put(lent, KEY, put(5, 1, 1), 1, 100, 14),
-        Err(Refusal::Invalid)
-    );
-
+    // Four entries stand free, so three refused submits that each moved its loan would leave another entry first.
     assert_eq!(
         table.submit(KEY, put(1, 1, 1), 1, 100, 15),
         Err(Refusal::Invalid),
@@ -694,8 +699,8 @@ fn a_freed_entry_serves_last_and_a_refused_submit_keeps_the_order() {
     let served = [4, 5, 6, 7].map(|marker| get(&mut table, marker, 18, 100).unwrap());
     assert_eq!(
         served.map(|ticket| (ticket.entry, ticket.generation)),
-        [(0, 2), (1, 2), (2, 1), (3, 1)],
-        "the cancels, the unlend and the refused put each freed an entry last, and no refused submit moved one"
+        [(0, 3), (2, 1), (1, 1), (3, 1)],
+        "the cancel, the refused put and the unlend each freed an entry first, the entry no call took serves last, and no refused submit moved one"
     );
 }
 
@@ -1255,9 +1260,9 @@ fn a_done_of_another_table_is_refused_at_an_entry_taken_with_its_buffer() {
         "the refused release moved no count"
     );
 
+    table.unlend(first);
     table.release(own);
     assert!(table.retired(started));
-    table.unlend(first);
     let _next = get(&mut table, 2, 14, 100).unwrap();
     let (again, submit) = begin(&mut table, 15);
     assert_eq!(
