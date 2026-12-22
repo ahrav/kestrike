@@ -297,7 +297,6 @@ pub(crate) enum Elsewhere {
     Clear,
     /// A read gap leaves a root possible at a walked position.
     Unread,
-    /// `Found` identifies the root's slot even when decoding returns `Undecodable`.
     Found(Slot, Result<FormatId, Undecodable>),
 }
 

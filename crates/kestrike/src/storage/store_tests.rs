@@ -3936,9 +3936,17 @@ fn a_confirmed_shard_witness_holds_the_committed_version_and_a_refused_or_lost_w
     let commits = store.0.borrow().commit_count(&key);
     let contender = store.clone();
     let hook = hooked(&store, key, Point::AfterWrite, move || {
-        let mut other = client(&contender);
-        let seen = other.read::<ShardRecord>(key).unwrap();
-        other.confirm_shard(&seen).unwrap();
+        let seen = client(&contender).read::<ShardRecord>(key).unwrap();
+        let moved = ShardRecord {
+            attempts: seen.value().attempts + 1,
+            ..*seen.value()
+        };
+        let write = Write::Exact {
+            expect: seen.version(),
+            value: moved.encode(),
+        };
+        let outcome = contender.clone().write(&key, &write);
+        assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
     });
     let mut confirming = Client::open(hook, MemLog::default()).unwrap();
     let read = confirming.read::<ShardRecord>(key).unwrap();
@@ -3955,6 +3963,12 @@ fn a_confirmed_shard_witness_holds_the_committed_version_and_a_refused_or_lost_w
         (witness.read().version(), *witness.read().value()),
         (landed[0], *read.value()),
         "the witness holds the version of its own commit while the store holds a later one"
+    );
+    let stored = client(&store).read::<ShardRecord>(key).unwrap();
+    assert_eq!(
+        (stored.version(), stored.value().attempts),
+        (landed[1], read.value().attempts + 1),
+        "the store holds the contender's record, which differs from the one the witness holds"
     );
     for arm in UNKNOWN {
         let store = planted(&instance_reach(record()));

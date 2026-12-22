@@ -235,7 +235,7 @@ fn the_selected_child_is_credited_even_with_a_conflicting_marker_entry() {
         CONTROL,
         &[
             (SCENARIO, OsStr::new("pass")),
-            ("EXACT_CHILD", OsStr::new("")),
+            (super::MARKER, OsStr::new("")),
         ],
     )
     .unwrap()

@@ -734,8 +734,10 @@ fn every_row_of_the_committed_table_holds_through_held() {
 
 fn rejects_route_words(case: &str, path: &str, from: &str, to: &str, reason: &str) {
     let source = read_file(&top(), Path::new(path)).expect("the runbook reads");
+    let planted = source.replacen(from, to, 1);
+    assert_ne!(planted, source, "{path}: the runbook holds {from:?}");
     let tree = Tree::new();
-    tree.write(path, source.replacen(from, to, 1).as_bytes());
+    tree.write(path, planted.as_bytes());
     let table = table("route-guides").unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
     let failures: Vec<_> = table
         .rows()
@@ -1276,7 +1278,10 @@ fn placed(path: &str) -> Option<String> {
 /// document its rows name, each at its place.
 fn copied() -> Tree {
     let tree = Tree::new();
-    let read = |root: &Path, path: &Path| read_file(root, path).expect("the fixture reads");
+    let read = |root: &Path, path: &Path| {
+        read_file(root, path)
+            .unwrap_or_else(|error| panic!("{}: {error}", root.join(path).display()))
+    };
     let documents: BTreeSet<String> = committed()
         .rows()
         .iter()
