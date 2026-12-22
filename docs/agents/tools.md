@@ -3959,8 +3959,10 @@ and at most one line feed. It prints the implementer (bits 31:24) and the part (
 `0x41 0xd84` and a line feed, two lower-case hexadecimal fields of two and three digits. `build`
 compares that line with its pin `NEOVERSE_V3` and appends `NEOVERSE_V3_PLATFORM` to `DPDKBUILD_FLAGS`
 where the two are equal. Such an install's flags name `-mcpu=neoverse-v2`, and it selects the
-record `<target>-neoverse-v2`, which Graviton4 and Graviton5 builds share. A build with
-`--enable-asan` selects `<target>-neoverse-v2-asan`, which no AArch64 install record of this
+record `<target>-neoverse-v2`, which Graviton4 and Graviton5 builds share. `record` appends
+`-asan` to that name where the static libraries of the install's libdpdk metadata hold the word
+`-lasan`. A build with `--enable-asan` whose metadata holds that word selects
+`<target>-neoverse-v2-asan`, which no AArch64 install record of this
 checkout holds, so its `record` exits 1 with
 `install.sh: no install record src/generated/installs/<target>-neoverse-v2-asan; run regenerate.sh against this install first`.
 Where the open and the lookup of FILE both fail with `ENOENT` or `ENOTDIR`,
@@ -4113,8 +4115,9 @@ its final line feeds, and the record's target line. Those two metadata values, a
 `record` is called with, are the install's include root and prefix here. LINE splits into words at
 each ASCII space and at no other byte: a tab or any other white space
 is a byte of its word. `record` takes the stored target line through a command substitution, in
-which Bash drops each NUL byte, so LINE is the stored line without its NUL bytes and the bytes
-on either side of one stand in one word. The record's include root
+which Bash drops each NUL byte ahead of the split, so LINE is the stored line without its NUL
+bytes: two bytes other than a space on either side of a dropped NUL stand in one word, and a
+space beside one still ends its word. The record's include root
 is the first word of LINE that starts with `-I` and is not `-Inative`, without the `-I`, and the
 record's prefix is that root without its final `/include`. Where the record's include root ends in
 `/include` and the install's include root is, byte for byte, the install's prefix and `/include`,
@@ -4338,20 +4341,24 @@ cannot open or read or that is no regular file by its opened descriptor. `apply`
 COPY it cannot make and for a `git apply` that fails, with the command and Git's standard error in
 its diagnostic.
 
-The cases of `crates/kestrike-tools/src/tools/native_install/register_tests.rs` hold each
-acceptance and refusal on a directory of their own, and the case of a read that fails gives
+The cases of `crates/kestrike-tools/src/tools/native_install/register_tests.rs` that give
+`arm-part` a path hold each acceptance and refusal on a directory of their own; the row of a
+mode 000 register is skipped with a line where the process opens such a file, as root does.
+The two decoder cases give `decoded` byte strings, and the case of a read that fails gives
 `head` a reader of its own in the place of the opened file: it yields its bytes and then fails
 each read with `EIO`, at the start of the text and behind a whole register text. The cases of
-`prefix_tests.rs` stand on directories of their own as well, and three of them also read a path
-of the host: the case of the names the kernel resolves per process reads `/proc/self/root`,
+`prefix_tests.rs` stand on directories of their own as well, and four of them also read a path
+of the host: the case of the byte list looks up `/x<byte>y` under `/` for each of the 67 listed
+bytes; the case of the names the kernel resolves per process reads `/proc/self/root`,
 `/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`; the case
 of an entry on procfs reads `/proc`, `/proc/self`, `/proc/self/cwd`, `/proc/self/status/under`
 and `/`; and the case of an absent PREFIX under the root directory looks up a name under `/`
-and lists `/root`. The row of `build` over a register whose read fails behind its open, in
+and lists `/root` where the tool admits that PREFIX. The row of `build` over a register whose read fails behind its open, in
 `crates/spdk-sys/src/select_tests.rs`, reads `/proc/self/mem`. That case runs a copy of the
 script under a stand-in launcher that answers `prefix` from a file and hands `arm-part` to the
-checkout's launcher, so the tool reads each register under any scratch root, and the row
-requires `EIO` of the tool's refusal. Where `/proc/self/mem` does not open as a regular file
+checkout's launcher, so the PREFIX byte list stops no build of the case ahead of its register
+read, and the row requires `EIO` of the tool's refusal. A scratch root whose path holds a
+colon still stops the case, whose stand-in directory stands in `PATH`. Where `/proc/self/mem` does not open as a regular file
 that fails a read at its start, the row is skipped with a line that names the case, and the
 case's two rows of a link run. The rows of a listing that fails give
 `empty` a failed open and a failed read as values, so they hold under every user; the rows that set a
