@@ -41,7 +41,8 @@
 //!   own file rules, ahead of both locks, so a start whose key file is
 //!   refused, as one that holds another principal's line or a second line,
 //!   ends at 1 with no lock taken, no record removed and no count read.
-//!   The refusal names a principal or a line and holds no key text, and no
+//!   The refusal names a principal, a line or the rule of the file that
+//!   refused it and holds no key text, and no
 //!   line, record or reply of the program holds any.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
@@ -153,7 +154,8 @@
 //! - SIGNAL: a start holds SIGTERM through `Serving` from ahead of its
 //!   first count until its end line is written or its wait for that line
 //!   has ended, on its starter's thread, so the service manager's
-//!   stop ends the starter's wait, the starter stops its runtime, and the
+//!   stop ends the starter's service of its request words, behind the step
+//!   under way, the starter stops its runtime, and the
 //!   one release path runs on the runtime's polling thread. The guard stands
 //!   behind the locks: a stop that arrives ahead of it, and behind the
 //!   start's own set of SIGTERM's action, ends the process by
@@ -189,7 +191,7 @@
 //!   ready unreported: the start tells the service manager nothing, waits
 //!   for no stop and stops its runtime. The notify behind a line that went out
 //!   waits at most `TOLD` too, so the two waits keep the starter from
-//!   its wait for the stop, or from the stop of its runtime, for at most twice
+//!   its service of the request words, or from the stop of its runtime, for at most twice
 //!   `TOLD` behind the ready record's publication. Behind the end
 //!   record's publication the start's lines for the error stream and its
 //!   end line go out on one helper thread, which the start waits on for at
@@ -233,7 +235,8 @@
 //! owner and serves the request words of the `words` module, on its
 //! starter's thread, from behind its ready line until the service
 //! manager's stop or the word `loaded-stop`: each is a line over a socket
-//! of the state directory and a call of the runtime's public handle. A
+//! of the state directory, and each but `status`, which reads back the
+//! facts the steps left, a call of the runtime's public handle. A
 //! `start-fail` takes the same words, reads the same key file and builds
 //! the same client, and fails at its stations ahead of any session, so it
 //! sends nothing and listens on no socket. Asked to contain,
@@ -304,7 +307,7 @@ use runtime::{Observer, Rig, Wire};
 use trust::{client_inventory, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       --state, --mappings and --key-file take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of loaded-stop 1 to 7 and --place 0 to 154";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status or loaded-stop";
@@ -345,11 +348,14 @@ fn staged_pairs(
         .ok()
         .and_then(|text| Record::pairs(&text)))
 }
-/// How long a served start waits between two reads of the stop request.
+/// How long a served start waits between two looks for a request word's
+/// connection, each behind a read of the stop request.
 const TURN: Duration = Duration::from_millis(50);
 /// How long the ready datagram waits on a notify socket that takes none,
-/// and how long a served start waits on an output stream that does not
-/// take its ready line whole.
+/// how long a served start waits on an output stream that does not
+/// take its ready line whole, and how long each end of the request
+/// words' channel waits on a write of its line and the service on a
+/// read of a connection's frame.
 const TOLD: Duration = Duration::from_secs(2);
 /// How long a start waits, behind its end record's publication, on the
 /// streams that take its last lines.
@@ -370,8 +376,9 @@ const UNBACKED: &str = "none";
 /// its session's caps and in its fetch core, whose boxes are the words'
 /// slots times this.
 const WINDOW: u32 = 4;
-/// The retry time of the program's client for its uploads and its
-/// handshake, in microseconds, and the resends of an upload's frame.
+/// The retry time of the program's client for its uploads, with the
+/// resends of an upload's frame, and its retry time for the handshake,
+/// each time in microseconds.
 const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
 const UPLOAD_ATTEMPTS: u32 = 20;
 const BOOTSTRAP_RETRY_US: u64 = 5_000;
@@ -576,7 +583,8 @@ impl Start {
     /// ladder, the program's retry times, a batch of the dataplane's, held
     /// under the words' reserve, above which the engine's client refuses a
     /// batch whatever the device's ring, and under the request driver's
-    /// bound, a table of [`words::ENTRIES`] entries
+    /// bound, a table of [`words::ENTRIES`] entries, or of the words' slots
+    /// where they are more,
     /// whose caps hold the largest object of the request words' fill set,
     /// and the program's own session policy. The words' budget is the limit
     /// of the start's one budget.
@@ -655,7 +663,8 @@ pub(crate) struct Credential {
 /// # Errors
 ///
 /// Why the words give no credential, as a line for the error stream. The
-/// loader's refusal names a principal or a line and holds no key text.
+/// loader's refusal names a principal, a line or the rule of the file
+/// that refused it, and holds no key text.
 pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let refused = |refused: &dyn Display| format!("--key-file: {refused}");
     let directory = words.key_file.parent();
@@ -1764,8 +1773,9 @@ pub(crate) struct Locked<'a> {
 }
 
 /// A start under SIGNAL: the guard, the start, and for a `serve` that came
-/// up the ready line, the service manager's notify and the wait for its
-/// stop. Writes the start's lines for the error stream and then the end
+/// up the socket of its request words, the ready line, the service
+/// manager's notify, the service of those words until its stop, and a
+/// loaded stop's reply. Writes the start's lines for the error stream and then the end
 /// record's line, under the guard, and returns the step's status.
 ///
 /// The thread that runs this is the start's starter. The polling thread
@@ -1773,8 +1783,9 @@ pub(crate) struct Locked<'a> {
 /// writes none itself while that thread holds the port. The ready line
 /// and its flush run on a helper thread, which the starter waits on for
 /// at most [`TOLD`]; only the starter tells the service manager, and only
-/// behind a line that went out whole. A line that did not is the error of
-/// a ready that went unreported: no notify, no wait for a stop, the
+/// behind a line that went out whole. A line that did not, and a socket
+/// of the request words that could not be bound ahead of it, is the error of
+/// a ready that went unreported: no notify, no service and no wait for a stop, the
 /// runtime stopped and an end record that reads `ready=false`. The ready
 /// record published ahead of the line is no proof that the line went
 /// out. The last lines run on one helper thread

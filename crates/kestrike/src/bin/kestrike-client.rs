@@ -83,7 +83,8 @@
 //! ```text
 //! --principal <n>                 the principal the client authenticates as
 //! --endpoint <n>                  the owner endpoint's identifier
-//! --key-file <file>               an absolute path to a file of mode 0600, in a
+//! --key-file <file>               an absolute path to a file closed to its group
+//!                                 and to others, as mode 0600 is, in a
 //!                                 directory only root and this user can write,
 //!                                 that holds the one line
 //!                                 <principal>=<64 hexadecimal digits>
@@ -97,7 +98,9 @@
 //! the principal as its one peer: a file that holds a second line, another
 //! principal's line or a malformed key, and one its group or others can
 //! read, is refused ahead of both locks, with exit 1, a reason that names a
-//! principal or a line and never a digit of a key, and no record changed.
+//! principal, a line or the rule of the file that refused it, and never a
+//! digit of a key, and no record changed. The loader takes a file closed to
+//! its group and to others, as one of mode 0600 is.
 //! The key's epoch is no word: it is the loader's, `kestrike::host::keys::EPOCH`.
 //!
 //! The size words, each required, give every field of the dataplane's
@@ -110,7 +113,8 @@
 //! record whose `failed` reads `unstarted`, with one exception: where the
 //! words give the arena no valid configuration, `failed` reads `Arena`,
 //! the arena's stage, though no stage ran. The start's table holds eight
-//! requests of 48 bytes of metadata and 262,144 of body each, which its
+//! requests, or `--slots` of them where that is more, of 48 bytes of
+//! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
 //! `--reserve` and under 64; and its fetch boxes are four for each slot,
 //! which the receive pool's buffers beyond the reserve must hold.
@@ -169,7 +173,9 @@
 //! third count is at or above the level and the second count is lower than the level. A notify socket
 //! that is no absolute path and no `@` name, or that takes no datagram
 //! within two seconds, leaves ready unreported: the start releases and
-//! exits 1.
+//! exits 1. So does a socket of the request words that cannot be bound,
+//! as where an entry stands at its name or the staging directory cannot
+//! be made.
 //!
 //! A reader of the unit's output that takes none of it does not hold the
 //! start. The `READY` line and its flush wait at most two seconds on
@@ -318,9 +324,16 @@
 //! - `loaded-stop` stops the start with requests in flight. It publishes
 //!   the fill set's third object and waits for it, submits a put of the
 //!   fourth and then `--gets` gets of the third, keeps their tickets, and,
-//!   once the engine counted each get's first send, has the start stop its
-//!   runtime by the one stop a SIGTERM takes. Its reply goes out behind the
-//!   release and the `end` record: `prepared`, how the first put ended;
+//!   once the engine counted each get's first send, or at `--limit-ms` at
+//!   the latest, has the start stop its
+//!   runtime by the one stop a SIGTERM takes. A `loaded-stop` the reader
+//!   admits always stops the start, also where the first put or a submit
+//!   failed; the reply then grades the load. The put and the gets share the
+//!   session's slot cap, the smaller of `--slots` and the owner's share for
+//!   one peer: a load that passes it leaves a request unadmitted and fails
+//!   its reply. Its reply goes out behind the
+//!   release and the attempt at the `end` record, ahead of the start's
+//!   exit: `prepared`, how the first put ended;
 //!   `put` and `gets`, each outcome with `admitted` or `unadmitted`; and
 //!   `first`, `second` and `third`, the start's three counts. It reads `ok`
 //!   only where the first put was published, the load's put ended `Stopped`
@@ -328,17 +341,21 @@
 //!   each get ended `Stopped` with its
 //!   admission published, the second count is lower than the first, the
 //!   third equals the first with no allowance for the environment's share,
-//!   and the `end` record stands; the code names the first that fails,
+//!   and the `end` record stands with its verdict of `ok`; the code names
+//!   the first that fails,
 //!   `prepared`, `put`, `get`, `held`, `freed` or `end`. Where the port's
 //!   stop stays unproven the start parks, no reply is sent, and the word
 //!   ends at 1 once its wait has passed. The start's own status and its
-//!   `end` record keep the rule of a `serve`.
+//!   `end` record keep the rule of a `serve`. An order that runs `check`
+//!   behind the word waits for the unit to be inactive first: until the
+//!   start has exited, `check` answers `check:running`.
 //!
 //! `check requests` is a process apart that holds no lock: it asks the
 //! service for its status, derives each object from its own `--seed` and
 //! `--cycle`, and prints the same one line as `check`, `RESULT` with `ok`,
 //! `open` null and `reason_code`. `ok` is true only where the fill set's
-//! four puts read `Published`, one put or more of that cycle reads
+//! four puts read `Published`, the start's put fact holds one put or more
+//! and each of its puts is of that seed and cycle and reads
 //! `Published`, the gets of all of them read `Complete` with the digest of
 //! the bytes the seed gives, the miss names the seed's absent key and reads
 //! `Missing`, and `--gets` gets
@@ -444,7 +461,11 @@
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's
 //! stop timeout covers the whole stop, from the signal to the process's
-//! exit. The guard that holds SIGTERM stands behind the start's locks and
+//! exit. A request word's step that is under way when the signal comes
+//! runs to its end first, at the latest to its `--limit-ms`, so the
+//! timeout holds the longest limit of the words the unit's order sends
+//! beside the stop itself. The guard that holds SIGTERM stands behind the
+//! start's locks and
 //! ahead of its first count: a stop that reaches a start ahead of the
 //! guard ends the process by the signal, with no `end` record written, and
 //! one inside the wait for the state directory's lock finds the records as

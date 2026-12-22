@@ -689,7 +689,7 @@ impl<'t, D> OnLoan<'t, D> {
         }
     }
 
-    /// `transport` on loan, for a transport that sets no frame aside: each frame its send does not report taken stays with the driver. The silent transport is the one such transport, so this stands in the cases' builds alone.
+    /// `transport` on loan, for a transport that sets no frame aside: each frame its send does not report taken stays with the driver. The cases lend the silent transport and their own transports so, and no build outside the cases does, so this stands in the cases' builds alone.
     #[cfg(test)]
     pub(crate) fn plain(transport: &'t mut D) -> Self {
         Self::new(transport, |_| false)
