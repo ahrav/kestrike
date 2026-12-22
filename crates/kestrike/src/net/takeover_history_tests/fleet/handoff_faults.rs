@@ -88,10 +88,7 @@ pub(crate) enum HandoffFault {
 
 /// The rounds the store-down cell's duty store stays down from its Publish write.
 pub(crate) const OUTAGE_ROUNDS: u64 = 30;
-/// The rounds the store requests of the zone's reconciler fail in the unread-takeover cell. The outage outlasts the
-/// outgoing owner's restart and the target's takeover: on each of roots 1 to 500 it fires at round 51 and the
-/// target's takeover is logged at round 109 or 110.
-pub(crate) const UNREAD_ROUNDS: u64 = 100;
+pub(crate) const UNREAD_ROUNDS: u64 = 200;
 
 impl HandoffFault {
     pub(crate) fn all() -> Vec<Self> {

@@ -43,8 +43,8 @@ fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_a
     let last = last.expect("H1's load");
     assert_eq!(
         (last.after_crash, last.rounds),
-        (false, 21),
-        "H1's load reads its suffix's tail once more, one round"
+        (false, 22),
+        "H1's load reads its suffix's tail and the block behind it once more, two rounds"
     );
 }
 

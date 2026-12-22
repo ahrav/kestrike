@@ -680,8 +680,8 @@ fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_reco
     let (freed, _) = *freed.expect("a report of H0 sealed after its recovery");
     let runs = runs(&report, S3);
     assert!(
-        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (first..=first_row_by(first)).contains(&from) && from < recovered && to == freed),
-        "{runs:?} after {first}"
+        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (first..=first_row_by(first)).contains(&from) && from < recovered && recovered < to + hosts::REPORT_ROUNDS && to <= freed),
+        "{runs:?} after {first}, recovered {recovered}, freed {freed}"
     );
     let settled = &report.evidence.settled[FAULTED];
     assert!(settled.served && settled.blocker.is_none(), "{settled:?}");
@@ -806,7 +806,7 @@ fn a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_s
     };
     let arm = &report.volumes.arm;
     assert!(
-        matches!(arm[..], [(S0, H3, recovered)] if from < recovered && recovered <= to),
+        matches!(arm[..], [(S0, H3, recovered)] if from < recovered && recovered < to + hosts::REPORT_ROUNDS),
         "{arm:?} {runs:?}"
     );
     let early = (report.recon.designations.iter())

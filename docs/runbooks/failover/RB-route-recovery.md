@@ -289,10 +289,10 @@ with that refusal. Where no unit of the slot opened on its second read alone, th
 inconsistency among its decoded units or the label of its guard's refusal; where one did, it is `unreadable` for
 either. Where the verdict refuses nothing, the load ends `unloadable` with `unreadable` ahead of the stage's two
 stale-write checks, with a data unit or without. `load-refused` fires for that label too. A failed device read
-gives it as well, and so does a unit or a block that every read returned and whose reads disagree
-(CONFIRM-BEFORE-COUNT in `storage/recovery/checkpoint.rs`): RB-blocker's step 3 sends an `unreadable` entry to its
-[step K1](RB-blocker.md#step-k1-read-the-hold-and-escalate), which tells the suffix past its region from the
-other causes. A refusal the cold fallback covers, the `stale-write` of a checkpoint with a data unit and
+gives it as well, and so does a unit or a block that every read returned and whose reads disagree, as
+[the cold fallback](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) states. RB-blocker's step 3
+sends an `unreadable` entry to its [step K1](RB-blocker.md#step-k1-read-the-hold-and-escalate), which tells the
+suffix past its region from the other causes. A refusal the cold fallback covers, the `stale-write` of a checkpoint with a data unit and
 the suffix past its region where every read passed among them, reopens cold at the next incarnation
 ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)); a load with an unread unit or
 block stays held.

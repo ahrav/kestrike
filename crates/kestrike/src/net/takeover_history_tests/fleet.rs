@@ -210,7 +210,7 @@ const FIRST_KEY_EPOCH: u64 = 16;
 const FIRST_HOST_ID: u8 = 0x40;
 pub(crate) const SHARE_BYTES: u64 = 1 << 22;
 /// The host share of [`Config::limited`], under which a takeover's recovery load meets its limiter.
-pub(crate) const LIMITED_SHARE_BYTES: u64 = 36_864;
+pub(crate) const LIMITED_SHARE_BYTES: u64 = 40_960;
 const SHARE_INTERVAL_US: u64 = 10 * ROUND_US;
 /// The tenure slots each host holds beyond its seeded roles when reconcilers run, for loads of shards it was
 /// designated for during the run.
@@ -1316,10 +1316,6 @@ impl Config {
         }
     }
 
-    /// [`LIMITED_SHARE_BYTES`] gives each host 36 KiB per share interval under [`Config::host_loss`].
-    /// H3 takes over s0 and s1 and owns s3, so each role receives 12 KiB per share interval.
-    /// A takeover's recovery reads more than one role's 12 KiB. Storage returns `AttachError::RecoveryLimits` if a
-    /// role's share falls below its largest recovery bulk charge plus the reserve.
     pub(crate) fn limited(root: u64) -> Self {
         let mut config = Self::host_loss(root);
         config.shape.share_bytes = LIMITED_SHARE_BYTES;
