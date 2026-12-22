@@ -2864,7 +2864,7 @@ failed inventory read print the lines of no `pins.txt`.
 | --- | --- | --- |
 | 0 | The summary is printed, a red one included | The lines on standard output |
 | 1 | The tool `select-tests` gives no inventory | The red heading with the reason on standard output |
-| 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. A `failure.txt` the tool refuses or an `EVIDENCE` that names no directory, as the differences below state. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
+| 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. An evidence file the tool refuses or an `EVIDENCE` that names no directory, as the differences below state. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
 | 2 | A command line of another form | The usage on standard error |
 | 101 | On a host that starts a command through `fork`, a start whose forked child reports an error where SIGCHLD carries `SA_NOCLDWAIT` and is not ignored: the standard library's wait for that child panics | No summary on standard output, and the panic's message on standard error with no `lane-summary:` line |
 | 120 | A write to standard output or standard error fails | What the stream took |
@@ -2872,7 +2872,7 @@ failed inventory read print the lines of no `pins.txt`.
 The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_program_s_lines` compares
 the word's standard output and exit code with 299 rows of `report_recorded.json`, recorded from the
 lane's inline program under Python 3.9.25 over evidence directories, inventories and stand-ins for
-`git`, `cargo` and the launcher. Six differences stand beside those of
+`git`, `cargo` and the launcher. Seven differences stand beside those of
 [The lane's reads](#the-lanes-reads). The tool reads `failure.txt` through one open that fails on a
 symbolic link at the name and returns at once for a FIFO, and it takes a reason of at most 65,536 bytes:
 a `failure.txt` that is a symbolic link, a FIFO or another entry that is no regular file, or that holds
@@ -2880,7 +2880,16 @@ more bytes, ends the summary with exit 1, where the program read a link's target
 dangling or looping link as no failure, waited on a FIFO and read a file of any length. Where that open
 finds no entry, the tool reads no failure only in an evidence directory that stands with no entry at the
 name, and an `EVIDENCE` that names no directory ends the summary with exit 1, where the program printed
-the summary of a lane with no failure. A witness or bound pattern is read by the test selection's
+the summary of a lane with no failure. The tool reads every other file of the evidence through that
+open as well, each up to 1,073,741,824 bytes, the receipt verifier's `READ_LIMIT`. A `pins.txt`, a
+`controls.txt` or a `run.txt` that is a symbolic link, a FIFO, a device or a directory, or that holds
+more bytes, ends the summary with exit 1 behind the lines it printed, where the program printed a
+link's target, read a dangling link as no file, waited on a FIFO and read a file of any length. A
+`report.json`, `selection.json`, `fuzz.json`, `qualified.json` or `guest.json` that is a symbolic
+link, a FIFO or a device, or that holds more bytes, ends the summary with exit 1, where the program
+read a link's target, waited on a FIFO and read a dangling link or an empty device as no document;
+a document that is absent, a directory, unreadable for another reason or no JSON reads as no
+document, as under the program. A witness or bound pattern is read by the test selection's
 matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose grammar the check
 `select-tests check` holds the inventory to; a pattern outside that grammar is refused, where Python's
 `re` took every pattern it compiles. The search of one pattern in one line of `run.txt` takes at most
