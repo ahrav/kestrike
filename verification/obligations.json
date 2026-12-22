@@ -8294,7 +8294,7 @@
         "storage::device::spdk::hardware_tests::fence_premise::tests::custody::the_witness_and_the_stop_print_their_lines_in_order_where_standard_error_takes_them",
         "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_holder_that_leaves_its_loop_behind_a_meeting_begins_its_stop_no_sooner_than_its_wait",
         "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_meeting_that_holds_a_controllers_event_beside_an_aborted_write_is_not_counted",
-        "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_controllers_event_at_the_restarts_disable_is_not_counted",
+        "storage::device::spdk::hardware_tests::fence_premise::tests::custody::an_ending_beside_the_fence_in_the_restarts_first_stop_poll_is_the_disables_veto",
         "storage::device::spdk::hardware_tests::fence_premise::tests::custody::the_witness_writes_no_line_ahead_of_the_first_stop_call_which_prints_it_first",
         "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_refused_line_said_behind_the_stop_is_given_up_at_its_bound_where_standard_error_takes_none",
         "storage::device::spdk::hardware_tests::fence_premise::tests::custody::a_controllers_event_of_an_earlier_poll_at_the_same_reading_is_not_in_the_meeting",

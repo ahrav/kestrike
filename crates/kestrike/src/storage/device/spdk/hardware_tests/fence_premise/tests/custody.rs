@@ -1196,7 +1196,7 @@ fn a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_count
 /// that took its statuses from a list would hold no veto for a status the list lacks, and the trial would
 /// read `counted`; one that counted the returned write would hold two writes in flight.
 #[test]
-fn a_controllers_event_at_the_restarts_disable_is_not_counted() {
+fn an_ending_beside_the_fence_in_the_restarts_first_stop_poll_is_the_disables_veto() {
     // The ending of the write the stop's first poll returns, by its name and its status.
     let ends = [
         ("abort request", 0x07),
