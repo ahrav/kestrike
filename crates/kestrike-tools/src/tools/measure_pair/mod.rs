@@ -84,6 +84,10 @@
 //! record's directory, for the open of a file with no name in it and for the link of that
 //! file at the record's name there: they place the record's bytes and compute none of them.
 //!
+//! [`drawn`] gives the offsets of an open section whose requests arrive at instants drawn over
+//! each second, the schedule beside the even one that the tape's writer gives and `schedule`
+//! holds a driver's file to; the command reads it for nothing.
+//!
 //! The tool runs on Linux, where the hit gate's module is built.
 
 pub const NAME: &str = "measure-pair";
@@ -93,6 +97,7 @@ mod arrivals;
 mod cap;
 #[cfg(target_os = "linux")]
 mod command;
+pub mod drawn;
 #[cfg(target_os = "linux")]
 mod driven;
 #[cfg(all(test, target_os = "linux"))]
