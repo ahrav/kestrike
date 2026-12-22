@@ -845,6 +845,67 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
     );
 }
 
+/// FALLBACK-PAIRED on the standby's arm. Through the driver a standby's takeover over the warm volume whose
+/// suffix block fails its check ends its bring-up held on the refused warm load, as a restart's does, and the
+/// driver hands its one fallback the checkpoint the takeover's warm source named: the one clear commits behind
+/// the takeover's write and leaves the record that write committed with no checkpoint, no cut and no ancestry.
+/// A driver that hands the fallback no checkpoint for a tenure a takeover produced, or another one, is refused
+/// before any request, so the checkpoint stays named and the fallback ends refused.
+#[test]
+fn a_standby_s_takeover_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back() {
+    use crate::failover::records::Ancestry;
+    let world = World {
+        standby: true,
+        ..World::warm(true)
+    };
+    let link = Link::default();
+    let seeded = shard_now(&world.store);
+    assert!(seeded.checkpoint.is_some(), "premise: a named checkpoint");
+    let witness = witness_of(&world.store);
+    let mut deliver = || {
+        let _ = link.inbox.deliver(Inbound::Nominate(witness));
+    };
+    let ran = incarnation(&world, &link, nominated(&mut deliver));
+    let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+    assert_eq!(
+        lines,
+        [
+            "open volume=vol-0123456789abcdef0 incarnation=3 refused LoadRefusal::StaleWrite cause=Saved"
+        ],
+        "the takeover's warm load is refused for the damaged block"
+    );
+    assert!(ran.events.contains(&"short"), "{:?}", ran.events);
+    let ending = ran.ending.expect("a takeover's tenure ends at the stop");
+    assert!(
+        matches!(ending.exit, Exit::Held { recovery } if recovery.attempts == 5),
+        "{:?}",
+        ending.exit
+    );
+    assert!(
+        matches!(ending.fallback, Some(Fell::Back(Fallback::Dropped(_)))),
+        "{:?}",
+        ending.fallback
+    );
+    // The record a committed takeover of the seed by C leaves, cleared of its checkpoint, cut and ancestry.
+    let cleared = ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        ..taken(&seeded, c_host())
+    };
+    let commits = (world.store.0.borrow()).commit_count(&Key::Shard(shard()));
+    assert_eq!(
+        (commits, shard_now(&world.store)),
+        (3, cleared),
+        "the seed, the takeover's write and the fallback's one clear"
+    );
+    assert!(
+        ending.unpublished.is_none() && !ran.events.contains(&"handed"),
+        "a committed clear releases no status, to the caller or to the cell: {:?}",
+        ran.events
+    );
+}
+
 /// The driver lends the wait the caller's witness clock. The nomination of the case above, read at its expiry
 /// on that clock where the case above reads it one microsecond ahead, starts no takeover: the wait goes on to
 /// its stop with no write, no attempt on the recovery status and no device command.

@@ -1293,7 +1293,7 @@ fn a_record_without_its_version_is_a_fault() {
 fn the_planted_sources_start_no_python_from_the_path() {
     let planted = planted();
     let (sources, _) = planted.sources();
-    let python = std::path::Path::new(sources.python());
+    let python = std::path::Path::new(sources.python().expect("the sources name a stand-in"));
     assert!(python.is_absolute(), "{}", python.display());
     assert!(!python.exists(), "{}", python.display());
 }
