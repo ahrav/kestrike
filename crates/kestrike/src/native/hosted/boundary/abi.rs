@@ -1,0 +1,381 @@
+//! The records and the numbers of `kestrike.h`, as the library's own build reads them: each `#[repr(C)]` type is one struct of the header, member for member, and each enumeration of the hosted client that the header numbers takes its numbers here.
+//!
+//! Invariants owned by this module:
+//!
+//! - ONE LAYOUT: every member of a record is a fixed-width integer, an array of them, a pointer or another record of this module, in the header's order, so the C compiler and this build lay a record out alike. No member is a `bool` or an `enum`.
+//! - ZERO NAMES NOTHING: no enumeration and no presence member holds the number zero.
+//! - A NUMBER STAYS: each enumeration is numbered by a match with no catch-all arm, so a later member of the hosted client stops the build here until it takes the next free number of its range, and moves none. Where a caller passes an enumeration in, a second match reads the word back, and it is the cases, over every member, that hold it to the first: the compiler holds the numbering's direction alone. An outcome's number is the one its own enumeration gives it, and the match holds its members alone.
+
+use super::super::{ConfigError, Outcome, Stage, StartError};
+use crate::native::bringup::{self, ReleaseStage};
+use crate::net::{EndpointConfigError, FetchLadderError, PacketPoolError};
+use crate::storage::{BufferConfigError, HugepageSize, PoolKind};
+
+/// The generation of the interface's ABI: the header's constant, the second head word its initializer writes, and the version call's answer.
+pub const VERSION: u32 = 1;
+/// A call that did what it was asked.
+pub const OK: i32 = 0;
+/// A call the boundary refused for an argument: it wrote no out-parameter and changed nothing.
+pub const REFUSED: i32 = 1;
+/// A call whose body panicked, which the one guard caught.
+pub const PANICKED: i32 = 2;
+/// A start that found the process's one start taken: another start is under way, or an earlier one took it, whether it came up, was stopped since, or failed behind the point that spends it. It names no runtime and no token, and it is held for one loaded image of the library: a process that links the client directly and also loads this library is outside what the boundary promises. The number 4 is reserved and names no start error.
+pub const START_STARTED: i32 = 3;
+/// A start whose configuration record's head words differ from the library's own size and version: the configuration's start error, under a number no field of the handle's configuration holds.
+pub const START_CONFIG_RECORD: i32 = 100;
+/// A presence member's value for a value that is absent.
+pub const ABSENT: u32 = 1;
+/// A presence member's value for a value that is present.
+pub const PRESENT: u32 = 2;
+/// The most elements a list of the configuration holds: the engine's own bound of its peers.
+pub const LIST_CAP: u32 = u16::MAX as u32;
+/// The most bytes a path of the configuration holds.
+pub const PATH_CAP: u32 = 4096;
+
+/// One pool of the arena: `kestrike_pool`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Pool {
+    pub kind: u32,
+    pub count: u32,
+    pub buffer_len: u32,
+}
+
+/// One peer's address, its four octets in network order, and its base UDP port, a number in the host's byte order: `kestrike_peer`. A caller that copies from a `sockaddr_in` passes `ntohs(sin_port)`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Peer {
+    pub address: [u8; 4],
+    pub port: u16,
+}
+
+/// One slot of the hosted client, its shard and the endpoints that may serve it as a list: `kestrike_slot`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Slot {
+    pub endpoints: *const u32,
+    pub endpoints_count: u32,
+    pub shard: u32,
+}
+
+/// The engine's client configuration for one peer, a member for each leaf value: `kestrike_client`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Client {
+    pub fetch_retry_us: u64,
+    pub upload_retry_us: u64,
+    pub bootstrap_retry_us: u64,
+    pub endpoint: u32,
+    pub principal: u32,
+    pub slots: u32,
+    pub window: u32,
+    pub fetch_attempts: u32,
+    pub fetch_window: u32,
+    pub fetch_boxes: u32,
+    pub upload_attempts: u32,
+    pub bootstrap_attempts: u32,
+    pub batch: u32,
+}
+
+/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words: `kestrike_config`. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Config {
+    /// The record's size in the caller's build, which the header's initializer writes.
+    pub size: u32,
+    /// The ABI version of the caller's header, which the header's initializer writes.
+    pub version: u32,
+    pub pools: *const Pool,
+    pub nodes: *const u32,
+    pub peers: *const Peer,
+    pub hugepage_dir: *const u8,
+    pub mappings: *const u8,
+    pub key: *const u8,
+    pub clients: *const Client,
+    pub slots: *const Slot,
+    pub batch: u64,
+    pub recovery_us: u64,
+    pub teardown_us: u64,
+    pub engine_bytes: u64,
+    pub idle_sleep_us: u64,
+    pub backoff_ceiling_us: u64,
+    pub silence_floor_us: u64,
+    pub pools_count: u32,
+    pub nodes_count: u32,
+    pub peers_count: u32,
+    pub hugepage_dir_len: u32,
+    pub mappings_len: u32,
+    pub clients_count: u32,
+    pub slots_count: u32,
+    pub page: u32,
+    pub reserve: u32,
+    pub descriptors: u32,
+    pub no_iommu: u32,
+    pub principal: u32,
+    pub key_epoch: u32,
+    pub entries: u32,
+    pub metadata_cap: u32,
+    pub body_cap: u32,
+    pub port: u16,
+}
+
+/// The name of one started runtime, which its stop spends: `kestrike_runtime_token`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeToken {
+    pub slot: u32,
+    pub generation: u64,
+}
+
+/// The name of one runtime's handle, valid until the process exits: `kestrike_handle_token`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandleToken {
+    pub slot: u32,
+    pub generation: u64,
+}
+
+/// What a start that came up writes: `kestrike_start_result`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartResult {
+    pub runtime: RuntimeToken,
+}
+
+/// What a stop left: `kestrike_stop_report`. `outcome` is the stop's outcome, under `outcome_present`: the one it gave each request that had no terminal, but for a put that still waited in its entry, which ends as not started; absent where the release shows no proven stop, and those requests end at their own deadlines. `held` is the release stage the release is held at, under `held_present`, and nothing is held only where that reads absent.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopReport {
+    pub outcome_present: u32,
+    pub held_present: u32,
+    pub held: u32,
+    pub outcome: u8,
+}
+
+/// One snapshot of the runtime's counters: `kestrike_counters_record`. The members `fetch_*` are the engine's fetch report, under `fetch_present`, and the members `refusals_*` its refusals of a get at admission, under `refusals_present`; an absent group's members read zero and say nothing.
+///
+/// Three members of the fetch report are not plain counts of one event. `fetch_gets_per_datagram[k - 1]` counts the datagrams the transport took that carried `k` GET frames. `fetch_first_send_us` is a sum, in microseconds and saturating, of the time from each GET's admission to the poll in which the transport took its first GET frame. `fetch_first_sends` counts those times by size: bucket `k` starts at `2^k` microseconds, bucket 0 also counts zero, and the last bucket counts every time at or above its start.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CountersRecord {
+    pub entries_in_use: u64,
+    pub busy: u64,
+    pub late_results: u64,
+    pub fetch_get_retries: u64,
+    pub fetch_ack_retries: u64,
+    pub fetch_gap_acks: u64,
+    pub fetch_parked_answers: u64,
+    pub fetch_reordered: u64,
+    pub fetch_dropped: u64,
+    pub fetch_data_pressure: u64,
+    pub fetch_complete: u64,
+    pub fetch_missing: u64,
+    pub fetch_pressure: u64,
+    pub fetch_failed: u64,
+    pub fetch_incomplete: u64,
+    pub fetch_timed_out: u64,
+    pub fetch_cancelled: u64,
+    pub fetch_session_ended: u64,
+    pub fetch_gets_per_datagram: [u64; 8],
+    pub fetch_first_send_us: u64,
+    pub fetch_first_sends: [u64; 24],
+    pub refusals_no_session: u64,
+    pub refusals_receive_pressure: u64,
+    pub refusals_request_pressure: u64,
+    pub refusals_unrouted: u64,
+    pub fetch_present: u32,
+    pub refusals_present: u32,
+}
+
+/// The number `kestrike_start` returns for `error`: one for each kind, for a refused configuration one for each field name the handle gives, and for a refused stage the stage.
+pub fn start_error(error: &StartError) -> i32 {
+    match error {
+        StartError::Config(refused) => config_error(refused),
+        StartError::Started => START_STARTED,
+        StartError::Stage(refusal) => stage(refusal.stage),
+    }
+}
+
+/// The number of the field `ConfigError::field` names for `error`, 101 to 124. A name keeps its number: 101 to 123 follow the order in which that function names those fields, and `slots`, which it names among them, holds the next free number, 124. One arm for each name, each kind of the handle's refusals and of the validators it calls written out.
+fn config_error(error: &ConfigError) -> i32 {
+    use BufferConfigError as Arena;
+    use ConfigError as Refused;
+    use EndpointConfigError as Endpoint;
+    use PacketPoolError as Packets;
+    match error {
+        Refused::Arena(Arena::EmptyNodeMask) => 101, // `dataplane.nodes`
+        Refused::Arena(
+            Arena::NoPools
+            | Arena::DuplicateKind(_)
+            | Arena::ZeroCount(_)
+            | Arena::ZeroBufferLen(_)
+            | Arena::MisalignedBufferLen { .. }
+            | Arena::BackingOverflow
+            | Arena::BackingTooLarge { .. },
+        )
+        | Refused::Endpoint(
+            Endpoint::MissingKind(_)
+            | Endpoint::ReceiveRoom { .. }
+            | Endpoint::Receive(Packets::Kind | Packets::Layout | Packets::InUse),
+        )
+        | Refused::Sources
+        | Refused::PacketRoom(_) => 102, // `dataplane.pools`
+        Refused::Recovery => 103,                    // `dataplane.recovery`
+        Refused::Teardown => 104,                    // `dataplane.teardown`
+        Refused::Port => 105,                        // `dataplane.port`
+        Refused::PeerPort | Refused::Peers => 106,   // `dataplane.peers`
+        Refused::HugepageDir => 107,                 // `dataplane.hugepage_dir`
+        Refused::DataplaneBatch => 108,              // `dataplane.batch`
+        Refused::Mappings(_) => 109,                 // `mappings`
+        Refused::Clients => 110,                     // `clients`
+        Refused::Principal => 111,                   // `principal`
+        Refused::Batch | Refused::Endpoint(Endpoint::Batch) => 112, // `clients.batch`
+        Refused::Endpoint(Endpoint::Receive(Packets::Reserve)) => 113, // `dataplane.reserve`
+        Refused::Endpoint(
+            Endpoint::NoPeers
+            | Endpoint::RequestSlots
+            | Endpoint::PeerRequests
+            | Endpoint::Overflow,
+        )
+        | Refused::Caps => 114, // `clients.caps`
+        Refused::FetchLadder(FetchLadderError::RetryUs { .. }) => 115, // `clients.fetch.retry_us`
+        Refused::FetchLadder(FetchLadderError::Attempts { .. }) => 116, // `clients.fetch.attempts`
+        Refused::BootstrapAttempts => 117,           // `clients.bootstrap_attempts`
+        Refused::BootstrapRetry => 118,              // `clients.bootstrap_retry_us`
+        Refused::BackoffCeiling => 119,              // `backoff_ceiling_us`
+        Refused::SilenceFloor => 120,                // `silence_floor_us`
+        Refused::EntryRoom => 121,                   // `body_cap`
+        Refused::Entries | Refused::EntryBytes(_) => 122, // `entries`
+        Refused::EngineBytes { .. } => 123,          // `dataplane.engine_bytes`
+        Refused::Slots => 124,                       // `slots`
+    }
+}
+
+/// The number of a refused stage of a start, 200 to 218 in the start's order: the polling thread, the bring-up's sixteen, the client's memory and the driver.
+fn stage(stage: Stage) -> i32 {
+    use bringup::Stage as Up;
+    match stage {
+        Stage::Thread => 200,
+        Stage::Dataplane(Up::Arena) => 201,
+        Stage::Dataplane(Up::Environment) => 202,
+        Stage::Dataplane(Up::Registration) => 203,
+        Stage::Dataplane(Up::CallerAttach) => 204,
+        Stage::Dataplane(Up::PortAttach) => 205,
+        Stage::Dataplane(Up::Map) => 206,
+        Stage::Dataplane(Up::Verify) => 207,
+        Stage::Dataplane(Up::CallerCheck) => 208,
+        Stage::Dataplane(Up::View) => 209,
+        Stage::Dataplane(Up::HeaderPool) => 210,
+        Stage::Dataplane(Up::PayloadPool) => 211,
+        Stage::Dataplane(Up::ReceivePool) => 212,
+        Stage::Dataplane(Up::PortStart) => 213,
+        Stage::Dataplane(Up::Stations) => 214,
+        Stage::Dataplane(Up::Wire) => 215,
+        Stage::Dataplane(Up::Burst) => 216,
+        Stage::Memory => 217,
+        Stage::Driver => 218,
+    }
+}
+
+/// The number of a release stage, 1 to 12 in the order the one release path runs them.
+pub fn release_stage(stage: ReleaseStage) -> u32 {
+    match stage {
+        ReleaseStage::PortBack => 1,
+        ReleaseStage::CallerStop => 2,
+        ReleaseStage::PortStop => 3,
+        ReleaseStage::ReceivePool => 4,
+        ReleaseStage::HeaderPool => 5,
+        ReleaseStage::PayloadPool => 6,
+        ReleaseStage::Undo => 7,
+        ReleaseStage::PortClose => 8,
+        ReleaseStage::CallerDetach => 9,
+        ReleaseStage::EnvironmentFinish => 10,
+        ReleaseStage::ViewDrop => 11,
+        ReleaseStage::ArenaRelease => 12,
+    }
+}
+
+/// The number of a pool kind, 1 to 6 in the order of `PoolKind::ALL`.
+pub fn pool_kind(kind: PoolKind) -> u32 {
+    match kind {
+        PoolKind::ReadResponse => 1,
+        PoolKind::ReceiveWrite => 2,
+        PoolKind::Maintenance => 3,
+        PoolKind::PacketReceive => 4,
+        PoolKind::PacketHeader => 5,
+        PoolKind::Reservation => 6,
+    }
+}
+
+/// The pool kind `word` numbers, or `None` for a word that numbers none.
+pub fn pool_kind_of(word: u32) -> Option<PoolKind> {
+    match word {
+        1 => Some(PoolKind::ReadResponse),
+        2 => Some(PoolKind::ReceiveWrite),
+        3 => Some(PoolKind::Maintenance),
+        4 => Some(PoolKind::PacketReceive),
+        5 => Some(PoolKind::PacketHeader),
+        6 => Some(PoolKind::Reservation),
+        0 | 7..=u32::MAX => None,
+    }
+}
+
+/// The number of a hugepage size: 1 two mebibytes, 2 one gibibyte.
+pub fn page(size: HugepageSize) -> u32 {
+    match size {
+        HugepageSize::TwoMiB => 1,
+        HugepageSize::OneGiB => 2,
+    }
+}
+
+/// The hugepage size `word` numbers, or `None` for a word that numbers none.
+pub fn page_of(word: u32) -> Option<HugepageSize> {
+    match word {
+        1 => Some(HugepageSize::TwoMiB),
+        2 => Some(HugepageSize::OneGiB),
+        0 | 3..=u32::MAX => None,
+    }
+}
+
+/// The number of the host's stand on a start with no IOMMU: 1 refused, 2 allowed.
+pub fn no_iommu(allowed: bool) -> u32 {
+    match allowed {
+        false => 1,
+        true => 2,
+    }
+}
+
+/// Whether `word` allows a start with no IOMMU, or `None` for a word that numbers neither stand.
+pub fn no_iommu_of(word: u32) -> Option<bool> {
+    match word {
+        1 => Some(false),
+        2 => Some(true),
+        0 | 3..=u32::MAX => None,
+    }
+}
+
+/// The presence member of a value that is `present`.
+pub fn presence(present: bool) -> u32 {
+    match present {
+        false => ABSENT,
+        true => PRESENT,
+    }
+}
+
+/// The number of an outcome: the one the contract gives it, which its own enumeration holds, 1 to 12 for the twelve the handle has. The match names every member and no catch-all arm, so a later one stops the build here until the match names it; 13 is reserved, and the header states it.
+pub fn outcome(outcome: Outcome) -> u8 {
+    match outcome {
+        Outcome::Complete
+        | Outcome::Missing
+        | Outcome::Published
+        | Outcome::Acknowledged
+        | Outcome::NotStarted
+        | Outcome::Failed
+        | Outcome::Pressure
+        | Outcome::Unknown
+        | Outcome::OwnerUnavailable
+        | Outcome::Expired
+        | Outcome::Cancelled
+        | Outcome::Stopped => outcome as u8,
+    }
+}

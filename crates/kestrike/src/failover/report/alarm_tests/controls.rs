@@ -598,8 +598,10 @@ pub(crate) fn retirement_parked_fresh() -> Twin<Recovery> {
 }
 
 /// The recovery part of a fresh acquisition whose record read the store failed, ahead of its bump and with no flip
-/// request, and of one whose coverage fencing refused a page cap behind its acknowledged bump: the sequence names
-/// the same-host restart at `E = 1` as its next step, and the host parks that refusal.
+/// request, and of one whose coverage fence refused a malformed page behind its acknowledged bump: the sequence
+/// names the same-host restart at `E = 1` as its next step, and the host parks that refusal. A page cap that the
+/// record checks refuse ahead of the bump is no clean twin: it reads check `fencing` with next `stop`, and the row
+/// fires on it.
 pub(crate) fn fresh_refused() -> Twin<Recovery> {
     let fault = refused(
         RecoveryKind::Fresh,
@@ -609,7 +611,7 @@ pub(crate) fn fresh_refused() -> Twin<Recovery> {
     );
     let clean = refused(
         RecoveryKind::Fresh,
-        RecoveryCheck::Fencing,
+        RecoveryCheck::Fence,
         RecoveryNext::Restart,
         None,
     );
