@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::{hexdigest, repr_3_9};
 
-use super::{Scratch, declaration, lane_script, listed, made};
+use super::{Scratch, cases, declaration, lane_script, made};
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
 const RECORDED: &str = include_str!("../verify_receipts_replay/credit_replay_recorded.json");
@@ -246,12 +246,6 @@ fn gap(cases: &[String], outcomes: &[String]) -> String {
         repr_3_9(&Value::Array(found)),
         named(cases)
     )
-}
-
-fn cases() -> Vec<String> {
-    let cases = listed(&lane_script());
-    assert_eq!(cases.len(), 10, "{cases:?}");
-    cases
 }
 
 fn passing(cases: &[String]) -> Vec<String> {

@@ -7,7 +7,7 @@ use std::time::Duration;
 use kestrike_tools::python::hexdigest;
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
-use super::{Ran, Scratch, body, declaration, lane_script, listed, made, ran, ran_within, top};
+use super::{Ran, Scratch, body, cases, declaration, lane_script, made, ran, ran_within, top};
 use crate::pre_push_checks::push::BINARY;
 use crate::rust_lane::tool::supervising;
 
@@ -236,12 +236,6 @@ fn unrun(case: &str, exit: i32) -> String {
         "the case {case} did not run its body and pass once outside the hold, in a run that exited \
          {exit}; see unheld.txt in the evidence"
     )
-}
-
-fn cases() -> Vec<String> {
-    let cases = listed(&lane_script());
-    assert_eq!(cases.len(), 10, "{cases:?}");
-    cases
 }
 
 #[test]
