@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-chaos-points-are-cataloged-seeded-and-absent-outside-test-builds-fifth-binary",
+  "kind": "contract-change",
+  "changed": "The crate gains a fifth binary, kestrike-record, under src/bin: a read-only decoder of one store record's value. The scan of the soak_cli target reads one binary for each source under src/bin, so its list gains that binary, the guard of the scan's text in sim/chaos_guard_tests.rs expects five entries, and the invariant of chaos-points-are-cataloged-seeded-and-absent-outside-test-builds counts five non-test binaries where it counted four. No point, catalog row, mark or rule text changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "chaos-points-are-cataloged-seeded-and-absent-outside-test-builds",
+    "reason": "The record's invariant states that the scan searches each non-test binary of the crate for the catalog's mark and the control mark; it now counts the five binaries the scan reads, the new one among them, so no non-test binary stands outside the scan."
+  }
+}

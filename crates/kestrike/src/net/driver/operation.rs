@@ -460,6 +460,14 @@ impl Operation {
         self.waiting() && matches!(self.request, Request::Invalidate { .. })
     }
 
+    /// The key and the interval of an invalidate, sent or not, by which the driver's index files it; `None` for a get or a put.
+    pub(super) fn interval(&self) -> Option<(&[u8; 32], u64, u64)> {
+        match self.request {
+            Request::Invalidate { low, high } => Some((&self.key, low, high)),
+            Request::Get | Request::Put { .. } => None,
+        }
+    }
+
     /// Whether this operation is a pending sent invalidate of the key and the interval of `other`, an invalidate no engine call has sent, which then waits unoffered until the slot's route has moved from this operation's endpoint to another endpoint of the slot. The owner holds one asker for a key and an interval under a session and answers the INVALIDATE of the highest sequence alone, so of two such invalidates out at once the earlier would never be acknowledged.
     pub(super) fn defers(&self, other: &Self) -> bool {
         self.invalidation().is_some() && self.key == other.key && self.request == other.request
