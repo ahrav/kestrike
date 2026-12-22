@@ -1050,27 +1050,57 @@ fn fence_all_on_a_latched_withdrawal_returns_it_with_no_read_or_write_sent() {
 /// control at the bound, first). A successor whose bound is one entry short withdraws as malformed for page 0 on
 /// that page's read alone: the store serves one page read and no write, so it is asked nothing of page 1, and both
 /// stored pages stand as written (the row above the bound, second).
+///
+/// Two more rows hold what the fence does around that refusal. With page 0 under the fence of a tenure later than
+/// the successor and the bound at the pages' length, the newer fence answers on page 0's read alone: the whole
+/// check runs as each read returns, where a fence that ended its reads on the length clause alone would read page 1
+/// (the third row). With the bound one entry short and the successor's log failing, the log's error answers for
+/// page 0, whose mark the read raised, ahead of the page's own refusal (the fourth row).
 #[test]
 fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
     let stored = page_len(2);
+    let (short, lower, above) = (page_len(1), earlier().get(), next().get());
     let done = Ok(Progress::Done);
     let malformed = Err(Withdraw::Malformed { page: 0 });
-    for (row, cap, answer, served) in [
-        ("at the bound", stored, done, (2, 2)),
-        ("above the bound", page_len(1), malformed, (1, 0)),
+    let newer = Err(Withdraw::NewerFence {
+        page: 0,
+        fence: above,
+    });
+    let unlogged = Err(Withdraw::Store(StoreError::Log));
+    for (row, cap, first, fails, answer, served) in [
+        ("at the bound", stored, lower, false, done, (2, 2)),
+        ("above the bound", short, lower, false, malformed, (1, 0)),
+        (
+            "a newer fence at the bound",
+            stored,
+            above,
+            false,
+            newer,
+            (1, 0),
+        ),
+        (
+            "above the bound, the log fails",
+            short,
+            lower,
+            true,
+            unlogged,
+            (1, 0),
+        ),
     ] {
         let store = seeded();
         let mut client = process(&store, &MemLog::default());
         let writer = fenced(&mut client, &earlier());
-        let planted = [0, 1].map(|at| {
+        let planted = [(0, first), (1, lower)].map(|(at, fence)| {
             let mut sibling = entry(at, 1, 1);
             sibling.0[31] ^= 1;
-            let basis = writer.known(at).unwrap();
             let planted = CoveragePage {
+                fence,
+                saturated: false,
                 entries: super::encode_entries(&[entry(at, 1, 1), sibling]),
-                ..basis.value().clone()
             };
-            client.replace(basis, planted.clone()).unwrap();
+            client
+                .replace(writer.known(at).unwrap(), planted.clone())
+                .unwrap();
             assert_eq!(planted.encoded_len(), stored, "{row}: page {at}");
             planted
         });
@@ -1083,7 +1113,9 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
             store: store.clone(),
             requests: requests.clone(),
         };
-        let mut successor = Client::open(counting, MemLog::default()).unwrap();
+        let log = MemLog::default();
+        let mut successor = Client::open(counting, log.clone()).unwrap();
+        log.fail.set(fails);
         let opened = requests.seen();
         let mut fencing = Fencing::new(&capped, &later(), INTERVALS).unwrap();
         assert_eq!(

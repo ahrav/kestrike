@@ -1514,7 +1514,8 @@ pub struct PageReply {
     step: Step,
     page: u16,
     answer: Answer,
-    /// The request's [`KeyIndex`], rebuilt for the value the store returned and as it was when none returned.
+    /// The request's [`KeyIndex`], rebuilt for the value the store returned, and as it was when none returned or a
+    /// re-read returned a value above the page bound.
     index: Box<KeyIndex>,
 }
 
@@ -1942,8 +1943,8 @@ impl Fencing {
     /// # Errors
     ///
     /// A latched withdrawal returns before requests begin. Otherwise, [`Fencing`] latches and returns the first
-    /// withdrawal in page order: [`Fencing::checked`]'s errors, before any write is issued and with no page read
-    /// behind the one that withdraws, then [`Withdraw::Store`] for any other write error.
+    /// withdrawal in page order: [`Fencing::checked`]'s errors, before any write is issued, then [`Withdraw::Store`]
+    /// for any other write error. No page is read behind one whose check withdraws.
     pub fn fence_all<S: Store, L: WatermarkLog>(
         &mut self,
         client: &mut Client<S, L>,
@@ -2153,8 +2154,8 @@ impl Fencing {
             index,
             ..
         } = reply;
-        // The index names the value this reply returned, or the one the page's slot held when it returned none; a
-        // later use checks it against the known value (KEY-INDEX).
+        // The index names the value this reply returned, or the one the page's slot held when it returned none or a
+        // re-read value above the page bound; a later use checks it against the known value (KEY-INDEX).
         self.index[usize::from(page)] = Some(index);
         let covered = match answer {
             // The store rejects on size before it checks the condition, so the rejected write's basis may be stale,
