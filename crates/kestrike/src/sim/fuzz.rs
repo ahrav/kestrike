@@ -66,6 +66,12 @@
 //! the worker's replay forms. A failure whose feed ended first keeps a
 //! bundle whose tape stops with the feed, so a replay refuses it as
 //! exhausted; rerun the input to investigate that failure or a panic.
+//!
+//! The module links libFuzzer's runtime into every executable that
+//! compiles it, and names the C library ahead of that runtime's archive,
+//! so `memcmp`, `bcmp` and the string comparisons of such an executable
+//! are the C library's own and no wrapper of libFuzzer's stands in front
+//! of them.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -74,6 +80,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 // Links libFuzzer's runtime, which defines `LLVMFuzzerRunDriver`.
 use libfuzzer_sys as _;
+
+// Names the C library among this crate's own native libraries, which the link
+// line holds ahead of the archives of the crates this one depends on.
+// libFuzzer's archive holds an object that defines `memcmp`, `bcmp`, `strcmp`,
+// `strncmp`, `strstr` and `memmem`, among others, as wrappers: each calls the C
+// library's function and then libFuzzer's compare hook, which returns at once
+// outside a fuzz callback. A linker takes an object from an archive only for a
+// name that is still undefined when it reads the archive. With the C library
+// read first those names are the C library's, the object stays out of the
+// executable, and a byte comparison of the simulation worker or of a test
+// executable is one call of the C library. A build under a sanitizer defines
+// the names in the sanitizer's runtime, which stands ahead of both.
+#[link(name = "c")]
+unsafe extern "C" {}
 
 use crate::net::teardowns;
 
@@ -991,5 +1011,47 @@ mod tests {
             (smallest.as_slice(), claim.as_str()),
             (&b"bd"[..], "the same claim")
         );
+    }
+
+    /// `memcmp` and `bcmp`, as this executable's link bound them, lie in a
+    /// loaded object other than the executable: the C library. An executable
+    /// linked with libFuzzer's archive read ahead of the C library holds the
+    /// archive's wrappers of both names, and the case fails on `memcmp`.
+    /// Where the executable itself holds `malloc`, a sanitizer's runtime
+    /// answers the C library's names in it, and the case holds nothing.
+    #[test]
+    #[cfg_attr(miri, ignore = "dladdr is a call of the dynamic loader")]
+    fn the_executable_compares_bytes_through_the_c_library() {
+        unsafe extern "C" {
+            fn bcmp(
+                left: *const libc::c_void,
+                right: *const libc::c_void,
+                len: usize,
+            ) -> libc::c_int;
+        }
+        fn here() {}
+        /// The load address of the object that holds `address`.
+        fn object(address: *const libc::c_void) -> usize {
+            let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
+            // SAFETY: `info` is writable for one `Dl_info`, which is all `dladdr` writes.
+            let found = unsafe { libc::dladdr(address, info.as_mut_ptr()) };
+            assert_ne!(found, 0, "no loaded object holds {address:p}");
+            // SAFETY: `dladdr` returned nonzero, so it filled `info`.
+            unsafe { info.assume_init() }.dli_fbase as usize
+        }
+        let own = object(here as fn() as *const libc::c_void);
+        if object(libc::malloc as *const libc::c_void) == own {
+            return;
+        }
+        for (name, address) in [
+            ("memcmp", libc::memcmp as *const libc::c_void),
+            ("bcmp", bcmp as *const libc::c_void),
+        ] {
+            assert_ne!(
+                object(address),
+                own,
+                "{name} is a function of the executable"
+            );
+        }
     }
 }
