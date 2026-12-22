@@ -1304,7 +1304,7 @@ fn fold_lanes<const N: usize, const AT: usize, const LEAD: usize>(
 #[cfg(target_arch = "aarch64")]
 fn update_aarch64(register: u32, bytes: &[u8]) -> u32 {
     // SAFETY: this function is private to the module, which names it only in `hardware` after `is_aarch64_feature_detected!("crc")` and `is_aarch64_feature_detected!("aes")` returned true, and `Crc32c::update` is private, so no other value holds it; the CPU therefore implements every instruction `crc_fold` uses.
-    unsafe { crc_fold(register, bytes) }
+    crate::net::arm27::timed(0, bytes.len(), || unsafe { crc_fold(register, bytes) })
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -1351,7 +1351,7 @@ fn crc_words(register: u32, bytes: &[u8]) -> u32 {
 #[cfg(target_arch = "aarch64")]
 fn update_and_copy_aarch64(register: u32, from: &[u8], to: &mut [u8]) -> u32 {
     // SAFETY: this function is private to the module, which names it only in `hardware` after `is_aarch64_feature_detected!("crc")` and `is_aarch64_feature_detected!("aes")` returned true, and `Crc32c::update_and_copy` is private, so no other value holds it; the CPU therefore implements every instruction `crc_fold_copy` uses.
-    unsafe { crc_fold_copy(register, from, to) }
+    crate::net::arm27::timed(2, from.len(), || unsafe { crc_fold_copy(register, from, to) })
 }
 
 #[cfg(target_arch = "aarch64")]

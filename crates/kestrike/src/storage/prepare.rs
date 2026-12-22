@@ -629,3 +629,68 @@ fn hint_search(pool: Option<&Pool>, next: &Entry<'_>) {
         pool.prefetch_read_window(next.route.fingerprint());
     }
 }
+
+impl<P: Platform> Storage<P> {
+    fn route72(&self, key: &Key) -> Option<KeyRoute> {
+        let index = self.index()?;
+        index.hasher.route_unpaid(key, &index.geometry, Prefetch::NONE)
+    }
+
+    pub(crate) fn outside71(&self, key: &Key) -> Option<bool> {
+        let (route, index, pool) = (self.route72(key)?, self.index()?, self.live_pool()?);
+        let entry = resolve(index, 0, *key, route)?;
+        let slot = entry.start.peek_slot(entry.route.tag())?;
+        Some(pool.outside71(route.fingerprint(), slot))
+    }
+
+    pub(crate) fn hint_hit70(&self, _key: &Key) {}
+
+    pub(crate) fn shape72(&self) -> Option<[usize; 4]> {
+        let (index, pool) = (self.index()?, self.live_pool()?);
+        let run = index.image.runs().first()?;
+        // SAFETY: `Storage` owns the initialized `index.mapping` for its lifetime.
+        let (_, tables) = unsafe { index.image.reader_tables(&index.mapping, run) };
+        Some([
+            pool.descriptor().slot_count,
+            tables.base,
+            tables.buckets.len() - tables.base,
+            tables.depth,
+        ])
+    }
+
+    pub(crate) fn place72(&self, key: &Key, slot: usize) -> Option<[usize; 5]> {
+        use crate::index::{BucketView, OverflowLink, candidate_lanes, lane_pairs};
+        let (route, index, pool) = (self.route72(key)?, self.index()?, self.live_pool()?);
+        let run = index.image.runs().get(route.position())?;
+        // SAFETY: `Storage` owns the initialized `index.mapping` for its lifetime.
+        let (_, tables) = unsafe { index.image.reader_tables(&index.mapping, run) };
+        let tag = route.tag();
+        let outside = usize::from(pool.outside71(route.fingerprint(), slot));
+        let mut bucket = tables.buckets.get(route.bucket())?;
+        let (mut hop, mut twins) = (0, 0);
+        loop {
+            let control = BucketView::control(bucket);
+            for pair in lane_pairs(candidate_lanes(control, tag)) {
+                let identity = BucketView::identity(bucket, pair);
+                if identity.tag == tag {
+                    if identity.slot as usize == slot {
+                        return Some([1, hop, pair, twins, outside]);
+                    }
+                    twins += 1;
+                }
+            }
+            match OverflowLink::decode(BucketView::next(bucket)) {
+                Some(link) if hop < tables.depth => {
+                    bucket = tables.buckets.get(tables.base + link)?;
+                    hop += 1;
+                }
+                _ => return Some([0, hop, 0, twins, outside]),
+            }
+        }
+    }
+
+    pub(crate) fn window_free72(&self, key: &Key) -> Option<bool> {
+        let (route, pool) = (self.route72(key)?, self.live_pool()?);
+        pool.window_free72(route.fingerprint())
+    }
+}

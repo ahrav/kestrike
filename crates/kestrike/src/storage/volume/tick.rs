@@ -103,6 +103,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             while let Some(terminal) = self.scratch.pop() {
                 self.apply(terminal, now);
             }
+            self.first25();
         }
         withdrawal.returned();
         self.armed.set(false);
@@ -285,6 +286,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             terminals += 1;
             self.apply(terminal, now);
         }
+        if terminals > 0 {
+            self.first25();
+        }
         // After a proven stop every mapped terminal was applied once the scratch vector is empty, so a command whose submit unwound came back unmapped.
         let stopped = self.quiesced && self.scratch.is_empty();
         if stopped {
@@ -347,6 +351,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         // The lowest deadline of the live records this scan leaves outside the ready set, exact only when the scan visits every live record.
         let mut bound = if every { u64::MAX } else { self.next_deadline };
         let mut finished = true;
+        if crate::net::arm25::config().early
+            && !closed
+            && !self.lost
+            && quota > 0
+            && self.waiting.any()
+        {
+            self.submit_waiting(now, &mut quota, &mut bound, &mut submitted);
+        }
         // Slots from the cursor to the end, then from the start up to the cursor.
         let (mut from, mut end) = (first, count);
         loop {
@@ -367,6 +379,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 continue;
             };
             from = slot + 1;
+            let next25 = if crate::net::arm25::config().next {
+                let after = self.ready.next(from, end);
+                let after = after.or_else(|| (end != first).then(|| self.ready.next(0, first))?);
+                after.and_then(|after| self.arrival25(after))
+            } else {
+                None
+            };
             let verifying = self
                 .reads
                 .generation_of(slot)
@@ -425,6 +444,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         window_crcs: &mut self.window_crcs,
                         windows: self.read_windows as usize,
                     };
+                    crate::net::arm25::set_next(next25);
                     verify(
                         record,
                         &mut tables,
@@ -756,8 +776,17 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             (Stage::Reading, Terminal::Read { done, .. }) => {
                 // Verification of these bytes follows the burst's remaining terminals; the hints request the device-written first lines ahead of it.
                 let start = done.bytes().as_ptr();
-                for line in 0..ARRIVAL_HINTS {
-                    hint_read(start.wrapping_add(line * LINE));
+                let burst25 = crate::net::arm25::at_terminal();
+                if crate::net::arm24::proto() != 0 {
+                    crate::net::arm24::terminal(done.bytes());
+                    crate::net::arm24::phantom();
+                    if burst25 {
+                        crate::net::arm24::far(done.bytes(), 0..4096);
+                    }
+                } else if crate::net::arm24::terminal(done.bytes()) {
+                    for line in 0..ARRIVAL_HINTS {
+                        hint_read(start.wrapping_add(line * LINE));
+                    }
                 }
                 record.stage = Stage::Verifying(Verifying {
                     done,
@@ -959,14 +988,47 @@ fn verify<'a>(
         running,
     } = verifying;
     let bytes = done.bytes();
+    crate::net::arm24::at_verify(bytes);
+    crate::net::arm25::verify_start();
+    if let Some(verified) = *layout {
+        let chunks = verified.chunks(command.first, command.end);
+        crate::net::arm25::set_limit(bytes, command.in_buffer(&verified, &chunks).end);
+    }
     // Folds up to `budget` more bytes of `range` of the arrived bytes into the running crc, reading the header crc field as zero when `header`; yields the finished crc once the whole range is folded.
     let mut fold = |range: Range<usize>, header: bool| {
         let take = (range.len() - *fed).min(*budget);
         let piece = range.start + *fed..range.start + *fed + take;
-        if header {
-            feed_header(running, &bytes[..range.end], piece);
+        crate::net::arm24::in_pass(bytes, piece.end);
+        let proto = crate::net::arm24::proto();
+        if proto == 1 {
+            let mut at = piece.start;
+            while at < piece.end {
+                let to = (at + crate::net::arm25::grain()).min(piece.end);
+                crate::net::arm25::step(bytes, at, to);
+                if header {
+                    feed_header(running, &bytes[..range.end], at..to);
+                } else {
+                    running.update(&bytes[at..to]);
+                }
+                at = to;
+            }
         } else {
-            running.update(&bytes[piece]);
+            if proto == 2 {
+                if piece.start == 0 {
+                    crate::net::arm24::far(bytes, 4096..8192);
+                }
+                crate::net::arm24::far(bytes, piece.start + 8192..piece.end.min(piece.start + 4096) + 8192);
+            } else if proto == 3 {
+                if piece.start == 0 {
+                    crate::net::arm24::far(bytes, 4096..8192);
+                }
+                crate::net::arm24::far(bytes, piece.start + 8192..piece.end + 8192);
+            }
+            if header {
+                feed_header(running, &bytes[..range.end], piece);
+            } else {
+                running.update(&bytes[piece]);
+            }
         }
         *fed += take;
         *budget -= take;
@@ -998,14 +1060,18 @@ fn verify<'a>(
                     });
                 }
                 // A header past the arrived bytes folds what arrived and fails `Truncated` below.
+                crate::net::arm25::set_limit(bytes, claimed.record_len() as usize);
+                crate::net::arm44::top(bytes, claimed.header_bytes(), 0);
                 let span = 0..claimed.header_bytes().min(bytes.len());
                 let Some(computed) = fold(span, true) else {
                     break 'verdict Verdict::Suspended;
                 };
+                crate::net::arm44::top(bytes, claimed.header_bytes(), 1);
                 let header = match check_header(crc, bytes, &claimed, expected, computed) {
                     Ok(header) => header,
                     Err(mismatch) => break 'verdict Verdict::Header(mismatch),
                 };
+                crate::net::arm44::top(bytes, claimed.header_bytes(), 2);
                 expected.lengths = Some((claimed.metadata_len(), claimed.body_len()));
                 debug_assert!(claimed.chunk_count() as usize <= tables.crcs.len());
                 for (slot, index) in tables.crcs.iter_mut().zip(0..claimed.chunk_count()) {
@@ -1029,8 +1095,44 @@ fn verify<'a>(
                 claimed
             }
         };
+        if crate::net::arm44::on()
+            && !crate::net::arm13::on(21)
+            && !crate::net::arm13::on(22)
+            && !crate::net::arm13::on(23)
+            && *cursor == command.first
+        {
+            let (range, held) = command.handed_off(&verified, command.end);
+            let offset = expected.position.offset;
+            crate::net::arm44::ahead(
+                &bytes[held],
+                offset + range.start..offset + range.end,
+                u64::from(verified.metadata_len()) + u64::from(verified.body_len()),
+                true,
+                u64::MAX,
+                false,
+            );
+        }
         while *cursor < command.end {
             let index = *cursor;
+            if crate::net::arm13::on(22)
+                && crate::net::arm44::on()
+                && !crate::net::arm13::on(21)
+                && (index == command.first
+                    || crate::net::arm44::due(
+                        expected.position.offset + verified.chunks(index, index + 1).end,
+                    ))
+            {
+                let (span, held) = command.handed_off(&verified, command.end);
+                let offset = expected.position.offset;
+                crate::net::arm44::ahead(
+                    &bytes[held],
+                    offset + span.start..offset + span.end,
+                    u64::from(verified.metadata_len()) + u64::from(verified.body_len()),
+                    index == command.first,
+                    offset + verified.chunks(index, index + 1).end,
+                    false,
+                );
+            }
             let range = command.in_buffer(&verified, &verified.chunks(index, index + 1));
             let Some(computed) = fold(range, false) else {
                 break 'verdict Verdict::Suspended;
@@ -1039,6 +1141,30 @@ fn verify<'a>(
                 break 'verdict Verdict::Mismatch { index };
             }
             *cursor = index + 1;
+            if crate::net::arm13::on(23) && crate::net::arm44::on() {
+                let (span, held) = command.handed_off(&verified, command.end);
+                let offset = expected.position.offset;
+                crate::net::arm44::ahead(
+                    &bytes[held],
+                    offset + span.start..offset + span.end,
+                    u64::from(verified.metadata_len()) + u64::from(verified.body_len()),
+                    index == command.first,
+                    offset + verified.chunks(index, index + 1).end,
+                    true,
+                );
+            }
+        }
+        if crate::net::arm44::on() && crate::net::arm13::on(21) {
+            let (range, held) = command.handed_off(&verified, command.end);
+            let offset = expected.position.offset;
+            crate::net::arm44::ahead(
+                &bytes[held],
+                offset + range.start..offset + range.end,
+                u64::from(verified.metadata_len()) + u64::from(verified.body_len()),
+                true,
+                u64::MAX,
+                false,
+            );
         }
         Verdict::Verified
     };
@@ -1095,5 +1221,33 @@ fn take<'a>(stage: &mut Stage<'a>, next: Stage<'a>) -> Option<Verifying<'a>> {
     match mem::replace(stage, next) {
         Stage::Verifying(verifying) => Some(verifying),
         _ => None,
+    }
+}
+
+impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
+    fn arrival25(&self, slot: u32) -> Option<(usize, usize)> {
+        let generation = self.reads.generation_of(slot)?;
+        let record = self.reads.get(slot, generation)?;
+        match &record.stage {
+            Stage::Verifying(verifying)
+                if verifying.fed == 0 && verifying.cursor == record.command.first =>
+            {
+                let bytes = verifying.done.bytes();
+                Some((bytes.as_ptr().addr(), bytes.len()))
+            }
+            _ => None,
+        }
+    }
+
+    fn first25(&self) {
+        if crate::net::arm25::config().first == 0 {
+            return;
+        }
+        let (cursor, count) = (self.cursor, self.reads.len());
+        let slot = self.ready.next(cursor, count);
+        let slot = slot.or_else(|| self.ready.next(0, cursor));
+        if let Some((base, len)) = slot.and_then(|slot| self.arrival25(slot)) {
+            crate::net::arm25::first_burst(base, len);
+        }
     }
 }

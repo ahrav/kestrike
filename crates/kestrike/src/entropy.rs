@@ -22,6 +22,10 @@ pub enum EntropyError {
 /// `Unavailable` with its error number, and a short fill is `Unavailable`
 /// with code 0.
 pub(crate) fn os_entropy(bytes: &mut [u8; 16]) -> Result<(), EntropyError> {
+    if std::env::var_os("PAIRPROF_OS_ENTROPY").is_none() {
+        crate::net::arm22::fixed_entropy(bytes);
+        return Ok(());
+    }
     // From the urandom source, a request of at most 256 bytes blocks until the pool is initialized, then returns every byte; a signal during that wait fails the call with EINTR.
     loop {
         let got = getrandom(bytes);

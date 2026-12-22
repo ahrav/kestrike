@@ -2055,32 +2055,52 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub fn poll(&mut self, now_us: u64) {
         self.observe_unwind();
         self.armed = true;
+        crate::net::arm64::turn_start(self.report.received, self.report.sent);
+        let mask29 = crate::net::arm29::mask();
         self.observe_gap(now_us);
         self.turn_start = self.turn_sources();
-        self.put.begin_turn(self.volume.waiting_runs());
-        // The volume counts the turn's payload commands against the same allowance, so its flushes submit at most that many runs and the rest wait for the next turn.
-        self.volume
-            .begin_write_turn(u32::try_from(self.config.put.commands).unwrap_or(u32::MAX));
-        // Device returns arrive through the transport even while the owner is closed, so draining requests release; taking them first lets this turn's ACKs and reap drop the chunks they free.
-        self.transport.reclaim();
+        if mask29 & (1 << 1) == 0 {
+            self.put.begin_turn(self.volume.waiting_runs());
+            self.volume
+                .begin_write_turn(u32::try_from(self.config.put.commands).unwrap_or(u32::MAX));
+        }
+        if mask29 & (1 << 2) == 0 {
+            self.transport.reclaim();
+        }
         #[cfg(test)]
         {
             self.turn_stages = (0, 0);
         }
-        self.volume.poll_terminals(now_us, &self.events);
-        self.observe_authority(now_us);
+        crate::net::arm24::turn_start();
+        if mask29 & (1 << 3) == 0 {
+            self.volume.poll_terminals(now_us, &self.events);
+        }
+        if mask29 & (1 << 4) == 0 {
+            self.observe_authority(now_us);
+        }
         if self.admission != Admission::Closed {
             #[cfg(test)]
             {
                 self.turn_stages.0 += 1;
             }
-            self.receive_batch(now_us);
+            if mask29 & (1 << 5) == 0 {
+                self.receive_batch(now_us);
+            }
         }
-        self.serve.tick(&mut self.requests, now_us);
-        self.put.tick(&mut self.requests, &mut self.serve, now_us);
-        self.cancel_ended();
-        self.wake(now_us);
-        // Chunks whose last device reference returned drop before drain and grants read the retained counts; a holder's chunk becomes droppable only after such a return, which the pool's count records.
+        crate::net::arm24::behind_receive();
+        if mask29 & (1 << 6) == 0 {
+            self.serve.tick(&mut self.requests, now_us);
+        }
+        if mask29 & (1 << 7) == 0 {
+            self.put.tick(&mut self.requests, &mut self.serve, now_us);
+        }
+        if mask29 & (1 << 8) == 0 {
+            self.cancel_ended();
+        }
+        if mask29 & (1 << 9) == 0 {
+            self.wake(now_us);
+        }
+        if mask29 & (1 << 10) == 0 {
         let holds_ended = self.volume.response_holds_ended();
         if holds_ended != self.reaped_at {
             self.reaped_at = holds_ended;
@@ -2088,13 +2108,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.regrant = true;
         }
         self.grant();
+        }
         #[cfg(test)]
         {
             self.turn_stages.1 += 1;
         }
-        self.volume.poll_storage_prepared(now_us, &mut self.events);
-        self.observe_authority(now_us);
-        self.deliver(now_us);
+        crate::net::arm24::ahead_prepared();
+        let from24 = crate::net::arm24::time_start();
+        if mask29 & (1 << 11) == 0 {
+            self.volume.poll_storage_prepared(now_us, &mut self.events);
+        }
+        crate::net::arm24::time_end(&crate::net::arm24::VERIFY_TICKS, from24);
+        if mask29 & (1 << 12) == 0 {
+            self.observe_authority(now_us);
+        }
+        if mask29 & (1 << 13) == 0 {
+            self.deliver(now_us);
+        }
+        if mask29 & (1 << 14) == 0 {
         self.put.progress(
             &mut self.requests,
             &mut self.serve,
@@ -2103,15 +2134,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             now_us,
         );
         self.put.flush_acks(&mut self.requests, &mut self.serve);
+        }
         if self.admission == Admission::Closed {
             if !self.quiesced() {
                 self.quiesce = Some(self.volume.close());
             }
         } else {
-            self.send_batch(now_us);
+            if mask29 & (1 << 15) == 0 {
+                self.send_batch(now_us);
+            }
         }
-        self.release();
-        if now_us >= self.serve.control_due_us() {
+        if mask29 & (1 << 16) == 0 {
+            self.release();
+        }
+        if mask29 & (1 << 17) == 0 && now_us >= self.serve.control_due_us() {
             let exceeded = self.transport.egress_exceeded();
             self.serve.control(now_us, exceeded);
         }
@@ -2127,7 +2163,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.put.take_lost() {
             self.admission.lose();
         }
-        self.maintain(now_us);
+        if mask29 & (1 << 19) == 0 {
+            self.maintain(now_us);
+        }
         self.end_turn_sources();
         self.armed = false;
     }
@@ -2502,7 +2540,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if let Some(last) = self.last_poll_us {
             let gap = now_us.saturating_sub(last);
             let bucket = (gap.max(1).ilog2() as usize).min(POLL_GAP_BUCKETS - 1);
-            let first = self.report.poll_gaps == [0; POLL_GAP_BUCKETS];
+            let first = if crate::net::arm29::on(0) {
+                self.report.poll_gaps[bucket] == 0 && self.report.poll_gaps == [0; POLL_GAP_BUCKETS]
+            } else {
+                self.report.poll_gaps == [0; POLL_GAP_BUCKETS]
+            };
             self.report.poll_gaps[bucket] += 1;
             if first || gap > self.report.poll_gap_max_us {
                 self.report.poll_gap_max_us = gap;
@@ -2653,11 +2695,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// Each turn permits at most one storage maintenance call with a budget of `maintain_work` steps. When the call finds no more work, the owner waits [`MAINTAIN_REST_US`] microseconds before the next call. `DrainStage::Mutations` pauses expiry and headroom eviction to preserve membership until a successful [`Owner::resume`], a volume loss or [`Owner::close`]; a withdrawal keeps the pause. The pause also covers fill service, certification and slot service.
     fn maintain(&mut self, now_us: u64) {
+        if crate::net::arm29::on(2) {
+            return;
+        }
         #[cfg(test)]
         {
             self.maintain_spent = (0, false);
         }
-        if self.config.maintain_work == 0 || self.draining() == Some(DrainStage::Mutations) {
+        if crate::net::arm64::work(self.config.maintain_work) == 0 || self.draining() == Some(DrainStage::Mutations) {
             return;
         }
         if let Some(until) = self.maintain_rest_until_us {
@@ -2666,8 +2711,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             self.maintain_rest_until_us = None;
         }
-        let mut work = WorkBudget::new(self.config.maintain_work);
+        if crate::net::arm64::put_off(self.report.received, self.report.sent) {
+            return;
+        }
+        let from64 = crate::net::arm64::from();
+        let mut work = WorkBudget::new(crate::net::arm64::work(self.config.maintain_work));
         let maintained = self.volume.storage().maintain(&mut work);
+        let to64 = crate::net::arm64::to();
+        crate::net::arm64::called(from64, to64, &work, &maintained);
         #[cfg(test)]
         {
             // The steps the call debited: the sum of the budget's per-kind counters, which equals its spend.
@@ -2707,8 +2758,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .receive(self.receive, &mut self.scratch, &mut self.meta)
             .unwrap_or(0);
         self.report.received += got as u64;
+        if got == 0 && crate::net::arm29::on(1) {
+            return;
+        }
         let end = got.min(self.scratch.len());
         self.drop_as(DropReason::Vacant, (got - end) as u64);
+        if super::arm50::form(1) {
+            self.gets_first50(end);
+        }
+        let pre50 = super::arm50::form(0) && (2..=64).contains(&end);
+        if pre50 {
+            self.pretag50(end);
+        }
         // The ordinals of the frames of the window being handled; its keys lead `window`.
         let mut run = 0..0;
         // The ordinal of the next frame: one per lone datagram and one per frame of a packed datagram.
@@ -2723,6 +2784,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let packed = packed_gets(self.scratch[at].as_ref(), meta);
             ordinal += packed.map_or(1, |(frames, _)| frames);
             let mut early_tag = ahead.take();
+            if pre50 {
+                let made = super::arm50::pre_take(at);
+                early_tag = early_tag.or(made);
+            }
             // A packed datagram's frames are handled one by one, each to its end before the next, through the GET
             // path a lone datagram of the same bytes takes; a refused frame counts under its reason alone.
             if let Some((_, peer)) = packed {
@@ -3822,6 +3887,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         // An ended request's parked follower detaches at its next visit.
         self.parked.owe_ended(self.serve.ended_slots());
+        // Research oracle of bet 51: the ended pass leaves its walk out (sound only where no read is cancelled).
+        if super::arm50::form(3) {
+            return;
+        }
         for read in self.bound.iter_mut().flatten().take(self.reads as usize) {
             if !read.done && !read.cancelled && self.requests.get_is_ended(read.request) {
                 read.cancelled = true;
@@ -3836,6 +3905,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// Grant passes run after read starts, ACKs, chunk deliveries or dropped chunks, and retry refused or merged grants.
     fn grant(&mut self) {
         if !std::mem::take(&mut self.regrant) {
+            return;
+        }
+        // Research oracle of bet 51: the grant pass leaves its walk out (sound only where no read takes a second command).
+        if super::arm50::form(2) {
             return;
         }
         let Self {
@@ -3900,9 +3973,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             let nonces = sessions.nonces(active.peer)?;
                             Some((peer, nonces))
                         });
+                        if let Some((peer, nonces)) = session {
+                            crate::net::arm44::session(ring, peer, endpoint, nonces);
+                        }
                         let mut digest = session.map(|(peer, nonces)| {
                             move |bytes: &[u8]| {
-                                ring.data_digest(peer, endpoint, nonces, [bytes, &[]])
+                                crate::net::arm44::taken(bytes)
+                                    .or_else(|| ring.data_digest(peer, endpoint, nonces, [bytes, &[]]))
                             }
                         });
                         serve.chunk_with_digests(
@@ -3917,6 +3994,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             now_us,
                             digest
                                 .as_mut()
+                                .filter(|_| !crate::net::arm36::lazy())
                                 .map(|digest| digest as &mut FragmentDigest<'_>),
                         );
                         *regrant = true;
@@ -6189,5 +6267,117 @@ fn transmit<'a, T: Datagrams<'a>>(
         Ok(0) => Sent::Blocked,
         Ok(_) => Sent::Taken,
         Err(_) => Sent::Failed,
+    }
+}
+
+// Research forms of bet 50 of the outside seat outside-explore-hit-ns; kept on no branch.
+impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D, T> {
+    /// `FORM50` bit 1: the receive's GET datagrams move ahead of its other datagrams, each kind in its order.
+    fn gets_first50(&mut self, end: usize) {
+        const SLOTS: usize = 64;
+        if end > SLOTS {
+            return;
+        }
+        let is_get = |slot: usize| get_candidate(&self.scratch[slot], self.meta[slot]).is_some();
+        let gets = (0..end).filter(|&slot| is_get(slot)).count();
+        // A receive of one kind, or with every GET already ahead, stays as it is.
+        if gets == 0 || gets == end || (0..gets).all(is_get) {
+            return;
+        }
+        let mut order = [0u8; SLOTS];
+        let (mut ahead, mut behind) = (0, gets);
+        for slot in 0..end {
+            if is_get(slot) {
+                order[ahead] = slot as u8;
+                ahead += 1;
+            } else {
+                order[behind] = slot as u8;
+                behind += 1;
+            }
+        }
+        let mut leases: [Option<PacketLease<'m>>; SLOTS] = [const { None }; SLOTS];
+        let mut metas = [Received::default(); SLOTS];
+        for slot in 0..end {
+            leases[slot] = self.scratch[slot].take();
+            metas[slot] = self.meta[slot];
+        }
+        for (to, &from) in order[..end].iter().enumerate() {
+            self.scratch[to] = leases[usize::from(from)].take();
+            self.meta[to] = metas[usize::from(from)];
+        }
+    }
+
+    /// `FORM50` bit 0: the tags of the receive's bare datagrams and of its GET datagrams that stand in no run
+    /// of GETs, computed in groups of four, three and two chains in the receive's order, whatever stands
+    /// between them, each kept by its receive slot. A datagram left over, or one in a group with a principal
+    /// the ring refuses, keeps none.
+    fn pretag50(&self, end: usize) {
+        let is_get = |slot: usize| get_candidate(&self.scratch[slot], self.meta[slot]).is_some();
+        let windows = self.window.len() >= 2;
+        let mut picks = [0usize; 64];
+        let mut count = 0;
+        for slot in 0..end {
+            let meta = self.meta[slot];
+            let bare = bare_candidate(&self.scratch[slot], meta).is_some();
+            let lone_get = !bare
+                && !meta.truncated
+                && is_get(slot)
+                && self.scratch[slot]
+                    .as_ref()
+                    .is_some_and(|lease| lease.bytes().len() == HEADER_LEN)
+                && !(windows && ((slot > 0 && is_get(slot - 1)) || (slot + 1 < end && is_get(slot + 1))));
+            if bare || lone_get {
+                picks[count] = slot;
+                count += 1;
+            }
+        }
+        let input = |slot: usize| {
+            let header = self.scratch[slot].as_ref()?.bytes().first_chunk()?;
+            tag_input(&self.ring, self.config.endpoint, header, self.meta[slot].peer?)
+        };
+        let mut at = 0;
+        while count - at >= 2 {
+            let left = count - at;
+            let take = if left >= 4 && left != 5 {
+                4
+            } else if left == 3 || left == 5 {
+                3
+            } else {
+                2
+            };
+            let slots = &picks[at..at + take];
+            match take {
+                4 => {
+                    if let (Some(a), Some(b), Some(c), Some(d)) =
+                        (input(slots[0]), input(slots[1]), input(slots[2]), input(slots[3]))
+                        && let Some(made) =
+                            self.ring.tag_group([(a.1, &a.0), (b.1, &b.0), (c.1, &c.0), (d.1, &d.0)])
+                    {
+                        for (slot, tag) in slots.iter().zip(made) {
+                            super::arm50::pre_set(*slot, tag);
+                        }
+                    }
+                }
+                3 => {
+                    if let (Some(a), Some(b), Some(c)) = (input(slots[0]), input(slots[1]), input(slots[2]))
+                        && let Some(made) = self.ring.tag_group([(a.1, &a.0), (b.1, &b.0), (c.1, &c.0)])
+                    {
+                        for (slot, tag) in slots.iter().zip(made) {
+                            super::arm50::pre_set(*slot, tag);
+                        }
+                    }
+                }
+                _ => {
+                    if let (Some(a), Some(b)) = (input(slots[0]), input(slots[1]))
+                        && let Some(made) = self.ring.tag_pair([a.1, b.1], [&a.0, &b.0])
+                    {
+                        for (slot, tag) in slots.iter().zip(made) {
+                            super::arm50::pre_set(*slot, tag);
+                        }
+                    }
+                }
+            }
+            at += take;
+        }
     }
 }

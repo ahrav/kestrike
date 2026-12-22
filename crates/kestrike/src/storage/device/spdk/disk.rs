@@ -1724,6 +1724,20 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// Callers supply a [`Native`] implementation that treats the
     /// controller, namespace and qpair pointers as opaque handles.
+    /// Points a scripted driver at a connected controller, its namespace and its I/O queue pair.
+    #[cfg(test)]
+    pub(crate) fn arm34_over(
+        mut self,
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+    ) -> Self {
+        self.ctrlr = NonNull::new(ctrlr).unwrap();
+        self.ns = NonNull::new(ns).unwrap();
+        self.qpair = NonNull::new(qpair).unwrap();
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn scripted(address: &str, limits: Limits) -> Self {
         Self::scripted_with(address, limits, None, Readiness::verified())

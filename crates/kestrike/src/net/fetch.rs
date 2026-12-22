@@ -958,7 +958,9 @@ impl<'p> FetchCore<'p> {
             }
         }
         fetch.get_due = false;
-        fetch.ack_due = true;
+        if crate::net::arm36::start_ack() {
+            fetch.ack_due = true;
+        }
         self.marked.set(id.slot());
         fetch.progress_us = now_us;
         fetch.attempts = 0;
@@ -1074,9 +1076,14 @@ impl<'p> FetchCore<'p> {
             self.report.reordered += 1;
         }
         fetch.seen_to = fetch.seen_to.max(header.index + 1);
+        crate::net::arm46::follower(fetch.seen_to, manifest.count(), manifest.total());
         fetch.burst = fetch.burst.max(fetch.seen_to - fetch.acked_base);
         // A grant folded while the owner had credit goes out as soon as this fragment leaves the advertised grant within a burst of the highest received.
-        if fetch.granted > fetch.advertised && fetch.owed() && fetch.credit_low() {
+        if fetch.granted > fetch.advertised
+            && fetch.owed()
+            && fetch.credit_low()
+            && crate::net::arm36::grant_ack(fetch.advertised, manifest.count())
+        {
             fetch.ack_due = true;
             self.marked.set(id.slot());
         }
@@ -1086,9 +1093,11 @@ impl<'p> FetchCore<'p> {
         {
             fetch.base += 1;
             fetch.base_at = wrap(fetch.base_at + 1, window);
-            fetch.ack_due = true;
+            if crate::net::arm36::receipt_ack(fetch.base, fetch.acked_base, manifest.count()) {
+                fetch.ack_due = true;
+                self.marked.set(id.slot());
+            }
             fetch.attempts = 0;
-            self.marked.set(id.slot());
         } else {
             advance(fetch, &self.held[entries(id, window)], &self.marked, id);
         }
@@ -1740,9 +1749,11 @@ fn advance(fetch: &mut Fetch, window: &[Option<Held<'_>>], marked: &Marks, id: R
         fetch.base_at = wrap(fetch.base_at + 1, window.len() as u32);
     }
     if fetch.base > start {
-        fetch.ack_due = true;
+        if crate::net::arm36::receipt_ack(fetch.base, fetch.acked_base, manifest.count()) {
+            fetch.ack_due = true;
+            marked.set(id.slot());
+        }
         fetch.attempts = 0;
-        marked.set(id.slot());
     }
 }
 

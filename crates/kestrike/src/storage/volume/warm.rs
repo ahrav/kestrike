@@ -733,7 +733,7 @@ fn groups_of(index: &ValidatedIndex) -> (Vec<usize>, usize) {
     let offsets = (index.enabled().iter())
         .map(|shard| {
             let first = groups;
-            groups += (shard.bucket_mask >> RUN_BITS) + 1;
+            groups += (shard.bucket_mask >> crate::net::arm72::run_bits()) + 1;
             first
         })
         .collect();
@@ -745,7 +745,7 @@ fn groups_of(index: &ValidatedIndex) -> (Vec<usize>, usize) {
 fn group_of((hasher, index): &(KeyHasher, ValidatedIndex), offsets: &[usize], print: u64) -> usize {
     let route = hasher.reroute_unpaid(print, index);
     route.map_or(0, |route| {
-        offsets[route.position()] + (route.bucket() >> RUN_BITS)
+        offsets[route.position()] + (route.bucket() >> crate::net::arm72::run_bits())
     })
 }
 

@@ -74,7 +74,7 @@ impl DataHash {
             #[cfg(target_arch = "x86_64")]
             Engine::Wide(powers) => powers.digest(body),
             #[cfg(target_arch = "aarch64")]
-            Engine::Pmull(powers) => powers.digest(body),
+            Engine::Pmull(powers) => super::arm27::timed(1, body[0].len() + body[1].len(), || powers.digest(body)),
         }
     }
 
@@ -439,6 +439,11 @@ mod pmull {
         count: usize,
         last: *const u8,
     ) -> u128 {
+        let ahead = super::super::arm23::AHEAD.get();
+        let limit = match super::super::arm23::LIMIT.get() {
+            0 => usize::MAX,
+            end => end,
+        };
         let (low, high): (u64, u64);
         // SAFETY: the caller gives `count` steps at `steps` and 32 readable bytes at `last`. The loop runs once for each step: a pass reads the first 992 bytes of one step from `data`, which then advances by 1024, the step's last 32 bytes from `data + 992`, or from `last` in the last pass, and the three vectors of each of the 32 `entries`, those of entry 16 on through `keys_hi`. So every load is inside the steps, the 32 bytes at `last` or `entries`. Every register the instructions write is an output or a clobber, and they touch no stack.
         unsafe {
@@ -451,6 +456,28 @@ mod pmull {
                 "mov v10.16b, v3.16b",
                 "fmov d11, {p1}",
                 "2:",
+                "cbz {ahead}, 4f",
+                "add {pf}, {data}, {ahead}",
+                "add {pair}, {pf}, #1024",
+                "cmp {pair}, {limit}",
+                "b.hi 4f",
+                "prfm pldl2keep, [{pf}, #0]",
+                "prfm pldl2keep, [{pf}, #64]",
+                "prfm pldl2keep, [{pf}, #128]",
+                "prfm pldl2keep, [{pf}, #192]",
+                "prfm pldl2keep, [{pf}, #256]",
+                "prfm pldl2keep, [{pf}, #320]",
+                "prfm pldl2keep, [{pf}, #384]",
+                "prfm pldl2keep, [{pf}, #448]",
+                "prfm pldl2keep, [{pf}, #512]",
+                "prfm pldl2keep, [{pf}, #576]",
+                "prfm pldl2keep, [{pf}, #640]",
+                "prfm pldl2keep, [{pf}, #704]",
+                "prfm pldl2keep, [{pf}, #768]",
+                "prfm pldl2keep, [{pf}, #832]",
+                "prfm pldl2keep, [{pf}, #896]",
+                "prfm pldl2keep, [{pf}, #960]",
+                "4:",
                 "add {pair}, {data}, #992",
                 "cmp {count}, #1",
                 "csel {pair}, {last}, {pair}, eq",
@@ -545,6 +572,9 @@ mod pmull {
                 high = inout(reg) (sum >> 64) as u64 => high,
                 data = inout(reg) steps => _,
                 pair = out(reg) _,
+                ahead = in(reg) ahead,
+                limit = in(reg) limit,
+                pf = out(reg) _,
                 last = in(reg) last,
                 keys = in(reg) entries.as_ptr(),
                 keys_hi = in(reg) entries.as_ptr().wrapping_add(PAIRS / 2),
@@ -817,6 +847,7 @@ mod pmull {
             veorq_u8(rest, low_by_p1(once))
         }
     }
+    include!("pair42.rs");
 }
 
 /// POLYVAL with 32-block aggregation in AVX-512 registers.
@@ -1176,5 +1207,15 @@ mod wide {
             low = _mm512_xor_si512(_mm512_shuffle_epi32::<0x4E>(low), carried);
         }
         _mm512_xor_si512(low, high)
+    }
+}
+
+impl DataHash {
+    pub(super) fn digest_pair(&self, bodies: [&[u8]; 2]) -> [[u8; DATA_DIGEST_LEN]; 2] {
+        match &self.engine {
+            #[cfg(target_arch = "aarch64")]
+            Engine::Pmull(powers) => powers.digest_pair(bodies),
+            _ => bodies.map(|body| self.digest([body, &[]])),
+        }
     }
 }

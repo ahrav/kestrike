@@ -205,6 +205,20 @@ impl PeerKey {
         self.derive(endpoint, nonces, body)
     }
 
+    fn digest_pair(
+        &self,
+        endpoint: u32,
+        nonces: [([u8; 16], [u8; 16]); 2],
+        bodies: [&[u8]; 2],
+    ) -> Option<[[u8; DATA_DIGEST_LEN]; 2]> {
+        let kept = self.data.borrow();
+        let data = kept.as_ref()?;
+        nonces
+            .iter()
+            .all(|&session| (data.endpoint, data.nonces) == (endpoint, session))
+            .then(|| data.hash.digest_pair(bodies))
+    }
+
     /// [`digest`](Self::digest) under a data key derived for the session, taken when no key is kept or the kept key names another endpoint or session; out of line so the kept-key path stays small.
     #[cold]
     #[inline(never)]
@@ -539,6 +553,68 @@ impl KeyRing {
         )
     }
 
+    fn pair_digests(
+        &self,
+        first: (&Frame<'_>, PeerId),
+        second: (&Frame<'_>, PeerId),
+        endpoint: u32,
+        direction: Direction,
+    ) -> (BodyDigest, BodyDigest) {
+        let data = |frame: &Frame<'_>| {
+            frame.header().kind == Kind::Data && direction == Direction::OwnerToClient
+        };
+        let both = data(first.0) && data(second.0);
+        if both && first.1 == second.1 && super::arm13::on(13) {
+            let (a, b) = (first.0.header(), second.0.header());
+            let sessions = [
+                (a.owner_nonce, a.client_nonce),
+                (b.owner_nonce, b.client_nonce),
+            ];
+            let bodies = [first.0.raw_body(), second.0.raw_body()];
+            if let Some([x, y]) =
+                self.keyed[usize::from(first.1.0)].digest_pair(endpoint, sessions, bodies)
+            {
+                super::arm23::PAIRS42.set(super::arm23::PAIRS42.get() + 1);
+                return (
+                    BodyDigest {
+                        bytes: x,
+                        derived: None,
+                    },
+                    BodyDigest {
+                        bytes: y,
+                        derived: None,
+                    },
+                );
+            }
+        }
+        let chained = super::arm13::on(14);
+        let at = |frame: &Frame<'_>| frame.raw_body().as_ptr().addr();
+        if chained && both && second.0.raw_body().len() >= 1024 {
+            super::arm23::AHEAD.set(at(second.0).wrapping_sub(at(first.0)));
+            super::arm23::LIMIT.set(at(second.0) + second.0.raw_body().len());
+            super::arm23::AHEADS42.set(super::arm23::AHEADS42.get() + 1);
+        }
+        if super::arm23::AHEAD.get() == 0 && data(first.0) {
+            super::arm23::AHEAD.set(super::arm43::own_tail(first.0.raw_body()));
+        }
+        let x = self.frame_digest(first.0, first.1, endpoint, direction);
+        super::arm23::AHEAD.set(0);
+        super::arm23::LIMIT.set(0);
+        let next = super::arm23::NEXT42.get();
+        if chained && data(second.0) && next != 0 {
+            super::arm23::AHEAD.set(next.wrapping_sub(at(second.0)));
+            super::arm23::LIMIT.set(super::arm23::NEXTEND42.get());
+            super::arm23::AHEADS42.set(super::arm23::AHEADS42.get() + 1);
+        }
+        if super::arm23::AHEAD.get() == 0 && data(second.0) {
+            super::arm23::AHEAD.set(super::arm43::own_tail(second.0.raw_body()));
+        }
+        let y = self.frame_digest(second.0, second.1, endpoint, direction);
+        super::arm23::AHEAD.set(0);
+        super::arm23::LIMIT.set(0);
+        (x, y)
+    }
+
     /// `result`, after `peer`'s key stores the data key `digest` derived when `result` is `Ok`; a frame that fails authentication leaves the kept key in place.
     #[inline]
     fn kept<'f, 'b>(
@@ -705,6 +781,12 @@ impl KeyRing {
         direction: Direction,
     ) -> Result<Authenticated<'f, 'b>, AuthError> {
         self.admit(frame, peer)?;
+        if super::arm13::on(16)
+            && frame.header().kind == Kind::Data
+            && direction == Direction::OwnerToClient
+        {
+            return self.late43(frame, peer, endpoint, direction);
+        }
         let mut digest = self.frame_digest(frame, peer, endpoint, direction);
         let input = input_of(frame, &digest.bytes, endpoint, direction);
         let tag = truncated(&self.keyed[usize::from(peer.0)], &input, ahead_of(frame));
@@ -797,10 +879,13 @@ impl KeyRing {
                     .and_then(|()| self.authenticate(second.0, second.1, endpoint, direction)),
             );
         };
-        let mut digests = (
-            self.frame_digest(first.0, first.1, endpoint, direction),
-            self.frame_digest(second.0, second.1, endpoint, direction),
-        );
+        if super::arm13::on(16) && direction == Direction::OwnerToClient {
+            let data = |frame: &Frame<'_>| frame.header().kind == Kind::Data;
+            if data(first.0) || data(second.0) {
+                return self.late_pair43(first, second, endpoint, direction);
+            }
+        }
+        let mut digests = self.pair_digests(first, second, endpoint, direction);
         let inputs = (
             input_of(first.0, &digests.0.bytes, endpoint, direction),
             input_of(second.0, &digests.1.bytes, endpoint, direction),
@@ -815,6 +900,91 @@ impl KeyRing {
             ],
             [&inputs.0, &inputs.1],
         );
+        (
+            self.kept(verified(tags[0], first.0, first.1), first.1, &mut digests.0),
+            self.kept(
+                verified(tags[1], second.0, second.1),
+                second.1,
+                &mut digests.1,
+            ),
+        )
+    }
+
+    fn late43<'f, 'b>(
+        &self,
+        frame: &'f Frame<'b>,
+        peer: PeerId,
+        endpoint: u32,
+        direction: Direction,
+    ) -> Result<Authenticated<'f, 'b>, AuthError> {
+        let key = &self.keyed[usize::from(peer.0)];
+        let body = frame.raw_body();
+        let zero = [0; DATA_DIGEST_LEN];
+        let provisional = input_of(frame, &zero, endpoint, direction);
+        super::arm43::station(body, 0, 0);
+        let mut inner = first_state(key, &provisional);
+        let middle = rest_blocks(&provisional);
+        sha_lanes::lone(&mut inner, &middle[..1]);
+        super::arm43::station(body, 1, inner[0]);
+        sha_lanes::lone(&mut inner, &middle[1..]);
+        super::arm43::station(body, 2, inner[0]);
+        if super::arm23::AHEAD.get() == 0 {
+            super::arm23::AHEAD.set(super::arm43::own_tail(body));
+        }
+        let mut digest = self.frame_digest(frame, peer, endpoint, direction);
+        super::arm23::AHEAD.set(0);
+        super::arm23::LIMIT.set(0);
+        let input = input_of(frame, &digest.bytes, endpoint, direction);
+        let block = digest_block(&input).expect("a DATA frame's covered body is its digest");
+        sha_lanes::lone(&mut inner, &[block]);
+        let tag = tag_of(&outer_hash(&key.keyed, &inner));
+        super::arm43::LATE43.set(super::arm43::LATE43.get() + 1);
+        self.kept(verified(tag, frame, peer), peer, &mut digest)
+    }
+
+    fn late_pair43<'f, 'b, 'g, 'c>(
+        &self,
+        first: (&'f Frame<'b>, PeerId),
+        second: (&'g Frame<'c>, PeerId),
+        endpoint: u32,
+        direction: Direction,
+    ) -> (
+        Result<Authenticated<'f, 'b>, AuthError>,
+        Result<Authenticated<'g, 'c>, AuthError>,
+    ) {
+        let keys = [
+            &self.keyed[usize::from(first.1.0)],
+            &self.keyed[usize::from(second.1.0)],
+        ];
+        let zero = [0; DATA_DIGEST_LEN];
+        let provisional = [
+            input_of(first.0, &zero, endpoint, direction),
+            input_of(second.0, &zero, endpoint, direction),
+        ];
+        let body = if first.0.header().kind == Kind::Data {
+            first.0.raw_body()
+        } else {
+            second.0.raw_body()
+        };
+        Ahead::new(ahead_of(first.0)).rest();
+        Ahead::new(ahead_of(second.0)).rest();
+        super::arm43::station(body, 0, 0);
+        let mut states = [
+            first_state(keys[0], &provisional[0]),
+            first_state(keys[1], &provisional[1]),
+        ];
+        let middle = [rest_blocks(&provisional[0]), rest_blocks(&provisional[1])];
+        self.lanes.each(&mut states, &[&middle[0][..1], &middle[1][..1]]);
+        super::arm43::station(body, 1, states[0][0] ^ states[1][0]);
+        self.lanes.each(&mut states, &[&middle[0][1..], &middle[1][1..]]);
+        super::arm43::station(body, 2, states[0][0] ^ states[1][0]);
+        let mut digests = self.pair_digests(first, second, endpoint, direction);
+        let inputs = (
+            input_of(first.0, &digests.0.bytes, endpoint, direction),
+            input_of(second.0, &digests.1.bytes, endpoint, direction),
+        );
+        let tags = laned_rest(self.lanes, keys, [&inputs.0, &inputs.1], states);
+        super::arm43::LATE43.set(super::arm43::LATE43.get() + 1);
         (
             self.kept(verified(tags[0], first.0, first.1), first.1, &mut digests.0),
             self.kept(
@@ -994,6 +1164,7 @@ fn verified<'f, 'b>(
 
 /// Whole body blocks reach the compression in place, [`RUN`] at a time; the straddling, partial and padding blocks go one at a time.
 fn truncated(key: &PeerKey, input: &MacInput<'_>, ahead: &[u8]) -> [u8; TAG_LEN] {
+    super::arm50::tagged(1);
     let mut ahead = Ahead::new(ahead);
     let mut inner = first_state(key, input);
     ahead.step();
@@ -1026,6 +1197,7 @@ fn truncated(key: &PeerKey, input: &MacInput<'_>, ahead: &[u8]) -> [u8; TAG_LEN]
 
 /// [`truncated`] with no bytes to hint, each run of whole blocks compressed in one call so the hash keeps its state in registers across the run.
 fn unhinted(key: &PeerKey, input: &MacInput<'_>) -> [u8; TAG_LEN] {
+    super::arm50::tagged(1);
     let mut inner = first_state(key, input);
     sha_lanes::lone(&mut inner, rest_blocks(input));
     if input.body_len() == 0 {
@@ -1082,6 +1254,7 @@ fn laned<'b, const N: usize>(
     keys: [&PeerKey; N],
     inputs: [&MacInput<'b>; N],
 ) -> [[u8; TAG_LEN]; N] {
+    super::arm50::tagged(N);
     let mut states: [State; N] = [[0; 8]; N];
     for at in 0..N {
         states[at] = first_state(keys[at], inputs[at]);
@@ -1102,6 +1275,34 @@ fn laned<'b, const N: usize>(
     }
     lanes.each(&mut states, &inputs.map(rest_blocks));
     if header_only {
+        lanes.each(&mut states, &[std::slice::from_ref(&PAD_HEADER); N]);
+    } else if inputs.iter().all(|input| input.body_len() < BLOCK_LEN - 8) {
+        let mut assembled = [[0; BLOCK_LEN]; N];
+        let mut tails: [&[Block]; N] = [std::slice::from_ref(&PAD_HEADER); N];
+        for ((tail, block), input) in tails.iter_mut().zip(&mut assembled).zip(inputs) {
+            if input.body_len() > 0 {
+                short_tail(input, block);
+                *tail = std::slice::from_ref(block);
+            }
+        }
+        lanes.each(&mut states, &tails);
+    } else {
+        body_passes(lanes, &mut states, inputs);
+    }
+    let blocks: [Block; N] = std::array::from_fn(|at| outer_block(&states[at]));
+    let mut outer = keys.map(|key| key.keyed.outer);
+    lanes.each(&mut outer, &blocks.each_ref().map(std::slice::from_ref));
+    std::array::from_fn(|at| tag_of(&outer[at]))
+}
+
+/// The part of [`laned`] behind the header's middle blocks, from `states` that hold them.
+fn laned_rest<'b, const N: usize>(
+    lanes: Lanes,
+    keys: [&PeerKey; N],
+    inputs: [&MacInput<'b>; N],
+    mut states: [State; N],
+) -> [[u8; TAG_LEN]; N] {
+    if inputs.iter().all(|input| input.body_len() == 0) {
         lanes.each(&mut states, &[std::slice::from_ref(&PAD_HEADER); N]);
     } else if inputs.iter().all(|input| input.body_len() < BLOCK_LEN - 8) {
         let mut assembled = [[0; BLOCK_LEN]; N];

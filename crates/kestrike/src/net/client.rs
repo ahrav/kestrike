@@ -361,8 +361,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             route_slot: None,
             withheld: false,
             session_wires: 0,
-            scratch: std::iter::repeat_with(|| None).take(batch).collect(),
-            meta: vec![Received::default(); batch].into_boxed_slice(),
+            scratch: std::iter::repeat_with(|| None).take(batch * super::arm45::FRAMES).collect(),
+            meta: vec![Received::default(); batch * super::arm45::FRAMES].into_boxed_slice(),
             frames: vec![[0; HEADER_LEN]; batch].into_boxed_slice(),
             asked: Vec::with_capacity(batch),
             staged: Vec::with_capacity(batch),
@@ -741,7 +741,19 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.fetch.begin(now_us);
         self.refused_retry_us = None;
         self.fetch.expire(&mut self.requests, now_us);
+        super::arm46::short(false);
         self.receive_batch(now_us, report);
+        let mut looks46 = super::arm46::looks();
+        let mut got46 = report.received;
+        while looks46 != 0 && got46 != 0 && super::arm46::again() {
+            super::arm46::short(false);
+            let before46 = report.received;
+            self.receive_batch(now_us, report);
+            got46 = report.received - before46;
+            super::arm46::looked(got46);
+            super::arm46::learned(got46);
+            looks46 -= 1;
+        }
         self.withhold_unrouted();
         self.fetch.tick(&mut self.requests, now_us);
         self.upload.tick(&mut self.requests, now_us);
@@ -778,9 +790,10 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     }
 
     fn receive_batch(&mut self, now_us: u64, report: &mut PollReport) {
+        let batch45 = self.scratch.len() / super::arm45::FRAMES;
         let got = match self
             .transport
-            .receive(self.receive, &mut self.scratch, &mut self.meta)
+            .receive(self.receive, &mut self.scratch[..batch45], &mut self.meta[..batch45])
         {
             Ok(got) => got,
             Err(error) => {
@@ -789,6 +802,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             }
         };
         report.received += got as u32;
+        let pool45 = self.receive;
         // An empty receive hands the inbox nothing.
         if got == 0 {
             return;
@@ -836,9 +850,31 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             unrouted: 0,
         };
         // Datagrams go two at a time, their tags verified together; a datagram without a parsed partner is verified alone.
-        let got = got.min(scratch.len());
+        let mut got = got.min(scratch.len());
+        if super::arm13::on(15) {
+            super::arm43::TOP43.set(0);
+            if let Some(lease) = scratch[..got]
+                .iter()
+                .flatten()
+                .find(|lease| lease.bytes().len() >= HEADER_LEN + 1024)
+            {
+                super::arm43::top(lease.bytes(), HEADER_LEN);
+            }
+        }
+        if super::arm13::on(11) {
+            super::arm23::far_begin(&scratch[..got]);
+        }
+        if super::arm13::on(10) {
+            super::arm23::hint_paced(&scratch[..got]);
+        }
+        if super::arm13::on(1) {
+            super::arm23::hint_bodies(&scratch[..got]);
+        } else if super::arm13::on(3) {
+            super::arm23::hint_bodies(&scratch[..got.min(2)]);
+        }
         let mut at = 0;
         while at < got {
+            got = super::arm45::unpack_at(pool45, &mut scratch[..], &mut meta[..], at, got);
             let Some(lease) = scratch[at].take() else {
                 at += 1;
                 continue;
@@ -849,11 +885,33 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 report.dropped += 1;
                 continue;
             };
+            if super::arm13::on(12)
+                && first.raw_body().is_empty()
+                && at < got
+                && scratch[at].as_ref().is_some_and(|next| next.bytes().len() > HEADER_LEN)
+            {
+                if super::arm13::on(11) {
+                    super::arm23::far_more(1);
+                }
+                let accepted = match inbox.alone(&first) {
+                    Some(frame) => {
+                        let taken = inbox.dispatch(&frame, now_us);
+                        inbox.finish(taken, frame.header(), lease, now_us)
+                    }
+                    None => false,
+                };
+                report.dropped += u32::from(!accepted);
+                continue;
+            }
+            got = super::arm45::unpack_at(pool45, &mut scratch[..], &mut meta[..], at, got);
             let partner = (at < got)
                 .then(|| scratch[at].take())
                 .flatten()
                 .map(|lease| (lease, meta[at]));
             let Some((other, other_meta)) = partner else {
+                if super::arm13::on(11) {
+                    super::arm23::far_more(1);
+                }
                 let accepted = match inbox.alone(&first) {
                     Some(frame) => {
                         let taken = inbox.dispatch(&frame, now_us);
@@ -868,6 +926,9 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             at += 1;
             let Some(second) = inbox.parsed(&other, other_meta) else {
                 report.dropped += 1;
+                if super::arm13::on(11) {
+                    super::arm23::far_more(1);
+                }
                 let accepted = match inbox.alone(&first) {
                     Some(frame) => {
                         let taken = inbox.dispatch(&frame, now_us);
@@ -879,6 +940,27 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 report.dropped += u32::from(!accepted);
                 continue;
             };
+            if super::arm13::on(3) {
+                super::arm23::hint_bodies(&scratch[at..got.min(at + 2)]);
+            }
+            if super::arm13::on(11) {
+                super::arm23::far_more(1);
+            }
+            if super::arm13::on(14) {
+                let next = (at < got)
+                    .then(|| scratch[at].as_ref())
+                    .flatten()
+                    .map(|lease| lease.bytes())
+                    .filter(|bytes| bytes.len() >= HEADER_LEN + 1024)
+                    .map_or(0, |bytes| bytes.as_ptr().addr() + HEADER_LEN);
+                super::arm23::NEXT42.set(next);
+                let end = (at < got)
+                    .then(|| scratch[at].as_ref())
+                    .flatten()
+                    .map(|lease| lease.bytes())
+                    .map_or(0, |bytes| bytes.as_ptr().addr() + bytes.len());
+                super::arm23::NEXTEND42.set(end);
+            }
             let (verified_first, verified_second) = inbox.ring.authenticate_pair(
                 (&first, OWNER),
                 (&second, OWNER),
@@ -1441,6 +1523,9 @@ impl<'m> Inbox<'_, 'm> {
                     Kind::Data => {
                         // The request check precedes the body crc: a fragment the window refuses drops before its body is summed, and a frame whose body crc failed drops after the session admitted it, so its sequence counts as seen.
                         let wanted = self.fetch.wants(self.requests, session, &header);
+                        if super::arm13::on(11) {
+                            super::arm23::far_more(2);
+                        }
                         if wanted.is_some() && frame.frame().check_body(self.crc).is_err() {
                             return Taken::Dropped;
                         }

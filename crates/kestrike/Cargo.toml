@@ -6,6 +6,10 @@ description = "A hardware-oriented cache whose objects live on a block device."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ahrav/kestrike"
 publish = false
+autobins = false
+
+[lib]
+path = "src/empty_lib.rs"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)", "cfg(kestrike_lab)", "cfg(loom)", "cfg(protocol_contract)", "cfg(verus_keep_ghost)"] }
@@ -101,3 +105,9 @@ path = "src/storage_unit.rs"
 [[test]]
 name = "cell_unit"
 path = "src/cell_unit.rs"
+
+# Research target of bet 21: the module tree under `cfg(test)` without the harness.
+[[test]]
+name = "lean_pair"
+path = "src/lean_pair.rs"
+harness = false

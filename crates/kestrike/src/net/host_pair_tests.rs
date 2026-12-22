@@ -78,7 +78,7 @@
 //! for each of its state directories returns its devices to their kernel
 //! drivers.
 
-mod hit_gate;
+pub(crate) mod hit_gate;
 mod raw_wire;
 
 use std::cell::RefCell;
@@ -814,7 +814,7 @@ fn client<'m, D: Datagrams<'m>>(
     let memory = ClientMemory {
         receive: view,
         releases,
-        requests: RequestTable::new(SLOTS, 1, SLOTS),
+        requests: RequestTable::new(crate::net::arm71::slots(SLOTS), 1, crate::net::arm71::slots(SLOTS)),
         sources,
         routes: super::client_tests::routes(),
     };
@@ -1668,6 +1668,9 @@ impl Simulated<'_, '_, '_, '_, '_> {
     /// The legacy schedule keeps that order; a generated one runs the link
     /// advance first and then the order it picks.
     fn owner_turn(&mut self, actor: Actor, mut side: impl FnMut()) {
+        if crate::net::arm26::BARE.get() {
+            return self.turn26(side);
+        }
         let turn = self.turn;
         let now = turn * TURN_US;
         let net = &self.net;
@@ -1680,7 +1683,18 @@ impl Simulated<'_, '_, '_, '_, '_> {
             Act::new(Actor::Owner(0), &mut || {
                 let returned = net.borrow().nic_held() < *held;
                 let before = owner.report().received;
-                owner.poll(now);
+                {
+                    use crate::net::arm13::{OWNER_POLLS, OWNER_TICKS, polled};
+                    let before22 = OWNER_TICKS.get();
+                    crate::net::arm22::pollute();
+                    crate::net::arm27::ahead();
+                    crate::net::arm22::ACTOR.set(1);
+                    let from = crate::net::arm8::ticks();
+                    owner.poll(now);
+                    polled(&OWNER_TICKS, &OWNER_POLLS, from);
+                    crate::net::arm22::polled(OWNER_TICKS.get() - before22);
+                    crate::net::arm22::ACTOR.set(0);
+                }
                 *held = net.borrow().nic_held();
                 let census = owner.census();
                 quiet.observe(
@@ -1695,6 +1709,146 @@ impl Simulated<'_, '_, '_, '_, '_> {
     }
 }
 
+impl Simulated<'_, '_, '_, '_, '_> {
+    /// One turn of bet 26 with no controller round: the link, the client's side, the disk and the owner as
+    /// their rules say, then the drawn or fixed count of polls of both ends at the same time.
+    /// One poll of the end whose next event is earlier on the clocks of `arm46`.
+    fn turn46(&mut self, mut side: impl FnMut()) {
+        use crate::net::arm13::{CLIENT_TICKS, OWNER_TICKS};
+        use crate::net::arm46;
+        let turn = self.turn;
+        self.net.borrow_mut().advance(turn);
+        let heads = {
+            let net = self.net.borrow();
+            [net.head46(0), net.head46(1)]
+        };
+        let held = self.control.outstanding();
+        let (end, start, waited) = arm46::choose(heads, held != 0);
+        if end == 0 {
+            if waited {
+                arm46::wait(0);
+            }
+            let (moved, before) = (crate::net::arm26::CLIENT_MOVED.get(), CLIENT_TICKS.get());
+            arm46::begin(0, start);
+            side();
+            let ticks = CLIENT_TICKS.get() - before;
+            let ended = arm46::ended(0, ticks);
+            let sent = self.net.borrow_mut().stamp46(1, ended);
+            let received = (crate::net::arm26::CLIENT_MOVED.get() - moved).saturating_sub(sent);
+            arm46::finish(0, received != 0 || sent != 0, received, ticks);
+        } else {
+            let mut landed = false;
+            if held != 0 && arm46::disk_due(start) {
+                self.control.tick(64);
+                landed = self.control.outstanding() != held;
+            }
+            if waited {
+                arm46::wait(1);
+            }
+            let (received, before) = (self.owner.report().received, OWNER_TICKS.get());
+            arm46::begin(1, start);
+            self.poll26(turn * TURN_US, landed);
+            let ticks = OWNER_TICKS.get() - before;
+            let ended = arm46::ended(1, ticks);
+            let sent = self.net.borrow_mut().stamp46(0, ended);
+            let received = self.owner.report().received - received;
+            let after = self.control.outstanding();
+            let busy = landed || received != 0 || sent != 0 || after != held;
+            if busy && after != 0 {
+                arm46::disk_from(ended);
+            }
+            arm46::finish(1, busy, received, ticks);
+        }
+        self.turn += 1;
+    }
+
+    fn turn26(&mut self, mut side: impl FnMut()) {
+        if crate::net::arm46::active() {
+            return self.turn46(side);
+        }
+        use crate::net::arm26::{self, When, acts};
+        let turn = self.turn;
+        if acts(arm26::LINK.get(), turn) {
+            self.net.borrow_mut().advance(turn);
+        }
+        if acts(arm26::CLIENT.get(), turn) {
+            side();
+        }
+        let held = self.control.outstanding();
+        if acts(arm26::DISK.get(), turn) {
+            self.control.tick(64);
+        }
+        let landed = self.control.outstanding() != held;
+        self.poll26(turn * TURN_US, landed);
+        arm26::TURNS.with(|turns| turns[0].set(turns[0].get() + 1));
+        let extra = match arm26::GAP.get() {
+            When::Always => 0,
+            When::Fixed(n, _) => n - 1,
+            When::Drawn(n) => {
+                let mut extra = 0;
+                while extra < 64 * n && arm26::draw() % n != 0 {
+                    extra += 1;
+                }
+                extra
+            }
+        };
+        let runs = arm26::EXTRA.get();
+        for _ in 0..extra {
+            if runs & 1 != 0 {
+                side();
+            }
+            if runs & 2 != 0 {
+                self.poll26(turn * TURN_US, false);
+            }
+            if runs & 8 != 0 {
+                arm26::warm();
+            }
+            if runs & 4 != 0 {
+                arm26::spin(86);
+            }
+            arm26::TURNS.with(|turns| turns[1].set(turns[1].get() + 1));
+        }
+        self.turn += 1;
+    }
+
+    fn poll26(&mut self, now: u64, landed: bool) {
+        use crate::net::arm13::{OWNER_POLLS, OWNER_TICKS, polled};
+        use crate::net::{arm8, arm22, arm26};
+        let (received, sent, held) = (
+            self.owner.report().received,
+            arm22::SENT.get(),
+            self.control.outstanding(),
+        );
+        let before = OWNER_TICKS.get();
+        arm22::pollute();
+        crate::net::arm27::ahead();
+        crate::net::arm66::warm(0);
+        crate::net::arm68::ahead(0);
+        arm22::ACTOR.set(1);
+        let place29 = crate::net::arm29::place(0);
+        let from = arm8::ticks();
+        crate::net::arm46::from(1, from);
+        owner_poll29(&mut *self.owner, now, place29);
+        polled(&OWNER_TICKS, &OWNER_POLLS, from);
+        crate::net::arm70::polled(0, OWNER_TICKS.get() - before);
+        arm22::polled(OWNER_TICKS.get() - before);
+        crate::net::arm36::traced(
+            "owner",
+            self.turn,
+            self.owner.report().received - received,
+            arm22::SENT.get() - sent,
+            OWNER_TICKS.get() - before,
+        );
+        arm22::ACTOR.set(0);
+        let busy = landed
+            || self.owner.report().received != received
+            || arm22::SENT.get() != sent
+            || self.control.outstanding() != held;
+        arm26::book(0, busy, OWNER_TICKS.get() - before);
+        crate::net::arm29::book(0, busy, OWNER_TICKS.get() - before);
+    }
+}
+
 impl<'m> Pump<'m, LinkEnd<'m>> for Simulated<'_, '_, '_, '_, '_> {
     fn now_us(&self) -> u64 {
         self.turn * TURN_US
@@ -1703,7 +1857,24 @@ impl<'m> Pump<'m, LinkEnd<'m>> for Simulated<'_, '_, '_, '_, '_> {
     fn turn(&mut self, client: &mut Client<'m, LinkEnd<'m>>) {
         let now = self.turn * TURN_US;
         self.owner_turn(Actor::Client(0), || {
-            let _ = client.poll(now);
+            use crate::net::arm13::{CLIENT_POLLS, CLIENT_TICKS, polled};
+            let (moved, before) = (crate::net::arm26::CLIENT_MOVED.get(), CLIENT_TICKS.get());
+            let place29 = crate::net::arm29::place(1);
+            crate::net::arm67::ahead_client();
+            crate::net::arm66::warm(1);
+            crate::net::arm68::ahead(1);
+            let from = crate::net::arm8::ticks();
+            crate::net::arm46::from(0, from);
+            client_poll29(client, now, place29);
+            polled(&CLIENT_TICKS, &CLIENT_POLLS, from);
+            crate::net::arm36::traced("client", now / TURN_US, 0, 0, CLIENT_TICKS.get() - before);
+            crate::net::arm70::polled(1, CLIENT_TICKS.get() - before);
+            crate::net::arm26::book(
+                1,
+                crate::net::arm26::CLIENT_MOVED.get() != moved,
+                CLIENT_TICKS.get() - before,
+            );
+            crate::net::arm29::book(1, crate::net::arm26::CLIENT_MOVED.get() != moved, CLIENT_TICKS.get() - before);
         });
     }
 
@@ -1950,3 +2121,47 @@ fn a_corpus_delivery_other_than_its_record_fails_the_window() {
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     the_put_scenario_passes_over_the_simulated_owner,
 );
+
+/// The owner's poll as the poll of place `K` behind an admission (bet 29): one function a place, so a
+/// sampled call chain names the place.
+#[inline(never)]
+fn owner_poll_at<const K: usize>(owner: &mut TestOwner<'_, '_, '_>, now: u64) {
+    std::hint::black_box(K);
+    owner.poll(now);
+    crate::net::arm35::flush45();
+}
+
+#[inline(always)]
+fn owner_poll29(owner: &mut TestOwner<'_, '_, '_>, now: u64, place: usize) {
+    match place {
+        0 => owner_poll_at::<0>(owner, now),
+        1 => owner_poll_at::<1>(owner, now),
+        2 => owner_poll_at::<2>(owner, now),
+        3 => owner_poll_at::<3>(owner, now),
+        4 => owner_poll_at::<4>(owner, now),
+        5 => owner_poll_at::<5>(owner, now),
+        6 => owner_poll_at::<6>(owner, now),
+        _ => owner_poll_at::<7>(owner, now),
+    }
+}
+
+/// The client's poll as the poll of place `K` behind an admission (bet 29).
+#[inline(never)]
+fn client_poll_at<'m, const K: usize>(client: &mut Client<'m, LinkEnd<'m>>, now: u64) {
+    std::hint::black_box(K);
+    let _ = client.poll(now);
+}
+
+#[inline(always)]
+fn client_poll29<'m>(client: &mut Client<'m, LinkEnd<'m>>, now: u64, place: usize) {
+    match place {
+        0 => client_poll_at::<0>(client, now),
+        1 => client_poll_at::<1>(client, now),
+        2 => client_poll_at::<2>(client, now),
+        3 => client_poll_at::<3>(client, now),
+        4 => client_poll_at::<4>(client, now),
+        5 => client_poll_at::<5>(client, now),
+        6 => client_poll_at::<6>(client, now),
+        _ => client_poll_at::<7>(client, now),
+    }
+}

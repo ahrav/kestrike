@@ -71,7 +71,7 @@ mod ena_hardware_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
-mod host_pair_tests;
+pub(crate) mod host_pair_tests;
 #[cfg(test)]
 mod q1_replay_tests;
 #[cfg(test)]
@@ -106,6 +106,33 @@ mod attribution_tests;
 #[cfg(test)]
 pub(crate) mod audit;
 mod auth;
+pub(crate) mod arm8;
+pub(crate) mod arm13;
+pub(crate) mod arm22;
+pub(crate) mod arm23;
+pub(crate) mod arm43;
+pub(crate) mod arm44;
+pub(crate) mod arm45;
+pub(crate) mod arm46;
+pub(crate) mod arm47;
+pub(crate) mod arm48;
+pub(crate) mod arm50;
+pub(crate) mod arm52;
+pub(crate) mod arm63;
+pub(crate) mod arm64;
+pub(crate) mod arm66;
+pub(crate) mod arm67;
+pub(crate) mod arm68;
+pub(crate) mod arm70;
+pub(crate) mod arm71;
+pub(crate) mod arm72;
+pub(crate) mod arm24;
+pub(crate) mod arm25;
+pub(crate) mod arm26;
+pub(crate) mod arm27;
+pub(crate) mod arm29;
+pub(crate) mod arm35;
+pub(crate) mod arm36;
 pub(crate) use auth::SHA256_IV;
 pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
 #[cfg(test)]

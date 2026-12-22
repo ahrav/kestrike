@@ -473,7 +473,7 @@ pub(crate) fn config_for(seed: u64) -> SimConfig {
 fn config(seed: u64, max_transfer: u32) -> SimConfig {
     SimConfig {
         seed,
-        capacity: MEDIA,
+        capacity: crate::net::arm70::media_bytes(MEDIA),
         queue_depth: u32::from(DEPTH),
         max_transfer,
         form: StatusForm::Kernel,
@@ -539,7 +539,7 @@ pub(crate) fn attach_sized<'s, 'a>(
         terminal_burst: u32::from(depth),
         ..TICK
     };
-    let mut budget = EngineBudget::new(1 << 25);
+    let mut budget = EngineBudget::new(crate::net::arm70::engine_budget(1 << 25));
     let mut volume = Volume::attach(
         storage,
         arena,
@@ -553,6 +553,48 @@ pub(crate) fn attach_sized<'s, 'a>(
     .map_err(|(error, _)| error)?;
     bootstrap(&mut volume, &control);
     Ok((volume, control))
+}
+
+/// Research of bet 36: [`attach_sized`] under the fixture's own tick, over a disk of `shape`'s depth and largest
+/// transfer. A shape taken from `AttachShape::EBS` is held to `AttachShape::admit` on the storage, the arena, the
+/// disk and the depth before the attach.
+#[cfg(test)]
+pub(crate) fn attach36<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    shape: crate::net::arm36::Shape36,
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let (disk, control) = sim_attached(
+        SimConfig {
+            queue_depth: u32::from(shape.depth),
+            ..config(7, shape.buffer)
+        },
+        media(MEDIA),
+        facts_for(MEDIA, shape.buffer),
+    );
+    if shape.ebs {
+        let admitted = crate::storage::AttachShape::EBS.admit(storage, arena, &disk, shape.depth);
+        assert_eq!(admitted, Ok(()), "the arm's parts are the ebs attach shape");
+        println!("PAIRPROF36 admit AttachShape::EBS ok");
+    }
+    let mut budget = EngineBudget::new(crate::net::arm70::engine_budget(1 << 25));
+    let mut volume = Volume::attach(
+        storage,
+        arena,
+        disk,
+        ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture(),
+        shape.depth,
+        TickConfig {
+            validate_bytes: crate::net::arm36::validate_bytes(TICK.validate_bytes),
+            ..TICK
+        },
+        &mut budget,
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    bootstrap(&mut volume, &control);
+    (volume, control)
 }
 
 /// Attaches `storage`'s volume over `store` on a simulated disk under [`record_backed`]'s authority, unbootstrapped, or
@@ -990,7 +1032,7 @@ fn attach_clocked<'s, 'a>(
     control: &SimControl,
     (clock, authority): (Box<dyn PhysicalClock>, crate::storage::ServingAuthority),
 ) -> TestVolume<'s, 'a> {
-    let mut budget = EngineBudget::new(1 << 25);
+    let mut budget = EngineBudget::new(crate::net::arm70::engine_budget(1 << 25));
     let mut volume = Volume::attach(
         storage,
         arena,
@@ -1017,7 +1059,9 @@ pub(crate) fn step<'a, D: super::device::Disk>(
 ) {
     let mut tick = || control.tick(64);
     let mut poll = || {
+        crate::net::arm25::poll_start();
         let _ = volume.poll_storage(0, out);
+        crate::net::arm25::poll_end();
     };
     round(&mut [
         Act::new(Actor::Disk(0), &mut tick),
@@ -1543,4 +1587,157 @@ mod probe_tests {
         }
         assert_eq!(root_generations(&media(0), BUFFER), [None, None]);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn media72() -> super::device::sim::Media {
+    super::device::sim::media(config(7, BUFFER).capacity)
+}
+
+#[cfg(test)]
+pub(crate) fn device72<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    store: &super::device::sim::Media,
+) -> Device<'s, 'a> {
+    let config = config(7, BUFFER);
+    let facts = facts_for(config.capacity, config.max_transfer);
+    let (disk, control) = sim_attached(config, std::rc::Rc::clone(store), facts);
+    let volume = attach_disk(storage, arena, disk, &control);
+    Device { volume, control }
+}
+
+#[cfg(test)]
+pub(crate) fn drain72(storage: &Storage<TestPlatform>) -> Vec<super::CaptureEntry> {
+    let slots = storage.shape72().expect("a live pool")[0];
+    let counter = storage
+        .start_capture(slots, true, slots)
+        .expect("a capture starts");
+    COUNTER72.set(counter);
+    let mut entries = Vec::new();
+    while storage
+        .capture_visit(counter, 4096, |entry| entries.push(entry.clone()))
+        .expect("a visit")
+        != 0
+    {}
+    entries.extend(storage.capture_saved(counter).expect("the side list"));
+    entries
+}
+
+#[cfg(test)]
+thread_local! {
+    static COUNTER72: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn finish72(storage: &Storage<TestPlatform>) {
+    let finished = super::finish_test_capture(storage, COUNTER72.get());
+    println!("LOAD72 capture counter={} finished={finished:?}", COUNTER72.get());
+}
+
+#[cfg(test)]
+pub(crate) fn count72(state: &str, storage: &Storage<TestPlatform>, entries: &[super::CaptureEntry]) {
+    let mut count = crate::net::arm72::Count::default();
+    for entry in entries {
+        count.keys += 1;
+        count.free_window += u64::from(storage.window_free72(&entry.key) == Some(true));
+        let slot = (entry.allocation >> 32) as usize;
+        let Some([found, hop, pair, twins, outside]) = storage.place72(&entry.key, slot) else {
+            continue;
+        };
+        if outside == 1 {
+            count.outside += 1;
+        } else {
+            count.inside += 1;
+        }
+        if found == 0 {
+            continue;
+        }
+        count.found += 1;
+        count.hops[hop.min(3)] += 1;
+        count.pairs[pair] += 1;
+        if hop == 0 {
+            if pair < 6 {
+                count.first_line += 1;
+            } else {
+                count.second_line += 1;
+            }
+        }
+        if twins > 0 {
+            count.twins += 1;
+        }
+    }
+    crate::net::arm72::report(state, storage.shape72().expect("a live pool"), &count);
+}
+
+#[cfg(test)]
+pub(crate) fn handed72(storage: &Storage<TestPlatform>, entries: &[super::CaptureEntry]) -> super::SlotLoad {
+    use super::recovery::checkpoint::Chunk;
+    let index = storage.index().expect("an indexed storage");
+    let destinations = index.geometry.enabled().len();
+    let mut routed: Vec<Vec<(super::CaptureEntry, u64)>> = vec![Vec::new(); destinations];
+    for entry in entries {
+        let mut words = [0; crate::index::LANES];
+        (index.hasher).fingerprints(std::slice::from_ref(&entry.key), &mut words);
+        routed[crate::index::reduce(words[0], destinations)].push((entry.clone(), words[0]));
+    }
+    let shards = routed
+        .iter()
+        .map(|held| held.chunks(4096).map(Chunk::holding).collect())
+        .collect();
+    super::SlotLoad::handed(shards)
+}
+
+#[cfg(test)]
+pub(crate) fn warm72<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    store: &super::device::sim::Media,
+    load: super::SlotLoad,
+) -> Device<'s, 'a> {
+    let config = config(7, BUFFER);
+    let facts = facts_for(config.capacity, config.max_transfer);
+    let (disk, control) = sim_attached(config, std::rc::Rc::clone(store), facts);
+    let mut budget = EngineBudget::new(crate::net::arm70::engine_budget(1 << 25));
+    let mut volume = Volume::attach(
+        storage,
+        arena,
+        disk,
+        ScriptedClock::trusted(),
+        record_backed(storage),
+        DEPTH,
+        TICK,
+        &mut budget,
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    volume
+        .assume_warm(load, fenced(&[]))
+        .expect("the attach stands ahead of its root gate");
+    let mut out = Vec::with_capacity(16);
+    let mut ticks = 0u64;
+    while volume.readiness().initializing() {
+        control.tick(64);
+        let _ = volume.poll_storage(0, &mut out);
+        ticks += 1;
+        assert!(
+            ticks < 1 << 22,
+            "the warm bootstrap settles: {:?}",
+            volume.metadata_outcome()
+        );
+    }
+    println!(
+        "LOAD72 settled ticks={ticks} readiness={:?} outcome={:?}",
+        volume.readiness(),
+        volume.metadata_outcome()
+    );
+    let feed = volume.storage().feed;
+    let begun = volume.begin_replay(feed, 0);
+    if volume.readiness() != super::readiness::State::Live {
+        let live = volume.complete_replay();
+        println!("LOAD72 replay begun={begun:?} complete={live:?}");
+    }
+    assert_eq!(volume.readiness(), super::readiness::State::Live);
+    control.rebase();
+    Device { volume, control }
 }

@@ -124,7 +124,7 @@ mod sim_tests;
     clippy::disallowed_types,
     reason = "the simulator supplies a Disk in place of the SPDK driver"
 )]
-mod spdk;
+pub(crate) mod spdk;
 mod status;
 mod table;
 #[cfg(test)]

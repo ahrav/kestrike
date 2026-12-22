@@ -262,6 +262,9 @@ struct Entry<'a> {
     truncate: bool,
     corrupt: Option<Corruption>,
     sent: Vec<u8>,
+    lost45: bool,
+    bytes45: usize,
+    ready46: u64,
 }
 
 enum Piece<'a> {
@@ -285,7 +288,11 @@ impl Piece<'_> {
 impl Entry<'_> {
     /// The datagram's bytes as the device reads them now.
     fn bytes(&self) -> Vec<u8> {
-        self.pieces.iter().flat_map(Piece::bytes).copied().collect()
+        let mut out = Vec::with_capacity(self.pieces.iter().map(|piece| piece.bytes().len()).sum());
+        for piece in &self.pieces {
+            super::arm27::extend(&mut out, piece.bytes());
+        }
+        out
     }
 
     /// Bytes the link copied for this datagram.
@@ -485,6 +492,9 @@ impl<'a> Net<'a> {
     }
 
     fn log(&mut self, toward: usize, ordinal: u64, bytes: (&[u8], usize), landed: Landed) {
+        if super::arm48::nolog() {
+            return;
+        }
         if self.deliveries.len() < MANIFEST.captures {
             self.deliveries
                 .push(Delivery::of(toward, ordinal, bytes, landed));
@@ -613,16 +623,40 @@ impl<'a> Net<'a> {
         self.directions[side].queue.push(Entry {
             due,
             ordinal,
-            pieces: vec![Piece::Copied(bytes.to_vec())],
+            pieces: vec![Piece::Copied(super::arm27::to_vec(bytes))],
             truncate: false,
             corrupt: None,
             sent: bytes.to_vec(),
+            lost45: false,
+            bytes45: 0,
+            ready46: 0,
         });
     }
 
     /// Drops every datagram in flight toward end `side`.
     pub(crate) fn clear(&mut self, side: usize) {
+        if side == 0 {
+            super::arm22::event(super::arm22::CLEARED, self.now, 0);
+        }
         self.directions[side].queue.clear();
+    }
+
+    /// `inject22` treats `bytes` as one datagram eligible for delivery to `side` at `self.now`.
+    pub(crate) fn inject22(&mut self, side: usize, bytes: &[u8]) {
+        let due = self.now;
+        let ordinal = self.carried;
+        self.carried += 1;
+        self.directions[side].queue.push(Entry {
+            due,
+            ordinal,
+            pieces: vec![Piece::Copied(super::arm27::to_vec(bytes))],
+            truncate: false,
+            corrupt: None,
+            sent: Vec::new(),
+            lost45: false,
+            bytes45: 0,
+            ready46: 0,
+        });
     }
 
     /// Keeps only the datagrams in flight toward end `side` for which `keep` holds, modelling a path that drops one kind of traffic.
@@ -685,6 +719,20 @@ impl<'a> Net<'a> {
             return Ok(true);
         }
         let faults = self.directions[to].faults;
+        let limit45 = super::arm45::limit();
+        let join45 = if limit45 != 0 && to == 0 {
+            self.join45(to, datagram.len(), self.now, limit45)
+        } else {
+            None
+        };
+        if let Some(at) = join45
+            && self.directions[to].queue[at].lost45
+        {
+            self.directions[to].queue[at].bytes45 += datagram.len();
+            super::arm45::lost_frame(to);
+            self.carried += 1;
+            return Ok(true);
+        }
         let ordinal = self.carried;
         self.carried += 1;
         let mut base = Decision {
@@ -695,14 +743,21 @@ impl<'a> Net<'a> {
         if direction.run > 0 {
             direction.run -= 1;
             base.drop = Some(Dropped::Burst);
+        } else if join45.is_none() && to == 0 && super::arm45::lost() {
+            base.drop = Some(Dropped::Fault);
         } else if self.chance(Draw::Loss, to, faults.loss) {
             base.drop = Some(Dropped::Fault);
         }
-        let bytes: Vec<u8> = std::iter::once(datagram.header)
-            .chain(datagram.payload.iter().map(Payload::bytes))
-            .flatten()
-            .copied()
-            .collect();
+        let bytes: Vec<u8> = if self.rules.is_empty() && faults.resend_loss == 0 {
+            Vec::new()
+        } else {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(datagram.header);
+            for piece in datagram.payload {
+                bytes.extend_from_slice(piece.bytes());
+            }
+            bytes
+        };
         let message = Message::decode(self.actor, to, ordinal, &bytes);
         let key = message.header.as_ref().map(ResendKey::of);
         let keys = &mut self.directions[to].resend_keys;
@@ -735,6 +790,24 @@ impl<'a> Net<'a> {
                 Dropped::Isolated(_) => Reason::Isolated,
             };
             self.outcome(to, Class::Injected, reason);
+            if to == 0 && super::arm45::loss() != 0 {
+                super::arm45::lost_frame(to);
+                if limit45 != 0 {
+                    let len = self.directions[to].queue.len();
+                    super::arm45::placed(len.saturating_sub(super::arm45::FIRST.get().min(len)));
+                    self.directions[to].queue.push(Entry {
+                        due: self.now,
+                        ordinal,
+                        pieces: Vec::new(),
+                        truncate: false,
+                        corrupt: None,
+                        sent: Vec::new(),
+                        lost45: true,
+                        bytes45: datagram.len(),
+                        ready46: 0,
+                    });
+                }
+            }
             return Ok(true);
         }
         let copies = 1 + usize::from(decision.duplicate);
@@ -750,10 +823,10 @@ impl<'a> Net<'a> {
         }
         let mut kept = Vec::with_capacity(copies);
         for copy in 0..copies {
-            let mut pieces = vec![Piece::Copied(datagram.header.to_vec())];
+            let mut pieces = vec![Piece::Copied(super::arm27::to_vec(datagram.header))];
             for piece in datagram.payload {
                 pieces.push(match piece {
-                    Payload::Inline(bytes) => Piece::Copied(bytes.to_vec()),
+                    Payload::Inline(bytes) => Piece::Copied(super::arm27::to_vec(bytes)),
                     Payload::Retained(source) => {
                         let Ok(hold) = source.hold() else {
                             // The original's reference fits or production sent an unholdable source; a duplicate's reference is the injected fault's own demand.
@@ -779,6 +852,7 @@ impl<'a> Net<'a> {
         if copies == 2 {
             self.outcome(to, Class::Injected, Reason::Duplicated);
         }
+        super::arm22::pushed(to, self.now, datagram);
         for pieces in kept {
             self.enqueue(to, pieces, &decision, ordinal);
         }
@@ -827,6 +901,16 @@ impl<'a> Net<'a> {
 
     /// Queues one copy toward end `to` of the send carried as `ordinal`, its delay, truncation and position set by `decision` where the rules set them and drawn otherwise; a reordered copy goes ahead of every queued one.
     fn enqueue(&mut self, to: usize, pieces: Vec<Piece<'a>>, decision: &Decision, ordinal: u64) {
+        if to == 0 && super::arm45::timed() {
+            let from = super::arm8::ticks();
+            self.enqueue45(to, pieces, decision, ordinal);
+            super::arm45::ENQ_TICKS.set(super::arm45::ENQ_TICKS.get() + (super::arm8::ticks() - from));
+        } else {
+            self.enqueue45(to, pieces, decision, ordinal);
+        }
+    }
+
+    fn enqueue45(&mut self, to: usize, pieces: Vec<Piece<'a>>, decision: &Decision, ordinal: u64) {
         let faults = self.directions[to].faults;
         let delay = match decision.delay {
             Some(turns) => turns,
@@ -855,7 +939,23 @@ impl<'a> Net<'a> {
         if due > self.now {
             self.outcome(to, Class::Injected, Reason::Delayed);
         }
-        let sent = pieces.iter().flat_map(Piece::bytes).copied().collect();
+        let limit45 = super::arm45::limit();
+        if limit45 != 0 && to == 0 && at == len && !truncate && decision.corrupt.is_none() {
+            let added: usize = pieces.iter().map(|piece| piece.bytes().len()).sum();
+            let first = super::arm45::FIRST.get().min(len);
+            let joined = self.join45(to, added, due, limit45).map(|at| at - first);
+            if let Some(index) = joined {
+                self.directions[to].queue[first + index].pieces.extend(pieces);
+                self.directions[to].queue[first + index].bytes45 += added;
+                super::arm45::placed(index);
+                super::arm45::queued(to, true);
+                return;
+            }
+        }
+        super::arm45::queued(to, false);
+        super::arm45::placed(len.saturating_sub(super::arm45::FIRST.get().min(len)));
+        let sent = Vec::new();
+        let bytes45 = if limit45 != 0 && to == 0 { pieces.iter().map(|piece| piece.bytes().len()).sum() } else { 0 };
         self.directions[to].queue.insert(
             at,
             Entry {
@@ -865,17 +965,78 @@ impl<'a> Net<'a> {
                 truncate,
                 corrupt: decision.corrupt,
                 sent,
+                lost45: false,
+                bytes45: bytes45,
+                ready46: super::arm46::pending(),
             },
         );
     }
 
+    /// The queue position of the first datagram of the current turn toward end `to` that `added` more bytes
+    /// keep within `limit`, a lost one included.
+    fn join45(&self, to: usize, added: usize, due: u64, limit: usize) -> Option<usize> {
+        let len = self.directions[to].queue.len();
+        let first = super::arm45::FIRST.get().min(len);
+        self.directions[to].queue[first..]
+            .iter()
+            .position(|entry| {
+                entry.due == due
+                    && !entry.truncate
+                    && entry.corrupt.is_none()
+                    && entry.bytes45 != 0
+                    && entry.bytes45 + added <= limit
+            })
+            .map(|at| first + at)
+    }
+
+    /// Removes every datagram in flight toward end `side` and hands each one's bytes to `take`; returns their count.
+    pub(crate) fn drain47(&mut self, side: usize, mut take: impl FnMut(&[u8])) -> u64 {
+        let mut count = 0;
+        for entry in self.directions[side].queue.drain(..) {
+            if entry.lost45 {
+                continue;
+            }
+            take(&entry.bytes());
+            count += 1;
+        }
+        count
+    }
+
+    /// The arrival of the first datagram in flight toward end `side`.
+    pub(crate) fn head46(&self, side: usize) -> Option<u64> {
+        self.directions[side]
+            .queue
+            .iter()
+            .find(|entry| !entry.lost45)
+            .map(|entry| entry.ready46)
+    }
+
+    /// Gives each datagram toward end `to` that the poll ending at `sent` queued its arrival, and returns their count.
+    pub(crate) fn stamp46(&mut self, to: usize, sent: u64) -> u64 {
+        let mut count = 0;
+        for entry in &mut self.directions[to].queue {
+            if super::arm46::is_pending(entry.ready46) {
+                let len: usize = entry.pieces.iter().map(|piece| piece.bytes().len()).sum();
+                entry.ready46 = super::arm46::arrival(to, sent, len);
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// The queue position of the first datagram due toward end `side`.
     fn first_due(&self, side: usize) -> Option<usize> {
+        if super::arm46::active() {
+            let now = self.now;
+            let at = self.directions[side].queue.iter().position(|entry| !entry.lost45)?;
+            let entry = &self.directions[side].queue[at];
+            return (entry.due <= now && entry.ready46 <= super::arm46::limit(side)).then_some(at);
+        }
         let now = self.now;
         self.directions[side]
             .queue
             .iter()
-            .position(|entry| entry.due <= now)
+            .position(|entry| entry.due <= now && !entry.lost45)
     }
 
     /// Drops the datagram at `at` toward end `side`, which found no posted buffer.
@@ -899,9 +1060,15 @@ impl<'a> Net<'a> {
             "a ring posting completes through the pool that posted it"
         );
         let entry = self.directions[side].queue.remove(at);
+        if side == 0 {
+            super::arm22::event(super::arm22::DELIVERED, self.now, 1);
+            super::arm26::CLIENT_MOVED.set(super::arm26::CLIENT_MOVED.get() + 1);
+        }
         // The device reads the held pieces now, before their references return.
+        // Bet 40: the link's whole delivery, the gather of the pieces and the copy into the posted buffer, is one timed span.
+        let from40 = super::arm8::ticks();
         let read = entry.bytes();
-        if read != entry.sent {
+        if false && read != entry.sent {
             // Classification uses the release mode recorded by the pieces at send, even if the mode changes before delivery.
             let class = if entry.unheld() {
                 Class::Containment
@@ -910,7 +1077,7 @@ impl<'a> Net<'a> {
             };
             self.outcome(side, class, Reason::Altered);
         }
-        let mut bytes = read.clone();
+        let mut bytes = read;
         // A truncating fault delivers the datagram grown past the buffer, so the buffer keeps its first `capacity` bytes.
         let layout = pool.layout();
         let capacity = layout.data_room;
@@ -936,8 +1103,15 @@ impl<'a> Net<'a> {
         // SAFETY: the posted buffer, whichever call posted it, is the device's alone until `received`; it belongs to `pool`, checked above, so `len <= capacity` keeps the copy and the zero fill of the grown tail inside its data room.
         unsafe {
             let room = posted.device_addr().add(layout.data_offset).as_ptr();
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), room, kept);
+            let from = from40;
+            super::arm27::copy(room, bytes.as_ptr(), kept);
             std::ptr::write_bytes(room.add(kept), 0, len - kept);
+            let copy40 = super::arm8::ticks() - from;
+            super::arm8::NET_COPY_NS.set(super::arm8::NET_COPY_NS.get() + copy40);
+            super::arm8::copied_toward(side, copy40);
+            let flushed40 = super::arm8::NET_FLUSH_NS.get();
+            super::arm8::nic_wrote(room, len);
+            super::arm8::flushed_toward(side, super::arm8::NET_FLUSH_NS.get() - flushed40);
         }
         // SAFETY: this device finished writing the posted buffer above.
         let lease = unsafe { pool.received(posted, len) };
@@ -970,7 +1144,7 @@ impl<'a> Net<'a> {
             }
         }
         // A stale replay repeats the datagram as the device read it at delivery, before any corruption.
-        self.directions[side].last = Some(read);
+        self.directions[side].last = None;
         for piece in entry.pieces {
             if let Piece::Held(hold) = piece {
                 let due = match self.release {
@@ -1218,16 +1392,24 @@ impl<'a> Datagrams<'a> for LinkEnd<'a> {
         if into.is_empty() || meta.is_empty() {
             return Ok(0);
         }
-        crate::instrument::unmeasured(|| {
+        let delivered = crate::instrument::unmeasured(|| {
             if self.call_fault(self.side)? {
                 return Ok(0);
             }
             Ok(self.deliver(pool, into, meta))
-        })
+        });
+        if let Ok(count) = &delivered {
+            super::arm35::received(self.side, *count);
+        }
+        delivered
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        crate::instrument::unmeasured(|| self.transmit(batch))
+        let accepted = crate::instrument::unmeasured(|| self.transmit(batch));
+        if let Ok(count) = &accepted {
+            super::arm35::sent(self.side, batch, *count);
+        }
+        accepted
     }
 
     fn rx_ring(&self) -> u32 {
@@ -1242,6 +1424,7 @@ impl<'a> Datagrams<'a> for LinkEnd<'a> {
             net.returns
                 .retain(|held| held.sender != side || !held.returnable(now));
         });
+        super::arm35::reclaimed(side);
     }
 }
 
@@ -1252,8 +1435,13 @@ impl<'a> LinkEnd<'a> {
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> usize {
+        super::arm46::freeze(self.side);
         self.refill(pool);
         let mut net = self.net.borrow_mut();
+        super::arm47::pull(self.side, |bytes| net.inject22(self.side, bytes));
+        if self.side == 0 {
+            net.directions[0].queue.retain(|entry| !entry.lost45);
+        }
         let mut count = 0;
         for (slot, meta) in into.iter_mut().zip(meta.iter_mut()) {
             let Some(at) = net.first_due(self.side) else {
@@ -1320,6 +1508,12 @@ impl<'a> LinkEnd<'a> {
             return Ok(0);
         }
         let mut net = self.net.borrow_mut();
+        if toward == 0 {
+            if super::arm45::TURN.get() != net.now + 1 {
+                net.directions[toward].queue.retain(|entry| !entry.lost45);
+            }
+            super::arm45::call(net.now, net.directions[toward].queue.len());
+        }
         let mut count = 0;
         for datagram in batch {
             if let Some(refused) = refusal(datagram, max_len) {

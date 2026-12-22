@@ -80,6 +80,8 @@
 mod accepted_submit_tests;
 mod admin;
 #[cfg(test)]
+pub(crate) mod arm34;
+#[cfg(test)]
 mod attach_tests;
 #[cfg(test)]
 mod authority_tests;

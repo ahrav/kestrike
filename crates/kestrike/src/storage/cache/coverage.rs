@@ -978,6 +978,11 @@ impl Coverage {
         for (seed, n) in seeds.iter_mut().zip(0u8..) {
             *seed = state.hash_one(n);
         }
+        if std::env::var_os("PAIRPROF_OS_ENTROPY").is_none() {
+            for (seed, n) in seeds.iter_mut().zip(1u64..) {
+                *seed = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(n) ^ n.rotate_left(29);
+            }
+        }
         seeds[4] |= 1;
         Self {
             pages,

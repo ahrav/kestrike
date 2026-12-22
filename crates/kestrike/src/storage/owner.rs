@@ -1525,3 +1525,19 @@ mod tests {
         assert_eq!(hints(), (reads + 1, writes));
     }
 }
+
+impl Pool {
+    pub(super) fn outside71(&self, fingerprint: u64, slot: usize) -> bool {
+        match window_of(fingerprint, self.descriptor().slot_count) {
+            Some(start) => !(start..start + WINDOW).contains(&slot),
+            None => true,
+        }
+    }
+
+    pub(super) fn window_free72(&self, fingerprint: u64) -> Option<bool> {
+        let start = window_of(fingerprint, self.descriptor().slot_count)?;
+        let mut access = self.lock()?;
+        let mut tables = access.tables();
+        Some(tables.free_slots().first_in_window(start).is_some())
+    }
+}

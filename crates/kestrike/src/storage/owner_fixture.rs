@@ -1039,21 +1039,29 @@ fn storage_keyed(
     metadata_cap: usize,
     (keys, slots, lease_limit): (usize, usize, usize),
 ) -> Storage<TestPlatform> {
+    let keys = crate::net::arm70::slots(keys);
+    let slots = crate::net::arm70::slots(slots);
+    let slots = crate::net::arm72::grown(slots);
+    let payload_bytes = crate::net::arm70::payload_bytes(payload_bytes);
+    let metadata_units = crate::net::arm70::metadata_units(metadata_units);
     let (fill_records, limits) = ([4], [keys]);
     let index = IndexConfig {
         fills: &fill_records,
         ..index_config(&limits, (1, 1), 1)
     };
     let mut volume = crate::storage::test_volume_with(payload_bytes, metadata_units, slots);
-    volume.read_ops = 4;
-    volume.read_commands = 4;
+    let shape36 = crate::net::arm36::shape();
+    volume.read_ops = shape36.ops.max(crate::net::arm71::group() as u32);
+    volume.read_commands = shape36.commands;
     let mut config = StorageConfig {
         body_cap,
         metadata_cap: Some(metadata_cap),
         lease_limit,
+        object_rights: crate::net::arm52::number("RIGHTS52", 8) as usize,
         volume,
-        ..storage_config(8)
+        ..storage_config(crate::net::arm70::slots(8))
     };
+    config.engine_budget = crate::net::arm70::engine_budget(config.engine_budget);
     let largest = largest_charge(&config);
     // A retired allowance of two largest charges holds the versions a key
     // refilled in place retires before service returns them.

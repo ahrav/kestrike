@@ -112,12 +112,16 @@ pub(super) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
         principal: PRINCIPALS[peer],
-        caps: CAPS,
+        caps: Caps {
+            window: super::arm36::window(),
+            slots: super::arm71::slots(CAPS.slots),
+            ..CAPS
+        },
         fetch: FetchConfig {
             retry_us: 3_000,
             attempts: 30,
-            window: 4,
-            boxes: 16,
+            window: super::arm36::window(),
+            boxes: super::arm71::slots(4) * super::arm36::window(),
         },
         upload: super::upload::UploadConfig {
             retry_us: 3_000,
@@ -125,7 +129,7 @@ pub(super) fn client_config(peer: usize) -> ClientConfig {
         },
         bootstrap_retry_us: 5_000,
         bootstrap_attempts: 4,
-        batch: 8,
+        batch: super::arm36::client_batch(),
     }
 }
 
@@ -364,7 +368,32 @@ pub(super) fn start<'s, 'a, 'm>(
     objects: &[([u8; 32], usize, &[u8])],
     ends: Vec<LinkEnd<'a>>,
 ) -> (TestOwner<'s, 'a, 'm>, SimControl) {
-    start_over(OWNER, storage, buffers, receive, objects, Mux::new(ends))
+    start_over(super::arm71::owner(OWNER), storage, buffers, receive, objects, Mux::new(ends))
+}
+
+/// Research of bet 36: [`start`] over a volume attached under `shape`.
+pub(super) fn start36<'s, 'a, 'm>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a BufferArena<TestPlatform>,
+    receive: &'m PacketPool<'a>,
+    objects: &[([u8; 32], usize, &[u8])],
+    ends: Vec<LinkEnd<'a>>,
+    shape: super::arm36::Shape36,
+) -> (TestOwner<'s, 'a, 'm>, SimControl) {
+    let (volume, control) = crate::storage::volume_fixture::attach36(storage, buffers, shape);
+    let mut device = Device { volume, control };
+    for (key, metadata, payload) in objects {
+        publish(storage, &mut device, key, *metadata, payload);
+    }
+    let config = OwnerConfig {
+        caps: Caps {
+            window: super::arm36::window(),
+            ..CAPS
+        },
+        batch: super::arm36::batch(),
+        ..OWNER
+    };
+    start_on(config, storage, device, receive, Mux::new(ends))
 }
 
 fn start_over<'s, 'a, 'm>(
@@ -378,6 +407,14 @@ fn start_over<'s, 'a, 'm>(
     let mut device = Device::new(storage, buffers);
     for (key, metadata, payload) in objects {
         publish(storage, &mut device, key, *metadata, payload);
+        if crate::net::arm70::keys() > 0 {
+            storage
+                .service_fills(crate::index::ShardIndex(0), 2, &mut crate::storage::WorkBudget::new(1024))
+                .expect("the fill records were serviced");
+        }
+    }
+    if super::arm72::age() > 0 && super::arm72::mode() == 0 {
+        drop(replace72("put", storage, &mut device, objects, super::arm72::age()));
     }
     start_on(config, storage, device, receive, transport)
 }
@@ -9018,4 +9055,135 @@ fn a_turn_that_starts_with_more_open_runs_than_its_write_allowance_submits_one_a
             fill.abort();
         }
     }
+}
+
+/// Research of bet 50: [`start36`] with `slots` request slots, `share` of them a peer, and the key ring `keys`.
+pub(super) fn start50<'s, 'a, 'm>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a BufferArena<TestPlatform>,
+    receive: &'m PacketPool<'a>,
+    objects: &[([u8; 32], usize, &[u8])],
+    ends: Vec<LinkEnd<'a>>,
+    shape: super::arm36::Shape36,
+    (slots, share): (u32, u32),
+    keys: Keys<'_>,
+) -> (TestOwner<'s, 'a, 'm>, SimControl) {
+    let (volume, control) = crate::storage::volume_fixture::attach36(storage, buffers, shape);
+    let mut device = Device { volume, control };
+    for (key, metadata, payload) in objects {
+        publish(storage, &mut device, key, *metadata, payload);
+    }
+    let Device { volume, control } = device;
+    let config = OwnerConfig {
+        caps: Caps {
+            slots: share,
+            window: super::arm36::window(),
+        },
+        serve: ServeConfig {
+            slots: share,
+            ..OWNER.serve
+        },
+        batch: super::arm36::batch(),
+        request_slots: slots,
+        peer_requests: share,
+        put: PutConfig {
+            puts: 0,
+            peer_puts: 0,
+            run_waiters: 0,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    let cache = storage.issue_cache().unwrap();
+    let registration = cache.register().unwrap();
+    let owner = Owner::start(
+        config,
+        Bundle {
+            cache,
+            registration,
+            volume,
+        },
+        keys,
+        Mux::new(ends),
+        receive,
+        &mut EngineBudget::new(1 << 30),
+    )
+    .map_err(|refused| refused.error)
+    .unwrap();
+    (owner, control)
+}
+
+fn replace72<'s>(
+    state: &str,
+    storage: &'s Storage<TestPlatform>,
+    device: &mut Device<'s, '_>,
+    objects: &[([u8; 32], usize, &[u8])],
+    percent: u64,
+) -> Vec<crate::storage::CaptureEntry> {
+    let total = objects.len();
+    let many = total * percent as usize / 100;
+    let mut refused = 0u64;
+    for n in 0..many {
+        let (key, metadata, payload) = &objects[(n * 7919) % total];
+        publish(storage, device, key, *metadata, payload);
+        storage
+            .service_fills(crate::index::ShardIndex(0), 2, &mut crate::storage::WorkBudget::new(1024))
+            .expect("the fill records were serviced");
+        for _ in 0..super::arm72::maintains() {
+            refused += u64::from(storage.maintain(&mut crate::storage::WorkBudget::new(4096)).is_err());
+        }
+    }
+    let entries = crate::storage::volume_fixture::drain72(storage);
+    println!(
+        "REPLACE72 state={state} percent={percent} replaced={many} entries={} maintain_refused={refused} totals={:?}",
+        entries.len(),
+        storage.maintain_totals()
+    );
+    crate::storage::volume_fixture::count72(&format!("{state}-replaced{percent}"), storage, &entries);
+    crate::storage::volume_fixture::finish72(storage);
+    entries
+}
+
+pub(super) fn fill72<'s>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &BufferArena<TestPlatform>,
+    objects: &[([u8; 32], usize, &[u8])],
+    media: &crate::storage::device::sim::Media,
+) -> Vec<crate::storage::CaptureEntry> {
+    let mut device = crate::storage::volume_fixture::device72(storage, buffers, media);
+    for (key, metadata, payload) in objects {
+        publish(storage, &mut device, key, *metadata, payload);
+        if crate::net::arm70::keys() > 0 {
+            storage
+                .service_fills(crate::index::ShardIndex(0), 2, &mut crate::storage::WorkBudget::new(1024))
+                .expect("the fill records were serviced");
+        }
+    }
+    let entries = crate::storage::volume_fixture::drain72(storage);
+    crate::storage::volume_fixture::count72("put", storage, &entries);
+    if super::arm72::age() > 0 {
+        crate::storage::volume_fixture::finish72(storage);
+        return replace72("put", storage, &mut device, objects, super::arm72::age());
+    }
+    entries
+}
+
+pub(super) fn start72<'s, 'a, 'm>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a BufferArena<TestPlatform>,
+    receive: &'m PacketPool<'a>,
+    ends: Vec<LinkEnd<'a>>,
+    media: &crate::storage::device::sim::Media,
+    (entries, objects): (&[crate::storage::CaptureEntry], &[([u8; 32], usize, &[u8])]),
+) -> (TestOwner<'s, 'a, 'm>, SimControl) {
+    let load = crate::storage::volume_fixture::handed72(storage, entries);
+    let from = std::time::Instant::now();
+    let mut device = crate::storage::volume_fixture::warm72(storage, buffers, media, load);
+    println!("LOAD72 entries={} load_ms={}", entries.len(), from.elapsed().as_millis());
+    let state = if super::arm72::mode() == 1 { "load-tree" } else { "load-carried" };
+    crate::storage::volume_fixture::count72(state, storage, entries);
+    if super::arm72::replace() > 0 {
+        drop(replace72(state, storage, &mut device, objects, super::arm72::replace()));
+    }
+    start_on(super::arm71::owner(OWNER), storage, device, receive, Mux::new(ends))
 }

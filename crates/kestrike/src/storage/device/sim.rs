@@ -1417,11 +1417,22 @@ impl Core {
         let offset = memory.offset();
         let media = Rc::clone(&self.store);
         let mut media = media.borrow_mut();
+        let filled70 = matches!(op, Operation::Read)
+            && matches!(self.config.mode, Mode::Direct)
+            && crate::net::arm70::read(
+                unsafe { slice::from_raw_parts_mut(memory.addr().as_ptr(), len) },
+                &media[..],
+                start,
+            );
+        if matches!(op, Operation::Write) {
+            crate::net::arm70::wrote(start + len);
+        }
         let store = &mut media[start..start + len];
         let moved = match (op, self.config.mode) {
             (Operation::Read, Mode::Modeled { .. }) => {
                 let host = &mut self.host[offset..offset + len];
-                host.copy_from_slice(store);
+                crate::net::arm27::copy_slice(host, store);
+                crate::net::arm24::device_wrote(host, start);
                 host
             }
             (Operation::Write, Mode::Modeled { .. }) => {
@@ -1431,7 +1442,10 @@ impl Core {
             (Operation::Read, Mode::Direct) => {
                 // SAFETY: `memory` belongs to a pending command, so the submit's caller keeps it mapped and reached by no other path; `len <= memory.byte_len()`, and the slice ends with this call.
                 let host = unsafe { slice::from_raw_parts_mut(memory.addr().as_ptr(), len) };
-                host.copy_from_slice(store);
+                if !filled70 {
+                    crate::net::arm27::copy_slice(host, store);
+                }
+                crate::net::arm24::device_wrote(host, start);
                 host
             }
             (Operation::Write, Mode::Direct) => {
@@ -1961,9 +1975,13 @@ unsafe impl Disk for SimDisk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.0
+        let accepted = self.0
             .borrow_mut()
-            .submit(Operation::Read, token, device, memory)
+            .submit(Operation::Read, token, device, memory);
+        if accepted.is_ok() && super::spdk::arm34::shadow_on() {
+            super::spdk::arm34::shadow_submit(device);
+        }
+        accepted
     }
 
     unsafe fn submit_write(
@@ -1978,6 +1996,9 @@ unsafe impl Disk for SimDisk {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        if super::spdk::arm34::shadow_on() {
+            super::spdk::arm34::shadow_pick();
+        }
         let mut core = self.0.borrow_mut();
         core.calls += 1;
         core.drained = false;
@@ -2412,6 +2433,9 @@ impl SimControl {
     /// One tick of up to `max` commands, executed and posted.
     pub(crate) fn tick(&self, max: u32) {
         self.0.borrow_mut().turn(|core| core.tick(max, Stage::Post));
+        if super::spdk::arm34::shadow_on() {
+            super::spdk::arm34::shadow_step();
+        }
     }
 
     /// One tick of up to `max` commands whose bytes move without a completion being posted.

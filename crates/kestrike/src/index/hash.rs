@@ -297,6 +297,12 @@ impl KeyHasher {
     /// calls it once at initialization and keeps it off the request path:
     /// this is the one call that touches thread-local key state.
     pub fn seeded() -> Self {
+        if std::env::var_os("PAIRPROF_OS_ENTROPY").is_none() {
+            return Self::with_keys(Keys {
+                k0: 0x6b65_7374_7269_6b65,
+                k1: 0x6f75_7473_6964_6522,
+            });
+        }
         #[expect(
             clippy::disallowed_methods,
             reason = "mixed and cluster worlds replace these keys through sim::entropy::key_pair; the recovery world and the long-run recorded upload keep host keys, and whether their results depend on them is unverified"
