@@ -2298,7 +2298,7 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     );
     assert_eq!(
         recorder.generated(),
-        [OsString::from("installs")],
+        [OsString::from("installs"), OsString::from("lock")],
         "record left its temporary file"
     );
     let step = recorder.run(None);
@@ -2402,7 +2402,7 @@ fn record_leaves_the_record_as_it_stood_behind_a_copy_that_fails_midway() {
     );
     assert_eq!(
         recorder.generated(),
-        [OsString::from("installs")],
+        [OsString::from("installs"), OsString::from("lock")],
         "the failed write left a file"
     );
 }

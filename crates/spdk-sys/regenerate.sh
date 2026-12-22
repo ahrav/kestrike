@@ -182,6 +182,12 @@ output=$(command env -u BASH_ENV native/output-digest.sh "$out")
 [[ $output =~ ^[0123456789abcdef]{16}$ ]] \
   || { echo "regenerate.sh: native/output-digest.sh answered \`$output\`, which is no 16 hexadecimal digits" >&2; exit 1; }
 mkdir -p src/generated/outputs src/generated/installs
+# The sweep must preserve every output a record names. A reader needs its selected output from the record read
+# through the final output read.
+[[ ! -L src/generated/lock ]] && exec {lock}<>src/generated/lock && [[ -f /dev/fd/$lock ]] \
+  || { echo "regenerate.sh: src/generated/lock is no regular file of this checkout, so the run writes no output and no record" >&2; exit 1; }
+flock -w 600 -x "$lock" \
+  || { echo "regenerate.sh: flock gave no exclusive lock on src/generated/lock within 600 seconds (exit $?), so the run writes no output and no record" >&2; exit 1; }
 if [[ -d src/generated/outputs/$output ]]; then
   diff -r "$out" "src/generated/outputs/$output" >/dev/null \
     || { echo "regenerate.sh: src/generated/outputs/$output differs from the files it is named for" >&2; exit 1; }

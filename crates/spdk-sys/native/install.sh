@@ -305,12 +305,26 @@ record() (
     1) ;;
     *) die "comparing the lineage of $prefix with the copy of $install" ;;
   esac
+  # The sweep must preserve every output a record names. A reader needs its selected output from the record read
+  # through the final output read.
+  [[ ! -L src/generated/lock ]] && exec {lock}<>src/generated/lock && [[ -f /dev/fd/$lock ]] \
+    || die "src/generated/lock is no regular file of this checkout, so $install stays as it is"
+  flock -w 600 -x "$lock" \
+    || die "flock gave no exclusive lock on src/generated/lock within 600 seconds (exit $?), so $install stays as it is"
+  status=0
+  cmp -s -- "$install" "$scratch/read" || status=$?
+  case $status in
+    0) ;;
+    1) die "$install changed while record ran, so it stays as it is; run install.sh record $prefix again" ;;
+    *) die "comparing $install with the copy record read" ;;
+  esac
   # Replacing `install` by rename preserves the contents of symlink targets and files reachable through other
   # hard links.
   new=$(mktemp src/generated/record.XXXXXX)
   cat "$scratch/record" > "$new"
   chmod --reference="$install" -- "$new"
   mv -T -- "$new" "$install"
+  exec {lock}>&-
   echo "install.sh: wrote the lineage of $prefix to $install"
 )
 

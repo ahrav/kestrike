@@ -186,6 +186,8 @@ fn main() {
     let sanitizer =
         select::sanitizer(&dpdk_libs, &rustflags()).unwrap_or_else(|reason| fail(&reason));
     emit_sanitizer(&target, sanitizer);
+    let reading = select::shared(Path::new(GENERATED), select::LOCK_WAIT)
+        .unwrap_or_else(|e| fail(&format!("locking {GENERATED}/{}: {e}", select::LOCK)));
     let install = select_install(&target, sanitizer, &cflags);
     let generated = Path::new(GENERATED)
         .join(select::OUTPUTS)
@@ -369,6 +371,7 @@ fn main() {
     // installed headers' digest and the record it differs from, or the
     // generator digest and the bindings file it differs from.
     check_generation_inputs(headers, generator, &target, &install, &generated);
+    drop(reading);
     if let Err(e) = compiled {
         fail(&format!("compiling the native shim: {e}"));
     }

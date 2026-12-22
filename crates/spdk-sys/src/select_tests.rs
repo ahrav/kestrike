@@ -6,9 +6,9 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::select::{
-    INCLUDE_ROOT, Install, agreed, bindings_only, digest_words, flags_line, include_root,
-    install_patches, matching, normalized, opened, prefixes, record_directory, record_file,
-    recorded, recorded_sanitizer, sanitizer,
+    INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, digest_words,
+    flags_line, include_root, install_patches, matching, normalized, opened, prefixes,
+    record_directory, record_file, recorded, recorded_sanitizer, sanitizer, shared,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -2928,7 +2928,7 @@ fn regeneration_tree(root: &Path, tops: &[&str]) -> PathBuf {
 }
 
 /// The stand-in directory leads `PATH`, so `regenerate.sh` and the digest scripts start the stand-ins.
-fn regeneration(top: &Path, stub: &Path, variables: &[(&str, &OsStr)]) -> std::process::Output {
+fn regenerating(top: &Path, stub: &Path, variables: &[(&str, &OsStr)]) -> Command {
     let inherited = std::env::var_os("PATH").unwrap();
     let path = std::env::join_paths(
         std::iter::once(stub.to_path_buf()).chain(std::env::split_paths(&inherited)),
@@ -2937,13 +2937,17 @@ fn regeneration(top: &Path, stub: &Path, variables: &[(&str, &OsStr)]) -> std::p
     let root = stub.parent().unwrap();
     // The stand-in directory holds a `cc` and a `rustc`, so the launcher's build stands first.
     warmed(root);
-    cleared(&path, root)
+    let mut command = cleared(&path, root);
+    command
         .arg("crates/spdk-sys/regenerate.sh")
         .current_dir(top)
         .env("STUB_INCLUDE", root.join("include"))
-        .envs(variables.iter().copied())
-        .output()
-        .unwrap()
+        .envs(variables.iter().copied());
+    command
+}
+
+fn regeneration(top: &Path, stub: &Path, variables: &[(&str, &OsStr)]) -> std::process::Output {
+    regenerating(top, stub, variables).output().unwrap()
 }
 
 fn regenerated(top: &Path, stub: &Path, variables: &[(&str, &OsStr)]) -> String {
@@ -5496,6 +5500,242 @@ fn the_regeneration_stops_at_an_install_record_it_cannot_read_whichever_record_n
     );
     std::fs::remove_file(&unread).unwrap();
     assert_eq!(generated(&krate).1, outputs, "the sweep removed an output");
+}
+
+fn recording_flock(stub: &Path) {
+    executable(
+        stub,
+        "flock",
+        "here=$(dirname \"$0\")\necho \"$*\" >> \"$here/flock.asked\"\nPATH=${PATH#\"$here\":}\n\
+         [[ $(command -v flock) != \"$0\" ]] || exit 97\nflock \"$@\" || exit\n\
+         echo held >> \"$here/flock.held\"\n",
+    );
+}
+
+fn lock_file(tree: &Path) -> std::fs::File {
+    let mut options = std::fs::File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    options.open(tree.join(LOCK)).unwrap()
+}
+
+fn started(mut command: Command) -> std::process::Child {
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command.spawn().unwrap()
+}
+
+fn waits_at_the_lock(child: &mut std::process::Child, stub: &Path) -> bool {
+    use std::time::{Duration, Instant};
+    let limit = Instant::now() + Duration::from_secs(300);
+    while !stub.join("flock.asked").exists() {
+        if child.try_wait().unwrap().is_some() {
+            return false;
+        }
+        assert!(Instant::now() < limit, "the script runs past 300 seconds");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    !stub.join("flock.held").exists() && child.try_wait().unwrap().is_none()
+}
+
+fn ended(child: std::process::Child) -> (bool, String) {
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    (output.status.success(), stderr)
+}
+
+/// The writer still holds the lock after copying its output. It stages its record outside
+/// `installs` before renaming it into place. A regeneration started in that state waits at the
+/// lock, and its sweep keeps the output the renamed record names.
+#[test]
+fn the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names() {
+    let tree = Tree::new("regenerate-second-writer");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let (records, outputs) = generated(&krate);
+    assert!(records.len() == 1 && outputs.len() == 1, "{records:?}");
+    let first = outputs.first().unwrap().clone();
+    let tree_of = krate.join("src/generated");
+    let (second, unnamed) = ("5ec05ec05ec05ec0", "0ddba110ddba1100");
+    for name in [second, unnamed] {
+        std::fs::create_dir(tree_of.join(OUTPUTS).join(name)).unwrap();
+    }
+    let pending = tree_of.join("record.second");
+    let text =
+        std::format!("Target: second. Flags: -Inative\nHeader digest: 1\nOutput: {second}\n");
+    std::fs::write(&pending, text).unwrap();
+    let held = lock_file(&tree_of);
+    held.lock().unwrap();
+    recording_flock(&stub);
+    let mut sweep = started(regenerating(&own, &stub, &[]));
+    let waited = waits_at_the_lock(&mut sweep, &stub);
+    std::fs::rename(&pending, tree_of.join("installs/second")).unwrap();
+    drop(held);
+    let (passed, stderr) = ended(sweep);
+    assert!(passed, "{stderr}");
+    let standing = generated(&krate).1;
+    assert!(
+        standing.contains(second),
+        "the sweep removed the output {second}, which the second writer's record names: \
+         {standing:?}"
+    );
+    assert!(waited, "the sweep ran while the case held the lock");
+    assert_eq!(standing, BTreeSet::from([first, second.to_string()]));
+}
+
+/// The reader holds the shared lock between its read of the records and its read of the
+/// selected output. A regeneration that gives the record another output waits at the lock, so
+/// the first output stands at the reader's second read.
+#[test]
+fn the_sweep_waits_for_a_reader_and_the_reader_s_output_stands_at_its_second_read() {
+    let tree = Tree::new("regenerate-reader");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let tree_of = krate.join("src/generated");
+    let reading = shared(&tree_of, LOCK_WAIT).unwrap();
+    let read = recorded(&tree_of).unwrap();
+    let [install] = read.as_slice() else {
+        std::panic!("{read:?}")
+    };
+    let output = tree_of.join(OUTPUTS).join(&install.output);
+    std::fs::write(krate.join("native/bindings.h"), "int changed;\n").unwrap();
+    recording_flock(&stub);
+    let mut sweep = started(regenerating(&own, &stub, &[]));
+    let waited = waits_at_the_lock(&mut sweep, &stub);
+    let second = std::fs::read(output.join("bindings.rs"));
+    drop(reading);
+    let (passed, stderr) = ended(sweep);
+    assert!(passed, "{stderr}");
+    assert!(
+        second.is_ok(),
+        "the sweep removed {} between the reader's two reads: {second:?}",
+        output.display()
+    );
+    assert!(waited, "the sweep ran while the reader held the lock");
+    assert!(
+        !output.exists(),
+        "the sweep keeps {} behind the reader's release",
+        output.display()
+    );
+}
+
+#[test]
+fn a_reader_locks_a_read_only_file_beside_a_reader_and_stops_at_a_writer_s_lock() {
+    use std::io::ErrorKind;
+    use std::time::Duration;
+    let tree = Tree::new("reader-lock");
+    let root = &tree.0;
+    let absent = shared(root, Duration::ZERO).unwrap_err();
+    assert_eq!(absent.kind(), ErrorKind::NotFound, "{absent}");
+    assert!(!root.join(LOCK).exists(), "the reader created the file");
+    let writer = lock_file(root);
+    set_mode(&root.join(LOCK), 0o444);
+    let first = shared(root, Duration::ZERO).unwrap();
+    let beside = shared(root, Duration::ZERO).unwrap();
+    drop((first, beside));
+    writer.lock().unwrap();
+    let refused = shared(root, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::TimedOut, "{refused}");
+    drop(writer);
+    let other = root.join("other");
+    std::fs::create_dir_all(other.join(LOCK)).unwrap();
+    let refused = shared(&other, Duration::ZERO).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::InvalidInput, "{refused}");
+}
+
+#[test]
+fn record_waits_for_the_lock_and_leaves_a_record_that_changed_while_it_ran() {
+    let tree = Tree::new("record-lock");
+    let root = &tree.0;
+    let (stub, prefix) = (root.join("stub"), root.join("prefix"));
+    let krate = root.join("own/crates/spdk-sys");
+    let tree_of = krate.join("src/generated");
+    for dir in [&stub, &prefix.join("include"), &tree_of.join("installs")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::create_dir_all(prefix.join("share/spdk-sys")).unwrap();
+    crate_copy(&krate);
+    executable(
+        &stub,
+        "pkg-config",
+        r#"case "$*" in
+  --cflags*) echo "-I$STUB_PREFIX/include -include rte_config.h -mcpu=stand-in" ;;
+  --variable=includedir*) echo "$STUB_PREFIX/include" ;;
+  --variable=prefix*) echo "$STUB_PREFIX" ;;
+  --static*) echo -lrte_eal ;;
+esac
+"#,
+    );
+    let digest = "d".repeat(64);
+    let answers = std::format!(
+        "case \"$1\" in\n  digest-prefixes) echo raw ;;\n  cleared) echo {digest} ;;\nesac\n"
+    );
+    executable(&stub, "tool", &answers);
+    let source = std::format!(
+        "Source: SPDK {} DPDK {}",
+        pinned("SPDK_COMMIT"),
+        pinned("DPDK_COMMIT")
+    );
+    let patches = std::format!("Patches: {}", "a".repeat(64));
+    let measured = std::format!("{patches}\nBuild inputs: {}\n", "b".repeat(64));
+    let build = std::format!("{source}\n{measured}");
+    std::fs::write(prefix.join("share/spdk-sys/build.txt"), build).unwrap();
+    let target = std::format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    let install = tree_of
+        .join("installs")
+        .join(std::format!("{target}-stand-in"));
+    let head = std::format!(
+        "Target: {target}. Flags: -I{}/include -include rte_config.h -mcpu=stand-in -Inative\n\
+         Header digest: {digest}\n",
+        prefix.display()
+    );
+    let first = std::format!("{head}Output: 1111111111111111\n");
+    let second = std::format!("{head}Output: 2222222222222222\n");
+    std::fs::write(&install, &first).unwrap();
+    let record = || {
+        let mut command = bash(&stub);
+        let words = r#"source "$0" normalize && TOOL=(tool) && measure() { printf '%s' "$MEASURED"; } && record "$1""#;
+        command
+            .args(["-c", words])
+            .arg(krate.join("native/install.sh"))
+            .arg(&prefix)
+            .env("STUB_PREFIX", &prefix)
+            .env("MEASURED", &measured);
+        started(command)
+    };
+    let held = lock_file(&tree_of);
+    held.lock().unwrap();
+    recording_flock(&stub);
+    let mut writer = record();
+    let waited = waits_at_the_lock(&mut writer, &stub);
+    let renamed = tree_of.join("record.second");
+    std::fs::write(&renamed, &second).unwrap();
+    std::fs::rename(&renamed, &install).unwrap();
+    drop(held);
+    let (passed, stderr) = ended(writer);
+    assert!(
+        waited,
+        "record replaced {} while the case held the lock: {stderr}",
+        install.display()
+    );
+    assert!(!passed, "record exited 0 over a record that changed");
+    assert!(stderr.contains("changed while record ran"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&install).unwrap(), second);
+    let (passed, stderr) = ended(record());
+    assert!(passed, "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(&install).unwrap(),
+        std::format!("{second}{source}\n{patches}\n")
+    );
 }
 
 /// bindgen reads `BINDGEN_EXTRA_CLANG_ARGS_<target>` for the target `TARGET` names, and the

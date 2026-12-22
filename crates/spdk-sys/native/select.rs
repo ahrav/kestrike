@@ -8,8 +8,9 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::string::{String, ToString};
+use std::time::{Duration, Instant};
 use std::vec::Vec;
-use std::{fs, io};
+use std::{fs, io, thread};
 
 /// Stands in for the install's include root in a normalized target line.
 pub const INCLUDE_ROOT: &str = "-I<includedir>";
@@ -23,6 +24,15 @@ pub const INSTALLS: &str = "installs";
 
 /// The directory of generated outputs under `src/generated`.
 pub const OUTPUTS: &str = "outputs";
+
+/// The file under `src/generated` that each writer of an install record locks exclusively and
+/// the build locks shared through [`shared`].
+pub const LOCK: &str = "lock";
+
+/// The build uses a 60-second deadline when polling for the shared lock. [`shared`] reports a
+/// timeout if an attempt at or after the deadline still blocks. A writer holds the lock across
+/// its record's write, its rename and the sweep.
+pub const LOCK_WAIT: Duration = Duration::from_secs(60);
 
 const TARGET: &str = "Target: ";
 const SANITIZER: &str = "Sanitizer: ";
@@ -184,6 +194,50 @@ pub fn opened(path: &Path) -> io::Result<Option<fs::File>> {
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NONBLOCK);
     let opened = options.open(path)?;
     Ok(opened.metadata()?.is_file().then_some(opened))
+}
+
+/// Locks [`LOCK`] of the generated tree `root` shared and returns the locked file. Dropping the
+/// file releases the lock.
+///
+/// Each output remains available for as long as a record names it, and from a reader's read of
+/// its record through that reader's last read of the output. Each writer of a record,
+/// `regenerate.sh` and `native/install.sh record`, holds [`LOCK`] exclusively across its
+/// record's write, its rename and the sweep of unnamed outputs. A reader holds it shared across
+/// its reads, so each sweep runs before the first of them or after the last.
+///
+/// The reader opens [`LOCK`] for reading alone, so a build in a read-only checkout takes the
+/// lock.
+///
+/// # Errors
+///
+/// `shared` propagates system errors from opening or locking [`LOCK`]; a tree without the file
+/// gives [`io::ErrorKind::NotFound`]. It returns [`io::ErrorKind::InvalidInput`] for a
+/// non-regular entry at [`LOCK`] and [`io::ErrorKind::TimedOut`] if a shared-lock attempt
+/// returns `WouldBlock` and the subsequent deadline check finds that `wait` has elapsed.
+pub fn shared(root: &Path, wait: Duration) -> io::Result<fs::File> {
+    let path = root.join(LOCK);
+    let file = regular(&path)?.ok_or_else(|| {
+        let reason = std::format!("{} is no regular file", path.display());
+        io::Error::new(io::ErrorKind::InvalidInput, reason)
+    })?;
+    let limit = Instant::now() + wait;
+    loop {
+        match file.try_lock_shared() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < limit => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                let reason = std::format!(
+                    "a writer holds {} after {} seconds",
+                    path.display(),
+                    wait.as_secs()
+                );
+                return Err(io::Error::new(io::ErrorKind::TimedOut, reason));
+            }
+        }
+    }
 }
 
 /// What an install's build record states of the build that made it.
