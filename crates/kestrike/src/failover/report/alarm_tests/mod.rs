@@ -1619,7 +1619,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 66);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 68);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -1670,6 +1670,8 @@ const PAGING: &[&str] = &[
     "store-regression-reconciler",
     "store-instance-change-reconciler",
     "wave-halted",
+    "fence-foreign",
+    "fence-overdue",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
