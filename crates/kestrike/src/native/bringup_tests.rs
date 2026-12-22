@@ -503,7 +503,7 @@ impl Stages<TestPlatform> for Scripted {
         assert_eq!(receive, self.script.sizes().0, "the receive ring's bound");
         let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop))
             || self.script.plants(Plant::UnprovenDrop);
-        let function = Function::open(&self.pci.0).unwrap();
+        let function = Function::file_backed(&self.pci.0).unwrap();
         // A receive pool makes the port's drop stop it, as a started port's does; nothing reads the pointer.
         let receive = Some(std::ptr::NonNull::dangling());
         let port = EnaPort::detached(function, receive, registration.id(), false, supervisor);

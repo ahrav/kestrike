@@ -36,7 +36,7 @@ use crate::storage::{BufferArena, CommandTable, Disk, EngineBudget, ReservationL
 
 mod restart_form;
 
-pub(super) use restart_form::{ended, restart, tapped};
+pub(super) use restart_form::{ended, last_stop, restart, tapped};
 
 /// The stamped writes a writer keeps in flight, where its region and its attach grant as many.
 const DEPTH: u32 = 64;
@@ -152,6 +152,11 @@ pub(super) fn tabled<'a, 'l, N: Native>(
 /// containment that returned.
 pub(super) fn finish(env: Environment, watchdog: Watchdog, guard: AbortOnUnwind, clean: bool) {
     let finished = env.finish(&watchdog);
+    // A refused finish may have read no clock: the disarm latches a deadline that passed unlatched, so the
+    // drop below waits for its containment.
+    if finished.is_err() {
+        let _ = watchdog.disarm();
+    }
     drop(watchdog);
     finished.unwrap();
     drop(guard);
@@ -289,8 +294,8 @@ pub(super) fn issuer() {
 
 /// Says the line a side's record refused on standard error, behind the case's proven stop or ahead of its park
 /// where the restart form's stop stayed unproven, through the stop's bounded writer: the line is given up
-/// where standard error refuses it too or does not take it within the bound of a line. The holder's and the
-/// issuer's case say it under their stop's watchdog, whose deadline a line with no bound could outlast, and a
+/// where standard error refuses it too or does not take it within the bound of a line. At its end a case says
+/// it under the watchdog its finish runs under, whose deadline a line with no bound could outlast, and a
 /// line with no bound ahead of a park could hold the case from it. Behind an earlier diagnostic of the thread
 /// that standard error did not take, the writer's latch stands and the line is not written at all.
 pub(super) fn say_refused(refused: Option<String>) {

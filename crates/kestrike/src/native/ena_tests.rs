@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::ffi::c_int;
 use std::num::NonZeroU32;
 use std::ptr;
 use std::rc::Rc;
@@ -13,8 +14,8 @@ use super::dataplane::{StopFailure, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, MTU, PortClaim, PortError, RESET_CAUSES,
-    Written, errno_of, holds_frame, llq, on_reset, qualify, received, reset_due, rx_ring_for,
-    uncertain,
+    Written, counted, errno_of, holds_frame, llq, on_reset, qualify, received, reset_due,
+    rx_ring_for, uncertain,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -47,7 +48,7 @@ fn only_a_started_port_stops_on_drop() {
     let registration = register(&env, &arena, &Fake::iommu(), IOMMU).unwrap();
     let never_started = Dir::new(COMMAND, None);
     drop(EnaPort::detached(
-        Function::open(&never_started.0).unwrap(),
+        Function::file_backed(&never_started.0).unwrap(),
         None,
         registration.id(),
         false,
@@ -57,7 +58,7 @@ fn only_a_started_port_stops_on_drop() {
 
     let started = Dir::new(COMMAND, None);
     drop(EnaPort::detached(
-        Function::open(&started.0).unwrap(),
+        Function::file_backed(&started.0).unwrap(),
         Some(ptr::NonNull::dangling()),
         registration.id(),
         false,
@@ -80,7 +81,7 @@ fn close_requires_the_leasing_registrations_undo_proof() {
     verified(&mut other);
     let dir = Dir::new(0x0402, None);
     let port = EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         own.id(),
         true,
@@ -100,7 +101,7 @@ fn leased_port(
 ) -> EnaPort<'static> {
     let lease = registration.device_attached();
     EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
         true,
@@ -209,7 +210,7 @@ fn stop_twice(first: i32, retry: i32) -> StopOutcome {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = Rc::clone(&seen);
     let mut port = EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
         false,
@@ -291,7 +292,7 @@ fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
         let supervisor = Arc::new(Recorder::new());
         let lease = registration.device_attached();
         let mut port = EnaPort::detached(
-            Function::open(&dir.0).unwrap(),
+            Function::file_backed(&dir.0).unwrap(),
             None,
             registration.id(),
             false,
@@ -536,6 +537,27 @@ fn only_a_preparation_error_makes_a_short_burst_uncertain() {
     ));
 }
 
+/// A read by ID gives its values only where the driver counts every statistic asked for as read. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` writes no allowance counter and counts none, so its answer to a read of the five is a count of zero. A count one short leaves a value unwritten that the count does not name, a count above the five says the table was too small and holds no valid entry, and a negative return is the read's error: none of them is a reading, whatever the read wrote.
+#[test]
+fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
+    let wrote = |count: c_int| {
+        move |values: &mut [u64; 5]| {
+            *values = [11, 12, 13, 14, 15];
+            count
+        }
+    };
+    assert_eq!(
+        counted(|_: &mut [u64; 5]| 0),
+        None,
+        "a failed fetch: no allowance written and none counted"
+    );
+    assert_eq!(counted(wrote(0)), None, "none counted");
+    assert_eq!(counted(wrote(4)), None, "one of the five not counted");
+    assert_eq!(counted(wrote(6)), None, "a count above the five asked for");
+    assert_eq!(counted(wrote(-libc::EAGAIN)), None, "an error number");
+    assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
+}
+
 /// Transmit queue 0 exists from start to stop. `tx_cleanup` returns zero locally for configured and stopped ports; `rte_eth_tx_done_cleanup` returns `-ENODEV` for the detached port ID.
 #[test]
 fn a_configured_or_stopped_port_answers_a_transmit_cleanup_with_zero() {
@@ -552,7 +574,7 @@ fn a_configured_or_stopped_port_answers_a_transmit_cleanup_with_zero() {
     for (state, stopped) in [("configured", false), ("stopped", true)] {
         let dir = Dir::new(0x0402, None);
         let mut port = EnaPort::detached(
-            Function::open(&dir.0).unwrap(),
+            Function::file_backed(&dir.0).unwrap(),
             None,
             registration.id(),
             stopped,
@@ -667,7 +689,7 @@ fn restartable(
 ) -> EnaPort<'static> {
     let lease = registration.device_attached();
     EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         Some(ptr::NonNull::dangling()),
         registration.id(),
         stopped,
@@ -915,7 +937,7 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
             let dir = Dir::new(0x0406, None);
             let supervisor = Arc::new(Recorder::new());
             let mut port = EnaPort::detached(
-                Function::open(&dir.0).unwrap(),
+                Function::file_backed(&dir.0).unwrap(),
                 None,
                 registration.id(),
                 false,

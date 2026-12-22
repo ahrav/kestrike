@@ -443,10 +443,44 @@ impl Drop for ReplayScratch {
     }
 }
 
-/// `temp_base` supplies the root for test scratch trees.
+/// `temp_base` uses [`disk_base`] because the state-directory checks reject tmpfs and ramfs.
 #[cfg(test)]
 pub(crate) fn temp_base() -> PathBuf {
-    crate::scratch::temp_base(euid())
+    disk_base(crate::scratch::temp_base(euid()))
+}
+
+/// When the filesystem check identifies `base` as tmpfs or ramfs, `disk_base` tries
+/// `$HOME/.tmp/kestrike-disk-scratch` and panics if that path cannot serve as a disk scratch base. Otherwise,
+/// `disk_base` returns `base`.
+///
+/// # Panics
+///
+/// When `base` requires a fallback, `disk_base` panics if `HOME` is unset or relative, `prepare_state_dir` fails,
+/// or the filesystem check identifies the fallback as tmpfs or ramfs.
+#[cfg(test)]
+pub(crate) fn disk_base(base: PathBuf) -> PathBuf {
+    use std::os::fd::AsFd;
+    let volatile = |base: &Path| {
+        let kind = File::open(base).and_then(|held| super::local_fs::type_of(held.as_fd()));
+        kind.is_ok_and(super::authority::tmpfs_or_ramfs)
+    };
+    if !volatile(&base) {
+        return base;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let fallback = home
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".tmp/kestrike-disk-scratch"));
+    let made = (fallback.clone()).filter(|fallback| {
+        super::prepare_state_dir(fallback, euid()).is_ok() && !volatile(fallback)
+    });
+    made.unwrap_or_else(|| {
+        panic!(
+            "the state-directory cases need a scratch base on a file system other than tmpfs and ramfs: {} and \
+             {fallback:?} meet none",
+            base.display()
+        )
+    })
 }
 
 #[cfg(test)]
