@@ -185,9 +185,13 @@ pub enum Done {
     /// request.
     /// An error can follow writes that committed. `false` also follows a storage that returns `None` for its
     /// block-write verdict.
+    /// `spent` is the opening's decision that the read record leaves no LSN for a suffix of the tenure. The opening
+    /// takes it behind its ownership, layout and manifest checks and ahead of its certification write, so it stands
+    /// beside a refused or unanswered certification as beside `WriteRefused::Spent`.
     Open {
         possible: PossiblyNamed,
         opened: Result<(Read<ShardRecord>, bool), WriteRefused>,
+        spent: bool,
     },
     Listing {
         plane: Plane,
@@ -276,14 +280,18 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             ends,
             bounds,
         } => {
-            let opened = checkpoint::open_suffix(
+            let (opened, spent) = checkpoint::open_suffix(
                 client,
                 &mut possible,
                 (read, own),
                 (storage, &ends),
                 bounds,
             );
-            Done::Open { possible, opened }
+            Done::Open {
+                possible,
+                opened,
+                spent,
+            }
         }
         Job::Listing {
             mut plane,

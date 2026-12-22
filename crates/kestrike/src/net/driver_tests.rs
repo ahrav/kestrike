@@ -128,6 +128,18 @@ pub(super) enum Plant {
     NoReset,
     /// A deferral test reads every entry of the table to its mark, in place of the chain the index gives it.
     TableRead,
+    /// The showing at a standby recovery's beginning skips an endpoint that holds its slot's fault.
+    FaultedMateUnshown,
+    /// An activating READY inside a standby recovery is not classified.
+    ActivationUnshown,
+    /// A leaving up under no fault qualifies whatever route its generation held.
+    EveryLeavingQualifies,
+    /// The latch of a generation that held its slot's route is kept across the endpoint's later activating READYs.
+    LatchKept,
+    /// A standby recovery does not end at an endpoint that reads up and holds the route.
+    RecoveryKept,
+    /// An endpoint with no active session reads as holding its slot's route.
+    SessionlessHolds,
 }
 
 thread_local! {
