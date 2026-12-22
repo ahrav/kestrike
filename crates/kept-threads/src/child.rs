@@ -812,6 +812,9 @@ impl Lines {
                 Ok(line) => drained.push(line),
                 Err(RecvTimeoutError::Timeout) => return (drained, true),
                 Err(RecvTimeoutError::Disconnected) => {
+                    // The reader thread's closure owns the channel's `Sender`, so
+                    // `Disconnected` means `state.read` has finished and the closure has dropped `send`, so
+                    // the join waits for the thread's exit alone.
                     if let Some(reader) = self.reader.take() {
                         forget_payload(reader.join());
                     }
