@@ -358,6 +358,50 @@ fn cited(record: &Value) -> Result<HashSet<Text>, Fault> {
     Ok(names)
 }
 
+/// `withheld` is the ids that the mapping `blocked` of [`quint_gates`] withholds among
+/// `records`: the id of each Quint record that cites a blocked case, by a test or by a
+/// control's test as [`cited`] reads them. These are the ids under which [`record_gates`] holds
+/// a mapping; `withheld` borrows the records and the names and copies no gate's text.
+///
+/// # Errors
+///
+/// `withheld` returns, for each record in the order given, a `KeyError` fault for a record
+/// with no `job` and a `TypeError` fault for one that is no object, the faults of [`cited`] for
+/// a Quint record, and a `KeyError` fault for a withheld record that holds no `id`.
+fn withheld<'a>(
+    blocked: &Object,
+    records: impl IntoIterator<Item = &'a Value>,
+) -> Result<HashSet<Text>, Fault> {
+    let mut ids = HashSet::new();
+    for record in records {
+        if !matches!(member(record, "job")?, Value::String(job) if *job == "quint") {
+            continue;
+        }
+        let names = cited(record)?;
+        if blocked.iter().any(|(name, _)| names.contains(name)) {
+            ids.insert(super::values::said(member(record, "id")?));
+        }
+    }
+    Ok(ids)
+}
+
+/// `quint_withheld` is the ids of the Quint records of `catalog` that an external gate
+/// withholds: the ids under which [`quint_blocks`] holds a mapping, from the same read of the
+/// declaration at its path under `top`, for a caller that asks only whether a gate withholds
+/// an id.
+///
+/// # Errors
+///
+/// `quint_withheld` returns the faults of [`quint_blocks`], in the same order.
+pub(crate) fn quint_withheld(top: &Path, catalog: &Value) -> Result<HashSet<Text>, Fault> {
+    let declared = read_json(&path(top, QUINT_DECLARATION))?;
+    let blocked = quint_gates(&declared)?;
+    withheld(
+        &blocked,
+        super::values::items(member(catalog, "records")?, "records")?,
+    )
+}
+
 /// `quint_shards_uploaded` returns whether the workflow's `evidence-quint` upload lists the
 /// directory of the join's raw shard runs: a name of [`Names`], the text behind the leading
 /// `${{ ... }}` expression of a listed line, that is `shards` behind one separator or more,
@@ -481,10 +525,9 @@ fn action_trims(here: char) -> bool {
 /// `evidence-quint` upload, and no id once it answers true. Under either answer it holds the
 /// `blocked` mapping of `declaration`, the parse that the catalog's lookup also takes, to
 /// [`quint_gates`]. Where the upload answers false, a gate withholds by id: no record of an id
-/// is named where one shape-valid Quint record of that id cites a blocked case, by a test or by
-/// a control's test as [`cited`] reads them, and every other such record is named, each record
-/// of an id that none withholds among them. That branch borrows the records and the blocked
-/// names and copies no gate's text for a record. Where the upload answers true it judges the
+/// is named where one shape-valid Quint record of that id cites a blocked case, as [`withheld`]
+/// reads them, and every other such record is named, each record
+/// of an id that none withholds among them. Where the upload answers true it judges the
 /// declaration as the command's first open of it found it. That open is
 /// the lookup's where the lookup asked first, so a declaration that was read stays judged where
 /// its file is gone or replaced by now, and only a first open that found no file is no
@@ -497,9 +540,8 @@ fn action_trims(here: char) -> bool {
 /// whose open fails with another error than an absent file's or that gives no value once
 /// opened, and the fault of [`quint_gates`]. Where the upload answers false, it propagates, in
 /// this order, the fault of [`records_of`], the crash of [`QuintDeclaration::value`], that of
-/// an absent declaration among them, the fault of [`quint_gates`], and for each record in the
-/// catalog's order the faults of [`cited`] and a `KeyError` fault for a withheld record that
-/// holds no `id`.
+/// an absent declaration among them, the fault of [`quint_gates`], and the faults of
+/// [`withheld`] for each record in the catalog's order.
 pub(super) fn saved_join_only(
     top: &Path,
     declaration: &QuintDeclaration<'_>,
@@ -518,13 +560,7 @@ pub(super) fn saved_join_only(
         .filter(|record| matches!(member(record, "job"), Ok(Value::String(job)) if *job == "quint"))
         .collect();
     let blocked = quint_gates(declaration.value()?)?;
-    let mut withheld = HashSet::new();
-    for record in &records {
-        let names = cited(record)?;
-        if blocked.iter().any(|(name, _)| names.contains(name)) {
-            withheld.insert(super::values::said(member(record, "id")?));
-        }
-    }
+    let withheld = withheld(&blocked, records.iter().copied())?;
     let mut ids: Vec<Text> = records
         .iter()
         .map(|record| super::values::said(member(record, "id").unwrap_or(&Value::Null)))

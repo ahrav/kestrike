@@ -4,10 +4,11 @@
 //! Quint record may cite and the admission's check of the `blocked` mapping judge one version
 //! of the file, whatever stands at its path by the time of the second. The parse is the Quint
 //! judge's, which refuses an object that repeats a member. Three reads of the same file stand
-//! apart from this parse: the pointer rule's, [`super::admit::quint_blocks`] and, in an
-//! aggregate of a heavy event, that of `lane_domains`, which takes the lane's tests less the
-//! blocked ones. The last two read the file with [`super::shared::read_json`], which keeps the
-//! last value of a repeated member.
+//! apart from this parse: the pointer rule's; that of [`super::admit::quint_blocks`] and
+//! [`super::admit::quint_withheld`], which `aggregate`, `credit` and `row` make by the file's
+//! path; and, in an aggregate of a heavy event, that of `lane_domains`, which takes the lane's
+//! tests less the blocked ones. The last two read the file with
+//! [`super::shared::read_json`], which keeps the last value of a repeated member.
 
 use std::cell::OnceCell;
 use std::fs::File;
