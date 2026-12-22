@@ -615,8 +615,9 @@ fn refused() -> io::Result<()> {
 
 /// Each tool's name, its entry with [`refused`] as the installation step, its diagnostic, and the
 /// status the entry returns where the diagnostic's write fails: 120 for the two tools that report
-/// a failed write of a stream, and for `measure-pair` and `measure-raw-pair`, which have no status
-/// for one, the 2 each returns for a SIGXFSZ that cannot be caught.
+/// a failed write of a stream, and for `measure-pair` and `measure-raw-pair`, which pass over a
+/// diagnostic that standard error does not take, the 2 each returns for a SIGXFSZ that cannot be
+/// caught.
 const ENTRIES: [(&str, Entered, &str, u8); 4] = [
     (
         "measure-pair",
