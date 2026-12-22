@@ -5,6 +5,8 @@ use std::fs;
 use super::fault::Fault;
 use super::intake::{FIX_STATES, Lookups, RETIRED_FIX_MEMBER, intake_judgment};
 use super::rows::Target;
+use super::test_support::{ROOM, no_room, wide};
+use crate::heap::{limited, refusals};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -455,4 +457,46 @@ fn a_lookup_is_asked_only_for_a_row_that_reaches_it_and_its_fault_ends_the_judgm
         fault,
         "AttributeError: 'NoneType' object has no attribute 'get'"
     );
+}
+
+/// A valid row whose parse finds no room is a fault of the register's read, which the judgment
+/// passes on, and no refused row: the read ended before it told what the file holds. Under the
+/// thread's limit the reader is refused the one reservation of the row's wide array, and the
+/// fault names the entry and that reservation; with the limit lifted the same row is read and
+/// refused for nothing. The control is a row that is no JSON ahead of its wide array: it is
+/// refused as no JSON object under the limit, on no refused request, and without it.
+#[test]
+fn a_row_whose_parse_finds_no_room_ends_the_judgment_as_a_fault_and_refuses_no_row() {
+    let scratch = Scratch::new("intake-no-room");
+    let register = scratch.0.join("intake");
+    fs::create_dir(&register).unwrap();
+    let row = |first: &str| {
+        format!(
+            r#"{{"id": "wide", "kind": "disagreement", "sources": ["spec", "code"], "samples": {}}}"#,
+            wide(first, "0")
+        )
+    };
+    let catalog = json::parse(CATALOG).unwrap();
+    let judge = || {
+        let judged = intake_judgment(&scratch.0, &catalog, &register, &[], &mut Fixed::default());
+        let said = |(refusals, _): (Vec<_>, _)| -> Vec<String> {
+            let reason = |refusal: &super::report::Refusal| refusal.reason.to_string();
+            refusals.iter().map(reason).collect()
+        };
+        judged.map(said).map_err(|fault| fault.to_string())
+    };
+
+    fs::write(register.join("wide.json"), row("0")).unwrap();
+    let fault = format!(
+        "Crash: unreadable register entry wide.json: {}",
+        no_room(&row("0"))
+    );
+    assert_eq!(refusals(|| limited(ROOM, judge)), (Err(fault), 1));
+    assert_eq!(judge(), Ok(Vec::new()));
+
+    fs::write(register.join("wide.json"), row("NaN")).unwrap();
+    let refusal = "wide.json is no JSON object: holds NaN, which is no JSON value".to_owned();
+    let refused = Ok(vec![refusal]);
+    assert_eq!(refusals(|| limited(ROOM, judge)), (refused.clone(), 0));
+    assert_eq!(judge(), refused);
 }
