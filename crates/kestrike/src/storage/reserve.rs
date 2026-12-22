@@ -576,8 +576,6 @@ pub(crate) struct Restored {
     /// `fingerprint` is the key's word under this storage's hasher, which removal routes by.
     pub(crate) fingerprint: u64,
     pub(crate) expiry: PortableExpiry,
-    /// `expires_at_s` is the local deadline the load gave the portable pair, in deadline seconds: its conversion, or
-    /// the load sample's own whole second for a pair the load keeps expired.
     pub(crate) expires_at_s: u32,
     /// `locator` is the object's direct extent or its sequence handle; the caller installs any sequence block.
     pub(crate) locator: ExtentLocator,

@@ -664,12 +664,12 @@ fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
 }
 
 #[test]
-fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_writer_of_family_version_2_is_not()
+fn a_reader_of_the_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_writer_past_its_reads_is_not()
  {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
-    assert_eq!((versions.reads, versions.writes), ((0, 1), (0, 0)));
+    assert_eq!((versions.reads, versions.writes), ((0, 2), (0, 0)));
     let (form_0, writer) = checkpoint_builds(current);
     for (what, present, target, expected) in [
         ("this build over a build of form 0", form_0, current, Ok(())),
@@ -680,25 +680,25 @@ fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_writ
             Ok(()),
         ),
         (
-            "a writer of family version 2 over this build",
+            "a writer past the reads over this build",
             current,
             writer,
             Err(FormatRefusal::PresentReads(forms)),
         ),
         (
-            "a writer of family version 2 rolled back to this build",
+            "a writer past the reads rolled back to this build",
             writer,
             current,
             Err(FormatRefusal::TargetReads(forms)),
         ),
         (
-            "a writer of family version 2 over a build of form 0",
+            "a writer past the reads over a build of form 0",
             form_0,
             writer,
             Err(FormatRefusal::PresentReads(forms)),
         ),
         (
-            "a writer of family version 2 rolled back to a build of form 0",
+            "a writer past the reads rolled back to a build of form 0",
             writer,
             form_0,
             Err(FormatRefusal::TargetReads(forms)),
@@ -712,7 +712,7 @@ fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_writ
 fn a_peer_that_writes_family_version_1_is_admitted_beside_this_build_in_both_orders() {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
-    assert_eq!(current.versions(forms).reads, (0, 1));
+    assert_eq!(current.versions(forms).reads, (0, 2));
     let peer = Versions {
         reads: (0, 1),
         writes: (1, 1),
@@ -723,6 +723,126 @@ fn a_peer_that_writes_family_version_1_is_admitted_beside_this_build_in_both_ord
         ("the peer rolled back to this build", peer, current),
     ] {
         assert_eq!(compatible(&present, &target), Ok(()), "{what}");
+    }
+}
+
+fn dated_builds(reader: FormatSet) -> (FormatSet, FormatSet) {
+    let (unit, suffix) = (Family::CheckpointUnit, Family::SuffixRecord);
+    let landed_unit = Versions {
+        reads: (0, 1),
+        writes: (0, 0),
+    };
+    let written_unit = Versions {
+        reads: (0, 2),
+        writes: (2, 2),
+    };
+    let landed = with_row(reader, unit, landed_unit);
+    let writer = with_row(reader, unit, written_unit);
+    (
+        with_row(landed, suffix, Versions::both(1, 3)),
+        with_row(writer, suffix, Versions::both(1, 6)),
+    )
+}
+
+#[test]
+fn the_reader_of_the_dated_forms_is_admitted_beside_the_landed_build_and_beside_their_writer_which_the_landed_build_refuses()
+ {
+    let reader = FormatSet::current();
+    let (unit, suffix) = (Family::CheckpointUnit, Family::SuffixRecord);
+    let rows = |family| {
+        let versions = reader.versions(family);
+        (versions.reads, versions.writes)
+    };
+    assert_eq!(rows(unit), ((0, 2), (0, 0)));
+    assert_eq!(rows(suffix), ((1, 6), (1, 3)));
+    let (landed, writer) = dated_builds(reader);
+    let unit_alone = with_row(landed, unit, writer.versions(unit));
+    let suffix_alone = with_row(landed, suffix, writer.versions(suffix));
+    for (what, present, target, expected) in [
+        ("the reader over the landed build", landed, reader, Ok(())),
+        ("the reader rolled back", reader, landed, Ok(())),
+        ("the writer over the reader", reader, writer, Ok(())),
+        (
+            "the writer rolled back to the reader",
+            writer,
+            reader,
+            Ok(()),
+        ),
+        (
+            "the writer over the landed build",
+            landed,
+            writer,
+            Err(FormatRefusal::PresentReads(unit)),
+        ),
+        (
+            "the writer rolled back to the landed build",
+            writer,
+            landed,
+            Err(FormatRefusal::TargetReads(unit)),
+        ),
+        (
+            "a writer of form 2 alone over the landed build",
+            landed,
+            unit_alone,
+            Err(FormatRefusal::PresentReads(unit)),
+        ),
+        (
+            "a writer of the dated kinds alone over the landed build",
+            landed,
+            suffix_alone,
+            Err(FormatRefusal::PresentReads(suffix)),
+        ),
+        (
+            "a writer of the dated kinds alone rolled back to the landed build",
+            suffix_alone,
+            landed,
+            Err(FormatRefusal::TargetReads(suffix)),
+        ),
+    ] {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_rollout_onto_the_writer_of_the_dated_forms_and_its_rollback_are_admitted_beside_the_reader_and_refused_beside_the_landed_build()
+ {
+    let reader = FormatSet::current();
+    let (landed, writer) = dated_builds(reader);
+    let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
+    for (what, back, present, target, expected) in [
+        ("onto the reader", false, landed, reader, ok),
+        ("back from the reader", true, reader, landed, ok),
+        ("onto the writer over the reader", false, reader, writer, ok),
+        (
+            "back from the writer to the reader",
+            true,
+            writer,
+            reader,
+            ok,
+        ),
+        (
+            "onto the writer over the landed build",
+            false,
+            landed,
+            writer,
+            no,
+        ),
+        (
+            "back from the writer to the landed build",
+            true,
+            writer,
+            landed,
+            no,
+        ),
+    ] {
+        let outcome = sent(back, present, target);
+        assert_eq!(outcome.decisions, [expected], "{what}");
+        assert_eq!(
+            outcome.admitted.is_empty(),
+            expected == no,
+            "{what}: {:?}",
+            outcome.admitted
+        );
     }
 }
 
@@ -779,7 +899,7 @@ fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_
 }
 
 #[test]
-fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build_and_a_writer_of_family_version_2_is_refused()
+fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build_and_a_writer_past_its_reads_is_refused()
  {
     let current = FormatSet::current();
     let (form_0, writer) = checkpoint_builds(current);
@@ -788,28 +908,28 @@ fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build
         ("onto this build", false, form_0, current, ok),
         ("back from this build", true, current, form_0, ok),
         (
-            "onto a writer of family version 2 over a build of form 0",
+            "onto a writer past the reads over a build of form 0",
             false,
             form_0,
             writer,
             no,
         ),
         (
-            "back from a writer of family version 2 to a build of form 0",
+            "back from a writer past the reads to a build of form 0",
             true,
             writer,
             form_0,
             no,
         ),
         (
-            "onto a writer of family version 2 over this build",
+            "onto a writer past the reads over this build",
             false,
             current,
             writer,
             no,
         ),
         (
-            "back from a writer of family version 2 to this build",
+            "back from a writer past the reads to this build",
             true,
             writer,
             current,
@@ -872,6 +992,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::CheckpointUnit,
             one(crate::storage::CHECKPOINT_WRITTEN_FORM),
         ),
+        (Family::SuffixRecord, crate::storage::SUFFIX_WRITTEN_KINDS),
         (
             Family::Watermark,
             one(crate::storage::store::WATERMARK_FORMAT.into()),
@@ -899,6 +1020,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),
+            Family::SuffixRecord => crate::storage::SUFFIX_READ_KINDS,
             Family::Watermark => {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 (low.into(), high.into())

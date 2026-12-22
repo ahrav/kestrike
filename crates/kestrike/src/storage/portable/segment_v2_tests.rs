@@ -6,6 +6,7 @@ macro_rules! unit_test {
 
 use std::collections::VecDeque;
 
+use super::boot::{BootIdentity, BootWitness};
 use super::clock::{ClockScale, Reading, Trust, Untrusted};
 use super::expiry::NANOS_PER_SECOND;
 use super::plant::{Plant, plant};
@@ -1484,4 +1485,71 @@ fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_ga
             ),
         ]
     );
+}
+
+fn identity() -> BootIdentity {
+    BootIdentity::new(
+        "i-0123456789abcdef0",
+        "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_witness_holds_the_identity_the_device_s_marker_and_one_bracket_and_changes_no_reading() {
+    let mut plain = reader(SYNCED);
+    let before = plain.host_mut().clock_reads;
+    assert_eq!(plain.witness(), None, "a reader with no identity");
+    assert_eq!(plain.host_mut().clock_reads, before);
+    let mut reader = reader(SYNCED).identified(identity());
+    let segments = reader.host_mut().segment_reads;
+    let exact = (BOOT_OFFSET, BOOT_OFFSET);
+    assert_eq!(
+        reader.witness(),
+        BootWitness::new(identity(), MARKER, exact)
+    );
+    assert_eq!(reader.host_mut().segment_reads, segments);
+    assert_eq!(reader.read(), plain.read());
+    reader.host_mut().at(MONO + NANOS_PER_SECOND);
+    assert_eq!(
+        reader.witness(),
+        BootWitness::new(identity(), MARKER, exact)
+    );
+    let host = reader.host_mut();
+    host.clock_queue(ClockId::Monotonic, &[MONO, MONO + LIMIT]);
+    host.clock_queue(ClockId::Boottime, &[MONO + BOOT_OFFSET + LIMIT / 2]);
+    let jitter = (BOOT_OFFSET - LIMIT / 2, BOOT_OFFSET + LIMIT / 2);
+    assert_eq!(
+        reader.witness(),
+        BootWitness::new(identity(), MARKER, jitter)
+    );
+    reader.host_mut().marker = Some(MARKER + 1);
+    reader.host_mut().at(MONO);
+    assert_eq!(
+        reader.witness(),
+        BootWitness::new(identity(), MARKER + 1, exact)
+    );
+}
+
+#[test]
+fn a_witness_is_withheld_without_a_marker_or_a_bounded_bracket() {
+    let mut reader = reader(SYNCED).identified(identity());
+    assert!(reader.witness().is_some());
+    reader.host_mut().marker = None;
+    assert_eq!(reader.witness(), None, "no marker device");
+    reader.host_mut().marker = Some(MARKER);
+    let host = reader.host_mut();
+    host.clock_queue(ClockId::Monotonic, &[MONO, MONO + LIMIT + 1]);
+    host.clock_queue(ClockId::Boottime, &[MONO + BOOT_OFFSET]);
+    assert_eq!(reader.witness(), None, "a bracket wider than its limit");
+    let host = reader.host_mut();
+    host.clock_queue(ClockId::Monotonic, &[MONO, MONO]);
+    host.clock_queue(ClockId::Boottime, &[MONO - 1]);
+    assert_eq!(reader.witness(), None, "boot time below monotonic time");
+    let host = reader.host_mut();
+    host.clock_queue(ClockId::Monotonic, &[MONO, MONO - 1]);
+    host.clock_queue(ClockId::Boottime, &[MONO + BOOT_OFFSET]);
+    assert_eq!(reader.witness(), None, "a monotonic sample that steps back");
+    reader.host_mut().at(MONO);
+    assert!(reader.witness().is_some());
 }

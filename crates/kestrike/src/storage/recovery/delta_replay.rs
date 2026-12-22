@@ -31,6 +31,7 @@ use super::super::allocation::AllocationId;
 use super::super::device::BlockWrite;
 use super::super::geometry::DIRECT_UNITS;
 use super::super::portable::recovery::malformed;
+use super::super::portable::{BootStamp, Carried};
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::capture::CaptureEntry;
@@ -144,7 +145,7 @@ fn ranged(
             && extents.iter().all(inside)
             && last_fits(&pricer, last, entry.tail);
         let pair = (entry.deadline_ns, entry.lifetime_ms);
-        let unrestorable = pair != (0, 0) && malformed(pair);
+        let unrestorable = matches!(Carried::of(pair), Carried::Pair(_)) && malformed(pair);
         let class = [LoadCause::Limit, LoadCause::Saved][usize::from(unrestorable)];
         fits.then_some(()).ok_or(class)
     })
@@ -610,22 +611,39 @@ fn records(
             if let (Some(first), true) = (first.as_mut(), passed) {
                 first.damaged = true;
             }
-            for &part in decoded.iter().flatten() {
+            for (at, &part) in decoded.iter().flatten().enumerate() {
                 let record = match assembler.feed(part) {
                     Ok(Some(body)) => Record::decode(part.0.kind, &body),
                     Ok(None) => continue,
                     Err(_) => None,
                 };
+                // Recovery accepts a stamp only if its sole part comes first in the suffix's first block and `BootStamp::decode` validates it for `session`.
+                let record = record.filter(|record| match record {
+                    Record::Stamp(bytes) => {
+                        (lsn, at) == (suffix.start, 0)
+                            && matches!(BootStamp::decode(bytes, session), Ok(Some(_)))
+                    }
+                    _ => true,
+                });
                 let Some(record) = record else {
                     failed.get_or_insert((BlockHole::Content, false));
                     assembler.reset();
                     continue;
                 };
-                let (removed, inserted) = match record {
+                let (removed, mut inserted) = match record {
                     Record::Insert(entry) => (None, Some(entry)),
                     Record::Remove { identity, .. } => (Some(identity), None),
                     Record::Replace { old, new, .. } => (Some(old), Some(new)),
+                    Record::Stamp(_) => continue,
                 };
+                if let Some(entry) = inserted.as_mut().filter(|entry| entry.session != session)
+                    && matches!(
+                        Carried::of((entry.deadline_ns, entry.lifetime_ms)),
+                        Carried::Live(_)
+                    )
+                {
+                    entry.lifetime_ms = 0;
+                }
                 // FRONTIER: a record that decoded whole, one `Record::decode` returned, excludes its removed identity
                 // ahead of the reader's limits and session check of its insert, whatever that check finds.
                 #[cfg(test)]

@@ -254,7 +254,7 @@ fn stored(
     let rows = super::super::sim_tests::checkpoint_entries(storage, medium, (shard(), named));
     let inserts = landed.into_iter().filter_map(|record| match record {
         Record::Insert(entry) | Record::Replace { new: entry, .. } => Some(entry),
-        Record::Remove { .. } => None,
+        Record::Remove { .. } | Record::Stamp(_) => None,
     });
     let mut holding = (rows.into_iter().chain(inserts)).filter(|entry| entry.key == key(n));
     let entry = holding.next()?;

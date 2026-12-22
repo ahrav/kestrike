@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-the-dated-forms-are-read-and-a-live-second-restores-on-its-boot-chain",
+  "kind": "contract-change",
+  "changed": "The invariants of warm-activation-commits-allocation-before-fills, a-checkpoint-unit-that-passes-its-crc-but-fails-its-content-check-adds-no-row, recovery-corruption-classes-have-a-row-and-a-running-test and deploy-gate-admission-grading-and-halts: the slot decode reads checkpoint form 2, whose unit 0 holds a boot stamp and whose rows hold a live deadline second, the suffix replay reads record kinds 4 to 6, the dated INSERT, the dated REPLACE and a tenure's boot stamp, and the warm conversion restores an entry that carries a live second in place of a pair at that second where the boot rule admits its writer session and omits it otherwise. The stage refuses no load on the clock's verdict where the rule admits every writer session. Form 2 named by a data unit of a form-0 slot loads the slot cold, a unit 0 form above 2 is content damage, and the format table declares the checkpoint unit's reads of forms 0 to 2 with writes of form 0 and the suffix record's reads of kinds 1 to 6 with writes of kinds 1 to 3. convert of crates/kestrike/src/storage/volume/warm.rs, the item that row Recover of tla/Recovery.tla cites, takes the arm for a live second; the row's note states the claim that arm rests on, and the row's digest is recorded again with the pairing unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "warm-activation-commits-allocation-before-fills",
+    "reason": "Its invariant states the new contract: which load restores a live second, that every other load omits the entry, a later load of the writer's boot behind another boot's load among them, and that a load the rule covers is refused on no clock verdict of the stage. The other three records restate their clauses for form 2, for the unit-0 form bound and for the two rows of the format table."
+  }
+}

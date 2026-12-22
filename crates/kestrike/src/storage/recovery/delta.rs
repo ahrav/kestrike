@@ -24,6 +24,7 @@ use crate::net::ownership::Shard;
 use super::super::device::BlockWrite;
 use super::super::extent::ExtentLocator;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
+use super::super::portable::{BootStamp, Carried, STAMP_LEN};
 use super::super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordIdentity, encode_header,
     header_bytes, verify_header,
@@ -126,18 +127,26 @@ pub enum Record {
         cause: Cause,
         new: CaptureEntry,
     },
+    Stamp([u8; STAMP_LEN]),
 }
 
 const INSERT: u8 = 1;
 const REMOVE: u8 = 2;
 const REPLACE: u8 = 3;
+const DATED_INSERT: u8 = 4;
+const DATED_REPLACE: u8 = 5;
+const STAMP: u8 = 6;
+
+pub(crate) const READ_KINDS: (u32, u32) = (INSERT as u32, STAMP as u32);
+pub(crate) const WRITTEN_KINDS: (u32, u32) = (INSERT as u32, REPLACE as u32);
 
 /// The bytes of a REMOVE body.
 const REMOVE_LEN: usize = 57;
 /// The bytes of an INSERT body before its extents.
 pub(super) const INSERT_FIXED: usize = 72;
+const DATED_FIXED: usize = INSERT_FIXED + 4;
 /// The bytes of the widest body, a REPLACE of `EXTENT_LIMIT` extents.
-const BODY_LIMIT: usize = REMOVE_LEN + INSERT_FIXED + 8 * EXTENT_LIMIT as usize;
+const BODY_LIMIT: usize = REMOVE_LEN + DATED_FIXED + 8 * EXTENT_LIMIT as usize;
 
 /// A record's content as its writer holds it: the identity it excludes with the cause, the entry it installs, or
 /// both for a replacement. The appender writes a record from these borrowed halves, so the writer keeps its entry.
@@ -214,6 +223,10 @@ impl Record {
                 removed: Some((old, *cause)),
                 inserted: Some(new),
             },
+            Self::Stamp(_) => Change {
+                removed: None,
+                inserted: None,
+            },
         }
     }
 
@@ -231,13 +244,16 @@ impl Record {
     #[inline]
     pub fn decode(kind: u8, bytes: &[u8]) -> Option<Self> {
         match kind {
-            INSERT => entry(bytes).map(Self::Insert),
+            INSERT => entry(bytes, INSERT_FIXED).map(Self::Insert),
+            DATED_INSERT => entry(bytes, DATED_FIXED).map(Self::Insert),
             REMOVE => removal(bytes).map(|(identity, cause)| Self::Remove { identity, cause }),
-            REPLACE => {
+            REPLACE | DATED_REPLACE => {
+                let fixed = [INSERT_FIXED, DATED_FIXED][usize::from(kind == DATED_REPLACE)];
                 let (old, cause) = removal(bytes.get(..REMOVE_LEN)?)?;
-                let new = entry(&bytes[REMOVE_LEN..])?;
+                let new = entry(&bytes[REMOVE_LEN..], fixed)?;
                 Some(Self::Replace { old, cause, new })
             }
+            STAMP => bytes.try_into().ok().map(Self::Stamp),
             _ => None,
         }
     }
@@ -272,17 +288,23 @@ fn removal(bytes: &[u8]) -> Option<(Identity, Cause)> {
     (bytes.len() == REMOVE_LEN).then(|| (identity(bytes), cause))
 }
 
-fn entry(bytes: &[u8]) -> Option<CaptureEntry> {
-    let count = usize::from(u16_at(bytes.get(..INSERT_FIXED)?, 70));
-    let identity = (bytes.len() == INSERT_FIXED + 8 * count).then(|| identity(bytes))?;
-    let words = bytes[INSERT_FIXED..].as_chunks::<8>().0;
+fn entry(bytes: &[u8], fixed: usize) -> Option<CaptureEntry> {
+    let count = usize::from(u16_at(bytes.get(..fixed)?, 70));
+    let identity = (bytes.len() == fixed + 8 * count).then(|| identity(bytes))?;
+    let words = bytes[fixed..].as_chunks::<8>().0;
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let live_s = match fixed {
+        DATED_FIXED => u32_at(INSERT_FIXED),
+        _ => 0,
+    };
+    let (deadline_ns, lifetime_ms) = Carried::stored((u64_at(bytes, 56), u32_at(64)), live_s);
     let entry = CaptureEntry {
         key: identity.key,
         allocation: identity.allocation,
         session: identity.session,
         version: identity.version,
-        deadline_ns: u64_at(bytes, 56),
-        lifetime_ms: u32::from_le_bytes(bytes[64..68].try_into().unwrap()),
+        deadline_ns,
+        lifetime_ms,
         tail: u16_at(bytes, 68),
         extents: words.iter().map(|word| u64::from_le_bytes(*word)).collect(),
     };
@@ -681,6 +703,23 @@ pub fn verifies(
     chunk && (write == BlockWrite::Atomic || sector::stamped(bytes, expected.write()))
 }
 
+/// A `STAMP` record qualifies only if its sole part comes first in `block`. Callers see any changes [`open`] makes to `unit`, even when `stamp` returns `None`.
+pub(crate) fn stamp(
+    crc: Crc32c,
+    write: BlockWrite,
+    block: Block,
+    reader: u64,
+    unit: &mut [u8; UNIT_LEN],
+) -> Option<BootStamp> {
+    let parts = open(crc, write, block, reader, &mut unit[..], Vec::new()).ok()?;
+    let (head, body) = parts.first()?;
+    if (head.kind, head.index, head.count) != (STAMP, 0, 1) {
+        return None;
+    }
+    let bytes: &[u8; STAMP_LEN] = (*body).try_into().ok()?;
+    BootStamp::decode(bytes, block.session).ok().flatten()
+}
+
 fn parts_of<'a>(payload: &'a [u8], mut parts: Decoded<'a>) -> Result<Decoded<'a>, BlockHole> {
     let total = usize::from(u16_at(payload, 8));
     parts.clear();
@@ -692,7 +731,7 @@ fn parts_of<'a>(payload: &'a [u8], mut parts: Decoded<'a>) -> Result<Decoded<'a>
         let (kind, len) = (raw[0], usize::from(u16_at(raw, 2)));
         let (seq, index, count) = (u64_at(raw, 4), u16_at(raw, 12), u16_at(raw, 14));
         let body = slice(at + PART_HEADER, len)?;
-        let framed = raw[1] == 0 && (INSERT..=REPLACE).contains(&kind) && index < count && len != 0;
+        let framed = raw[1] == 0 && (INSERT..=STAMP).contains(&kind) && index < count && len != 0;
         // A block's first part may continue the record of the block before it; every later record opens at index 0.
         let continues = match parts.last() {
             Some((last, _)) => index == 0 && last.seq.checked_add(1) == Some(seq),

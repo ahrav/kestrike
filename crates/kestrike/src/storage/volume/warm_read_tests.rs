@@ -70,7 +70,7 @@ fn layout(slot_units: u32) -> Layout {
 /// A tenure's media: `count` published objects, their entries captured and written as checkpoint 9 into the slot the
 /// tenure's possibly-named set reserved, through the tenure's own unit commands; the writer's session and its free and
 /// placeable units.
-fn checkpointed(
+pub(super) fn checkpointed(
     count: u8,
 ) -> (
     Media,
@@ -165,7 +165,12 @@ fn checkpointed_on(
 }
 
 /// The shard record naming `named` at `cut` with `ancestry`, under the test shard at the fixture generation.
-fn manifest(named: NamedCheckpoint, cut: u64, ancestry: &[Suffix], generation: u64) -> ShardRecord {
+pub(super) fn manifest(
+    named: NamedCheckpoint,
+    cut: u64,
+    ancestry: &[Suffix],
+    generation: u64,
+) -> ShardRecord {
     ShardRecord {
         generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
         checkpoint: Some(named),
@@ -301,7 +306,7 @@ fn device_reads(control: &SimControl) -> Vec<(u64, u32)> {
 /// begins its warm read in the same metadata step. A body then sees the read as a warm attach's first slot read. An
 /// attach that leaves its initializing states first, or reaches no second probe within the polls, goes to the body
 /// as it stands, whose assertions judge it.
-fn to_the_root_gate(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
+pub(super) fn to_the_root_gate(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     for _ in 0..64 {
         control.tick(64);
         if root_reads(control).len() == 2 || !volume.readiness().initializing() {
@@ -312,7 +317,7 @@ fn to_the_root_gate(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
 }
 
 /// Ticks `volume` through its warm read and install, at most 128 ticks.
-fn load(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
+pub(super) fn load(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     for _ in 0..128 {
         if !volume.readiness().initializing() {
             return;
@@ -1457,7 +1462,12 @@ fn block_start(layout: &Layout, lsn: u64) -> usize {
 }
 
 /// Writes `units` as the suffix blocks from LSN `first` of `layout`'s delta region into `store`.
-fn plant_suffix(store: &Media, layout: &Layout, first: u64, units: &[Box<[u8; UNIT_LEN]>]) {
+pub(super) fn plant_suffix(
+    store: &Media,
+    layout: &Layout,
+    first: u64,
+    units: &[Box<[u8; UNIT_LEN]>],
+) {
     for (lsn, unit) in (first..).zip(units) {
         let prefix = block_start(layout, lsn);
         store.borrow_mut()[prefix..prefix + IO_UNIT].copy_from_slice(&unit[..]);
@@ -1467,7 +1477,7 @@ fn plant_suffix(store: &Media, layout: &Layout, first: u64, units: &[Box<[u8; UN
 /// A maker of suffix inserts over a checkpoint of `entries`: its insert takes the caller's `key(n)`, the next slot
 /// no entry holds, at incarnation 1, and the next payload unit past the end of every entry's extents. For distinct
 /// `n` whose keys no entry holds, no entry and no other insert of the maker shares its key, slot or unit.
-fn inserting(entries: &[CaptureEntry]) -> impl FnMut(u8) -> Record + '_ {
+pub(super) fn inserting(entries: &[CaptureEntry]) -> impl FnMut(u8) -> Record + '_ {
     let taken = |bits: &u64| {
         let extent = super::ExtentLocator::from_bits(*bits);
         extent.start_unit() + u64::from(extent.len_units())
@@ -7660,7 +7670,7 @@ const CASES: [Case; 26] = [
         row: "unit-0-counts",
         mark: Mark::Planted(Walk {
             touched: Touched::Units(&[0]),
-            apply: |written, _| written.plant(0, |payload, _, _| payload[20] = 2),
+            apply: |written, _| written.plant(0, |payload, _, _| payload[20] = 3),
             shows: (STALE, [0, 0, 52, 52], Form::Drop),
             class: |shown| shown.warm.first_damage == Some(UnitDamage::Content { unit: 0 }),
         }),

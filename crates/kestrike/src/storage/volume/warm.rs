@@ -131,7 +131,9 @@ use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::owner::{Pool, Storage};
 use super::super::portable::recovery::{Recovery, Withheld};
-use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
+use super::super::portable::{
+    BootRule, Carried, ClockContract, ClockReason, PortableExpiry, Reading,
+};
 use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
@@ -372,6 +374,7 @@ pub(super) struct Convert {
     max_units: u64,
     /// The tenure's session, which must admit every restored record.
     writer: u64,
+    boot: BootRule,
 }
 
 /// One restored entry as its install and the collision check read it: its slot, its local deadline in deadline
@@ -396,16 +399,14 @@ impl Placed {
 
     /// The binding of `entry`, the entry this place names.
     fn restored(&self, entry: &Loaded) -> Restored {
+        let expiry: PortableExpiry = Carried::of((entry.deadline_ns, entry.lifetime_ms)).pair();
         Restored {
             id: AllocationId::of_record_tag(entry.identity.allocation),
             session: entry.identity.session,
             version: entry.identity.version,
             key: entry.identity.key,
             fingerprint: entry.print,
-            expiry: PortableExpiry {
-                deadline_ns: entry.deadline_ns,
-                lifetime_ms: entry.lifetime_ms,
-            },
+            expiry,
             expires_at_s: self.expires_at_s,
             locator: self.locator,
             tail: entry.tail,
@@ -520,13 +521,21 @@ pub(super) fn convert(job: Convert) -> Converted {
             // entry. `retained` returns `Expired` only if every later load omits the entry or keeps it expired, so a
             // later fill can reuse the units either omission frees.
             let pair = (entry.deadline_ns, entry.lifetime_ms);
-            if live_only(pair) {
+            let carried = Carried::of(pair);
+            let live = match carried {
+                Carried::Live(live_s) if job.boot.restores(named.session) => Some(live_s),
+                _ => None,
+            };
+            if live.is_none() && live_only(carried) {
                 out.omitted += 1;
                 continue;
             }
-            let deadline = recovery.retained(pair);
+            let deadline = match live {
+                Some(live_s) => Ok(live_s),
+                None => recovery.retained(pair),
+            };
             #[cfg(test)]
-            let deadline = match RETAIN_ABSENT.with(std::cell::Cell::get) && absent(pair) {
+            let deadline = match RETAIN_ABSENT.with(std::cell::Cell::get) && absent(carried) {
                 true => Ok(u32::MAX - 1),
                 false => deadline,
             };
@@ -604,22 +613,18 @@ pub(super) fn convert(job: Convert) -> Converted {
     out
 }
 
-/// Whether `pair` is [`PortableExpiry::ABSENT`], the pair of a binding published with no portable deadline, which
-/// stays live-only: no load can honor its deadline, so every load omits its entry.
-fn live_only(pair: (u64, u32)) -> bool {
+fn live_only(carried: Carried) -> bool {
     #[cfg(test)]
     if REFUSE_ABSENT.with(std::cell::Cell::get) || RETAIN_ABSENT.with(std::cell::Cell::get) {
         return false;
     }
-    absent(pair)
+    matches!(carried, Carried::Live(_) | Carried::Neither)
 }
 
-/// Whether `pair` is [`PortableExpiry::ABSENT`].
-fn absent((deadline_ns, lifetime_ms): (u64, u32)) -> bool {
-    PortableExpiry {
-        deadline_ns,
-        lifetime_ms,
-    } == PortableExpiry::ABSENT
+/// Whether `carried` is [`PortableExpiry::ABSENT`].
+#[cfg(test)]
+fn absent(carried: Carried) -> bool {
+    carried == Carried::Neither
 }
 
 /// A destination's publication pairs, each restored entry's `(fingerprint, allocation)`, in publication order.
@@ -1284,10 +1289,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let fits = warm_bytes(&load, payload_units, (lanes, &routing.1), &coverage)
             .is_some_and(|bytes| self.budget.charge(bytes).is_ok());
         let refused = refused.or((!fits).then_some((LoadRefusal::Memory, None)));
+        let own = self.authority.session().get();
+        let asks = !self
+            .clock
+            .boot_rule(own, &load.writers)
+            .covers(&load.writers);
         let sample = self.recovery_sample();
         let clock = Recovery::new(&contracts, &self.storage.clock, &sample.1, sample.0).verdict();
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
-        let refused = refused.or(clock.is_err().then_some(clocked));
+        let refused = refused.or((asks && clock.is_err()).then_some(clocked));
         if let Some((refusal, cause)) = refused {
             let reason = match (cause, clock) {
                 (Some(LoadCause::Clock), Err(withheld)) => ClockReason::of(withheld, &sample.1),
@@ -1630,6 +1640,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn dispatch_conversions(&mut self) {
         let (record, max_units, local) = (self.storage.record, self.max_units, self.storage.clock);
         let writer = self.authority.session().get();
+        let boot = self.clock.rule;
         let (Some(warm), Some(helpers)) =
             (self.metadata.warm.as_mut(), self.metadata.helpers.as_mut())
         else {
@@ -1660,6 +1671,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 record,
                 max_units: u64::from(max_units),
                 writer,
+                boot,
             };
             warm.converting +=
                 usize::from(helpers.dispatch(Charge::default(), Job::Restore(Box::new(job))));
@@ -2057,6 +2069,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 }
 
+#[cfg(test)]
+#[path = "warm_boot_tests.rs"]
+mod boot_tests;
 #[cfg(any(test, feature = "measure"))]
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;

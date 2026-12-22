@@ -1406,7 +1406,7 @@ fn a_decode_refuses_the_terminals_of_another_decode() {
     overlapping[1].extents = overlapping[0].extents.clone();
     let ours = encode(Crc32c::detect(), checkpoint(5), &overlapping, u32::MAX).unwrap();
     let theirs = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
-    let other = Fed::new(theirs.len(), 4);
+    let mut other = Fed::new(theirs.len(), 4);
     let mut stray = Vec::new();
     for (at, unit) in theirs.iter().enumerate() {
         stray.push(run(other.decode.window(at as u32, 1, unit.to_vec())));
@@ -1948,7 +1948,7 @@ fn a_window_opening_an_oversized_entry_reserves_at_most_the_extent_limit() {
         .map(|at| ExtentLocator::new(8 * at, 1).unwrap().bits())
         .collect();
     let units = encode(Crc32c::detect(), checkpoint(5), &[long], u32::MAX).unwrap();
-    let fed = Fed::new(units.len(), 1);
+    let mut fed = Fed::new(units.len(), 1);
     let live = crate::instrument::live_bytes();
     let done = run(fed.decode.window(1, 1, units[1].to_vec()));
     let held = crate::instrument::live_bytes().wrapping_sub(live);
@@ -1980,7 +1980,7 @@ fn the_destination_furthest_behind_runs_first() {
 #[test]
 fn a_window_job_keeps_no_spare_capacity_of_its_buffer() {
     let units = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
-    let fed = Fed::new(units.len(), 4);
+    let mut fed = Fed::new(units.len(), 4);
     let live = crate::instrument::live_bytes();
     let mut bytes = Vec::with_capacity(1 << 20);
     bytes.extend_from_slice(&units[1][..]);
@@ -2837,7 +2837,7 @@ fn a_resealed_unit_with_an_intact_payload_adds_its_rows() {
 
 #[test]
 fn a_unit_with_a_nonzero_byte_at_4_of_its_payload_adds_no_row() {
-    for form in 2..=u8::MAX {
+    for form in 3..=u8::MAX {
         let units = resealed(|payload| payload[4] = form);
         assert_adds_no_row(&units, &format!("payload[4] = {form}"));
     }
@@ -2873,7 +2873,7 @@ fn a_data_unit_naming_form_1_in_a_form_0_slot_that_fails_its_checks_loads_the_sl
 #[test]
 fn a_unit_with_a_nonzero_byte_anywhere_in_4_to_8_of_its_payload_adds_no_row() {
     for at in 4..8 {
-        for bit in (0..8).filter(|&bit| (at, bit) != (4, 0)) {
+        for bit in (0..8).filter(|&bit| at != 4 || bit > 1) {
             let units = resealed(|payload| payload[at] = 1 << bit);
             assert_adds_no_row(&units, &format!("payload[{at}] = 1 << {bit}"));
         }

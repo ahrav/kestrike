@@ -42,6 +42,8 @@ struct Script {
     last: Option<Reading>,
     observer: Option<Observer>,
     observed: Vec<usize>,
+    #[cfg(test)]
+    boot: Option<super::boot::BootWitness>,
 }
 
 /// The shared handle to a [`ScriptedClock`]'s script.
@@ -79,6 +81,11 @@ impl ClockScript {
     #[cfg(test)]
     pub(crate) fn observed(&self) -> Vec<usize> {
         self.0.lock().unwrap().observed.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn boot(&self, witness: Option<super::boot::BootWitness>) {
+        self.0.lock().unwrap().boot = witness;
     }
 }
 
@@ -133,6 +140,11 @@ impl PhysicalClock for ScriptedClock {
         script
             .last
             .unwrap_or(Reading::untrusted(Untrusted::NoSnapshot))
+    }
+
+    #[cfg(test)]
+    fn boot_witness(&mut self) -> Option<super::boot::BootWitness> {
+        self.0.0.lock().unwrap().boot
     }
 }
 

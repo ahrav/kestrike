@@ -408,7 +408,7 @@ fn a_block_whose_parts_do_not_chain_or_hold_a_malformed_body_is_a_hole() {
     };
     for (unit, case) in [
         (patch(&one, 11, &[1]), "a nonzero pad byte"),
-        (patch(&one, 10, &[4]), "a kind past REPLACE"),
+        (patch(&one, 10, &[7]), "a kind past the stamp"),
         (
             patch(&one, 22, &1u16.to_le_bytes()),
             "an index at its count",

@@ -2337,7 +2337,7 @@ fn an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit() {
     }
     let cases: [(Planted, LoadRefusal); 8] = [
         (|entry, _| entry.lifetime_ms = 0, LoadRefusal::Unrestorable),
-        (|entry, _| entry.deadline_ns = 0, LoadRefusal::Unrestorable),
+        (|entry, _| entry.deadline_ns = 1, LoadRefusal::Unrestorable),
         (
             |entry, _| entry.extents.push(entry.extents[0]),
             LoadRefusal::Unrestorable,
@@ -3080,6 +3080,7 @@ fn measured(
         record: storage.record,
         max_units: u64::from(volume.max_units),
         writer: volume.authority.session().get(),
+        boot: crate::storage::portable::BootRule::NONE,
     };
     let routing = (index.hasher.clone(), index.geometry.clone());
     let groups = super::groups_of(&index.geometry);
@@ -3595,6 +3596,7 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
                 record: storage.record,
                 max_units: u64::from(volume.max_units),
                 writer: volume.authority.session().get(),
+                boot: crate::storage::portable::BootRule::NONE,
             }));
         }
         let (_, collided) = super::destination_pairs(&converted, (&routing, &groups), 0);
@@ -4890,7 +4892,7 @@ fn each_refusal_of_the_conversion_records_its_cause_and_the_reason_prints_it() {
             Some(Saved),
         ),
         (
-            |entry, _| entry.deadline_ns = 0,
+            |entry, _| entry.deadline_ns = 1,
             LoadRefusal::Unrestorable,
             Some(Saved),
         ),

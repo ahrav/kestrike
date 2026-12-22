@@ -25,9 +25,9 @@
 //!
 //! Payload offsets start after the record header, and behind the sector tags they count into the payload as
 //! [`sector::gather`] joins it. The decoder selects each unit's layout from that unit's form field:
-//! 0 for the rows below, 1 for the compact form. A unit of a form above 1 fails its content check.
+//! Form 0 selects the row layout; form 1 selects the compact layout.
 //!
-//! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, `20..24` form, then zeros.
+//! - Unit 0 stores the row count at `0..8`, entry count at `8..16`, unit count at `16..20`, and form at `20..24`. Forms 0 and 1 use zero padding from byte 24 onward.
 //! - A later unit: `0..4` its row count, `4` its form, `5` its mask, `6..8` zero, then from byte 8 its stated
 //!   fields and rows, followed by zero padding. Form 0 uses a zero mask and starts its rows at byte 8.
 //! - A row of form 0: `0..32` entry key, `32..40` allocation, `40..48` session, `48..56` cache version, `56..64`
@@ -48,13 +48,11 @@
 //!
 //! The estimate charges `UNIT_ENTRIES` rows per named data unit before the decoder reads any unit.
 //!
-//! Deadline and lifetime keep their written bytes in either form.
-//!
 //! Every multibyte field is little-endian, as in the record header, except the shard inside [`key`], which is
 //! big-endian.
 
 use crate::failover::records::{
-    ENTRY_BYTES, Layout, Suffix, UNIT_ENTRIES, UNIT_OVERHEAD, slot_units,
+    ENTRY_BYTES, Layout, MAX_CHAIN, Suffix, UNIT_ENTRIES, UNIT_OVERHEAD, slot_units,
 };
 use crate::index::{Key, KeyHasher, LANES, reduce};
 use crate::net::ownership::Shard;
@@ -67,6 +65,7 @@ use super::super::allocation::AllocationId;
 use super::super::device::BlockWrite;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::ledger::EngineBudget;
+use super::super::portable::{BootStamp, Carried, STAMP_LEN, Writers};
 use super::super::prefetch::hint;
 use super::super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
@@ -74,7 +73,7 @@ use super::super::record::{
     verify_header,
 };
 use super::capture::CaptureEntry;
-use super::delta::{Identity, identity_of};
+use super::delta::{Block, Identity, identity_of, stamp as suffix_stamp};
 use super::delta_replay::{Fate, Patch, Seek, SuffixReport, lsns, patch};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
@@ -169,6 +168,7 @@ enum Form {
     Rows = 0,
     /// Form 1: a data unit states the fields its mask names once, and each row holds the others.
     Compact = 1,
+    Dated = 2,
 }
 
 impl Form {
@@ -176,6 +176,7 @@ impl Form {
         match word {
             0 => Some(Self::Rows),
             1 => Some(Self::Compact),
+            2 => Some(Self::Dated),
             _ => None,
         }
     }
@@ -183,7 +184,7 @@ impl Form {
     /// The fewest and the most rows a data unit of this form holds when it precedes the last unit.
     const fn rows(self, write: BlockWrite) -> (usize, usize) {
         match self {
-            Self::Rows => (ROWS, ROWS),
+            Self::Rows | Self::Dated => (ROWS, ROWS),
             Self::Compact => (least(write), most(write)),
         }
     }
@@ -192,8 +193,15 @@ impl Form {
     /// compact unit holding two or more of them stores each extent index in its row.
     const fn run(self, write: BlockWrite) -> usize {
         match self {
-            Self::Rows => ROWS,
+            Self::Rows | Self::Dated => ROWS,
             Self::Compact => capacity(write, FIELD_MASK & !INDEX_BIT),
+        }
+    }
+
+    const fn layout(self) -> usize {
+        match self {
+            Self::Rows | Self::Dated => 0,
+            Self::Compact => 1,
         }
     }
 }
@@ -230,7 +238,7 @@ pub(crate) const WRITTEN_FORM: u32 = Form::Rows as u32;
 pub(crate) const LEAST_READ_FORM: u32 = Form::Rows as u32;
 
 /// The decoder accepts form codes in `0..=READ_FORM`.
-pub(crate) const READ_FORM: u32 = Form::Compact as u32;
+pub(crate) const READ_FORM: u32 = Form::Dated as u32;
 
 /// The widths of the fields a compact data unit can state once, in mask-bit order: session, cache version, deadline,
 /// lifetime, tail, the extent's index and the entry's extent count.
@@ -895,15 +903,39 @@ impl Row {
     fn slot(&self) -> usize {
         AllocationId::of_record_tag(self.allocation).slot_index()
     }
+
+    fn undated(mut self) -> Self {
+        let pair = (self.deadline_ns, self.lifetime_ms);
+        (self.deadline_ns, self.lifetime_ms) = Carried::stored(pair, 0);
+        self
+    }
 }
 
 fn row(bytes: &[u8; ROW_LEN]) -> Option<Row> {
     let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-    let u16_at = |at: usize| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
     // Bytes `74..80` are the word at 72 above its low 16 bits, which hold the extent count.
     if u64_at(72) >> 16 != 0 || u64_at(88) != 0 {
         return None;
     }
+    fields_of(bytes, Form::Rows)
+}
+
+/// `Form::Dated` requires zero in bytes `74..76` and supplies bytes `76..80` to [`Carried::stored`] as a little-endian `u32`.
+fn dated_row(bytes: &[u8; ROW_LEN]) -> Option<Row> {
+    let word = u64::from_le_bytes(bytes[72..80].try_into().unwrap());
+    let after = u64::from_le_bytes(bytes[88..96].try_into().unwrap());
+    if word >> 16 & 0xFFFF != 0 || after != 0 {
+        return None;
+    }
+    let mut row = fields_of(bytes, Form::Dated)?;
+    let pair = (row.deadline_ns, row.lifetime_ms);
+    (row.deadline_ns, row.lifetime_ms) = Carried::stored(pair, (word >> 32) as u32);
+    Some(row)
+}
+
+fn fields_of(bytes: &[u8; ROW_LEN], form: Form) -> Option<Row> {
+    let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let u16_at = |at: usize| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
     let (index, count) = (u16_at(70), u16_at(72));
     (count > 0 && index < count).then(|| Row {
         key: bytes[..32].try_into().unwrap(),
@@ -918,7 +950,7 @@ fn row(bytes: &[u8; ROW_LEN]) -> Option<Row> {
         extent: u64_at(80),
         print: 0,
         dest: 0,
-        form: Form::Rows,
+        form,
     })
 }
 
@@ -950,20 +982,23 @@ fn compact_row(bytes: &[u8], mask: u8, shared: &Shared) -> Option<Row> {
     // Each field read from its width's bytes fits its type.
     let [session, version, deadline_ns, lifetime, tail, index, count] = fields;
     let (index, count) = (index as u16, count as u16);
-    (count > 0 && index < count).then(|| Row {
-        key: bytes[..32].try_into().unwrap(),
-        allocation: u64_at(32),
-        session,
-        version,
-        deadline_ns,
-        lifetime_ms: lifetime as u32,
-        tail: tail as u16,
-        index,
-        count,
-        extent: u64_at(40),
-        print: 0,
-        dest: 0,
-        form: Form::Compact,
+    (count > 0 && index < count).then(|| {
+        Row {
+            key: bytes[..32].try_into().unwrap(),
+            allocation: u64_at(32),
+            session,
+            version,
+            deadline_ns,
+            lifetime_ms: lifetime as u32,
+            tail: tail as u16,
+            index,
+            count,
+            extent: u64_at(40),
+            print: 0,
+            dest: 0,
+            form: Form::Compact,
+        }
+        .undated()
     })
 }
 
@@ -1013,6 +1048,34 @@ fn keep_rows(
         count += 1;
     }
     count
+}
+
+/// `decode_rows` returns `true` exactly when all `filled` rows decode, including those outside `keep`. On the first malformed row, `rows` retains the appended rows from `keep` that precede it.
+fn decode_rows(
+    write: BlockWrite,
+    packed: &[u8],
+    filled: usize,
+    keep: std::ops::Range<usize>,
+    rows: &mut Vec<Row>,
+    decode: impl Fn(&[u8; ROW_LEN]) -> Option<Row> + Copy,
+) -> bool {
+    let (from, stride) = (rows.len(), row_stride(write));
+    let widened = |packed: &[u8]| {
+        let mut whole = [0; ROW_LEN];
+        whole[..stride].copy_from_slice(packed);
+        decode(&whole)
+    };
+    match (write, keep.start == 0 && filled <= keep.end) {
+        (BlockWrite::Atomic, true) => {
+            rows.extend(packed.as_chunks::<ROW_LEN>().0.iter().map_while(decode));
+            rows.len() - from == filled
+        }
+        (_, true) => {
+            rows.extend(packed.chunks_exact(stride).map_while(widened));
+            rows.len() - from == filled
+        }
+        (_, false) => keep_rows(packed.chunks_exact(stride).map(widened), keep, rows) == filled,
+    }
 }
 
 /// The damage of one unit of a slot, or of the slot's counts.
@@ -1081,6 +1144,11 @@ pub struct Loaded {
     pub extents: u16,
     pub print: u64,
 }
+
+const _: () = assert!(
+    size_of::<Loaded>() == 80,
+    "the slot estimate charges 80 bytes for each loaded entry"
+);
 
 impl Loaded {
     /// `entry`, of at most `u16::MAX` extents, with its key's routing fingerprint `print`.
@@ -1272,6 +1340,7 @@ pub struct SlotLoad {
     /// The replay's patch, which the load holds until it is dropped: finishing a load then releases no large
     /// allocation while the helpers release the seals' buffers.
     patch: Arc<Patch>,
+    pub(crate) writers: Writers,
 }
 
 impl SlotLoad {
@@ -1289,6 +1358,7 @@ impl SlotLoad {
             slot_withheld: 0,
             slot_found: 0,
             patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
+            writers: Writers::default(),
         }
     }
 
@@ -1787,8 +1857,8 @@ struct Tally {
     damaged: bool,
     slot: bool,
     total: u64,
-    /// `forms` holds the lowest recorded unit for each `Form`.
-    forms: [Option<u32>; 2],
+    /// `forms` uses zero for an unseen `Form` and `unit.saturating_add(1)` for its first observation. Merging observations keeps the smallest nonzero encoding per `Form`.
+    forms: [u32; 3],
     /// A compact data unit passed every check of its form.
     compact: bool,
     top: Option<u32>,
@@ -1809,7 +1879,10 @@ impl Tally {
         self.slot |= later.slot;
         self.total = self.total.saturating_add(later.total);
         for (held, later) in self.forms.iter_mut().zip(later.forms) {
-            *held = held.or(later);
+            *held = match (*held, later) {
+                (0, unit) | (unit, 0) => unit,
+                (held, later) => held.min(later),
+            };
         }
         self.compact |= later.compact;
         self.top = later.top.or(self.top);
@@ -1817,11 +1890,14 @@ impl Tally {
 
     /// Units arrive in ascending order, so the first unit recorded for each `Form` is the lowest.
     fn form(&mut self, form: Form, unit: u32) {
-        self.forms[form as usize].get_or_insert(unit);
+        let held = &mut self.forms[form as usize];
+        if *held == 0 {
+            *held = unit.saturating_add(1);
+        }
     }
 
     fn has_compact(&self) -> bool {
-        self.forms[Form::Compact as usize].is_some()
+        self.forms[Form::Compact as usize] != 0
     }
 
     /// `past` compares the combined row count with `charged` when the tally includes `Form::Compact`.
@@ -1835,10 +1911,9 @@ impl Tally {
 
     /// The lowest decoded unit whose form differs from the lowest decoded unit's, when units of both forms decoded.
     fn mixed(&self) -> Option<u32> {
-        let [Some(rows), Some(compact)] = self.forms else {
-            return None;
-        };
-        Some(rows.max(compact))
+        let mut lowest = self.forms.map(|held| held.checked_sub(1));
+        lowest.sort_unstable_by_key(|unit| unit.unwrap_or(u32::MAX));
+        lowest[1]
     }
 }
 
@@ -2306,6 +2381,58 @@ pub struct SlotDecode {
     rest: Option<Rest>,
     stitched: usize,
     parts: Vec<usize>,
+    stamps: Stamps,
+}
+
+#[derive(Debug)]
+struct Stamps {
+    checkpoint: (u64, Option<BootStamp>),
+    /// Each row holds a replayed suffix's session, `suffix.start` when the replay range starts there, and any boot stamp read from that block.
+    suffixes: [(u64, Option<u64>, Option<BootStamp>); MAX_CHAIN],
+    len: usize,
+    past: bool,
+}
+
+impl Stamps {
+    fn of(checkpoint: u64, (prefix, cut, ancestry): (&Layout, u64, &[Suffix])) -> Self {
+        let mut stamps = Self {
+            checkpoint: (checkpoint, None),
+            suffixes: [(0, None, None); MAX_CHAIN],
+            len: 0,
+            past: false,
+        };
+        for suffix in ancestry {
+            let range = lsns(suffix, cut, prefix);
+            if range.is_empty() {
+                continue;
+            }
+            let first = (range.start == suffix.start).then_some(suffix.start);
+            match stamps.suffixes.get_mut(stamps.len) {
+                Some(row) => {
+                    *row = (suffix.session, first, None);
+                    stamps.len += 1;
+                }
+                None => stamps.past = true,
+            }
+        }
+        stamps
+    }
+
+    fn writers(&self) -> Writers {
+        let mut writers = Writers::default();
+        writers.note(self.checkpoint.0, self.checkpoint.1);
+        for &(session, first, stamp) in &self.suffixes[..self.len] {
+            match first {
+                Some(_) => writers.note(session, stamp),
+                None if session != self.checkpoint.0 => writers.note(session, None),
+                None => {}
+            }
+        }
+        if self.past {
+            writers.void();
+        }
+        writers
+    }
 }
 
 /// `Rest` represents the rows beyond a stitched window's `room`.
@@ -2400,6 +2527,7 @@ impl SlotDecode {
             rest: None,
             stitched: 0,
             parts: Vec::new(),
+            stamps: Stamps::of(checkpoint.session, (&prefix, cut, ancestry)),
         })
     }
 
@@ -2505,10 +2633,24 @@ impl SlotDecode {
         state.sum()
     }
 
+    fn unit_0(&mut self, bytes: &[u8]) {
+        self.stamps.checkpoint.1 = bytes
+            .get(..UNIT_LEN)
+            .and_then(|unit| self.context.stamp(unit));
+    }
+
     /// The decode job of units `[first, first + count)`, clipped to the named units, from `bytes`, the whole units a
     /// read returned in a buffer the job takes; the units past them count as unread. The job classifies its entries
     /// under the patch once the replay landed.
-    pub(in crate::storage) fn window(&self, first: u32, count: u32, mut bytes: Vec<u8>) -> Work {
+    pub(in crate::storage) fn window(
+        &mut self,
+        first: u32,
+        count: u32,
+        mut bytes: Vec<u8>,
+    ) -> Work {
+        if first == 0 {
+            self.unit_0(&bytes);
+        }
         let count = count.min(self.context.named.saturating_sub(first));
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
@@ -2528,6 +2670,26 @@ impl SlotDecode {
     pub(in crate::storage) fn blocks(&mut self, lsn: u64, count: u64, mut bytes: Vec<u8>) {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
+        let context = &self.context;
+        for (session, first, stamp) in &mut self.stamps.suffixes[..self.stamps.len] {
+            let held = first
+                .and_then(|first| first.checked_sub(lsn))
+                .and_then(|at| usize::try_from(at).ok())
+                .and_then(|at| {
+                    bytes
+                        .get(at.checked_mul(UNIT_LEN)?..)?
+                        .first_chunk::<UNIT_LEN>()
+                });
+            if let (Some(first), Some(held)) = (*first, held) {
+                let block = Block {
+                    shard: context.checkpoint.shard,
+                    session: *session,
+                    lsn: first,
+                };
+                let mut unit = *held;
+                *stamp = suffix_stamp(context.crc, context.write, block, context.reader, &mut unit);
+            }
+        }
         if let Some(replay) = &mut self.replay {
             replay.blocks.insert(lsn, bytes);
         }
@@ -2730,6 +2892,25 @@ impl Context {
         decoded.is_ok() && scratch.short.is_none()
     }
 
+    fn stamp(&self, unit_0: &[u8]) -> Option<BootStamp> {
+        let mut scratch = Tally::default();
+        self.unit(self.write, 0, unit_0, &mut scratch, (&mut Vec::new(), 0..0))
+            .ok()?;
+        let mut whole = <[u8; UNIT_LEN]>::try_from(unit_0).ok()?;
+        if self.write == BlockWrite::Sealed {
+            sector::gather(&mut whole);
+        }
+        let payload = &whole[self.layout.header_bytes()..];
+        let form = u32::from_le_bytes(payload[20..24].try_into().ok()?);
+        let stamp: &[u8; STAMP_LEN] = payload[24..].first_chunk()?;
+        match Form::of(form) {
+            Some(Form::Dated) => BootStamp::decode(stamp, self.checkpoint.session)
+                .ok()
+                .flatten(),
+            _ => None,
+        }
+    }
+
     /// Decodes unit `unit` from `bytes`. Unit 0 records its counts in `tally` and returns 0. For a data unit, `unit`
     /// returns the unit's row count and appends to `rows` the rows whose position in the unit lies in `keep`, only
     /// after the identity, crc and content checks pass and every row of the unit decodes (CHECK-BEFORE-ROUTE).
@@ -2779,15 +2960,23 @@ impl Context {
             let (rows, entries) = (u64_at(0), u64_at(8));
             let named_units = u64::from(named);
             let spans = |form: &Form| match form {
-                Form::Rows => units(rows) == named_units,
+                Form::Rows | Form::Dated => units(rows) == named_units,
                 Form::Compact => {
                     let fewest = rows.div_ceil(most(write) as u64) + 1;
                     rows <= self.charged_rows && (fewest..=units(rows)).contains(&named_units)
                 }
             };
-            let counted = recorded == named && entries <= rows && !nonzero(&payload[24..]);
+            let rest = |form: &Form| match form {
+                Form::Rows | Form::Compact => !nonzero(&payload[24..]),
+                Form::Dated => {
+                    let (stamp, after) = payload[24..].split_at(STAMP_LEN);
+                    let stamp: &[u8; STAMP_LEN] = stamp.try_into().unwrap();
+                    BootStamp::decode(stamp, self.checkpoint.session).is_ok() && !nonzero(after)
+                }
+            };
+            let counted = recorded == named && entries <= rows;
             let form = Form::of(u32::from_le_bytes(payload[20..24].try_into().unwrap()))
-                .filter(|form| counted && spans(form));
+                .filter(|form| counted && rest(form) && spans(form));
             let Some(form) = form else {
                 // Unit 0 passed its identity and crc checks, so a count it contradicts marks another encoding.
                 tally.unit_0 = true;
@@ -2812,30 +3001,17 @@ impl Context {
             }
             let from = rows.len();
             let whole = match form {
-                Form::Rows => {
+                Form::Rows | Form::Dated => {
                     let unused = &payload[ROWS_AT + filled.min(ROWS) * stride..];
                     if filled == 0 || filled > ROWS || mask != 0 || nonzero(unused) {
                         return Err(content);
                     }
                     let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
-                    let widened = |packed: &[u8]| {
-                        let mut whole = [0; ROW_LEN];
-                        whole[..stride].copy_from_slice(packed);
-                        row(&whole)
-                    };
-                    match (write, keep.start == 0 && filled <= keep.end) {
-                        (BlockWrite::Atomic, true) => {
-                            rows.extend(packed.as_chunks::<ROW_LEN>().0.iter().map_while(row));
-                            rows.len() - from == filled
-                        }
-                        (_, true) => {
-                            rows.extend(packed.chunks_exact(stride).map_while(widened));
-                            rows.len() - from == filled
-                        }
-                        (_, false) => {
-                            keep_rows(packed.chunks_exact(stride).map(widened), keep, rows)
-                                == filled
-                        }
+                    match form {
+                        Form::Dated => decode_rows(write, packed, filled, keep, rows, dated_row),
+                        _ => decode_rows(write, packed, filled, keep, rows, |bytes| {
+                            row(bytes).map(Row::undated)
+                        }),
                     }
                 }
                 Form::Compact => {
@@ -3070,6 +3246,7 @@ impl SlotDecode {
             slot_withheld,
             slot_found: found,
             patch,
+            writers: self.stamps.writers(),
         })
     }
 }
@@ -3204,7 +3381,7 @@ impl Regroup {
     /// `index` total at most `hidden * counts.run`, and the hidden units then account for at least that total.
     fn resumes(&mut self, at: usize, held: bool, row: &Row) -> bool {
         let (cut, hidden) = (self.cut.take(), std::mem::take(&mut self.hidden));
-        let counts = self.counts[row.form as usize];
+        let counts = self.counts[row.form.layout()];
         let (fewest, run, widest) = (
             hidden * counts.fewest,
             hidden * counts.run,

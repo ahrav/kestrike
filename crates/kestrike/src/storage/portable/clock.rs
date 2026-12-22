@@ -2,6 +2,7 @@
 //!
 //! A reading names an interval `[earliest, latest]` of nanoseconds since the Unix epoch on the provider's scale, which holds true time when the provider reports it trusted, and otherwise one typed cause from a closed set.
 
+use super::boot::BootWitness;
 use super::expiry::NANOS_PER_SECOND;
 
 /// The shortest span between two consecutive UTC month ends, February's 28 days, in nanoseconds.
@@ -118,4 +119,8 @@ pub trait PhysicalClock: sealed::Sealed {
 
     /// One bounded reading, trusted or untrusted with one cause.
     fn read(&mut self) -> Reading;
+
+    fn boot_witness(&mut self) -> Option<BootWitness> {
+        None
+    }
 }

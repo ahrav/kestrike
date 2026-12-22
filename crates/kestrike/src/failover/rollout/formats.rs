@@ -36,6 +36,8 @@ pub enum Family {
     RecoveryBlock,
     /// A checkpoint unit of a slot on a cache volume.
     CheckpointUnit,
+    /// The record kinds of a suffix block on a cache volume.
+    SuffixRecord,
     /// The store client's watermark log on the host.
     Watermark,
     /// The signed attachment assignment.
@@ -67,12 +69,12 @@ const CHECKPOINT_READS: (u32, u32) = (
 );
 const CHECKPOINT_WRITES: u32 = crate::storage::CHECKPOINT_WRITTEN_FORM;
 const _: () = assert!(
-    crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
-    "a build that writes checkpoint form 1 declares a family version above the reads of a build that loads it within the row charge"
+    crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(2) != 0,
+    "a build that writes checkpoint form 1 declares a family version above 2, the version of form 2"
 );
 
 impl Family {
-    pub const COUNT: usize = 21;
+    pub const COUNT: usize = 22;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -86,6 +88,7 @@ impl Family {
         Self::RecordHeader,
         Self::RecoveryBlock,
         Self::CheckpointUnit,
+        Self::SuffixRecord,
         Self::Watermark,
         Self::Assignment,
         Self::Frame,
@@ -115,6 +118,7 @@ impl Family {
             record_header,
             recovery_block,
             checkpoint_unit,
+            suffix_record,
             watermark,
             assignment,
             frame,
@@ -138,6 +142,7 @@ impl Family {
             Self::RecordHeader => record_header,
             Self::RecoveryBlock => recovery_block,
             Self::CheckpointUnit => checkpoint_unit,
+            Self::SuffixRecord => suffix_record,
             Self::Watermark => watermark,
             Self::Assignment => assignment,
             Self::Frame => frame,
@@ -271,6 +276,10 @@ impl FormatSet {
             Family::CheckpointUnit => Versions {
                 reads: CHECKPOINT_READS,
                 writes: (CHECKPOINT_WRITES, CHECKPOINT_WRITES),
+            },
+            Family::SuffixRecord => Versions {
+                reads: crate::storage::SUFFIX_READ_KINDS,
+                writes: crate::storage::SUFFIX_WRITTEN_KINDS,
             },
             Family::Watermark => {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
