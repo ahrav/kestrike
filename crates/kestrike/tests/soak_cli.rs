@@ -25,6 +25,9 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/file_size_limit.rs"]
+mod file_size_limit;
+
 /// A fresh 0700 state directory under a unique name in a private parent, created exclusively so the test owns
 /// everything under it; the run's state-directory rule admits it, and dropping the guard removes it.
 fn scratch(name: &str) -> Scratch {
@@ -434,43 +437,16 @@ fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
 /// file size limit to zero. Its standard error is the new regular file `name` of `dir`, so the first byte the child
 /// writes there raises the signal. `capped` returns the child's status and the file's length.
 fn capped(command: &mut Command, dir: &Path, name: &str) -> (std::process::ExitStatus, u64) {
-    use std::os::unix::process::CommandExt;
-    fn cap() -> std::io::Result<()> {
-        let done = |done: bool| {
-            if done {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
-        };
-        // SAFETY: `SIG_DFL` installs no handler. `signal` is a zeroed set that `sigemptyset` and `sigaddset`
-        // fill before `sigprocmask` reads it, and a null old mask is valid. `limit` is writable storage for one
-        // `rlimit`, which `getrlimit` fills before `setrlimit` reads the lowered copy.
-        unsafe {
-            let mut signal: libc::sigset_t = std::mem::zeroed();
-            done(libc::sigemptyset(&mut signal) == 0)?;
-            done(libc::sigaddset(&mut signal, libc::SIGXFSZ) == 0)?;
-            done(libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR)?;
-            done(libc::sigprocmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0)?;
-            let mut limit: libc::rlimit = std::mem::zeroed();
-            done(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0)?;
-            limit.rlim_cur = 0;
-            done(libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0)?;
-            done(libc::getrlimit(libc::RLIMIT_CORE, &mut limit) == 0)?;
-            limit.rlim_cur = 0;
-            done(libc::setrlimit(libc::RLIMIT_CORE, &limit) == 0)
-        }
-    }
     let path = dir.join(name);
     let errors = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
         .unwrap();
-    // SAFETY: `cap` runs in the forked child ahead of the exec. It makes system calls on its own stack, takes no
-    // lock and allocates nothing.
-    unsafe { command.pre_exec(cap) };
-    let output = command.stderr(errors).output().unwrap();
+    let output = file_size_limit::capped(command, 0)
+        .stderr(errors)
+        .output()
+        .unwrap();
     (output.status, fs::metadata(&path).unwrap().len())
 }
 
