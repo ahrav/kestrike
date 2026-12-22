@@ -1596,7 +1596,7 @@ pub(super) fn ran(case: &Case) -> Ran {
     let receipt = within("receipt.json");
     if case.standin == "linked-pins" {
         // The admission ahead of a credit reads the Quint declaration through no link: over a
-        // commit that holds a link there and this fixture's catalog, whose Quint record is
+        // commit that holds a link there and this fixture's catalog, whose Quint records are
         // shape-valid, `credit` ends in the crash that names the link and
         // leaves no entry at the receipt's name, so the evidence directory holds no receipt.
         let said = String::from_utf8_lossy(&credited.stdout);
@@ -1604,7 +1604,8 @@ pub(super) fn ran(case: &Case) -> Ran {
         let refused = credited.status.code() == Some(2) && said.contains(link);
         let unsaved = fs::symlink_metadata(&receipt)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-        assert!(refused && unsaved, "{}: {credited:?}", case.name);
+        let held = Path::new(&receipt).parent().is_some_and(Path::is_dir);
+        assert!(refused && unsaved && held, "{}: {credited:?}", case.name);
     } else {
         let saved = Path::new(&receipt).is_file();
         assert!(saved, "{}: the lane's receipt is saved", case.name);
