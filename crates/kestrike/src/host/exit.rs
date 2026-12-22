@@ -60,7 +60,8 @@ pub enum Exit {
 impl Exit {
     /// Whether the exit asks for a park. A process that parks keeps running, holds no device and rereads its role
     /// once per view period, and leaves with [`Rerun::RoleChanged`] when the role changed, with
-    /// [`Rerun::Records`] when a role read fails on a withdrawn store client, with [`Rerun::Unwound`] when a role
+    /// [`Rerun::Records`] when a role read fails on a withdrawn store client or when the park published a parked
+    /// status over another shard's name and a role read returns that name gone, with [`Rerun::Unwound`] when a role
     /// read unwinds, and with [`Exit::Stopped`] on its stop request.
     /// [`Exit::Retire`], [`Exit::Refused`] and [`Exit::Retired`] ask for one; every other kind ends the process.
     /// An incarnation parks behind such an exit only behind a stop that is proven and with its store client, and
@@ -119,7 +120,10 @@ pub enum Rerun {
     /// ends with `Records` when a record read fails or its step-1 record names the other sequence. A restart also ends
     /// with `Records` when its host-local record is unreadable. A parked or waiting process ends with `Records` when a
     /// role read fails on a withdrawn store client, so the next incarnation reopens one from the durable watermark. If
-    /// the client remains usable, the process stays parked or waiting. The next incarnation rereads the records.
+    /// the client remains usable, the process stays parked or waiting. A parked process that published a parked
+    /// status over another shard's name on the volume its host still owns as active ends its park with `Records`
+    /// at the first role read that returns the two records without that name, also where the read returns the role
+    /// it waits in (ONE-EXIT in `incarnation`). The next incarnation rereads the records.
     Records,
     /// The serving tenure's authority withdrew or closed and `serve::ended` names no other exit for it: it requested
     /// no flip, observed no later tenure, and its cause is neither a planned exit nor a recorded holder nor, while

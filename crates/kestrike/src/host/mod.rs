@@ -60,8 +60,9 @@
 //!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status, and a report the agent sealed before taking
 //!   it can carry the earlier latch past the new incarnation's bump for at most one report period.
 //! - ONE-EXIT: an incarnation's recovery attempt ends through exactly one [`Exit`]. The exits that park keep the
-//!   process running with no device while it rereads its role, and the process leaves the park through
-//!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
+//!   process running with no device while it rereads its role, and the process leaves the park with no second
+//!   attempt: through `Rerun::RoleChanged`, or, where it published a parked status over another shard's name and
+//!   read that name gone, through `Rerun::Records`; the others end the process, and its next incarnation derives its
 //!   role again.
 //! - LENT-DROPS: a value that a caller lends [`incarnation::incarnate`], [`recover::recover`],
 //!   [`recover::stand_by`] or [`serve::bring_up`] runs the caller's code as it drops, and a drop that unwinds

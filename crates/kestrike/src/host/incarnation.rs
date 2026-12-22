@@ -21,21 +21,27 @@
 //!   parked status; duties that hold no status link have no ending status, and a park behind them publishes the
 //!   `Starting` status as parked, with the exit's label and no entry. With no served tenure it publishes
 //!   nothing behind its `Starting` status, so the agent's
-//!   silence rule reads the host as it reads a process that holds no tenure; the two exceptions publish a parked
+//!   silence rule reads the host as it reads a process that holds no tenure; two grounds publish a parked
 //!   status with the exit's label and no entry: a request to retire that a fresh acquisition or a bring-up short
-//!   of `Live` ended with, and a volume record that names another shard while the shard record still names this
-//!   host owner and that volume active, since a known local refusal is no silence on the host's detector. Where
+//!   of `Live` ended with, from the park's start and for its life, and a volume record that names another shard
+//!   while the shard record still names this host owner and that volume active, since a known local refusal is
+//!   no silence on the host's detector. The second ground lasts for as long as the park's role reads return such
+//!   a pair. Where
 //!   the role read returned such a pair, and a retired role behind it ([`Unbegun::foreign`]), the park
 //!   publishes from its start. Every other park ahead of a tenure that begins with no parked status, behind a
 //!   restart's end, a fresh acquisition's and a retired role's alike, judges each of its own role reads, which
 //!   stand behind the caller's stop (STOP-BEFORE-WAIT), and takes the status at the first that returns such a
 //!   pair: a sequence can meet a name that landed behind its role read, and a name can land behind the stop. A
 //!   read that fails on a usable client takes nothing and closes nothing: the park reads its role again a period
-//!   later, and that read is judged as every other. The park publishes from the read that returned the pair on,
-//!   and the status stays its status for the park's life. Where the name then
-//!   leaves the volume's record while the shard record still names this host owner, the role read returns the
-//!   role the park waits in, so the park stays and goes on publishing, and the process's restart is its
-//!   supervisor's or an operator's act. A standby's wait that
+//!   later, and that read is judged as every other. A park that publishes on this ground ends at the first of
+//!   its role reads that returns the two records with no such pair, also where that read returns the role the
+//!   park waits in: it ends [`Rerun::Records`], hands no parked status back and runs no second recovery, so no
+//!   parked status outlives its ground. The process's next incarnation publishes its `Starting` status, which
+//!   takes the parked status's place in the agent's row, and the agent's silence rule counts from it: where
+//!   that incarnation is refused again and parks under no name, the host reads silent past the restart grace,
+//!   so its standby can be declared. A park that publishes on another ground, a request to retire or a served
+//!   tenure's ending status, is not ended by a read that returns no name, and a park that holds no status for a
+//!   name stays as its role reads keep it. A standby's wait that
 //!   ends ahead
 //!   of a tenure ends
 //!   through an exit that does not park. A park reads the role through the store client: an exit that parks
@@ -264,7 +270,9 @@ pub enum Begun<'a, P: Platform, D: Disk> {
 
 /// The role a park waits in, as the incarnation's outcome implies it: the role the records are expected to name
 /// for the host once the incarnation ended. A read of that role or of a retired role keeps the park, and every
-/// other role ends it ([`wait`](super::serve::wait)). It holds no standby and no unnamed role: no exit of a
+/// other role ends it ([`wait`](super::serve::wait)); a park that publishes over another shard's name ends also
+/// at a read of the role it waits in, once that read returns no such name ([`parked`]). It holds no standby and
+/// no unnamed role: no exit of a
 /// standby's wait parks,
 /// and an unnamed role ends through none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -629,7 +637,8 @@ where
 /// while `record` names `holder`'s host owner and that volume active. A host that reads such a pair refuses the
 /// volume and knows why, so a park publishes a parked status behind it: from its start where the role read
 /// returned the pair ([`Unbegun::foreign`]), and, where it began with no parked status ahead of a tenure, from
-/// the first of its own role reads that returns the pair ([`parked`]).
+/// the first of its own role reads that returns the pair. The park ends at the first of its role reads that
+/// returns the two records with no such pair ([`parked`]).
 fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord) -> bool {
     (record.owner, record.active, volume.volume) == (holder.host, holder.volume, holder.volume)
         && volume_state(record, volume) == Err(VolumeMismatch::ForeignShard)
@@ -1276,7 +1285,10 @@ pub struct Ending<S, L, Z, T> {
     /// The incarnation's one exit (ONE-EXIT).
     pub exit: Exit,
     /// How the park behind an exit that parks ended: [`Rerun::RoleChanged`], [`Rerun::Records`], [`Exit::Stopped`],
-    /// or [`Rerun::Unwound`] where a role read of the park unwound. `None` where the incarnation did not park:
+    /// or [`Rerun::Unwound`] where a role read of the park unwound. [`Rerun::Records`] has two uses here: a role
+    /// read that failed on a withdrawn store client, and a park that published over another shard's name and
+    /// read the name gone (ONE-EXIT); behind either the next incarnation rereads the records. `None` where the
+    /// incarnation did not park:
     /// its exit does not park, its stop was not proven, or its exit parks and the lane's end lost the store
     /// client ([`Ending::client`] reads `None`), so no role could be read. That last end publishes no parked
     /// status, and its caller reruns the process as it does behind a park that ended [`Rerun::Records`].
@@ -1294,7 +1306,8 @@ pub struct Ending<S, L, Z, T> {
     /// fresh acquisition or of a short bring-up, and a park behind another shard's name (from its start where
     /// the role read returned the name, and otherwise from the first of its own role reads that returned it) has
     /// no final status to build on: its parked status is built
-    /// on the `Starting` status, with the exit's label and no entry, and is handed back the same way.
+    /// on the `Starting` status, with the exit's label and no entry, and is handed back the same way. A park
+    /// that ended because the name left hands no parked status back, whether or not the cell took it.
     pub unpublished: Option<Box<Status>>,
     /// What became of the custody the incarnation left.
     pub stopped: Stopped<Z, T>,
@@ -1687,7 +1700,8 @@ where
                 // where the role read returned the name (`foreign`), and otherwise from the first of the park's
                 // own role reads that returns it. A sequence can meet a name that landed behind the role read,
                 // and a name can land behind the stop, so every end here that parks with no parked status gives
-                // its park the status to take there, whatever its role and its refusal.
+                // its park the status to take there, whatever its role and its refusal. A park that publishes
+                // over a name ends when a role read returns none; one that publishes for the request does not.
                 let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
                 let parks = match retiring {
                     true => Parks::Kept(starting),
@@ -1980,7 +1994,8 @@ where
             let (left, published) = parked(gate, publishing, role, client, stopping, park);
             // A parked status is built on the final status and stands for it: none is left unpublished once
             // the cell took it, and where the cell took it at no publication it is the status to hand over. A
-            // park that publishes nothing is no hand-over, and leaves an unpublished status as it is.
+            // park that publishes nothing is no hand-over, and leaves an unpublished status as it is; so does a
+            // park that ended because the name it published over left the records.
             if let Some((status, taken)) = published {
                 unpublished = (!taken).then(|| Box::new(status));
             }
@@ -2044,11 +2059,12 @@ enum Parks {
     /// fresh acquisition or of a bring-up short of `Live`. A linked tenure that ended ahead of its first recorded
     /// view has an ending status with no entry.
     Kept(Status),
-    /// Over another shard's name on the volume this host still owns as active ([`named_elsewhere`]): the
+    /// While another shard's name stands on the volume this host still owns as active ([`named_elsewhere`]): the
     /// `Starting` status of an end ahead of a tenure. With `stands` the incarnation's role read returned the name
     /// ([`Unbegun::foreign`]), and the park publishes from its start. Without it the park begins with no parked
-    /// status and takes this one at the first of its own role reads that returns the name ([`parked`]). Either
-    /// way the status stays the park's for its life.
+    /// status and takes this one at the first of its own role reads that returns the name. Either way the park
+    /// publishes until the first of its role reads that returns the two records with no such name, and ends
+    /// there ([`parked`]).
     Named { status: Status, stands: bool },
 }
 
@@ -2082,26 +2098,32 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// [`wait_seen`] in `role`, the role the incarnation's outcome implies. A view period of the wait is waited out in
 /// calls of `park` bounded by one status period, as [`incarnate`] states for its `park`, and a `stop` that is
 /// set between two calls ends the period. The park's first role read comes ahead of its first
-/// period and is judged as every later one: a read of `role` or of a retired role keeps the park, and every
+/// period and is judged as every later one: a read of `role` or of a retired role keeps the park, but for the
+/// end the second paragraph states, and every
 /// other role ends it [`Rerun::RoleChanged`], so a role that changed before the park began ends it with no
 /// period passed. A `stop` that is set as the park begins ends it ahead of its first role read. The park issues
 /// role reads alone. A role read that fails on a withdrawn client ends it [`Rerun::Records`], one that fails on
 /// a usable client is read again a period later, and a role read that unwinds, the first or a later one, ends
 /// it [`Rerun::Unwound`].
 ///
-/// A park that begins with no parked status judges each of its role reads for another shard's name on the volume
-/// this host still owns as active ([`named_elsewhere`]), where its caller gave it a status to take there
-/// ([`Parks::Named`]). At the first read that returns such a pair the park takes that status as its parked
+/// A park over another shard's name ([`Parks::Named`]) judges each of its role reads that returned the two
+/// records for such a name on the volume this host still owns as active ([`named_elsewhere`]). While it holds no
+/// parked status, the first read that returns such a pair gives it one: the park takes the status as its parked
 /// status and publishes it ahead of each call of `park` from then on; the first such call follows that read
-/// with no store request between. The status stays the park's for its life, also where a later read returns no
-/// such pair (ONE-EXIT). A read that returns any other pair takes nothing, and neither does a read that fails on
-/// a usable client, which closes nothing: the park reads its role again a period later, and that read is judged
+/// with no store request between. While it holds a parked status, from its start or from such a read, the first
+/// read that returns the two records with no such pair ends it [`Rerun::Records`], also where that read returns
+/// `role`: the park publishes no more, and returns no parked status, so none outlives its ground and the next
+/// incarnation runs the recovery again (ONE-EXIT). A read whose role ends the park ends it
+/// [`Rerun::RoleChanged`] and returns no parked status either, where it returned no such pair. A read that
+/// fails on a usable client takes nothing and ends nothing: the park reads its role again a period later, and
+/// that read is judged
 /// as every other. The judged reads are the park's own role reads, which stand
 /// behind the caller's stop (STOP-BEFORE-WAIT) and run inside an unwind boundary. A park that reads no role,
-/// one that begins with the `stop` set among them, takes none.
+/// one that begins with the `stop` set among them, takes none. A park on another ground ([`Parks::Kept`])
+/// publishes its status for its life, whatever its reads return.
 ///
-/// Returns how the park ended and the parked status it published, where it published one, with whether the
-/// cell took that status.
+/// Returns how the park ended and the parked status it published, where it published one and its ground stood
+/// at the park's end, with whether the cell took that status.
 fn parked<S: Store, L: WatermarkLog>(
     gate: &HostGate,
     (inputs, cell, parks): (&Inputs, &StatusCell, Option<Parks>),
@@ -2111,19 +2133,12 @@ fn parked<S: Store, L: WatermarkLog>(
     mut park: impl FnMut(u64) -> bool,
 ) -> (Exit, Option<(Status, bool)>) {
     let (shard, holder) = (inputs.shard(), inputs.holder());
-    // The status the park publishes from its start, and the one it takes at a read that returns the name.
+    // The status the park publishes as it begins, and the status it publishes while another shard's name stands:
+    // a park over a name takes that status at a read that returns the name and ends at a read that returns
+    // none.
     let (status, named) = match parks {
-        Some(
-            Parks::Kept(status)
-            | Parks::Named {
-                status,
-                stands: true,
-            },
-        ) => (Some(status), None),
-        Some(Parks::Named {
-            status,
-            stands: false,
-        }) => (None, Some(status)),
+        Some(Parks::Kept(status)) => (Some(status), None),
+        Some(Parks::Named { status, stands }) => (stands.then_some(status), Some(status)),
         None => (None, None),
     };
     // The parked status is published as the park begins and again ahead of each call of `park`, taken or not.
@@ -2144,19 +2159,27 @@ fn parked<S: Store, L: WatermarkLog>(
             }
         }
     };
-    // HOLD-UNDER-NAMED-SHARD: a park with no parked status judges each role read for another shard's name on the
-    // volume this host still owns as active, and takes `named` at the first that returns one. The period
-    // publishes it ahead of the next call of `park`, which follows the read at once: a read of such a pair
-    // returns the retired role, which keeps the park. A read that fails on a usable client takes nothing, and
-    // the next read is judged as this one.
+    // HOLD-UNDER-NAMED-SHARD: a park over a name judges each role read that returned the two records for another
+    // shard's name on the volume this host still owns as active. With no parked status it takes `named` at a
+    // read that returns the name, and the period publishes it ahead of the next call of `park`, which follows
+    // the read at once: a read of such a pair returns the retired role, which keeps the park. With a parked
+    // status it ends at a read that returns no name, and drops the status: none outlives its ground, in the
+    // cell's next publication or in the hand-over behind the park. A read that fails on a usable client takes
+    // nothing and ends nothing, and the next read is judged as this one. A park on another ground holds no
+    // `named` and is judged by its role alone.
     let seen = |read: &Surveyed| {
-        if let Some(named) = named
-            && let Ok((_, volume, record)) = read
-            && status.get().is_none()
-            && named_elsewhere(holder, record, volume)
-        {
-            status.set(Some(named));
+        let (Some(named), Ok((_, volume, record))) = (named, read) else {
+            return None;
+        };
+        match (named_elsewhere(holder, record, volume), status.get()) {
+            (true, None) => status.set(Some(named)),
+            (false, Some(_)) => {
+                status.set(None);
+                return Some(Exit::Rerun(Rerun::Records));
+            }
+            (true, Some(_)) | (false, None) => {}
         }
+        None
     };
     let left = wait_seen(
         gate,

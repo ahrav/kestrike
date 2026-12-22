@@ -714,10 +714,12 @@ The owner's volume check of the target and the transfer write are two requests, 
 a target whose attach of the active volume just ended (ENDED-GRANTS-NOTHING in `host/lane.rs`). The named owner's
 restart then refuses `Local::Ended` and parks, and publishes no status behind its `Starting` status (an owner's
 ruling for this feature; no production caller of `Status::parked` exists on this tree to show it), with one
-exception (ONE-EXIT in the module text of `incarnation.rs`): where another shard's name lands on the volume's
-record between the restart's refusing read and its park's first role read, the park publishes a parked status and
-keeps it, also where the name is then corrected. The host then reads healthy, and the takeover this section
-describes does not start until the process is restarted. The zone counts `need-fresh` and `owner-attach-ended`
+exception (ONE-EXIT in the module text of `incarnation.rs`): while the park's role reads return another shard's
+name on the volume's record, with the shard record still naming this host owner and that volume active, the park
+publishes a parked status, and the host reads healthy. The park ends at its first role read that returns no such
+name, and the process's next incarnation, which its supervisor starts behind its backoff, publishes its
+`Starting` status: the silence that starts the takeover this section describes counts from that incarnation's
+first status, and not from the name's correction. The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
 whole host's health bit: once the loop names a standby for the shard, the parked owner with no status reads
 unreported past `RESTART_GRACE_US`, and the bit turns false for every shard that host owns
