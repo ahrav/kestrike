@@ -42,8 +42,10 @@
   ended. The planner counts the former owner on each of the three: its agent has synced the record that names
   the new owner, so the report counts no missing producer (`producer.missing`), and the loop keeps no
   reading of it (UNREPORTED-KEPT in `failover/zone_loop/evidence.rs`). On a tick that still holds an earlier
-  report, the planner reserves another host that passes its filters, and with no such host the shard row reads
-  `NoCandidate` with `NoEligibleHost` until the later report arrives. A census entry at the shard record's
+  report, the planner reserves another host that passes its filters, and with no other live, active host the
+  shard row reads `NoCandidate` with `NoEligibleHost` until the later report arrives; where another host fails
+  a later filter the row carries that filter's blocker, `Placement`, `DeviceFailureHold`, `PerHostCap`,
+  `ControlPlaneUnavailable`, `Headroom`, or `Closed` with `AttachClosed`. A census entry at the shard record's
   target that names the former owner takes no step on such a tick (`Zone::enroll`): the shard row reads
   `Enrolling`, with `NoEligibleHost` where no earlier blocker of the plan stands. Where the volume record
   closes the former owner's attach the row reads `Closed` with `AttachClosed`, and on a full volume the

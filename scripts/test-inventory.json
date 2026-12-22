@@ -1754,6 +1754,7 @@
             "failover::zone_loop::tests::deposed::a_deposed_owner_whose_agent_restarted_beside_its_stopped_process_is_not_named_standby",
             "failover::zone_loop::tests::deposed::a_deposed_owner_whose_process_stopped_sealing_is_named_standby_once_its_wait_entry_stands",
             "failover::zone_loop::tests::deposed::a_deposed_owner_whose_process_stopped_sealing_is_not_named_standby_on_reports_that_omit_its_entry",
+            "failover::zone_loop::tests::deposed::a_fixed_deposed_owner_is_reserved_again_only_once_its_report_shows_no_standing_machine",
             "failover::zone_loop::tests::deposed::a_handoffs_outgoing_owner_whose_report_omits_its_entry_is_named_standby_at_once_on_its_kept_attach",
             "failover::zone_loop::tests::deposed::a_reserved_deposed_owner_is_designated_only_once_its_report_shows_no_standing_machine",
             "failover::zone_loop::tests::detach_guard::each_planted_detach_outside_the_gated_actuation_fails_the_rule",

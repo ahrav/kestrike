@@ -184,6 +184,49 @@ fn a_reserved_deposed_owner_is_designated_only_once_its_report_shows_no_standing
 }
 
 #[test]
+fn a_fixed_deposed_owner_is_reserved_again_only_once_its_report_shows_no_standing_machine() {
+    let (mut cell, deposed, lost) = taken_over(2);
+    let withdrawn = VolumeEntry {
+        serving: Some(State::Withdrawn),
+        phase: Some(Phase::Withdrawn),
+        ..lost
+    };
+    let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
+    let first = round(&mut cell, &[(deposed, withdrawn)]);
+    assert!(
+        first.plan().steps.iter().any(reserves),
+        "{:?}",
+        first.plan()
+    );
+    let mut client = owner(cell.store());
+    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    client.bump(&read).unwrap();
+    for _ in 0..2 {
+        let survey = round(&mut cell, &[(deposed, lost)]);
+        assert_eq!(verdict(&survey, deposed), HostEvidence::Live);
+        let plan = survey.plan();
+        let held = plan.shards[0];
+        assert_eq!(
+            (held.state, held.blocker),
+            (ShardState::NoCandidate, Some(Blocker::NoEligibleHost))
+        );
+        assert!(
+            !plan.steps.iter().any(|step| names(step, deposed)),
+            "{:?}",
+            plan.steps
+        );
+    }
+    let waits = waiting(&cell, deposed);
+    let again = round(&mut cell, &[(deposed, waits)]);
+    assert!(
+        again.plan().steps.iter().any(reserves),
+        "{:?}",
+        again.plan()
+    );
+    cell.clean();
+}
+
+#[test]
 fn a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_withdrawn() {
     let (mut cell, deposed, _) = taken_over(6);
     cell.silent.push(deposed.get());
@@ -208,6 +251,9 @@ fn a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_
     let mut named = None;
     for tick in 1..=6 {
         let survey = round(&mut cell, &others);
+        if tick == 1 {
+            assert_eq!(verdict(&survey, deposed), HostEvidence::Live);
+        }
         let steps = survey.plan().steps.iter();
         enrolling.extend(steps.filter(|step| names(step, deposed)).copied());
         let standby = cell.shard(1).standby;
