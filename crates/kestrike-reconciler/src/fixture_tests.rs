@@ -3,8 +3,10 @@
 //! The cases stand at the library's root, so they compile into the library's test target alone: the `service`
 //! target includes `fixture`'s file by path, and with it every module that file declares.
 
+use std::ffi::CString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::panic::{UnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -557,12 +559,9 @@ fn a_cleanup_leaves_a_tree_that_was_moved_aside_while_the_mount_table_was_read()
     File::create_new(path.join("below/inside")).unwrap();
     File::create_new(path.join("inside")).unwrap();
     let table = aside.path().join("table");
-    assert!(
-        started(Command::new("mkfifo").arg(&table))
-            .and_then(|mut child| child.wait())
-            .unwrap()
-            .success()
-    );
+    let name = CString::new(table.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     let moved = fs::canonicalize(aside.path()).unwrap().join("moved");
     let mut replacement = Planted(Vec::new());
     let returned = AtomicBool::new(false);
