@@ -40,7 +40,7 @@
    "region": [{"step": "3"}, {"after": "**Deviation:**"}, {"before": "- **Retry or reconcile:**"}],
    "in": ["The directory proof fails: stop.",
           "Where `directory_version` reads null, or a shard reads `Unobserved` with source `Succession` or `Directory`, the tick refused the file: follow the rule of [editing the directory file](README.md#editing-the-directory-file) for a refused file first",
-          "Where the document is older than the file's last modification, its whole seconds at or below one of the two counts that the target proof takes from `stat`, or reads another `directory_version` than the file's `version`, the next tick rereads the file: read the proof again on its document"]},
+          "Where the document is not shown later than the file's last modification, its whole seconds at or below one of the two counts that the target proof takes from `stat`, or reads another `directory_version` than the file's `version`, the next tick rereads the file: read the proof again on its document"]},
   {"case": "a_committed_cap_raise_proves_the_directory_file_by_its_time_its_version_and_no_refusal",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"row": "Required access"}],

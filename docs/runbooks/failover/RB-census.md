@@ -356,7 +356,7 @@
   The directory proof fails: stop. Where `directory_version` reads null, or a shard reads `Unobserved` with source
   `Succession` or `Directory`, the tick refused the file: follow the rule of
   [editing the directory file](README.md#editing-the-directory-file) for a refused file first. Where the document
-  is older than the file's last modification, its whole seconds at or below one of the two counts that the
+  is not shown later than the file's last modification, its whole seconds at or below one of the two counts that the
   target proof takes from `stat`, or reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
   value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
