@@ -9,7 +9,11 @@
 //! fill until the client admits it, so a call offered again generates nothing and neither a
 //! fill's `attempted_us` nor its `start_us` stands ahead of the generation of its own content. A
 //! steady fill's `intended_us` is its GET's, so the fill's interval from its intended time does
-//! hold that generation. What the driver does between two turns, the
+//! hold that generation. A row's `order` is its call's token, which counts the calls of the run
+//! that the client admitted ahead of it, a read-back's among them; its `in_flight` is the count
+//! of requests its loop held in flight directly behind its admission, itself among them; and
+//! its `engine_us` is the instant the client reported for the engine's admission, less the
+//! sample clock's zero, where the client reported one. What the driver does between two turns, the
 //! generation of a fill's content and the comparison of a hit, delays the next turn, so it
 //! stands inside the span of every request in flight across it and inside the phase's span. The
 //! driver holds the content of every fill that waits for admission, at the most one object of the
@@ -18,12 +22,18 @@
 //! phase are written when it closes, in the tape's order. A phase's begin is read ahead of its
 //! first turn and its end where the decisions of its last turn have been taken, the comparison of
 //! that turn's hits among them; every line of the phase is written behind that, and so is every
-//! pass over its rows, so no span holds a write of the samples file.
+//! pass over its rows, so no span holds a write of the samples file. The client's counters are
+//! asked at each phase's two bounds, the read-back's among them, ahead of the reading of the
+//! begin and behind the reading of the end, and stand in the phase's opening and closing line,
+//! with the count of the poll's turns at that bound: the driver's own count of its calls of
+//! [`Client::poll`] where its thread turns the client's poll, and the count of the client's
+//! runtime where a thread of that runtime does.
+//! The read-back writes those two lines and no row between them.
 //!
 //! At a hit whose bytes differ from its key's content, and at a read-back that is no hit, the
 //! driver stops. It takes the other decisions of that turn, whose requests ended with it, writes
-//! the rows of the open phase that have ended, then the failed line of the first such decision,
-//! and no closing line. A request that stops the run gets no row.
+//! the opening line and the rows of the open phase that have ended, then the failed line of the
+//! first such decision, and no closing line. A request that stops the run gets no row.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -31,9 +41,9 @@ use std::fmt;
 use std::io::{self, Write};
 use std::mem;
 
-use super::client::{Admission, Client, Decided, Decision};
+use super::client::{Admission, Bound, Client, Counters, Decided, Decision, Poll};
 use super::content;
-use super::samples::{Cause, Op, Outcome, Phase, Row, Samples};
+use super::samples::{Cause, Op, Outcome, Patches, Phase, Row, Samples};
 use super::tape::{Request, Tape};
 
 /// Why the driver stopped ahead of the closing line.
@@ -90,7 +100,8 @@ impl Error for Stop {
     }
 }
 
-/// One admitted request: row `at` of its phase, with its stamps on the sample clock.
+/// One admitted request: row `at` of its phase, with its stamps on the sample clock and the
+/// count of requests its loop held in flight directly behind its admission, itself among them.
 pub(super) struct Flight<'t> {
     pub(super) at: usize,
     pub(super) op: Op,
@@ -98,6 +109,7 @@ pub(super) struct Flight<'t> {
     pub(super) intended_us: u64,
     pub(super) attempted_us: u64,
     pub(super) start_us: u64,
+    pub(super) in_flight: u64,
 }
 
 /// The requests in flight by their tokens.
@@ -120,12 +132,15 @@ impl<'t> Fill<'t> {
 }
 
 /// What the phases of one run share: the client, the samples file, the sample clock's zero, the
-/// next token, the buffer of a turn's decisions and the buffers of content.
+/// next token, the count of the client's turns, the buffer of a turn's decisions and the
+/// buffers of content.
 pub(super) struct Run<'a, C, W> {
     client: &'a mut C,
     samples: Samples<W>,
     zero_us: u64,
     tokens: u64,
+    /// The calls of [`Client::poll`] the run has made.
+    turns: u64,
     decided: Vec<Decided>,
     /// The content the last hit was compared with, and its key and length: a comparison that
     /// names them generates nothing. No fill's content stands here, so a hit the driver takes
@@ -207,6 +222,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     ) -> Result<Vec<usize>, Stop> {
         let mut decided = mem::take(&mut self.decided);
         self.client.poll(&mut decided);
+        self.turns += 1;
         let end_us = self.now();
         let (mut missed, mut stopped) = (Vec::new(), Ok(()));
         for one in decided.drain(..) {
@@ -229,8 +245,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// # Errors
     ///
     /// `Stop::Failed` for a hit that differs from the content and for a read-back that is no hit,
-    /// and `Stop::Client` for a decision that names no request in flight or that the request's
-    /// operation cannot end as. A request that stops the run gets no row.
+    /// and `Stop::Client` for a decision that names no request in flight, that the request's
+    /// operation cannot end as, or whose engine's admission stands ahead of the run's start. A
+    /// request that stops the run gets no row.
     fn settle(
         &mut self,
         phase: Phase,
@@ -241,6 +258,14 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     ) -> Result<(usize, Outcome), Stop> {
         let flight = flights.remove(&decided.token);
         let flight = flight.ok_or(Stop::Client("a decision names no request in flight"))?;
+        // The engine admits a request of the run behind the run's start, on the client's clock.
+        let engine_us = decided.engine_us.map(|engine_us| {
+            let behind = engine_us.checked_sub(self.zero_us);
+            behind.ok_or(Stop::Client(
+                "an engine's admission stands ahead of the run's start",
+            ))
+        });
+        let engine_us = engine_us.transpose()?;
         let (request, key) = (flight.request, flight.request.key);
         let failed = |cause| Stop::Failed { phase, key, cause };
         let (outcome, compared) = match (flight.op, decided.decision) {
@@ -287,6 +312,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
             compared,
             attempted_us: flight.attempted_us,
             owner: decided.owner,
+            order: decided.token,
+            in_flight: flight.in_flight,
+            engine_us,
         });
         Ok((flight.at, outcome))
     }
@@ -296,24 +324,43 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// written, and where `body` stops the opening line and the rows that ended. The phase's
     /// begin is read ahead of `body` and its end where `body` returns, behind the taking of the
     /// last turn's decisions, and every line of the phase is written behind that, so the span of
-    /// a phase holds its turns and none of the time its lines take to write. Returns what `body`
-    /// gave with the phase's rows, so a pass over them stands behind the phase's end.
+    /// a phase holds its turns and none of the time its lines take to write. The client's
+    /// counters are asked directly ahead of the reading of the begin and directly behind the
+    /// reading of the end, of a phase that stops as well, so neither call stands inside the
+    /// span; the opening line holds the first answer and the closing line the second, each
+    /// with the count of the poll's turns at that bound, as [`Run::poll_turns`] gives it. Returns
+    /// what `body` gave with the phase's rows, so a pass over them stands behind the phase's end.
     fn phase<T>(
         &mut self,
         phase: Phase,
         body: impl FnOnce(&mut Self, u64, &mut Vec<Option<Row>>) -> Result<T, Stop>,
     ) -> Result<(T, Vec<Option<Row>>), Stop> {
+        let ahead = self.client.bound(phase, Bound::Begin);
+        let opens = self.poll_turns(&ahead);
         let begin_us = self.now();
         let mut rows = Vec::new();
         let ended = body(self, begin_us, &mut rows);
         let end_us = self.now();
-        self.samples.begin(phase, begin_us)?;
+        let behind = self.client.bound(phase, Bound::End);
+        let closes = self.poll_turns(&behind);
+        self.samples.begin(phase, begin_us, &ahead, opens)?;
         for row in rows.iter().flatten() {
             self.samples.row(row)?;
         }
         let ended = ended?;
-        self.samples.end(phase, end_us)?;
+        self.samples.end(phase, end_us, &behind, closes)?;
         Ok((ended, rows))
+    }
+
+    /// The count of turns of the thread that turns the client's poll, as the run stands at the
+    /// bound of `counters`: the run's own count of its calls of [`Client::poll`] where the
+    /// driver's thread turns the poll, and otherwise the count of the client's runtime, which
+    /// is `None` where the runtime gives none.
+    fn poll_turns(&self, counters: &Counters) -> Option<u64> {
+        match counters.poll {
+            Poll::Driver => Some(self.turns),
+            Poll::Runtime(turns) => turns,
+        }
     }
 
     /// Refuses a phase whose last deadline, `ahead_us` behind its `begin_us`, is a time the
@@ -351,9 +398,12 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         };
         let acked: Vec<&Request> = rows.iter().enumerate().filter_map(acked).collect();
         drop(rows);
-        // A read-back writes no row, so its loop sets none.
+        // A read-back writes no row, so its loop sets none: its two lines stand next to each
+        // other, also where no fill was acknowledged.
         let read_back = |at: usize, _| acked.get(at).copied();
-        self.closed(Phase::ReadBack, slots, read_back, &mut Vec::new())?;
+        self.phase(Phase::ReadBack, |run, _, rows| {
+            run.closed(Phase::ReadBack, slots, read_back, rows)
+        })?;
         let span_us = tape.plan().saturation_s() * 1_000_000;
         self.phase(Phase::Saturation, |run, begin_us, rows| {
             run.room(begin_us, span_us)?;
@@ -379,6 +429,11 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// this crate reads it of the crate's own build; a caller in another crate states the word of
 /// the build that compiled the driver, which a profile can set apart from its own.
 ///
+/// `patches` is the header's word on the patch set of the program that runs the driver, stated
+/// the same way: `None` where that program linked no native install, and otherwise the two
+/// digests of its own install and the owner's pair as the run's order states it. The driver
+/// writes the value into the header and reads no fact of a build for it.
+///
 /// The run takes a client of its own, one that holds no admitted request and no decision to hand
 /// over as the run starts: the run's tokens count from 0, so a decision of an earlier run would
 /// name a request of this one. A run that closes leaves the client with no request. A run that
@@ -392,15 +447,17 @@ pub fn drive<C: Client, W: Write>(
     client: &mut C,
     tape: &Tape,
     debug_assertions: bool,
+    patches: Option<&Patches>,
     out: W,
 ) -> Result<(), Stop> {
     let zero_us = client.now_us();
     let (zero_unix_us, members) = (client.unix_us(), client.members());
     let mut run = Run {
         client,
-        samples: Samples::new(out, debug_assertions),
+        samples: Samples::new(out, debug_assertions, patches),
         zero_us,
         tokens: 0,
+        turns: 0,
         decided: Vec::new(),
         compared: Vec::new(),
         held: None,

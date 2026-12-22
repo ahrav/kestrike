@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::output::said;
-use super::store::Opened;
+use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
@@ -273,6 +273,23 @@ pub fn complain(line: impl std::fmt::Display) {
     let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
 }
 
+/// Writes `line` and its newline to `stream` as [`complain`] writes a line to standard error, within `patience`.
+/// The hardware cases reach the soak's bounded line writer through this entry.
+///
+/// # Errors
+///
+/// The write's own error; one of kind `TimedOut` where the write did not end within `patience`; and the error
+/// of a duplicate, of a writer thread or of a signal mask that could not be made. Behind any of them the line
+/// is not known to stand whole on the stream, and a line that timed out can still arrive.
+#[cfg(test)]
+pub(crate) fn complain_within(
+    stream: std::os::fd::BorrowedFd<'_>,
+    line: impl std::fmt::Display,
+    patience: Duration,
+) -> std::io::Result<()> {
+    said(stream, &line, patience)
+}
+
 const STAT_BYTES: u64 = 4096;
 
 /// The calling thread's CPU, field 39 of `/proc/thread-self/stat`. The read takes one byte beyond [`STAT_BYTES`] to
@@ -387,6 +404,7 @@ pub(super) fn storage_config(
         read_commands: SHAPE.read_commands,
         read_ahead: SHAPE.read_ahead,
         metadata_commands: SHAPE.metadata_commands,
+        write_join: SHAPE.write_join,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,
@@ -513,7 +531,7 @@ pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,
     bound: BoundConfig,
-    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<Option<(SoakFailure, Reach)>, String> {
     if !file_size_signal_blocked() {
         return Err(
@@ -640,9 +658,10 @@ pub(super) fn claimed(
 pub(super) fn receipted<W>(
     host: &Host,
     lock: &mut OwnerLock,
-    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<(W, StoreOpened), String> {
-    let read = lock
+    let locked = Locked::under(lock);
+    let read = locked
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"));
     if let Ok(Mappings {
@@ -652,14 +671,26 @@ pub(super) fn receipted<W>(
         super::policy::admitted(nvme, super::store::reach(nvme))
             .map_err(|refused| refused.to_string())?;
     }
-    let receipt = receipt(lock)?;
+    let receipt = receipt(&locked)?;
+    let held = locked.into_store();
     let Recorded { nvme, .. } = current(host, read?)?;
-    Ok((receipt, store_opened(host, lock, nvme)?))
+    Ok((receipt, held_store(host, lock, held, nvme)?))
 }
 
+#[cfg(test)]
 pub(super) fn store_opened(
     host: &Host,
     lock: &mut OwnerLock,
+    nvme: NvmeBinding,
+) -> Result<StoreOpened, String> {
+    let held = Hold::take(lock);
+    held_store(host, lock, held, nvme)
+}
+
+fn held_store(
+    host: &Host,
+    lock: &mut OwnerLock,
+    held: Hold,
     nvme: NvmeBinding,
 ) -> Result<StoreOpened, String> {
     let reach = super::store::reach(&nvme);
@@ -668,7 +699,7 @@ pub(super) fn store_opened(
         .then(|| DeviceClaim::acquire(host, &nvme))
         .transpose()
         .map_err(|error| format!("attach: {error}"))?;
-    let opened = super::store::open(lock, &nvme)?;
+    let opened = super::store::open_held(lock, held, &nvme)?;
     Ok((nvme, reach, opened, claim))
 }
 

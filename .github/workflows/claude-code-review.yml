@@ -122,8 +122,10 @@ jobs:
         env:
           GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}
 
-      # v1.0.247
-      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b
+      # The action's commit of 2026-12-21 on its main branch. It installs Claude
+      # Code 2.1.354, the first release Anthropic names for Opus 5.6; the newest
+      # release tag, v1.0.298, installs 2.1.345.
+      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10
         id: review
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -149,8 +151,12 @@ jobs:
           # commands (cat, git, grep, echo, ...) with no allow rule, and the
           # action stores its token in .git/config and the job environment.
           # File reads are fenced to the checkout and the review directory.
+          # Claude Code moves a request to the fallback model when the primary
+          # model is overloaded or unavailable. A rate limit keeps the request on
+          # the primary model, behind Claude Code's own retries.
           claude_args: |
-            --model claude-opus-5-5
+            --model claude-opus-5-6
+            --fallback-model claude-opus-5-5
             --effort xhigh
             --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment"
             --json-schema '{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}'

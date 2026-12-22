@@ -21,7 +21,11 @@ use kestrike_tools::classes::compiled;
 use kestrike_tools::text::{Text, strip_str};
 
 use crate::pre_push_checks::push::fresh;
-use crate::scratch_support::scratch_root;
+use crate::scratch_support::{judged, scratch_root};
+// The bound of a child of these cases. The pre-push fixture's one runner of git takes it as its own
+// bound, so the case on real git starts its children and its git under one value.
+#[cfg(target_os = "linux")]
+pub(crate) use children::LIMIT;
 use kestrike_tools::ownership;
 use references::{
     LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,
@@ -45,29 +49,13 @@ const CONDITION: &str = "github.event.action != 'closed' && \
      github.event.pull_request.head.repo.full_name == github.repository && \
      github.event.pull_request.base.ref == github.event.repository.default_branch";
 
-/// `checked` returns `root` with every link on its path followed, once no directory of its lineage
-/// belongs to another user than this one and root or takes the writes of a group or of others. Under
-/// such a directory another account can rename a case's directory and put its own program at the
-/// path of a stand-in, which a child of the case then starts.
-///
-/// # Panics
-///
-/// `root` does not resolve, its lineage cannot be read, or a directory of it is shared.
-fn checked(root: &Path) -> PathBuf {
-    let root = fs::canonicalize(root).expect("the scratch root resolves");
-    let shared = ownership::shared_directories(&root).expect("the lineage reads");
-    assert!(
-        shared.is_empty(),
-        "another user owns or can write {shared:?}; build under a target directory of your own"
-    );
-    root
-}
-
 /// A directory of mode 0700 under a fresh name in [`scratch_root`]; drop removes it, the one removal.
-/// [`Tree::new`] makes it under the root as [`checked`] returns it, so no case installs a stand-in
-/// under a directory that another user owns or can write. The checked helper makes it there and
-/// gives its path up. The helper refuses a root that resolves to a path that is no UTF-8 text, so
-/// under such a root, which one case passes, [`fresh`] makes it.
+/// [`Tree::new`] makes it under the root as [`judged`] returns it: resolved, with no directory of its
+/// lineage that another user owns or can write. Under such a directory another account can rename a
+/// case's directory and put its own program at the path of a stand-in, which a child of the case
+/// then starts. The checked helper makes it there and gives its path up. The helper refuses a root
+/// that resolves to a path that is no UTF-8 text, so under such a root, which one case passes,
+/// [`fresh`] makes it.
 struct Tree(PathBuf);
 
 impl Tree {
@@ -77,7 +65,7 @@ impl Tree {
 
     /// `under` is [`Tree::new`] with `root` in the scratch root's place.
     fn under(root: &Path) -> Self {
-        let root = checked(root);
+        let root = judged(root);
         if root.to_str().is_some() {
             Self(crate::paths::tests::Scratch::within(&root, "review-workflow").released())
         } else {
@@ -483,8 +471,13 @@ fn pinned(workflow: &Workflow) {
     let arguments = workflow.arguments();
     assert_eq!(
         arguments.value("--model"),
-        (Quote::Bare, "claude-opus-5-5"),
+        (Quote::Bare, "claude-opus-5-6"),
         "the whole value of --model"
+    );
+    assert_eq!(
+        arguments.value("--fallback-model"),
+        (Quote::Bare, "claude-opus-5-5"),
+        "the whole value of --fallback-model"
     );
     assert_eq!(
         arguments.value("--effort"),
@@ -495,7 +488,7 @@ fn pinned(workflow: &Workflow) {
     assert_eq!(
         action.split('\n').next(),
         Some(
-            "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b"
+            "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10"
         ),
         "the first line of the action's step, whole"
     );
@@ -1476,7 +1469,7 @@ fn outside_utf8(own: &Path) -> PathBuf {
 }
 
 /// Cargo's spelling of the scratch root can be text where the root it resolves to is none:
-/// `target/tmp` may be a link to a directory named outside UTF-8, and [`checked`] returns the
+/// `target/tmp` may be a link to a directory named outside UTF-8, and [`judged`] returns the
 /// resolved path. Through such a link the case on real git, the two cases of the `git` stand-in that
 /// meet a path of their tree and the case of the render's environment run to their assertions: a
 /// path of the tree reaches git and each child as the file system holds it, and no case reads one as
@@ -1488,7 +1481,7 @@ fn outside_utf8(own: &Path) -> PathBuf {
 fn no_case_reads_a_path_under_a_root_named_outside_utf8_as_text() {
     let own = Tree::new();
     let link = outside_utf8(own.path());
-    let root = checked(&link);
+    let root = judged(&link);
     assert!(
         root.to_str().is_none(),
         "the root that the link resolves to is no text"

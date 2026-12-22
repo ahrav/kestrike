@@ -2220,6 +2220,124 @@ fn an_owner_poll_replaces_the_recorded_pairs_only_when_its_volume_record_changes
     );
 }
 
+/// HOLD-UNDER-NAMED-SHARD at the owner's poll: a volume record that names another shard than the serving session's
+/// brings no pair into the authority's recorded pairs, beside a shard read and beside a shard read that returned no
+/// value. The poll over both records retires on the name; the poll with no shard read observes nothing. The
+/// controls hold the two rules the refresh keeps: the same record with no shard named, as a shard's first volume
+/// has it, and with the session's own shard named replaces the held pair with the record's two, beside either
+/// shard read, and a poll whose volume read returned no value keeps the held pair.
+#[test]
+fn an_owner_poll_takes_no_pair_of_a_volume_record_that_names_another_shard() {
+    use super::gate_fixture::{arena, attach_reserving, foreign, own};
+    use crate::failover::attachments::{InstanceId, Peer};
+    use crate::failover::evidence::Registrant;
+    use crate::failover::poll::{Reads, Verdict};
+    use crate::failover::poll_tests::{
+        enrolled, listed, owner, report_of, retired, serving, volume,
+    };
+    use crate::failover::records::{EventKind, Host, ShardRecord, VolumeRecord, VolumeState};
+    use crate::failover::retire::{Role, Target, Trigger};
+    use crate::net::ownership::Shard;
+    let holder = owner();
+    let standby = Host::new(holder.host.get() + 100).unwrap();
+    let peers = [Peer {
+        host: standby,
+        instance: InstanceId::new("i-0bbbbbbbbbbbbbbb0").unwrap(),
+    }];
+    let mut attached = volume(VolumeState::Active, holder.host);
+    attached.push(EventKind::Attach, standby, 2);
+    let record = enrolled(
+        &attached,
+        &[(holder.host, own(), 0), (standby, foreign(), 1)],
+    );
+    let entries = [
+        Registrant {
+            cntlid: 1,
+            holder: true,
+            pair: own(),
+        },
+        Registrant {
+            cntlid: 20,
+            holder: false,
+            pair: foreign(),
+        },
+    ];
+    let both = listed(&[holder.instance.as_str(), peers[0].instance.as_str()]);
+    let report = report_of(&entries);
+    // One poll of a tenure that holds the own pair alone, over the record under the name `named` gives it: the
+    // verdict, the pairs the authority holds behind it, and the target the poll judged.
+    type Name = fn(Shard) -> Option<Shard>;
+    let polled = |named: Name, shard_read: bool, volume_read: bool| {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let mut authority = super::ServingAuthority::fixture();
+        authority.recorded = Some(Box::new([own()]));
+        let (mut dev, control, _registry) = attach_reserving(&storage, &arena, authority);
+        dev.set_serving_clock(Box::new(Clock(Rc::new(Cell::new(0)))));
+        super::gate_fixture::ticks(&mut dev, &control, 64);
+        let session = dev.tenure().shard();
+        let shard = ShardRecord {
+            shard: session,
+            ..serving()
+        };
+        let target = Target::of(&shard);
+        let read = VolumeRecord {
+            shard: named(session),
+            ..record.clone()
+        };
+        let reads = Reads {
+            shard: shard_read.then_some(&shard),
+            volume: volume_read.then_some(&read),
+            listed: Some(&both),
+            peers: &peers,
+        };
+        let verdict = dev.owner_poll(
+            &holder,
+            target,
+            own(),
+            Ok(&report),
+            &reads,
+            dev.serving_sample(),
+        );
+        let pairs = dev.authority.recorded.as_deref().map(<[_]>::to_vec);
+        (verdict, pairs, target)
+    };
+    let (unnamed, own_name, another): (Name, Name, Name) =
+        (|_| None, Some, |session| Shard::new(session.get() + 1));
+    let (held, full) = (Some(vec![own()]), Some(record.recorded_pairs()));
+    assert_ne!(held, full, "the record holds a pair the authority lacks");
+    for shard_read in [true, false] {
+        let clean = match shard_read {
+            true => Verdict::Continue,
+            false => Verdict::Unobserved,
+        };
+        for (kept, name) in [(unnamed, "no shard"), (own_name, "the session's shard")] {
+            let (verdict, pairs, _) = polled(kept, shard_read, true);
+            assert_eq!(
+                (verdict, pairs),
+                (clean.clone(), full.clone()),
+                "naming {name}, shard read {shard_read}: the record's pairs replace the held one"
+            );
+        }
+        let (verdict, pairs, _) = polled(unnamed, shard_read, false);
+        assert_eq!(
+            (verdict, pairs),
+            (Verdict::Unobserved, held.clone()),
+            "shard read {shard_read}: a volume read that returned no value keeps the held pair"
+        );
+        let (verdict, pairs, target) = polled(another, shard_read, true);
+        let refused = match shard_read {
+            true => retired(&holder, Role::Active, target, Trigger::VolumeState),
+            false => Verdict::Unobserved,
+        };
+        assert_eq!(
+            (verdict, pairs),
+            (refused, held.clone()),
+            "shard read {shard_read}: another shard's name brings no pair in"
+        );
+    }
+}
+
 /// A non-holding registrant whose recorded pair pins its host's live attach reads `Recorded`. Once the owner poll's
 /// volume record ends that attach, by a detach event or by the entry's ended mark, the next Report reads `Ended`.
 /// Those Reports also list a second standby's recorded pair under its own derived key, which sorts between the own

@@ -5,7 +5,9 @@
 //! - CLAIMS-BEFORE-IT-READS: ahead of the environment's initialization a withheld run takes the bound claim of its
 //!   device entry and reads the function, its configuration space and its registers, only behind that claim, so a
 //!   function the claim refuses is never read. The registration run reads where the host shows the recorded PCI
-//!   pair at the address. Behind the owner lock, the entry both were taken for is held to the lock's.
+//!   pair at the address. Either run reads only a function whose recorded kind and pair are a reservation
+//!   device's in the identity table: the mappings file's format admits any pair, and the registers the read loads
+//!   are an NVMe controller's. Behind the owner lock, the entry both were taken for is held to the lock's.
 //! - NO-COMMAND-OF-ITS-OWN: a withheld run's driver stands on the counting seam with every counted kind barred:
 //!   reservation commands, a Report among them, reads, writes, Set Features, Get Features and Get Log Page. A call
 //!   of one would be refused ahead of the library and counted, and the run's verdict holds every count to zero.
@@ -28,13 +30,14 @@
 //! - STOPS-BEFORE-IT-JUDGES: each run stops and detaches its controller and only then gives its verdict. A stop
 //!   that stays unproven says so, and the run then waits as a kill run waits, with the controller and the
 //!   registration it holds: the controller may still write the arena, so the process keeps both until it is
-//!   ended from outside. Only where that wait returns, as a scripted one does, does the run hand both back to
-//!   its caller.
+//!   ended from outside. On a host with no IOMMU nothing bounds that controller's writes once the process has
+//!   ended, so there the waiting process is not killed: the host is contained first, and the `held` line says so.
+//!   Only where that wait returns, as a scripted one does, does the run hand both back to its caller.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::super::super::checks::IdentityPart;
+use super::super::super::checks::{IdentityPart, recorded_identity};
 use super::super::super::disk::{BoundClaim, SpdkAttachError, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::super::withheld::{Handed, Pending, Unproven};
@@ -47,7 +50,9 @@ use super::lines::{Recorded, ending, register_fields, status_field};
 use super::seam::{self, Counts, Seam};
 use super::station::{Console, Station};
 use crate::bind::{Host, InstanceMark, Mappings, Metadata, NvmeBinding, OwnerLock};
+use crate::failover::admission::AdmissionError;
 use crate::native::{ArenaRegistration, DmaPolicy, Watchdog};
+use crate::storage::device::{Exclusion, exclusion};
 use crate::storage::{
     AcceptedIdentity, DeviceStatus, Disk, QuiesceProgress, ReservationCommand, Terminal,
 };
@@ -250,11 +255,13 @@ pub(super) fn withheld<'a, 'l, N: Native>(
             ));
             counted(console);
             // The controller may still write the arena, so the process keeps what it holds and waits: its end
-            // here would give that memory back under a controller whose stop is unproven.
+            // here would give that memory back under a controller whose stop is unproven. A stop run registers
+            // its arena on a host with no IOMMU as well, where the process's end bounds no write of the
+            // controller, so the line names the host's containment ahead of any kill.
             let (at, pid) = (console.ms(), std::process::id());
             console.say(format!(
                 "non-holder held: at-ms {at} pid {pid} the stop stayed unproven; this process keeps the controller \
-                 and its memory and waits"
+                 and its memory and waits; on a host with no IOMMU do not kill it: contain the host first"
             ));
             park();
             return Err(Box::new(Unstopped { held, registration }));
@@ -432,13 +439,19 @@ fn register_end(at: u128, status: Option<DeviceStatus>) -> String {
 /// What a run takes of the bound function ahead of the environment's initialization (CLAIMS-BEFORE-IT-READS): a
 /// withheld run's bound claim of `function` under `mark`, the mark its entry's bind recorded, and then what sysfs
 /// shows of the function. The registration run claims nothing, as the standing attach it makes claims nothing
-/// ahead of its environment, and reads only where the host shows the recorded PCI pair at the address.
+/// ahead of its environment, and reads only where the host shows the recorded PCI pair at the address. Either run
+/// reads only where the recorded kind and pair have a row of the identity table whose ownership mechanism is NVMe
+/// reservations. An attach holds its entry to that row ahead of its connect, and the withheld attach holds the
+/// mechanism there as well; the registration's standing attach would connect to a single-reach entry and fail
+/// behind it.
 ///
 /// # Errors
 ///
 /// The claim's refusal for a withheld run, and `Identity(IdentityPart::Pci)` with the pair the host read, or
-/// none, for a registration run whose function does not show the recorded pair. Both leave the function's
-/// configuration space and its registers unread.
+/// none, for a registration run whose function does not show the recorded pair. Then, for either run, the
+/// identity table's refusal of the recorded entry as `Identity`, and `Authority(AdmissionError::Binding)` for an
+/// entry whose ownership mechanism is not NVMe reservations. Each leaves the function's configuration space and
+/// its registers unread.
 pub(super) fn ahead(
     host: &Host,
     function: &NvmeBinding,
@@ -455,6 +468,10 @@ pub(super) fn ahead(
             None
         }
     };
+    recorded_identity(function).map_err(SpdkAttachError::Identity)?;
+    if exclusion(function.kind.name(), function.pci) != Some(Exclusion::Reservations) {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
     Ok((claim, Found::read(&host.pci(&function.bdf))))
 }
 
@@ -482,7 +499,7 @@ fn parked() {
 /// which the case writes where they are absent and refuses where they are another entry's. Every line goes to
 /// standard error as it is formed, and the case judges behind the detach, where a line whose write failed fails
 /// it as well. A stop that stays unproven gives no verdict: the case then waits with its controller, as a kill
-/// run waits.
+/// run waits, and on a host with no IOMMU that process is not killed before the host is contained.
 ///
 /// The volume is the holder's Multi-Attach io2 volume, attached to this host as well and bound as a disposable
 /// test binding; `register` needs the binding's state directory outside `/run`. A withheld run writes nothing to
@@ -496,7 +513,9 @@ fn parked() {
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the holder's host, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_RUN of the module documentation"]
 fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     use super::super::super::native::Spdk;
-    use super::super::{AbortOnUnwind, CONFIG, arena_on, bound, locked_as_read, mapped, recorded};
+    use super::super::{
+        AbortOnUnwind, CONFIG, arena_on, bound, held_to_entry, locked_as_read, mapped, recorded,
+    };
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
     use crate::bind::Imds;
@@ -517,7 +536,8 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     // read and the lock's end the case here, ahead of every attach.
     locked_as_read(&lock, &read).unwrap_or_else(|why| panic!("{why}"));
     if run == Run::Register {
-        recorded(&mut lock, &host, 1);
+        recorded(&mut lock, &host, &Imds::connect(60).unwrap(), 1);
+        held_to_entry(&lock, 1).unwrap_or_else(|why| panic!("{why}"));
     }
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let registration = ArenaRegistration::register(&env, &arena, dma(run)).unwrap();
@@ -559,11 +579,12 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
         arena.release(),
         Ok(crate::storage::Released::Complete)
     ));
+    // The verdict first: where lines were dropped, its panic is the one place that says why the run failed.
+    if let Err(why) = judged {
+        panic!("{why}");
+    }
     assert_eq!(
         dropped, 0,
         "lines of the run were not written to standard error"
     );
-    if let Err(why) = judged {
-        panic!("{why}");
-    }
 }
