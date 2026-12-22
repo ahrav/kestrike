@@ -58,35 +58,48 @@ pub(crate) struct Scratch {
 /// undone. The allocator returns no handle, so the open names the path: an empty directory that a party of
 /// the owning account puts at `path` between the creation and the open is held as the fixture's own.
 ///
-/// The open changes neither the mode nor an entry of a directory it refuses. It reads the directory's
-/// entries through the handle ([`through`]) and sets the mode behind that reading, so a directory that holds
-/// an entry keeps its mode, and the directory read is the one opened, whatever `path` names by then.
+/// The open holds the directory at `path` against the opened one, by its device and inode numbers, ahead of
+/// the listing and again behind the mode, as its last act. It returns only where the directory at `path` is
+/// the one it holds, read behind its last change: [`Scratch::write`] names its files by the path, so a
+/// directory that took `path` between the two checks is refused, an empty one too. A replacement that
+/// arrives behind the second check is not seen.
+///
+/// Where the first check or the listing refuses, the open has changed neither the mode nor an entry. It
+/// reads the directory's entries through the handle ([`through`]) and sets the mode behind that reading, so
+/// a directory that holds an entry keeps its mode, and the directory read is the one opened, whatever `path`
+/// names by then. Where the last check refuses, the directory the open holds has the mode it set, and what
+/// stands at `path` is unchanged.
 ///
 /// # Panics
 ///
 /// Where the open fails, as it does for a directory whose owner's read bit the umask masked; where the entry at
-/// `path` is no directory of the opened one's device and inode numbers, as a link put there between the
-/// creation and the open is; where the opened directory's entries cannot be read through `/proc`; and where
+/// `path` is no directory of the opened one's device and inode numbers at either check, as a link put there
+/// between the creation and the open is at the first, and a directory that took `path` behind the first is
+/// at the second; where the opened directory's entries cannot be read through `/proc`; and where
 /// the directory holds an entry. In each, what stands at `path` stays as it is, since the panic comes ahead
 /// of any fixture that would remove it: under a umask that masks the owner's read bit, and where `/proc`
 /// cannot be read, the directory the allocator made stays at its name.
 pub(crate) fn held(path: &Path) -> File {
     let shown = path.display();
     let held = File::open(path).unwrap_or_else(|error| panic!("open {shown}: {error}"));
-    let (at_path, opened) = (
-        fs::symlink_metadata(path).unwrap(),
-        held.metadata().unwrap(),
-    );
-    assert!(
-        at_path.is_dir() && (at_path.dev(), at_path.ino()) == (opened.dev(), opened.ino()),
-        "{shown} is no directory of the opened one's device and inode numbers"
-    );
+    let assert_at_path = || {
+        let (at_path, opened) = (
+            fs::symlink_metadata(path).unwrap(),
+            held.metadata().unwrap(),
+        );
+        assert!(
+            at_path.is_dir() && (at_path.dev(), at_path.ino()) == (opened.dev(), opened.ino()),
+            "{shown} is no directory of the opened one's device and inode numbers"
+        );
+    };
+    assert_at_path();
     assert!(
         fs::read_dir(through(&held)).unwrap().next().is_none(),
         "{shown} holds an entry"
     );
     held.set_permissions(fs::Permissions::from_mode(0o700))
         .unwrap();
+    assert_at_path();
     held
 }
 
