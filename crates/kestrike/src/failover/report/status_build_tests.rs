@@ -1739,8 +1739,14 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
         let events = fed(&|e| e.failed(error));
         assert_eq!(counted(STEP_ERRORS, &events.errors), variant(&error));
     }
-    let single = fed(&|e| e.failed(ReconcileError::SingleReach));
-    assert_eq!(counted(STEP_ERRORS, &single.errors), "Conflict");
+    for error in [ReconcileError::SingleReach, ReconcileError::RowUnlisted] {
+        let events = fed(&|e| e.failed(error));
+        assert_eq!(
+            counted(STEP_ERRORS, &events.errors),
+            "Conflict",
+            "{error:?}"
+        );
+    }
     for error in [CreateError::Unknown, CreateError::Failed] {
         let events = fed(&|e| e.created(&Err::<(), _>(error)));
         assert_eq!(counted(CREATES, &events.creates), variant(&error));

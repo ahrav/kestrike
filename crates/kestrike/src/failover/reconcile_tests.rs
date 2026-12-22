@@ -10589,7 +10589,6 @@ fn a_standby_attach_binds_an_unbound_entry_only_under_a_listing_that_admits_its_
         (recorded, owner, before == after)
     };
     let own = owner_peer()[0].instance;
-    let third_listed = rows(&[third_instance.as_str()]);
     for (beside_third, named, listing, what) in [
         (false, own, Some(rows(&[OWNER_INSTANCE])), "listed"),
         (
@@ -10603,7 +10602,7 @@ fn a_standby_attach_binds_an_unbound_entry_only_under_a_listing_that_admits_its_
         (
             true,
             own,
-            Some(third_listed.clone()),
+            Some(rows(&[third_instance.as_str()])),
             "every listed instance bound",
         ),
         (false, wrong, None, "wrong, no listing"),

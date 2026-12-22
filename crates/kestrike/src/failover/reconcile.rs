@@ -3246,7 +3246,7 @@ fn standby_successor(
             if named.any(|other| other != instance) {
                 return Err(CONFLICT);
             }
-            omitted |= listed.is_some() && !shows(&instance);
+            omitted |= !shows(&instance);
             entry.instance = Some(instance);
         }
     }
