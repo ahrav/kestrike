@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use super::plane::string;
+use super::steps::Step;
 use super::{Case, listing, set};
 use crate::host_stop_support::linked;
 
@@ -115,6 +116,26 @@ fn a_snapshot_path_that_cannot_be_resolved_is_refused_with_no_call() {
         "the snapshot cannot be resolved: symlink loop from ",
         "",
     );
+}
+
+#[test]
+fn the_place_is_checked_behind_the_entry_injection_and_ahead_of_the_probe() {
+    let inside = |label: &str| {
+        let mut case = Case::new(label);
+        let snapshot = case.scratch.0.join("snapshot");
+        snapshot_at(&mut case, &snapshot);
+        case.operator_at = Some(case.evidence.join("operator.json"));
+        case
+    };
+    let mut case = inside("injection-first");
+    fs::create_dir(case.evidence.join("injection")).expect("the entry is made");
+    refused_with_no_call(&mut case, "", " exists: a run's marks are written once");
+
+    let mut case = inside("probe-behind");
+    case.fail_once(libc::EOPNOTSUPP, |step| {
+        matches!(step, Step::OpenUnnamed(_))
+    });
+    refused_with_no_call(&mut case, "the operator file", INSIDE);
 }
 
 #[test]
