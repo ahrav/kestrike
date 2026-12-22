@@ -58,9 +58,9 @@ pub(crate) struct Scratch {
 /// undone. The allocator returns no handle, so the open names the path: an empty directory that a party of
 /// the owning account puts at `path` between the creation and the open is held as the fixture's own.
 ///
-/// The open changes nothing of a directory it refuses. It reads the directory's entries through the handle
-/// ([`through`]) and sets the mode behind that reading, so a directory that holds an entry keeps its mode,
-/// and the directory read is the one opened, whatever `path` names by then.
+/// The open changes neither the mode nor an entry of a directory it refuses. It reads the directory's
+/// entries through the handle ([`through`]) and sets the mode behind that reading, so a directory that holds
+/// an entry keeps its mode, and the directory read is the one opened, whatever `path` names by then.
 ///
 /// # Panics
 ///
