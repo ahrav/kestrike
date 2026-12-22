@@ -5594,3 +5594,62 @@ fn a_record_without_its_newline_catches_no_control() {
     std::fs::write(&list, format!("{{\"id\":\"{listed}\"}}\n")).unwrap();
     assert!(caught(&base, &filed).unwrap());
 }
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn an_artifact_directory_replaced_under_its_worker_is_held_unfiled() {
+    let _processes = processes();
+    let host = Delegation::new("artifacts-replaced-worker");
+    let case = Case::new();
+    let mut plan = plan(&case, 1);
+    plan.seconds = 30;
+    let replaced = "mv \"$artifacts\" \"$artifacts.aside\"\nmkdir \"$artifacts\"\nexit 1";
+    let fuzz = format!("case $artifacts in */w0) {replaced};; esac\n{PASSING}");
+    let worker = worker_with(&case, "replaced.sh", &fuzz, COPYING, "exit 1");
+    crate::sys::block_interruptions().unwrap();
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
+    let held = session.fuzzed(&host.root()).map(|ran| ran.ending);
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("w0 is another directory")),
+        "{held:?}"
+    );
+    assert!(findings(&plan.root).is_empty());
+    assert!(read(&plan.root).unwrap().unwrap().keys.is_empty());
+    assert!(!plan.root.join("failures").exists());
+    assert!(plan.root.join("runs/0/w0.aside").is_dir());
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn an_artifact_directory_replaced_under_its_rerun_is_held_with_no_verdict() {
+    let _processes = processes();
+    let host = Delegation::new("artifacts-replaced-rerun");
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let single = "mv \"$artifacts\" \"$artifacts.aside\"\nmkdir \"$artifacts\"\nexit 1";
+    let worker = worker_with(&case, "worker.sh", PASSING, COPYING, single);
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
+    let artifacts = left(&session, "w0", &[("first-failure.input", "the input")]);
+    let (run, arguments) = (session.held_run().unwrap(), ["--fuzz".into()]);
+    let failure = Failure::new("campaign", &arguments, &run, OsStr::new("w0")).unwrap();
+    let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
+    let slot = std::sync::Mutex::new(None);
+    let (base, origin) = (session.base(), session.origin());
+    let held = session.intake(&base, &origin, &failure, Some((&pen, &slot)));
+    drop(slot);
+    let pen = Arc::into_inner(pen).expect("the case holds the pen alone");
+    pen.remove().unwrap();
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("rerun is another directory")),
+        "{held:?}"
+    );
+    let key = "worker: input without a claim";
+    let staged = plan.root.join("failures").join(id(key) + ".tmp");
+    assert!(staged.join("rerun.aside").is_dir());
+    assert!(!plan.root.join("failures").join(id(key)).exists());
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(count(&plan.root, key), None);
+    assert_eq!(names(&artifacts), ["first-failure.input"]);
+}

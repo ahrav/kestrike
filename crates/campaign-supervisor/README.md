@@ -1286,6 +1286,9 @@ output bound. Once a worker or the merge has ended, the run compares
 `runs/N` beneath the root with the run directory it holds, which must be
 the directory the run created, and once a
 rerun has ended, `failures/ID.tmp` with the staged directory it holds.
+Behind each of these comparisons it opens the process's artifact
+directory (`wK`, `merge`, `w` or `rerun`) by its name and requires the
+directory it created for the process.
 Another entry at the name ends the run with exit 4: the process's files
 stay where it wrote them, and nothing is counted, filed, adopted or
 renamed. Each comparison reads the name at one moment, so a name that is

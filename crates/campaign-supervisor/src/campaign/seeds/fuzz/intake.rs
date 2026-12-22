@@ -134,6 +134,16 @@ fn made(base: &HeldDir, name: &str) -> Result<HeldDir, Error> {
     }
 }
 
+fn created(artifacts: &HeldDir, name: &OsStr, made: (u64, u64)) -> Result<(), Error> {
+    if artifacts.identity().map_err(held)? == made {
+        return Ok(());
+    }
+    let name = name.to_string_lossy();
+    Err(Error::Held(format!(
+        "the artifact directory {name} is another directory than the one the run created"
+    )))
+}
+
 impl<'a> Failure<'a> {
     pub(super) fn new(
         target: &'a str,
@@ -164,12 +174,14 @@ impl<'a> Failure<'a> {
         ended: &Ended,
         log: &'a Opened,
     ) -> Result<Self, Error> {
-        Ok(Self {
+        let failure = Self {
             killed: ended.killed.is_some(),
             memory: ended.out_of_memory,
             log: Some(log),
             ..Self::new(target, &job.arguments, beside, name)?
-        })
+        };
+        created(&failure.artifacts, name, job.artifacts)?;
+        Ok(failure)
     }
 
     fn tail(&self) -> Vec<u8> {
@@ -984,6 +996,7 @@ struct Stage<'a> {
     /// `base.path/failures/ID.tmp`, the path to the directory held by
     /// `dir`.
     at: &'a Path,
+    rerun: (u64, u64),
 }
 
 /// An intake's entry in [`super::Filing::storing`]. Its drop takes the
@@ -1273,7 +1286,8 @@ impl Session<'_> {
             .remove_tree(&stage)
             .and_then(|()| failures.make_dir(&stage))
             .map_err(held)?;
-        staged.make_dir(&entry("rerun")).map_err(held)?;
+        let rerun = staged.make_dir(&entry("rerun")).map_err(held)?;
+        let rerun = rerun.identity().map_err(held)?;
         let claim = found.claim.take();
         let mut written = Vec::new();
         for (bytes, name) in [
@@ -1299,6 +1313,7 @@ impl Session<'_> {
                     name: stage.as_str(),
                     dir: &staged,
                     at: &at,
+                    rerun,
                 };
                 let rerun = self.rerun(failure.target, &stage, &first, pen, slot)?;
                 unchanged(&staged, &written)?;
@@ -1358,6 +1373,7 @@ impl Session<'_> {
             arguments: form(target, &at.join("rerun"), [at.join("input").into()]),
             log: at.join("rerun.stderr"),
             beside: staged,
+            artifacts: stage.rerun,
             limit: Instant::now() + RERUN,
         };
         let ended = self.waited(pen, &job, slot)?;
@@ -1369,6 +1385,7 @@ impl Session<'_> {
             return Ok("unreproduced");
         }
         let artifacts = entered(staged, OsStr::new("rerun"))?;
+        created(&artifacts, OsStr::new("rerun"), job.artifacts)?;
         let mut again = evidence(&artifacts, ended.killed.is_some(), ended.out_of_memory)?;
         let unclaimed = again.claim.take().is_none();
         let same = if !first.claimed || again.key != first.key {

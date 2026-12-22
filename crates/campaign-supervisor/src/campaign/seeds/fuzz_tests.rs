@@ -1721,11 +1721,12 @@ fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
     late.stop.set("signal").unwrap();
     let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
     let artifacts = late.directory.join("w0");
-    crate::store::create_dir(&artifacts).unwrap();
+    let made = crate::store::create_dir(&artifacts).unwrap();
     let job = Job {
         arguments: super::bounded(&artifacts, PEN.memory, []),
         log: late.directory.join("w0.stderr"),
         beside: &crate::store::HeldDir::open(&late.directory).unwrap(),
+        artifacts: made.identity(),
         limit: Instant::now() + Duration::from_secs(30),
     };
     let withheld = late.waited(&pen, &job, &Mutex::new(None)).unwrap();
@@ -1734,11 +1735,12 @@ fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
     assert!(!late.directory.join("w0.stderr").exists());
     let raced = started(&plan, &quick, PEN, &locked).unwrap();
     let artifacts = raced.directory.join("w0");
-    crate::store::create_dir(&artifacts).unwrap();
+    let made = crate::store::create_dir(&artifacts).unwrap();
     let job = Job {
         arguments: super::bounded(&artifacts, PEN.memory, []),
         log: raced.directory.join("w0.stderr"),
         beside: &crate::store::HeldDir::open(&raced.directory).unwrap(),
+        artifacts: made.identity(),
         limit: Instant::now() + Duration::from_secs(30),
     };
     let (reached, wake) = std::sync::mpsc::channel();
