@@ -2924,15 +2924,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             record,
             plan,
         } = judged;
-        let writes = !matches!(plan, SparePlan::Settle);
-        let record = match plan {
+        let (record, writes) = match plan {
             SparePlan::Remove(receipt) => {
                 let fenced = self.fence(receipt.as_ref(), request.volume);
                 fenced.map_err(Unsettled::ahead)?;
                 let removed = self.client.retire(&record, request);
-                removed.map_err(|error| Unsettled::ahead(error.into()))?
+                let removed = removed.map_err(|error| Unsettled::ahead(error.into()))?;
+                (removed, true)
             }
-            SparePlan::Retire | SparePlan::Settle => record,
+            SparePlan::Retire => (record, true),
+            SparePlan::Settle => (record, false),
         };
         if writes {
             self.write_retired(&read).map_err(Unsettled::at)?;
