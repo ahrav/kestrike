@@ -246,6 +246,12 @@ fn ran(row: &Row<'_>) -> Seen {
 ///
 /// The second file is displaced in the same way where it takes the record's name between the look at the
 /// displaced entry and the swap back.
+///
+/// An exchange that finds the displaced name empty, the write's own file removed there by another party,
+/// returns the exchange's own `NotFound` with no cause of a displaced record: the record's name links the
+/// file read and nothing of the write is left. A kernel with no `renameat2` refuses at the move, the first
+/// call that needs it, with the file read in place and nothing staged; the row that scripts that answer at
+/// the exchange holds the exchange's own refusal behind a move that ran, an order no kernel gives.
 #[test]
 fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the_names_its_text_says()
  {
@@ -353,7 +359,7 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
         Row {
             seam: Seam::Exchange(libc::ENOSYS),
             ..row(
-                "a kernel with no renameat2",
+                "a kernel with no renameat2 at the exchange, behind a move that ran",
                 None,
                 failed(libc::ENOSYS, "the kernel has no renameat2 (ENOSYS)"),
                 (read, nothing),
@@ -526,6 +532,23 @@ fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the
                 Some((ErrorKind::NotFound, None, second_entry)),
                 (stood, Links::Second),
                 SWAPPED_BACK,
+            )
+        },
+        row(
+            "the write's own file removed from the displaced name ahead of the exchange",
+            Some((Exchange, 0, vacate)),
+            Some((ErrorKind::NotFound, None, "os error 2")),
+            (read, nothing),
+            EXCHANGED,
+        ),
+        Row {
+            outcomes: &[(Rename, Scripted::Errno(libc::ENOSYS))],
+            ..row(
+                "a kernel with no renameat2 at the move",
+                None,
+                failed(libc::ENOSYS, "the kernel has no renameat2 (ENOSYS)"),
+                (read, nothing),
+                MOVED,
             )
         },
     ];

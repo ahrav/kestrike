@@ -844,6 +844,60 @@ fn a_recorded_file_with_a_second_name_or_another_mode_at_written_s_look_is_refus
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// The look behind a whole record holds the new file to the user the log runs as. Handed an owner that is not
+/// the new file's, `written` refuses `PermissionDenied` with no cause of the writer's, for a record and for the
+/// record of a converting reload: the new file stands at the path with the format 2 bytes, one name, mode 0600
+/// and the user that wrote it, and nothing stands at the staging name or at the displaced name. Handed the
+/// file's own owner, the same call returns its table and leaves the same file.
+#[test]
+fn a_recorded_file_of_another_owner_than_the_one_handed_to_written_is_refused_with_the_new_file_in_place()
+ {
+    use std::io::ErrorKind::PermissionDenied;
+
+    use crate::bind::Unconfirmed;
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-owned", 0o700);
+    let [path, staged, displaced] =
+        ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
+    let (marks, _, slots, _) = Watermark::decode_slots(V3).unwrap();
+    for call in ["record", "reload"] {
+        for own in [false, true] {
+            put(&path, V3);
+            let read = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            let user = read.metadata().unwrap().uid();
+            let owner = if own { user } else { user.wrapping_add(1) };
+            let file = (call == "reload").then_some(&read);
+            let recorded = super::written(&path, &marks, slots, file, owner)
+                .map(drop)
+                .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+            let refusal = (!own).then_some((PermissionDenied, None));
+            assert_eq!(
+                recorded.err(),
+                refusal,
+                "{call}, the file's own owner {own}: the refusal"
+            );
+            let meta = std::fs::metadata(&path).unwrap();
+            let left = (
+                std::fs::read(&path).unwrap() == V2,
+                (meta.nlink(), meta.mode() & 0o7777, meta.uid() == user),
+                staged.exists(),
+                displaced.exists(),
+            );
+            assert_eq!(
+                left,
+                (true, (1, 0o600, true), false, false),
+                "{call}, the file's own owner {own}: the new file at the path"
+            );
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// A converting reload whose record is displaced tells a confirmed cleanup from one that failed. A path that
 /// stops naming the file the reload read while the record stages its file, renamed aside or replaced by another
 /// log's file, refuses the reload `NotFound`. With the writer's look at its staging name failing, and with its
@@ -1394,6 +1448,14 @@ fn a_crash_at_each_step_of_the_converting_record_leaves_the_image_the_writer_nam
         let reloaded = reloaded.map_err(|error| error.kind());
         assert_eq!(reloaded.as_ref(), answer, "{what}: the next open's reload");
         assert_eq!(image(), left, "{what}: the names behind the next open");
+        if answer.is_err() {
+            // A refused open changes nothing: the path's file holds the bytes laid there, whatever log's.
+            let kept = std::fs::read(&path).ok();
+            assert!(
+                kept.as_deref() == files[0],
+                "{what}: the path's file behind the refused open, byte for byte"
+            );
+        }
         if reloaded.is_ok() {
             // A record of the log takes no file read: it replaces the path's file beside the displaced name.
             log.record(&expected).unwrap();
@@ -1809,9 +1871,13 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
 }
 
 /// A crash inside the reload's record leaves one whole file under the path: ahead of the writer's publication
-/// the format 3 file the reload read, with the staged format 2 file beside it, and behind the publication the
-/// format 2
-/// file. Each loads the marks, and behind the sweep of an open a reload over each leaves the format 2 file and no
+/// the format 3 file the reload read, and behind the publication the format 2 file. This case holds the two
+/// images that stand under the path and its staging name alone: the format 3 file with the staged format 2
+/// file beside it, at the record's move of the staged file, and the format 2 file behind the publication, at
+/// the directory's open. The images between that move and the unlink of the file read hold an entry at the
+/// displaced name; the case of a crash at each step of the converting record holds those, and a reload over
+/// the one ahead of the exchange is refused. Each of the two images here loads the marks, and behind the sweep
+/// of an open a reload over each leaves the format 2 file and no
 /// staged sibling. Beside a staged file that is empty, that holds no mark or that holds another log's mark, the
 /// sweep of an open takes the staged
 /// file away and the reload then leaves the format 2 file and no staged sibling. Beside a staged file that does
@@ -1822,13 +1888,16 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
 /// error with the
 /// format 3 file in place; one whose directory sync fails behind the publication returns the unconfirmed sync
 /// with
-/// the format 2 file in place, and the next reload returns the marks.
+/// the format 2 file in place, and the next reload returns the marks. A record whose unlink of the file read
+/// fails behind its publication returns the unlink's error with the writer's text: the format 2 file stands at
+/// the path and the file read at the displaced name, and the next reload returns the marks beside it.
 ///
 /// The images are what a running process reads under the two names at the record's rename step, which moves
 /// the staged file ahead of the exchange, and at its directory
 /// open, and each failure is an error given to a step ahead of its call: the case kills no process, cuts no
 /// power and replays no block. Until the directory sync returns, a power loss can still leave the first image,
-/// the format 3 file with a staged sibling, which the case loads as well; and both images hold the marks the
+/// the format 3 file with a staged sibling, which the case loads as well, or an image with an entry at the
+/// displaced name, which that other case holds; and both images here hold the marks the
 /// reload read only where the format 3 file was durable ahead of the reload.
 #[test]
 fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_loads_the_marks() {
@@ -1996,6 +2065,47 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         let next = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
         assert_eq!(next.as_ref(), Ok(&expected), "{step:?}: the next reload");
     }
+
+    // The one step the rule of the table does not hold for: the unlink of the file read, behind a publication
+    // that took effect. The reload returns the unlink's error with the writer's text; the format 2 file stands
+    // at the path and the file read at the displaced name, and the next reload returns the marks beside it.
+    std::fs::remove_file(&path).unwrap();
+    put(&path, V3);
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Unlink, Scripted::Errno(libc::EIO))],
+        reached: Vec::new(),
+        observe: Box::new(|_| ()),
+    }));
+    let failed = FileLog::new(path.clone()).unwrap().reload();
+    SCRIPT.set(None);
+    let failed = failed.map(drop).map_err(|error| {
+        let text = error.to_string();
+        let named =
+            text.contains("stands at the displaced name \"mark.displaced\": its unlink failed");
+        (error.kind(), crate::bind::Unsynced::of(&error), named)
+    });
+    let unlink = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    assert_eq!(failed, Err((unlink, false, true)), "Unlink");
+    let displaced = directory.join("mark.displaced");
+    let stands = || {
+        (
+            std::fs::read(&path).unwrap() == V2,
+            staged.exists(),
+            std::fs::read(&displaced).ok().as_deref() == Some(V3),
+        )
+    };
+    assert_eq!(
+        stands(),
+        (true, false, true),
+        "Unlink: the format 2 file at the path, nothing staged, the file read at the displaced name"
+    );
+    let next = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
+    assert_eq!(next.as_ref(), Ok(&expected), "Unlink: the next reload");
+    assert_eq!(
+        stands(),
+        (true, false, true),
+        "Unlink: the three names behind the next reload"
+    );
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
