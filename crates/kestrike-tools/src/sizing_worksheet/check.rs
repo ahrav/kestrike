@@ -12,7 +12,7 @@ use std::path::Path;
 
 use super::input::listed;
 use super::{Constants, check_input, malformed, names};
-use crate::hit_gate::{Form, QUANTILES, Refusal, integer, parse, read_file};
+use crate::hit_gate::{Form, QUANTILES, Refusal, integer, parse, positive, read_file};
 use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::{
     CLASSES, COLD as FRAME_COLD, COLUMNS, RecordKind, Records, Sources, pin, text as is_text,
@@ -567,10 +567,9 @@ fn spent(tables: &Tables<'_>, life: &Value) -> Result<bool, Refusal> {
     let Some((_, input)) = tables.lookup(life)? else {
         return Ok(false);
     };
-    let zero = Value::Integer(Integer::from(0_u64));
     Ok(match input.get("value") {
         None | Some(Value::Null) => false,
-        Some(value) => less(&zero, value) != Some(true),
+        Some(value) => !positive(value),
     })
 }
 

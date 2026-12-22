@@ -324,11 +324,23 @@ fn a_recorded_life_of_zero_is_refused_whatever_the_tenure_changes() {
                    is not above zero";
     for changes in [0, 5] {
         let mut sheet = filled(1_000, changes);
-        valued(&mut sheet, &[("planned_service_life", whole(0))]);
-        let refusal = checked(&sheet).expect_err("a zero life is refused");
-        assert_eq!(refusal.sentence().to_string(), refused, "{changes}");
-        valued(&mut sheet, &[("planned_service_life", whole(1))]);
-        assert_eq!(status(&row(&sheet)), &word("conditional"), "{changes}");
+        for zero in [whole(0), Value::Float(0.0), Value::Float(-0.0)] {
+            valued(&mut sheet, &[("planned_service_life", zero.clone())]);
+            let refusal = checked(&sheet).expect_err("a zero life is refused");
+            assert_eq!(
+                refusal.sentence().to_string(),
+                refused,
+                "{changes}: {zero:?}"
+            );
+        }
+        for above in [whole(1), Value::Float(0.5), Value::Float(5e-324)] {
+            valued(&mut sheet, &[("planned_service_life", above.clone())]);
+            assert_eq!(
+                status(&row(&sheet)),
+                &word("conditional"),
+                "{changes}: {above:?}"
+            );
+        }
         valued(&mut sheet, &[("planned_service_life", Value::Null)]);
         assert_eq!(row(&sheet).get("life_days"), Some(&Value::Null));
     }
