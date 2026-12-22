@@ -436,7 +436,7 @@ impl Observer for () {}
 ///
 /// # Errors
 ///
-/// `Config`, naming `mappings`, where the starting thread's user, the kernel's overflow user ID or the mount table cannot be read, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken, where the file cannot be read under it or reads and is no inventory of this build's format, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. Each refusal names the kind of its state, and every step outside the rule's functions names its kind here. The lock is given back as this returns.
+/// `Config`, naming `mappings`, where the starting thread's user, the kernel's overflow user ID or the mount table cannot be read, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken, where the file cannot be read under it or reads and is no inventory of this build's format, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. Each refusal names the kind of its state. The lock is given back as this returns.
 pub(crate) fn public<S, P>(
     config: &Config,
     stages: S,

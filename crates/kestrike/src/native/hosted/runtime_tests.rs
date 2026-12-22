@@ -3419,9 +3419,9 @@ fn mappings_line(kind: MappingsKind, started: Result<Runtime, StartError>) -> St
     }
 }
 
-/// A mappings path the linked start refuses reads as a sentence that names the path, in four rows: a directory that does not stand, a directory with no `mappings` file, a file that holds no line of this build's format, empty or of other text, and a path below `/proc`. Each is refused as `Config` naming `mappings`, its text is what a service's log holds of it, and each state names a kind of its own, which a caller matches: the directory's, the kind of a file that cannot be read, the kind of a file of another format, and the kind of a path of a proc file system, which the start hands up from the rule of owner as the rule named it.
+/// A mappings path the linked start refuses reads as a sentence that names the path, in three rows: a directory that does not stand, a directory with no `mappings` file, and a file that holds no line of this build's format, empty or of other text. Each is refused as `Config` naming `mappings`, its text is what a service's log holds of it, and each state names a kind of its own, which a caller matches: the directory's, the kind of a file that cannot be read, and the kind of a file of another format.
 ///
-/// The case rejects a start that prints the mappings' own error by its `Debug` form behind the path, one whose line of a refused directory names no file system rule, one that names the path of none of the four, one whose read of the file names one kind for a file that is not there and a file of other text, one that names the directory's kind for every refusal of the rule of owner, and one that gives a kind another kind's sentence.
+/// The case rejects a start that prints the mappings' own error by its `Debug` form behind the path, one whose line of a refused directory names no file system rule, one that names the path of none of the three, one whose read of the file names one kind for a file that is not there and a file of other text, and one that gives a kind another kind's sentence.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3451,8 +3451,6 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
         std::fs::write(&file, text).expect("the case's own file");
         read.push(said(MappingsKind::Format, &file));
     }
-    let below_proc = Path::new("/proc/self/cwd");
-    read.push(said(MappingsKind::Proc, &below_proc.join("mappings")));
     let other_format = format!(
         "mappings: {file:?}: the file holds no line of the format this build reads and writes; {BIND_WRITES}"
     );
@@ -3463,13 +3461,10 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
         format!("mappings: {file:?}: the file cannot be read: {no_file}; {BIND_WRITES}"),
         other_format.clone(),
         other_format,
-        format!(
-            "mappings: the mappings' directory: {below_proc:?} is an entry of a proc file system, which names another directory to another process"
-        ),
     ];
     assert_eq!(
         read, rows,
-        "a directory that does not stand, a directory with no file, an empty file, a file of other text, a path below /proc"
+        "a directory that does not stand, a directory with no file, an empty file, a file of other text"
     );
     assert_eq!(
         scene.reached.load(Ordering::SeqCst),
@@ -3492,15 +3487,15 @@ fn negative_control_a_producer_that_names_another_state_s_kind_fails_the_read_of
     mappings_line(MappingsKind::Unread, Err(refused));
 }
 
-/// A lock of the mappings' directory that another holder has, and a mappings file that its group can write, each refuse the linked start by a kind of its own beside its sentence: the lock's with the system's own words for a lock that is held, and the file's with the rule the file is held to. Each is refused as `Config` naming `mappings`, with no stage reached.
+/// A lock of the mappings' directory that another holder has, a mappings file that its group can write, and a mappings path below `/proc` each refuse the linked start by a kind of its own beside its sentence: the lock's with the system's own words for a lock that is held, the file's with the rule the file is held to, and the path's with the sentence of the rule of owner, whose kind the start hands up as the rule named it. Each is refused as `Config` naming `mappings`, with no stage reached.
 ///
-/// The case rejects a start that names one kind for the two states, one that names the directory's kind for a file that fails the rule of owner, and one that gives either kind the other's sentence.
+/// The case rejects a start that names one kind for the lock and the file, one that names the directory's kind for a file that fails the rule of owner or for every refusal of the rule's walk of the directories, and one that gives a kind another kind's sentence.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_held_lock_and_a_file_another_user_can_write_each_refuse_the_start_by_a_kind_of_their_own() {
+fn a_held_lock_a_file_others_can_write_and_a_path_below_proc_each_refuse_the_start_by_their_kind() {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
     let _live = Live::enter();
     let bound = Bound::new("lock-and-file");
@@ -3515,16 +3510,24 @@ fn a_held_lock_and_a_file_another_user_can_write_each_refuse_the_start_by_a_kind
     let writable = Permissions::from_mode(0o664);
     std::fs::set_permissions(&file, writable).expect("the case's own entry");
     let unruled = mappings_line(MappingsKind::File, scene.public(bound.config()).0);
+    // The running host's own rule refuses a directory spelled below `/proc`, whatever stands there.
+    let below_proc = Path::new("/proc/self/cwd");
+    let mut config = bound.config();
+    config.mappings = below_proc.join("mappings");
+    let in_proc = mappings_line(MappingsKind::Proc, scene.public(config).0);
     let rows = [
         format!("mappings: the lock of {:?}: {busy}", bound.root),
         format!(
             "mappings: {file:?} is to be a regular file that root or this user owns and no other user can write"
         ),
+        format!(
+            "mappings: the mappings' directory: {below_proc:?} is an entry of a proc file system, which names another directory to another process"
+        ),
     ];
     assert_eq!(
-        [locked, unruled],
+        [locked, unruled, in_proc],
         rows,
-        "a lock another holder has, a file its group can write"
+        "a lock another holder has, a file its group can write, a path below /proc"
     );
     assert_eq!(
         scene.reached.load(Ordering::SeqCst),
