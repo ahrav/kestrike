@@ -40,17 +40,21 @@
 //! loss of its device behind its proven stop, a write with no end is no witness, since the driver's disable
 //! discards a status that a poll staged and did not deliver: a trial that such writes would count reads
 //! `failure`. In either form a write in flight at the meeting
-//! that a controller's event ended, generic status 0x07 or 0x08, takes the trial's credit: something beside the
-//! fence acted on the trial's writes, so the trial is not counted, also beside a witness: it reads `apart`
-//! where it holds no landing and no failure, which are read first. Its meeting counts
-//! the event apart from every other status. A write that such an event ended in the meeting's own poll
-//! counts as in flight there wherever its terminal stood in that poll, since one poll's terminals
-//! share one reading of the clock; an event of an earlier poll, whatever the clock read there, and an event on
-//! a write set up behind the meeting stand in their write's row and are not
-//! read. A write of the meeting that the controller aborted for a power loss notification, generic status
-//! 0x05, takes the trial's credit by the same rule, with its terminal in the meeting's own poll or in a
-//! later one: the status type reads no controller's event from that status, so the meeting counts the write
-//! under `other`, and its row holds the status.
+//! that ended with any status other than success, the preempt's abort or a reservation conflict takes the
+//! trial's credit: something beside the fence ended one of the trial's writes, so the trial is not counted,
+//! also beside a witness: it reads `apart` where it holds no landing and no failure, which are read first.
+//! Its meeting counts such a write under `event` where the status type reads a controller's event from its
+//! status, and under `other` for every other such status, a status of another status code type than generic
+//! among them; the write's row holds the status. At a first refused completion a write that ended so in the
+//! meeting's own poll counts as in flight there wherever its terminal stood in that poll, since one poll's
+//! terminals share one reading of the clock; such an ending of an earlier poll, whatever the clock read
+//! there, and one of a write set up behind the meeting stand in their write's row and are not read. At the
+//! restart form's disable the count holds the writes still held behind the stop's first poll and no other.
+//! A write that this poll returned with such a status ended ahead of the disable: its row reads `failed`
+//! with its status, the meeting's count and its endings do not hold it, and the member `veto` of the
+//! trial's writes names it by its sequence number. The veto is a fact apart from the meeting's census, and
+//! it takes the trial's credit as well: a trial with one reads `apart` where it holds no landing and no
+//! failure, also where its disable holds a witness and no other ending.
 //!
 //! Each case starts as root, alone in its process on one test thread: with `--exact`, its own name and
 //! `--test-threads=1`, beside which a start gives `--ignored` or `--include-ignored`, since each case is
@@ -186,7 +190,7 @@ mod issue;
 mod pace;
 mod reading;
 mod record;
-mod reserve;
+pub(super) mod reserve;
 mod scan;
 mod session;
 mod stamp;
