@@ -123,6 +123,9 @@ pub(crate) struct Fixture {
     pub(crate) digests: BTreeMap<u64, [u8; 32]>,
     /// The self-suspicion dwell each host's report names, per host; a host absent from the map names none.
     pub(crate) suspects: BTreeMap<u64, u64>,
+    /// Each entry overrides `state.build.era` in the matching host's reports; reports for unlisted hosts retain
+    /// their existing era.
+    pub(crate) eras: BTreeMap<u64, u32>,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
 }
@@ -185,6 +188,7 @@ impl Fixture {
             headroom: unavailable_headroom(),
             digests: BTreeMap::new(),
             suspects: BTreeMap::new(),
+            eras: BTreeMap::new(),
             writers,
             elapsed: 0,
         }
@@ -203,6 +207,9 @@ impl Fixture {
         };
         state.build.digest = self.digests.get(&number).copied();
         state.detector.self_suspect_us = self.suspects.get(&number).copied();
+        if let Some(&era) = self.eras.get(&number) {
+            state.build.era = era;
+        }
         self.elapsed += REPORT_PERIOD_US;
         let writer = self.writers.get_mut(&number).unwrap();
         writer

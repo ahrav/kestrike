@@ -6066,3 +6066,61 @@ fn a_rollback_refused_oversized_and_a_resume_refused_full_or_closed_reach_no_pha
         ((State::Admitting, None), None)
     );
 }
+
+/// Shard 1's owner reports an exit in progress on every tick of the run, under an operation the gate admitted no
+/// action for, while an unreleased row keeps the host of the planned designation in flight.
+#[test]
+fn an_exit_that_never_ends_withholds_a_paired_designation_on_every_tick_of_the_run() {
+    let run = |exiting: bool| {
+        let mut cell = Actuated::new(6, 1);
+        let gate = StandbyGate::qualified();
+        let opened = cell.zone.open_served(&gate, gate_bounds(), deadline(), 100);
+        assert_eq!(opened, Ok(()));
+        let rebuilt =
+            (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), Vec::new(), None, cell.now_us);
+        assert_eq!(rebuilt, Some(Ok(())));
+        let planned = cell.planned(|step| matches!(step, Step::Designate { .. }));
+        let record = cell.shard(1);
+        let named = (planned.plan().steps.iter())
+            .find_map(|step| match *step {
+                Step::Designate { host, .. } => Some(host),
+                _ => None,
+            })
+            .expect("a planned designation");
+        let row = crate::failover::rollout::Action {
+            id: ExitOperation::new([8; 16]).unwrap(),
+            host: named,
+            shard: (record.shard, record.generation, record.attempts),
+            volume: record.active,
+            kind: crate::failover::rollout::ActionKind::Transfer {
+                target: record.owner,
+            },
+            seen: Some(([1; 16], 1)),
+            admitted_us: cell.now_us,
+            retry: 0,
+        };
+        let rebuilt =
+            (cell.zone).rebuild_deploy(vec![row], Vec::new(), Vec::new(), None, cell.now_us);
+        assert_eq!(rebuilt, Some(Ok(())));
+        let exit = exiting.then(|| {
+            let operation = ExitOperation::new([9; 16]).unwrap();
+            let status = ExitStatus::Draining;
+            (1, Exit { operation, status })
+        });
+        let mut bare = 0;
+        for _ in 0..900 {
+            turn_over(&mut cell, exit);
+            bare += usize::from(cell.shard(1).standby.is_none());
+        }
+        let unreleased = cell.zone.gate().unwrap().unreleased().count();
+        let last = cell
+            .zone
+            .deployed()
+            .map(|outcome| (outcome.state, outcome.reason));
+        (bare, unreleased, last)
+    };
+    let (wrong, truth) = (run(true), run(false));
+    println!("an exit in progress on every tick: {wrong:?}; twin with no exit: {truth:?}");
+    assert_eq!(wrong.0, 900, "{wrong:?}");
+    assert!(truth.0 <= 3, "{truth:?}");
+}

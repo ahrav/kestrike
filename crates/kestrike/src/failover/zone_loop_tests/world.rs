@@ -66,6 +66,9 @@ pub(crate) struct Faults {
     pub(crate) listings: BTreeMap<VolumeId, VecDeque<Vec<String>>>,
     /// A callback the double runs once, behind its next attachment listing of the hook's volume.
     pub(crate) listed: Option<ListingHook>,
+    /// The instances at their attachment limit: an attach request for one is refused `AttachRefusal::Limit` and
+    /// attaches nothing, ahead of the scripted replies of `attach`.
+    pub(crate) full: Vec<InstanceId>,
     /// The sightings `VolumeSource::sighted` takes behind a volume listing that `volumes` refuses.
     pub(crate) sightings: Vec<(VolumeId, Vec<String>)>,
 }
@@ -565,6 +568,9 @@ impl Attacher for World {
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
         self.record(Event::Attach(volume, instance));
         self.check_entered(volume, instance);
+        if self.faults.full.contains(&instance) {
+            return AttachReply::Refused(AttachRefusal::Limit);
+        }
         let attach = |world: &mut Self| {
             let listed = world.listed(volume);
             if !listed.attachments.iter().any(|id| id == instance.as_str()) {
