@@ -32,6 +32,7 @@ mod handover;
 mod host_move;
 mod landed;
 mod refused;
+mod release;
 mod rules;
 mod unknown_build;
 mod wait;
