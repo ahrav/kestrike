@@ -184,7 +184,10 @@ impl Router {
         now_us: u64,
     ) -> bool {
         let peer = &mut self.peers[endpoint];
-        let (next, action) = policy::decide(&peer.bounds, peer.record, shown, now_us);
+        let (decided, action) = policy::decide(&peer.bounds, peer.record, shown, now_us);
+        // The draw's word: the first eight bytes of the boot nonce of the endpoint's client.
+        let word = u128::from_le_bytes(clients[endpoint].boot_nonce()) as u64;
+        let next = policy::dithered(&peer.bounds, peer.record, decided, now_us, word);
         let left = peer.record.up() && !next.up() && peer.fault.is_none();
         peer.record = next;
         match action {

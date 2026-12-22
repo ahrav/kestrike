@@ -12,8 +12,8 @@ use crate::net::client::{ClientConfig, ClientError};
 use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
-    DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, Slot, Standing,
-    key_number, routes_needed, slots_stand,
+    DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, SessionPolicy,
+    Slot, Standing, key_number, routes_needed, slots_stand,
 };
 use crate::net::fetch::{FetchConfig, Releases};
 use crate::net::frame::{Header, Kind, Status};
@@ -93,6 +93,18 @@ fn owners(
     homes: usize,
     body: impl FnOnce(Owners<'_>),
 ) {
+    owners_under(POLICY, seed, slots, endpoints, homes, body);
+}
+
+/// The scene of [`owners`] under the session policy `policy`.
+fn owners_under(
+    policy: SessionPolicy,
+    seed: u64,
+    slots: &[Slot<'_>],
+    endpoints: usize,
+    homes: usize,
+    body: impl FnOnce(Owners<'_>),
+) {
     let _sessions = crate::storage::restart_sessions();
     let homes: Vec<_> = (0..homes).map(|at| home(seed + at as u64)).collect();
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
@@ -149,6 +161,7 @@ fn owners(
         clients: &clients,
         slots,
         key_function: key_number,
+        policy,
         ..config()
     };
     let mut drawn = 0;
@@ -684,9 +697,13 @@ fn a_slot_whose_first_endpoint_is_dark_serves_through_its_second() {
     });
 }
 
-/// The owner leaves. Slot 0 lists the owner and a standby, slot 1 one endpoint, and the addresses of the standby and of slot 1's endpoint are dark, so three openings of each have failed and each waits the ceiling of four opening times for its next. In the turn of the standby's third failure the standby starts under a higher tenure and the former owner stops taking turns. A get admitted there ends by its wait of 2 ms with its first frame taken and no datagram since, which is silence: one floor past its admission the policy opens the former owner's session again, so its record leaves up. In that turn the standby's record, and no other, is hastened: its count of failed openings is zero and its next opening stands one opening time behind the turn, where slot 1's endpoint keeps its three failures and its time. The standby's READY then comes within twice the opening time of the former owner's leaving, and the slot's next put ends `Published` by the standby. `record` says whether the hastened record is read; the control reads the bound alone.
+/// The owner leaves. Slot 0 lists the owner and a standby, slot 1 one endpoint, and the addresses of the standby and of slot 1's endpoint are dark, so three openings of each have failed and each waits four opening times for its next: the scene's ceiling is eight opening times, so that wait stands below the ceiling and is the same for both, where a wait of the ceiling's own length is each endpoint's own draw. In the turn of the standby's third failure the standby starts under a higher tenure and the former owner stops taking turns. A get admitted there ends by its wait of 2 ms with its first frame taken and no datagram since, which is silence: one floor past its admission the policy opens the former owner's session again, so its record leaves up. In that turn the standby's record, and no other, is hastened: its count of failed openings is zero and its next opening stands one opening time behind the turn, where slot 1's endpoint keeps its three failures and its time. The standby's READY then comes within twice the opening time of the former owner's leaving, and the slot's next put ends `Published` by the standby. `record` says whether the hastened record is read; the control reads the bound alone.
 fn the_owner_leaves(record: bool) {
-    owners(0x1EF7, &a_pair_and_one(), 3, 2, |mut scene| {
+    let policy = SessionPolicy {
+        backoff_ceiling_us: 8 * OPEN_US,
+        ..POLICY
+    };
+    owners_under(policy, 0x1EF7, &a_pair_and_one(), 3, 2, |mut scene| {
         scene.launch(0, (SHARDS[0], 1, 0));
         scene.until(400, "the owner serves", |scene| scene.serves(0));
         let stored = scene.put(key(100), 1, b"ahead of the leaving");
@@ -822,6 +839,42 @@ fn a_standby_that_reads_up_over_a_deposed_session_is_opened_within_one_opening_t
         assert!(
             (next.admitted_us).is_some_and(|admitted| admitted <= left_us + 2 * OPEN_US),
             "the standby serves within twice the opening time of the serving owner's leaving"
+        );
+    });
+}
+
+/// The driver draws each endpoint's ceiling wait from that endpoint's own boot nonce. No owner stands at any of three endpoints, so the openings of all three fail in the same turns, and the third failure of each leaves the wait of the ceiling, four opening times. Each record's next-open time then stands no later than the ceiling behind that turn and no sooner than half of it, and the three times differ, where the endpoints' first two waits, one and two opening times, kept them together. A driver that kept each decision as decided, or drew every endpoint's wait from one word, leaves the three at one time.
+#[test]
+fn three_dark_endpoints_each_wait_their_own_draw_of_the_ceiling() {
+    owners(0xD17E, &a_pair_and_one(), 3, 1, |mut scene| {
+        let failed = |scene: &Owners<'_>, count: u32| {
+            (0..3).all(|at| scene.driver.record_of(at).failed == count && down(scene, at).is_some())
+        };
+        scene.until(2_000, "the second opening of each fails", |scene| {
+            failed(scene, 2)
+        });
+        let second_us = scene.now() - ROUND_US;
+        let together = [0, 1, 2].map(|at| down(&scene, at));
+        assert_eq!(
+            together,
+            [Some(second_us + 2 * OPEN_US); 3],
+            "a wait below the ceiling is the policy's own"
+        );
+        scene.until(2_000, "the third opening of each fails", |scene| {
+            failed(scene, 3)
+        });
+        let third_us = scene.now() - ROUND_US;
+        let waits =
+            [0, 1, 2].map(|at| down(&scene, at).expect("a record that reads down") - third_us);
+        for wait in waits {
+            assert!(
+                (2 * OPEN_US..=POLICY.backoff_ceiling_us).contains(&wait),
+                "a ceiling wait of {wait} stands outside the ceiling's upper half"
+            );
+        }
+        assert!(
+            waits[0] != waits[1] && waits[1] != waits[2] && waits[0] != waits[2],
+            "the endpoints' ceiling waits are one draw: {waits:?}"
         );
     });
 }

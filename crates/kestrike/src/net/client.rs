@@ -413,7 +413,6 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     }
 
     /// This client's boot nonce, which every session it opens carries.
-    #[cfg(test)]
     pub(super) fn boot_nonce(&self) -> [u8; 16] {
         self.sessions.nonce()
     }

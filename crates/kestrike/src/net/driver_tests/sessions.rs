@@ -7,7 +7,7 @@ use crate::net::adapters::FRAGMENT;
 use crate::net::client::{Client, ClientConfig, SessionState};
 use crate::net::driver::{
     Action, Bounds, DriverConfig, DriverError, Outcome, Record, Request, SessionPolicy, Signal,
-    Standing, Taken, decide,
+    Standing, Taken, decide, dithered,
 };
 use crate::net::frame::{Kind, Status};
 use crate::net::link::{Faults, LinkEnd};
@@ -350,6 +350,172 @@ fn negative_control_a_decision_without_its_row_for_a_withheld_route_leaves_its_t
     the_table_holds();
 }
 
+/// The record an opening that failed at [`NOW`] behind `failed` earlier ones leaves under `policy`: as [`decide`] returns it, and as the driver keeps it for a client whose boot nonce begins with `word`.
+fn kept(policy: SessionPolicy, generation: u64, failed: u32, word: u64) -> (Record, Record) {
+    let bounds = bounds(policy);
+    let record = Record {
+        generation,
+        failed,
+        standing: Standing::Opening { began_us: NOW },
+    };
+    let (decided, _) = decide(&bounds, record, Signal::Failed, NOW);
+    (decided, dithered(&bounds, record, decided, NOW, word))
+}
+
+/// The wait a kept record names from [`NOW`].
+fn wait_of(record: Record) -> u64 {
+    let Standing::Down { next_open_us } = record.standing else {
+        panic!("a failed opening leaves the record down: {record:?}");
+    };
+    next_open_us - NOW
+}
+
+/// Under the fixtures' policy the ceiling is 100 ms and the opening time 25 ms, so a ceiling wait is drawn from 50 ms to 100 ms. Over the 4,096 words from 0 on, a neighbouring nonce each, every wait behind a failed opening whose backoff is the ceiling stands in that range with the record's other fields as decided, and each quarter of the range holds between 22 and 28 in a hundred of the waits. A wait below the ceiling, behind failed opening 0 or 1, is the decided one under every word. A draw over the whole ceiling leaves waits under 50 ms, a draw that reads no word leaves one wait, and a draw of every backoff moves the wait behind failed opening 1.
+#[test]
+fn a_ceiling_wait_is_drawn_from_the_ceiling_s_upper_half_evenly_over_the_clients() {
+    const WORDS: u64 = 4_096;
+    let (least, ceiling) = (50_000, 100_000);
+    assert_eq!((2 * OPEN_US, POLICY.backoff_ceiling_us), (least, ceiling));
+    for failed in [2, 3, 64, u32::MAX] {
+        let mut quarters = [0u64; 4];
+        for word in 0..WORDS {
+            let (decided, kept) = kept(POLICY, 7, failed, word);
+            let wait = wait_of(kept);
+            assert!(
+                (least..=ceiling).contains(&wait),
+                "a ceiling wait of {wait} behind failed opening {failed} under word {word}"
+            );
+            let as_decided = Record {
+                standing: decided.standing,
+                ..kept
+            };
+            assert_eq!(
+                (as_decided, wait_of(decided)),
+                (decided, ceiling),
+                "the draw changed more than the next-open time"
+            );
+            quarters[((wait - least) * 4 / (ceiling - least + 1)) as usize] += 1;
+        }
+        for held in quarters {
+            assert!(
+                (WORDS * 22 / 100..=WORDS * 28 / 100).contains(&held),
+                "the waits behind failed opening {failed} stand unevenly: {quarters:?}"
+            );
+        }
+    }
+    for (failed, waits) in [(0, OPEN_US), (1, 2 * OPEN_US)] {
+        for word in 0..WORDS {
+            let (decided, kept) = kept(POLICY, 7, failed, word);
+            assert_eq!(
+                (kept, wait_of(kept)),
+                (decided, waits),
+                "a wait below the ceiling was drawn"
+            );
+        }
+    }
+}
+
+/// A decision that sets no backoff stands as decided, also behind two failed openings, whose next backoff is the ceiling: over every standing and signal of the decision's table, only the three rows that take a record down, an opening that fails, one abandoned and an unrouted refusal from up, are drawn nearer. A record that already reads down keeps its next-open time under every signal, so a turn that reads it again moves no opening.
+#[test]
+fn a_decision_that_sets_no_backoff_is_kept_as_decided() {
+    let bounds = bounds(POLICY);
+    let mut drawn = Vec::new();
+    for standing in STANDINGS {
+        let record = Record {
+            generation: 7,
+            failed: 2,
+            standing,
+        };
+        for signal in SIGNALS {
+            let (decided, _) = decide(&bounds, record, signal, NOW);
+            let kept = dithered(&bounds, record, decided, NOW, 0xC0C1_C2C3_C4C5_C6C7);
+            let down = |record: Record| matches!(record.standing, Standing::Down { .. });
+            if down(decided) && !down(record) {
+                assert!(
+                    (2 * OPEN_US..=4 * OPEN_US).contains(&wait_of(kept)),
+                    "{kept:?}"
+                );
+                drawn.push((standing, signal));
+            } else {
+                assert_eq!(kept, decided, "from {standing:?} on {signal:?}");
+            }
+        }
+    }
+    let opening = Standing::Opening {
+        began_us: NOW - 2 * OPEN_US,
+    };
+    let up = |silence_us| Standing::Up { silence_us };
+    let expected = [
+        (STANDINGS[2], Signal::Failed),
+        (opening, Signal::Tick),
+        (opening, Signal::Failed),
+        (up(None), Signal::Unrouted),
+        (up(Some(NOW + 1)), Signal::Unrouted),
+        (up(Some(NOW)), Signal::Unrouted),
+    ];
+    assert_eq!(drawn, expected);
+}
+
+/// One client's draw is its own and each failed opening draws anew: for one word, the ceiling waits behind failed openings 2 to 65 of one generation take 60 values or more, and so do the waits behind failed opening 2 of generations 0 to 63, where the same word, generation and count give the same wait. A draw that reads the word alone gives one value over each run.
+#[test]
+fn a_client_draws_each_ceiling_wait_anew_and_the_same_wait_for_the_same_failed_opening() {
+    let word = 0xC0C1_C2C3_C4C5_C6C7;
+    let distinct = |waits: Vec<u64>| {
+        waits
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    let by_count = (2..66).map(|failed| wait_of(kept(POLICY, 7, failed, word).1));
+    assert!(distinct(by_count.collect()) >= 60);
+    let by_generation = (0..64).map(|generation| wait_of(kept(POLICY, generation, 2, word).1));
+    assert!(distinct(by_generation.collect()) >= 60);
+    assert_eq!(kept(POLICY, 7, 2, word), kept(POLICY, 7, 2, word));
+}
+
+/// The draw's range ends at the opening time and at the end of the times' type. Under a ceiling at the opening time no wait is drawn: the record is the decided one behind every failed opening. Under a ceiling of one and a half opening times, 37,500 microseconds, a ceiling wait stands from the opening time to the ceiling and reaches both the lowest and the highest eighth of that range over 4,096 words: no opening comes sooner than one opening time behind a failed one. Under a ceiling of the last `u64`, a ceiling wait at time 0 is no shorter than half the ceiling, and one at the last microsecond but one stops at the last, as the decided one does.
+#[test]
+fn the_draw_s_range_ends_at_the_opening_time_and_at_the_end_of_the_times_type() {
+    let ceiling = |backoff_ceiling_us| SessionPolicy {
+        backoff_ceiling_us,
+        ..POLICY
+    };
+    for failed in [0, 1, 5, u32::MAX] {
+        for word in 0..256 {
+            let (decided, kept) = kept(ceiling(OPEN_US), 7, failed, word);
+            assert_eq!((kept, wait_of(kept)), (decided, OPEN_US));
+        }
+    }
+    let (mut lowest, mut highest) = (false, false);
+    for word in 0..4_096 {
+        let wait = wait_of(kept(ceiling(37_500), 7, 1, word).1);
+        assert!((OPEN_US..=37_500).contains(&wait), "{wait}");
+        lowest |= wait < OPEN_US + 12_500 / 8;
+        highest |= wait > 37_500 - 12_500 / 8;
+    }
+    assert!(lowest && highest);
+    let bounds = bounds(ceiling(u64::MAX));
+    let record = |began_us| Record {
+        generation: 7,
+        failed: 64,
+        standing: Standing::Opening { began_us },
+    };
+    for word in 0..256 {
+        let (decided, _) = decide(&bounds, record(0), Signal::Failed, 0);
+        let early = dithered(&bounds, record(0), decided, 0, word);
+        let Standing::Down { next_open_us } = early.standing else {
+            panic!("{early:?}");
+        };
+        assert!(next_open_us > u64::MAX / 2, "{next_open_us}");
+        let late = u64::MAX - 1;
+        let (decided, _) = decide(&bounds, record(late), Signal::Failed, late);
+        assert_eq!(
+            dithered(&bounds, record(late), decided, late, word),
+            decided
+        );
+    }
+}
+
 /// The policy's two values are refused at their bounds with a typed error, and a refused build leaves the budget as it was and draws no nonce ([`refusal`]). The ceiling stands at or above the opening time, five bootstrap frames of the fixtures' client 5 ms apart, and is refused where that time is zero or passes 64 bits; it is judged ahead of the floor. The floor stands at or above the larger retry interval, whichever of fetch and upload holds it. A client batch above the engine's inbox of INVALIDATED frames is refused ahead of both, as the driver's build judges it.
 #[test]
 fn the_policys_two_values_are_refused_at_their_bounds() {
@@ -506,19 +672,30 @@ fn stalled(stall: Stall, rounds: u64) -> Stalled {
     }
 }
 
-/// A peer that answers every HELLO and declines every CONFIRM never lets the engine's own bound end an opening, since each accepted CHALLENGE gives the handshake its resends anew, and neither does a port that refuses every send, since a refused send spends no resend. The policy abandons each such opening at twice the opening time, and the next waits the backoff of the failed openings before it: one opening time, two, then the ceiling of four. From an abandonment to the next opening the engine's state stays `Failed`: no reply to a frame of the abandoned opening reopens it.
+/// A peer that answers every HELLO and declines every CONFIRM never lets the engine's own bound end an opening, since each accepted CHALLENGE gives the handshake its resends anew, and neither does a port that refuses every send, since a refused send spends no resend. The policy abandons each such opening at twice the opening time, and the next waits the backoff of the failed openings before it: one opening time, two, then the ceiling of four, which the client draws from the ceiling's upper half. From an abandonment to the next opening the engine's state stays `Failed`: no reply to a frame of the abandoned opening reopens it.
 #[test]
 fn an_opening_no_bound_of_the_engine_ends_is_abandoned_at_twice_the_opening_time() {
     let open = OPEN_US;
     for stall in [Stall::ConfirmDeclined, Stall::PortRefuses] {
         let run = stalled(stall, 16 * open / ROUND_US);
         assert_eq!(
-            (run.opened, run.ended),
+            (&run.opened[..3], &run.ended[..3]),
             (
-                vec![0, 3 * open, 7 * open, 13 * open],
-                vec![2 * open, 5 * open, 9 * open, 15 * open]
+                &[0, 3 * open, 7 * open][..],
+                &[2 * open, 5 * open, 9 * open][..]
             ),
             "an opening under {stall:?} ends at twice the opening time, and the next waits its backoff"
+        );
+        // The fourth opening waits the ceiling, which the client draws from the ceiling's upper half.
+        let (fourth, ceiling) = (run.opened[3], POLICY.backoff_ceiling_us);
+        assert!(
+            (9 * open + ceiling / 2..=9 * open + ceiling).contains(&fourth),
+            "the opening behind the ceiling's wait began at {fourth} under {stall:?}"
+        );
+        assert_eq!(
+            run.ended[3],
+            fourth + 2 * open,
+            "the fourth opening under {stall:?} ends at twice the opening time"
         );
         // A declining peer's CHALLENGE brings three CONFIRMs, a retry interval apart, before the next HELLO; a refusing port lets no HELLO out.
         let answered = (run.hellos.get(1)).is_some_and(|second| *second > 3 * 5_000);

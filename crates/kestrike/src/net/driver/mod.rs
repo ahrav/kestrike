@@ -80,7 +80,7 @@ pub use policy::SessionPolicy;
 pub(super) use policy::{Action, Record};
 pub(super) use policy::{Bounds, Signal};
 #[cfg(test)]
-pub(super) use policy::{Standing, decide};
+pub(super) use policy::{Standing, decide, dithered};
 pub use router::PeerRow;
 use router::Router;
 
