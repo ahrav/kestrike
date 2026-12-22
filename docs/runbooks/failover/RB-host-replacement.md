@@ -482,7 +482,9 @@ For the shard of each role, the named host:
    (`ZoneLoop::recall` in `failover/zone_loop/plan.rs`), the `started_us` of its documents, so such a debt can
    charge its host until `debt_max_us` behind that time, past the end of a hold counted from its beginning
    alone. At the hold's first document record the unit's `InvocationID`
-   (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`). The hold's deadline is
+   (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`) beside that document's
+   `observed_us`, both in `{evidence_store}`: the person who closes the hold, the same one or another behind a
+   hand-over, reads the recorded value there. The hold's deadline is
    `debt_max_us` above that document's `observed_us`, and it stands unless a restart behind the hold's beginning
    is shown. One thing shows a restart: the unit's `InvocationID` reads another value than the recorded one.
    The time since the hold began on the operator's own clock shows none and decides nothing, whatever the run
