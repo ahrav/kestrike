@@ -1239,6 +1239,10 @@ fn state_of(pid: u32) -> Option<char> {
 }
 
 /// `ended` tests whether `wait` can report the child's exit.
+/// `ended` requires state `Z`, the third field of `stat`, and a thread
+/// count of 1, the twentieth field.
+/// The kernel shows `Z` once the leader thread ends, and a wait reports the
+/// exit once every other thread of the group has ended.
 fn ended(stat: &str) -> bool {
     let Some((_, fields)) = stat.rsplit_once(") ") else {
         return false;
