@@ -3192,6 +3192,37 @@ fn a_read_releases_the_list_s_lock_ahead_of_its_scan_and_counts_the_lines_it_mea
 }
 
 #[test]
+fn a_read_syncs_and_measures_the_list_under_its_lock_and_scans_it_free() {
+    use crate::step::Step;
+    let case = Case::new();
+    let file = case.root.join("suspects.jsonl");
+    let line = json!({"campaign": "host", "profile": "upload", "run": 4, "counts": {"turns": 64}, "seed": 104, "build": "b0"});
+    crate::store::append_host(&file, format!("{line}\n").as_bytes()).unwrap();
+    let order = [Step::Sync, Step::Stat, Step::Read];
+    let (probed, probes) = std::sync::mpsc::channel();
+    let (list, mut next) = (file.clone(), 0);
+    let observe = move |step| {
+        if order.get(next) != Some(&step) {
+            return;
+        }
+        next += 1;
+        let other = std::fs::File::open(&list).expect("the list opens");
+        let free = match other.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(std::fs::TryLockError::Error(error)) => panic!("the lock attempt: {error}"),
+        };
+        probed.send((step, free)).unwrap();
+    };
+    let (listed, lines) =
+        crate::store::fixture::observed(observe, || suspects(&case.root, 0)).unwrap();
+    assert_eq!((listed.len(), lines), (1, 1));
+    let probes: Vec<_> = probes.try_iter().collect();
+    let expected = [(Step::Sync, false), (Step::Stat, false), (Step::Read, true)];
+    assert_eq!(probes, expected);
+}
+
+#[test]
 fn a_read_whose_sync_of_the_list_fails_counts_no_line() {
     use crate::step::{Outcome, Script, Step};
     let case = Case::new();
