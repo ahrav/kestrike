@@ -5982,6 +5982,7 @@
             "storage::volume::read_ahead_tests::a_header_failure_with_three_commands_ahead_drains_after_their_terminals",
             "storage::volume::read_ahead_tests::commands_ahead_finishing_newest_first_deliver_in_payload_order",
             "storage::volume::read_ahead_tests::negative_control_a_reader_that_takes_the_newer_command_ahead_first_delivers_out_of_order",
+            "storage::volume::read_drained_tests::a_read_whose_last_terminal_applied_is_drained",
             "storage::volume::read_share_tests::a_deferred_kept_grant_submits_in_its_call_when_the_share_has_room_for_both",
             "storage::volume::read_share_tests::a_grant_after_the_share_frees_waits_behind_a_waiting_read",
             "storage::volume::read_share_tests::a_hand_off_retry_that_found_the_share_with_room_defers_no_newcomer",
