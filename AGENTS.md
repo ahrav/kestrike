@@ -562,7 +562,9 @@ Before you link the hosted client into a service, or change a file under
 read `docs/agents/hosted-client.md`.
 
 Before you link the C interface into a program, or change a file of
-`crates/kestrike-c/` or under `crates/kestrike/src/native/hosted/boundary/`,
+`crates/kestrike-c/`, the boundary's root
+`crates/kestrike/src/native/hosted/boundary.rs` or a file under
+`crates/kestrike/src/native/hosted/boundary/`,
 read `docs/agents/c-interface.md`.
 
 ## Agent skills

@@ -1,19 +1,23 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
  * The header's probe, valid as C11 and as C++17. It includes kestrike.h
- * and calls the library it is linked against: the version call, the starts
- * the library refuses ahead of any native step (no record, a record at
- * another size, one at another version, one with no credential), and each
- * call of a token that names nothing. It reads back that the refused calls
- * left the out-parameters it stood a number in as they were.
+ * from the directory its compiler is given, and calls the library it is
+ * linked against: the version call, the starts the library refuses ahead of
+ * any native step (no record, a record at another size, one at another
+ * version, one whose only defect is its null credential, one the hosted
+ * client refuses for its empty list of nodes), and each call of a token
+ * that names nothing. It reads back that the refused calls left the
+ * out-parameters it stood a number in as they were.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
  * numbers of every line equal, so the probe writes no number of the header
- * itself.
+ * itself. Of the records it holds the size of kestrike_config alone,
+ * through the start: no line here holds the size of another record or the
+ * width of a scalar parameter.
  */
 
-#include "kestrike.h"
+#include <kestrike.h>
 
 #include <inttypes.h>
 #include <stddef.h>
@@ -24,8 +28,34 @@ static void line(const char *name, uint64_t got, uint64_t want)
 	printf("%s %" PRIu64 " %" PRIu64 "\n", name, got, want);
 }
 
+/*
+ * Whether a record holds anything but zero behind its two head words: one
+ * for a pointer that is not null or a number that is not zero, else zero.
+ */
+static uint64_t stated(const kestrike_config *config)
+{
+	uint64_t numbers = config->batch | config->recovery_us |
+			   config->teardown_us | config->engine_bytes |
+			   config->idle_sleep_us | config->backoff_ceiling_us |
+			   config->silence_floor_us | config->pools_count |
+			   config->nodes_count | config->peers_count |
+			   config->hugepage_dir_len | config->mappings_len |
+			   config->clients_count | config->slots_count |
+			   config->page | config->reserve | config->descriptors |
+			   config->no_iommu | config->principal |
+			   config->key_epoch | config->entries |
+			   config->metadata_cap | config->body_cap | config->port;
+	int pointers = config->pools != NULL || config->nodes != NULL ||
+		       config->peers != NULL || config->hugepage_dir != NULL ||
+		       config->mappings != NULL || config->key != NULL ||
+		       config->clients != NULL || config->slots != NULL;
+
+	return (uint64_t)(numbers != 0 || pointers);
+}
+
 int main(void)
 {
+	static const uint8_t credential[32] = { 0 };
 	kestrike_config config = KESTRIKE_CONFIG_INIT;
 	kestrike_config resized = KESTRIKE_CONFIG_INIT;
 	kestrike_config reversioned = KESTRIKE_CONFIG_INIT;
@@ -48,6 +78,7 @@ int main(void)
 	line("version", kestrike_version(), KESTRIKE_ABI_VERSION);
 	line("initializer-size", config.size, sizeof(kestrike_config));
 	line("initializer-version", config.version, KESTRIKE_ABI_VERSION);
+	line("initializer-rest", stated(&config), 0);
 	line("start-null", (uint64_t)kestrike_start(NULL, &result),
 	     KESTRIKE_REFUSED);
 	resized.size += 1;
@@ -57,8 +88,13 @@ int main(void)
 	line("start-reversioned",
 	     (uint64_t)kestrike_start(&reversioned, &result),
 	     KESTRIKE_START_CONFIG_RECORD);
+	config.page = KESTRIKE_PAGE_2M;
+	config.no_iommu = KESTRIKE_NO_IOMMU_REFUSED;
 	line("start-no-credential", (uint64_t)kestrike_start(&config, &result),
 	     KESTRIKE_REFUSED);
+	config.key = credential;
+	line("start-no-nodes", (uint64_t)kestrike_start(&config, &result),
+	     KESTRIKE_START_CONFIG_DATAPLANE_NODES);
 	line("result-slot", result.runtime.slot, 7);
 	line("result-generation", result.runtime.generation, 7);
 	line("stop-nothing", (uint64_t)kestrike_stop(no_runtime, &report),

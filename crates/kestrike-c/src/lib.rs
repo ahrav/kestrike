@@ -22,11 +22,19 @@
 //! boundary's guard around one function of the cache crate's module
 //! `native::hosted::boundary`, which holds the records, the checks and
 //! the tables; an item holds no logic of its own, and a panic inside its
-//! call returns the guard's value and crosses no C frame. The header states
+//! call returns the guard's value and crosses no C frame. That holds for a
+//! build whose panics unwind, so the one item beside the import refuses a
+//! build whose panics abort. The header states
 //! each call's contract, and the function behind an item what it reads and
 //! writes.
 
 use kestrike::native::hosted::boundary;
+
+// The guard catches a panic by its unwind. Under `panic = "abort"` there is
+// none: a panic inside a call would end the caller's process where the
+// header promises `KESTRIKE_PANICKED`.
+#[cfg(panic = "abort")]
+compile_error!("the C interface's library needs panics that unwind, not `panic = abort`");
 
 /// Returns the generation of the interface's ABI, 1, or 0, a number no
 /// generation holds, where the call panicked.

@@ -9,7 +9,9 @@
 //! print to the number the header states beside it, and does the same with
 //! `header/first.c`, a caller's first program, whose one line is the answer
 //! of a start from a whole record. The source case reads
-//! this crate's root: every exported item is one call of the boundary's
+//! this crate's root: it opens with its import of the boundary and its
+//! refusal of a build whose panics abort, every exported item is one call
+//! of the boundary's
 //! guard around the boundary function of its own name with its own
 //! parameters, and the exported names are the ones the header declares. The
 //! ladder case holds the four numbers of the fetch ladder that the header
@@ -40,14 +42,16 @@ const LANGUAGES: [(&str, [&str; 3]); 2] = [
 const STRICT: [&str; 4] = ["-pedantic", "-Wall", "-Wextra", "-Werror"];
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 27] = [
+const LINES: [&str; 29] = [
     "version",
     "initializer-size",
     "initializer-version",
+    "initializer-rest",
     "start-null",
     "start-resized",
     "start-reversioned",
     "start-no-credential",
+    "start-no-nodes",
     "result-slot",
     "result-generation",
     "stop-nothing",
@@ -85,7 +89,9 @@ fn include() -> PathBuf {
 ///
 /// # Panics
 ///
-/// Panics, naming the compiler, where it does not start.
+/// Panics, naming the compiler, where it does not start, and where it ended
+/// with no exit status of its own: a compiler that a signal ended refused
+/// no source.
 fn compiled(compiler: &str, language: &[&str], source: &Path) -> Result<(), String> {
     let run = Command::new(compiler)
         .args(language)
@@ -94,6 +100,12 @@ fn compiled(compiler: &str, language: &[&str], source: &Path) -> Result<(), Stri
         .arg(source)
         .output()
         .unwrap_or_else(|error| panic!("{compiler} did not start: {error}"));
+    let code = run.status.code();
+    assert!(
+        code.is_some(),
+        "{compiler} ended with no exit status: {}",
+        run.status
+    );
     match run.status.success() {
         true => Ok(()),
         false => Err(String::from_utf8_lossy(&run.stderr).into_owned()),
@@ -156,7 +168,8 @@ fn stated(header: &str, name: &str) -> Option<u64> {
 }
 
 /// The calls `header` declares: each name that opens with `kestrike_` and
-/// stands ahead of a parenthesis, outside the header's comments, sorted.
+/// stands ahead of a parenthesis, with or without white space between the
+/// two, outside the header's comments, sorted.
 fn declared(header: &str) -> Vec<String> {
     let code: String = (header.split("/*"))
         .map(|piece| piece.split_once("*/").map_or(piece, |(_, code)| code))
@@ -167,6 +180,7 @@ fn declared(header: &str) -> Vec<String> {
         .filter_map(|(at, _)| {
             let end = code[at..].find(|c| !name(c))?;
             code[at + end..]
+                .trim_start()
                 .starts_with('(')
                 .then(|| code[at..at + end].to_owned())
         })
@@ -176,7 +190,8 @@ fn declared(header: &str) -> Vec<String> {
 }
 
 /// The names `root`, the text of the crate's root, exports, sorted, where
-/// the root holds its import of the boundary and exported items alone, each
+/// the root holds its import of the boundary, its one refusal of a build
+/// whose panics abort, and exported items alone, each
 /// of the one closed form: an item with no parameter passes the boundary
 /// function of its name to the boundary's guard, and every other item
 /// passes the guard one call of the boundary function of its name with its
@@ -188,8 +203,15 @@ fn exported(root: &str) -> Result<Vec<String>, String> {
     let lines: Vec<&str> = root.lines().map(str::trim).filter(code).collect();
     let text = lines.join(" ");
     let mut items = text.split("#[unsafe(no_mangle)] ");
-    if items.next() != Some("use kestrike::native::hosted::boundary; ") {
-        return Err("the root opens with more than its import of the boundary".to_owned());
+    let import = "use kestrike::native::hosted::boundary; ";
+    let refusal = "#[cfg(panic = \"abort\")] compile_error!(\"";
+    let opening = items.next().unwrap_or_default();
+    let words = (opening.strip_prefix(import))
+        .and_then(|rest| rest.strip_prefix(refusal))
+        .and_then(|rest| rest.strip_suffix("\"); "));
+    if !words.is_some_and(|words| !words.contains('"')) {
+        let opens = "the root opens with more or less than its import of the boundary and its refusal of a build whose panics abort";
+        return Err(opens.to_owned());
     }
     let mut names = Vec::new();
     for item in items {
@@ -232,8 +254,12 @@ mod interface {
         shipped, stated,
     };
 
-    /// The crate's root, as the build compiles it.
-    const ROOT: &str = include_str!("../src/lib.rs");
+    /// The crate's root, as the checkout under test holds it: read where the
+    /// header is read, so the rule judges the root of the library the other
+    /// cases build.
+    fn root() -> String {
+        fs::read_to_string(shipped::crate_dir().join("src/lib.rs")).expect("the crate's root")
+    }
 
     /// The header alone is valid C11 and valid C++17, pedantic and with
     /// every warning an error.
@@ -247,10 +273,13 @@ mod interface {
 
     /// A C program and a C++ program include the header, link the shipped
     /// library and call it: the version call answers the header's version,
-    /// the initializer writes the record's size and that version, a start
-    /// at another size or version returns the record's start error, a start
-    /// with no record or no credential and each call of a token that names
-    /// nothing are refused, and no refusal wrote its result. A caller's
+    /// the initializer writes the record's size and that version and zero
+    /// into every other member, a start at another size or version returns
+    /// the record's start error, a start with no record, a start whose only
+    /// defect is its null credential and each call of a token that names
+    /// nothing are refused, a record the hosted client refuses for its
+    /// empty list of nodes returns that field's number, and no refused
+    /// start wrote its result. A caller's
     /// first program, built the same two ways, starts from a whole record
     /// that names a mappings' file that does not stand, and its start
     /// answers the header's number of a refused `mappings`: every check of
@@ -282,7 +311,7 @@ mod interface {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
         let calls = declared(&header);
         assert!(!calls.is_empty(), "the header declares its calls");
-        assert_eq!(exported(ROOT), Ok(calls));
+        assert_eq!(exported(&root()), Ok(calls));
     }
 
     /// The fetch ladder's four numbers in the header are the engine's own
@@ -308,9 +337,13 @@ mod interface {
     /// is not `unsafe` calls unguarded, calls inside an `unsafe` block,
     /// calls a function of another name or passes its parameters in another
     /// order. A root with one export more than the header declares gives
-    /// another list of names. A header whose constant of the fetch ladder is
-    /// another number reads as that number, and one without the constant
-    /// reads as none.
+    /// another list of names. A header
+    /// that declares a call with white space ahead of its parameter list
+    /// declares it all the same. A root with no refusal of a build whose
+    /// panics abort, or with the refusal under another condition, opens
+    /// with less than the rule asks. A header whose constant of the fetch
+    /// ladder is another number reads as that number, and one without the
+    /// constant reads as none.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -351,6 +384,7 @@ mod interface {
         );
 
         let guarded = "boundary::guarded(|| unsafe { boundary::stop(runtime, report) })";
+        let root = root();
         let unsafe_item = (
             guarded,
             "fn kestrike_stop(",
@@ -372,19 +406,44 @@ mod interface {
             ],
         );
         for (guarded, item, defects) in [unsafe_item, safe_item] {
-            assert!(ROOT.contains(guarded), "the root holds the planted item");
+            assert!(root.contains(guarded), "the root holds the planted item");
             for defect in defects {
-                let planted = exported(&ROOT.replacen(guarded, defect, 1));
+                let planted = exported(&root.replacen(guarded, defect, 1));
                 let refused = planted.expect_err(defect);
                 assert!(refused.contains(item), "{defect}: {refused}");
             }
         }
         let more = format!(
-            "{ROOT}\n#[unsafe(no_mangle)]\npub extern \"C\" fn kestrike_planted() -> u32 {{\n    boundary::guarded(boundary::planted)\n}}\n"
+            "{root}\n#[unsafe(no_mangle)]\npub extern \"C\" fn kestrike_planted() -> u32 {{\n    boundary::guarded(boundary::planted)\n}}\n"
         );
         let exports = exported(&more).expect("the planted export is of the closed form");
         assert!(exports.contains(&"kestrike_planted".to_owned()));
         assert_ne!(exports, declared(&header));
+        let refusal = "#[cfg(panic = \"abort\")]";
+        let lacking: String = (root.lines())
+            .filter(|line| !line.starts_with(refusal) && !line.starts_with("compile_error!"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_ne!(lacking, root, "the root's refusal is the planted item");
+        let elsewhere = root.replacen(refusal, "#[cfg(panic = \"unwind\")]", 1);
+        for (defect, planted) in [
+            ("no refusal of a build whose panics abort", lacking),
+            ("a refusal under another condition", elsewhere),
+        ] {
+            let opening = exported(&planted).expect_err(defect);
+            assert!(
+                opening.starts_with("the root opens with"),
+                "{defect}: {opening}"
+            );
+        }
+        for spaced in ["kestrike_planted (void);", "kestrike_planted\n\t(void);"] {
+            let calls = declared(&format!("{header}\nint32_t {spaced}\n"));
+            let named = calls.contains(&"kestrike_planted".to_owned());
+            assert!(
+                named,
+                "a call declared as `{spaced}` is a call of the header"
+            );
+        }
 
         let (name, engine) = LADDER[1];
         let own = format!("#define {name} {engine}");
