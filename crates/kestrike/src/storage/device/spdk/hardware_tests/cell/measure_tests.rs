@@ -791,7 +791,10 @@ const GETS_OF_LOAD: &str = r#"GETS {"phase": "load", "gets": 0, "refused": 0, "e
 /// A whole run whose judge exits 0 ends with exit 0, the judge's line and a record holding the commit it was given, both digests, the compiler's version, the load figures with their source and the composition's words; a candidate run whose judge prints no line ends with exit 0 and the verdict `none`.
 #[test]
 fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
-    let scratch = Scratch::new();
+    let outer = Scratch::new();
+    let flagged = outer.path().join("--gets");
+    std::fs::create_dir(&flagged).unwrap();
+    let scratch = Scratch::under(&flagged);
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
     let sealing = OwnerLock::acquire(scratch.path()).unwrap();
@@ -952,7 +955,12 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         samples.display()
     );
     assert_eq!(words, format!("{handed}\n"));
-    assert!(!words.contains("--gets"), "{words}");
+    let unflagged_calls = |log: &Path| {
+        let calls = invocations(log);
+        let flags = calls.iter().flatten().filter(|word| *word == "--gets");
+        assert_eq!(flags.count(), 0, "{calls:?}");
+    };
+    unflagged_calls(&scratch.path().join("words"));
     assert_eq!(state::read(scratch.path(), "cell-measures").unwrap(), None);
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end, true, &mut printed), 0);
@@ -983,7 +991,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let words = logged(&scratch.path().join("words"));
     let targets = format!("--targets {}/targets.json", scratch.path().display());
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
-    assert!(!words.contains("--gets"), "{words}");
+    unflagged_calls(&scratch.path().join("words"));
 }
 
 /// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object of exactly the probe's six members, each a `u64`, passes even with `share_ppm` 0, with `hit_bytes` and `compared_bytes` 0, or with `hit_bytes` above `i64::MAX`. When the judge returns a `MEASURE` line, `ended` returns the line in `measures`, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator of that form those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field. Each record that skips the judge holds the samples digest it is given.
