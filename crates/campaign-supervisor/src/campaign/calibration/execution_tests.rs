@@ -67,7 +67,9 @@ fn calibration_streams_require_the_bound_worker_digest() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn failed_wait_preserves_observed_exit_and_watchdog() {
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     for watchdog in [false, true] {
         let host = crate::custody::run_tests::Hosted::new(25000 + usize::from(watchdog));
         let store = Store::open(&host.case.state).unwrap();
@@ -370,7 +372,9 @@ fn a_full_calibrations_directory_resumes_an_existing_root_and_holds_a_new_one() 
 
 #[test]
 fn control_dispositions_use_a_constant_descriptor_budget() {
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     if std::env::var_os("CAMPAIGN_CONTROL_DESCRIPTOR_CHILD").is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "campaign::calibration::execution::tests::control_dispositions_use_a_constant_descriptor_budget", "--nocapture"])
@@ -424,7 +428,9 @@ fn control_dispositions_use_a_constant_descriptor_budget() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn capacity_checks_each_charged_threshold_before_writes() {
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     let host = crate::custody::run_tests::Hosted::new(25004);
     let store = Store::open(&host.case.state).unwrap();
     let custody = host.custody(Duration::from_secs(1));

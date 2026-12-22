@@ -84,8 +84,9 @@
 //! maps the parent's private memory copy-on-write, so a start's cost grows
 //! with the memory the parent has mapped, and a page the parent writes in
 //! that window is copied. A crate whose tests hold locks on files starts
-//! its children through a function that waits until no test holds one,
-//! and a process starts no child while a device or a direct read writes
+//! its children through a function that waits until no test holds one, or
+//! from a thread whose descriptor table holds none of those files, and a
+//! process starts no child while a device or a direct read writes
 //! private memory of it that is not advised `MADV_DONTFORK`.
 //!
 //! The two threads that read a child's pipes read in bounded pieces and
@@ -126,8 +127,9 @@ pub use launch::{Launch, Launched, signals_sent};
 pub type Start = fn(&mut Launch) -> io::Result<Launched>;
 
 /// The environment variable that names the one test ID whose body a child
-/// runs. Only the child's command sets it.
-const MARKER: &str = "EXACT_CHILD";
+/// runs. Only the child's command sets it; a caller that starts a run of
+/// the test executable which is no such child clears it there.
+pub const MARKER: &str = "EXACT_CHILD";
 
 /// Prefixes every line a child reports, so the parent separates it from
 /// libtest's own output.

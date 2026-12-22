@@ -170,7 +170,9 @@ fn oversized_terminal_record_refuses_before_intent_or_spawn() {
         assert!(!case.state.join("runs/0001/stdout").exists());
         return;
     }
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     use std::os::unix::process::CommandExt;
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -336,7 +338,9 @@ fn an_unreleased_gate_is_retained_behind_a_failed_wait_and_behind_its_second_bou
         an_unreleased_gate_is_retained_behind_a_failed_wait_and_behind_its_second_bound";
     static WAIT: AtomicI64 = AtomicI64::new(0);
     static KILL: AtomicI64 = AtomicI64::new(0);
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
         return;
     }

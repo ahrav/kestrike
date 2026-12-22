@@ -325,7 +325,9 @@ garbage
             let _ = io::stdin().read_to_end(&mut Vec::new());
             return;
         }
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let case = Case::new();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([

@@ -2213,6 +2213,28 @@ pub(crate) fn private_fs(mask: libc::mode_t) -> io::Result<()> {
     Ok(())
 }
 
+/// Gives the calling thread a descriptor table of its own that holds
+/// descriptors 0 to 2 alone, so a child the thread starts copies no
+/// descriptor of another thread. The kernel builds the new table without
+/// the range the call closes, so the table holds a descriptor from 3 up at
+/// no moment, and each such descriptor stays open in the table the other
+/// threads share. The caller's thread uses no descriptor from 3 up that
+/// stood open before the call. `CLOSE_RANGE_UNSHARE` needs Linux 5.9.
+#[cfg(test)]
+pub(crate) fn private_descriptors() -> io::Result<()> {
+    let unshare = Word::from(libc::CLOSE_RANGE_UNSHARE);
+    // SAFETY: `close_range` takes its arguments by value. It closes
+    // descriptors in the calling thread's new table alone, where the
+    // caller's contract leaves none from 3 up in use.
+    let code = unsafe {
+        raw(
+            libc::SYS_close_range,
+            [3, u32::MAX.into(), unshare, 0, 0, 0],
+        )
+    };
+    result(libc::c_int::try_from(code).unwrap_or(libc::c_int::MIN))
+}
+
 #[cfg(test)]
 pub(crate) fn interrupt(signal: i32) -> io::Result<()> {
     // SAFETY: raise sends the integer signal to the calling thread.
@@ -2254,7 +2276,9 @@ pub(crate) const CRASH_SIGNALS: &[u64] = &[
 pub(crate) mod tests {
     #[test]
     fn terminating_an_exited_child_keeps_its_identity_reserved_until_reap() {
-        let _processes = crate::store::fixture::processes();
+        if !crate::store::fixture::processes() {
+            return;
+        }
         let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !super::exited(child.id()).unwrap() {
@@ -2328,7 +2352,9 @@ pub(crate) mod tests {
 
     #[test]
     fn gate_installs_the_cpu_soft_and_hard_limits() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let case = crate::store::fixture::Case::new();
         let mut command = quiet("/bin/sh");
         command
@@ -2342,7 +2368,9 @@ pub(crate) mod tests {
 
     #[test]
     fn each_spawn_form_runs_its_program_under_its_living_parent() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let root = Path::new("/");
         let codes = [
             code(super::spawn_contained(
@@ -2360,7 +2388,9 @@ pub(crate) mod tests {
     #[test]
     fn an_interrupted_gate_spawn_runs_again() {
         use crate::step::{self, Outcome, Script, Step};
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         step::install(Some(Script {
             nth: Some((Step::Spawn, 0, Outcome::Errno(libc::EINTR))),
             ..Script::default()
@@ -2374,7 +2404,9 @@ pub(crate) mod tests {
     #[test]
     fn the_gate_runs_its_program_in_place_under_its_living_parent() {
         const ID: &str = "sys::tests::the_gate_runs_its_program_in_place_under_its_living_parent";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         assert_eq!(std::thread::current().name(), Some(ID));
         if crate::store::fixture::is_child_alone(ID) {
             child::report(&child::entered(ID));
@@ -2400,7 +2432,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_contained_child_that_reads_another_parent_exits_before_its_exec() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let spawned = super::start_contained(
             exits_7().into(),
             None,
@@ -2415,14 +2449,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_led_child_that_reads_another_parent_exits_before_its_exec() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let spawned = super::spawn_leader_armed_by(exits_7().into(), None, ABOVE_EVERY_PID);
         assert_eq!(code(spawned), Some(127));
     }
 
     #[test]
     fn a_gated_child_that_reads_another_parent_exits_before_its_exec() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let root = Path::new("/");
         let spawned = super::spawn_gate_armed_by(exits_7(), root, 1 << 20, 5, ABOVE_EVERY_PID);
         assert_eq!(code(spawned), Some(127));
@@ -2431,7 +2469,9 @@ pub(crate) mod tests {
     #[test]
     fn a_command_run_in_place_returns_esrch_to_a_caller_that_reads_another_parent() {
         const ID: &str = "sys::tests::a_command_run_in_place_returns_esrch_to_a_caller_that_reads_another_parent";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -2451,7 +2491,9 @@ pub(crate) mod tests {
     #[test]
     fn a_failed_setup_comes_ahead_of_esrch_in_the_arming_process() {
         const ID: &str = "sys::tests::a_failed_setup_comes_ahead_of_esrch_in_the_arming_process";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -2697,7 +2739,9 @@ pub(crate) mod tests {
         use std::os::unix::fs::MetadataExt;
         const ID: &str =
             "sys::tests::an_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -2719,7 +2763,9 @@ pub(crate) mod tests {
     fn an_open_owns_the_descriptor_zero_that_the_kernel_opens() {
         use std::os::fd::AsRawFd;
         const ID: &str = "sys::tests::an_open_owns_the_descriptor_zero_that_the_kernel_opens";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -2780,7 +2826,9 @@ pub(crate) mod tests {
         use std::os::fd::AsRawFd;
         const ID: &str = "sys::tests::\
             an_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -2799,7 +2847,9 @@ pub(crate) mod tests {
         use std::os::fd::AsRawFd;
         const ID: &str = "sys::tests::\
             a_parent_s_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -2819,7 +2869,9 @@ pub(crate) mod tests {
         use std::os::fd::AsRawFd;
         const ID: &str = "sys::tests::\
             a_signal_descriptor_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -2836,7 +2888,9 @@ pub(crate) mod tests {
     #[test]
     fn a_marker_inherited_by_a_run_of_other_arguments_runs_no_body_that_closes_descriptor_zero() {
         const CASE: &str = "sys::tests::an_open_owns_the_descriptor_zero_that_the_kernel_opens";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let exe = std::env::current_exe().expect("the test executable has a path");
         let output = Command::new(exe)
             .args([CASE, "--test-threads=1", "--nocapture"])
@@ -2855,7 +2909,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_marker_inherited_by_a_run_of_other_arguments_runs_no_gate_and_no_orphan_body() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let exe = std::env::current_exe().expect("the test executable has a path");
         for case in [
             "sys::tests::the_gate_runs_its_program_in_place_under_its_living_parent",
@@ -2882,7 +2938,9 @@ pub(crate) mod tests {
         use std::os::fd::AsRawFd;
         const ID: &str =
             "sys::tests::a_number_that_names_no_descriptor_is_refused_ahead_of_its_adoption";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -2920,7 +2978,9 @@ pub(crate) mod tests {
     fn a_process_descriptor_is_owned_only_once_it_names_the_child() {
         use std::os::unix::fs::MetadataExt;
         const ID: &str = "sys::tests::a_process_descriptor_is_owned_only_once_it_names_the_child";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -2978,7 +3038,9 @@ pub(crate) mod tests {
     /// deadline, and on expiry the case kills and reaps the child and fails.
     #[test]
     fn a_process_descriptor_reaps_the_child_it_names() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let mut child = Held(quiet("/bin/true").spawn().unwrap(), Duration::from_secs(5));
         let begun = Instant::now();
         let proc =
@@ -3007,7 +3069,9 @@ pub(crate) mod tests {
     fn a_guard_whose_child_outlives_its_kill_reports_the_child_at_its_bound() {
         const ID: &str =
             "sys::tests::a_guard_whose_child_outlives_its_kill_reports_the_child_at_its_bound";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3074,7 +3138,9 @@ pub(crate) mod tests {
     fn a_checked_root_opens_the_gate_where_a_second_open_of_proc_is_refused() {
         const ID: &str =
             "sys::tests::a_checked_root_opens_the_gate_where_a_second_open_of_proc_is_refused";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3112,7 +3178,9 @@ pub(crate) mod tests {
     #[test]
     fn a_gate_whose_descriptor_is_refused_is_reaped() {
         const ID: &str = "sys::tests::a_gate_whose_descriptor_is_refused_is_reaped";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3147,7 +3215,9 @@ pub(crate) mod tests {
     fn a_gate_that_outlives_its_kill_is_left_at_the_bound_and_reaped_later() {
         const ID: &str =
             "sys::tests::a_gate_that_outlives_its_kill_is_left_at_the_bound_and_reaped_later";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3213,7 +3283,9 @@ pub(crate) mod tests {
         use std::os::unix::fs::MetadataExt;
         const ID: &str = "sys::tests::\
             a_descriptor_at_a_standard_stream_s_number_moves_above_them_and_passes_to_a_child";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3267,7 +3339,9 @@ pub(crate) mod tests {
         use std::os::fd::AsRawFd;
         const ID: &str =
             "sys::tests::a_duplication_answered_with_a_standard_stream_s_number_is_refused";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3287,7 +3361,9 @@ pub(crate) mod tests {
     fn a_raw_open_succeeds_with_one_free_descriptor_number() {
         use std::os::fd::AsRawFd;
         const ID: &str = "sys::tests::a_raw_open_succeeds_with_one_free_descriptor_number";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3310,7 +3386,9 @@ pub(crate) mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
         const ID: &str = "sys::tests::a_raw_open_closes_no_descriptor";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3333,7 +3411,9 @@ pub(crate) mod tests {
     #[test]
     fn an_identity_answered_with_success_and_no_status_is_refused() {
         const ID: &str = "sys::tests::an_identity_answered_with_success_and_no_status_is_refused";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3350,7 +3430,9 @@ pub(crate) mod tests {
     fn a_listing_answered_with_more_bytes_than_its_buffer_is_refused() {
         const ID: &str =
             "sys::tests::a_listing_answered_with_more_bytes_than_its_buffer_is_refused";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3378,7 +3460,9 @@ pub(crate) mod tests {
     #[test]
     fn a_listing_passes_its_buffer_s_length_as_its_count() {
         const ID: &str = "sys::tests::a_listing_passes_its_buffer_s_length_as_its_count";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3411,7 +3495,9 @@ pub(crate) mod tests {
         use crate::step::{self, Script};
         const ID: &str = "sys::tests::\
             a_listing_whose_length_exceeds_the_largest_int_is_refused_ahead_of_its_write_and_call";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3459,7 +3545,9 @@ pub(crate) mod tests {
     fn an_open_reads_a_failed_probe_of_descriptor_zero_as_no_error_of_its_path() {
         const ID: &str =
             "sys::tests::an_open_reads_a_failed_probe_of_descriptor_zero_as_no_error_of_its_path";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3475,7 +3563,9 @@ pub(crate) mod tests {
     fn a_probe_of_descriptor_zero_answered_below_minus_one_reads_no_stale_errno() {
         const ID: &str =
             "sys::tests::a_probe_of_descriptor_zero_answered_below_minus_one_reads_no_stale_errno";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3495,7 +3585,9 @@ pub(crate) mod tests {
     fn a_listing_answered_below_minus_one_is_refused_with_no_read_of_errno() {
         const ID: &str =
             "sys::tests::a_listing_answered_below_minus_one_is_refused_with_no_read_of_errno";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3512,7 +3604,9 @@ pub(crate) mod tests {
     fn an_open_answered_below_minus_one_is_refused_with_no_read_of_errno() {
         const ID: &str =
             "sys::tests::an_open_answered_below_minus_one_is_refused_with_no_read_of_errno";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3527,7 +3621,9 @@ pub(crate) mod tests {
     #[test]
     fn a_listing_answered_with_bytes_that_are_no_records_is_refused() {
         const ID: &str = "sys::tests::a_listing_answered_with_bytes_that_are_no_records_is_refused";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3543,7 +3639,9 @@ pub(crate) mod tests {
     fn a_listing_reply_that_writes_nothing_is_refused_on_a_buffer_an_earlier_call_filled() {
         const ID: &str = "sys::tests::\
             a_listing_reply_that_writes_nothing_is_refused_on_a_buffer_an_earlier_call_filled";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3561,7 +3659,9 @@ pub(crate) mod tests {
     #[test]
     fn a_limit_query_answered_with_no_status_keeps_an_os_code() {
         const ID: &str = "sys::tests::a_limit_query_answered_with_no_status_keeps_an_os_code";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3576,7 +3676,9 @@ pub(crate) mod tests {
     #[test]
     fn a_limit_query_answered_with_success_and_no_limits_is_refused() {
         const ID: &str = "sys::tests::a_limit_query_answered_with_success_and_no_limits_is_refused";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3628,7 +3730,9 @@ pub(crate) mod tests {
     fn a_soft_limit_above_the_hard_one_is_refused_for_the_controller_s_file_size_alone() {
         const ID: &str = "sys::tests::\
             a_soft_limit_above_the_hard_one_is_refused_for_the_controller_s_file_size_alone";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3711,7 +3815,9 @@ pub(crate) mod tests {
     fn a_wrapper_answered_below_minus_one_is_refused_with_no_read_of_errno() {
         const ID: &str =
             "sys::tests::a_wrapper_answered_below_minus_one_is_refused_with_no_read_of_errno";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3785,7 +3891,9 @@ pub(crate) mod tests {
     fn a_duplication_answered_with_a_closed_number_is_refused() {
         use std::os::fd::AsRawFd;
         const ID: &str = "sys::tests::a_duplication_answered_with_a_closed_number_is_refused";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3823,7 +3931,9 @@ pub(crate) mod tests {
         use std::os::unix::process::CommandExt;
         const ID: &str =
             "sys::tests::a_passed_descriptor_refuses_an_exec_in_place_and_keeps_its_flag";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3846,7 +3956,9 @@ pub(crate) mod tests {
     #[test]
     fn a_gate_whose_exec_fails_reads_the_error() {
         const ID: &str = "sys::tests::a_gate_whose_exec_fails_reads_the_error";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3876,7 +3988,9 @@ pub(crate) mod tests {
     fn a_gate_whose_parent_death_signal_is_cleared_starts_no_program() {
         const ID: &str =
             "sys::tests::a_gate_whose_parent_death_signal_is_cleared_starts_no_program";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3895,7 +4009,9 @@ pub(crate) mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         const ID: &str =
             "sys::tests::a_gate_whose_parent_death_signal_stays_unread_starts_no_program";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -3925,7 +4041,9 @@ pub(crate) mod tests {
     fn an_orphan_whose_setup_fails_exits_and_a_living_parent_reads_the_error() {
         const ID: &str =
             "sys::tests::an_orphan_whose_setup_fails_exits_and_a_living_parent_reads_the_error";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let child = crate::store::fixture::is_child_alone(ID);
         if crate::sys::euid() == 0 {
             return;
@@ -4015,7 +4133,9 @@ pub(crate) mod tests {
     fn a_child_whose_limit_is_refused_returns_the_error_to_its_living_spawner_and_is_reaped() {
         const ID: &str = "sys::tests::\
             a_child_whose_limit_is_refused_returns_the_error_to_its_living_spawner_and_is_reaped";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4129,7 +4249,9 @@ pub(crate) mod tests {
     fn a_child_whose_limit_is_refused_behind_its_spawner_s_closed_descriptors_exits_126() {
         const ID: &str = "sys::tests::\
             a_child_whose_limit_is_refused_behind_its_spawner_s_closed_descriptors_exits_126";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4156,7 +4278,9 @@ pub(crate) mod tests {
     fn a_child_whose_carried_file_is_refused_returns_the_error_to_its_living_spawner() {
         const ID: &str = "sys::tests::\
             a_child_whose_carried_file_is_refused_returns_the_error_to_its_living_spawner";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4179,7 +4303,9 @@ pub(crate) mod tests {
     fn a_child_whose_carried_file_is_refused_behind_its_spawner_s_closed_descriptors_exits_126() {
         const ID: &str = "sys::tests::\
             a_child_whose_carried_file_is_refused_behind_its_spawner_s_closed_descriptors_exits_126";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4193,7 +4319,9 @@ pub(crate) mod tests {
     fn a_carried_file_reaches_the_child_and_keeps_this_process_s_flag() {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let file = std::sync::Arc::new(File::open("/bin/true").unwrap());
         let number = file.as_raw_fd();
         let opened = file.metadata().unwrap();
@@ -4240,7 +4368,9 @@ pub(crate) mod tests {
     #[test]
     fn a_spawn_whose_status_read_fails_kills_and_reaps_its_child() {
         const ID: &str = "sys::tests::a_spawn_whose_status_read_fails_kills_and_reaps_its_child";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4274,7 +4404,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_forked_child_that_reads_parent_0_reports_esrch_to_its_spawner() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let own = std::process::id();
         assert_eq!(super::parent_read(0, own), super::Parent::Outside);
         assert_eq!(super::parent_read(1, own), super::Parent::Adopter);
@@ -4319,7 +4451,9 @@ pub(crate) mod tests {
                 _ => super::parent_id(),
             }
         }
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let own = std::process::id();
         let spawn = |setup: fn() -> io::Result<()>| {
             // SAFETY: `outside_then_spawner` adds to an atomic and calls
@@ -4358,7 +4492,9 @@ pub(crate) mod tests {
 
     #[test]
     fn an_orphan_whose_change_of_directory_fails_exits_before_its_exec() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let absent = Path::new("/nonexistent/directory");
         let contained = super::start_contained(
             exits_7().into(),
@@ -4376,7 +4512,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_failed_change_of_directory_reaches_a_living_spawner_and_a_child_starts_in_its_directory() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let absent = Path::new("/nonexistent/directory");
         let refused = [
             super::spawn_contained(exits_7(), absent, super::Reported::Reaped).map(drop),
@@ -4402,7 +4540,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_leader_started_in_a_held_directory_enters_it_whatever_its_path_names() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let case = crate::store::fixture::Case::new();
         let (made, aside) = (case.root.join("made"), case.root.join("aside"));
         std::fs::create_dir(&made).unwrap();
@@ -4438,7 +4578,9 @@ pub(crate) mod tests {
         use std::os::unix::process::ExitStatusExt;
         const ID: &str =
             "sys::tests::a_spawn_whose_status_read_fails_ends_the_helper_in_its_child_s_group";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4491,7 +4633,9 @@ pub(crate) mod tests {
         const ID: &str = "sys::tests::\
             a_child_that_outlives_its_kill_is_handed_back_and_reaped_by_a_later_spawn";
         static FAULTY: AtomicBool = AtomicBool::new(true);
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4555,7 +4699,9 @@ pub(crate) mod tests {
         use std::os::unix::process::CommandExt;
         const ID: &str = "sys::tests::\
             a_spawn_returns_while_another_forked_process_holds_its_status_pipe_s_write_end";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4623,7 +4769,9 @@ pub(crate) mod tests {
     fn a_handed_back_child_s_input_is_closed_so_a_child_at_its_input_ends_unkilled() {
         const ID: &str = "sys::tests::\
             a_handed_back_child_s_input_is_closed_so_a_child_at_its_input_ends_unkilled";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4659,7 +4807,9 @@ pub(crate) mod tests {
     fn a_handed_back_child_s_unread_output_is_closed_so_a_child_at_a_full_pipe_ends_unkilled() {
         const ID: &str = "sys::tests::\
             a_handed_back_child_s_unread_output_is_closed_so_a_child_at_a_full_pipe_ends_unkilled";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4693,7 +4843,9 @@ pub(crate) mod tests {
     fn a_retained_child_s_streams_are_closed_so_a_child_at_a_full_pipe_ends_for_a_later_spawn() {
         const ID: &str = "sys::tests::\
             a_retained_child_s_streams_are_closed_so_a_child_at_a_full_pipe_ends_for_a_later_spawn";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4724,7 +4876,9 @@ pub(crate) mod tests {
             unsafe { libc::write(NOTE.load(Ordering::SeqCst), c"x".as_ptr().cast(), 1) };
             Ok(())
         }
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let (mut noted, note) = std::io::pipe().unwrap();
         NOTE.store(note.as_raw_fd(), Ordering::SeqCst);
         let spawn = |armed_by| {
@@ -4753,7 +4907,9 @@ pub(crate) mod tests {
     fn a_command_with_a_working_directory_of_its_own_is_refused_ahead_of_its_fork() {
         const ID: &str = "sys::tests::\
             a_command_with_a_working_directory_of_its_own_is_refused_ahead_of_its_fork";
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4793,7 +4949,9 @@ pub(crate) mod tests {
         const ID: &str =
             "sys::tests::a_reap_whose_pause_is_interrupted_or_refused_ends_at_its_bound";
         static ANSWER: AtomicI64 = AtomicI64::new(0);
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4834,7 +4992,9 @@ pub(crate) mod tests {
         const ID: &str = "sys::tests::\
             a_reap_whose_wait_is_interrupted_polls_on_to_the_child_s_exit_or_its_bound";
         static INTERRUPTED: AtomicI64 = AtomicI64::new(0);
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4887,7 +5047,9 @@ pub(crate) mod tests {
         const ID: &str =
             "sys::tests::an_interrupted_change_of_directory_runs_again_in_the_gate_s_hook";
         static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -4938,7 +5100,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_failed_spawn_returns_its_error_and_each_form_consumes_its_command() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let _: fn(Command, &Path, super::Reported) -> Result<Child, super::Unstarted> =
             super::spawn_contained;
         let _: fn(Command, Option<&Path>) -> Result<Child, super::Unstarted> = super::spawn_leader;
@@ -4958,7 +5122,9 @@ pub(crate) mod tests {
 
     #[test]
     fn limits_past_their_bounds_are_refused_before_the_launch() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let absent = Path::new("/nonexistent/directory");
         let kind = |file_bytes, cpu_seconds| {
             super::spawn_gate(exits_7(), absent, file_bytes, cpu_seconds)
@@ -4981,7 +5147,9 @@ pub(crate) mod tests {
     #[test]
     fn signals_keep_the_mask_and_queued_interruptions_after_drop() {
         const ID: &str = "sys::tests::signals_keep_the_mask_and_queued_interruptions_after_drop";
-        let _processes = crate::store::fixture::processes();
+        if !crate::store::fixture::processes() {
+            return;
+        }
         if !enters(ID) {
             return;
         }
@@ -5145,7 +5313,9 @@ mod controller_limit_tests {
                 .unwrap();
             return;
         }
-        let _processes = crate::store::fixture::processes();
+        if !crate::store::fixture::processes() {
+            return;
+        }
         use std::os::unix::process::CommandExt;
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "sys::controller_limit_tests::a_controller_raises_its_soft_file_limit_before_a_bounded_write"])

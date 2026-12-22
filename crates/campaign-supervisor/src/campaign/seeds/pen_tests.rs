@@ -82,7 +82,9 @@ fn release(child: &mut Child) {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_past_the_memory_limit_is_killed_and_reported_once() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("memory");
     let pen = Pen::create(&host.root(), 0, LIMITS).unwrap();
     let mut worker = gated("exec tail /dev/zero");
@@ -101,7 +103,9 @@ fn a_worker_past_the_memory_limit_is_killed_and_reported_once() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn emptying_a_pen_kills_the_process_a_worker_left() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("left");
     let pen = Pen::create(&host.root(), 0, LIMITS).unwrap();
     let mut worker = gated("sleep 600 & exit 0");
@@ -121,7 +125,9 @@ fn emptying_a_pen_kills_the_process_a_worker_left() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn killing_a_pen_ends_the_worker_and_its_children() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("kill");
     let pen = Pen::create(&host.root(), 0, LIMITS).unwrap();
     let mut worker = Command::new("sh")
@@ -155,7 +161,9 @@ fn killing_a_pen_ends_the_worker_and_its_children() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_second_sweep_is_refused_the_root_while_the_first_ones_worker_runs() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("claim");
     let first = claim(&host.root).unwrap().unwrap();
     let pen = Pen::create(&first, 0, LIMITS).unwrap();
@@ -170,7 +178,9 @@ fn a_second_sweep_is_refused_the_root_while_the_first_ones_worker_runs() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn custody_on_the_root_keeps_no_account_of_a_pen() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("custody");
     let root = claim(&host.root).unwrap().unwrap();
     let pen = Pen::create(&root, 0, LIMITS).unwrap();
@@ -190,7 +200,9 @@ fn custody_on_the_root_keeps_no_account_of_a_pen() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn claiming_a_root_removes_every_pen_an_earlier_sweep_left() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("stale");
     let earlier = claim(&host.root).unwrap().unwrap();
     let stale = Pen::create(&earlier, 3, LIMITS).unwrap();

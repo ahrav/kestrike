@@ -562,7 +562,9 @@ mod tests {
     #[test]
     #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
     fn quiescent_damaged_roots_are_held_while_recovery_continues() {
-        let _processes = crate::store::fixture::processes();
+        if !crate::store::fixture::processes() {
+            return;
+        }
         let host = crate::custody::run_tests::Hosted::new(25010);
         let store = Store::open(&host.case.state).unwrap();
         let mut custody = host.custody(Duration::from_secs(1));
@@ -624,7 +626,9 @@ mod tests {
     fn a_non_directory_calibration_entry_is_held_while_recovery_continues() {
         // A regular file named like a root holds no custody records, so it is
         // one held row and recovery of everything else continues.
-        let _processes = crate::store::fixture::processes();
+        if !crate::store::fixture::processes() {
+            return;
+        }
         let host = crate::custody::run_tests::Hosted::new(25012);
         let store = Store::open(&host.case.state).unwrap();
         let mut custody = host.custody(Duration::from_secs(1));
@@ -648,7 +652,9 @@ mod tests {
         // A root whose plan is unreadable holds on charged custody of
         // calibration jobs that no readable plan claims. A reservation under
         // another root's healthy job belongs to that root.
-        let _processes = crate::store::fixture::processes();
+        if !crate::store::fixture::processes() {
+            return;
+        }
         let host = crate::custody::run_tests::Hosted::new(25013);
         let store = Store::open(&host.case.state).unwrap();
         let mut custody = host.custody(Duration::from_secs(1));
@@ -725,7 +731,9 @@ mod tests {
     #[test]
     #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
     fn damaged_roots_with_charged_replays_hold_recovery() {
-        let _processes = crate::store::fixture::processes();
+        if !crate::store::fixture::processes() {
+            return;
+        }
         let host = crate::custody::run_tests::Hosted::new(25011);
         let store = Store::open(&host.case.state).unwrap();
         let mut custody = host.custody(Duration::from_secs(1));

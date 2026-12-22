@@ -18,7 +18,9 @@ fn a_worker_whose_wait_fails_is_retained_only_while_its_id_stays_its_own() {
         a_worker_whose_wait_fails_is_retained_only_while_its_id_stays_its_own";
     static ANSWER: AtomicI64 = AtomicI64::new(0);
     static SPARED: AtomicU64 = AtomicU64::new(0);
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     if !crate::store::fixture::enters_alone(ID, ALONE) {
         return;
     }
@@ -76,7 +78,9 @@ fn a_worker_that_reports_its_hook_s_failure_is_drained_with_the_member_its_earli
     use std::os::fd::AsRawFd;
     const ID: &str = "sim::launch_tests::\
         a_worker_that_reports_its_hook_s_failure_is_drained_with_the_member_its_earlier_hook_forked";
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     if !crate::store::fixture::enters_alone(ID, ALONE) {
         return;
     }

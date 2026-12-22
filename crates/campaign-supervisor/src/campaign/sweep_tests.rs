@@ -558,7 +558,9 @@ fn listings_past_the_scan_bound_keep_their_probe_or_stop_the_sweep() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn probe_reconciliation_accepts_every_killed_sweep_prefix() {
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     let live = crate::custody::run_tests::Hosted::new(599999);
     let store = Store::open(&live.case.state).unwrap();
     released_probe(&store, "probe-live", live.root.to_str().unwrap());

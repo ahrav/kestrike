@@ -232,7 +232,9 @@ fn a_root_is_inside_the_archive_when_its_creation_starts_there() {
 
 #[test]
 fn a_sweep_root_inside_the_archive_is_rejected_before_it_is_created() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let mut plan = plan(&case, 1);
     crate::archive::publish(&plan.archive, &crate::archive::publish_tests::built()).unwrap();
@@ -275,7 +277,9 @@ fn a_profile_whose_name_is_a_path_is_rejected_before_the_root_is_claimed() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_run_its_worker_abandons_counts_as_a_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("abandon");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -304,7 +308,9 @@ fn suspect_lines(plan: &Plan) -> Vec<Value> {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_run_whose_replay_ends_another_way_is_a_suspect() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("ending");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -341,7 +347,9 @@ fn a_run_whose_replay_ends_another_way_is_a_suspect() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_whose_gate_failed_holds_the_sweep() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("replay-gate");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -365,7 +373,9 @@ fn a_replay_whose_gate_failed_holds_the_sweep() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_whose_worker_exits_125_differs() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("replay-125");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -391,7 +401,9 @@ fn a_replay_whose_worker_exits_125_differs() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_whose_worker_fills_standard_error_agrees() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("replay-stderr");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -410,7 +422,9 @@ fn a_replay_whose_worker_fills_standard_error_agrees() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_run_whose_replay_prints_another_digest_is_a_suspect() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("digest");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -451,7 +465,9 @@ fn a_run_whose_replay_prints_another_digest_is_a_suspect() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_run_whose_replay_agrees_is_no_suspect() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("agrees");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -479,7 +495,9 @@ fn a_run_whose_replay_agrees_is_no_suspect() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_its_pen_is_killed_under_is_a_suspect_of_the_wall_limit() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("held");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -508,7 +526,9 @@ fn a_replay_its_pen_is_killed_under_is_a_suspect_of_the_wall_limit() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_killed_at_its_exit_wait_is_a_suspect_of_the_wall_limit() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("hung");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -538,7 +558,9 @@ fn a_replay_killed_at_its_exit_wait_is_a_suspect_of_the_wall_limit() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_an_interruption_ends_lists_no_suspect() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("stopped");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -566,7 +588,9 @@ fn a_replay_an_interruption_ends_lists_no_suspect() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_that_prints_past_a_blocks_bound_is_ended() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("flood");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -597,7 +621,9 @@ fn a_replay_that_prints_past_a_blocks_bound_is_ended() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_past_a_blocks_bound_that_exits_is_ended_as_one_that_stays() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("spill");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -662,7 +688,9 @@ fn caught_then_replayed(label: &str, replayed: &str, code: i32) -> Totals {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_caught_runs_replay_that_passes_is_a_missed_control_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let passed = COUNTING.replacen("profile: upload", "profile: planted", 1);
     let totals = caught_then_replayed("missed", &passed, 0);
     assert!(totals.replays > 0, "{} replays", totals.replays);
@@ -680,7 +708,9 @@ fn a_caught_runs_replay_that_passes_is_a_missed_control_run() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_caught_runs_replay_that_meets_no_check_is_a_missed_control_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let unseen = unsuccessful()
         .replacen("profile: upload", "profile: planted", 1)
         .replacen("fewer exact reads", controls::UNSEEN, 1);
@@ -701,7 +731,9 @@ fn a_caught_runs_replay_that_meets_no_check_is_a_missed_control_run() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_caught_runs_replay_that_differs_lists_it_as_caught() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("caught");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -780,7 +812,9 @@ fn a_sweep_starts_without_an_earlier_sweeps_replay_files() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_that_leaves_a_process_makes_its_run_a_suspect() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("replayed");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -810,7 +844,9 @@ fn a_replay_that_leaves_a_process_makes_its_run_a_suspect() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_sweeps_own_threads_count_against_an_ancestors_process_limit() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("threads");
     let case = Case::new();
     let plan = plan(&case, 2);
@@ -841,7 +877,9 @@ fn a_sweeps_own_threads_count_against_an_ancestors_process_limit() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_sweep_on_a_held_cgroup_root_ends_busy() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("busy");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -865,7 +903,9 @@ fn a_sweep_on_a_held_cgroup_root_ends_busy() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_pen_kill_that_failed_is_tried_again() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("retry");
     let pens = host.root();
     let case = Case::new();
@@ -905,7 +945,9 @@ fn a_pen_kill_that_failed_is_tried_again() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_failed_batch_ends_a_worker_its_pen_cannot_kill() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("unkillable");
     let pens = host.root();
     let case = Case::new();
@@ -952,7 +994,9 @@ fn classes(frozen: &Frozen<'_>) -> Vec<String> {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_run_past_the_wall_limit_is_a_suspect_of_that_class() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("wall");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -973,7 +1017,9 @@ fn a_run_past_the_wall_limit_is_a_suspect_of_that_class() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_run_killed_at_the_memory_limit_is_a_suspect_of_that_class() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("oom");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -991,7 +1037,9 @@ fn a_run_killed_at_the_memory_limit_is_a_suspect_of_that_class() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_that_leaves_a_process_makes_its_last_run_a_suspect() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("left");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -1012,7 +1060,9 @@ fn a_worker_that_leaves_a_process_makes_its_last_run_a_suspect() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_that_does_not_start_fails_the_sweep() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("start");
     let case = Case::new();
     let plan = plan(&case, 2);
@@ -1034,7 +1084,9 @@ fn a_worker_that_does_not_start_fails_the_sweep() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_that_prints_no_ready_line_in_time_fails_the_sweep() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("ready");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -1057,7 +1109,9 @@ fn a_worker_that_prints_no_ready_line_in_time_fails_the_sweep() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_that_prints_no_newline_fails_the_sweep_within_the_ready_lines_length() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("newline");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -1079,7 +1133,9 @@ fn a_worker_that_prints_no_newline_fails_the_sweep_within_the_ready_lines_length
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_counter_past_its_maximum_stays_there() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("maximum");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -1101,7 +1157,9 @@ fn a_counter_past_its_maximum_stays_there() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_killed_workers_descendants_end_with_it() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("group");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -1127,7 +1185,9 @@ fn a_killed_workers_descendants_end_with_it() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_without_a_ready_line_ends_with_its_descendants() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("silent");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -1148,7 +1208,9 @@ fn a_worker_without_a_ready_line_ends_with_its_descendants() {
 /// listing's wait: once the listing has failed, that process is gone.
 #[test]
 fn a_listing_killed_at_its_wait_ends_with_its_descendants() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let noted = plan.root.join("descendant");
@@ -1176,7 +1238,9 @@ fn a_listing_killed_at_its_wait_ends_with_its_descendants() {
 /// unreaped until then, so the kill of its group names no other process.
 #[test]
 fn a_listing_whose_output_outlives_its_worker_fails_at_the_wait() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, "#!/bin/sh\nsetsid sleep 5 &\nexit 0\n");
@@ -1198,7 +1262,9 @@ fn a_listing_whose_output_outlives_its_worker_fails_at_the_wait() {
 /// worker here would take.
 #[test]
 fn a_listing_that_outlives_its_wait_fails_the_sweep() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, "#!/bin/sh\nexec sleep 20\n");
@@ -1219,7 +1285,9 @@ fn a_listing_that_outlives_its_wait_fails_the_sweep() {
 /// listing its output parses to.
 #[test]
 fn a_listing_printed_inside_its_wait_is_parsed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let text = plan.root.join("listing.txt");
@@ -1243,7 +1311,9 @@ fn a_listing_printed_inside_its_wait_is_parsed() {
 /// refused with that status and the listing is left unparsed.
 #[test]
 fn a_listing_whose_worker_fails_is_refused() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let text = plan.root.join("listing.txt");
@@ -1270,7 +1340,9 @@ const CATALOG: &str = "rules: 1\n\
 /// the rules its output parses to.
 #[test]
 fn a_rule_catalog_printed_inside_its_wait_is_parsed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let text = plan.root.join("catalog.txt");
@@ -1299,7 +1371,9 @@ fn a_rule_catalog_printed_inside_its_wait_is_parsed() {
 /// as a catalog of one rule, so the exit status is what refuses it.
 #[test]
 fn a_rule_catalog_whose_worker_fails_is_refused() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let cut = &CATALOG[..CATALOG.rfind("rule: ").unwrap()];
@@ -1323,7 +1397,9 @@ fn a_rule_catalog_whose_worker_fails_is_refused() {
 /// worker here would take.
 #[test]
 fn a_rule_catalog_that_outlives_its_wait_fails_the_sweep() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, "#!/bin/sh\nexec sleep 20\n");
@@ -1372,7 +1448,9 @@ fn assert_a_start_is_noted(frozen: &Frozen<'_>) {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_deadline_already_passed_starts_no_worker() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("passed");
     let case = Case::new();
     let plan = plan(&case, 4);
@@ -1392,7 +1470,9 @@ fn a_deadline_already_passed_starts_no_worker() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_signal_pending_at_the_start_starts_no_worker() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("pending");
     let case = Case::new();
     let plan = plan(&case, 4);
@@ -1436,7 +1516,9 @@ fn a_thread_that_cannot_start_fails_the_sweep() {
     if crate::sys::euid() == 0 {
         return;
     }
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--ignored",
@@ -1468,7 +1550,9 @@ fn a_thread_that_cannot_start_fails_the_sweep() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_that_outlives_the_end_of_its_input_is_killed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("exit");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -1494,7 +1578,9 @@ fn a_worker_that_outlives_the_end_of_its_input_is_killed() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_killed_at_its_exit_wait_leaves_no_suspect() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("stall");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -1522,7 +1608,9 @@ fn a_worker_killed_at_its_exit_wait_leaves_no_suspect() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_finished_runs_wall_limit_kills_no_worker() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("idle");
     let pens = host.root();
     let case = Case::new();
@@ -1564,7 +1652,9 @@ fn a_finished_runs_wall_limit_kills_no_worker() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_failed_checkpoint_stops_the_workers_and_fails_the_sweep() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("checkpoint");
     let pens = host.root();
     let case = Case::new();
@@ -1590,7 +1680,9 @@ fn a_failed_checkpoint_stops_the_workers_and_fails_the_sweep() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_batch_takes_a_fresh_seed_after_a_replay_longer_than_its_window() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("replay");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -2464,7 +2556,9 @@ fn counted_uncredited_runs_keep_their_first_examples() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn skips_shorter_than_a_second_add_up_in_the_totals() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("skips");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -2491,7 +2585,9 @@ fn skips_shorter_than_a_second_add_up_in_the_totals() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn skips_past_a_microsecond_counter_add_up_in_the_totals() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("carry");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -2520,7 +2616,9 @@ fn skips_past_a_microsecond_counter_add_up_in_the_totals() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_deadline_inside_the_monitors_wait_stops_the_workers_at_the_deadline() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("deadline");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -2537,7 +2635,9 @@ fn a_deadline_inside_the_monitors_wait_stops_the_workers_at_the_deadline() {
 /// unset, reads as unset in the worker.
 #[test]
 fn a_worker_holds_only_the_approved_commands_environment() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
@@ -2554,7 +2654,9 @@ fn a_worker_holds_only_the_approved_commands_environment() {
 /// root, then reads the end of its input and exits 0.
 #[test]
 fn a_worker_keeps_the_sweeps_blocked_interruptions() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, "#!/bin/sh\nread root\nexit 0\n");
@@ -2580,7 +2682,9 @@ fn a_worker_keeps_the_sweeps_blocked_interruptions() {
 #[test]
 fn a_worker_ends_with_the_thread_that_started_it() {
     use std::os::unix::process::ExitStatusExt;
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, "#!/bin/sh\necho 'sweep: ready'\nexec sleep 20\n");
@@ -2965,7 +3069,9 @@ fn output_that_is_not_the_roots_whole_block_is_no_block() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_summary_of_another_profile_is_a_suspect() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("profile");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -5663,7 +5769,9 @@ fn until_a_worker_fails(runner: &Frozen<'_>, host: &Delegation) {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_history_batch_replays_its_last_seed_before_its_next_rotation() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("history-replay");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -5707,7 +5815,9 @@ fn a_history_batch_replays_its_last_seed_before_its_next_rotation() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_history_batch_whose_worker_dies_replays_the_run_it_finished() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("history-death");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -5753,7 +5863,9 @@ fn a_history_batch_whose_worker_dies_replays_the_run_it_finished() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_history_among_the_profiles_has_each_sampled_run_replayed_once() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("history-listed");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -5798,7 +5910,9 @@ fn a_history_among_the_profiles_has_each_sampled_run_replayed_once() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_history_batch_judges_declared_failures_and_marks_misses() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("history-judge");
     for caught in [true, false] {
         let case = Case::new();
@@ -5862,7 +5976,9 @@ fn a_history_batch_judges_declared_failures_and_marks_misses() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_history_batch_without_a_first_root_returns_its_turn() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("history-unsent");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -6270,7 +6386,9 @@ fn a_control_batch_takes_the_control_begun_least_in_the_roots_sweeps() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_control_batch_that_sends_no_root_keeps_its_controls_turn() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("unbegun");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -6306,7 +6424,9 @@ fn a_control_batch_that_sends_no_root_keeps_its_controls_turn() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_control_batch_stopped_in_its_replay_keeps_its_controls_turn() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("unreplayed");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -6352,7 +6472,9 @@ fn a_control_batch_stopped_in_its_replay_keeps_its_controls_turn() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_control_batch_whose_worker_fails_keeps_its_controls_turn() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("unstarted");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -6559,7 +6681,9 @@ fn replayed(
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_returns_once_the_thread_that_read_its_standard_error_has_ended() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("replay-reader");
     let case = Case::new();
     let marker = case.root.join("left-the-pen");
@@ -6589,7 +6713,9 @@ fn a_replay_returns_once_the_thread_that_read_its_standard_error_has_ended() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_returns_at_its_bound_while_a_process_outside_the_pen_holds_the_standard_error() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("replay-holder");
     let case = Case::new();
     let marker = case.root.join("left-the-pen");
@@ -6622,7 +6748,9 @@ fn a_replay_returns_at_its_bound_while_a_process_outside_the_pen_holds_the_stand
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_replay_whose_gate_failed_reads_the_gate_s_line_from_a_pipe_held_past_the_bound() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("replay-gate-holder");
     let case = Case::new();
     let marker = case.root.join("left-the-pen");

@@ -105,7 +105,9 @@ mod tests {
 
     #[test]
     fn metadata_census_counts_ipc_and_unreadable_entries_without_opening_their_data() {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
         let case = Case::new();
         let store = Store::open(&case.state).unwrap();
         let before = store.usage(crate::scan_bound()).unwrap();

@@ -18,7 +18,9 @@ fn missing_replay_sources_hold_the_root_while_host_faults_stay_global() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn missing_attempts_keeps_a_damaged_plan_local() {
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     use std::time::Duration;
     let host = crate::custody::run_tests::Hosted::new(25100);
     let store = Store::open(&host.case.state).unwrap();

@@ -55,7 +55,9 @@ fn read_all_reads_every_item_when_the_host_refuses_a_thread() {
     {
         return;
     }
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",

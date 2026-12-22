@@ -183,7 +183,9 @@ fn at_occurrence<T>(
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn named_launch_points_and_each_fsync_fault_preserve_durable_prefixes() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(0);
     let (baseline, reached) = scripted([], || lifecycle(&hosted, &mut custody, &store));
     baseline.unwrap().unwrap();
@@ -351,7 +353,9 @@ fn named_launch_points_and_each_fsync_fault_preserve_durable_prefixes() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn existing_launcher_outputs_hold_before_intent_and_preserve_their_bytes() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for (index, file, expected) in [
         (9100, "launcher.stdout", "launcher stdout already present"),
         (9101, "launcher.stderr", "launcher stderr already present"),
@@ -375,7 +379,9 @@ fn existing_launcher_outputs_hold_before_intent_and_preserve_their_bytes() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn supervision_holds_a_draining_tree_past_its_kill_wait() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(7301);
     custody.timing.kill_wait = Duration::from_millis(80);
     let mut running = custody
@@ -409,7 +415,9 @@ fn supervision_holds_a_draining_tree_past_its_kill_wait() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_populated_tree_past_kill_wait_stays_held_until_the_next_drain() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let hosted = Hosted::new(1000);
     let mut custody = hosted.custody(Duration::from_millis(100));
     let store = Store::open(&hosted.case.state).unwrap();
@@ -493,7 +501,9 @@ fn a_populated_tree_past_kill_wait_stays_held_until_the_next_drain() {
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn output_census_covers_a_bounded_share_of_poll_wakes_and_the_exit_pass() {
     const FILES: usize = 2000;
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(1001);
     custody.timing.watchdog = Duration::from_secs(5);
     let bulk = hosted.case.state.join("bulk");
@@ -554,7 +564,9 @@ fn output_census_covers_a_bounded_share_of_poll_wakes_and_the_exit_pass() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn controller_crashes_before_started_hold_empty_groups_for_an_operator() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     if let Some(point) = std::env::var_os("CAMPAIGN_CUSTODY_CRASH_POINT") {
         let point = match point.to_str().unwrap() {
             "created" => Step::Created,
@@ -657,7 +669,9 @@ fn controller_crashes_before_started_hold_empty_groups_for_an_operator() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn populated_zero_events_wake_a_drain_with_its_child_already_reaped() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let hosted = Hosted::new(3000);
     let mut custody = Custody::open(
         &hosted.root,
@@ -727,7 +741,9 @@ fn populated_zero_events_wake_a_drain_with_its_child_already_reaped() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn sibling_deadlines_and_interruptions_progress_during_a_populated_drain() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for interrupted in [false, true] {
         let (hosted, mut custody, store) = prepared(5000 + usize::from(interrupted));
         custody.timing.poll = Duration::from_secs(30);
@@ -821,7 +837,9 @@ fn sibling_deadlines_and_interruptions_progress_during_a_populated_drain() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn interrupted_poll_recomputes_the_absolute_watchdog_deadline() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(5100);
     custody.timing.poll = Duration::from_secs(30);
     custody.timing.watchdog = Duration::from_secs(2);
@@ -860,7 +878,9 @@ fn interrupted_poll_recomputes_the_absolute_watchdog_deadline() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_interrupted_gate_spawn_runs_again_and_the_gate_reaches_release() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(5150);
     let (result, reached) = at_point(Step::Spawn, Outcome::Errno(libc::EINTR), || {
         lifecycle(&hosted, &mut custody, &store)
@@ -888,7 +908,9 @@ fn an_interrupted_gate_spawn_runs_again_and_the_gate_reaches_release() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn replacement_between_inode_check_and_kill_preserves_its_member() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(5200);
     let running = custody
         .launch(&store, store.root(), hosted.launch())
@@ -938,7 +960,9 @@ fn replacement_between_inode_check_and_kill_preserves_its_member() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn reconcile_faults_retain_reservations_until_a_successful_redrain() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for (index, point) in [Step::Kill, Step::Drained, Step::Removed]
         .into_iter()
         .enumerate()
@@ -993,7 +1017,9 @@ fn reconcile_faults_retain_reservations_until_a_successful_redrain() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn invalid_limits_commands_and_reserved_names_leave_no_attempt_effects() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(6000);
     let base = hosted.launch().limits;
     for limits in [
@@ -1175,7 +1201,9 @@ fn root_syntax_refusals_match_between_the_check_and_open() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn invalid_timing_is_rejected_before_delegation_initialization() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let hosted = Hosted::new(6100);
     let base = Timing {
         poll: Duration::from_millis(1),
@@ -1215,7 +1243,9 @@ fn invalid_timing_is_rejected_before_delegation_initialization() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn supported_upper_limit_values_are_installed_exactly() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(6200);
     let mut launch = hosted.launch();
     launch.limits.cpu_quota_us = (1 << 44) - 1;
@@ -1238,7 +1268,9 @@ fn supported_upper_limit_values_are_installed_exactly() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn existing_lifecycle_records_hold_every_relaunch() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(6300);
     let running = custody
         .launch(&store, store.root(), hosted.launch())
@@ -1292,7 +1324,9 @@ fn existing_lifecycle_records_hold_every_relaunch() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn unavailable_limit_interfaces_refuse_open_before_any_attempt() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let hosted = Hosted::new(6400);
     let (result, trace) = scripted([], || hosted.custody(Duration::from_secs(1)));
     drop(result.unwrap());
@@ -1344,7 +1378,9 @@ fn unavailable_limit_interfaces_refuse_open_before_any_attempt() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn invalid_launch_paths_are_rejected_before_durable_intent() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(6500);
     let non_executable = hosted.case.root.join("plain");
     fs::write(&non_executable, b"plain").unwrap();
@@ -1373,7 +1409,9 @@ fn invalid_launch_paths_are_rejected_before_durable_intent() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_gate_removed_after_preflight_leaves_durable_intent_and_a_held_group() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(6510);
     let executable = hosted.case.root.join("gate-executable");
     fs::copy("/bin/sh", &executable).unwrap();
@@ -1413,7 +1451,9 @@ fn a_gate_removed_after_preflight_leaves_durable_intent_and_a_held_group() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn each_limit_install_failure_holds_its_intent_only_group() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(6600);
     let (result, trace) = scripted([], || lifecycle(&hosted, &mut custody, &store));
     result.unwrap().unwrap();
@@ -1456,7 +1496,9 @@ fn each_limit_install_failure_holds_its_intent_only_group() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_delegation_without_child_controllers_is_refused_before_move() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let hosted = Hosted::new(6700);
     let root = hosted.root.join("child");
     fs::create_dir(&root).unwrap();
@@ -1477,7 +1519,9 @@ fn a_delegation_without_child_controllers_is_refused_before_move() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_repopulated_stopped_group_holds_removal_until_reconciled() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(6800);
     let running = custody
         .launch(&store, store.root(), hosted.launch())
@@ -1519,7 +1563,9 @@ fn a_repopulated_stopped_group_holds_removal_until_reconciled() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_latched_interruption_consumes_later_notifications_during_drain() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(6900);
     custody.timing.poll = Duration::from_secs(30);
     custody.timing.watchdog = Duration::from_secs(20);
@@ -1573,7 +1619,9 @@ fn a_latched_interruption_consumes_later_notifications_during_drain() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn late_observed_exits_preserve_expired_watchdogs() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(7000);
     custody.timing.poll = Duration::from_secs(30);
     let marker = hosted.case.root.join("expired");
@@ -1610,7 +1658,9 @@ fn late_observed_exits_preserve_expired_watchdogs() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn fatal_wait_errors_kill_all_remaining_pinned_groups_and_hold_their_names() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for point in [Step::Reap, Step::Kill] {
         let (hosted, mut custody, store) = prepared(7010 + usize::from(point == Step::Kill));
         custody.timing.watchdog = Duration::from_secs(20);
@@ -1674,7 +1724,9 @@ fn fatal_wait_errors_kill_all_remaining_pinned_groups_and_hold_their_names() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn host_faults_and_effective_permissions_are_checked_before_intent() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(7020);
     let (result, _) = at_point(Step::Stat, Outcome::Errno(libc::EIO), || {
         custody.launch(&store, store.root(), hosted.launch())
@@ -1710,7 +1762,9 @@ fn host_faults_and_effective_permissions_are_checked_before_intent() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn inherited_file_limits_are_rejected_before_intent() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     if std::env::var_os("CAMPAIGN_FSIZE_PREFLIGHT_CHILD").is_none() {
         let output = Command::new("/bin/sh")
             .args(["-c", "ulimit -f 8; exec \"$@\"", "fsize-preflight"])
@@ -1744,7 +1798,9 @@ fn inherited_file_limits_are_rejected_before_intent() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn intent_oversize_is_rejected_and_started_oversize_keeps_the_created_group_held() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(7040);
     let mut launch = hosted.launch();
     launch.attempt = Text::new(&"a".repeat(crate::record::BOUND as usize)).unwrap();
@@ -1783,7 +1839,9 @@ fn intent_oversize_is_rejected_and_started_oversize_keeps_the_created_group_held
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn every_reconcile_barrier_fault_preserves_live_membership_and_poisoned_store_state() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(7100);
     let mut launch = hosted.launch();
     launch.launcher = "/bin/sleep".into();
@@ -1894,7 +1952,9 @@ fn every_reconcile_barrier_fault_preserves_live_membership_and_poisoned_store_st
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn held_drains_stop_siblings_and_reconcile_after_a_drain_time_interruption() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for interrupted in [false, true] {
         let (hosted, mut custody, store) = prepared(7200 + usize::from(interrupted));
         custody.timing.poll = Duration::from_secs(30);
@@ -2003,7 +2063,9 @@ fn held_drains_stop_siblings_and_reconcile_after_a_drain_time_interruption() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn the_earliest_watchdog_stops_its_attempt_while_a_later_deadline_stays_live() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for short_first in [false, true] {
         let (hosted, mut custody, store) = prepared(7300 + usize::from(short_first));
         custody.timing.poll = Duration::from_secs(30);
@@ -2057,7 +2119,9 @@ fn the_earliest_watchdog_stops_its_attempt_while_a_later_deadline_stays_live() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn empty_commands_and_unrecordable_root_paths_are_rejected_before_attempt_effects() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(7310);
     for index in 0..3 {
         let mut launch = hosted.launch();
@@ -2097,7 +2161,9 @@ fn empty_commands_and_unrecordable_root_paths_are_rejected_before_attempt_effect
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn reconcile_poll_interruptions_recompute_the_kill_wait_deadline() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(7400);
     custody.timing.poll = Duration::from_secs(30);
     custody.timing.kill_wait = Duration::from_millis(100);
@@ -2154,7 +2220,9 @@ fn reconcile_poll_interruptions_recompute_the_kill_wait_deadline() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn reconcile_drain_captures_an_interruption_then_restart_removes_the_held_name() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(7500);
     custody.timing.poll = Duration::from_secs(30);
     let running = custody
@@ -2221,7 +2289,9 @@ fn reconcile_drain_captures_an_interruption_then_restart_removes_the_held_name()
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_slow_reap_scan_recomputes_the_absolute_poll_deadline() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(7510);
     custody.timing.poll = Duration::from_secs(30);
     custody.timing.watchdog = Duration::from_secs(2);
@@ -2262,7 +2332,9 @@ fn a_slow_reap_scan_recomputes_the_absolute_poll_deadline() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_successful_exit_reaped_after_the_deadline_is_a_watchdog() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(7511);
     custody.timing.watchdog = Duration::from_millis(200);
     let finish = hosted.case.root.join("finish");
@@ -2314,7 +2386,9 @@ fn a_successful_exit_reaped_after_the_deadline_is_a_watchdog() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn event_notifications_are_acknowledged_before_the_next_blocking_poll() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let hosted = Hosted::new(4000);
     let mut custody = Custody::open(
         &hosted.root,
@@ -2363,7 +2437,9 @@ fn complete_stopped(stopped: super::Stopped, store: &Store) -> Result<(), Error>
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn removed_cut_keeps_finished_and_charge_after_cgroup_removal() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, mut custody, store) = prepared(9000);
     let running = custody
         .launch(&store, store.root(), hosted.launch())
@@ -2403,7 +2479,9 @@ fn removed_cut_keeps_finished_and_charge_after_cgroup_removal() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn inactive_proof_refuses_recorded_foreign_and_existing_groups() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (host, mut custody, store) = prepared(25020);
     let running = custody.launch(&store, store.root(), host.launch()).unwrap();
     let intent = store
@@ -2426,7 +2504,9 @@ fn inactive_proof_refuses_recorded_foreign_and_existing_groups() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_refused_proc_check_fails_a_launch_before_any_attempt_effect() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     if std::env::var_os("CAMPAIGN_PROC_PREFLIGHT_CHILD").is_none() {
         let output = Command::new(std::env::current_exe().unwrap())
             .args([

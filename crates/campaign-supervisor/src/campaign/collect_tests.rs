@@ -405,7 +405,9 @@ fn finding_and_calibration_roots_keep_logs_while_the_campaign_control_is_collect
 
 #[test]
 fn charged_or_unreadable_attempts_keep_logs_and_authority_records() {
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     for kind in ["charged", "intent", "symlink", "fifo"] {
         let (case, id) = populated();
         let path = case

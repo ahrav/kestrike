@@ -790,7 +790,9 @@ fn bound_stdout_panic_and_every_crash_signal_are_engine_failures() {
 
 #[test]
 fn evidence_bounds_cover_a_deep_exact_boundary_and_special_files() {
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     let case = Case::new();
     let store = Store::open(&case.state).unwrap();
     store.mkdir(store.root(), &name("tree")).unwrap();

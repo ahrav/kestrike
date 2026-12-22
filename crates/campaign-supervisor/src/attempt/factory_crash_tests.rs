@@ -107,7 +107,9 @@ impl Drop for Host {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn every_factory_finish_sync_and_named_cut_reconciles_the_actual_attempt() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new(0);
     let store = Store::open(&host.case.state).unwrap();
     let job = super::job(&store);
@@ -324,7 +326,9 @@ fn recovery_prefix(host: &Host) -> (Store, Custody, Admission, Attempt) {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn recovery_sync_and_teardown_cuts_keep_reservations_until_finished_and_removed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new(1000);
     let (store, mut custody, _, attempt) = recovery_prefix(&host);
     step::install(Some(Script::default()));
@@ -426,7 +430,9 @@ fn recovery_sync_and_teardown_cuts_keep_reservations_until_finished_and_removed(
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn every_start_prefix_fault_preserves_minted_tokens_and_custody() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new(2000);
     let store = Store::open(&host.case.state).unwrap();
     let job = super::job(&store);

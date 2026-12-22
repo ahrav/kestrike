@@ -5,7 +5,9 @@ use crate::campaign::state_fixture::Sharded;
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn ancestor_above_the_delegated_root_and_cpu_equality_refuse_admission() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("ancestor-parent");
     let store = Store::open(&host.case.state).unwrap();
     host.config(&store, &[]);
@@ -94,7 +96,9 @@ fn settled_names(shard: &Path, entries: usize) {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_settlement_that_fills_jobs_holds_the_next_start() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for max_attempts in [None, Some(1)] {
         let host = Host::new("census-bound");
         let store = Store::open(&host.case.state).unwrap();
@@ -173,7 +177,9 @@ fn a_settlement_that_fills_jobs_holds_the_next_start() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn jobs_at_the_scan_bound_hold_dispatch_before_any_start() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("jobs-bound");
     let store = Store::open(&host.case.state).unwrap();
     host.config(&store, &[]);
@@ -332,7 +338,9 @@ fn jobs_at_the_scan_bound_hold_dispatch_before_any_start() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn ancestor_io_invalid_input_remains_an_io_failure() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("ancestor-io");
     let custody = host.custody();
     let limits = crate::custody::Limits {
@@ -474,7 +482,9 @@ fn each_pause_boundary_reserves_triage_and_allows_one_unit_of_headroom() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_single_slot_configuration_starts_one_tree_at_a_time() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("single-slot");
     let store = Store::open(&host.case.state).unwrap();
     host.config(&store, &[("slots", 1)]);
@@ -543,7 +553,9 @@ fn a_first_a_raised_and_a_lowered_configuration_each_install() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn archive_and_retained_build_filters_leave_foreign_jobs_queued() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for retained in [1, 2] {
         let mut host = Host::new(&format!("build-filter-{retained}"));
         let store = Store::open(&host.case.state).unwrap();
@@ -799,7 +811,9 @@ fn targeted_frozen_input_read_fault_stays_a_global_refusal() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn probes_at_the_scan_bound_hold_admission_before_a_probe_exists() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("probes-bound");
     let store = Store::open(&host.case.state).unwrap();
     host.config(&store, &[]);
@@ -1122,7 +1136,9 @@ fn report_states_serialize_to_their_printed_names() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_session_census_matches_a_fresh_census_after_starts_and_settlements() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("session-census");
     let store = Store::open(&host.case.state).unwrap();
     let config = host.config(&store, &[("attempt_output", 32 << 20)]);
@@ -1182,7 +1198,9 @@ fn a_session_census_matches_a_fresh_census_after_starts_and_settlements() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn later_starts_reuse_the_session_census() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("session-census-cached");
     let store = Store::open(&host.case.state).unwrap();
     let config = host.config(&store, &[]);
@@ -1218,7 +1236,9 @@ fn later_starts_reuse_the_session_census() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn targeted_conclusions_preserve_the_session_census() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("target-census");
     let store = Store::open(&host.case.state).unwrap();
     let config = host.config(&store, &[("attempt_output", 32 << 20)]);
@@ -1273,7 +1293,9 @@ fn widest(path: &Path) -> usize {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_session_holds_when_a_retry_reaches_the_attempt_bound() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for failed_start in [false, true] {
         let host = Host::new(if failed_start {
             "failed-retry-bound"
@@ -1365,7 +1387,9 @@ fn a_session_holds_when_a_retry_reaches_the_attempt_bound() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn failed_retry_starts_preserve_the_session_census() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for minted in [false, true] {
         let host = Host::new(if minted {
             "failed-minted"
@@ -1708,7 +1732,9 @@ fn inode_limit(config: &Configuration, usage: Usage, over: u64) -> u64 {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_full_artifact_dimension_runs_one_pass_then_starts_or_holds_naming_the_remedy() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for probes in [3, 0] {
         let host = Host::new(&format!("collect-pass-{probes}"));
         let store = Store::open(&host.case.state).unwrap();
@@ -1784,7 +1810,9 @@ fn a_full_artifact_dimension_runs_one_pass_then_starts_or_holds_naming_the_remed
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn successive_passes_reclaim_past_one_pass_until_a_start() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("collect-passes");
     let store = Store::open(&host.case.state).unwrap();
     let config = host.config(&store, &[("slots", 1)]);
@@ -1823,7 +1851,9 @@ fn successive_passes_reclaim_past_one_pass_until_a_start() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn consecutive_passes_double_the_deletion_budget() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("collect-budget");
     let store = Store::open(&host.case.state).unwrap();
     let config = host.config(&store, &[("slots", 1)]);
@@ -1878,7 +1908,9 @@ fn consecutive_passes_double_the_deletion_budget() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn passes_that_run_out_of_reclaim_hold_naming_the_operator_dimension() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("collect-passes-exhausted");
     let store = Store::open(&host.case.state).unwrap();
     let config = host.config(&store, &[("slots", 1)]);
@@ -1914,7 +1946,9 @@ fn passes_that_run_out_of_reclaim_hold_naming_the_operator_dimension() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_busy_hardware_snapshot_pauses_collect_until_the_lock_is_released() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("collect-busy");
     let store = Store::open(&host.case.state).unwrap();
     let config = host.config(&store, &[("slots", 1)]);
@@ -1946,7 +1980,9 @@ fn a_busy_hardware_snapshot_pauses_collect_until_the_lock_is_released() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_signal_or_deadline_during_collection_stops_before_the_next_probe() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for signal in [true, false] {
         let host = Host::new(&format!("collect-stop-{signal}"));
         let store = Store::open(&host.case.state).unwrap();
@@ -2043,7 +2079,9 @@ fn diagnostic_lists_preserve_the_first_cause_and_count_omitted_visits() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_empty_pass_honors_a_signal_or_deadline_before_the_exhaustion_decision() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for signal in [true, false] {
         let host = Host::new(&format!("empty-pass-stop-{signal}"));
         let store = Store::open(&host.case.state).unwrap();
@@ -2144,7 +2182,9 @@ fn counting_evidence(store: &Store, job: &Admission, directory: &crate::store::D
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_dispatch_window_reclaims_the_first_attempt_bulk_before_its_second_start() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("bulk-window");
     let store = std::rc::Rc::new(Store::open(&host.case.state).unwrap());
     let config = host.config(&store, &[("slots", 1)]);
@@ -2228,7 +2268,9 @@ fn a_dispatch_window_reclaims_the_first_attempt_bulk_before_its_second_start() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_marker_only_pass_recounts_before_starting_the_queued_job() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("marker-only");
     let store = Store::open(&host.case.state).unwrap();
     let config = host.config(&store, &[("slots", 1)]);
@@ -2353,7 +2395,9 @@ exit 0
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_second_pass_fault_clears_the_previous_completion_flag_and_starts_nothing() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("second-pass-fault");
     let store = Store::open(&host.case.state).unwrap();
     let config = host.config(&store, &[("slots", 1)]);
@@ -2421,7 +2465,9 @@ fn a_second_pass_fault_clears_the_previous_completion_flag_and_starts_nothing() 
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_exhausted_dispatch_names_the_kept_probe_on_one_line() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("kept-probe-hold");
     let store = Store::open(&host.case.state).unwrap();
     let config = host.config(&store, &[("slots", 1)]);

@@ -1551,7 +1551,9 @@ fn negative_history_profile_is_listed_as_unrun_when_its_support_is_implemented()
 fn long_retry_history_reports_under_a_small_descriptor_limit() {
     const CHILD: &str = "KESTRIKE_REPORT_FD_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let _processes = crate::store::fixture::processes();
+        if !crate::store::fixture::processes() {
+            return;
+        }
         let output = std::process::Command::new("bash").args(["-c", "ulimit -n 80 && exec \"$@\"", "bash"])
             .arg(std::env::current_exe().unwrap())
             .args(["--exact", "campaign::report::tests::long_retry_history_reports_under_a_small_descriptor_limit", "--nocapture"])
@@ -2879,7 +2881,9 @@ fn each_job_history_reads_its_attempt_evidence_once_per_report() {
 
 #[test]
 fn a_report_holds_descriptors_for_one_job_at_a_time() {
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     if std::env::var_os("CAMPAIGN_REPORT_DESCRIPTOR_CHILD").is_none() {
         // The child's libtest lines stay in the captured output, so the parent run reports
         // one summary per target.
@@ -2939,7 +2943,9 @@ fn peak_resident_bytes() -> u64 {
 
 #[test]
 fn a_job_verified_after_its_builds_listing_releases_its_inspection_text_at_verification() {
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     if std::env::var_os("CAMPAIGN_REPORT_MEMORY_CHILD").is_none() {
         // VmHWM is process-wide, so a dedicated child isolates this test's
         // peak resident set.

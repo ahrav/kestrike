@@ -7,10 +7,12 @@
 //! from its fork until its exec, the store's locked directory handles
 //! included, so a test that drops a store and opens it again could find a
 //! sibling test's child holding its lock. A test that starts child
-//! processes therefore holds [`processes`] for its whole run, which
-//! excludes every [`Case`] of other threads while it runs. A spawn whose
-//! exec fails forks a child too, which holds the copies until it exits, so
-//! its test holds [`processes`] as well.
+//! processes therefore runs alone in a fresh child of the test executable,
+//! which [`processes`] starts from a thread whose descriptor table holds no
+//! descriptor of another test: the fresh child copies none, and the
+//! children the test starts there copy that one test's. A spawn whose exec
+//! fails forks a child too, which holds the copies until it exits, so its
+//! test takes [`processes`] as well.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -22,7 +24,10 @@ use std::os::unix::net::UnixListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{MutexGuard, PoisonError, RwLock, RwLockReadGuard};
+use std::time::{Duration, Instant};
+
+use kept_threads::child::{self, ExactChild, Launch};
 
 use super::Name;
 use crate::step::{self, Killed, Outcome, Script, Step};
@@ -113,12 +118,25 @@ fn caught<T>(script: Script, op: impl FnOnce() -> T) -> (std::thread::Result<T>,
 
 static CASES: AtomicUsize = AtomicUsize::new(0);
 
-/// Held shared by each [`Case`] and exclusively by a test that starts
-/// child processes.
+/// Held shared by each [`Case`], and exclusively across the run of a
+/// test's fresh child on a kernel that gives the starting thread no
+/// descriptor table of its own.
 static PROCESSES: RwLock<()> = RwLock::new(());
 
+/// The time a test's fresh child has to run the test: no test here bounds
+/// itself, so the bound stands far above the longest of them.
+const ALONE: Duration = Duration::from_secs(1800);
+
+/// Names, to the fresh child [`processes`] starts, the process that
+/// started it.
+const STARTED_BY: &str = "CAMPAIGN_STORE_STARTED_BY";
+
 thread_local! {
-    static SPAWNING: Cell<bool> = const { Cell::new(false) };
+    /// Whether this thread's test passed in its fresh child.
+    static PASSED: Cell<bool> = const { Cell::new(false) };
+    /// Whether this thread reported its entry to the parent of its fresh
+    /// child.
+    static ENTERED: Cell<bool> = const { Cell::new(false) };
     /// This thread's live cases and, while any lives, the one shared guard
     /// they hold; a thread never takes a second read guard, which a waiting
     /// writer would block.
@@ -126,33 +144,92 @@ thread_local! {
         const { RefCell::new((0, None)) };
 }
 
-/// Exclusion of every other thread's [`Case`] while this thread's test
-/// starts child processes.
-pub(crate) struct Processes {
-    _exclusive: RwLockWriteGuard<'static, ()>,
-}
-
-/// Waits for every other thread's [`Case`] to drop and holds new ones off
-/// until the returned guard drops; this thread's own cases proceed. A test
-/// takes it before its first [`Case`], since a thread holding a case holds
-/// the shared side this call waits to exclude.
+/// Whether the calling test goes on in this process: a test that starts
+/// child processes calls it as its first step and returns at once where it
+/// answers `false`.
+///
+/// It answers `true` in a process that runs the test alone: the fresh
+/// child this function starts ([`stands_in`]), where it reports the entry,
+/// and a process whose arguments [`selects_alone`] admits. In a process
+/// that runs other tests it gives the calling thread a descriptor table of
+/// its own ([`crate::sys::private_descriptors`]), starts the test
+/// executable on this test alone from that thread, and answers `false`
+/// once that child's one test has passed. The fresh child copies
+/// descriptors 0 to 2 and the pipes of its own start, so no [`Case`] of
+/// another thread waits for it; where the kernel refuses the table, the
+/// start and the child's run hold every other thread's [`Case`] off
+/// instead. The child runs an ignored test too, since libtest already
+/// chose this one, and it starts without the marker of
+/// [`kept_threads::child`], so a test that tells its own child by that
+/// marker starts that child from the fresh one. A later call on the thread
+/// answers `false` with no second child.
+///
+/// A fresh child that its start or its end cannot reap goes to the list of
+/// unreaped children of [`kept_threads::child`], which is one list for the
+/// process, under a descriptor number of the calling thread's table. A
+/// later sweep of that list from another thread's table does not reach the
+/// child and finds another file, or none, under the number.
 ///
 /// # Panics
 ///
-/// When this thread holds a [`Case`], whose shared guard would block the
-/// exclusive one forever.
-pub(crate) fn processes() -> Processes {
+/// - On a thread that libtest did not name for a test.
+/// - Where the marker of [`kept_threads::child`] names the test in a
+///   process whose arguments do not select it alone, as [`enters_alone`]
+///   refuses it.
+/// - Ahead of the fresh child's start, when this thread holds a [`Case`],
+///   whose descriptors the thread's own table would not hold.
+/// - When the fresh child does not start, or ends other than by its one
+///   test's pass within the bound; the message holds what the child wrote.
+pub(crate) fn processes() -> bool {
+    let thread = std::thread::current();
+    let id = thread
+        .name()
+        .expect("a test takes `processes` on the thread libtest named for it");
+    if stands_in() {
+        if !ENTERED.replace(true) {
+            child::report(&child::entered(id));
+        }
+        return true;
+    }
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if selects_alone(id, &arguments) {
+        return true;
+    }
+    // A marker that names this test in a run of other arguments is refused
+    // here as its own case refuses it, ahead of any start.
+    alone(id, child::is_child(id));
+    if PASSED.get() {
+        return false;
+    }
     let live = SHARED.with_borrow(|(live, _)| *live);
     assert_eq!(live, 0, "a test takes `processes` before its first `Case`");
-    let guard = PROCESSES.write().unwrap_or_else(PoisonError::into_inner);
-    SPAWNING.set(true);
-    Processes { _exclusive: guard }
+    let _exclusive = crate::sys::private_descriptors()
+        .is_err()
+        .then(|| PROCESSES.write().unwrap_or_else(PoisonError::into_inner));
+    let by = std::process::id().to_string();
+    let unmarked = ["-u", child::MARKER];
+    let outcome =
+        ExactChild::spawn_under_through(Launch::spawn, "env", &unmarked, id, &[(STARTED_BY, &by)])
+            .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
+            .finish(Instant::now() + ALONE);
+    assert!(
+        child::credited(id, &outcome),
+        "{id} in a fresh child: {outcome:?}"
+    );
+    PASSED.set(true);
+    false
 }
 
-impl Drop for Processes {
-    fn drop(&mut self) {
-        SPAWNING.set(false);
-    }
+/// Whether this process is the fresh child that [`processes`] started for
+/// the test it runs: the variable names this process's parent, which no
+/// process started further down has for its own. The child's arguments
+/// select its test alone and are this module's, not its test's: the test
+/// ran under other arguments. A case that takes an inherited marker for
+/// its own child's only where the arguments select it alone therefore asks
+/// this first.
+pub(crate) fn stands_in() -> bool {
+    let parent = std::os::unix::process::parent_id().to_string();
+    std::env::var(STARTED_BY).is_ok_and(|by| by == parent)
 }
 
 /// Returns whether the libtest arguments select `id` alone: `id` once,
@@ -224,7 +301,7 @@ pub(crate) struct Case {
 impl Case {
     pub(crate) fn new() -> Self {
         SHARED.with_borrow_mut(|(live, guard)| {
-            if *live == 0 && !SPAWNING.get() {
+            if *live == 0 {
                 *guard = Some(PROCESSES.read().unwrap_or_else(PoisonError::into_inner));
             }
             *live += 1;

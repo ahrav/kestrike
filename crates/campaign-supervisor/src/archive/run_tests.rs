@@ -42,7 +42,9 @@ fn pipes() -> usize {
 
 #[test]
 fn a_stream_past_its_bound_is_oversize() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let pid = case.root.join("pid");
     let bytes = |count: u64| format!("head -c {count} /dev/zero");
@@ -70,7 +72,9 @@ fn a_stream_past_its_bound_is_oversize() {
 
 #[test]
 fn a_child_or_stream_past_its_deadline_is_stopped() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let pid = case.root.join("pid");
     let descendant = case.root.join("descendant");
@@ -100,7 +104,9 @@ fn a_child_or_stream_past_its_deadline_is_stopped() {
 
 #[test]
 fn an_oversize_stream_is_observed_while_the_other_stream_stays_open() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let descendant = case.root.join("descendant");
     for (held, overflowing) in [(">/dev/null", ""), ("2>/dev/null", ">&2")] {
@@ -118,7 +124,9 @@ fn an_oversize_stream_is_observed_while_the_other_stream_stays_open() {
 
 #[test]
 fn inherited_stderr_overrides_a_preconfigured_pipe() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut command = shell("echo done; echo err >&2");
     command.stderr(Stdio::piped());
     let ran = run(command, Stderr::Inherit, Some(Duration::from_secs(10)))
@@ -129,7 +137,9 @@ fn inherited_stderr_overrides_a_preconfigured_pipe() {
 
 #[test]
 fn a_deadline_past_the_clock_s_range_is_refused_before_the_child_starts() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let starts = std::cell::Cell::new(0);
     let start = |command: crate::sys::Passed| {
         starts.set(starts.get() + 1);
@@ -168,7 +178,9 @@ fn a_deadline_past_the_clock_s_range_is_refused_before_the_child_starts() {
 fn a_handed_back_child_s_unread_output_is_closed_ahead_of_the_stop_s_wait() {
     const ID: &str = "archive::run_tests::\
         a_handed_back_child_s_unread_output_is_closed_ahead_of_the_stop_s_wait";
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
         return;
     }

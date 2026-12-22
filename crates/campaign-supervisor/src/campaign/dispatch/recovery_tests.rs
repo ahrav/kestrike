@@ -3,7 +3,9 @@ use super::*;
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_missing_or_unreadable_charge_before_cgroup_creation_stays_held_on_every_restart() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for missing in [true, false] {
         let host = Host::new("intent-charge-hold");
         let store = Store::open(&host.case.state).unwrap();
@@ -69,7 +71,9 @@ fn a_missing_or_unreadable_charge_before_cgroup_creation_stays_held_on_every_res
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn invalid_launch_input_reports_rejection_and_mints_no_attempt() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("rejected-launch");
     let store = Store::open(&host.case.state).unwrap();
     host.config(&store, &[("slots", 1)]);
@@ -95,7 +99,9 @@ fn invalid_launch_input_reports_rejection_and_mints_no_attempt() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_held_wait_failure_reconciles_the_other_running_attempt() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("held-sibling");
     let store = Store::open(&host.case.state).unwrap();
     host.config(&store, &[("wall", 60)]);
@@ -201,7 +207,9 @@ fn pending(host: &Host) -> Admission {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn reservation_only_recovery_converges_after_a_crash_at_every_recovery_sync() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let baseline = Host::new("pending-baseline");
     let job = pending(&baseline);
     let store = Store::open(&baseline.case.state).unwrap();
@@ -271,7 +279,9 @@ fn reservation_only_recovery_converges_after_a_crash_at_every_recovery_sync() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_crash_after_attempt_publication_and_before_charge_stays_held() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let baseline = Host::new("pre-charge-baseline");
     let store = Store::open(&baseline.case.state).unwrap();
     baseline.config(&store, &[("slots", 1)]);
@@ -598,7 +608,9 @@ fn fairness_ranks_profiles_by_unsettled_attempts() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_settled_job_without_its_attempt_bulk_loads_and_the_queue_continues() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Host::new("settled-without-bulk");
     let store = Store::open(&host.case.state).unwrap();
     host.config(&store, &[]);

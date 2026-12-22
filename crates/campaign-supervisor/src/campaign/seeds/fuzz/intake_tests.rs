@@ -152,14 +152,22 @@ fn count(root: &Path, key: &str) -> Option<u64> {
 }
 
 /// Claims a root and starts a run with a passing worker. `session!`
-/// acquires the [`processes`] guard before creating the root because the
-/// seed writer inherits the test process's descriptors until exec.
+/// takes [`processes`] before creating the root because the seed writer
+/// inherits the test process's descriptors until exec, and returns from
+/// the test that invokes it in a process that runs other tests. Its
+/// `alone` form makes the root and the run and takes nothing, for a
+/// function with a value to return whose test took [`processes`] itself.
 macro_rules! session {
     ($case:ident, $plan:ident, $worker:ident, $session:ident) => {
         session!($case, $plan, $worker, $session, locked);
     };
     ($case:ident, $plan:ident, $worker:ident, $session:ident, $locked:ident) => {
-        let _processes = processes();
+        if !processes() {
+            return;
+        }
+        session!(alone $case, $plan, $worker, $session, $locked);
+    };
+    (alone $case:ident, $plan:ident, $worker:ident, $session:ident, $locked:ident) => {
         let $case = Case::new();
         let $plan = plan(&$case, 1);
         let $worker = worker(&$case, "worker.sh", PASSING, COPYING);
@@ -435,7 +443,9 @@ fn failures_filed_at_once_keep_one_line_per_key_and_the_key_bound() {
 /// lacks, so a record read from the host's environment would differ.
 #[test]
 fn a_finding_holds_its_evidence_and_names_the_archives_build() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let mut worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -708,7 +718,9 @@ fn each_rename_of_a_new_keys_storage_is_followed_by_its_directorys_sync() {
 /// over and the key's next intake replaces, stale rerun files included.
 #[test]
 fn a_kill_at_each_point_of_storage_leaves_one_line_per_key() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -844,7 +856,9 @@ fn the_257th_key_is_stored_under_other_and_pauses_the_root() {
 /// run`, the killed run's build digest and no build-record field.
 #[test]
 fn a_killed_runs_failure_files_are_filed_at_the_next_start() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -2275,7 +2289,9 @@ fn a_claim_whose_input_is_gone_leaves_another_inputs_file_to_its_own_filing() {
 /// which ends the directory's intake.
 #[test]
 fn a_start_files_every_failing_input_of_a_killed_runs_directory() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -2454,7 +2470,9 @@ fn fuzzed<'a>(plan: &'a Plan, worker: &'a Worker, host: &Delegation, bounds: Bou
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn two_workers_failing_alike_are_one_finding_and_each_is_replaced() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-alike");
     let case = Case::new();
     let mut plan = plan(&case, 2);
@@ -2504,7 +2522,9 @@ fn two_workers_failing_alike_are_one_finding_and_each_is_replaced() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn another_keys_intake_proceeds_during_a_rerun() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-parallel");
     let case = Case::new();
     let mut plan = plan(&case, 2);
@@ -2548,7 +2568,9 @@ fn another_keys_intake_proceeds_during_a_rerun() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_run_ends_after_sixteen_failed_workers() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-sixteen");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -2575,7 +2597,9 @@ fn a_run_ends_after_sixteen_failed_workers() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn no_worker_starts_once_sixteen_have_failed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-counted");
     let case = Case::new();
     let mut plan = plan(&case, 2);
@@ -2626,7 +2650,9 @@ fn no_worker_starts_once_sixteen_have_failed() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_passing_rerun_is_unreproduced_and_another_claim_diverged() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-rerun");
     let case = Case::new();
     let mut plan = plan(&case, 3);
@@ -2699,7 +2725,9 @@ fn a_passing_rerun_is_unreproduced_and_another_claim_diverged() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_pen_killed_for_memory_is_keyed_out_of_memory() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-memory");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -2726,7 +2754,9 @@ fn a_pen_killed_for_memory_is_keyed_out_of_memory() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_unclaimed_input_a_bound_kill_and_another_artifact_have_their_own_keys() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-keys");
     let case = Case::new();
     let mut plan = plan(&case, 3);
@@ -2787,7 +2817,9 @@ fn an_unclaimed_input_a_bound_kill_and_another_artifact_have_their_own_keys() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_the_forwarded_stop_ended_gives_no_finding() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-stop");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -2821,7 +2853,9 @@ fn a_worker_the_forwarded_stop_ended_gives_no_finding() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_interrupted_rerun_stores_its_failure_as_not_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-interrupted");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -2871,7 +2905,9 @@ fn an_interrupted_rerun_stores_its_failure_as_not_run() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_failure_a_merge_retains_is_a_finding_and_its_attempts_are_recorded() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-merge");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -2912,7 +2948,9 @@ fn a_failure_a_merge_retains_is_a_finding_and_its_attempts_are_recorded() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_killed_runs_failure_is_rerun_at_the_next_start_of_its_build() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-leftover");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -3013,7 +3051,9 @@ fn records(root: &Path) -> impl PartialEq + std::fmt::Debug {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_caught_control_is_counted_and_each_other_result_is_missed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("control");
     let (case, plan, _prior, locked) = rooted();
     let before = records(&plan.root);
@@ -3142,7 +3182,9 @@ fn a_caught_control_is_counted_and_each_other_result_is_missed() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_control_worker_without_counters_is_refused_whatever_its_result() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("control-counters");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -3170,7 +3212,9 @@ fn a_control_worker_without_counters_is_refused_whatever_its_result() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_interrupted_control_changes_no_count_and_sets_no_alarm() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("control-interrupted");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -3199,7 +3243,9 @@ fn an_interrupted_control_changes_no_count_and_sets_no_alarm() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_stop_during_the_control_or_its_rerun_changes_no_count() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("control-stopped");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -3259,7 +3305,9 @@ fn a_stop_during_the_control_or_its_rerun_changes_no_count() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn the_workers_start_only_after_a_caught_control() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("control-first");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -3315,7 +3363,9 @@ fn the_workers_start_only_after_a_caught_control() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_control_rerun_whose_gate_failed_is_held_uncounted() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("control-gate");
     let (case, plan, _prior, locked) = rooted();
     let worker = worker_with(&case, "caught.sh", PASSING, COPYING, &planted());
@@ -3406,7 +3456,9 @@ fn a_control_directory_displaced_during_the_judgment_s_reads_is_held_uncounted()
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_control_directory_moved_aside_under_its_worker_is_held_unfiled_and_uncounted() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("control-moved");
     let (case, plan, _prior, locked) = rooted();
     let moved = format!(
@@ -3436,7 +3488,9 @@ fn a_control_directory_moved_aside_under_its_worker_is_held_unfiled_and_uncounte
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_run_directory_moved_aside_under_a_worker_is_held_unfiled_and_uncounted() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("run-moved-worker");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -3472,7 +3526,9 @@ fn a_run_directory_moved_aside_under_a_worker_is_held_unfiled_and_uncounted() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_run_directory_moved_aside_under_the_merge_is_held_unfiled_and_unadopted() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("run-moved-merge");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -3507,7 +3563,9 @@ fn a_run_directory_moved_aside_under_the_merge_is_held_unfiled_and_unadopted() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_staged_directory_moved_aside_under_its_rerun_is_held_with_no_verdict_and_no_rename() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-rerun-moved");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -3566,7 +3624,9 @@ fn a_failed_sync_ahead_of_a_missed_control_s_record_leaves_the_counts_and_the_al
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted() {
     use crate::step::{Outcome, Script, Step};
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-rerun-sync");
     let kept = "printf 'the input' > \"$artifacts/first-failure.input\"\n\
                 printf '%s\\n' 'a claim' > \"$artifacts/first-failure.claim\"\n";
@@ -3635,7 +3695,9 @@ fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_link_at_failures_behind_the_staging_takes_no_output_file_of_the_rerun() {
     use crate::step::Step;
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-rerun-link");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -4134,7 +4196,9 @@ fn an_entry_a_killed_discard_left_returns_to_the_corpus_at_the_next_discard() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_workers_write_to_an_entry_intake_holds_stands_in_the_corpus_after_the_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-held");
     let case = Case::new();
     let mut plan = plan(&case, 2);
@@ -4326,7 +4390,9 @@ fn a_failed_sync_of_failures_behind_the_rename_keeps_the_key_out_of_the_stored_k
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_rerun_is_compared_with_the_bundle_staging_read() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-bundle");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -4474,7 +4540,7 @@ fn a_repeat_s_set_replaced_behind_the_bundle_s_capture_is_held_uncounted_with_it
 
 fn staging_s_bundle_open() -> usize {
     use crate::step::Step;
-    session!(case, plan, worker, session);
+    session!(alone case, plan, worker, session, locked);
     let artifacts = left(&session, "w0", &SET_A);
     let trace = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = trace.clone();
@@ -4499,6 +4565,9 @@ fn staging_s_bundle_open() -> usize {
 
 #[test]
 fn a_bundle_or_a_set_replaced_ahead_of_staging_s_read_is_held_unstaged_with_its_files() {
+    if !processes() {
+        return;
+    }
     let open = staging_s_bundle_open();
     for replacement in [&SET_B[..1], &SET_B[..]] {
         session!(case, plan, worker, session);
@@ -4607,7 +4676,9 @@ fn an_entry_an_interrupted_discard_left_beside_an_occupied_name_holds_intake_wit
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_rerun_s_files_are_read_with_the_input_as_the_one_buffer_held() {
     use crate::step::Step;
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-buffers");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -4657,7 +4728,9 @@ fn a_rerun_s_files_are_read_with_the_input_as_the_one_buffer_held() {
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_rerun_s_bundle_replaced_behind_its_claim_s_read_is_held_with_no_verdict() {
     use crate::step::Step;
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("intake-rerun-set");
     let case = Case::new();
     let plan = plan(&case, 1);

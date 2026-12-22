@@ -69,7 +69,9 @@ fn release_fixture(index: usize) -> (Hosted, Custody, Store, Dir, Stopped) {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn absent_cgroups_still_hold_started_intent_mismatches() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for fault in 0..3 {
         let (hosted, mut custody, store, directory, stopped) = release_fixture(16000 + fault);
         stopped.remove_group().unwrap();
@@ -113,7 +115,9 @@ fn absent_cgroups_still_hold_started_intent_mismatches() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn release_preserves_an_existing_complete_finished_record() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let (hosted, _, store, directory, stopped) = release_fixture(15000);
     let complete = ProbeFinished {
         attempt: text("probe-1"),
@@ -148,7 +152,9 @@ fn release_preserves_an_existing_complete_finished_record() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn probe_release_order_and_crash_cells_preserve_charges_until_finished_and_removed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let finished = ProbeFinished {
         attempt: text("probe-1"),
         outcome: ProbeOutcome::Held,
@@ -263,7 +269,9 @@ fn probe_release_order_and_crash_cells_preserve_charges_until_finished_and_remov
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_poisoned_probe_release_stops_before_the_next_charged_tree() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let fixture = |index| {
         let (hosted, custody, store, directory, stopped) = release_fixture(index);
         drop(stopped);
@@ -435,7 +443,9 @@ fn capability_binding_checks_every_required_fact_after_a_valid_witness() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn probe_exit_two_is_rejected_after_a_successful_exit_witness() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for code in [0, 2] {
         let hosted = Hosted::new(19000 + code);
         let mut custody = hosted.custody(Duration::from_secs(5));

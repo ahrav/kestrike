@@ -1780,7 +1780,9 @@ fn findings_capture_and_disposition_holds_name_exact_bounds_without_writes() {
 
 #[test]
 fn resolved_dispositions_use_a_constant_descriptor_budget() {
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     if std::env::var_os("CAMPAIGN_DISPOSITION_DESCRIPTOR_CHILD").is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "attempt::tests::settlement::resolved_dispositions_use_a_constant_descriptor_budget", "--nocapture"])

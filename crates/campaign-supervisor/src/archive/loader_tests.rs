@@ -91,7 +91,9 @@ fn the_listing_admits_only_libraries_resolved_by_name() {
 /// variable, and sets the library path it names.
 #[test]
 fn a_command_drops_every_inherited_loader_variable() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let vars = [
         ("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-AVX2"),
         ("LD_PRELOAD", "/tmp/preload.so"),
@@ -138,7 +140,9 @@ fn system_preloads_refuse_both_paths_and_bare_names() {
 fn listing_overflow_is_refused_and_deadlines_are_incomplete() {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     let case = crate::store::fixture::Case::new();
     let path = case.root.join("loader");
     for (script, deadline, reason) in [

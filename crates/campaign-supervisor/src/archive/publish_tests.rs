@@ -146,7 +146,9 @@ fn verified(output: &Path) -> Result<(), Invalid> {
 /// which the next verification reads every file again.
 #[test]
 fn a_published_record_names_every_file_and_the_archive_verifies() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     let mut archive = Archive::load(&output).expect("it loads");
@@ -236,7 +238,9 @@ fn a_published_record_names_every_file_and_the_archive_verifies() {
 /// and a new file in the library directory fails the library listing.
 #[test]
 fn a_second_verification_reads_as_the_first_and_a_restored_mtime_is_refused() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for entry in [
         "build",
         "worker",
@@ -280,7 +284,9 @@ fn a_second_verification_reads_as_the_first_and_a_restored_mtime_is_refused() {
 /// directory other users may read.
 #[test]
 fn every_altered_archive_is_refused_before_a_use() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     type Change = fn(&Path);
     let cases: [(&str, Change); 15] = [
         ("executable", |output| append(output, "worker")),
@@ -370,7 +376,9 @@ fn every_altered_archive_is_refused_before_a_use() {
 /// runs the full check again.
 #[test]
 fn a_change_during_a_use_makes_the_use_incomplete_even_when_restored() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     let library = output.join("lib/libc.so.6");
@@ -414,7 +422,9 @@ fn a_change_during_a_use_makes_the_use_incomplete_even_when_restored() {
 /// ones.
 #[test]
 fn a_change_during_verification_is_refused() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     let mut archive = Archive::load(&output).expect("it loads");
@@ -445,7 +455,9 @@ fn a_change_during_verification_is_refused() {
 /// `Invalid::Unreadable` for the worker, with exit status `Sim::Incomplete`.
 #[test]
 fn a_failed_identity_lookup_is_reported_ahead_of_a_later_missing_entry() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     let mut archive = Archive::load(&output).expect("it loads");
@@ -488,7 +500,9 @@ fn a_failed_identity_lookup_is_reported_ahead_of_a_later_missing_entry() {
 /// there, and a kill ends the publication.
 #[test]
 fn a_fault_at_any_publication_step_leaves_no_record_or_a_complete_archive() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let built = built();
     let dry = Case::new();
     let (done, reached) = scripted([], || publish(&dry.root.join("archive"), &built));
@@ -588,7 +602,9 @@ fn a_fault_at_any_publication_step_leaves_no_record_or_a_complete_archive() {
 /// written.
 #[test]
 fn unsearchable_paths_are_refused_at_load_and_publication() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     for special in [":", ";", "$", "\u{7}", "\u{e9}"] {
@@ -659,7 +675,9 @@ fn a_resolution_must_name_each_library_at_its_archive_path() {
 /// directory's own identity changed with each rename.
 #[test]
 fn an_archive_swapped_during_a_use_and_restored_fails_the_finish() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     let other = case.root.join("other");
@@ -704,7 +722,9 @@ fn started_behind_a_shell(program: &Path) -> Command {
 /// verified worker.
 #[test]
 fn a_worker_replaced_behind_its_verification_starts_as_the_verified_file() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     let worker = output.join("worker");
@@ -780,7 +800,9 @@ fn a_worker_replaced_behind_its_verification_starts_as_the_verified_file() {
 /// so its number names no file opened since.
 #[test]
 fn a_program_kept_past_its_use_still_starts_the_verified_file() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     let worker = output.join("worker");
@@ -816,7 +838,9 @@ fn a_program_kept_past_its_use_still_starts_the_verified_file() {
 /// back inside one tick of the filesystem's clock leaves them.
 #[test]
 fn a_worker_moved_aside_and_back_with_every_identity_kept_starts_as_the_verified_file() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     let (worker, aside) = (output.join("worker"), case.root.join("aside"));
@@ -851,7 +875,9 @@ fn a_worker_moved_aside_and_back_with_every_identity_kept_starts_as_the_verified
 /// exit 4; the record stays, and the archive then fails its verification.
 #[test]
 fn a_failed_closing_verification_makes_the_publication_incomplete() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let built = built();
     let dry = Case::new();
     let (_, reached) = scripted([], || publish(&dry.root.join("archive"), &built));
@@ -887,7 +913,9 @@ fn a_failed_closing_verification_makes_the_publication_incomplete() {
 /// next verification, since a use runs the files the path names.
 #[test]
 fn an_archive_replaced_at_its_path_is_refused() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     let other = case.root.join("other");
@@ -916,7 +944,9 @@ fn an_archive_replaced_at_its_path_is_refused() {
 /// executable replaced or removed between its build and the publication.
 #[test]
 fn a_source_changed_during_its_copy_leaves_no_record() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let original = fs::read(EXECUTABLE).expect("it reads");
     let last = 1 + original.len().div_ceil(COPY_CHUNK);
     for (at, removed) in [(1, false), (1, true), (last, false), (last, true)] {
@@ -982,7 +1012,9 @@ fn a_source_changed_during_its_copy_leaves_no_record() {
 /// type than ext4 or xfs is refused at its load.
 #[test]
 fn a_widened_or_foreign_directory_is_refused() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     let mut archive = Archive::load(&output).expect("it loads");
@@ -1002,7 +1034,9 @@ fn a_widened_or_foreign_directory_is_refused() {
 
 #[test]
 fn shared_ancestors_refuse_pathname_uses() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = published(&case);
     fs::set_permissions(&case.root, fs::Permissions::from_mode(0o777)).expect("mode changes");
@@ -1032,7 +1066,9 @@ fn shared_ancestors_refuse_pathname_uses() {
 /// between verification and process spawn.
 #[test]
 fn an_ancestor_replaced_by_a_symlink_refuses_pathname_uses() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let root = case.root.canonicalize().expect("the case root resolves");
     let parent = root.join("parent");
@@ -1278,7 +1314,9 @@ fn a_publication_leaves_a_substitute_whose_lock_is_held_in_place() {
 }
 
 fn a_substitute_at_the_output_s_path_is_replaced(mode: u32, locked: bool) {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let leg = format!("a substitute of mode {mode:o}, lock held: {locked}");
     let case = Case::new();
     let output = case.root.join("archive");
@@ -1328,7 +1366,9 @@ fn a_substitute_at_the_output_s_path_is_replaced(mode: u32, locked: bool) {
 
 #[test]
 fn a_publication_returns_no_archive_that_took_the_output_s_path_behind_its_record() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = case.root.join("archive");
     let substitute = case.root.join("substitute");
@@ -1406,7 +1446,9 @@ fn a_publication_returns_no_archive_that_took_the_output_s_path_behind_its_recor
 
 #[test]
 fn a_publication_returns_no_archive_whose_build_record_is_another_than_it_wrote() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = case.root.join("archive");
     let built = built();
@@ -1459,7 +1501,9 @@ fn a_publication_returns_no_archive_whose_build_record_is_another_than_it_wrote(
 
 #[test]
 fn a_refused_output_stays_in_place_and_the_error_names_it() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = case.root.join("archive");
     std::thread::scope(|scope| {
@@ -1493,7 +1537,9 @@ fn a_refused_output_stays_in_place_and_the_error_names_it() {
 
 #[test]
 fn an_initial_elf_read_failure_is_incomplete() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let output = case.root.join("archive");
     let built = built();
@@ -1549,7 +1595,9 @@ fn post_creation_failures_name_the_completed_stage() {
 
 #[test]
 fn loading_an_archive_barriers_its_build_record_and_directory() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let path = published(&case);
     let (loaded, reached) = scripted([], || Archive::load(&path));
@@ -1568,7 +1616,9 @@ fn loading_an_archive_barriers_its_build_record_and_directory() {
 
 #[test]
 fn a_mode_change_during_publication_is_incomplete() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let built = built();
     let dry = Case::new();
     let (_, reached) = scripted([], || publish(&dry.root.join("archive"), &built));
@@ -1641,7 +1691,9 @@ fn an_output_prefix_under_a_file_is_rejected() {
 
 #[test]
 fn a_publication_goes_through_no_symlink_that_takes_its_parent_s_place() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let probe = Case::new();
     let parent = probe.root.join("parent");
     fs::create_dir(&parent).expect("the parent is made");
@@ -1685,7 +1737,9 @@ fn a_publication_goes_through_no_symlink_that_takes_its_parent_s_place() {
 
 #[test]
 fn a_publication_returns_no_archive_whose_path_resolves_through_a_symlink() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let probe = Case::new();
     let parent = probe.root.join("parent");
     fs::create_dir(&parent).expect("the parent is made");

@@ -190,7 +190,9 @@ fn unlocated(printed: &str) -> String {
 /// it dirty.
 #[test]
 fn a_build_records_its_revision_dirty_state_lockfile_and_native_identity() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let built = built_in(&dir).expect("the build succeeds");
@@ -285,7 +287,9 @@ fn a_build_records_its_revision_dirty_state_lockfile_and_native_identity() {
 /// compiles the workspace.
 #[test]
 fn a_missing_lockfile_refuses_the_build_and_resolves_none() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for (state, commit, link) in [
         ("no entry", true, None),
         ("a dangling link", true, Some("absent")),
@@ -339,7 +343,9 @@ fn a_missing_lockfile_refuses_the_build_and_resolves_none() {
 /// Workspace discovery requires one absolute manifest path.
 #[test]
 fn a_malformed_workspace_location_refuses_the_build() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for flag in [
         "relative-manifest",
         "two-manifests",
@@ -403,7 +409,9 @@ fn a_malformed_workspace_location_refuses_the_build() {
 
 #[test]
 fn a_long_malformed_workspace_location_is_printed_to_a_bound() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let replies = [
@@ -445,7 +453,9 @@ fn a_long_malformed_workspace_location_is_printed_to_a_bound() {
 /// the lockfile or invoking the build command.
 #[test]
 fn a_valid_location_reply_of_a_probe_that_exits_nonzero_refuses_the_build() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let reply = rooted(
@@ -490,7 +500,9 @@ fn a_valid_location_reply_of_a_probe_that_exits_nonzero_refuses_the_build() {
 /// in extra members.
 #[test]
 fn an_extra_member_s_bytes_alone_decide_a_location_reply_under_one_root() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let root = dir.as_os_str().as_bytes();
@@ -523,7 +535,9 @@ fn an_extra_member_s_bytes_alone_decide_a_location_reply_under_one_root() {
 
 #[test]
 fn a_long_lockfile_path_is_shown_to_the_bound_of_a_located_reply() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let cut = |root: &Path| {
@@ -589,7 +603,9 @@ fn a_long_lockfile_path_is_shown_to_the_bound_of_a_located_reply() {
 
 #[test]
 fn a_workspace_location_outside_ascii_pins_the_lock_beside_it() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for reply in [
         &b"{\"root\":\"ROOT/Cargo.toml\"}\n"[..],
         b"{\"extra\":{\"more\":[\"\xc3\xa9\",1,null]},\"root\":\"ROOT/Cargo.toml\",\"last\":true}\n",
@@ -651,7 +667,9 @@ fn a_lockfile_is_pinned_through_a_link_and_up_to_its_bound() {
             None
         }),
     ];
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for (state, arrange) in states {
         let case = Case::new();
         let dir = checkout(&case, true);
@@ -701,7 +719,9 @@ fn a_lockfile_is_pinned_through_a_link_and_up_to_its_bound() {
 /// none, the build returns `Error::Build` and Cargo compiles nothing.
 #[test]
 fn a_build_in_a_member_directory_pins_the_lockfile_of_the_workspace_root() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let lockfile = dir.join("Cargo.lock");
@@ -750,7 +770,9 @@ fn a_build_in_a_member_directory_pins_the_lockfile_of_the_workspace_root() {
 
 #[test]
 fn a_lockfile_removed_during_the_build_is_incomplete() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let tool = scripted(&dir, "[ \"$1\" = test ] && rm Cargo.lock");
@@ -768,7 +790,9 @@ fn a_lockfile_removed_during_the_build_is_incomplete() {
 /// takes precedence over `Error::Incomplete`.
 #[test]
 fn a_failed_build_that_removes_the_lockfile_is_a_build_failure() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     fs::write(dir.join(".git/fail"), "").expect("the flag is set");
@@ -789,7 +813,9 @@ fn a_failed_build_that_removes_the_lockfile_is_a_build_failure() {
 
 #[test]
 fn a_lockfile_whose_status_query_reports_enoent_is_unreadable_before_and_after_the_build() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let lockfile = dir.join("Cargo.lock");
@@ -844,7 +870,9 @@ fn a_lockfile_whose_status_query_reports_enoent_is_unreadable_before_and_after_t
 /// its own reason, and a checkout with no revision starts no build.
 #[test]
 fn each_build_failure_exits_with_its_class() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for (flag, exit, reason) in [
         ("relock", Sim::Incomplete, "lockfile changed"),
         ("edit", Sim::Incomplete, "status changed"),
@@ -899,7 +927,9 @@ fn each_build_failure_exits_with_its_class() {
 
 #[test]
 fn unsearchable_shared_and_existing_outputs_are_refused_before_the_build() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let existing = super::publish_tests::published(&case);
@@ -1000,7 +1030,9 @@ fn a_revision_has_the_shape_of_an_object_name() {
 /// the archive verifies.
 #[test]
 fn an_archive_publishes_the_worker_its_build_reports() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let output = case.root.join("archive");
@@ -1021,7 +1053,9 @@ fn an_archive_publishes_the_worker_its_build_reports() {
 
 #[test]
 fn cargo_receives_the_recorded_target_compiler_and_lockfile() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let rustc = dir.join(".git/rustc-tool");
@@ -1081,7 +1115,9 @@ fn cargo_receives_the_recorded_target_compiler_and_lockfile() {
 
 #[test]
 fn a_reedit_that_keeps_a_dirty_status_row_keeps_dirty_provenance() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     fs::write(dir.join("Cargo.toml"), "[workspace]\nmembers=[ ]\n").expect("initial edit");
@@ -1123,7 +1159,9 @@ fn archive_sigterm_at_the_build_seam_exits_five_and_leaves_no_record() {
         }
         std::process::exit(i32::from(crate::exit::Exit::Sim(error.exit()).code()));
     }
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let tool = dir.join(".git/interrupted-cargo");
@@ -1203,7 +1241,9 @@ fn archive_signal_after_record_commit_returns_zero_and_keeps_a_verified_archive(
         assert_eq!(fs::read_dir(output.join(".staging")).unwrap().count(), 0);
         std::process::exit(0);
     }
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let output = case.root.join("committed-archive");
@@ -1224,7 +1264,9 @@ fn archive_signal_after_record_commit_returns_zero_and_keeps_a_verified_archive(
 
 #[test]
 fn a_verifier_command_defers_archive_interruption_to_its_owner() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let context = super::command::Context::open().unwrap();
     sys::interrupt(libc::SIGTERM).unwrap();
     let result = super::run::run(
@@ -1239,7 +1281,9 @@ fn a_verifier_command_defers_archive_interruption_to_its_owner() {
 
 #[test]
 fn archive_signal_during_final_record_sync_cleans_up_before_commit() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut baseline = Vec::new();
     for failure in [
         None,
@@ -1311,7 +1355,9 @@ fn archive_signal_during_final_record_sync_cleans_up_before_commit() {
 
 #[test]
 fn archive_signal_during_publication_leaves_no_build_or_staged_temporary() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let dir = checkout(&case, true);
     let output = case.root.join("cancelled-publication");

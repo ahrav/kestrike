@@ -237,7 +237,9 @@ fn malformed_executables_are_refused() {
 /// and no library, and verifies before and after a use.
 #[test]
 fn a_static_executable_archives_with_no_loader_or_library() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let path = case.root.join("static");
     fs::write(&path, elf(&[dynamic(&[0])])).expect("it is written");
@@ -341,7 +343,9 @@ fn library_archive(case: &Case, first: &str) -> (PathBuf, PathBuf) {
 /// rewritten interpreter runs.
 #[test]
 fn every_verification_reads_the_files_and_refuses_a_changed_interpreter() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let marker = case.root.join("ran");
     let script = format!("#!/bin/sh\n{}\nexit 0\n", count(&marker));
@@ -453,7 +457,9 @@ fn comparing(kept: &Path, matched: &Path, other: &Path) -> String {
 /// behind the replacement.
 #[test]
 fn an_interpreter_replaced_at_any_read_of_a_verification_does_not_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut index = 0;
     loop {
         let case = Case::new();
@@ -513,7 +519,9 @@ fn an_interpreter_replaced_at_any_read_of_a_verification_does_not_run() {
 /// replacement.
 #[test]
 fn an_executable_replaced_at_any_read_of_a_verification_is_not_listed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut index = 0;
     loop {
         let case = Case::new();
@@ -579,7 +587,9 @@ fn an_executable_replaced_at_any_read_of_a_verification_is_not_listed() {
 /// closing verification then refuses the name's new file.
 #[test]
 fn an_interpreter_replaced_behind_a_publication_s_digest_does_not_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let dry = Case::new();
     let (_, worker) = scripted_worker(&dry, "#!/bin/sh\nexit 0\n");
     let (first, reached) = traced(|| publish(&dry.root.join("archive"), &built_from(&worker)));
@@ -638,7 +648,9 @@ fn an_interpreter_replaced_behind_a_publication_s_digest_does_not_run() {
 /// opened as changed.
 #[test]
 fn a_file_of_the_same_bytes_at_the_worker_s_name_is_refused_at_its_open() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let refusals = refusals_with_a_stand_in(
         "worker",
         |reached| {
@@ -737,14 +749,18 @@ fn record_s_open(reached: &[Step]) -> std::ops::Range<usize> {
 
 #[test]
 fn a_file_of_the_same_bytes_at_the_record_s_name_is_refused_at_its_read() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let refusals = refusals_with_a_stand_in("build", record_s_open, copied);
     assert_eq!(refusals, 1, "the pair that spans the record's open");
 }
 
 #[test]
 fn a_file_past_the_record_s_bound_at_the_record_s_name_is_refused_as_changed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let refusals = refusals_with_a_stand_in("build", record_s_open, |_, name| {
         let oversize = fs::File::create(name).expect("a file takes the name");
         let past = crate::record::BOUND + 1;
@@ -755,7 +771,9 @@ fn a_file_past_the_record_s_bound_at_the_record_s_name_is_refused_as_changed() {
 
 #[test]
 fn a_second_empty_directory_at_the_library_directory_s_name_is_refused_at_each_open_of_the_name() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let refusals = refusals_with_a_stand_in(
         "lib",
         |reached| 0..reached.len() - 1,
@@ -776,7 +794,9 @@ fn a_second_empty_directory_at_the_library_directory_s_name_is_refused_at_each_o
 /// interpreter's listing.
 #[test]
 fn a_permission_removed_behind_the_worker_s_digest_is_refused_ahead_of_the_listing() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let marker = case.root.join("ran");
     let (_, output) = library_archive(&case, &count(&marker));
@@ -805,7 +825,9 @@ fn a_permission_removed_behind_the_worker_s_digest_is_refused_ahead_of_the_listi
 /// the mode.
 #[test]
 fn a_permission_removed_behind_the_check_s_reading_of_the_mode_is_refused_as_changed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let (_, worker) = scripted_worker(&case, "#!/bin/sh\nexit 0\n");
     let output = case.root.join("archive");
@@ -903,7 +925,9 @@ fn changed_under_stamp(
 /// runs.
 #[test]
 fn a_rewrite_that_keeps_every_identity_is_refused_by_its_digest() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut wrong = Vec::new();
     for point in [Point::BeforeUse, Point::DuringUse] {
         for (row, entry) in DIGESTED {
@@ -946,7 +970,9 @@ fn a_rewrite_that_keeps_every_identity_is_refused_by_its_digest() {
 /// runs.
 #[test]
 fn a_permission_change_that_keeps_every_identity_is_refused() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let rows = [0o400, 0o411]
         .into_iter()
         .flat_map(|mode| [(mode, Point::BeforeUse), (mode, Point::DuringUse)]);
@@ -973,7 +999,9 @@ fn a_permission_change_that_keeps_every_identity_is_refused() {
 
 #[test]
 fn a_traced_verification_inside_a_stamp_leaves_the_stamp_in_place() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let (loader, output) = library_archive(&case, ":");
     let mut archive = Archive::load(&output).expect("it loads");
@@ -1010,7 +1038,9 @@ fn touch(path: &Path) {
 /// identities for both digested files and directories.
 #[test]
 fn a_file_touched_during_a_verification_or_a_use_is_refused_as_changed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let directories = [
         ("archive directory", Some(".")),
         ("library directory", Some("lib")),
@@ -1072,7 +1102,9 @@ fn a_file_touched_during_a_verification_or_a_use_is_refused_as_changed() {
 
 #[test]
 fn a_file_touched_after_its_closing_status_call_is_refused_by_finish() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let (_, output) = library_archive(&case, ":");
     let touched = output.join("worker");
@@ -1110,7 +1142,9 @@ fn a_file_touched_after_its_closing_status_call_is_refused_by_finish() {
 /// written.
 #[test]
 fn a_listing_with_a_diagnostic_is_refused() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let script = "#!/bin/sh\necho 'version GLIBC_9 not found' >&2\nexit 0\n";
     let (_, worker) = scripted_worker(&case, script);
@@ -1129,7 +1163,9 @@ fn a_listing_with_a_diagnostic_is_refused() {
 /// and each verification rereads the files and runs the resolution.
 #[test]
 fn every_library_is_archived_and_every_verification_reads_the_files_and_resolves() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let side = case.root.join("side");
     fs::write(&side, "").expect("it is written");
@@ -1192,7 +1228,9 @@ fn a_dependency_free_dso_requires_an_executable_entry() {
 
 #[test]
 fn a_library_rpath_is_refused_before_publication() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let library = case.root.join("liba.so");
     for tags in [[DT_RPATH, 0], [DT_AUDIT, 0]] {
@@ -1212,7 +1250,9 @@ fn a_library_rpath_is_refused_before_publication() {
 
 #[test]
 fn a_missing_listed_library_is_incomplete_before_writing() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let (_, worker) = scripted_worker(
         &case,
@@ -1233,7 +1273,9 @@ fn a_missing_listed_library_is_incomplete_before_writing() {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn a_static_worker_runs_from_its_verified_archive() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let mut bytes = vec![0u8; 120];
     bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");

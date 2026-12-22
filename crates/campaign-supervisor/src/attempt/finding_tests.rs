@@ -1653,7 +1653,9 @@ fn controller_record_paths_raise_soft_limits_and_hold_small_hard_limits() {
         }
         return;
     }
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     use std::os::unix::process::CommandExt;
     for mode in [
         "marker",

@@ -53,7 +53,9 @@ fn typed_record_writes_raise_the_soft_file_limit_before_mutation() {
         assert_eq!(found.record(), &changed);
         return;
     }
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     use std::os::unix::process::CommandExt;
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([

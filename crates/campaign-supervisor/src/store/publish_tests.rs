@@ -1297,7 +1297,9 @@ fn a_tree_removal_fails_where_its_directory_s_listing_reads_as_absent_and_the_na
     use std::os::fd::AsRawFd;
     const ID: &str = "store::publish_tests::\
         a_tree_removal_fails_where_its_directory_s_listing_reads_as_absent_and_the_name_stands";
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
         return;
     }
@@ -1331,7 +1333,9 @@ fn a_tree_removal_fails_where_the_status_of_a_name_it_opened_reads_as_absent() {
     use std::sync::atomic::{AtomicBool, Ordering};
     const ID: &str = "store::publish_tests::\
         a_tree_removal_fails_where_the_status_of_a_name_it_opened_reads_as_absent";
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
         return;
     }
@@ -1394,7 +1398,7 @@ fn in_a_mount_namespace(id: &str) -> bool {
     let unshared = ["--user", "--map-root-user", "--mount"];
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let marked = std::env::var(MOUNTED).ok().as_deref() == Some(id);
-    if marked && super::fixture::selects_alone(id, &arguments) {
+    if marked && !super::fixture::stands_in() && super::fixture::selects_alone(id, &arguments) {
         return true;
     }
     let bounded = |seconds: &str| {
@@ -1435,7 +1439,9 @@ fn a_held_directory_s_lookup_refuses_a_bind_mount_of_a_sibling_at_the_name() {
     use std::process::Command;
     const ID: &str = "store::publish_tests::\
         a_held_directory_s_lookup_refuses_a_bind_mount_of_a_sibling_at_the_name";
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !in_a_mount_namespace(ID) {
         return;
     }
@@ -1471,7 +1477,9 @@ fn a_held_directory_s_lookup_refuses_a_bind_mount_of_a_sibling_at_the_name() {
 fn a_name_s_status_is_read_across_no_mount_point() {
     use std::process::Command;
     const ID: &str = "store::publish_tests::a_name_s_status_is_read_across_no_mount_point";
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !in_a_mount_namespace(ID) {
         return;
     }
@@ -1523,7 +1531,9 @@ fn a_tree_removal_opens_no_more_descriptors_than_its_levels_and_its_parent() {
     use std::os::fd::AsRawFd;
     const ID: &str = "store::publish_tests::\
         a_tree_removal_opens_no_more_descriptors_than_its_levels_and_its_parent";
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
         return;
     }
@@ -1550,7 +1560,9 @@ fn a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it() {
     use std::process::Command;
     const ID: &str =
         "store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it";
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !in_a_mount_namespace(ID) {
         return;
     }
@@ -1685,7 +1697,9 @@ fn a_tree_removal_follows_no_symlink_in_its_parent_s_path() {
 fn a_tree_removal_holds_no_list_of_a_directory_s_entries() {
     const ID: &str = "store::publish_tests::a_tree_removal_holds_no_list_of_a_directory_s_entries";
     const ENTRIES: usize = 40_000;
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(120)) {
         return;
     }
@@ -1711,7 +1725,9 @@ fn a_tree_removal_holds_no_list_of_a_directory_s_entries() {
 fn a_tree_removal_leaves_a_file_that_takes_its_directory_s_name() {
     const ID: &str =
         "store::publish_tests::a_tree_removal_leaves_a_file_that_takes_its_directory_s_name";
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
         return;
     }
@@ -1747,7 +1763,9 @@ fn a_tree_removal_leaves_a_file_that_takes_its_directory_s_name() {
 fn a_tree_removal_leaves_a_directory_that_takes_its_directory_s_name() {
     const ID: &str =
         "store::publish_tests::a_tree_removal_leaves_a_directory_that_takes_its_directory_s_name";
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
         return;
     }
@@ -1791,7 +1809,9 @@ fn a_tree_removal_leaves_a_directory_that_takes_its_directory_s_name() {
 fn a_tree_removal_leaves_a_file_that_takes_its_symlink_s_name() {
     const ID: &str =
         "store::publish_tests::a_tree_removal_leaves_a_file_that_takes_its_symlink_s_name";
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
         return;
     }
@@ -1827,7 +1847,9 @@ fn a_tree_removal_leaves_a_file_that_takes_its_symlink_s_name() {
 fn a_tree_removal_leaves_a_directory_that_takes_the_name_of_the_one_it_emptied() {
     const ID: &str = "store::publish_tests::\
         a_tree_removal_leaves_a_directory_that_takes_the_name_of_the_one_it_emptied";
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
         return;
     }
@@ -1911,7 +1933,9 @@ fn a_marker_inherited_by_a_run_of_other_arguments_mounts_in_no_caller_s_namespac
     use std::process::{Command, Stdio};
     const MOUNT: &str =
         "store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it";
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     let exe = std::env::current_exe().expect("the test executable has a path");
     let output = Command::new(exe)
         .args([MOUNT, "--test-threads=1", "--nocapture"])
@@ -2063,7 +2087,9 @@ fn a_held_emptying_reads_its_name_again_only_where_its_listing_ends_as_absent() 
     const ASIDE: u8 = 2;
     const MOVED: u8 = 3;
     const REMOVED: u8 = 4;
-    let _processes = super::fixture::processes();
+    if !super::fixture::processes() {
+        return;
+    }
     if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
         return;
     }

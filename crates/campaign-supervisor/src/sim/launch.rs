@@ -406,7 +406,9 @@ mod tests {
 
     #[test]
     fn a_spawn_failure_has_a_failed_end() {
-        let _processes = crate::store::fixture::processes();
+        if !crate::store::fixture::processes() {
+            return;
+        }
         let mut interruptions = Interruptions { taken: None };
         let launched = launch(
             Command::new("/absent-campaign-worker"),

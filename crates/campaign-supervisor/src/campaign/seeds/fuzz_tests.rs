@@ -151,7 +151,9 @@ pub(super) fn awaited(paths: &[PathBuf], stop: &OnceLock<&'static str>) {
 
 #[test]
 fn a_start_reads_the_record_of_the_directory_its_claim_holds() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -763,7 +765,9 @@ fn a_failed_lookup_in_recovery_keeps_every_copy() {
 /// `corpus.old` nor `corpus.new` left.
 #[test]
 fn a_start_recovers_a_cut_swap_before_it_counts_the_corpus() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -794,7 +798,9 @@ fn a_start_recovers_a_cut_swap_before_it_counts_the_corpus() {
 #[test]
 fn a_corpus_past_its_bound_is_held_before_any_worker() {
     assert_eq!(crate::SCAN_BOUND, 65_536);
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let mut worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -865,7 +871,9 @@ fn the_last_sixteen_run_directories_stay() {
 /// 15 on the root, run 16 starts and run 0 goes.
 #[test]
 fn the_new_run_is_among_the_sixteen_kept() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -890,7 +898,9 @@ fn the_new_run_is_among_the_sixteen_kept() {
 /// 2 to 17.
 #[test]
 fn a_start_whose_seeds_fail_keeps_sixteen_run_directories() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let mut worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -950,7 +960,9 @@ fn each_fuzz_form_carries_the_limits_and_its_own_artifact_prefix() {
 /// corpus merge.
 #[test]
 fn the_merge_probe_rejects_a_worker_that_refuses_a_merge() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let root = case.root.join("fuzz");
     std::fs::create_dir(&root).unwrap();
@@ -998,7 +1010,9 @@ fn the_merge_probe_rejects_a_worker_that_refuses_a_merge() {
 /// A spawn failure identifies a host-side startup error.
 #[test]
 fn the_merge_probe_holds_a_worker_that_cannot_start() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let root = case.root.join("fuzz");
     std::fs::create_dir(&root).unwrap();
@@ -1037,7 +1051,9 @@ fn the_bounds_are_three_minutes_half_an_hour_and_64_mib_with_time_first() {
 /// into a new directory.
 #[test]
 fn a_killed_runs_number_is_not_taken_again() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -1085,7 +1101,9 @@ fn a_killed_runs_number_is_not_taken_again() {
 /// writes its seeds there.
 #[test]
 fn the_run_number_is_stored_before_its_directory_is_made() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -1110,7 +1128,9 @@ fn the_run_number_is_stored_before_its_directory_is_made() {
 /// directory and runs no seed writer; the record's bytes stay.
 #[test]
 fn an_unreadable_record_holds_the_start_and_stays() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -1197,7 +1217,9 @@ fn merge(code: i32, cause: Option<&str>) -> Option<Merged> {
 /// taken before the seed writer ended precedes by a second.
 #[test]
 fn a_runs_record_takes_its_corpus_count_and_start_after_the_leftover_intake() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -1240,7 +1262,9 @@ fn a_runs_record_takes_its_corpus_count_and_start_after_the_leftover_intake() {
 /// next number.
 #[test]
 fn a_failed_closing_check_is_recorded_and_the_root_stays_usable() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -1272,7 +1296,9 @@ fn a_failed_closing_check_is_recorded_and_the_root_stays_usable() {
 /// merge's adoption and cause.
 #[test]
 fn the_failed_merge_count_follows_each_merge_end() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let cases = [
         ("deadline", merge(0, None), 0, Some(true)),
         ("deadline", merge(1, Some("exited 1")), 3, Some(false)),
@@ -1363,7 +1389,9 @@ fn the_counts_line_is_read_from_the_last_64_kib() {
 /// the read returns at once.
 #[test]
 fn a_fifo_at_a_logs_name_reads_as_no_counts_line() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let log = case.root.join("w0.stderr");
     let made = std::process::Command::new("mkfifo")
@@ -1402,7 +1430,9 @@ fn a_second_command_on_the_root_ends_busy_before_it_writes() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_second_command_on_the_cgroup_root_ends_busy_before_it_writes() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-busy");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -1423,7 +1453,9 @@ fn a_second_command_on_the_cgroup_root_ends_busy_before_it_writes() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_archive_that_fails_verification_starts_no_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-archive");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -1455,7 +1487,9 @@ fn an_archive_that_fails_verification_starts_no_run() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_archive_whose_worker_refuses_a_merge_starts_no_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-refused-merge");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -1476,7 +1510,9 @@ fn an_archive_whose_worker_refuses_a_merge_starts_no_run() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_file_a_worker_adds_is_in_the_next_runs_corpus() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-kept");
     let case = Case::new();
     let plan = plan(&case, 2);
@@ -1531,7 +1567,9 @@ fn a_file_a_worker_adds_is_in_the_next_runs_corpus() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_merge_replaces_the_corpus_only_when_it_exits_0_with_a_file() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-merge");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -1656,7 +1694,9 @@ fn a_merge_replaces_the_corpus_only_when_it_exits_0_with_a_file() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_signal_pending_at_the_start_starts_no_worker_and_no_merge() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-pending");
     let case = Case::new();
     let plan = plan(&case, 2);
@@ -1685,7 +1725,9 @@ fn a_signal_pending_at_the_start_starts_no_worker_and_no_merge() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-stop");
     let case = Case::new();
     let mut plan = plan(&case, 2);
@@ -1784,7 +1826,9 @@ fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_signal_during_the_run_stops_the_workers_and_no_merge_follows() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-signal");
     let case = Case::new();
     let mut plan = plan(&case, 2);
@@ -1826,7 +1870,9 @@ fn a_signal_during_the_run_stops_the_workers_and_no_merge_follows() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_archive_whose_canonical_path_holds_a_refused_byte_is_rejected() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-canonical");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -1863,7 +1909,9 @@ fn an_archive_whose_canonical_path_holds_a_refused_byte_is_rejected() {
 /// archive's recorded entries.
 #[test]
 fn a_root_inside_the_archive_is_refused_before_it_is_created() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let mut plan = plan(&case, 1);
     crate::archive::publish(&plan.archive, &crate::archive::publish_tests::built()).unwrap();
@@ -1898,7 +1946,9 @@ fn a_root_inside_the_archive_is_refused_before_it_is_created() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_stop_during_the_merge_keeps_the_corpus_and_the_failed_merge_count() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-merge-stop");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -1950,7 +2000,9 @@ fn a_stop_during_the_merge_keeps_the_corpus_and_the_failed_merge_count() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_failed_worker_stops_the_others_within_the_grace() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-failed");
     let case = Case::new();
     let mut plan = plan(&case, 2);
@@ -1989,7 +2041,9 @@ fn a_failed_worker_stops_the_others_within_the_grace() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_fuzz_worker_whose_gate_failed_holds_the_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-gate");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -2017,7 +2071,9 @@ fn a_fuzz_worker_whose_gate_failed_holds_the_run() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_past_its_output_bound_has_its_pen_killed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-output");
     let case = Case::new();
     let mut plan = plan(&case, 1);
@@ -2065,7 +2121,9 @@ fn a_worker_past_its_output_bound_has_its_pen_killed() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_the_kernel_kills_for_memory_has_the_kill_recorded() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-memory");
     let case = Case::new();
     let plan = plan(&case, 2);
@@ -2099,7 +2157,9 @@ fn a_worker_the_kernel_kills_for_memory_has_the_kill_recorded() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_past_the_deadline_has_its_pen_killed() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-deadline");
     let case = Case::new();
     let mut plan = plan(&case, 2);
@@ -2139,7 +2199,9 @@ fn a_worker_past_the_deadline_has_its_pen_killed() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_merge_past_its_bound_is_killed_and_not_adopted() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-merge-bound");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -2173,7 +2235,9 @@ fn a_merge_past_its_bound_is_killed_and_not_adopted() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_failed_listing_of_the_merge_output_holds_the_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let host = Delegation::new("fuzz-merge-listing");
     let case = Case::new();
     let plan = plan(&case, 1);
@@ -2197,7 +2261,9 @@ fn a_failed_listing_of_the_merge_output_holds_the_run() {
 
 #[test]
 fn a_start_makes_its_seeds_in_the_run_directory_it_made() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let case = Case::new();
     let plan = plan(&case, 1);
     let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -2873,7 +2939,9 @@ fn a_swap_whose_status_of_corpus_holds_no_file_type_or_fails_changes_no_root() {
     use std::sync::{Arc, Mutex};
     const ID: &str = "campaign::seeds::fuzz::tests::\
         a_swap_whose_status_of_corpus_holds_no_file_type_or_fails_changes_no_root";
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
         return;
     }
@@ -3057,7 +3125,9 @@ fn a_record_parses_to_the_form_it_was_written_in() {
 fn a_failed_count_of_a_merge_s_output_reads_as_no_entry_that_is_no_regular_file() {
     const ID: &str = "campaign::seeds::fuzz::tests::\
         a_failed_count_of_a_merge_s_output_reads_as_no_entry_that_is_no_regular_file";
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
         return;
     }
@@ -3986,7 +4056,9 @@ fn a_backup_that_leaves_its_name_behind_the_emptying_s_open_is_recorded_as_no_em
     use std::sync::atomic::{AtomicBool, Ordering};
     const ID: &str = "campaign::seeds::fuzz::tests::\
         a_backup_that_leaves_its_name_behind_the_emptying_s_open_is_recorded_as_no_emptied_one";
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
         return;
     }

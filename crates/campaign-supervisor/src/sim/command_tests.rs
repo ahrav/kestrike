@@ -728,7 +728,9 @@ fn partial_command(bytes: usize) -> (crate::store::fixture::Case, Command) {
 
 #[test]
 fn partial_bundle_staging_uses_frozen_bound_below_inherited_file_quota() {
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     let (_case, mut command) = partial_command(49);
     assert!(crate::sys::file_limit().unwrap() > 49);
     let Stop(class, reason) = command.stage_partial_bundle().unwrap_err();
@@ -741,7 +743,9 @@ fn partial_bundle_staging_uses_frozen_bound_below_inherited_file_quota() {
 fn partial_bundle_barrier_faults_poison_and_preserve_uncaptured_digest() {
     use crate::step::{Outcome, Step};
     use crate::store::fixture::scripted;
-    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::processes() {
+        return;
+    }
     let (_case, mut baseline) = partial_command(32);
     let (result, trace) = scripted([], || baseline.stage_partial_bundle());
     result.unwrap().unwrap();

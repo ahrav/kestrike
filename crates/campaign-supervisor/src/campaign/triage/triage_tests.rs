@@ -440,7 +440,9 @@ impl Fixture {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_refused_proc_check_fails_a_triage_start_before_it_mints_its_step() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     if std::env::var_os("CAMPAIGN_PROC_PREFLIGHT_CHILD").is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -491,7 +493,9 @@ fn a_refused_proc_check_fails_a_triage_start_before_it_mints_its_step() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn rerun_pass_and_another_identity_stay_unresolved() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21001);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let pass = f.run(&mut custody, StepKind::Rerun, "pass", 1);
@@ -514,7 +518,9 @@ fn rerun_pass_and_another_identity_stay_unresolved() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn replay_preserves_location_facts_and_publishes_create_once_candidate() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21002);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let result = f.run(&mut custody, StepKind::Replay, "diverged", 1);
@@ -694,7 +700,9 @@ fn replay_preserves_location_facts_and_publishes_create_once_candidate() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn minted_step_without_result_reports_pending_triage() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21013);
     let mut custody = f.host.custody(Duration::from_secs(1));
     f.run(&mut custody, StepKind::Replay, "diverged", 1);
@@ -726,7 +734,9 @@ fn minted_step_without_result_reports_pending_triage() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn listing_holds_a_result_whose_sealed_finish_differs() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21015);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let result = f.run(&mut custody, StepKind::Replay, "diverged", 1);
@@ -764,7 +774,9 @@ fn listing_holds_a_result_whose_sealed_finish_differs() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn report_classifies_triage_steps_as_reconciliation_does() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21023);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let project =
@@ -905,7 +917,9 @@ fn report_classifies_triage_steps_as_reconciliation_does() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn listing_holds_a_pending_step_whose_token_names_another_finding() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21016);
     let mut custody = f.host.custody(Duration::from_secs(1));
     f.run(&mut custody, StepKind::Replay, "diverged", 1);
@@ -936,7 +950,9 @@ fn listing_holds_a_pending_step_whose_token_names_another_finding() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn listing_binds_every_step_as_selection_does() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21018);
     let mut custody = f.host.custody(Duration::from_secs(1));
     f.run(&mut custody, StepKind::Replay, "diverged", 1);
@@ -986,7 +1002,9 @@ fn listing_binds_every_step_as_selection_does() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn late_ancestor_misfit_stops_running_trees_before_rejecting_admission() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21017);
     let backlog = f.additional_finding(2);
     fs::write(f.host.case.root.join("stall"), b"1").unwrap();
@@ -1053,7 +1071,9 @@ fn late_ancestor_misfit_stops_running_trees_before_rejecting_admission() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn archive_drift_and_another_build_refuse_before_step_or_spawn() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21003);
     let mut custody = f.host.custody(Duration::from_secs(1));
     fs::set_permissions(
@@ -1094,7 +1114,9 @@ fn archive_drift_and_another_build_refuse_before_step_or_spawn() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn lost_started_step_and_exit_five_keep_dependencies_and_clear_status() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21004);
     let mut custody = f.host.custody(Duration::from_secs(1));
     fs::write(f.host.case.root.join("stall"), b"1").unwrap();
@@ -1140,7 +1162,9 @@ fn lost_started_step_and_exit_five_keep_dependencies_and_clear_status() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn started_seam_loss_reconciles_and_two_unchanged_steps_stall() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21005);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let script = Script {
@@ -1203,7 +1227,9 @@ fn started_seam_loss_reconciles_and_two_unchanged_steps_stall() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn dispatch_replays_findings_on_reserved_capacity_and_serializes_explicit_steps() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21006);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let launch = f.launch(StepKind::Replay, "reproduced", 1);
@@ -1298,7 +1324,9 @@ fn dispatch_replays_findings_on_reserved_capacity_and_serializes_explicit_steps(
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn backlog_hold_stops_ordinary_starts_and_triage_still_replays_the_finding() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21024);
     let queued = f.additional_job(2);
     // One failure pin without a resolved disposition fills `backlog = 1`,
@@ -1373,7 +1401,9 @@ fn backlog_hold_stops_ordinary_starts_and_triage_still_replays_the_finding() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn reduction_rejects_another_identity_and_reserve_exhaustion_starts_nothing() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21007);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let result = f.run(&mut custody, StepKind::Reduce, "different", 1);
@@ -1423,7 +1453,9 @@ fn reduction_rejects_another_identity_and_reserve_exhaustion_starts_nothing() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn insufficient_rerun_settles_and_incomplete_identity_skips_reduction() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for index in 0..2 {
         let mut f = Fixture::new(21008 + index);
         if index == 0 {
@@ -1501,7 +1533,9 @@ fn insufficient_rerun_settles_and_incomplete_identity_skips_reduction() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn divergent_reduction_retries_once_then_stalls_until_limits_change() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(21010);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let build = Digest::parse(f.finding.admission.job().experiment().pins.build.as_str()).unwrap();
@@ -1602,7 +1636,9 @@ fn divergent_reduction_retries_once_then_stalls_until_limits_change() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn watchdog_after_started_record_keeps_dependencies_and_clears_replay_status() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(21011);
     let mut limits = f.config.config().clone();
     limits.insert(text("wall").unwrap(), 1);
@@ -1657,7 +1693,9 @@ fn watchdog_after_started_record_keeps_dependencies_and_clears_replay_status() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn alternate_build_refuses_before_mint_and_storage_pause_preserves_dispatch() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21012);
     let alternate = f.host.case.root.join("alternate");
     fs::create_dir(&alternate).unwrap();
@@ -1786,7 +1824,9 @@ fn alternate_build_refuses_before_mint_and_storage_pause_preserves_dispatch() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn missing_input_commit_resumes_and_unrecorded_mint_holds_only_its_finding() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for index in 0..2 {
         let f = Fixture::new(21013 + index);
         let mut custody = f.host.custody(Duration::from_secs(1));
@@ -1872,7 +1912,9 @@ fn missing_input_commit_resumes_and_unrecorded_mint_holds_only_its_finding() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn every_start_sync_cut_reconciles_or_scopes_the_uncommitted_mint() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21100);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let launch = f.launch(StepKind::Replay, "reproduced", 1);
@@ -2026,7 +2068,9 @@ fn every_start_sync_cut_reconciles_or_scopes_the_uncommitted_mint() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn custody_reconcile_failure_with_live_intent_holds_globally() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21300);
     let mut custody = f.host.custody(Duration::from_secs(1));
     fs::write(f.host.case.root.join("stall"), b"1").unwrap();
@@ -2096,7 +2140,9 @@ fn custody_reconcile_failure_with_live_intent_holds_globally() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn quiescent_step_with_a_differing_stored_class_holds_only_its_finding() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(24100);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let (started, running) = start(
@@ -2222,7 +2268,9 @@ impl Fixture {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn selection_ranks_metadata_and_hashes_only_reached_findings() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(21301);
     let second = f.additional_finding(2);
     let third = f.additional_finding(3);
@@ -2332,7 +2380,9 @@ fn selection_ranks_metadata_and_hashes_only_reached_findings() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn malformed_unlaunched_step_skips_only_its_finding_and_healthy_steps_run() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(21302);
     let healthy = f.additional_finding(2);
     let held = f.id.clone();
@@ -2457,7 +2507,9 @@ fn stopped_execution_table_requires_interrupted_triage_without_status() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn reduction_finish_sync_cuts_preserve_candidate_inputs_or_interrupted_roots() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21400);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let (step_value, running) = start(
@@ -2629,7 +2681,9 @@ fn reduction_finish_sync_cuts_preserve_candidate_inputs_or_interrupted_roots() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn explicit_and_dispatch_drains_keep_minted_steps_interrupted() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for index in 0..6 {
         let f = Fixture::new(21600 + index);
         let mut custody = f.host.custody(Duration::from_secs(1));
@@ -2753,7 +2807,9 @@ fn explicit_and_dispatch_drains_keep_minted_steps_interrupted() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn triage_census_bound_is_a_global_hold_before_mint_and_spawn() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21700);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let census = crate::campaign::census::Census::count(&f.store).unwrap();
@@ -2824,7 +2880,9 @@ fn triage_census_bound_is_a_global_hold_before_mint_and_spawn() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn explicit_replay_without_bundle_refuses_without_spawn_mint_or_mutation() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(21800);
     f.finding.artifact.as_mut().unwrap().bundle = None;
     f.finding.finished.bound.as_mut().unwrap().bundle = None;
@@ -2860,7 +2918,9 @@ fn explicit_replay_without_bundle_refuses_without_spawn_mint_or_mutation() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn explicit_ancestor_limit_refuses_without_spawn_mint_or_mutation() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(21801);
     let mut settings = f.config.config().clone();
     settings.insert(text("tree_memory").unwrap(), 2 << 30);
@@ -2963,7 +3023,9 @@ fn steps_listings_past_the_scan_bound_name_the_steps_directory() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn custody_and_publish_checks_name_a_steps_directory_past_the_scan_bound() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21750);
     let custody = f.host.custody(Duration::from_secs(1));
     mint_pending_step(&f, 1);
@@ -3324,7 +3386,9 @@ fn changed_artifact_step_with(
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn passing_rerun_on_another_archive_is_misbound_not_unreproduced() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21014);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let result =
@@ -3343,7 +3407,9 @@ fn passing_rerun_on_another_archive_is_misbound_not_unreproduced() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn unreducible_requires_the_reproduced_baseline() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21019);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let plain = changed_artifact_step(&f, &mut custody, StepKind::Reduce, 1, |artifact| {
@@ -3463,7 +3529,9 @@ fn fixture_divergence() -> Difference {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn reduced_panic_requires_the_candidate_panic_line() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(21021);
     f.finding.kind = FindingKind::Panic;
     f.finding.finished.class = Class::EngineFailure;
@@ -3534,7 +3602,9 @@ fn reduced_panic_requires_the_candidate_panic_line() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn damaged_evidence_of_a_completed_step_skips_only_its_finding() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21022);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let result = f.run(&mut custody, StepKind::Replay, "diverged", 1);
@@ -3583,7 +3653,9 @@ fn damaged_evidence_of_a_completed_step_skips_only_its_finding() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn divergent_reduced_claim_is_diverged_without_a_candidate() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21020);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let reduced = changed_artifact_step(&f, &mut custody, StepKind::Reduce, 1, |artifact| {
@@ -3604,7 +3676,9 @@ fn divergent_reduced_claim_is_diverged_without_a_candidate() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn triage_failure_identity_and_output_limit_controls() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for (index, case) in [
         "abort-replay",
         "abort-replay-fresh",
@@ -4038,7 +4112,9 @@ fn triage_failure_identity_and_output_limit_controls() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn malformed_original_panic_is_insufficient_evidence_and_remains_reconcilable() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(21920);
     f.finding.kind = FindingKind::Panic;
     f.finding.finished.class = Class::EngineFailure;
@@ -4129,7 +4205,9 @@ fn mint_pending_step(f: &Fixture, number: u64) {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn recovery_sync_faults_recover_twice_to_the_same_interrupted_step() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(21930);
     mint_pending_step(&f, 1);
     let mut custody = f.host.custody(Duration::from_secs(1));
@@ -4187,7 +4265,9 @@ fn recovery_sync_faults_recover_twice_to_the_same_interrupted_step() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn free_ordinary_slot_starts_during_triage_and_capture_waits_for_drain() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(22100);
     f.additional_finding(2);
     fs::write(f.host.case.root.join("stall"), b"1").unwrap();
@@ -4228,7 +4308,9 @@ fn free_ordinary_slot_starts_during_triage_and_capture_waits_for_drain() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn waiting_capture_pauses_triage_admission_until_the_running_set_drains() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(22101);
     let backlog = f.additional_finding(2);
     let ordinary_job = f.additional_job(3);
@@ -4286,7 +4368,9 @@ fn waiting_capture_pauses_triage_admission_until_the_running_set_drains() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn reduction_binds_the_verified_manifest_and_refuses_a_changed_candidate_before_result() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for changed in [false, true] {
         let f = Fixture::new(23100 + usize::from(changed));
         let mut custody = f.host.custody(Duration::from_secs(1));
@@ -4400,7 +4484,9 @@ fn triage_dispatch(
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn lowered_ancestor_limit_at_triage_admission_drains_running_steps() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = stalling_reserve_pair(22300);
     fs::write(f.host.root.join("memory.max"), (128u64 << 20).to_string()).unwrap();
     let mut custody = f.host.custody(Duration::from_secs(1));
@@ -4438,7 +4524,9 @@ fn lowered_ancestor_limit_at_triage_admission_drains_running_steps() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn triage_admission_kills_a_live_step_past_its_watchdog_before_the_next_go() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = stalling_reserve_pair(22310);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let order = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -4496,7 +4584,9 @@ fn retained_input_lengths(f: &Fixture) -> Vec<u64> {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn recovery_staging_holds_at_the_census_threshold() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let dimensions = ["artifact_bytes", "artifact_inodes", "disk", "disk_inodes"];
     for (index, dimension) in dimensions.into_iter().enumerate() {
         for headroom in [0, 1] {
@@ -4610,7 +4700,9 @@ fn recovery_staging_holds_at_the_census_threshold() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_later_global_step_error_holds_the_reconcile_pass() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(23320);
     mint_pending_step(&f, 1);
     let steps = history::root(&f.store, &f.id).unwrap().unwrap();
@@ -4659,7 +4751,9 @@ fn a_later_global_step_error_holds_the_reconcile_pass() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_failed_recovery_census_is_counted_once_per_pass() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(23330);
     let other = f.additional_finding(2);
     mint_pending_step(&f, 1);
@@ -4711,7 +4805,9 @@ fn a_failed_recovery_census_is_counted_once_per_pass() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn two_recovery_steps_reuse_one_census() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(23331);
     let other = f.additional_finding(2);
     let first_id = f.id.clone();
@@ -4763,7 +4859,9 @@ fn two_recovery_steps_reuse_one_census() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn triage_admission_checks_each_charged_threshold() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for (index, dimension) in ["artifact_bytes", "artifact_inodes"]
         .into_iter()
         .enumerate()
@@ -4832,7 +4930,9 @@ fn triage_admission_checks_each_charged_threshold() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn explicit_triage_preserves_a_history_at_its_listing_bound() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(23342);
     let mut custody = f.host.custody(Duration::from_secs(1));
     let bound = 6;
@@ -4873,7 +4973,9 @@ fn explicit_triage_preserves_a_history_at_its_listing_bound() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn finding_local_refusals_leave_the_census_empty() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(23343);
     mint_pending_step(&f, 1);
     let steps = history::root(&f.store, &f.id).unwrap().unwrap();
@@ -4930,7 +5032,9 @@ fn finding_local_refusals_leave_the_census_empty() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_staging_hold_allows_later_committed_steps_to_conclude() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(23344);
     let other = f.additional_finding(2);
     let mut findings = [f.finding.clone(), other];
@@ -4996,7 +5100,9 @@ fn recovery_file_size_refusal_precedes_the_census() {
         );
         return;
     }
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(23345);
     mint_pending_step(&f, 1);
     let steps = history::root(&f.store, &f.id).unwrap().unwrap();
@@ -5032,7 +5138,9 @@ fn recovery_file_size_refusal_precedes_the_census() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn recovery_hands_its_census_and_settlement_deltas_to_dispatch() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let f = Fixture::new(23346);
     mint_pending_step(&f, 1);
     let launch = f.launch(StepKind::Replay, "reproduced", 2);
@@ -5108,7 +5216,9 @@ fn recovery_hands_its_census_and_settlement_deltas_to_dispatch() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn triage_collects_until_storage_clears_after_ordinary_max_attempts() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let cap = crate::campaign::dispatch::PASS_DELETIONS;
     let mut stop_cut = None;
     for (index, (probes, variant)) in [
@@ -5293,7 +5403,9 @@ fn triage_collects_until_storage_clears_after_ordinary_max_attempts() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_artifact_exhaustion_hold_at_a_job_start_starts_no_triage_step() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     for (index, max_attempts) in [None, Some(0)].into_iter().enumerate() {
         let mut f = Fixture::new(24420 + index);
         f.additional_job(2);
@@ -5345,7 +5457,9 @@ fn an_artifact_exhaustion_hold_at_a_job_start_starts_no_triage_step() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn backlog_held_triage_collects_successive_passes_before_replay() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(24410);
     let queued = f.additional_job(2);
     let job = f.finding.admission.job().clone();
@@ -5440,7 +5554,9 @@ fn backlog_held_triage_collects_successive_passes_before_replay() {
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn sampled_triage_diagnostics_keep_the_complete_skip_set() {
-    let _processes = processes();
+    if !processes() {
+        return;
+    }
     let mut f = Fixture::new(24411);
     for run in 2..=33 {
         f.additional_finding(run);
