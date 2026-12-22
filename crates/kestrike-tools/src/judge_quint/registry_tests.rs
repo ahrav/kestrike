@@ -607,7 +607,7 @@ const CITED: [(&str, &str, &str); 6] = [
     ),
 ];
 
-fn unrecorded_citations<'v>(obligations: &'v Value) -> Vec<(&'v str, &'v str, &'v str)> {
+fn unrecorded_citations(obligations: &Value) -> Vec<(&str, &str, &str)> {
     let born = crate::quint_check::names_tests::born();
     let runner = crate::quint_check::DISPATCH.cases(&top().join("quint"));
     let runner = runner.expect("the runner lists its cases");
@@ -641,7 +641,12 @@ fn unrecorded_citations<'v>(obligations: &'v Value) -> Vec<(&'v str, &'v str, &'
 #[test]
 fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_its_violation() {
     let obligations = tree_json("verification/obligations.json");
-    assert_eq!(unrecorded_citations(&obligations), CITED);
+    fn sorted<T: Ord>(mut cited: Vec<T>) -> Vec<T> {
+        cited.sort_unstable();
+        cited
+    }
+    let stated = sorted(CITED.to_vec());
+    assert_eq!(sorted(unrecorded_citations(&obligations)), stated);
     let edited = |edit: &dyn Fn(&mut Vec<Value>, usize, usize)| {
         let mut planted = obligations.clone();
         let Value::Object(document) = &mut planted else {
@@ -679,7 +684,8 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         held.retain(|control| !cites(control));
         placed(&mut records[mint], held);
     });
-    assert_eq!(unrecorded_citations(&lost), CITED[..5]);
+    let fewer = sorted(CITED[..5].to_vec());
+    assert_eq!(sorted(unrecorded_citations(&lost)), fewer);
     let repeated = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);
         let again = held.iter().find(|control| cites(control)).cloned();
@@ -696,9 +702,16 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         held.push(moved);
         placed(&mut records[starting], held);
     });
-    let moved = unrecorded_citations(&exchanged);
+    let moved = sorted(unrecorded_citations(&exchanged));
     assert_eq!(moved.len(), 6);
-    assert_ne!(moved, CITED);
+    assert_ne!(moved, stated);
+    let swapped = edited(&|records, starting, _| {
+        let mut held = controls(&mut records[starting]);
+        held.reverse();
+        placed(&mut records[starting], held);
+    });
+    assert_ne!(unrecorded_citations(&swapped), CITED);
+    assert_eq!(sorted(unrecorded_citations(&swapped)), stated);
 }
 
 #[test]
