@@ -6517,6 +6517,7 @@
             "storage::word::tests::the_layout_is_pinned",
             "storage::write_hold_tests::a_hold_that_would_take_the_largest_record_s_room_above_the_clean_reserve_returns_its_extent",
             "storage::write_hold_tests::a_hold_that_would_take_the_placeable_units_below_the_watermark_returns_its_extent",
+            "storage::write_hold_tests::a_refused_submit_fails_the_fill_and_frees_its_extent_for_the_next_fill",
             "storage::write_hold_tests::each_write_terminal_holds_or_returns_its_fill_s_extent",
             "storage::write_hold_tests::negative_control_a_full_hold_set_gives_the_failed_fill_s_extent_to_the_next_fill",
             "storage::write_hold_tests::seventeen_failed_fills_hold_to_the_cap_and_return_the_rest",

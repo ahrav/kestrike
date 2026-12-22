@@ -1,6 +1,6 @@
 use super::budget::WorkBudget;
 use super::device::sim::{Fault, QuiesceMode, Unwind};
-use super::device::{DeviceStatus, IO_UNIT};
+use super::device::{DeviceStatus, IO_UNIT, RefusalReason, SubmitRefusal};
 use super::extent::{HOLD_LIMIT, hold_unit_limit};
 use super::owner::Storage;
 use super::owner_fixture::{fill_holds, held_units, largest_charge, write_holds, write_tokens};
@@ -20,6 +20,12 @@ enum End {
 }
 
 const EIO: DeviceStatus = DeviceStatus::Kernel(-5);
+
+/// `REFUSED` models a permanent `InvalidRange` refusal for the submitted command.
+const REFUSED: SubmitRefusal = SubmitRefusal {
+    reason: RefusalReason::InvalidRange,
+    code: None,
+};
 
 fn free_units(storage: &Storage<TestPlatform>) -> u64 {
     let ledger = (storage.pool_report()).and_then(|report| report.ledger);
@@ -174,6 +180,111 @@ fn negative_control_a_full_hold_set_gives_the_failed_fill_s_extent_to_the_next_f
         );
         next.abort();
     }
+}
+
+fn freed_for_the_next_fill(
+    storage: &Storage<TestPlatform>,
+    (free, body): (u64, usize),
+    extents: &[(u64, u64)],
+    case: &str,
+) {
+    let mut budget = WorkBudget::new(1 << 12);
+    let _ = storage.service(&mut budget).expect("service runs");
+    super::attempt_tests::service(storage);
+    assert_eq!(write_holds(storage), (Vec::new(), 0), "{case}");
+    assert_eq!(free_units(storage), free, "{case}");
+    let mut next = Vec::new();
+    for (n, extent) in extents.iter().enumerate() {
+        let fill = reserve(storage, &key(8 + n as u8), 0, body).expect("premise: the reservation");
+        let (start, len) = held_units(storage, fill.id());
+        assert_eq!(
+            (start, u64::from(len)),
+            *extent,
+            "{case}: the next fill of the failed fill's size takes its extent"
+        );
+        next.push(fill);
+    }
+    for fill in next {
+        fill.abort();
+    }
+}
+
+/// The device refuses the command at submission, so service returns the aborted fill's extent to the free set.
+/// At `write_join` 0, the device refuses the fill's first command or accepts the first and refuses the second.
+/// At 16,384 the device refuses one run of two fills, and the refusal fails both fills.
+#[test]
+fn a_refused_submit_fails_the_fill_and_frees_its_extent_for_the_next_fill() {
+    let body = 2 * BUFFER as usize + 1000;
+    for accepted in [0, 1] {
+        let case = format!("a write refused behind {accepted} accepted");
+        let storage = wide_over(2, 8, 256);
+        let buffers = arena_with(4, 9);
+        let mut dev = Device::new(&storage, &buffers);
+        let free = free_units(&storage);
+        let mut fill = reserve(&storage, &key(1), 0, body).expect("premise: the reservation");
+        let (start, len) = held_units(&storage, fill.id());
+        let payload = bytes(body, 1);
+        let mut taken = 0;
+        while write_tokens(&dev.control).len() < accepted {
+            let piece = &payload[taken..taken + 1024];
+            taken += (fill.receive(&mut dev.volume, piece, &mut ample_io())).expect("premise");
+        }
+        dev.control.refuse_next(REFUSED);
+        let rest = fill.receive(&mut dev.volume, &payload[taken..], &mut ample_io());
+        assert!(
+            rest.is_ok() && fill.submit_refused() && !fill.is_ready(&dev.volume),
+            "{case}: premise: the device refused the fill's next command: {rest:?}"
+        );
+        assert_eq!(
+            write_tokens(&dev.control).len(),
+            accepted,
+            "{case}: premise"
+        );
+        settle(&mut dev.volume, &dev.control);
+        fill.abort();
+        let extents = [(start, u64::from(len))];
+        freed_for_the_next_fill(&storage, (free, body), &extents, &case);
+    }
+    let mut config = wide_config(8, 256);
+    config.volume.write_join = 16_384;
+    let storage = wide_from(2, &config);
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::new(&storage, &buffers);
+    let free = free_units(&storage);
+    let mut fills = Vec::new();
+    for n in 1..=2 {
+        let mut fill = reserve(&storage, &key(n), 0, 100).expect("premise: the reservation");
+        let (start, len) = held_units(&storage, fill.id());
+        let taken = fill.receive(&mut dev.volume, &bytes(100, u64::from(n)), &mut ample_io());
+        assert_eq!(taken, Ok(100), "premise: fill {n} joins the run");
+        fills.push((fill, (start, u64::from(len))));
+    }
+    let refused = dev.volume.report().writes_refused;
+    dev.control.refuse_next(REFUSED);
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (
+            write_tokens(&dev.control).len(),
+            dev.volume.report().writes_refused - refused
+        ),
+        (0, 1),
+        "premise: the device refused the one command of both fills and wrote nothing"
+    );
+    let mut extents = Vec::new();
+    for (fill, extent) in fills {
+        assert!(
+            fill.flush_refusal(&dev.volume).is_some() && fill.terminal_failed(&dev.volume),
+            "premise: the refused run failed the fill and set its set's failure flag"
+        );
+        fill.abort();
+        extents.push(extent);
+    }
+    freed_for_the_next_fill(
+        &storage,
+        (free, 100),
+        &extents,
+        "a refused run of two fills",
+    );
 }
 
 #[test]
