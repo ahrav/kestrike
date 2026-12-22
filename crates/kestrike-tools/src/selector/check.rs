@@ -1227,8 +1227,6 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         unit("storage"),
         "witnesses of storage_unit",
     );
-    // When the entry requires `cell_unit`, its `modules` list holds the `CELL_UNIT` module paths in
-    // order: `batch`, `cell`, then `gated`.
     if at(declared, &["asan", "required", "cell_unit"]).is_some() {
         let trees: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
         expect(

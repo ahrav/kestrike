@@ -6852,18 +6852,31 @@ fn a_plant_whose_proof_cell_unit_builds_names_that_target() {
     );
 }
 
+fn name_cell_unit(inventory: &mut Value, modules: &[&str]) {
+    let named = |target: &Value| matches!(target, Value::String(name) if *name == "cell_unit");
+    let targets = ["asan", "targets"];
+    if !matches!(at_mut(inventory, &targets), Value::Array(held) if held.iter().any(named)) {
+        push_name(inventory, &targets, "cell_unit");
+    }
+    let storage = at_mut(inventory, &["asan", "required", "storage_unit"]).clone();
+    match at_mut(inventory, &["asan", "required"]) {
+        Value::Object(required) if required.get("cell_unit").is_none() => {
+            required.insert("cell_unit", storage);
+        }
+        Value::Object(_) => {}
+        other => panic!("{other:?} is no object"),
+    }
+    let held = ["asan", "required", "cell_unit", "modules"];
+    *at_mut(inventory, &held) = super::strings_value(modules);
+}
+
 #[test]
 fn an_asan_entry_whose_targets_differ_from_the_sanitized_unit_test_targets_is_a_problem() {
     const PAST: &str = "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets less cell_unit";
     let scratch = Top::new();
     assert_eq!(rule(&scratch, super::asan_entry), [""; 0]);
     scratch.edit("scripts/test-inventory.json", |inventory| {
-        push_name(inventory, &["asan", "targets"], "cell_unit");
-        let witness = at_mut(inventory, &["asan", "required", "storage_unit"]).clone();
-        match at_mut(inventory, &["asan", "required"]) {
-            Value::Object(required) => required.insert("cell_unit", witness),
-            other => panic!("{other:?} is no object"),
-        };
+        name_cell_unit(inventory, &["storage"]);
     });
     let found = rule(&scratch, super::asan_entry);
     assert!(found.iter().any(|problem| problem == PAST), "{found:?}");
@@ -6878,43 +6891,35 @@ fn an_asan_entry_whose_targets_differ_from_the_sanitized_unit_test_targets_is_a_
     assert_eq!(rule(&scratch, super::asan_entry), [PAST]);
 }
 
-/// `asan_entry` accepts the committed inventory. For `cell_unit`, the three-tree diagnostics form
-/// the comparison baseline. With any pair of trees or their parent module alone, `refusal` is the
-/// only new diagnostic.
+/// For `cell_unit`, the three-tree diagnostics form the comparison baseline. Each other list adds
+/// `refusal` as its only new diagnostic.
 #[test]
 fn an_asan_entry_that_names_cell_unit_with_other_modules_than_the_target_s_three_trees_is_a_problem()
  {
     const TREES: [&str; 3] = [BATCH_MODULE, CELL_MODULE, GATED_MODULE];
+    const ABOVE: &str = "storage::device::spdk::hardware_tests";
     let refusal = format!(
         "the asan entry's modules of cell_unit are other than ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}']"
     );
     let problems_with = |modules: &[&str]| {
         let scratch = Top::new();
         scratch.edit("scripts/test-inventory.json", |inventory| {
-            push_name(inventory, &["asan", "targets"], "cell_unit");
-            let mut witness = at_mut(inventory, &["asan", "required", "storage_unit"]).clone();
-            *at_mut(&mut witness, &["modules"]) = Value::Array(
-                modules
-                    .iter()
-                    .map(|module| Value::String(Text::from(*module)))
-                    .collect(),
-            );
-            match at_mut(inventory, &["asan", "required"]) {
-                Value::Object(required) => required.insert("cell_unit", witness),
-                other => panic!("{other:?} is no object"),
-            };
+            name_cell_unit(inventory, modules);
         });
         rule(&scratch, super::asan_entry)
     };
-    assert_eq!(rule(&Top::new(), super::asan_entry), [""; 0]);
     let whole = problems_with(&TREES);
     assert!(!whole.contains(&refusal), "{whole:?}");
     let mut rows: Vec<Vec<&str>> = TREES
         .iter()
         .map(|left_out| TREES.into_iter().filter(|tree| tree != left_out).collect())
         .collect();
-    rows.push(vec!["storage::device::spdk::hardware_tests"]);
-    rows.push(vec![CELL_MODULE, BATCH_MODULE, GATED_MODULE]);
+    rows.extend([
+        vec![ABOVE],
+        vec![ABOVE, BATCH_MODULE, CELL_MODULE],
+        vec![BATCH_MODULE, CELL_MODULE, GATED_MODULE, ABOVE],
+        vec![CELL_MODULE, BATCH_MODULE, GATED_MODULE],
+    ]);
     for modules in rows {
         let found = problems_with(&modules);
         let added: Vec<&String> = found
