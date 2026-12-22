@@ -18,7 +18,9 @@
 //! - A slot holds a reading and a verdict. The reading is what the snapshot
 //!   holds for the supply, on every kind; a snapshot that does not decode
 //!   reads [`Observation::Undecodable`] with its [`IdentifyMalformed`], and
-//!   S4 reads nothing at attach.
+//!   S4 reads [`LossReading::LabelAtOpen`] where its mechanism is
+//!   [`Mechanism::LabelAtOpen`] on a single-reach identity, and
+//!   [`LossReading::NothingAtAttach`] otherwise.
 //! - The verdict is the judgment of the one mechanism [`mechanism`] gives
 //!   the kind for the supply, subject to the sealed rule when the supply is S2
 //!   and the kind is `nvme` or `hdd`. A kind with none reads
@@ -41,8 +43,7 @@
 //!   selects it through `assume_label`. By default, S4 reads
 //!   [`SupplyRefusal::NoMechanism`], so the driver's attach of a
 //!   single-reach kind ends unsupplied before Get Features and the I/O
-//!   queue. Under [`assume_label`] S1 and S2 read the verdicts their
-//!   mechanisms judge.
+//!   queue.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
