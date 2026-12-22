@@ -396,9 +396,11 @@ fn lines(scratch: &Path, record: Option<&Path>) -> Command {
 /// for byte the lines of the same words under the test process's own limit, whose standard error holds the
 /// twelve notes; the notes' file keeps its length. Both children run with SIGXFSZ unblocked at its default
 /// action, and the case fails and names the signal where one ends a run, as SIGXFSZ does at the first note
-/// where the tool's entry leaves it at its default action.
+/// where the tool's entry leaves it at its default action. The case first holds the test process's own soft
+/// file size limit to `FULL` bytes or more, the length it gives the notes' file itself.
 #[test]
 fn notes_past_the_file_size_limit_are_passed_over_and_the_seven_lines_are_written() {
+    soft_file_size_at_least(FULL);
     let scratch = planted();
     let mut control = lines(&scratch.0, None);
     started(&mut control, libc::SIG_DFL, None);
