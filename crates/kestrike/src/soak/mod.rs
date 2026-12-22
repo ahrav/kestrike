@@ -32,6 +32,7 @@ mod acceptance;
 #[cfg(test)]
 mod acceptance_tests;
 mod bound;
+mod inputs;
 mod monitor;
 mod open;
 mod output;
@@ -61,10 +62,8 @@ pub use acceptance::{
 #[cfg(test)]
 pub(crate) use bound::complain_within;
 pub(crate) use bound::current_cpu;
-pub use bound::{
-    BoundConfig, InForce, Misspelled, SMOKE_BOUND, allows_no_iommu, complain, environment_refusal,
-    misspelled, names_mappings, soak_bound,
-};
+pub use bound::{BoundConfig, SMOKE_BOUND, complain, names_mappings, soak_bound, startup_notice};
+pub use inputs::{Given, InForce, environment_refusal, no_iommu};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 #[cfg(test)]
@@ -72,6 +71,7 @@ pub(crate) use scripted::{FAULT, Fault};
 #[cfg(test)]
 pub(crate) use store::{gated_client, recorded_tenure_authority, tenancy, tenure_authority};
 
+pub use receipt::Receipt;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
 pub use store::{Locked, STORE_DIR};

@@ -1,30 +1,34 @@
 //! ```text
 //! KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> \
-//!     KESTRIKE_N_REG=<registrants, 1 to 32766> KESTRIKE_N_RESV=2 \
+//!     KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for an ebs volume> KESTRIKE_N_RESV=2 \
 //!     KESTRIKE_T_REPORT=<microseconds, 1 or more> KESTRIKE_T_PA=<microseconds, 1 or more> \
-//!     KESTRIKE_N_RETRY=<count, 1 or more> KESTRIKE_SERVING_WINDOW_US=<microseconds> \
+//!     KESTRIKE_N_RETRY=<count, 1 to 4294967295> KESTRIKE_SERVING_WINDOW_US=<microseconds> \
 //!     KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> \
 //!     [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<n; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] \
 //!     kestrike-soak
 //! ```
 //!
-//! `kestrike-soak` requires these eight inputs:
+//! The soak run requires these eight inputs:
 //!
 //! - `KESTRIKE_N_REG`: a count of registrants from 1 to 32,766, so the Extended Report of `64 + 64 * (N_REG + 1)`
-//!   bytes fits one 2 MiB page. A Report is conclusive for a volume record's pairs when `N_REG >= 8`.
+//!   bytes fits one 2 MiB page. A Report is conclusive for a volume record's pairs when `N_REG >= 8`. The attach of an
+//!   `ebs` volume also refuses a Report larger than the device's largest transfer. That transfer is at most 262,144
+//!   bytes, the Report of 4,094 registrants.
 //! - `KESTRIKE_N_RESV`: a count of reservation commands, exactly 2.
 //! - `KESTRIKE_T_REPORT`: the Report's deadline, 1 or more microseconds.
 //! - `KESTRIKE_T_PA`: the deadline of a Register or an Acquire, 1 or more microseconds, counted from the serving
 //!   clock's reading ahead of the command's submit. A missing or falling reading defers the step to a later tick.
-//! - `KESTRIKE_N_RETRY`: the serving retry bound, at least 1.
+//! - `KESTRIKE_N_RETRY`: the `N_retry` count of the serving bounds, from 1 to 4,294,967,295. The soak validates and
+//!   stores the count; its value changes no retry of this binary.
 //! - `KESTRIKE_REPORT_PERIOD_US`: the period between Report submissions, 1 or more microseconds.
 //! - `KESTRIKE_CLOCK_ERROR_US`: the serving clock's error bound, 0 or more microseconds.
 //! - `KESTRIKE_SERVING_WINDOW_US`: the serving window after a Report's submission, in microseconds above the period
 //!   plus `T_REPORT` plus the clock error.
 //!
-//! The five timing inputs use microseconds of `BootClock` (`CLOCK_BOOTTIME`), which counts suspended time and never
-//! steps back. For a missing or out-of-bounds input, `kestrike-soak` exits with status 2 and reports the input and
-//! its bound. Starting values from the gated owner case (`limits` and its `Bounds::new` in
+//! The five timing inputs are 64-bit counts of microseconds of `BootClock` (`CLOCK_BOOTTIME`), whose readings are
+//! nondecreasing and include suspended time. `kestrike-soak` exits with status 2 on a missing input, which it names,
+//! and on an input that does not parse or is out of bounds, which it names with its bound. Starting values, under
+//! which no run on a device has measured a soak pass, from the gated owner case (`limits` and its `Bounds::new` in
 //! `storage/device/spdk/hardware_tests/gated/owner.rs`): `N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000,
 //! `N_RETRY` 1, a window of 10,000,000, a period of 100,000 and a clock error of 0.
 //!
@@ -67,73 +71,69 @@
 //! unregistration, the detach and the environment finish) under a third.
 //! The mode maps one 2 MiB hugepage on NUMA node 0 for its DMA arena, which holds its two reservation buffers of 4 KiB.
 
-use std::env::VarError;
-use std::io::Write as _;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use kestrike::failover::records::Reach;
 use kestrike::soak::{
-    BoundConfig, InForce, Locked, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, complain,
-    device_acceptance, environment_refusal, exit_status, names_mappings, selected, soak_bound,
+    BoundConfig, Given, InForce, SMOKE, SMOKE_BOUND, SoakConfig, SoakFailure, complain,
+    device_acceptance, environment_refusal, exit_status, limits_as_errors, names_mappings,
+    no_iommu, selected, soak_bound, startup_notice,
 };
 
-const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> KESTRIKE_N_REG=<registrants, 1 to 32766> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 or more> KESTRIKE_SERVING_WINDOW_US=<microseconds above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak";
+const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for an ebs volume> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> KESTRIKE_SERVING_WINDOW_US=<microseconds above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak";
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
 
-fn number(value: Result<String, VarError>, default: u64) -> Option<u64> {
-    match value {
-        Ok(text) => text.parse().ok(),
-        Err(VarError::NotPresent) => Some(default),
-        Err(VarError::NotUnicode(_)) => None,
-    }
+fn number(value: Option<OsString>, default: u64) -> Option<Given<u64>> {
+    let value = match value {
+        None => {
+            return Some(Given {
+                value: default,
+                given: false,
+            });
+        }
+        Some(text) => text.to_str()?.parse().ok()?,
+    };
+    Some(Given { value, given: true })
 }
 
-fn run_configs(
-    read: impl Fn(&'static str) -> Result<String, VarError>,
-) -> Option<(SoakConfig, BoundConfig)> {
-    let seconds = number(read("KESTRIKE_SOAK_SECONDS"), 60).filter(|&seconds| seconds > 0)?;
-    let seed = number(read("KESTRIKE_SOAK_SEED"), 1)?;
-    let allow_no_iommu = allows_no_iommu(read("KESTRIKE_ALLOW_NO_IOMMU"));
-    Some(configs(seconds, seed, allow_no_iommu))
-}
-
-fn allow_no_iommu() -> bool {
-    allows_no_iommu(std::env::var("KESTRIKE_ALLOW_NO_IOMMU"))
-}
-
-fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
+fn acceptance(selector: &OsStr) -> u8 {
     let mappings = std::env::var_os("KESTRIKE_MAPPINGS")
         .filter(|mappings| selector == "1" && names_mappings(Path::new(mappings)));
     let Some(mappings) = mappings else {
         complain(ACCEPTANCE_USAGE);
-        return ExitCode::from(2);
+        return 2;
     };
-    let (status, error) = exit_status(device_acceptance(mappings.as_ref(), allow_no_iommu()));
+    let allow_no_iommu = no_iommu(std::env::var_os("KESTRIKE_ALLOW_NO_IOMMU").as_deref());
+    let (status, error) = exit_status(device_acceptance(mappings.as_ref(), allow_no_iommu));
     if let Some(error) = error {
         complain(error);
     }
-    ExitCode::from(status)
-}
-
-fn read(name: &'static str) -> Option<String> {
-    std::env::var(name).ok()
+    status
 }
 
 fn main() -> ExitCode {
+    ExitCode::from(status())
+}
+
+fn status() -> u8 {
+    let unset = |error: std::io::Error| {
+        complain(format_args!("kestrike-soak: SIGXFSZ: {error}"));
+        2
+    };
+    if let Err(error) = limits_as_errors() {
+        return unset(error);
+    }
     if let Some(refusal) = environment_refusal(std::env::vars_os().map(|(name, _)| name)) {
         complain(format_args!("kestrike-soak: {refusal}"));
-        return ExitCode::from(2);
+        return 2;
     }
     let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
-    match selected(selector.as_deref(), soak, acceptance) {
-        Ok(status) => status,
-        Err(error) => {
-            complain(format_args!("kestrike-soak: SIGXFSZ: {error}"));
-            ExitCode::from(2)
-        }
-    }
+    let run = || soak(std::env::var_os, ran);
+    selected(selector.as_deref(), run, acceptance).unwrap_or_else(unset)
 }
 
 fn configs(seconds: u64, seed: u64, allow_no_iommu: bool) -> (SoakConfig, BoundConfig) {
@@ -145,29 +145,51 @@ fn configs(seconds: u64, seed: u64, allow_no_iommu: bool) -> (SoakConfig, BoundC
     (SoakConfig { seed, ..SMOKE }, bound)
 }
 
-fn soak() -> ExitCode {
-    let (Some(mappings), Some(receipt_path), Some((config, bound))) = (
-        std::env::var_os("KESTRIKE_MAPPINGS"),
-        std::env::var_os("KESTRIKE_SOAK_RECEIPT"),
-        run_configs(std::env::var),
+struct Run<'r> {
+    mappings: &'r Path,
+    receipt: &'r Path,
+    config: SoakConfig,
+    bound: BoundConfig,
+    taken: InForce,
+}
+
+type Ran = Result<Option<(SoakFailure, Reach)>, String>;
+
+fn ran(run: Run<'_>) -> Ran {
+    let Run { receipt, taken, .. } = &run;
+    soak_bound(run.mappings, run.config, run.bound, |state| {
+        let file = state.open_receipt(receipt, taken.receipt_line())?;
+        startup_notice(format_args!("kestrike-soak: {taken}"));
+        Ok(file)
+    })
+}
+
+fn soak(read: impl Fn(&'static str) -> Option<OsString>, ran: impl FnOnce(Run<'_>) -> Ran) -> u8 {
+    let (Some(mappings), Some(receipt), Some(seconds), Some(seed)) = (
+        read("KESTRIKE_MAPPINGS"),
+        read("KESTRIKE_SOAK_RECEIPT"),
+        number(read("KESTRIKE_SOAK_SECONDS"), 60).filter(|seconds| seconds.value > 0),
+        number(read("KESTRIKE_SOAK_SEED"), 1),
     ) else {
         complain(USAGE);
-        return ExitCode::from(2);
+        return 2;
     };
-    if !names_mappings(Path::new(&mappings)) {
+    let mappings = Path::new(&mappings);
+    if !names_mappings(mappings) {
         complain("kestrike-soak: KESTRIKE_MAPPINGS names the state directory's `mappings` file");
-        return ExitCode::from(2);
+        return 2;
     }
-    let file = |state: &Locked<'_>| {
-        let mut file = state.open_receipt(Path::new(&receipt_path))?;
-        let taken = InForce::soak(read);
-        complain(format_args!("kestrike-soak: {taken}"));
-        writeln!(file, "{}", taken.receipt_line())
-            .map_err(|error| format!("receipt: the inputs line: {error}"))?;
-        Ok(file)
-    };
-    match soak_bound(mappings.as_ref(), config, bound, file) {
-        Ok(None) => ExitCode::SUCCESS,
+    let allow_no_iommu = no_iommu(read("KESTRIKE_ALLOW_NO_IOMMU").as_deref());
+    let (config, bound) = configs(seconds.value, seed.value, allow_no_iommu.value);
+    let stated = |name| read(name)?.into_string().ok();
+    match ran(Run {
+        mappings,
+        receipt: Path::new(&receipt),
+        config,
+        bound,
+        taken: InForce::soak(seconds, seed, allow_no_iommu, stated),
+    }) {
+        Ok(None) => 0,
         Ok(Some((failure, reach))) => {
             match failure.remedy(reach) {
                 Some(remedy) => complain(format_args!(
@@ -175,11 +197,11 @@ fn soak() -> ExitCode {
                 )),
                 None => complain(format_args!("kestrike-soak: {failure:?}")),
             }
-            ExitCode::from(1)
+            1
         }
         Err(error) => {
             complain(format_args!("kestrike-soak: {error}"));
-            ExitCode::from(2)
+            2
         }
     }
 }
@@ -214,68 +236,75 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_run_takes_its_configuration_from_the_inputs_given_and_the_defaults_its_inputs_line_prints()
-    {
-        let absent = |_: &'static str| Err(VarError::NotPresent);
-        let (config, bound) = run_configs(absent).unwrap();
-        assert_eq!(
-            (bound.run, config.seed, bound.allow_no_iommu),
-            (Duration::from_secs(60), 1, false)
-        );
-        assert_eq!(
-            InForce::soak(|_| None).to_string(),
-            "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=60 (default); KESTRIKE_SOAK_SEED=1 (default); \
-             KESTRIKE_ALLOW_NO_IOMMU=off (default)"
-        );
-        let given = |name: &'static str| match name {
-            "KESTRIKE_SOAK_SECONDS" => Ok("7".to_owned()),
-            "KESTRIKE_SOAK_SEED" => Ok("9".to_owned()),
-            "KESTRIKE_ALLOW_NO_IOMMU" => Ok("1".to_owned()),
-            _ => Err(VarError::NotPresent),
+    fn asked(
+        given: &[(&'static str, &str)],
+        outcome: Ran,
+    ) -> (u8, Option<(Duration, u64, bool, String)>) {
+        let mut handed = None;
+        let read = |name: &'static str| match name {
+            "KESTRIKE_MAPPINGS" => Some("state/mappings".into()),
+            "KESTRIKE_SOAK_RECEIPT" => Some("receipt".into()),
+            _ => (given.iter())
+                .find(|(given, _)| *given == name)
+                .map(|(_, value)| value.into()),
         };
-        let (config, bound) = run_configs(given).unwrap();
-        assert_eq!(
-            (bound.run, config.seed, bound.allow_no_iommu),
-            (Duration::from_secs(7), 9, true)
-        );
-        assert_eq!(
-            InForce::soak(|name| given(name).ok()).to_string(),
-            "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=7 (given); KESTRIKE_SOAK_SEED=9 (given); \
-             KESTRIKE_ALLOW_NO_IOMMU=on (given)"
-        );
-        for (name, value) in [
-            ("KESTRIKE_SOAK_SECONDS", "0"),
-            ("KESTRIKE_SOAK_SECONDS", "a minute"),
-            ("KESTRIKE_SOAK_SEED", "-1"),
-        ] {
-            let refused = |asked: &'static str| match asked == name {
-                true => Ok(value.to_owned()),
-                false => given(asked),
-            };
-            assert!(run_configs(refused).is_none(), "{name}={value}");
-        }
+        let status = soak(read, |run| {
+            assert_eq!(
+                (run.mappings, run.receipt),
+                (Path::new("state/mappings"), Path::new("receipt"))
+            );
+            handed = Some((
+                run.bound.run,
+                run.config.seed,
+                run.bound.allow_no_iommu,
+                run.taken.to_string(),
+            ));
+            outcome
+        });
+        (status, handed)
     }
 
     #[test]
-    fn the_usage_line_names_every_input() {
-        for name in [
-            "KESTRIKE_MAPPINGS=",
-            "KESTRIKE_SOAK_RECEIPT=",
-            "KESTRIKE_N_REG=<registrants, 1 to 32766>",
-            "KESTRIKE_N_RESV=2",
-            "KESTRIKE_T_REPORT=<microseconds, 1 or more>",
-            "KESTRIKE_T_PA=<microseconds, 1 or more>",
-            "KESTRIKE_N_RETRY=<count, 1 or more>",
-            "KESTRIKE_SERVING_WINDOW_US=<microseconds above",
-            "KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more>",
-            "KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more>",
-            "[KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>]",
-            "[KESTRIKE_SOAK_SEED=<number; 1>]",
-            "[KESTRIKE_ALLOW_NO_IOMMU=1]",
-            "KESTRIKE_DEVICE_ACCEPTANCE=1",
+    fn a_run_is_handed_the_inputs_given_and_the_defaults_and_exits_by_its_outcome() {
+        const SECONDS: &str = "KESTRIKE_SOAK_SECONDS";
+        const SEED: &str = "KESTRIKE_SOAK_SEED";
+        let defaults = (
+            Duration::from_secs(60),
+            1,
+            false,
+            "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=60 (default); KESTRIKE_SOAK_SEED=1 (default); \
+             KESTRIKE_ALLOW_NO_IOMMU=off (default)"
+                .to_owned(),
+        );
+        assert_eq!(asked(&[], Ok(None)), (0, Some(defaults)));
+        let given = [
+            (SECONDS, "7"),
+            (SEED, "9"),
+            ("KESTRIKE_ALLOW_NO_IOMMU", "1"),
+        ];
+        let stated = (
+            Duration::from_secs(7),
+            9,
+            true,
+            "inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=7 (given); KESTRIKE_SOAK_SEED=9 (given); \
+             KESTRIKE_ALLOW_NO_IOMMU=on (given)"
+                .to_owned(),
+        );
+        for (outcome, status) in [
+            (Ok(None), 0),
+            (Ok(Some((SoakFailure::Inconclusive, Reach::Shared))), 1),
+            (Ok(Some((SoakFailure::Receipt, Reach::Shared))), 1),
+            (Err("arena: refused".to_owned()), 2),
         ] {
-            assert!(USAGE.contains(name), "{name}");
+            let case = format!("{outcome:?}");
+            assert_eq!(
+                asked(&given, outcome),
+                (status, Some(stated.clone())),
+                "{case}"
+            );
+        }
+        for refused in [(SECONDS, "0"), (SECONDS, "a minute"), (SEED, "-1")] {
+            assert_eq!(asked(&[refused], Ok(None)), (2, None), "{refused:?}");
         }
     }
 }
