@@ -2124,38 +2124,40 @@ struct Declared {
 /// All callers in a process share one case selection computed under the judge's declaration and
 /// sharding rules.
 fn declared() -> &'static Declared {
-    use kestrike_tools::judge_quint::{Pinned, SHARDS, declared_cases, shard_cases};
     static DECLARED: OnceLock<Declared> = OnceLock::new();
     DECLARED.get_or_init(|| {
-        let loaded = DISPATCH
-            .load_cases(&top().join("quint"))
-            .unwrap_or_else(|refusal| panic!("{refusal}"));
-        let laid = declaration();
-        let Ok(Value::Object(registry)) = json::parse_unique(&laid.registry) else {
-            panic!("the narrowed registry is no JSON object");
-        };
-        let admitted = admitted(loaded.cases(), &crate::quint_cases::added());
-        let cases = declared_cases(&registry, &admitted, Pinned::Checked)
-            .unwrap_or_else(|error| panic!("{error}"));
-        let shards = SHARDS
-            .iter()
-            .map(|index| {
-                shard_cases(&cases, *index as u64)
-                    .unwrap_or_else(|error| panic!("{error}"))
-                    .into_iter()
-                    .map(|case| case.fields().name.clone())
-                    .collect()
-            })
-            .collect();
-        let Some(Value::Object(pins)) = registry.get("cases") else {
-            panic!("the registry's cases are no object");
-        };
-        Declared {
-            loaded,
-            admitted,
-            pins: pins.clone(),
-            shards,
-        }
+        let declared = declared_under(runner_cases(), &declaration().registry);
+        declared.unwrap_or_else(|refusal| panic!("{refusal}"))
+    })
+}
+
+fn runner_cases() -> LoadedCases<'static> {
+    let loaded = DISPATCH.load_cases(&top().join("quint"));
+    loaded.unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+fn declared_under(loaded: LoadedCases<'static>, registry: &str) -> Result<Declared, String> {
+    use kestrike_tools::judge_quint::{Pinned, SHARDS, declared_cases, shard_cases};
+    let Ok(Value::Object(registry)) = json::parse_unique(registry) else {
+        return Err("the narrowed registry is no JSON object".to_owned());
+    };
+    let admitted = admitted(loaded.cases(), &crate::quint_cases::added());
+    let cases = declared_cases(&registry, &admitted, Pinned::Checked);
+    let cases = cases.map_err(|error| error.to_string())?;
+    let mut shards = Vec::new();
+    for index in SHARDS {
+        let selected = shard_cases(&cases, index as u64).map_err(|error| error.to_string())?;
+        let names = selected.into_iter().map(|case| case.fields().name.clone());
+        shards.push(names.collect());
+    }
+    let Some(Value::Object(pins)) = registry.get("cases") else {
+        return Err("the registry's cases are no object".to_owned());
+    };
+    Ok(Declared {
+        loaded,
+        admitted,
+        pins: pins.clone(),
+        shards,
     })
 }
 
@@ -4809,6 +4811,13 @@ fn a_registry_that_omits_a_runner_case_outside_the_added_cases_is_refused() {
     };
     let sentence = format!("the declaration names [] the runner lacks and omits ['{first}']");
     assert!(refusal.contains(&sentence), "{refusal}");
+    let own = declared_under(runner_cases(), &declaration.registry);
+    let own = own.unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(own.admitted.len(), kept.len());
+    let Err(refused) = declared_under(runner_cases(), &omitting) else {
+        panic!("the replay's declaration admits a registry without {first}");
+    };
+    assert!(refused.contains(&sentence), "{refused}");
 }
 
 #[test]
