@@ -92,7 +92,7 @@ fn init_refuses_a_used_directory_without_a_watermark() {
     drop(State::create(&path).unwrap());
     fs::write(path.join("watermark.tmp"), b"partial").unwrap();
     let refused = State::open(&path).unwrap_err();
-    assert!(matches!(refused, StateError::Staging(_)), "{refused}");
+    assert!(matches!(refused, StateError::Staging(..)), "{refused}");
     assert!(
         refused.to_string().contains("\"watermark.tmp\""),
         "{refused}"
@@ -106,6 +106,17 @@ fn init_refuses_a_used_directory_without_a_watermark() {
     assert!(matches!(state.init(), Err(StateError::Used)));
     assert!(!path.join(WATERMARK).exists());
     assert_eq!(fs::read(path.join("status.json")).unwrap(), b"{}");
+}
+
+#[test]
+fn init_counts_a_staging_entry_made_after_the_open_as_used() {
+    let scratch = Scratch::new("used-staged");
+    let path = scratch.path().join("state");
+    let state = State::create(&path).unwrap();
+    fs::write(path.join("watermark.tmp"), b"partial").unwrap();
+    assert!(matches!(state.init(), Err(StateError::Used)));
+    assert!(!path.join(WATERMARK).exists());
+    assert_eq!(fs::read(path.join("watermark.tmp")).unwrap(), b"partial");
 }
 
 /// An interrupted `init` can leave `watermark.tmp` in the state directory.
