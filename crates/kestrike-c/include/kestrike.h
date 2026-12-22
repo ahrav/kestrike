@@ -99,7 +99,9 @@ extern "C" {
  * for the life of the process. One held ahead of the port's attach returns
  * its stage's number too, also where the environment's probe has by then
  * mapped, enabled and reset each device the client's inventory names: the
- * number does not show that such a release ended. A
+ * number does not show that such a release ended. A returned stage's number
+ * shows neither that native memory was released nor that each device the
+ * environment probed has lost its reach of the memory that release keeps. A
  * release held behind the port's attach with the port's stop unproven
  * leaves memory the device may still reach, and kestrike_start then returns
  * no number: it does not return, as below. A later start in the process may
