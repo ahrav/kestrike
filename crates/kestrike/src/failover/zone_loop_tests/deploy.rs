@@ -6066,3 +6066,173 @@ fn a_rollback_refused_oversized_and_a_resume_refused_full_or_closed_reach_no_pha
         ((State::Admitting, None), None)
     );
 }
+
+/// A survey whose zone view fails replaces the cached outcome of the phase before it.
+#[test]
+fn the_gate_holds_each_action_of_a_phase_whose_outcome_an_unread_survey_displaced() {
+    for wave in [false, true] {
+        let mut zone = Zone::new();
+        for number in 1..=zone.fixture.hosts {
+            zone.fixture.digests.insert(number, OLD);
+        }
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        let command = match wave {
+            true => zone.start(),
+            false => zone.handoff(7),
+        };
+        zone.fixture.zone.command(command).unwrap();
+        zone.step();
+        let phase = zone.fixture.zone.deployed().unwrap().clone();
+        assert_eq!(phase.decisions.len(), 1, "wave {wave}");
+        assert_eq!(phase.admitted.len(), 1, "wave {wave}: {phase:?}");
+        for tick in 0..5 {
+            zone.unread();
+            let displaced = zone.fixture.zone.deployed().unwrap();
+            let read = (displaced.decisions.len(), displaced.admitted.len());
+            assert_eq!(read, (0, 0), "wave {wave}, tick {tick}");
+            let gate = zone.fixture.zone.gate().unwrap();
+            let held: Vec<_> = gate.unreleased().copied().collect();
+            assert_eq!(held, phase.admitted, "wave {wave}, tick {tick}");
+        }
+    }
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let id = ExitOperation::new([7; 16]).unwrap();
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.fixture.zone.command(Command::Abandon { id }).unwrap();
+    zone.step();
+    let phase = zone.fixture.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(
+            phase.decisions[..],
+            [Decision::Admitted(_), Decision::Accepted]
+        ),
+        "{phase:?}"
+    );
+    assert_eq!(phase.admitted, []);
+    zone.unread();
+    assert_eq!(zone.unreleased(), 0);
+}
+
+/// `ZoneLoop::actuate` carries out the plan's steps, so a survey alone leaves the stored records and the census
+/// unchanged.
+#[test]
+fn a_shard_that_needs_a_host_gets_it_on_a_tick_with_an_actuation_and_on_no_survey_without_one() {
+    use crate::failover::standbys::Need;
+    let stored = |cell: &Actuated| {
+        let now = cell.snapshot();
+        (now.shards, now.census)
+    };
+    let needs = |survey: &Survey| match state_of(survey.plan(), 1).0 {
+        ShardState::Enrolling { need, .. } => Some(need),
+        _ => None,
+    };
+    for need in [Need::Standby, Need::Fresh] {
+        let mut cell = Actuated::new(6, 1);
+        if need == Need::Fresh {
+            let owner = cell.shard(1).owner;
+            cell.lose(owner.get());
+        }
+        let mut planned = cell.survey();
+        for _ in 0..60 {
+            if needs(&planned) == Some(need) && reserved(&planned).is_some() {
+                break;
+            }
+            cell.now_us += 10 * S;
+            planned = cell.survey();
+        }
+        let read = state_of(planned.plan(), 1);
+        assert_eq!(needs(&planned), Some(need), "{read:?}");
+        let before = stored(&cell);
+        for tick in 0..30 {
+            cell.now_us += 10 * S;
+            planned = cell.survey();
+            assert_eq!(needs(&planned), Some(need), "{need:?}, tick {tick}");
+            assert!(reserved(&planned).is_some(), "{need:?}, tick {tick}");
+            assert_eq!(stored(&cell), before, "{need:?}, tick {tick}");
+        }
+        cell.actuate(&planned);
+        assert_ne!(stored(&cell), before, "{need:?}");
+    }
+}
+
+/// The reopened gate retains `Reason::ProgressUnverified` through the rebuild and refuses the next handoff with
+/// `Reason::Halted`.
+fn reserved_behind_a_reopen_s_halt(fresh: bool) -> Option<crate::failover::standbys::Need> {
+    let mut cell = shared_candidate();
+    cell.zone.command(handoff_of(&cell, 2)).unwrap();
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    let read = |cell: &Actuated| {
+        let outcome = cell.zone.deployed().unwrap();
+        (outcome.state, outcome.reason)
+    };
+    for _ in 0..70 {
+        turn_over(&mut cell, None);
+        if read(&cell) == halted {
+            break;
+        }
+    }
+    assert_eq!(read(&cell), halted);
+    let record = cell.shard(2);
+    cell.lose(record.standby.unwrap().get());
+    if fresh {
+        cell.lose(record.owner.get());
+    }
+    let sent = cell.fixture.world.requests.len();
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let reopened = cell.zone.open_deploy(&gate, bounds, deadline(), 200);
+    assert_eq!(reopened, Ok(()));
+    let carried = cell.zone.gate().unwrap();
+    assert_eq!((carried.halt(), carried.rebuilt()), (halted.1, false));
+    let rebuilt = cell
+        .zone
+        .rebuild_deploy(Vec::new(), Vec::new(), Vec::new(), None, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    let reserves = |survey: &Survey| {
+        let second = |step: &Step| matches!(step, Step::Reserve { shard, .. } if shard.get() == 2);
+        survey.plan().steps.iter().any(second)
+    };
+    let mut decisions = Vec::new();
+    let mut planned = turn_over(&mut cell, None);
+    for _ in 0..40 {
+        assert_eq!(read(&cell), halted);
+        decisions.extend(cell.zone.deployed().unwrap().decisions.iter().copied());
+        if reserves(&planned) {
+            break;
+        }
+        planned = turn_over(&mut cell, None);
+    }
+    assert!(
+        reserves(&planned),
+        "fresh {fresh}: {:?}",
+        state_of(planned.plan(), 2)
+    );
+    let next = surveyed_over(&mut cell, None);
+    assert_eq!(next.status().gate, Some(halted));
+    assert_eq!(decisions, [Decision::Refused(Reason::Halted)]);
+    let live = cell.zone.gate().unwrap();
+    assert_eq!((live.halt(), live.unreleased().count()), (halted.1, 0));
+    assert_eq!(cell.fixture.world.requests.len(), sent);
+    match state_of(planned.plan(), 2).0 {
+        ShardState::Enrolling { need, .. } => Some(need),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_halted_gate_of_a_reopen_behind_its_rebuild_admits_and_sends_nothing_and_the_loop_reserves_a_standby()
+ {
+    use crate::failover::standbys::Need;
+    assert_eq!(reserved_behind_a_reopen_s_halt(false), Some(Need::Standby));
+}
+
+#[test]
+fn a_halted_gate_of_a_reopen_behind_its_rebuild_leaves_the_loop_to_reserve_a_fresh_host() {
+    use crate::failover::standbys::Need;
+    assert_eq!(reserved_behind_a_reopen_s_halt(true), Some(Need::Fresh));
+}
