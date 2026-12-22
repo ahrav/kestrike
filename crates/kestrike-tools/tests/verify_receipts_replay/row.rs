@@ -2,7 +2,10 @@
 //! case builds a checkout from the recorded credit checkout with one verification ledger and
 //! its project files, commits it, writes the recorded evidence of the workspace lane's credited
 //! run into an evidence directory, changes that evidence as the case states, and runs the
-//! lane's receipt step, the built tool's `credit`, which saves the lane's receipt there. It then
+//! lane's receipt step, the built tool's `credit`, which saves the lane's receipt there. Over
+//! the one commit that holds the Quint declaration as a link, `credit` ends in the admission's
+//! crash and saves none, and the case's row runs over the evidence directory as that leaves
+//! it. It then
 //! runs the built tool's `row` on a row of the ledger. A case states the need it shows or the
 //! falsifier it refutes, the run's exit, a part of the detail line or of the refusal, and the
 //! receipt the run leaves.
@@ -1589,12 +1592,24 @@ pub(super) fn ran(case: &Case) -> Ran {
             .iter()
             .flat_map(|revision| ["--revision", *revision]),
     );
-    tool(&top, &step);
-    assert!(
-        Path::new(&within("receipt.json")).is_file(),
-        "{}: the lane's receipt is saved",
-        case.name
-    );
+    let credited = tool(&top, &step);
+    let receipt = within("receipt.json");
+    if case.standin == "linked-pins" {
+        // The admission ahead of a credit reads the Quint declaration through no link below the top: over a
+        // commit that holds a link there and this fixture's catalog, whose Quint records are
+        // shape-valid, `credit` ends in the crash that names the link and
+        // leaves no entry at the receipt's name, so the evidence directory holds no receipt.
+        let said = String::from_utf8_lossy(&credited.stdout);
+        let link = "'verification/quint/expected.json' is a symbolic link";
+        let refused = credited.status.code() == Some(2) && said.contains(link);
+        let unsaved = fs::symlink_metadata(&receipt)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        let held = Path::new(&receipt).parent().is_some_and(Path::is_dir);
+        assert!(refused && unsaved && held, "{}: {credited:?}", case.name);
+    } else {
+        let saved = Path::new(&receipt).is_file();
+        assert!(saved, "{}: the lane's receipt is saved", case.name);
+    }
     edited(&top, case.change);
     // A work tree apart from the checkout, with the judged commit's files as the index records
     // them: named in the tool's environment, it shows Git no change of the checkout's files.
@@ -2987,7 +3002,7 @@ const QUINT: &[Case] = &[
         row: MODEL_ROW, standin: "untracked-pins",
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
     Case { name: "a declaration of the Quint lane that the judged commit holds as a link",
-        shows: "one full commit: a link at the declaration's path compares equal by its text, and a read of the admission or of the lane's judge would follow it; the declaration is a regular file of the judged commit, or the run ends at exit 2 ahead of the checkout's read, with no receipt",
+        shows: "one full commit: a link at the declaration's path compares equal by its text; the declaration is a regular file of the judged commit, or the run ends at exit 2 ahead of the checkout's read, with no receipt. The evidence directory that the run names holds no receipt of the lane: the admission ahead of a credit reads the declaration through no link below the top and ends the credit in its crash",
         row: MODEL_ROW, standin: "linked-pins",
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
 ];
