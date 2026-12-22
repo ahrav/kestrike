@@ -756,7 +756,8 @@ A release of such a directory clears the record. Where the record names
 this instance and a boot ID of the kernel's form other than this boot's,
 and each device it names stands at its recorded address with PCI IDs the
 record admits, on its kernel driver, `nvme` for a controller and `ena` for
-an ENI, the release removes the record alone: it writes no driver, no
+an ENI, which the record names as its original driver, the release
+removes the record alone: it writes no driver, no
 override and no network state, leaves the directory's `bind.lock` and
 `soak-store` in place, prints
 `cleared the record of the earlier boot <boot>` on standard output and
@@ -764,13 +765,15 @@ exits 0. The bind then runs in that directory as a first bind does. The
 release takes the state directory's lock and the lock of each recorded
 device, and refuses a device that the record of an `--other-state-dir`
 names, as every release does: on a host with other owners, give it their
-directories as the bind gives them. In every other case of a record of an
-earlier boot the release keeps the record byte for byte and refuses with
-`Mappings(Boot)`, before any write: a boot ID of another form, in the
-record or as the host reads its own, or a recorded device that is absent,
+directories as the bind gives them. Where one of those conditions of the
+boot ID or of a device fails, the release keeps the record byte for byte
+and refuses with `Mappings(Boot)`, before any driver write: a boot ID of
+another form, in the record or as the host reads its own, a record that
+names another original driver, or a recorded device that is absent,
 holds other PCI IDs, sits on another driver or on none, as one bound to
-`vfio-pci` again does, or whose driver link could not be read. The cause
-line names that device with the PCI IDs and the driver the release read.
+`vfio-pci` again does, or whose driver link could not be read. For a
+device, the cause line names it with the PCI IDs and the driver the
+release read and the original driver the record names.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: a release that restores devices applies
