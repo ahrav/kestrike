@@ -4015,9 +4015,10 @@ fn a_stamp_out_of_its_order_is_refused_at_its_line_where_the_file_ends_inside_it
 /// its third reading, the open reading of `read-1` at line 3,010, stands behind the open part's close
 /// reading under the number 2 and is refused at its line under that number again and under the falling
 /// number 1, where a reader that holds a number to be no 0 alone takes both. A failed line holds no number
-/// and stands outside the comparison: with the sixth reading as one failed line, at line 4,273, the
-/// seventh at line 4,274 is held against the fifth, taken under its own number 7, and
-/// refused under the fifth's number 5, which a reader that begins again behind a failed line takes.
+/// of its own, and the driver numbered its reading as well: with the sixth reading as one failed line, at
+/// line 4,273, the seventh at line 4,274 is taken under its own number 7, refused under the fifth's number
+/// 5, which a reader that begins again behind a failed line takes, and refused under the number 6, the
+/// failed reading's own, which a reader that holds a page against the returned page before it alone takes.
 #[test]
 fn a_returned_page_s_sequence_number_rises_above_that_of_the_page_before_it() {
     let held = paged(&samples(Which::Volume, 3));
@@ -4044,4 +4045,7 @@ fn a_returned_page_s_sequence_number_rises_above_that_of_the_page_before_it() {
         refusal(Which::Volume, &again),
         (4274, low("open", "write-1", 5, 5))
     );
+    let own = failed.replacen(&seventh(7), &seventh(6), 1);
+    let counted = "the open reading of the part write-1 holds the sequence number 6, which rises above the 5 of the returned page before it by no more than the count of the failed lines between the two, 1: the driver numbers a failed reading as well";
+    assert_eq!(refusal(Which::Volume, &own), (4274, counted.to_owned()));
 }

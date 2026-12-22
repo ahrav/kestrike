@@ -109,9 +109,11 @@
 //!   keeps one fact, in [`Raw::open_unread`]: whether that reading is a failed line. A file that holds
 //!   failed lines of both forms is refused, and a line
 //!   out of form refuses a file of either. The reader compares two readings in one member alone, the
-//!   sequence number: the driver numbers its readings upward, so a returned page whose number does not rise
-//!   above that of the returned page before it in the file is refused, and a failed line holds no number
-//!   and stands outside the comparison. A pair's counters and bins are stated as the case
+//!   sequence number: the driver numbers each reading it publishes upward, a failed one among them, so a
+//!   returned page whose number does not rise above that of the returned page before it in the file by
+//!   more than the count of the failed lines between the two is refused. A failed line holds no number of
+//!   its own, and the file's first returned page, which has none before it, is held to no count. A pair's
+//!   counters and bins are stated as the case
 //!   read them. A wire's file holds no page line.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
@@ -1053,8 +1055,9 @@ struct Latch {
 /// workload's digest and the header's seed, which name the tape, the digest of the tape the case read, each
 /// class's commands on the volume at the header's block and transfer, which is empty for the wire, the arm
 /// of a volume's run, and the workload's `concurrency` and `saturation_s`. `latch` is what the page lines of
-/// a volume's file leave of the case's latch as they are read, and `sequence` the sequence number of the
-/// returned page read last, 0 ahead of the first: the driver numbers its readings from 1 upward.
+/// a volume's file leave of the case's latch as they are read, `sequence` the sequence number of the
+/// returned page read last, 0 ahead of the first, and `failures` the count of the failed lines read behind
+/// that page: the driver numbers its readings from 1 upward, a failed one among them.
 pub struct Opened<R> {
     which: Which,
     lines: Lines<R>,
@@ -1070,6 +1073,7 @@ pub struct Opened<R> {
     saturation_us: u64,
     latch: Latch,
     sequence: u64,
+    failures: u64,
 }
 
 impl<R: BufRead> Opened<R> {
@@ -1104,6 +1108,7 @@ impl<R: BufRead> Opened<R> {
             saturation_us: saturation_us(workload),
             latch: Latch::default(),
             sequence: 0,
+            failures: 0,
         })
     }
 
@@ -1518,7 +1523,8 @@ impl<R: BufRead> Opened<R> {
     /// reading that returned a page behind one that did not return or came out of sequence, a failed line
     /// with no `state` in a file whose earlier failed lines hold one, what [`failed`](Self::failed) refuses,
     /// a request that stands ahead of `before`, a sequence number that does not rise above that of the
-    /// returned page before it in the file, and a line of bins that is missing or of another form.
+    /// returned page before it in the file, or rises above it by no more than the count of the failed lines
+    /// between the two, and a line of bins that is missing or of another form.
     fn paged(
         &mut self,
         name: &str,
@@ -1560,6 +1566,7 @@ impl<R: BufRead> Opened<R> {
                 return Err(self.lines.refused(formless));
             };
             self.failed(name, at, state)?;
+            self.failures += 1;
             return Ok(Err(reason));
         }
         if let Some([page, reason]) = members(&value, ["page", "failed"]) {
@@ -1572,6 +1579,7 @@ impl<R: BufRead> Opened<R> {
                 ));
             }
             self.latch.stated = Some(false);
+            self.failures += 1;
             return Ok(Err(reason));
         }
         let keys = [
@@ -1617,8 +1625,8 @@ impl<R: BufRead> Opened<R> {
             before,
             (&format!("its {at} reading's request"), asked_us),
         )?;
-        // The driver numbers its readings upward, and a failed line holds no number: the number is held
-        // against that of the returned page read last, whatever failed lines stand between the two.
+        // The driver numbers its readings upward, and a failed line holds no number of its own: the number
+        // is held against that of the returned page read last.
         if sequence <= self.sequence {
             let fault = format!(
                 "the {at} reading of the part {name} holds the sequence number {sequence}, which does not rise above the {} of the returned page before it: the driver numbers its readings upward",
@@ -1626,7 +1634,17 @@ impl<R: BufRead> Opened<R> {
             );
             return Err(self.lines.refused(fault));
         }
-        self.sequence = sequence;
+        // A failed reading took a number of the driver's as well, so behind a returned page the next one
+        // rises above it by more than the failed lines between the two. The file's first returned page has
+        // none before it and is held to no count.
+        if self.sequence != 0 && sequence - self.sequence <= self.failures {
+            let fault = format!(
+                "the {at} reading of the part {name} holds the sequence number {sequence}, which rises above the {} of the returned page before it by no more than the count of the failed lines between the two, {}: the driver numbers a failed reading as well",
+                self.sequence, self.failures
+            );
+            return Err(self.lines.refused(fault));
+        }
+        (self.sequence, self.failures) = (sequence, 0);
         let read_latency = self.bins("page_read_latency")?;
         let write_latency = self.bins("page_write_latency")?;
         let page = Counters {
