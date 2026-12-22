@@ -103,7 +103,9 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 /// propagates
 /// refusals and faults from reads, listings, and walks. A lookup of an anchor keeps the problem
 /// `resolve` returns, the sentence of a refused read among them, and propagates the faults of
-/// `resolve`. The first call binds the root and blob limit
+/// `resolve`. `unlisted` holds, by the path text of a lookup of a file's constants, the problem of
+/// a path whose resolved name ends in anything other than `.rs`, from the first lookup of that
+/// path, where no table of `files` stood for it. The first call binds the root and blob limit
 /// of its `Sources`. A call with a different root or blob limit returns a fault. Every `Sources`
 /// with the bound root and blob limit shares the cached answers, and each crate-wide lookup finds
 /// the crate's directory again before it reads the table. A cache hit reuses the stored answer
@@ -114,6 +116,7 @@ pub struct Constants {
     bound: Option<(PathBuf, u64)>,
     anchors: HashMap<(Text, Text), Anchor>,
     files: HashMap<Text, Arc<Items>>,
+    unlisted: HashMap<Text, Text>,
     crates: HashMap<Text, Arc<Holders>>,
 }
 
@@ -186,22 +189,46 @@ fn kept(
     }
     let class = match spelled_path(sources.root(), path) {
         Err(problem) => Anchor::Refused(problem),
-        Ok((_, target)) if !target.as_bytes().ends_with(b".rs") => Anchor::Refused(text!(
+        Ok((_, target)) => match unrusted(path, &target) {
+            Some(problem) => Anchor::Refused(problem),
+            None => {
+                let mut anchor = Object::new();
+                anchor.insert("path", Value::String(path.clone()));
+                anchor.insert("symbol", Value::String(symbol.clone()));
+                classed(sources, &Value::Object(anchor), true, None, Some(&target))?
+            }
+        },
+    };
+    constants.anchors.insert(key, class.clone());
+    Ok(class)
+}
+
+/// `unrusted` returns the problem of a source at `path` whose resolved text `target` ends in
+/// anything other than `.rs`.
+fn unrusted(path: &Text, target: &Text) -> Option<Text> {
+    (!target.as_bytes().ends_with(b".rs")).then(|| {
+        text!(
             "source ",
             path,
             " resolves to ",
             target,
             ", which is no Rust file"
-        )),
-        Ok((_, target)) => {
-            let mut anchor = Object::new();
-            anchor.insert("path", Value::String(path.clone()));
-            anchor.insert("symbol", Value::String(symbol.clone()));
-            classed(sources, &Value::Object(anchor), true, None, Some(&target))?
-        }
-    };
-    constants.anchors.insert(key, class.clone());
-    Ok(class)
+        )
+    })
+}
+
+/// `unlisted` returns the problem [`unrusted`] gives for `path` as it resolves below the root of
+/// `sources`, and keeps it in `constants`, so a later lookup of `path` gets the first answer
+/// whatever the path then resolves to. A path that does not resolve has no problem here: the read
+/// of the file names its own.
+fn unlisted(sources: &Sources, constants: &mut Constants, path: &Text) -> Option<Text> {
+    if let Some(problem) = constants.unlisted.get(path) {
+        return Some(problem.clone());
+    }
+    let (_, target) = spelled_path(sources.root(), path).ok()?;
+    let problem = unrusted(path, &target)?;
+    constants.unlisted.insert(path.clone(), problem.clone());
+    Some(problem)
 }
 
 /// # Errors
@@ -290,15 +317,24 @@ fn rust_constants(
 /// value text is the
 /// text after ` = ` in the last production `value` row whose prefix before ` = ` equals the item's
 /// row text, or `None` without such a row. When a matching row exists, items with the same row text
-/// share the same `Arc<Text>`.
+/// share the same `Arc<Text>`. `production` refuses a file whose path resolves to a name that ends
+/// in anything other than `.rs` by that name, with `Rust source <path>: <problem>` and the problem
+/// of [`unlisted`], ahead of the file's read and of the lister, unless `constants` holds the
+/// file's table from an earlier lookup.
 fn production(
     sources: &mut Sources,
     constants: &mut Constants,
     path: &Text,
     name: &Text,
 ) -> Result<Found, Refusal> {
-    let items = rust_constants(sources, constants, path)?;
+    constants.bound(sources)?;
     let refused = |problem: Text| Refusal::refused(text!("Rust source ", path, ": ", problem));
+    if !constants.files.contains_key(path)
+        && let Some(problem) = unlisted(sources, constants, path)
+    {
+        return Err(refused(problem));
+    }
+    let items = rust_constants(sources, constants, path)?;
     let mut found = Vec::new();
     for item in items.get(name).into_iter().flatten() {
         match kept(sources, constants, path, &item.symbol)? {
@@ -342,8 +378,9 @@ fn production(
 /// Where that walk ends with the file itself unplaced, the anchor is [`Anchor::Unplaced`] and
 /// `declared` skips the declaration. The faults
 /// of the read, the lister and [`resolve`] pass through.
-/// `declared` refuses a declaration of a file whose path resolves to a name that does not end in
-/// `.rs` with `Rust source <path>: source <path> resolves to <target>, which is no Rust file`.
+/// `declared` refuses a file whose path resolves to a name that does not end in `.rs` with
+/// `Rust source <path>: source <path> resolves to <target>, which is no Rust file`, ahead of the
+/// file's read and of the lister.
 /// `declared` refuses on [`Anchor::Refused`] with its problem and skips on [`Anchor::Excluded`].
 pub fn declared(
     sources: &mut Sources,
@@ -996,8 +1033,9 @@ fn value(
 /// Where that walk ends with the file itself unplaced, the anchor is [`Anchor::Unplaced`] and
 /// `constant` skips the declaration. The faults of the reads, the walk
 /// of a crate, the lister and [`resolve`] pass through.
-/// `constant` refuses a declaration of a file whose path resolves to a name that does not end in
-/// `.rs` with `Rust source <path>: source <path> resolves to <target>, which is no Rust file`.
+/// `constant` refuses a file whose path resolves to a name that does not end in `.rs` with
+/// `Rust source <path>: source <path> resolves to <target>, which is no Rust file`, ahead of the
+/// file's read and of the lister.
 /// `constant` refuses on [`Anchor::Refused`] with its problem and skips on [`Anchor::Excluded`].
 pub fn constant(
     sources: &mut Sources,

@@ -1276,6 +1276,39 @@ fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link()
     assert_eq!(placed, Ok(None));
 }
 
+/// A direct lookup in a file whose name ends in anything other than `.rs` is refused by that name
+/// ahead of the file's read and of the lister, with the sentence a structural input's anchor on
+/// the file gets. `q/src/a.txt` holds a declaration of `B`, and the stand-in holds a reply for its
+/// bytes: a lookup that listed the file first would start the lister and then refuse the
+/// declaration's anchor with the same sentence. The same lookup in `q/src/a.rs`, which holds the
+/// same bytes, starts the lister and gives 9.
+#[test]
+fn a_lookup_in_a_file_that_is_no_rust_file_by_its_name_starts_no_lister() {
+    let held: Edit = ("q/src/a.txt", LINKED[5].1, None);
+    let planted = checkout(&with(&LINKED, &[held]), &[]);
+    let (mut sources, name) = (planted.sources(), Text::from("B"));
+    let named = constant(
+        &mut sources,
+        &mut Constants::new(),
+        &planted.path("q/src/a.txt"),
+        &name,
+    );
+    assert_eq!(
+        refused_source(&planted, named),
+        "Rust source <root>/q/src/a.txt: source <root>/q/src/a.txt resolves to \
+         <root>/q/src/a.txt, which is no Rust file"
+    );
+    assert_eq!(planted.starts(), 0);
+    let listed = constant(
+        &mut sources,
+        &mut Constants::new(),
+        &planted.path("q/src/a.rs"),
+        &name,
+    );
+    assert_eq!(listed, Ok(Some(9)));
+    assert!(planted.starts() > 0, "the Rust file is listed");
+}
+
 /// The crate's scan reads `lib.rs` and `inner.rs` below `p/src`. The walk of `inner.rs` reads
 /// `lib.rs`, which places it, and then `p/src.rs`. With `p/src.rs` in UTF-8, both declarations of
 /// `B` count and `MIDDLE` has no value. With the byte 0xFF in `p/src.rs`, the lookup refuses;
