@@ -1,6 +1,6 @@
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::PathBuf;
 
 use super::pci::Function;
@@ -29,8 +29,22 @@ impl Dir {
     }
 
     pub(super) fn command(&self) -> u16 {
-        let config = fs::read(self.0.join("config")).unwrap();
-        u16::from_le_bytes([config[4], config[5]])
+        self.command_read().unwrap()
+    }
+
+    /// The command register, or `None` where the fixture's `config` cannot be read: for a reader that must not unwind, as a drop.
+    pub(super) fn command_read(&self) -> Option<u16> {
+        let config = fs::read(self.0.join("config")).ok()?;
+        Some(u16::from_le_bytes([*config.get(4)?, *config.get(5)?]))
+    }
+
+    /// Writes `command` as the command register, as a function does whose register changes under its driver.
+    pub(super) fn set_command(&self, command: u16) {
+        let config = fs::OpenOptions::new()
+            .write(true)
+            .open(self.0.join("config"));
+        let written = config.and_then(|config| config.write_all_at(&command.to_le_bytes(), 4));
+        written.unwrap();
     }
 
     pub(super) fn reset_written(&self) -> String {

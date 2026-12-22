@@ -14,7 +14,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
@@ -166,6 +166,8 @@ pub(super) enum Plant {
     Unconfigured,
     /// The environment stage refuses its configuration, and the kernel then refuses the unmap of the arena's release.
     UnconfiguredUnmappable,
+    /// The port's attach, where the script fails it, refuses with this error of the port's own, as the attach of a recorded interface does: a qualification's error ahead of the driver's configure, or a native step's behind it.
+    Attach(PortError),
     /// The caller's hook behind the arena's stage unwinds.
     HookUnwinds,
 }
@@ -176,18 +178,36 @@ const CORE: u32 = 5;
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
 
-/// How many acquisition and release steps a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread.
+/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and the opens of the scripted network function for a clear of its bus mastering, and holds that function's command register as the stages left it.
 #[derive(Default)]
 pub(super) struct Steps {
     ups: AtomicUsize,
     downs: AtomicUsize,
+    /// How often the stages opened the scripted function for the clear a start owes where it ends with no stop of a port proven.
+    clears: AtomicUsize,
+    /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
+    left: AtomicU32,
 }
+
+/// Marks a command register [`Steps`] holds, whose own value may be zero.
+const LEFT: u32 = 1 << 16;
 
 impl Steps {
     /// The acquisition and release steps recorded so far.
     pub(super) fn read(&self) -> (usize, usize) {
         let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
         (read(&self.ups), read(&self.downs))
+    }
+
+    /// How often the stages opened the scripted function for a clear of its bus mastering.
+    pub(super) fn clears(&self) -> usize {
+        self.clears.load(Ordering::SeqCst)
+    }
+
+    /// The scripted function's command register as the stages left it where they dropped; `None` while they stand.
+    pub(super) fn function(&self) -> Option<u16> {
+        let left = self.left.load(Ordering::SeqCst);
+        (left & LEFT != 0).then_some(left as u16)
     }
 }
 
@@ -201,6 +221,8 @@ pub(super) struct Script {
     pub(super) counted: Arc<Steps>,
     /// The receive ring's bound and the reserve of a start whose case sizes them otherwise than the bring-up cases' configuration.
     pub(super) sized: Cell<Option<(u32, u32)>>,
+    /// The command register the scripted network function reads from the environment's stage on, for the port's handle and for every later open, where a case sets one: zero for a register that reads all zeroes, and bus-master enable alone for a function whose clear writes zero. Unset, the function reads as the fixture makes it, live with bus mastering on.
+    pub(super) function: Cell<Option<u16>>,
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
@@ -307,6 +329,11 @@ impl Scripted {
 
 impl Drop for Scripted {
     fn drop(&mut self) {
+        // The function's directory stands until this value's fields drop, behind this body.
+        if let Some(command) = self.pci.command_read() {
+            let left = LEFT | u32::from(command);
+            self.script.counted.left.store(left, Ordering::SeqCst);
+        }
         let _ = std::fs::remove_dir_all(&self.host.1);
     }
 }
@@ -441,6 +468,9 @@ impl Stages<TestPlatform> for Scripted {
         let inventory = mappings(self.script.volume.get());
         assert_eq!(config.allowed, allowed_devices(&inventory));
         let refused = self.script.up(Stage::Environment);
+        if let Some(command) = self.script.function.get() {
+            self.pci.set_command(command);
+        }
         // The stage keeps the scripted native log for its start, whatever its outcome.
         *self.script.kept.borrow_mut() = self.script.probe.get().map(str::to_owned);
         let unconfigured = [Plant::Unconfigured, Plant::UnconfiguredUnmappable];
@@ -492,7 +522,10 @@ impl Stages<TestPlatform> for Scripted {
         supervisor: Arc<dyn Supervisor>,
     ) -> Result<EnaPort<'e>, DataplaneError> {
         if self.script.up(Stage::PortAttach) {
-            return Err(DataplaneError::NoEni);
+            return Err(match self.script.plant.get() {
+                Some(Plant::Attach(refusal)) => DataplaneError::Port(refusal),
+                _ => DataplaneError::NoEni,
+            });
         }
         assert_eq!(receive, self.script.sizes().0, "the receive ring's bound");
         let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop))
@@ -1056,6 +1089,11 @@ impl Process {
         self.stages.latch.load(Ordering::Acquire)
     }
 
+    /// The directory of the scripted network function, whose `config` a case reads while the process's stages stand.
+    pub(super) fn function_dir(&self) -> PathBuf {
+        self.stages.pci.0.clone()
+    }
+
     /// One start whose `fail` stage refuses, under `plant`, with `body`: how it ended and the calls it made, in order.
     fn start<R>(
         &mut self,
@@ -1127,10 +1165,11 @@ impl Drop for Uncached<'_> {
     }
 }
 
-/// What a case of the hosted program runs on its start's polling thread: between two turns, with the time the thread waits to, and where the body ends, with the port's own report and what crossed the silent transport.
+/// What a case of the hosted program runs on its start's polling thread: between two turns, with the time the thread waits to, and where the body ends, with the port's own report and what crossed the silent transport. And the supervisor of that start, where the case gives another than the scripted process's own, which records each containment it is asked for and returns.
 pub(super) struct Hooks {
     pub(super) between: Box<dyn FnMut(u64)>,
     pub(super) crossed: Box<dyn FnMut(BurstReport, Option<hosted::runtime::Tally>)>,
+    pub(super) supervisor: Option<Arc<dyn Supervisor>>,
 }
 
 impl Default for Hooks {
@@ -1138,6 +1177,7 @@ impl Default for Hooks {
         Self {
             between: Box::new(|_| {}),
             crossed: Box::new(|_, _| {}),
+            supervisor: None,
         }
     }
 }
@@ -1149,14 +1189,15 @@ fn bench(
 ) -> impl FnOnce() -> hosted::Bench<Scripted, TestPlatform> + Send + 'static {
     move || {
         let process = Process::under(latch);
-        let Hooks { between, crossed } = prepare(&process);
+        let hooks = prepare(&process);
+        let recording: Arc<dyn Supervisor> = process.supervisor;
         hosted::Bench {
             placed: Ok(()),
             stages: process.stages,
             platform: TestPlatform::heap(4096),
-            supervisor: process.supervisor,
-            between,
-            crossed,
+            supervisor: hooks.supervisor.unwrap_or(recording),
+            between: hooks.between,
+            crossed: hooks.crossed,
         }
     }
 }

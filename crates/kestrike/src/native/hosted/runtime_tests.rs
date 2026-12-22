@@ -16,7 +16,7 @@ use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{self, hosted_public_start, hosted_start, process_latch};
 use super::super::dataplane_tests::mappings;
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
-use super::super::hosted_tests::private_scratch;
+use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
 use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
@@ -47,6 +47,12 @@ const PROMPT: Duration = Duration::from_secs(30);
 
 /// The seed of every link.
 const SEED: u64 = 0x5EED_3102;
+
+/// The libtest ID of the case whose linked start parks its polling thread for good, under which a child process runs its body, so the parked thread ends with that process.
+const IN_REACH: &str = "native::hosted::runtime_tests::a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_its_lock";
+
+/// The notice a thread writes where it parks for a start whose network function is in reach, as the bind's runbook quotes it.
+const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
 
 /// The release of a start that came up and handed its port back: every stage behind the burst's, in order.
 const RELEASE: [ReleaseStage; 11] = [
@@ -447,11 +453,16 @@ fn paused_behind(
     ended_us
 }
 
-/// One scripted process: the latch its starts share, the gate of its polling threads, and the starts whose polling thread reached its stages.
+/// One scripted process: the latch its starts share, the gate of its polling threads, the starts whose polling thread reached its stages, and what the script of the last such start recorded.
 struct Scripted {
     latch: &'static AtomicBool,
     gate: Arc<Gate>,
     reached: Arc<AtomicUsize>,
+    recorded: Arc<Mutex<Option<Arc<bringup_tests::Steps>>>>,
+    /// The command register the scripted network function of each start reads from the environment's stage on, where a case sets one.
+    function: Option<u16>,
+    /// The acquisition stage that refuses in each start on the public start's path, where a case sets one.
+    refuses: Option<bringup::Stage>,
 }
 
 impl Scripted {
@@ -460,7 +471,16 @@ impl Scripted {
             latch: process_latch(),
             gate: Arc::default(),
             reached: Arc::default(),
+            recorded: Arc::default(),
+            function: None,
+            refuses: None,
         }
+    }
+
+    /// What the script of the last start whose polling thread reached its stages recorded: the opens of the scripted network function for a clear of its bus mastering, and that function's command register as the start's stages left it, among it.
+    fn steps(&self) -> Arc<bringup_tests::Steps> {
+        let recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(recorded.as_ref().expect("a start reached its stages"))
     }
 
     /// A start from `config` over the process's scripted stages, whose acquisition stage `fail` refuses, with `plant` on its polling thread.
@@ -471,12 +491,17 @@ impl Scripted {
         plant: Option<Plant>,
     ) -> Result<Runtime, StartError> {
         let (gate, reached) = (Arc::clone(&self.gate), Arc::clone(&self.reached));
+        let recorded = Arc::clone(&self.recorded);
+        let function = self.function;
         // The scripted stages hold the ring's bound and the reserve they are given to the configuration's own.
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
         hosted_start(config, self.latch, move |script| {
             reached.fetch_add(1, Ordering::SeqCst);
+            let counted = Some(Arc::clone(&script.counted));
+            *recorded.lock().unwrap_or_else(PoisonError::into_inner) = counted;
             script.fail.set(fail);
+            script.function.set(function);
             script.sized.set(Some(sized));
             PLANT.set(plant);
             Box::new(move |_| gate.pass())
@@ -846,7 +871,9 @@ fn of_two_overlapping_starts_one_gives_the_runtime_and_the_other_reads_started()
     }
 }
 
-/// Record `b-start-needs-no-owner-and-runs-once`: a stage that refuses returns its typed error with the stage's name behind a release that ran to its end, for each stage of the bring-up and for the runtime's own driver stage, which stands behind the burst's.
+/// Record `b-start-needs-no-owner-and-runs-once`: a stage that refuses returns its typed error with the stage's name behind a release that ran to its end, for each stage of the bring-up and for the runtime's own driver stage, which stands behind the burst's. A linked start that ends so behind its environment's probe with no stop of a port proven has cleared its network function's bus mastering, once, where it returns.
+///
+/// The case rejects a clear that the client program's own steps make, which a linked start does not run.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -886,6 +913,17 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
             at > 0,
             "{stage:?}: a mapped arena is released last"
         );
+        // The network function where the start has returned. A start refused at its arena's stage probed nothing and writes nothing. One refused in the environment's stage behind its initialization, at the registration or at the port's attach stopped no port, so the start clears the function's bus mastering itself, once. Behind the attach the release's proven stop of the port cleared it, and the start opens the function for no second clear.
+        let cleared = match stage {
+            bringup::Stage::Arena => (0, Some(LIVE)),
+            bringup::Stage::Environment
+            | bringup::Stage::Registration
+            | bringup::Stage::PortAttach => (1, Some(QUIET)),
+            _ => (0, Some(QUIET)),
+        };
+        let steps = scene.steps();
+        let function = (steps.clears(), steps.function());
+        assert_eq!(function, cleared, "{stage:?}: the function");
         // The arena's stage refuses ahead of the point where the environment spends the process's one start.
         let again = scene.start(config(), None, None);
         match again {
@@ -918,6 +956,77 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
         "every stage of the bring-up ran"
     );
     assert_eq!(release.expect("the release ran to its end").stages, RELEASE);
+    let steps = scene.steps();
+    let function = (steps.clears(), steps.function());
+    assert_eq!(function, (0, Some(QUIET)), "the port's own stop");
+}
+
+/// A linked start whose network function's clear is not shown does not return, and keeps the lock of its mappings' directory: on the public start's own path, over a function whose command register reads all zeroes, a start refused at its port's attach makes its one attempt at the clear behind a release that ran to its end, and its polling thread then parks for good with the notice of a function in reach. The caller's `start` waits on that thread and gets no refusal, and no other holder takes the lock. The same start over a function whose clear reads back returns its refusal and gives the lock back.
+///
+/// The case rejects a linked start that returns a refusal a service can pass on unread while its device may still write memory; one that parks behind a clear that read back; and one that gives the lock back behind a release that ran to its end though its function is in reach.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_its_lock() {
+    crate::exact_child::run(IN_REACH, Duration::from_secs(120), || {
+        let attach = Some(bringup::Stage::PortAttach);
+        // The scripted stages a start refused at its port's attach calls: four acquisitions and, with no port to stop, the undo, the environment's finish and the arena's release.
+        let released = (4, 3);
+        let stopped = Bound::new("in-reach-stopped");
+        let scene = Scripted {
+            refuses: attach,
+            ..Scripted::new()
+        };
+        let refused = scene.public(stopped.config()).0.err();
+        let Some(StartError::Stage(refusal)) = refused else {
+            panic!("the port's attach refuses the start: {refused:?}");
+        };
+        assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::PortAttach));
+        let steps = scene.steps();
+        assert_eq!((steps.read(), steps.clears()), (released, 1));
+        assert_eq!(steps.function(), Some(QUIET), "the clear read back");
+        assert!(!stopped.held(), "a stopped function gives the lock back");
+
+        let unshown = Bound::new("in-reach-unshown");
+        let scene = Arc::new(Scripted {
+            refuses: attach,
+            function: Some(0),
+            ..Scripted::new()
+        });
+        let (told, parked) = mpsc::channel();
+        let (starter, config) = (Arc::clone(&scene), unshown.config());
+        let start = thread::spawn(move || {
+            // The maker runs on the polling thread, where the park's notice is written.
+            let on_polling_thread = move || -> Box<dyn FnMut(u64)> {
+                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = told.send(why.to_owned());
+                })));
+                Box::new(|_| {})
+            };
+            drop(starter.public_with(config, on_polling_thread));
+        });
+        let notice = parked.recv_timeout(PROMPT);
+        assert_eq!(
+            notice.as_deref(),
+            Ok(HELD_IN_REACH),
+            "the polling thread parks"
+        );
+        assert!(!start.is_finished(), "the start returned a refusal");
+        let steps = scene.steps();
+        assert_eq!(
+            (steps.read(), steps.clears()),
+            (released, 1),
+            "one attempt at the clear, behind the release"
+        );
+        assert!(
+            unshown.held(),
+            "the parked thread keeps the lock behind a release that ran to its end"
+        );
+        // The start's thread waits on the parked polling thread for the life of this process.
+        std::mem::forget(start);
+    });
 }
 
 /// A refusal the start makes ahead of any native step names its field, spawns no polling thread, so no stage is acquired, and the corrected value starts in the same process: every bound of the configuration's own cases, refused here by the start.
@@ -3305,12 +3414,18 @@ impl Scripted {
         between: impl FnOnce() -> Box<dyn FnMut(u64)> + Send + 'static,
     ) -> (Result<Runtime, StartError>, Option<Wire>) {
         let reached = Arc::clone(&self.reached);
+        let recorded = Arc::clone(&self.recorded);
+        let (function, refuses) = (self.function, self.refuses);
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
         let named = Arc::new(Mutex::new(None));
         let noted = Arc::clone(&named);
         let started = hosted_public_start(config, self.latch, move |script, wire| {
             reached.fetch_add(1, Ordering::SeqCst);
+            let counted = Some(Arc::clone(&script.counted));
+            *recorded.lock().unwrap_or_else(PoisonError::into_inner) = counted;
+            script.fail.set(refuses);
+            script.function.set(function);
             script.sized.set(Some(sized));
             *noted.lock().unwrap() = Some(wire);
             between()

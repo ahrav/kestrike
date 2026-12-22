@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
 use super::dataplane_tests::mappings;
+use super::ena::PortError;
 use super::hosted::{
     Counts, Failure, Free, Given, Kind, Locked, START_WORDS, Slot, Start, StartError, Step, Stream,
     Streams, check, free_hugepages, native, native_stages, notified, parse, run_client, served_run,
@@ -52,13 +53,22 @@ const UNENDED: &str =
 const DRAINED: &str = "native::hosted_tests::a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero";
 const LOGGED: &str =
     "native::hosted_tests::the_environment_s_native_log_goes_out_behind_the_end_record";
-/// The libtest IDs of the cases with a start that parks its thread for good, under which a child process runs each body, so the parked thread ends with that process.
+/// The libtest IDs of the cases with a start that parks its thread for good, or that a wrong form of the rule parks, under which a child process runs each body, so a parked thread ends with that process.
 const HELD_SERVE: &str =
     "native::hosted_tests::a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one";
 const HELD_CHECK: &str =
     "native::hosted_tests::check_prints_ok_only_for_an_equal_count_and_a_complete_release";
-const HELD_REFUSED: &str = "native::hosted_tests::a_start_refused_behind_its_port_s_attach_parks_behind_its_end_record_at_an_unproven_hold";
+const HELD_REFUSED: &str = "native::hosted_tests::a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stopped";
+const UNSHOWN: &str = "native::hosted_tests::a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record";
+const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it";
 const DEADLINE: Duration = Duration::from_secs(60);
+
+/// The scripted network function's command register as the fixture makes it, which is how the environment's probe leaves a function: memory decoding, bus-master enable and interrupt disable.
+pub(super) const LIVE: u16 = 0x0406;
+/// Bus-master enable in the command register.
+const BUS_MASTER: u16 = 0x0004;
+/// [`LIVE`] with bus mastering off.
+pub(super) const QUIET: u16 = LIVE & !BUS_MASTER;
 
 /// A peer the fixture's inventory records a next hop for, and one it records none for.
 const ROUTED: &str = "10.0.2.7:9000";
@@ -260,13 +270,20 @@ struct Shown {
     said: Vec<String>,
     /// Whether the scripted process, and with it any mock its stages made over the start's arena, outlived the start.
     kept: bool,
+    /// How often the start opened the scripted network function for a clear of its bus mastering.
+    clears: usize,
+    /// The scripted function's command register as the start's stages left it.
+    function: Option<u16>,
+    /// The containments the start asked its supervisor for.
+    contained: u32,
 }
 
-/// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor.
+/// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor; and what it gives that process: the command register its scripted network function reads from the environment's stage on, where the case sets one.
 #[derive(Default)]
 struct Scene {
     steps: OnceLock<Arc<Steps>>,
     supervisor: OnceLock<Arc<super::registration_tests::Recorder>>,
+    function: Option<u16>,
 }
 
 impl Scene {
@@ -293,6 +310,16 @@ impl Scene {
         self.supervisor
             .get()
             .map_or(0, |supervisor| supervisor.requests())
+    }
+
+    /// How often the start opened the scripted network function for a clear of its bus mastering.
+    fn clears(&self) -> usize {
+        self.steps.get().map_or(0, |steps| steps.clears())
+    }
+
+    /// The scripted function's command register as the start's stages left it where they dropped.
+    fn left(&self) -> Option<u16> {
+        self.steps.get().and_then(|steps| steps.function())
     }
 }
 
@@ -334,11 +361,33 @@ fn run_over(
     start: &Start,
     state: &HeldDirectory,
     inventory: &Mappings,
-    (fail, plant): (Option<Stage>, Option<Plant>),
+    script: (Option<Stage>, Option<Plant>),
     counts: &[Option<Free>],
     ready: bool,
 ) -> Shown {
     let scene = Arc::new(Scene::default());
+    run_scene(
+        &scene,
+        (kind, start),
+        state,
+        inventory,
+        script,
+        counts,
+        ready,
+    )
+}
+
+/// [`run_over`] for `start`, a start's kind and words, with `scene` as what the case gives the scripted process and keeps of it.
+fn run_scene(
+    scene: &Arc<Scene>,
+    (kind, start): (Kind, &Start),
+    state: &HeldDirectory,
+    inventory: &Mappings,
+    (fail, plant): (Option<Stage>, Option<Plant>),
+    counts: &[Option<Free>],
+    ready: bool,
+) -> Shown {
+    let scene = Arc::clone(scene);
     // The scripted counts and, for each read, the steps the stages had recorded: the two threads of the start read in one order.
     let script = Arc::new(Mutex::new((VecDeque::from(counts.to_vec()), Vec::new())));
     let read = {
@@ -354,6 +403,7 @@ fn run_over(
         move |process: &Process| {
             process.script.fail.set(fail);
             process.script.plant.set(plant);
+            process.script.function.set(scene.function);
             scene.keep(process);
             Hooks::default()
         }
@@ -381,6 +431,9 @@ fn run_over(
         reads,
         said: ran.unsaid,
         kept: scene.kept(),
+        clears: scene.clears(),
+        function: scene.left(),
+        contained: scene.contained(),
     }
 }
 
@@ -763,43 +816,118 @@ fn a_ready_record_names_its_run_only_whole_as_the_serve_published_it() {
     assert_eq!(inside, [None, None], "cut inside its last pair");
 }
 
+/// What a start showed at the moment it parked.
+struct Parked {
+    /// Whether its end record stood.
+    stood: bool,
+    /// How often it had opened the scripted network function for a clear of its bus mastering.
+    clears: usize,
+}
+
+/// How a start ended that a rule may park.
+enum Ended {
+    Parked(Parked),
+    Returned(Shown),
+}
+
 /// A start of `step` over `state` and `peer` under `script`, on a thread
-/// of its own, reading `counts`: one whose release holds from the port's
-/// attach on with the port's stop unproven. Such a start publishes its
-/// end record and then parks for good, so this returns once the thread
-/// has parked, with whether the end record stood at that moment, and
-/// fails where the thread ends in place of parking. The thread stays
+/// of its own, reading `counts`, over a scripted network function whose
+/// command register reads `function` from the environment's stage on,
+/// where the case gives one, and, where `gone`, with a state directory
+/// that is removed once the start holds it open, so it takes no record.
+/// A start that ends with its network function in reach makes its attempt
+/// at its end record and then parks for good, so this returns once the
+/// thread has parked, with what the start showed at that moment, or once
+/// the start has returned, with what it showed. A parked thread stays
 /// parked to the end of its process, so each case that calls this runs
-/// its body in a process of its own; the thread's handle is never
+/// its body in a process of its own; that thread's handle is never
 /// dropped, so nothing detaches it.
-fn parked_behind_its_end_record(
+fn started_over(
+    function: Option<u16>,
+    gone: bool,
     step: &'static str,
     state: &Path,
     peer: &'static str,
     script: (Option<Stage>, Option<Plant>),
     counts: &[Option<Free>],
-) -> bool {
-    let (told, park) = mpsc::channel();
+) -> Ended {
+    let (told, ended) = mpsc::channel();
     let (served, counts) = (state.to_owned(), counts.to_vec());
     let start = std::thread::spawn(move || {
         let end = served.join("end");
+        let (kind, words) = start_of(step, &served, peer);
+        let state = held(&served);
+        if gone {
+            std::fs::remove_dir(&served).unwrap();
+        }
+        let scene = Arc::new(Scene {
+            function,
+            ..Scene::default()
+        });
+        let (seen, parks) = (Arc::clone(&scene), told.clone());
         crate::storage::device::connect::HELD.set(Some(Box::new(move |_: &str| {
-            let _ = told.send(end.exists());
+            let _ = parks.send(Ended::Parked(Parked {
+                stood: end.exists(),
+                clears: seen.clears(),
+            }));
         })));
-        run_start(step, &served, peer, script, &counts, true);
+        let (start, inventory) = ((kind, &words), mappings(false));
+        let shown = run_scene(&scene, start, &state, &inventory, script, &counts, true);
+        let _ = told.send(Ended::Returned(shown));
     });
-    let stood = park.recv_timeout(DEADLINE);
-    assert!(!start.is_finished(), "the start ended in place of parking");
-    std::mem::forget(start);
-    stood.expect("the start parks")
+    let ended = ended.recv_timeout(DEADLINE);
+    let ended = ended.expect("the start parks or returns");
+    match &ended {
+        Ended::Parked(_) => {
+            assert!(!start.is_finished(), "the start ended behind its park");
+            std::mem::forget(start);
+        }
+        Ended::Returned(_) => start.join().expect("the start's thread ends"),
+    }
+    ended
+}
+
+/// [`started_over`] for a start that parks, with what it showed where it parked.
+fn parked_over(
+    function: Option<u16>,
+    gone: bool,
+    step: &'static str,
+    state: &Path,
+    peer: &'static str,
+    script: (Option<Stage>, Option<Plant>),
+    counts: &[Option<Free>],
+) -> Parked {
+    match started_over(function, gone, step, state, peer, script, counts) {
+        Ended::Parked(parked) => parked,
+        Ended::Returned(_) => panic!("the start ended in place of parking"),
+    }
+}
+
+/// [`started_over`] for a start that returns, over the fixture's live network function and a state directory that stands, with what it showed.
+fn returned(
+    step: &'static str,
+    state: &Path,
+    peer: &'static str,
+    script: (Option<Stage>, Option<Plant>),
+    counts: &[Option<Free>],
+) -> Shown {
+    match started_over(None, false, step, state, peer, script, counts) {
+        Ended::Returned(shown) => shown,
+        Ended::Parked(_) => panic!("the start parked in place of returning"),
+    }
 }
 
 /// A `serve` ends otherwise than at 0 where a count did not return, rose
 /// or was unread, where the second count is no lower on every page size or
 /// names other sizes, where ready went unreported and where the release
 /// held; the end record says which. Where the release held with the
-/// stop's outcome absent, as at a pool, the start publishes that end
-/// record first and then parks in place of ending.
+/// stop's outcome absent, as at a pool behind the port's own stop, the
+/// start clears its network function's bus mastering once more, reads the
+/// clear back and ends at 1 behind that end record: it does not park.
+///
+/// The case's last row rejects a start that parks wherever its release
+/// held with no proof the registration took, though its function reads
+/// stopped.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -841,14 +969,16 @@ fn a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one() {
         ];
         for (counts, plant, ready, holds) in rows {
             let state = scratch("serve-refused");
-            if let Some(plant) = plant {
-                let script = (None, Some(plant));
-                let stood = parked_behind_its_end_record("serve", &state, ROUTED, script, &counts);
-                assert!(stood, "the end record stands where the start parks");
-            } else {
-                let shown = run_start("serve", &state, ROUTED, (None, plant), &counts, ready);
-                assert!(!shown.ok && shown.reported, "{counts:?} {plant:?}");
-            }
+            let script = (None, plant);
+            let shown = match plant {
+                // A wrong form of the rule parks this start, so it runs on a thread of its own.
+                Some(_) => returned("serve", &state, ROUTED, script, &counts),
+                None => run_start("serve", &state, ROUTED, script, &counts, ready),
+            };
+            assert!(!shown.ok && shown.reported, "{counts:?} {plant:?}");
+            // The port's own stop cleared bus mastering in every row; behind the pool that held, the start clears the stopped function once more itself.
+            assert_eq!(shown.function, Some(QUIET), "{counts:?} {plant:?}");
+            assert_eq!(shown.clears, usize::from(plant.is_some()), "{plant:?}");
             let end = record(&state, "end");
             let facts = ["ready", "held", "ok"].map(|key| value(&end, key));
             assert_eq!(facts, [&ready.to_string(), holds, "false"], "{counts:?}");
@@ -874,59 +1004,327 @@ fn a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one() {
 }
 
 /// A start refused at or behind the port's attach whose release then holds
-/// with the port's stop unproven publishes its end record and parks behind
-/// it, as a served start does: a `start-fail` refused at its stations,
-/// with a release that holds at a pool, parks with the record standing,
-/// and the record names the stage that refused and the stage that held.
-/// Two controls end at 1 as before, each with its held stage in its
-/// record: the same start with its release held at the port's close,
-/// behind the proven stop, and a start refused at the registration, ahead
-/// of the port's attach, whose release holds at the environment's finish.
+/// ends at 1 with its end record naming the stage that refused and the
+/// stage that held, wherever its network function reads stopped where it
+/// ends: it does not park. A `start-fail` refused at its stations whose
+/// release holds at a pool, behind the port's own stop and with no proof
+/// the registration took, clears the stopped function itself, reads the
+/// clear back and ends with the hold: the pool stays held and the record
+/// reads no release that ran to its end. One whose release holds at the
+/// port's close, behind the proven stop, makes no clear of its own. One
+/// refused at the registration, ahead of the port's attach, whose release
+/// holds at the environment's finish for want of a watchdog, stopped no
+/// port and makes the one clear.
 ///
-/// The case rejects a program that ends a refused start at 1 behind such a
-/// hold, one that parks ahead of the record, one that parks at a hold
-/// behind the proven stop, and one that parks a start that attached no
-/// port.
+/// The case rejects a program that parks a refused start wherever its
+/// release held with no proof the registration took, one that clears
+/// behind a proven stop, and one that returns behind a hold with the
+/// function as the environment's probe left it.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_start_refused_behind_its_port_s_attach_parks_behind_its_end_record_at_an_unproven_hold() {
+fn a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stopped() {
     crate::exact_child::run(HELD_REFUSED, DEADLINE, || {
         let counts = no_share(free(10), free(6), free(10));
-        let pool = Plant::Refuse(ReleaseStage::HeaderPool);
-        let facts = |state: &Path| {
-            let end = record(state, "end");
-            ["failed", "held", "ok"].map(|key| value(&end, key))
-        };
         // A start refused ahead of the caller's attach reads no second count.
         let unattached = [free(10), free(9), free(9), free(10)];
-        let closed = (None, Some(Plant::Refuse(ReleaseStage::PortClose)));
+        let refuse = |stage| (None, Some(Plant::Refuse(stage)));
         let unwatched = (Some(Stage::Registration), Some(Plant::NoWatchdog));
-        let controls = [
-            (closed, &counts[..], "Stations", "PortClose"),
+        // Each row's script and counts, the stage its record names as refused and as held, and the clears the start itself makes.
+        let rows = [
+            (
+                refuse(ReleaseStage::HeaderPool),
+                &counts[..],
+                ["Stations", "HeaderPool"],
+                1,
+            ),
+            (
+                refuse(ReleaseStage::PortClose),
+                &counts[..],
+                ["Stations", "PortClose"],
+                0,
+            ),
             (
                 unwatched,
                 &unattached[..],
-                "Registration",
-                "EnvironmentFinish",
+                ["Registration", "EnvironmentFinish"],
+                1,
             ),
         ];
-        for (script, counts, failed, held) in controls {
-            let state = scratch("start-fail-ended");
-            let shown = run_start("start-fail", &state, UNROUTED, script, counts, true);
+        for (script, counts, [failed, held], clears) in rows {
+            let state = scratch("start-fail-held");
+            // A wrong form of the rule parks this start, so it runs on a thread of its own.
+            let shown = returned("start-fail", &state, UNROUTED, script, counts);
             assert!(!shown.ok && !shown.reported, "{failed} {held}");
-            assert_eq!(facts(&state), [failed, held, "false"]);
+            assert_eq!(failed_and_held(&state), [failed, held, "false"]);
+            assert_eq!(shown.function, Some(QUIET), "{failed} {held}");
+            assert_eq!(shown.clears, clears, "{failed} {held}: its own clears");
+            assert_eq!(shown.contained, 0, "{failed} {held}: no containment");
             let _ = std::fs::remove_dir_all(&state);
         }
-        let state = scratch("start-fail-held");
-        let script = (None, Some(pool));
-        let stood = parked_behind_its_end_record("start-fail", &state, UNROUTED, script, &counts);
-        assert!(stood, "the end record stands where the start parks");
-        assert_eq!(facts(&state), ["Stations", "HeaderPool", "false"]);
+    });
+}
+
+/// A start whose port's driver stop fails behind a clear of bus mastering
+/// that read back stays contained: the port withholds its proof and asks
+/// its supervisor to contain inside the bring-up's release, the program's
+/// supervisor parks the polling thread there with its own notice, and the
+/// bring-up's call does not return. So the start publishes no end record,
+/// its starter waits on that thread for good, and the clear a start makes
+/// where the bring-up's call returns is not reached: the function is
+/// opened for none, though its command register reads bus mastering off.
+///
+/// The case rejects a start that the rule of the function's state lets
+/// return, or lets reach its end record, from under a containment.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() {
+    crate::exact_child::run(CONTAINED, DEADLINE, || {
+        let state = scratch("contained");
+        let (kind, words) = start_of("start-fail", &state, UNROUTED);
+        // The program's own supervisor, which parks the thread that asks it to contain.
+        let parking = super::hosted::native_bench(u32::MAX).supervisor;
+        let scene = Arc::new(Scene::default());
+        let function = Arc::new(OnceLock::new());
+        let (told, parked) = mpsc::channel();
+        let prepare = {
+            let (scene, function) = (Arc::clone(&scene), Arc::clone(&function));
+            move |process: &Process| {
+                let driver_stop = Plant::Refuse(ReleaseStage::PortStop);
+                process.script.plant.set(Some(driver_stop));
+                scene.keep(process);
+                let _ = function.set(process.function_dir());
+                // This closure runs on the polling thread, where the supervisor's park writes its notice.
+                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = told.send(why.to_owned());
+                })));
+                Hooks {
+                    supervisor: Some(parking),
+                    ..Hooks::default()
+                }
+            }
+        };
+        // The first count, the two behind the arena's and the environment's stage, and the second where the release begins: the start reads no third.
+        let counts = Arc::new(Mutex::new(VecDeque::from([
+            free(10),
+            free(9),
+            free(9),
+            free(6),
+        ])));
+        let read = reader(move || counts.lock().unwrap().pop_front().expect("a count"));
+        let served = state.clone();
+        let start = std::thread::spawn(move || {
+            let (directory, inventory) = (held(&served), mappings(false));
+            let given = Given {
+                kind,
+                words: &words,
+                run: RUN,
+                state: &directory,
+                mappings: &inventory,
+            };
+            hosted_started(given, prepare, &read, |_| Ok(()));
+        });
+        let notice = parked.recv_timeout(DEADLINE);
+        let contained = "a stop of the client's dataplane stayed unproven or passed its deadline";
+        assert_eq!(notice.as_deref(), Ok(contained), "the supervisor's park");
+        assert!(!start.is_finished(), "the start returned from containment");
+        assert!(!state.join("end").exists(), "a contained start has no end");
+        assert_eq!(scene.clears(), 0, "the bring-up's call has not returned");
+        let config = std::fs::read(function.get().expect("the stages stand").join("config"));
+        let config = config.expect("the scripted function's configuration space");
+        let command = u16::from_le_bytes([config[4], config[5]]);
+        assert_eq!(command, QUIET, "the port's own clear read back");
+        // The start's thread waits on the parked polling thread for the life of this process.
+        std::mem::forget(start);
+    });
+}
+
+/// A failed start that ends behind its environment's probe of the network function and stops no port: what it is, its script, the counts it reads, the stage its end record names as refused and as held, and what its line for the error stream names of the refusal.
+type Unstopped = (
+    &'static str,
+    (Option<Stage>, Option<Plant>),
+    Vec<Option<Free>>,
+    [&'static str; 2],
+    &'static str,
+);
+
+/// The failed starts that end behind the environment's probe with no port stopped. The port's attach refuses as a whole under the script, which runs no driver: the two attach histories differ in the port's own error they plant, a native step's behind the driver's configure and a qualification's ahead of it. A third attach refusal has its release run the registration's undo, with no port to stop, and then hold at the arena, whose unmap the kernel refuses: an undo shows nothing of a port. The registration is refused with its cleanup failed too, so the environment counts it and its finish holds. The environment's own refusal is its initialization's, which does not say whether its probe ran.
+fn unstopped() -> [Unstopped; 5] {
+    let behind_configure = PortError::Native("mtu", -libc::EINVAL);
+    let unqualified = PortError::Capability("offloads");
+    let attach = |refusal| (Some(Stage::PortAttach), Some(Plant::Attach(refusal)));
+    // A start refused at the port's attach got behind the caller's attach and reads its second count where the release begins.
+    let attached = no_share(free(10), free(6), free(10)).to_vec();
+    [
+        (
+            "an attach refused behind the driver's configure",
+            attach(behind_configure),
+            attached.clone(),
+            ["PortAttach", "none"],
+            "Native(\"mtu\", -22)",
+        ),
+        (
+            "a start refused at registration whose environment's finish holds",
+            (None, Some(Plant::RetainedRegistration)),
+            vec![free(10), free(9), free(9), free(10)],
+            ["Registration", "EnvironmentFinish"],
+            "Registration(",
+        ),
+        (
+            "an attach refused at the port's qualification",
+            attach(unqualified),
+            attached,
+            ["PortAttach", "none"],
+            "Capability(\"offloads\")",
+        ),
+        (
+            "an environment whose initialization failed",
+            (Some(Stage::Environment), None),
+            vec![free(10), free(9), free(10)],
+            ["Environment", "none"],
+            "Init(",
+        ),
+        (
+            "an attach refused whose release holds at the arena behind the undo",
+            (Some(Stage::PortAttach), Some(Plant::Unmappable)),
+            no_share(free(10), free(6), free(10)).to_vec(),
+            ["PortAttach", "ArenaRelease"],
+            "PortAttach(",
+        ),
+    ]
+}
+
+/// The stage `state`'s end record names as refused and as held, and its verdict.
+fn failed_and_held(state: &Path) -> [String; 3] {
+    let end = record(state, "end");
+    ["failed", "held", "ok"].map(|key| value(&end, key))
+}
+
+/// A start that fails behind its environment's probe of the network function with no stop of a port proven has that function's bus mastering off where it returns, by one clear through the function's own configuration space, and returns its refusal: an attach refused behind the driver's configure and one refused at the port's qualification, each with a release that ran to its end; a start refused at registration whose environment's finish held; an environment whose initialization failed, which leaves unknown whether its probe ran; and an attach refused whose release ran the registration's undo, with no port to stop, and then held at the arena.
+///
+/// The case rejects a start that returns with the function as the probe left it; a clear made in the attach's own refusal path, which the registration's and the environment's rows have none of; a rule that counts a probe only where the environment's stage completed; a rule that reads the undo of a release as a proven stop of a port; and a start that clears twice.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_and_returns() {
+    for (history, script, counts, [failed, held], named) in unstopped() {
+        let state = scratch("unstopped");
+        let shown = run_start("start-fail", &state, UNROUTED, script, &counts, true);
+        assert!(!shown.ok && !shown.reported, "{history}");
+        assert_eq!(
+            failed_and_held(&state),
+            [failed, held, "false"],
+            "{history}"
+        );
+        let refusal = shown.said.iter().any(|line| line.contains(named));
+        assert!(refusal, "{history}: {:?}", shown.said);
+        assert_eq!(
+            shown.function,
+            Some(QUIET),
+            "{history}: bus mastering is off where the start has returned"
+        );
+        assert_eq!(shown.clears, 1, "{history}: one clear");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+/// The same failed starts over a network function whose clear cannot be shown do not return: each makes its attempt at its end record, which names the stage that refused and the stage that held, and then parks, behind one attempt at the clear. A command register that reads all zeroes refuses the clear ahead of its write. A register whose only set bit is bus-master enable takes a clear that writes zero, whose read-back proves nothing. A start whose state directory takes no record parks all the same. And a start refused behind an attached port whose own stop the function refused the same way holds its release at the port's stop, and parks behind the same one attempt.
+///
+/// The case rejects a start that returns where the clear is not shown; a park ahead of the end record's attempt, and one only behind a published record; a write taken as the proof with no read-back; and a rule that returns once a port attached.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() {
+    crate::exact_child::run(UNSHOWN, DEADLINE, || {
+        let start = "start-fail";
+        for (history, script, counts, [failed, held], _) in unstopped() {
+            let state = scratch("unshown");
+            let parked = parked_over(Some(0), false, start, &state, UNROUTED, script, &counts);
+            assert!(parked.stood, "{history}: the end record stands at the park");
+            assert_eq!(parked.clears, 1, "{history}: one attempt at the clear");
+            assert_eq!(
+                failed_and_held(&state),
+                [failed, held, "false"],
+                "{history}"
+            );
+            let _ = std::fs::remove_dir_all(&state);
+        }
+        let [(_, script, counts, [failed, held], _), ..] = unstopped();
+        let state = scratch("unshown-zero-write");
+        let alone = Some(BUS_MASTER);
+        let parked = parked_over(alone, false, start, &state, UNROUTED, script, &counts);
+        assert!(parked.stood, "a clear that writes zero");
+        assert_eq!(parked.clears, 1, "a clear that writes zero");
+        assert_eq!(failed_and_held(&state), [failed, held, "false"]);
+        let _ = std::fs::remove_dir_all(&state);
+
+        let state = scratch("unshown-unrecorded");
+        let parked = parked_over(Some(0), true, start, &state, UNROUTED, script, &counts);
+        assert!(
+            !parked.stood,
+            "a state directory that is gone takes no record"
+        );
+        assert_eq!(parked.clears, 1, "an unpublished record");
+
+        let state = scratch("unshown-attached");
+        let stations = (None, None);
+        let parked = parked_over(Some(0), false, start, &state, UNROUTED, stations, &counts);
+        assert!(parked.stood, "behind an attached port");
+        assert_eq!(parked.clears, 1, "behind an attached port");
+        assert_eq!(failed_and_held(&state), ["Stations", "PortStop", "false"]);
         let _ = std::fs::remove_dir_all(&state);
     });
+}
+
+/// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, opens the function for no second clear: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused at its arena's stage or by an environment that refused its configuration ahead of any native step, opens no function and leaves its command register as it stood. Each returns.
+///
+/// The case rejects a start that clears wherever it ends, behind a proven stop among them, and one that writes the configuration space of a function its environment never probed.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_returns() {
+    let three = no_share(free(10), free(6), free(10));
+    for (step, peer) in [("serve", ROUTED), ("start-fail", UNROUTED)] {
+        let state = scratch("stopped");
+        let shown = run_start(step, &state, peer, (None, None), &three, true);
+        assert!(shown.ok, "{step}: {:?}", shown.said);
+        assert_eq!(shown.clears, 0, "{step}: no clear behind a proven stop");
+        assert_eq!(shown.function, Some(QUIET), "{step}: the port's own stop");
+        let _ = std::fs::remove_dir_all(&state);
+    }
+    let unconfigured = (Some(Stage::Environment), Some(Plant::Unconfigured));
+    let rows = [
+        (
+            (Some(Stage::Arena), None),
+            vec![free(10), free(10)],
+            "Arena",
+        ),
+        (
+            unconfigured,
+            vec![free(10), free(9), free(10)],
+            "Environment",
+        ),
+    ];
+    for (script, counts, failed) in rows {
+        let state = scratch("unprobed");
+        let shown = run_start("start-fail", &state, UNROUTED, script, &counts, true);
+        assert!(!shown.ok && !shown.reported, "{failed}");
+        assert_eq!(failed_and_held(&state), [failed, "none", "false"]);
+        assert_eq!(shown.clears, 0, "{failed}: nothing was probed");
+        assert_eq!(shown.function, Some(LIVE), "{failed}: no write");
+        let _ = std::fs::remove_dir_all(&state);
+    }
 }
 
 /// A `start-fail`, a start whose peer has no recorded next hop, fails at
@@ -1682,11 +2080,17 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
             let _ = std::fs::remove_dir_all(&shared);
         }
 
-        // A release held at the undo leaves the stop's outcome absent: the start publishes its end record and parks behind it.
+        // A release held at the undo leaves the stop's outcome absent, behind the port's own stop: the start reads its function stopped, publishes its end record and ends at 1.
         let held = scratch("check-held");
         let refused = (None, Some(Plant::Refuse(ReleaseStage::Undo)));
-        let parked = parked_behind_its_end_record("serve", &held, ROUTED, refused, &three);
-        assert!(parked, "the end record stands where the start parks");
+        // A wrong form of the rule parks this start, so it runs on a thread of its own.
+        let shown = returned("serve", &held, ROUTED, refused, &three);
+        assert!(!shown.ok && shown.reported, "a release held at the undo");
+        assert_eq!(
+            (shown.function, shown.clears),
+            (Some(QUIET), 1),
+            "the stopped function, cleared once more"
+        );
         assert_eq!(line(&held, free(10)), result(false, "\"check:release\""));
         let unequal = line(&held, free(9));
         assert_eq!(
@@ -3211,6 +3615,7 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
             crossed: Box::new(move |port, silent| {
                 *crossed.lock().unwrap() = Some((port, silent));
             }),
+            supervisor: None,
         }
     };
     let given = Given {
