@@ -288,16 +288,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(lookup) => lookup,
             Err(verdict) => return (verdict, None),
         };
-        let ended = match lookup {
-            None => (self.reconciler).end_attach(gate, shard, volume, host, seq),
+        let (rows, listed) = match lookup {
+            None => (Vec::new(), &[][..]),
             Some(_) => {
                 let Some(listed) = listing(tick.view, volume) else {
                     return (Verdict::Wait(Reason::Unlisted), None);
                 };
-                let rows = peers(tick.view.directory.hosts().iter());
-                (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, &rows, listed)
+                (peers(tick.view.directory.hosts().iter()), listed)
             }
         };
+        let ended =
+            (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, &rows, listed);
         match ended {
             Ok(ended) if ended.named() => (Verdict::Wait(Reason::Moved), Some(Reclaim::EndedNamed)),
             Ok(_) => {
