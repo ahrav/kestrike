@@ -3379,7 +3379,12 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark
             let submitted_us = scene.now();
             let third = scene.submit(key(1), Request::Get, &[], 3 * ladder);
             scene.round();
-            let admitted = scene.driver.admitted_us(third) == Some(submitted_us);
+            let admission = scene.driver.admitted_us(third);
+            assert!(
+                admission.is_none_or(|admitted_us| admitted_us == submitted_us),
+                "premise: behind the turn of its submit the third get reads no admission or that turn's time, and it read {admission:?} behind a submit at {submitted_us}"
+            );
+            let admitted = admission.is_some();
             let refused = scene.driver.counters().refusals;
             for _ in 0..=fetch.retry_us / ROUND_US {
                 scene.round();
