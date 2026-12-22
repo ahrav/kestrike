@@ -1462,7 +1462,9 @@ The model abstracts these things, and each bounds what a pass shows:
   survey, behind another loop's detach. The other cases leave it out
   (`Pends = 0`): their fences take a first listing a survey ahead of the
   code's, and a flip falls inside tick 3. A step that outlasts its tick
-  between the survey and its witness's read is outside every other case.
+  between the survey and its witness's read is outside every other case. No
+  run holds the pending origin beside a binder and a wait ahead of the fence
+  at once.
 - At a settle period of one tick with one survey a tick, the second clean
   listing stands a settle period behind the first by the tick structure;
   no control removes that spacing alone.
