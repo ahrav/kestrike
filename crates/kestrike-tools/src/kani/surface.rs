@@ -581,11 +581,21 @@ fn target_roots(top: &Path) -> Result<Vec<PathBuf>, Error> {
                 if let DeValue::Table(target) = target.get_ref()
                     && let Some(DeValue::String(path)) = target.get("path").map(Spanned::get_ref)
                 {
-                    let root = folded(&Path::new(COMPILED[0]).join(path.as_ref()));
+                    let written = Path::new(COMPILED[0]).join(path.as_ref());
+                    let root = folded(&written);
                     let named = match target.get("name").map(Spanned::get_ref) {
                         Some(DeValue::String(named)) => Text::from(named.as_ref()).repr(),
                         _ => "with no name".to_owned(),
                     };
+                    if let Some(link) = linked(top, &written) {
+                        return Err(tool_failure(format!(
+                            "{name} gives the {kind} target {named} the path {}, which passes \
+                             through the symbolic link {}, so the library rule cannot place its \
+                             root",
+                            Text::from(path.as_ref()).repr(),
+                            link.display()
+                        )));
+                    }
                     roots.push(root.ok_or_else(|| {
                         tool_failure(format!(
                             "{name} gives the {kind} target {named} the path {}, which is \
@@ -604,6 +614,18 @@ fn target_roots(top: &Path) -> Result<Vec<PathBuf>, Error> {
 
 /// `folded` returns `path` with each `.` component dropped and each `..` component taken with the
 /// component before it.
+fn linked(top: &Path, written: &Path) -> Option<PathBuf> {
+    let mut prefix = PathBuf::new();
+    for component in written.components() {
+        prefix.push(component);
+        let read = std::fs::symlink_metadata(top.join(&prefix));
+        if read.is_ok_and(|entry| entry.file_type().is_symlink()) {
+            return Some(prefix);
+        }
+    }
+    None
+}
+
 fn folded(path: &Path) -> Option<PathBuf> {
     let mut folded = PathBuf::new();
     for component in path.components() {

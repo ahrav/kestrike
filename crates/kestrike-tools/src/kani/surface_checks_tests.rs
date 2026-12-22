@@ -500,6 +500,29 @@ fn a_target_path_that_is_absolute_or_climbs_above_the_checkout_refuses_a_declare
     );
 }
 
+#[test]
+fn a_target_path_through_a_linked_directory_refuses_a_declared_source() {
+    let source = "crates/kestrike/src/tool.rs";
+    let harness = "fn f() {}\n#[kani::proof]\nfn holds() {}\n";
+    let package = "[package]\nname = \"x\"\n\n[[bin]]\nname = \"tool\"\npath = \"linked/../linked/tool.rs\"\n";
+    let top = checkout_of(package, &[(source, harness)]);
+    std::os::unix::fs::symlink("src", top.join("crates/kestrike/linked")).expect("the link");
+    git(&top, &["add", "-A"]);
+    assert_eq!(
+        refused(check_surface_in(
+            &top,
+            &declared(&[source], &[]),
+            &isolated()
+        )),
+        "crates/kestrike/Cargo.toml gives the bin target 'tool' the path \
+         'linked/../linked/tool.rs', which passes through the symbolic link \
+         crates/kestrike/linked, so the library rule cannot place its root"
+    );
+    let unlinked = checkout_of(package, &[(source, harness)]);
+    let held = check_surface_in(&unlinked, &declared(&[source], &[]), &isolated());
+    assert!(held.is_ok(), "{held:?}");
+}
+
 /// The check reads the package's manifest for the roots of its other targets only where a
 /// declared source under `src` holds a `kani::` path: such a source with a manifest that does not
 /// parse is a tool failure, and the same manifest under a source with no such path passes.
