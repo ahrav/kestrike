@@ -107,7 +107,7 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 /// of its `Sources`. A call with a different root or blob limit returns a fault. Every `Sources`
 /// with the bound root and blob limit shares the cached answers, and each crate-wide lookup finds
 /// the crate's directory again before it reads the table. A cache hit reuses the stored answer
-/// without starting a child, regardless of the Cargo command, Python command, or child limit
+/// without starting a child, regardless of the Cargo command or child limit
 /// of the asking `Sources`.
 #[derive(Debug, Default)]
 pub struct Constants {
