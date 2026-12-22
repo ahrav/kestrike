@@ -746,6 +746,12 @@ fn a_refusal_s_line_states_its_bound_with_its_constant_s_number_and_names_both_f
             ),
         ),
         (
+            "a peer's base port whose last source port is past the port numbers",
+            format!(
+                "dataplane.peers: the last of the {SOURCE_PORTS} consecutive source ports that start at a peer's base port lies above the last port number, 65535"
+            ),
+        ),
+        (
             "read-response buffers shorter than one fragment",
             format!(
                 "dataplane.pools: the list holds no `ReadResponse` buffer of at least one fragment, {FRAGMENT_LEN} bytes, for a put to send from"
@@ -776,6 +782,12 @@ fn a_refusal_s_line_states_its_bound_with_its_constant_s_number_and_names_both_f
     read.push(short.to_string());
     held.push("dataplane.engine_bytes: the limit does not hold the start's charges through `entries`: 110 bytes are needed, 60 charged and 50 more, and the limit is 100".to_owned());
     assert_eq!(read, held);
+    let handed: Box<dyn std::error::Error> = Box::new(short);
+    assert_eq!(
+        handed.to_string(),
+        read[read.len() - 1],
+        "the refusal is an error"
+    );
 }
 
 #[cfg_attr(

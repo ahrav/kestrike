@@ -22,7 +22,7 @@
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
-//! - A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: [`StartError`], [`StageRefusal`] and [`StopReport`] each print as one line for a log, and the two that hold a release end it in one of three ways, by one reading, `held_unproven`: the release ran to its end; it is held with the port's stop unproven, so the device may still reach the memory it kept and the process is to stay alive until the host or the device is confirmed contained from outside; or it is held with no device left to reach that memory, and the process may end. The reading is the one the client program and the C boundary park by, so a line never tells a process it may end where a start would have parked. The port's stop stage among the stages that ran shows a proof given and none accepted, and a hold behind a start refused ahead of the port's attach leased no device. The line is for a reader of the log: a service's code decides by the typed value.
+//! - A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: [`StartError`], [`StageRefusal`] and [`StopReport`] each print as one line for a log, and the two that hold a release end it in one of three ways, by one reading, `held_unproven`: the release ran to its end; it is held with the port's stop unproven, so the device may still reach the memory it kept and the process is to stay alive until the host or the device is confirmed contained from outside; or it is held with no leased device left to reach that memory, and the process may end. The reading is the one the client program and the C boundary park by, so a line never tells a process it may end where a start would have parked. The port's stop stage among the stages that ran shows a proof given, and only the registration's undo behind it shows the proof accepted. A hold behind a start refused ahead of the port's attach leased no device. The reading is of the registration's leases alone: it does not show that a device the environment's probe reached ahead of the attach has lost its reach of the memory a held release keeps. The line is for a reader of the log: a service's code decides by the typed value.
 
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
@@ -52,7 +52,7 @@ use super::handle::LeftBehind;
 use super::handle::{Handle, Shell};
 use super::lock::Report;
 use super::trust::{client_inventory, outside_proc, owned, private, trust};
-use super::worded::Worded;
+use super::worded::{Worded, short_of};
 use crate::bind::{Host, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock};
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{
@@ -107,7 +107,7 @@ pub enum Failure {
 pub enum StartError {
     /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, because the mappings are no client's inventory, which record a storage controller or no network interface, or because they record another host's or another boot's devices. The start may be corrected and tried again in this process.
     Config(ConfigError),
-    /// An earlier start in the process spent or still holds the process's one native environment: a runtime that ran, a start that failed behind the environment's initialization or kept a mapping, or a start under way. The call took no native step. The configuration's checks run first, so a second start whose configuration is refused reads `Config`.
+    /// An earlier start in the process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, or a start under way. The call took no native step. The configuration's checks run first, so a second start whose configuration is refused reads `Config`.
     Started,
     /// A stage refused. The polling thread is joined and the bring-up's release ran.
     Stage(Box<StageRefusal>),
@@ -134,17 +134,16 @@ impl StageRefusal {
     }
 }
 
-/// The refusal as one line for a log, under A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: the stage, its cause, and how the release behind it ended. The cause of a stage of the bring-up is the bring-up's own error in its `Debug` form; every other cause is worded. The line leaves out the stages' times, the stages the release ran and the cause of a hold, which the refusal's fields hold.
+/// The refusal as one line for a log, under A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: the stage, its cause, and how the release behind it ended. A cause that is the bring-up's own error prints in its `Debug` form, under a stage of the bring-up and under `Thread` for an unreadable core or a thread allowed no CPU the environment can name; every other cause is worded. The line leaves out the stages' times, the stages the release ran and the cause of a hold, which the refusal's fields hold.
 impl fmt::Display for StageRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the stage {:?} refused: ", self.stage)?;
-        let budget = "the budget, `dataplane.engine_bytes`, does not hold the client's memory";
         match &self.cause {
             Failure::Spawn(kind) => {
                 write!(f, "the operating system gave no polling thread: {kind}")
             }
             Failure::Dataplane(error) => write!(f, "{error:?}"),
-            Failure::Budget(exceeded) => write!(f, "{budget}: {}", Worded(exceeded)),
+            Failure::Budget(exceeded) => short_of(f, "the client's memory", exceeded),
             Failure::Sources(refused) => write!(f, "{}", Worded(refused)),
             Failure::Driver(refused) => write!(f, "{}", Worded(refused)),
             #[cfg(test)]
@@ -157,13 +156,13 @@ impl fmt::Display for StageRefusal {
 
 impl std::error::Error for StageRefusal {}
 
-/// The refusal as one line for a log. A refused configuration reads as [`ConfigError`]'s own line, which opens with the field to correct, and a refused stage as [`StageRefusal`]'s; the already-started line says which earlier starts leave a process so.
+/// The refusal as one line for a log. A refused configuration reads as [`ConfigError`]'s own line, which opens with the field its error names, and a refused stage as [`StageRefusal`]'s; the already-started line says which earlier starts leave a process so.
 impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Config(refused) => fmt::Display::fmt(refused, f),
             Self::Started => f.write_str(
-                "an earlier start in this process spent or still holds the process's one native environment: a runtime that ran, a start that failed behind the environment's initialization or kept a mapping, or a start under way; this call took no native step",
+                "an earlier start in this process spent or still holds the process's one native environment: a runtime that ran, a start that failed in or behind the environment's initialization, kept a mapping or unwound, or a start under way; this call took no native step",
             ),
             Self::Stage(refusal) => fmt::Display::fmt(refusal, f),
         }
@@ -319,7 +318,7 @@ fn held_unproven(attached: bool, release: &Release<Infallible>) -> bool {
     attached && release.is_err() && !proven(release)
 }
 
-/// Writes how `release` ended, the words a refused stage's line and a stop's report's line both end with, behind the caller's `the ` or `the stop's `. A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: the release ran to its end; or it is held with the port's stop unproven, `unproven`, and the process is to stay alive; or it is held with no device left to reach the memory it keeps, and the process may end.
+/// Writes how `release` ended, the words a refused stage's line and a stop's report's line both end with, behind the caller's `the ` or `the stop's `. A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: the release ran to its end; or it is held with the port's stop unproven, `unproven`, and the process is to stay alive; or it is held with no leased device left to reach the memory it keeps, and the process may end.
 fn ended(f: &mut fmt::Formatter<'_>, release: &Release<Infallible>, unproven: bool) -> fmt::Result {
     match release {
         Ok(_) => f.write_str("release ran to its end"),
@@ -330,7 +329,7 @@ fn ended(f: &mut fmt::Formatter<'_>, release: &Release<Infallible>, unproven: bo
         ),
         Err(held) => write!(
             f,
-            "release is held at {:?} with no device left to reach the memory it keeps, and the process may end",
+            "release is held at {:?} with no leased device left to reach the memory it keeps, and the process may end",
             held.stage
         ),
     }
@@ -532,21 +531,51 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// # Errors
 ///
-/// `Config` ahead of any native step; `Started` for a second start in the process, also behind a stop; `Stage` for a stage that refused, behind the thread's join and the release.
+/// `Config` ahead of any native step; `Started` where an earlier start in the process spent or still holds the process's one native environment, a runtime that ran among them, also behind its stop; `Stage` for a stage that refused, behind the thread's join and the release.
 ///
 /// Each is an error a service hands up: [`StartError`] and a handle's [`Refused`](super::Refused) implement [`std::error::Error`], so a function that returns a boxed error takes a refused start and a refused call with `?`, and each prints as one line.
 ///
-/// ```no_run
-/// use kestrike::native::hosted::{Config, start};
+/// A service reads `held_unproven` before its process ends behind a refused stage or behind its stop: [`StageRefusal::held_unproven`] on the refusal, [`StopReport::held_unproven`] on the stop's report. Where it reads `true` the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside. A `start` that returns a refused stage has held no thread for it, and a dropped runtime discards its stop's report, so the example stops its runtime on every path and reads both.
 ///
-/// fn serve(config: Config, key: [u8; 32]) -> Result<(), Box<dyn std::error::Error>> {
+/// ```no_run
+/// use kestrike::native::hosted::{Config, Handle, StartError, start};
+///
+/// type Handed = Result<(), Box<dyn std::error::Error>>;
+///
+/// fn serve(config: Config, key: [u8; 32]) -> Handed {
 ///     let runtime = start(config)?;
-///     let handle = runtime.handle();
+///     let served = get(&runtime.handle(), key);
+///     let report = runtime.stop();
+///     if report.held_unproven() {
+///         stay_alive(&report);
+///     }
+///     served
+/// }
+///
+/// fn get(handle: &Handle, key: [u8; 32]) -> Handed {
 ///     let now_us = handle.now_us();
 ///     let submitted = handle.get(key, now_us, now_us + 1_000_000)?;
 ///     let _ = handle.wait(submitted.ticket);
-///     let _ = runtime.stop();
 ///     Ok(())
+/// }
+///
+/// fn run(config: Config, key: [u8; 32]) {
+///     let Err(error) = serve(config, key) else {
+///         return;
+///     };
+///     eprintln!("{error}");
+///     if let Some(StartError::Stage(refusal)) = error.downcast_ref::<StartError>() {
+///         if refusal.held_unproven() {
+///             stay_alive(refusal);
+///         }
+///     }
+/// }
+///
+/// fn stay_alive(held: &dyn std::fmt::Display) -> ! {
+///     eprintln!("{held}");
+///     loop {
+///         std::thread::park();
+///     }
 /// }
 /// ```
 pub fn start(config: Config) -> Result<Runtime, StartError> {
@@ -575,15 +604,17 @@ where
     })
 }
 
-/// The sentence that says which program writes a mappings file, behind each line of a file a start could take no current inventory from: one it could not read, and one of another host or another boot.
+/// The sentence that says which program writes a mappings file, behind each line of a file a start could take no current inventory from: one it could not read or decode, and one written on another instance or during another boot. A new bind corrects each of those.
 const BIND_WRITES: &str =
     "`kestrike-bind` writes this file when it binds this host's network device";
 
-/// The bring-up's refusal of an inventory as a sentence about the file. Its check of the running host names one of three states: the file was written on another instance, or during another boot, which read as the mappings' own refusals of the two, or the running host's own instance ID or boot ID cannot be read, so no file can be held to this host and this boot. Any other refusal keeps the bring-up's own form.
+/// The bring-up's refusal of an inventory as the text behind the file's path. Its check of the running host names one of three states. The file was written on another instance, or during another boot: each reads as the mappings' own sentence of it, with the sentence on the program that writes the file. Or the running host's own instance ID or boot ID cannot be read, so no file can be held to this host and this boot: a state of the host, which a new bind does not correct, so that sentence stands alone. Any other refusal keeps the bring-up's own form.
 fn unheld(error: &DataplaneError) -> String {
     match error {
-        DataplaneError::Inventory("instance") => MappingsError::Instance.to_string(),
-        DataplaneError::Inventory("boot") => MappingsError::Boot.to_string(),
+        DataplaneError::Inventory("instance") => {
+            format!("{}; {BIND_WRITES}", MappingsError::Instance)
+        }
+        DataplaneError::Inventory("boot") => format!("{}; {BIND_WRITES}", MappingsError::Boot),
         DataplaneError::Inventory("host") => "the running host's own instance ID or boot ID cannot be read, so the file cannot be held to this host and this boot".to_owned(),
         other => format!("the bring-up refused the inventory: {other:?}"),
     }
@@ -713,7 +744,7 @@ where
         // The inventory is the mappings' own content, judged ahead of every stage; the bring-up gave the start's reservation back behind it.
         Err(bringup::StartError::Inventory(error)) => {
             let path = &charged.config.mappings;
-            let refusal = format!("{path:?}: {}; {BIND_WRITES}", unheld(&error));
+            let refusal = format!("{path:?}: {}", unheld(&error));
             tell(Err(StartError::Config(ConfigError::Mappings(refusal))));
             None
         }

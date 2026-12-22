@@ -402,13 +402,16 @@ pub enum MappingsError {
     Boot,
 }
 
-/// The refusal as one sentence about the file, a sentence a variant. The sentence names no path: a caller that prints it writes the file's path ahead of it. A `Format` names what the reader found wrong as the reader names it: a field by its key, and `device`, `line` and `key` for a file that records no device, a line with no `=` and a key outside the format.
+/// The refusal as one sentence about the file, a sentence a variant. The sentence names no path: a caller that prints it writes the file's path ahead of it. A `Format` names what the reader found wrong as the reader names it: a field by its key, and `device`, `line` and `key` for a file that records no device, a line with no `=` and a key outside the format. The binder's `state directory`, for a state directory replaced under a bind, names no part of a file, and the binder prints it by no sentence of this text.
 impl std::fmt::Display for MappingsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(f, "the file cannot be read: {error}"),
             Self::Format(field) => {
-                write!(f, "the file's `{field}` is missing, repeated or malformed")
+                write!(
+                    f,
+                    "the file's `{field}` is missing, repeated, unknown or malformed"
+                )
             }
             Self::Version => {
                 f.write_str("the file holds no line of the format this build reads and writes")

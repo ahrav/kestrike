@@ -6,7 +6,7 @@ use crate::net::{
     ClientError, EndpointConfigError, FRAGMENT_LEN, FRAME_OVERHEAD, FetchCoreError, MAX_DATAGRAM,
     SourcesError,
 };
-use crate::storage::{BufferConfigError, EngineBudgetExceeded, PoolKind};
+use crate::storage::{BufferConfigError, EngineBudgetExceeded, IO_UNIT, PoolKind};
 
 /// The engine client's refusal of a receive pool with these six values, as its sentence.
 fn pool(values: [u32; 6]) -> String {
@@ -22,7 +22,7 @@ fn pool(values: [u32; 6]) -> String {
     Worded(&refused).to_string()
 }
 
-/// The engine client refuses its receive pool by three bounds under one kind, and the sentence names the ones that failed, each with the values it read: fewer data buffers than fetch boxes, a reserve below the ring plus a batch, and a data room below one datagram. Each row fails one bound and meets the other two, and the last fails all three.
+/// The engine client refuses its receive pool by three bounds under one kind, and the sentence names the ones that failed, each with the values it read: fewer data buffers than fetch boxes, a reserve below the ring plus a batch, and a data room below one datagram. Each row fails one bound and meets the other two, and the fourth fails all three. A value that meets all three, which the engine's check does not form, states its six values.
 ///
 /// The case rejects a sentence that names a bound its values meet, one that leaves out the ring, which no field of the configuration states, and one that reads the reserve against the ring alone.
 #[test]
@@ -40,6 +40,13 @@ fn the_pool_s_sentence_names_each_bound_that_failed_with_the_values_it_read() {
     assert_eq!(
         pool([15, 16, 23, 16, 8, room - 1]),
         format!("{boxes}; {reserve}; {short}")
+    );
+    assert_eq!(
+        pool([16, 16, 24, 16, 8, room]),
+        format!(
+            "the receive pool is refused with 16 data buffers for 16 fetch boxes, a reserve of 24 buffers for a receive ring of 16 and a batch of 8, and a data room of {room} bytes"
+        ),
+        "a value none of whose bounds reads as failed states its six values"
     );
 }
 
@@ -87,10 +94,28 @@ fn a_validator_s_sentence_holds_its_value_and_its_constant_s_number() {
     };
     assert_eq!(
         Worded(&misaligned).to_string(),
-        "the `ReadResponse` pool's buffers of 5000 bytes are no power of two of at least 4096 bytes that divides the page size, `dataplane.page`"
+        format!(
+            "the `ReadResponse` pool's buffers of 5000 bytes are no power of two of at least {IO_UNIT} bytes that divides the page size, `dataplane.page`"
+        )
     );
     assert_eq!(
         Worded(&SourcesError::Capacity).to_string(),
         format!("a `ReadResponse` buffer is shorter than one fragment, {FRAGMENT_LEN} bytes")
+    );
+}
+
+/// The two refusals of the fetch boxes that a start's driver stage reaches beside the pool's each read as their own bound: the request driver's, of boxes that together pass the receive view's data capacity, and the engine client's, of boxes below one fetch window.
+///
+/// The case rejects a sentence of the one printed for the other.
+#[test]
+fn the_two_refusals_of_the_fetch_boxes_each_read_as_their_own_bound() {
+    assert_eq!(
+        Worded(&DriverError::Boxes).to_string(),
+        "the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view"
+    );
+    let below = DriverError::Client(ClientError::Fetch(FetchCoreError::Boxes));
+    assert_eq!(
+        Worded(&below).to_string(),
+        "the engine client refused its build: the fetch boxes, `clients.fetch.boxes`, hold fewer than one fetch window, `clients.fetch.window` as the engine clamps it"
     );
 }

@@ -313,7 +313,7 @@ fn a_file_from_another_instance_or_boot_is_stale() {
     ));
 }
 
-/// A refusal reads as one sentence about the file, a sentence a variant, and names no path: its caller writes the path ahead of it. A `Format` names what the reader found wrong as the reader names it.
+/// A refusal is an error that reads as one sentence about the file, a sentence a variant, and names no path: its caller writes the path ahead of it. A `Format` names what the reader found wrong as the reader names it.
 ///
 /// The case rejects a text that prints a variant's name, and one that reads a file of another boot as one of another instance.
 #[test]
@@ -325,7 +325,7 @@ fn a_refusal_reads_as_one_sentence_about_the_file() {
             MappingsError::Io(unread),
         ),
         (
-            "the file's `eni.mtu` is missing, repeated or malformed".to_owned(),
+            "the file's `eni.mtu` is missing, repeated, unknown or malformed".to_owned(),
             MappingsError::Format("eni.mtu"),
         ),
         (
@@ -342,7 +342,8 @@ fn a_refusal_reads_as_one_sentence_about_the_file() {
         ),
     ];
     for (sentence, refusal) in rows {
-        assert_eq!(refusal.to_string(), sentence);
+        let handed: Box<dyn std::error::Error> = Box::new(refusal);
+        assert_eq!(handed.to_string(), sentence);
     }
 }
 
