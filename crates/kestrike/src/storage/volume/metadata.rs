@@ -597,6 +597,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return gated;
             }
         }
+        // A held load processes clock readings in memory even when the staging gate is closed.
+        if self.metadata.snapshot_hold.is_some() {
+            self.hold_step();
+            return 0;
+        }
         if !self.metadata_staging_admitted() {
             return 0;
         }

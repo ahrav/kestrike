@@ -151,7 +151,7 @@
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Revision"}],
-   "equals": "50"},
+   "equals": "51"},
   {"case": "a_committed_activation_states_which_staging_entries_a_lab_init_removes_and_which_end_it_until_they_are_moved",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"after": "The files of a lab host, which a lab build's `init` reads and writes"}, {"after": "each with nothing removed."}, {"before": "reads the host's instance and boot"}, {"flat": true}],

@@ -1335,7 +1335,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `hold_step` takes one clock reading for the held load and stores the hold's [`ClockHold`](super::report::ClockHold)
     /// in the recovery report. When the reading ends the hold (SNAPSHOT-HOLD), the step stages the load under that
     /// reading.
-    fn hold_step(&mut self) {
+    pub(super) fn hold_step(&mut self) {
         let sample = self.recovery_sample();
         let Some(held) = self.metadata.snapshot_hold.as_mut() else {
             return;
@@ -1697,9 +1697,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.metadata.reading.is_some() {
             self.poll_helpers();
             return self.read_step();
-        }
-        if self.metadata.snapshot_hold.is_some() {
-            return self.hold_step();
         }
         let Some(stage) = self.metadata.warm.as_ref().map(|warm| warm.stage) else {
             return;

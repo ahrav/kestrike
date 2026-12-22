@@ -390,3 +390,72 @@ fn a_withdrawal_ends_a_held_load_with_no_further_reading_and_no_install() {
         assert_eq!((resident(storage), writes(control)), (0, 0));
     });
 }
+
+/// The `script` must hold the load on its first reading. `judge` receives the total provider reading count, including that first reading.
+fn held_under_a_closed_window<R>(
+    script: &[Reading],
+    later: u64,
+    judge: impl FnOnce(&Storage<TestPlatform>, &TestVolume<'_, '_>, &SimControl, usize) -> R,
+) -> R {
+    use crate::failover::serving::Event;
+    let (store, _, named, layout, ..) = checkpointed(OBJECTS);
+    let source = |session: &crate::storage::Session| {
+        let record = manifest(named, 0, &[], session.generation().get());
+        WarmSource::new(&record, layout, session, &fenced(&[]))
+    };
+    relaunch_sourced(&store, 1, source, |storage, volume, control| {
+        let (clock, readings) = ScriptedClock::with_script();
+        readings.queue(script);
+        readings.observe(|| 0);
+        volume.clock = Clock::new(clock);
+        storage.platform.ticks(&[Some(FIRST)]);
+        for _ in 0..64 {
+            if volume.metadata.snapshot_hold.is_some() {
+                break;
+            }
+            super::super::tests::tick(volume, control);
+        }
+        assert_eq!(readings.observed().len(), 1, "the load is held");
+        let _ = volume.authority_event(Event::Expire { now: 0 });
+        let closed = (volume.metadata_staging_admitted(), volume.readiness());
+        assert_eq!(closed, (false, State::Loading), "the window is closed");
+        storage.platform.ticks(&[Some(later)]);
+        for _ in 0..16 {
+            super::super::tests::tick(volume, control);
+        }
+        assert!(!volume.metadata_staging_admitted());
+        judge(storage, volume, control, readings.observed().len())
+    })
+}
+
+#[test]
+fn a_hold_under_a_closed_authority_window_ends_refused_at_its_bound() {
+    let at_the_bound = FIRST + SNAPSHOT_HOLD_NS;
+    held_under_a_closed_window(
+        &[WAITING],
+        at_the_bound,
+        |storage, volume, control, taken| {
+            let refused = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+            assert_eq!(volume.metadata_outcome(), refused);
+            let reason = volume.open_reason().to_string();
+            assert_eq!(reason, refused_for(Untrusted::NoWriterUpdate));
+            assert_eq!(taken, 2, "the reading at the bound ends the hold");
+            assert!(volume.metadata.snapshot_hold.is_none());
+            assert_eq!((resident(storage), writes(control)), (0, 0));
+        },
+    );
+}
+
+#[test]
+fn a_trusted_reading_under_a_closed_authority_window_stages_in_memory_and_installs_nothing() {
+    let script = [WAITING, TRUSTED];
+    held_under_a_closed_window(&script, FIRST + STEP, |storage, volume, control, taken| {
+        assert_eq!(taken, 2, "the hold ends at the trusted reading");
+        assert!(volume.metadata.snapshot_hold.is_none());
+        let staged = super::super::tests::stage(volume);
+        assert_eq!(staged, Some(super::super::Stage::Convert));
+        let state = (volume.readiness(), volume.metadata_outcome());
+        assert_eq!(state, (State::Loading, MetadataOutcome::Bootstrapping));
+        assert_eq!((resident(storage), writes(control)), (0, 0));
+    });
+}
