@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 80 |
+| Revision | 81 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -36,7 +36,14 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   reads a declared failure and can take the shard over once (HOST-HEALTH in `host/agent.rs`).
 - A **park** (`Exit::Retire`, `Exit::Refused`, `Exit::Retired`) keeps the process running with no device,
   rereading its role; it leaves when its role changes, when a role read fails on a withdrawn store client
-  (`Rerun::Records`) or on a stop request (`host/exit.rs`). A parked process does not set the health bit false.
+  (`Rerun::Records`) or on a stop request (`host/exit.rs`). A restart sequence can park on `Exit::Retire` without
+  publishing another status after `Starting`. If the last synced shard record names this host owner of the active
+  volume and a standby on another host, silence past `RESTART_GRACE_US` (60 s) from receipt of `Starting` sets the
+  host-wide health bit false. The standby can receive a nomination on that declared failure. A fresh acquisition or a
+  bring-up short of `Live` that parks on `Exit::Retire` offers `Parked` labelled `retire` with no entry. While the
+  agent keeps `Parked` as the last status for this volume, silence from that process alone does not set the bit false
+  or cause a nomination. Neither park supplies an owner entry for this volume. For either retirement request, make
+  [the target check](RB-retirement.md#step-1-confirm-the-request) without waiting for that entry.
 - A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` and the
   host-local refusals but `Retained`.
 
@@ -1970,21 +1977,30 @@ record and the roots with no operator act.
 
 `Check::Records`, `Check::Fresh` and an unreadable host-local record end the process `Rerun::Records`; the other
 host-local refusals (`Local::Absent`, `Invalid`, `Binding`, `Unenrolled`, `Altered`, `Ended`) park it. None asks
-for a retirement or holds (HOST-LOSS-KEEPS-VOLUME). A store outage is the usual cause of the first group: follow
-[RB-store-degraded](RB-store-degraded.md). `Check::Reach` ends the process `Rerun::Records` too and reads
-`records` with no store label: the restart or the fresh acquisition of a shared record read a shard record of
-single reach (`Reach::Instance` or `Reach::Attached`), and the next incarnation reads its role and the record's
-reach again. `Local::Ended` on a planned transfer's target is the transfer to an
-ended target: the named owner parks and a third host recovers the shard through a fresh attach (`need-fresh`
-and `owner-attach-ended`, read in the recovery and standby-capacity guides). Repairing a host-local record:
-`TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the entry.
+for a retirement or holds (HOST-LOSS-KEEPS-VOLUME). If a complete, unjoined `open` line kept from this owner and boot
+reads `refused restart::Check::Local local=Unreadable` after the volume and incarnation of this shared-reach restart,
+go to the `Local::Unreadable` paragraph below. For a failed store read (`Check::Records`), follow
+[RB-store-degraded](RB-store-degraded.md) under its entry conditions and exclusions. If no store route applies to that
+failed read, escalate to `{escalation_owner}` with the evidence already read. If you have only `Rerun::Records`, do
+not choose a cause from the exit alone; use step 2 and, for a silent owner, its Deviation. `Check::Reach` ends the
+process `Rerun::Records` too and reads `records` with no store label: the restart or the fresh acquisition of a shared
+record read a shard record of single reach (`Reach::Instance` or `Reach::Attached`), and the next incarnation reads
+its role and the record's reach again. `Local::Ended` on a planned transfer's target is the transfer to an ended
+target: the named owner parks and a third host recovers the shard through a fresh attach (`need-fresh` and
+`owner-attach-ended`, read in the recovery and standby-capacity guides). Repairing a host-local record:
+`TBD - BLOCKS EXECUTION`. Retain the volume. Do not wait for an owner entry: a parked host-local refusal supplies
+none. Escalate to `{escalation_owner}` with the evidence already read, as listed at the end of this section.
 
 On a shared-reach restart, `Local::Unreadable` is a failure of the host-local read, not of a store read.
 Of the eight `restart::Local` variants, this is the one that ends `Rerun::Records`. The command that shows an
-incarnation's `open` line reads `TBD - BLOCKS EXECUTION`: where the line is unread, use the evidence already
-read for the escalation above. On a kept line the volume and incarnation precede
-`refused restart::Check::Local local=Unreadable`.
-With the owner lock as the source, the line does not distinguish these three failures:
+incarnation's `open` line reads `TBD - BLOCKS EXECUTION`. Use a kept
+`open volume=<id> incarnation=<n> refused <cause>` line only if the capture shows one whole write by the incarnation
+driver through its final line feed, not a fragment joined to another write. Match the source of the capture to the
+owner host and the boot of this restart. Match `<id>` and `<n>` to this restart's volume and incarnation. The number
+orders that volume's runs only within that host boot. If no line passes all these checks, treat the line as unread.
+Escalate that case to `{escalation_owner}` with the evidence already read, without the line. On a matching line,
+`refused restart::Check::Local local=Unreadable` identifies the host-local read failure. With the owner lock as the
+source, the line does not distinguish these three failures:
 
 - The state directory fails its checks: the held directory must pass the local-filesystem and volatility
   checks, belong to the process's user with permission bits `0700`, and still be the directory named by the checked path.
