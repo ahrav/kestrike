@@ -538,8 +538,9 @@ before its first driver write and keeps it once the bind completes. A
 bind run under a file size limit below its mappings record's size, with
 `SIGXFSZ` at its default action and unblocked on the thread that runs
 the bind, ends by that signal at its `mappings` step, before any driver
-write, and can leave a partial `mappings.tmp` in the state directory,
-which the next bind removes ahead of its own write; with the signal
+write, and leaves no `mappings.tmp` in the state directory: the record's
+bytes go to a file with no name, which takes that name only once they
+are whole and synced; with the signal
 blocked or ignored, the write fails and the bind exits 1 at that step.
 
 Release each binding before installing another build or changing the
