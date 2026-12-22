@@ -1042,7 +1042,8 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
 /// ends unstarted, for `serve` and `start-fail` alike: no stage is called,
 /// so no environment probes a device the inventory names, no stage's time
 /// is recorded, no second count is asked for, and the end record names no
-/// stage and a release with nothing to run.
+/// stage and a release with nothing to run. The start's line names the
+/// word that gives the stale file, `--mappings`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1061,6 +1062,9 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
+        let named = ": --mappings gives the refused value";
+        let said = shown.said.iter().any(|line| line.ends_with(named));
+        assert!(said, "{step}: {:?}", shown.said);
         assert!(!state.join("ready").exists(), "{step}");
         let end = record(&state, "end");
         let facts = ["ready", "failed", "held", "second", "ok"].map(|key| value(&end, key));
@@ -1455,7 +1459,10 @@ fn a_start_whose_counts_miss_the_level_or_pass_a_bound_ends_at_one() {
 /// count and the end record, the host's count equals the recorded first
 /// count, the record reads a release that ran to its end, and the start
 /// met its own rule with the host's count as its third; `reason_code`
-/// names the first of these that fails.
+/// names the first of these that fails, and the facts beside the line say
+/// which: both counts where they differ, the stage a release held at, the
+/// first fact of its rule a recorded start fails. A check that left its
+/// reader the code alone fails the rows that read those facts.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1465,7 +1472,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     crate::exact_child::run(HELD_CHECK, DEADLINE, || {
         let line = |state: &Path, host: Option<Free>| {
             let mut count = || host.clone();
-            check(Ok((&held(state), trusted())), &mut count)
+            check(Ok((&held(state), trusted())), &mut count).0
         };
         let result = |ok: bool, reason: &str| {
             format!(
@@ -1485,7 +1492,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let _ = std::fs::remove_dir_all(&empty);
         // A state directory the step could not admit, and one whose lock another holder has.
         for code in ["check:state", "check:running"] {
-            let refused = check(Err(code), &mut || free(10));
+            let refused = check(Err(code), &mut || free(10)).0;
             assert_eq!(refused, result(false, &format!("\"{code}\"")));
         }
 
@@ -1501,6 +1508,14 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let sizes = Some(Free::from([(2048, 10)]));
         assert_eq!(line(&served, sizes), result(false, "\"check:unequal\""));
         assert_eq!(line(&served, None), result(false, "\"check:count\""));
+        // Beside the line stand the facts behind its reason, for the error stream: none where the line reads ok, and both counts where they differ, so its reader need not read either again at another moment.
+        let facts = |state: &Path, host: Option<Free>| {
+            let mut count = || host.clone();
+            check(Ok((&held(state), trusted())), &mut count).1
+        };
+        assert_eq!(facts(&served, free(10)), None, "an ok line has no facts");
+        let differ = "the host shows 2048kB:9,1048576kB:0 free and the end record's first count reads 2048kB:10,1048576kB:0";
+        assert_eq!(facts(&served, free(9)).as_deref(), Some(differ));
 
         // The record is read ahead of the host's count: a start that ends between the two is judged by the count read behind it, never a count read ahead of it. Here the count's reader plants a later start's record, which the check must not pair with that count.
         let whole = std::fs::read_to_string(served.join("end")).unwrap();
@@ -1511,7 +1526,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
             std::fs::write(served.join("end"), &later).unwrap();
             free(10)
         };
-        let paired = check(Ok((&held(&served), trusted())), &mut count);
+        let paired = check(Ok((&held(&served), trusted())), &mut count).0;
         assert_eq!(
             paired,
             result(true, "null"),
@@ -1652,10 +1667,16 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let refused = other("failed=none", "failed=Stations").replace("ok=true", "ok=false");
         let more = other("backing=1\n", "backing=2\n").replace("ok=true", "ok=false");
         let large = other("page=2048kB\n", "page=1048576kB\n").replace("ok=true", "ok=false");
-        for unmet in [refused, more, large] {
+        // Each row's facts name the first fact of the rule its record fails.
+        let stage = "a served start names a stage that refused";
+        let backing =
+            "the count behind the arena's stage is not the first less the arena's backing pages";
+        for (unmet, fact) in [(refused, stage), (more, backing), (large, backing)] {
             std::fs::write(served.join("end"), &unmet).unwrap();
             let line = line(&served, free(10));
             assert_eq!(line, result(false, "\"check:start\""), "{unmet}");
+            let said = facts(&served, free(10)).unwrap_or_default();
+            assert!(said.ends_with(&format!("fails its rule: {fact}")), "{said}");
         }
         let _ = std::fs::remove_dir_all(&served);
 
@@ -1688,6 +1709,9 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let parked = parked_behind_its_end_record("serve", &held, ROUTED, refused, &three);
         assert!(parked, "the end record stands where the start parks");
         assert_eq!(line(&held, free(10)), result(false, "\"check:release\""));
+        let at_undo = facts(&held, free(10));
+        let undo = "the end record's release held at Undo";
+        assert_eq!(at_undo.as_deref(), Some(undo));
         let unequal = line(&held, free(9));
         assert_eq!(
             unequal,
@@ -1739,7 +1763,7 @@ fn an_end_record_whose_backing_passes_the_arena_s_largest_extent_is_no_record() 
         );
         std::fs::write(&end, text).unwrap();
         std::fs::set_permissions(&end, Permissions::from_mode(0o600)).unwrap();
-        check(Ok((&held(&state), trusted())), &mut || Some(first.clone()))
+        check(Ok((&held(&state), trusted())), &mut || Some(first.clone())).0
     };
     let largest = (1_u64 << 33) - 1;
     let (fits, passes) = (line(largest), line(largest + 1));
@@ -1905,6 +1929,42 @@ fn the_end_record_stands_ahead_of_the_lines_on_the_error_stream() {
     let _ = std::fs::remove_dir_all(&state);
 }
 
+/// A start that fails at its arena's stage on a host whose first count
+/// shows fewer free pages of the words' size than the arena's backing
+/// takes says both numbers on a line of its own: the cases' arena backs
+/// one page of 2 MiB, and the host shows none. The control is the same
+/// failure on a host that shows ten, which gets no such line: the line
+/// states two reads, and the stage's own error stays the first line,
+/// which names no word, since a stage refused and no word's value.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_refused_at_its_arena_says_the_pages_the_host_was_short_of() {
+    let state = scratch("short");
+    let at_arena = (Some(Stage::Arena), None);
+    let short = "free hugepages of 2048kB: the arena's backing takes 1, and the host showed 0 ahead of the start";
+    for (pages, said) in [(0, Some(short)), (10, None)] {
+        let counts = [free(pages), free(pages)];
+        let shown = run_start("serve", &state, ROUTED, at_arena, &counts, true);
+        assert!(!shown.ok, "{:?}", shown.said);
+        assert!(
+            shown.said[0].starts_with("the start failed: "),
+            "the stage's error comes first: {:?}",
+            shown.said
+        );
+        let worded = shown.said[0].contains("gives the refused value");
+        assert!(!worded, "a stage's refusal names no word: {:?}", shown.said);
+        let lines = shown.said.iter().map(String::as_str);
+        let counted: Vec<&str> = lines
+            .filter(|line| line.starts_with("free hugepages of "))
+            .collect();
+        assert_eq!(counted, Vec::from_iter(said), "{pages} free pages");
+    }
+    let _ = std::fs::remove_dir_all(&state);
+}
+
 /// A start reaches its records through the state directory it holds open:
 /// where that directory's path comes to name another directory, the
 /// records stand in the held one and the other stays empty.
@@ -1932,7 +1992,7 @@ fn a_start_publishes_into_the_state_directory_it_holds_whatever_its_path_names()
     };
     assert_eq!(names(&moved), ["end", "ready"], "the held directory");
     assert!(names(&named).is_empty(), "the directory the path names now");
-    let line = check(Ok((&state, trusted())), &mut || free(10));
+    let line = check(Ok((&state, trusted())), &mut || free(10)).0;
     assert!(line.contains("\"ok\": true"), "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1956,7 +2016,7 @@ fn a_record_whose_owner_reads_as_the_overflow_user_is_no_record() {
     assert!(run_start("serve", &served, ROUTED, (None, None), &counts, true).ok);
     let owner = std::fs::metadata(served.join("end")).unwrap().uid();
     assert_eq!(owner, user(), "the record is this user's");
-    let line = |trusted: Trusted| check(Ok((&held(&served), trusted)), &mut || free(10));
+    let line = |trusted: Trusted| check(Ok((&held(&served), trusted)), &mut || free(10)).0;
     let mapped = line(trusted());
     assert!(mapped.contains("\"ok\": true"), "{mapped}");
     let unmapped = {
@@ -3256,7 +3316,11 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
 /// that give the arena no valid configuration read the arena's stage, as
-/// the bring-up names an invalid arena, with no stage called either.
+/// the bring-up names an invalid arena, with no stage called either. Each
+/// refusal's line ends with the word that gives the refused field, which
+/// its row names: a line that leaves its reader the refusal's own name
+/// alone, as `Config(Slots)` for a shard of zero, or that names another
+/// word than the mistaken one, fails its row.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3272,19 +3336,27 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 12] = [
-        ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
+    let rows: [(&str, Words, &str, &str, &str); 12] = [
+        (
+            "two peers",
+            Box::new(peers),
+            "unstarted",
+            "Config(Peers)",
+            "--peer",
+        ),
         (
             "a shard number of zero",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--shard", "0")])),
             "unstarted",
             "Config(Slots)",
+            "--shard",
         ),
         (
             "a base port whose last source port is past the port numbers",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--port", "65529")])),
             "unstarted",
             "Config(Port)",
+            "--port",
         ),
         (
             "a relative hugepage directory",
@@ -3298,18 +3370,21 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             }),
             "unstarted",
             "Config(HugepageDir)",
+            "--hugepage-dir",
         ),
         (
             "a budget of one byte, which the one entry's debit passes",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--engine-bytes", "1")])),
             "unstarted",
             "Config(EngineBytes { exceeded: EngineBudgetExceeded { limit: 1, used: 0,",
+            "--engine-bytes",
         ),
         (
             "no read-response pool",
             Box::new(|state| start_over("serve", state, ROUTED, &POOLS[1..], &[])),
             "unstarted",
             "Config(Sources)",
+            "--pool",
         ),
         (
             "read-response buffers shorter than one fragment",
@@ -3319,6 +3394,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             }),
             "unstarted",
             "Config(Sources)",
+            "--pool",
         ),
         (
             "receive buffers whose room passes an mbuf's",
@@ -3328,33 +3404,38 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             }),
             "unstarted",
             "Config(PacketRoom(PacketReceive))",
+            "--pool",
         ),
         (
             "a reserve at the receive pool's count",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "8")])),
             "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
+            "--reserve",
         ),
         (
             "a recovery deadline of no time",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--recovery-ms", "0")])),
             "unstarted",
             "Config(Recovery)",
+            "--recovery-ms",
         ),
         (
             "a teardown deadline of no time",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--teardown-ms", "0")])),
             "unstarted",
             "Config(Teardown)",
+            "--teardown-ms",
         ),
         (
             "no valid arena",
             Box::new(|state| start_over("serve", state, ROUTED, &["packet-receive:0x16384"], &[])),
             "Arena",
             "Config(Arena(",
+            "--pool",
         ),
     ];
-    for (bound, words, failed, refusal) in rows {
+    for (bound, words, failed, refusal, word) in rows {
         let state = scratch("refused");
         let (kind, start) = words(&state);
         let two = [free(10), free(10)];
@@ -3368,8 +3449,9 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             ["false", failed, "none", "unasked", "false"],
             "{bound}"
         );
-        let said = shown.said.iter().any(|line| line.contains(refusal));
-        assert!(said, "{bound}: {:?}", shown.said);
+        let named = format!(": {word} gives the refused value");
+        let refused = |line: &String| line.contains(refusal) && line.ends_with(&named);
+        assert!(shown.said.iter().any(refused), "{bound}: {:?}", shown.said);
         let _ = std::fs::remove_dir_all(&state);
     }
 }

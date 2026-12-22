@@ -445,6 +445,11 @@ fn check_prints_one_result_line_and_exits_zero() {
     let served = ("serve", "a");
     end_record(&end, served, [other, other, other], "none", false);
     assert_eq!(check(), result(false, "\"check:unequal\""));
+    // The facts behind that reason stand on the error stream: both counts, as the step read them.
+    let output = client(&["check".as_ref(), "--state".as_ref(), dir.as_os_str()]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    let recorded = format!("the end record's first count reads {other}");
+    assert!(said.contains(&recorded), "{said}");
     // The child reads the host's count itself, and another process of the
     // host can take or return a hugepage between this read and the child's:
     // the child then answers, rightly, that the counts differ.
@@ -644,18 +649,41 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     assert_eq!(cannot, Some(1), "the words cannot run");
     let nothing = stop(&["true".as_ref()]).0;
     assert_eq!(nothing, Some(1), "no end record behind the words");
-    for (word, counts, held, ok) in [
-        ("start-fail", good, "none", true),
-        ("serve", good, "PortStop", false),
-        ("serve", [ten, six, nine], "none", false),
-        ("serve", [ten, ten, ten], "none", false),
-        ("serve", ["unread", six, ten], "none", false),
-        ("serve", [ten, "unasked", ten], "none", false),
+    // Each row's line names the first fact of the rule that the record fails, ahead of the record: a reader of the line alone learns why the stop did not free. A record whose verdict its own counts do not give is no record the writer made.
+    let lower = "the third count is lower than the first less the environment's share";
+    let no_lower = "the second count is not lower than the first less the environment's share";
+    for (word, counts, held, ok, fact) in [
+        ("start-fail", good, "none", true, "the record is no serve's"),
+        ("serve", good, "PortStop", false, "the release held"),
+        ("serve", [ten, six, nine], "none", false, lower),
+        ("serve", [ten, ten, ten], "none", false, no_lower),
+        (
+            "serve",
+            ["unread", six, ten],
+            "none",
+            false,
+            "a count is unread",
+        ),
+        (
+            "serve",
+            [ten, "unasked", ten],
+            "none",
+            false,
+            "a count is unread",
+        ),
         // A verdict the record's own counts do not give.
-        ("serve", [ten, six, nine], "none", true),
+        (
+            "serve",
+            [ten, six, nine],
+            "none",
+            true,
+            "no whole end record",
+        ),
     ] {
         end_record(&planted, (word, "a"), counts, held, ok);
-        assert_eq!(stop(&ended).0, Some(1), "{word} {counts:?} {held}");
+        let (status, said) = stop(&ended);
+        assert_eq!(status, Some(1), "{word} {counts:?} {held}");
+        assert!(said.contains(fact), "{word} {counts:?} {held}: {said}");
         fs::remove_file(&end).unwrap();
     }
     plant("a");
@@ -1275,11 +1303,11 @@ fn a_directory_named_through_a_process_relative_link_is_refused() {
     let proc = "is an entry of a proc file system";
     let check = |state: &Path| run(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
 
-    // The control: the state directory by its own path is admitted, and its end record read.
+    // The control: the state directory by its own path is admitted, and its end record read: the step's line on the error stream is no refusal of the directory.
     let (status, line, said) = check(&client.state);
     assert_eq!(status, Some(0), "{said}");
     assert!(!line.contains("check:state"), "{line}");
-    assert!(said.is_empty(), "{said}");
+    assert!(!said.contains("--state: "), "{said}");
     let stood = files(&client.state);
 
     let (status, line, said) = check(&state);

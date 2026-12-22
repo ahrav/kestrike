@@ -222,7 +222,12 @@
 //! `check:first` (the record holds no first count), `check:unequal` (the
 //! host's count differs from the first), `check:release` (the release
 //! held), `check:start` (the start did not meet its own rule, the arena's
-//! backing pages among its facts). It exits 0
+//! backing pages among its facts). Behind the line it writes the facts
+//! behind that reason on the error stream, one line: the refusal of the
+//! directory or its lock, the host's count and the recorded first count
+//! where they differ, the stage the release held at, or the first fact of
+//! its rule the recorded start fails; a line whose `ok` is true has none.
+//! It exits 0
 //! once the line went out whole on standard output, and 1, with the reason
 //! on the error stream, where standard output refuses the line, as a
 //! descriptor open for reading alone does.
@@ -232,6 +237,16 @@
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
+//! The reason of a start whose configuration the hosted checks refuse
+//! ends with the word that gives the refused field, as
+//! `: --shard gives the refused value` for a shard of zero; a refusal of a
+//! value the program gives itself names no word. A start that failed at
+//! the arena's stage on a host that showed, in its first count, fewer free
+//! pages of the `--page` size than the arena's backing takes says both
+//! numbers on a line of their own behind the stage's error, and judges no
+//! cause by them. The reason of a `stop` whose `end` record reads no stop
+//! that freed names the first fact of the rule that fails, ahead of the
+//! record's pairs.
 //!
 //! The records and the lines hold the same pairs, `key=value` with no
 //! space in a value, one to a line in a record and space-separated behind
