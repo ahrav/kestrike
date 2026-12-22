@@ -220,8 +220,8 @@ fn settle(slot: &mut Slot, left: Left, decided: &mut Vec<Decided>) -> bool {
 }
 
 impl<H: Hosted> Adapter<H> {
-    /// An adapter over `hosted` that holds no request. `members` are the whole numbers of the
-    /// settings file under their names, which the header states beside the adapter's own two:
+    /// An adapter over `hosted` that holds no request. `members` are the settings read as whole
+    /// numbers, under their names, which the header states beside the adapter's own two:
     /// `put_refused_statuses` and `put_staging_copies`.
     pub(crate) fn new(hosted: H, tuning: Tuning, mut members: BTreeMap<String, u64>) -> Self {
         members.insert("put_refused_statuses".to_owned(), PUT_REFUSED_STATUSES);
@@ -275,12 +275,12 @@ impl<H: Hosted> Adapter<H> {
             Err(Refusal::Busy) => Left::Kept(State::Held(now_us)),
             // The handle reads its own clock behind `now_us`, and a put's copy stands between
             // the two. A request it finds at its first deadline was not sent inside it, which
-            // is the deadline's refusal and no fault of the request's form.
-            Err(Refusal::Invalid) if self.hosted.now_us() >= slot.deadline_us => {
-                Left::Ended(Decision::Refused, None, None)
-            }
-            // A request the handle does not take: no later submit can serve it.
-            Err(Refusal::Invalid) => Left::Ended(Decision::Failed, None, None),
+            // is the deadline's refusal; ahead of the deadline the refusal is a fault of the
+            // request's form, which no later submit can serve.
+            Err(Refusal::Invalid) => match self.hosted.now_us() >= slot.deadline_us {
+                true => Left::Ended(Decision::Refused, None, None),
+                false => Left::Ended(Decision::Failed, None, None),
+            },
             // Admission is closed for good, so no later submit can serve the request. A put
             // that ends so is counted as a failed put with no status.
             Err(Refusal::Stopped) => {

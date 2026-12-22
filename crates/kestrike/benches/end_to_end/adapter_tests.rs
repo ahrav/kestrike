@@ -219,10 +219,12 @@ fn a_request_known_unsent_waits_its_pause_and_is_refused_at_its_first_deadline()
         puts.map(|(bytes, lengths, ..)| (bytes, lengths)).collect()
     };
     assert_eq!(written(&double), vec![(b"mebody".to_vec(), (2, 4)); 2]);
-    // The turn at 31 reads both as unsent again. At 100 the get stands at its first deadline
-    // and the put, whose deadline is 200, is submitted a third time.
+    // The turn at 31 reads both as unsent again, and submits neither ahead of its pause. At
+    // 100 the get stands at its first deadline and the put, whose deadline is 200, is
+    // submitted a third time.
     at(&double, 31);
     assert_eq!(turn(&mut adapter), []);
+    assert_eq!(submits(&double), second);
     at(&double, 100);
     assert_eq!(turn(&mut adapter), [own(0, Decision::Refused)]);
     assert_eq!(

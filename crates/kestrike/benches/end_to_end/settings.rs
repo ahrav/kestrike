@@ -3,16 +3,16 @@
 //! configuration under the path of its field, the adapter's settings, and the owner's
 //! composition as the run's order states it, which the program reads for the header alone.
 //!
-//! Invariant owned by this module:
+//! Invariants owned by this module:
 //!
 //! - STATED SETTINGS: every setting read as a whole number is a member of the samples header
 //!   under its name, and the file holds each name of this reader once and no other, so no
 //!   judged reading rests on a setting its file does not state. A name that is missing, a name
 //!   the reader does not know and a name that stands twice are each refused.
-//! - NO VALUE IN A SENTENCE: a refusal names the setting, or the line's number where a line
-//!   holds no space, and no byte of a value. So no sentence this reader hands to the error
-//!   stream holds the credential, also where the credential's line is joined to the line
-//!   ahead of it.
+//! - NO BYTE OF THE FILE IN A SENTENCE: a refusal names a setting by this reader's own name
+//!   for it, or a line by its number, and no byte of the file. So no sentence this reader
+//!   hands to the error stream holds the credential, also where the credential stands under
+//!   another name, in a name, or on a line joined to the line ahead of it.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -54,21 +54,22 @@ pub(crate) struct Settings {
     /// The longest the program waits for the first active session, in microseconds.
     pub(crate) start_wait_us: u64,
     pub(crate) config: Config,
-    /// Every whole number of the file under its name.
+    /// Every setting read as a whole number, under its name.
     pub(crate) members: BTreeMap<String, u64>,
 }
 
-/// The lines of a settings file that no read has taken yet, by name, and the whole numbers
-/// read so far.
+/// The lines of a settings file that no read has taken yet, each by its name with its number
+/// and its value, and the whole numbers read so far.
 struct Lines<'t> {
-    values: BTreeMap<&'t str, &'t str>,
+    values: BTreeMap<&'t str, (usize, &'t str)>,
     members: BTreeMap<String, u64>,
 }
 
 impl<'t> Lines<'t> {
     /// Takes the value of `name`.
     fn text(&mut self, name: &str) -> Result<&'t str, String> {
-        let value = self.values.remove(name);
+        let line = self.values.remove(name);
+        let value = line.map(|(_, value)| value);
         value.ok_or_else(|| format!("the settings file names no {name}"))
     }
 
@@ -126,15 +127,18 @@ impl Settings {
     /// # Errors
     ///
     /// A sentence that names, by its number, the first line that is no name, a space and a
-    /// value; or a name that stands twice, the first name of this reader's order that the file
-    /// lacks or whose value is out of its form, or a name the reader does not know.
+    /// value or whose name a line above it holds; or the first name of this reader's order
+    /// that the file lacks or whose value is out of its form; or, by its number, the first
+    /// line whose name the reader does not know.
     pub(crate) fn read(text: &str) -> Result<Settings, String> {
         let mut values = BTreeMap::new();
-        for (at, line) in text.lines().enumerate() {
+        for (at, line) in (1..).zip(text.lines()) {
             let pair = line.split_once(' ');
-            let (name, value) = pair.ok_or_else(|| format!("line {} holds no value", at + 1))?;
-            if values.insert(name, value).is_some() {
-                return Err(format!("{name} stands twice"));
+            let (name, value) = pair.ok_or_else(|| format!("line {at} holds no value"))?;
+            if values.insert(name, (at, value)).is_some() {
+                return Err(format!(
+                    "line {at} names a setting that a line above it names"
+                ));
             }
         }
         let members = BTreeMap::new();
@@ -231,8 +235,8 @@ impl Settings {
         for name in OWNER {
             lines.number::<u64>(name)?;
         }
-        match lines.values.keys().next() {
-            Some(name) => Err(format!("{name} is no setting")),
+        match lines.values.values().map(|(at, _)| *at).min() {
+            Some(at) => Err(format!("line {at} names no setting")),
             None => Ok(Settings {
                 plan,
                 tape,

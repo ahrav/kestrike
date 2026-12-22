@@ -424,21 +424,22 @@ impl io::Write for Shut {
     }
 }
 
-/// Status 1 is every other end. Under `load` a stop that is no read-back's stays at 1: the
-/// load's first fill reads an engine's admission at 0, ahead of the run's start, where the
-/// driver stops. And a run whose lines the output does not take ends at 1 with the output's
-/// word, though its samples file closed. A program that ended every stop under `load` at 0, or
-/// that dropped the result of the lines' write, fails.
+/// Status 1 is every other end. Under `load` a read-back that is a hit of other bytes stays at
+/// 1: the fill of key 8 is published and stores nothing, so its read-back is a complete get of
+/// no byte, which differs from the key's content at offset 0. And a run whose lines the output
+/// does not take ends at 1 with the output's word, though its samples file closed. A program
+/// that ended every stop under `load` at 0, every stop of the read-back, or that dropped the
+/// result of the lines' write, fails.
 #[test]
 fn under_load_another_stop_and_a_line_not_written_whole_each_end_at_status_1() {
     let dir = scratch("other");
     let samples = dir.join("samples");
     let double = serving(&[Some(true)]);
-    let early = Step::End((Outcome::Published, None, Some(0), Some(0)));
-    (double.0.borrow_mut().script).insert(0, [early].into());
+    let published = Step::End((Outcome::Published, None, Some(0), None));
+    let empty = Step::End((Outcome::Complete, None, Some(0), None));
+    (double.0.borrow_mut().script).insert(8, [Step::Store, published, empty].into());
     let ended = ran(double, &ordered(true, &samples), &mut Vec::new());
-    let said =
-        "the client broke its interface: an engine's admission stands ahead of the run's start";
+    let said = "the run stopped in read_back at the GET of key 8: differs at offset 0";
     assert_eq!(ended, (1, Some(said.to_owned())));
     fs::remove_file(&samples).expect("the run created its samples file");
 

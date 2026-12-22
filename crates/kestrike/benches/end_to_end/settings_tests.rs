@@ -172,31 +172,26 @@ fn the_reader_gives_each_value_its_field_and_each_whole_number_its_member() {
 }
 
 /// A file that lacks one name of the reader, holds a name the reader does not know, holds a
-/// name twice or holds a line with no value is refused, and the refusal names the name: with
-/// no default, a run reads no setting its file does not state. A reader that filled in a
-/// missing name, or passed one it does not know, fails.
+/// name twice or holds a line with no value is refused: with no default, a run reads no
+/// setting its file does not state. NO BYTE OF THE FILE IN A SENTENCE: a missing name is
+/// named as the reader names it, and a line is named by its number, the credential's among
+/// them where it stands in a name or on a line with no space. A reader that filled in a
+/// missing name, passed one it does not know, or answered with a line's own text, fails.
 #[test]
 fn a_missing_an_unknown_and_a_repeated_name_are_each_refused() {
+    let above = "line 58 names a setting that a line above it names";
     for (at, (name, _)) in LINES.iter().enumerate() {
         let mut lines = LINES.to_vec();
         lines.remove(at);
         let refused = Settings::read(&text(&lines)).err();
         assert_eq!(refused, Some(format!("the settings file names no {name}")));
         let twice = format!("{}{name} 1\n", text(&LINES));
-        assert_eq!(
-            Settings::read(&twice).err(),
-            Some(format!("{name} stands twice"))
-        );
+        assert_eq!(Settings::read(&twice).err().as_deref(), Some(above));
     }
-    let unknown = format!("{}clients.fetch.gap_us 1\n", text(&LINES));
-    let refused = Settings::read(&unknown).err();
-    assert_eq!(
-        refused,
-        Some("clients.fetch.gap_us is no setting".to_owned())
-    );
-    // A line with no space is named by its number, the credential's own line among such: the
-    // sentence holds no byte of it.
     let key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    let unknown = format!("{}key={key} 1\n", text(&LINES));
+    let refused = Settings::read(&unknown).err();
+    assert_eq!(refused, Some("line 58 names no setting".to_owned()));
     let bare = format!("{}key={key}\n", text(&LINES[..56]));
     let refused = Settings::read(&bare).err();
     assert_eq!(refused, Some("line 57 holds no value".to_owned()));
@@ -204,7 +199,8 @@ fn a_missing_an_unknown_and_a_repeated_name_are_each_refused() {
 
 /// A value out of its form is refused under its name: a number that is not its own digits or
 /// passes its field's width, a page size that is no hugepage size, a switch that is neither 0
-/// nor 1, and a credential, a peer and a node set out of their forms. NO VALUE IN A SENTENCE:
+/// nor 1, and a credential, a peer and a node set out of their forms. NO BYTE OF THE FILE IN A
+/// SENTENCE:
 /// each refusal names the setting and no byte of the value, so a key that is one digit short,
 /// in uppercase or behind a second space reaches no log, and neither does a key whose line is
 /// joined to the line of the number ahead of it. A reader that answered with the text it does
