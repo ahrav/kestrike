@@ -8,7 +8,7 @@ use crate::json::{self, Object, Value};
 use crate::kani::RUN_RECORD;
 use crate::kani::declaration::{batch_files, batches, declaration};
 use crate::kani::identity::{Host, identity, sha256};
-use crate::kani::surface::compiled_sources;
+use crate::kani::surface::{INCLUDED, compiled_sources};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
@@ -181,7 +181,7 @@ pub(crate) fn string(text: &str) -> Value {
 }
 
 pub(crate) fn command(cbmc: &[String], names: &[String]) -> Vec<String> {
-    let mut argv: Vec<String> = ["cargo", "kani", "-p", "kestrike", "--exact"]
+    let mut argv: Vec<String> = ["cargo", "kani", "-p", "kestrike", "--lib", "--exact"]
         .map(str::to_owned)
         .to_vec();
     for name in names {
@@ -300,11 +300,20 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
         }
     }
     let files = committed(&top).expect("the committed files list");
-    let compiled: Vec<PathBuf> = compiled_sources(&top, &std::env::vars_os().collect(), &[])
-        .expect("the compiled sources list")
-        .into_iter()
-        .map(|path| top.join(path))
-        .collect();
+    let listing = |extra: &[&str]| -> Vec<PathBuf> {
+        compiled_sources(&top, &std::env::vars_os().collect(), extra)
+            .expect("the compiled sources list")
+            .into_iter()
+            .map(|path| top.join(path))
+            .collect()
+    };
+    let compiled = listing(&INCLUDED);
+    // The build script of `crates/spdk-sys` compiles one file from outside the two packages: the
+    // committed list names it, and the listing of the two packages alone does not.
+    let included = top.join("crates/kestrike-tools/src/measure/sha256.rs");
+    assert!(included.is_file(), "{}", included.display());
+    assert_eq!(files.iter().filter(|file| **file == included).count(), 1);
+    assert!(!listing(&[]).contains(&included));
     let tail: Vec<String> = files[files.len() - sources.len()..]
         .iter()
         .map(|path| {

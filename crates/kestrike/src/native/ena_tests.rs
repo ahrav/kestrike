@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::ffi::c_int;
 use std::num::NonZeroU32;
 use std::ptr;
 use std::rc::Rc;
@@ -12,8 +13,9 @@ use super::burst::Port;
 use super::dataplane::{StopFailure, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
-    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, PortClaim, PortError, RESET_CAUSES, Written,
-    errno_of, llq, on_reset, qualify, received, reset_due, rx_ring_for, uncertain,
+    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, MTU, PortClaim, PortError, RESET_CAUSES,
+    Written, counted, errno_of, holds_frame, llq, on_reset, qualify, received, reset_due,
+    rx_ring_for, uncertain,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -535,6 +537,27 @@ fn only_a_preparation_error_makes_a_short_burst_uncertain() {
     ));
 }
 
+/// A read by ID gives its values only where the driver counts every statistic asked for as read. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` writes no allowance counter and counts none, so its answer to a read of the five is a count of zero. A count one short leaves a value unwritten that the count does not name, a count above the five says the table was too small and holds no valid entry, and a negative return is the read's error: none of them is a reading, whatever the read wrote.
+#[test]
+fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
+    let wrote = |count: c_int| {
+        move |values: &mut [u64; 5]| {
+            *values = [11, 12, 13, 14, 15];
+            count
+        }
+    };
+    assert_eq!(
+        counted(|_: &mut [u64; 5]| 0),
+        None,
+        "a failed fetch: no allowance written and none counted"
+    );
+    assert_eq!(counted(wrote(0)), None, "none counted");
+    assert_eq!(counted(wrote(4)), None, "one of the five not counted");
+    assert_eq!(counted(wrote(6)), None, "a count above the five asked for");
+    assert_eq!(counted(wrote(-libc::EAGAIN)), None, "an error number");
+    assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
+}
+
 /// Transmit queue 0 exists from start to stop. `tx_cleanup` returns zero locally for configured and stopped ports; `rte_eth_tx_done_cleanup` returns `-ENODEV` for the detached port ID.
 #[test]
 fn a_configured_or_stopped_port_answers_a_transmit_cleanup_with_zero() {
@@ -983,4 +1006,15 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
             drop(receive);
         },
     );
+}
+
+/// The port's bound on a receive buffer's room, at the predicate its start and the hosted configuration both read: the least room that holds a frame is the headroom, the MTU and the Ethernet header, and one byte less holds none.
+#[test]
+fn a_receive_room_holds_a_frame_at_the_port_s_mtu_behind_the_headroom_and_not_a_byte_below() {
+    let headroom = sys::RTE_PKTMBUF_HEADROOM as u16;
+    let least = headroom + MTU + 14;
+    assert!(holds_frame(least));
+    assert!(!holds_frame(least - 1), "one byte short of the frame");
+    assert!(holds_frame(u16::MAX));
+    assert!(!holds_frame(0), "a room below the headroom holds nothing");
 }

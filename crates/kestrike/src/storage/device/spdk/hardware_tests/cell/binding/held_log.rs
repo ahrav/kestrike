@@ -1,3 +1,5 @@
+//! SPDK log holds share the shim's process-wide log callback.
+
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -11,6 +13,7 @@ static LIVE: AtomicBool = AtomicBool::new(false);
 /// `INSTALLED` records whether a hold has installed the shim's process-wide log callback.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
+/// `HeldLog::drop` releases the shim's hold before draining. It writes each chunk and any nonzero refused-line count to stderr only if `kept` returns false for that output. While stalled stderr output holds the drain, a further `begin` returns `None`.
 pub(crate) struct HeldLog(());
 
 impl HeldLog {

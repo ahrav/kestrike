@@ -116,8 +116,18 @@ pub enum BindError {
     RecordChanged {
         state_dir: PathBuf,
     },
-    /// A mappings file already records a bound device; release it first.
-    AlreadyBound,
+    /// The state directory holds an entry under the mappings record's name
+    /// that is no symbolic link, and the requested bind was not performed:
+    /// the refusal comes ahead of every check of a device and of every
+    /// driver write. `state_dir` is the path the binder was given, and
+    /// `requested_volume` the volume the refused request named, `None`
+    /// where it named none, as a request of an ENI alone does. The refusal
+    /// reads no record: the entry can record another device than the
+    /// request's, or a bind that ended midway.
+    AlreadyBound {
+        state_dir: PathBuf,
+        requested_volume: Option<String>,
+    },
     /// The request names no device, or an ENI with no peers or more than [`MAX_PEERS`].
     Request,
     /// The write-combining kernel or modules failed their check; nothing moved after it.
@@ -194,7 +204,19 @@ impl fmt::Display for BindError {
             Self::RecordChanged { state_dir } => {
                 write!(f, "RecordChanged {{ state_dir: {state_dir:?} }}")
             }
-            Self::AlreadyBound => f.write_str("AlreadyBound"),
+            Self::AlreadyBound {
+                state_dir,
+                requested_volume,
+            } => {
+                write!(
+                    f,
+                    "AlreadyBound: a mappings record exists in {state_dir:?}; the requested bind"
+                )?;
+                if let Some(volume) = requested_volume {
+                    write!(f, " of volume {volume:?}")?;
+                }
+                f.write_str(" was not performed")
+            }
             Self::Request => f.write_str("Request"),
             Self::Wc(error) => write!(f, "Wc({error})"),
             Self::Eni(error) => write!(f, "Eni({error:?})"),
@@ -205,27 +227,9 @@ impl fmt::Display for BindError {
             Self::Mappings(error) => write!(f, "Mappings({error:?})"),
             Self::NotRecorded(state) => write!(f, "NotRecorded({state:?})"),
             Self::Network(state) => write!(f, "Network({state:?})"),
-            Self::Unrestored(pair) => {
-                write!(f, "Unrestored(({}, {}))", Nested(&pair.0), Nested(&pair.1))
-            }
+            Self::Unrestored(pair) => write!(f, "Unrestored({pair:?})"),
             Self::VfioInUse => f.write_str("VfioInUse"),
             Self::VfioGroup(step) => write!(f, "VfioGroup({step:?})"),
-        }
-    }
-}
-
-/// `Nested` prints a refusal that `Unrestored` holds in its derived `Debug`
-/// form, with each `Wc` through `WcError`'s `Display`.
-struct Nested<'a>(&'a BindError);
-
-impl fmt::Display for Nested<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            BindError::Wc(error) => write!(f, "Wc({error})"),
-            BindError::Unrestored(pair) => {
-                write!(f, "Unrestored(({}, {}))", Nested(&pair.0), Nested(&pair.1))
-            }
-            other => write!(f, "{other:?}"),
         }
     }
 }
@@ -900,7 +904,15 @@ impl<K: Kernel> Binder<K> {
     ///
     /// # Errors
     ///
-    /// `Lock` when another holder has a requested device's lock,
+    /// `Lock` where the state directory's lock cannot be taken, as while a
+    /// bind, a release or an owner holds it, ahead of every other refusal.
+    /// Behind that lock,
+    /// `Mappings` where the entry under the mappings record's name is a
+    /// symbolic link or its lookup fails otherwise than with `NotFound`,
+    /// and `AlreadyBound` with the state directory and the requested volume
+    /// where that entry is anything else than a symbolic link, each ahead
+    /// of the request's own check and of every check of a device.
+    /// `Lock` also when another holder has a requested device's lock,
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// `RecordChanged` with the directory when a lookup of another owner's
     /// record finds an entry and its read returns `NotFound`,
@@ -935,8 +947,24 @@ impl<K: Kernel> Binder<K> {
     /// its removal error outranks the refusal, which the next run
     /// reproduces. `Unrestored` keeps the record for `--release`.
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
-        let lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
-            .map_err(BindError::Lock)?;
+        self.bind_kept(request).0
+    }
+
+    /// `bind_kept` returns the staging entries the owner lock's sweep retained, even if the bind later fails.
+    pub fn bind_kept(
+        &self,
+        request: &BindRequest<'_>,
+    ) -> (Result<Mappings, BindError>, Vec<super::KeptStaging>) {
+        match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
+            Ok(mut lock) => {
+                let kept = lock.take_kept();
+                (self.bound(request, lock), kept)
+            }
+            Err(error) => (Err(BindError::Lock(error)), Vec::new()),
+        }
+    }
+
+    fn bound(&self, request: &BindRequest<'_>, lock: OwnerLock) -> Result<Mappings, BindError> {
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
             match lock.directory().link_metadata(record) {
@@ -944,7 +972,12 @@ impl<K: Kernel> Binder<K> {
                     let link = io::Error::from_raw_os_error(libc::ELOOP);
                     return Err(BindError::Mappings(MappingsError::Io(link)));
                 }
-                Ok(_) => return Err(BindError::AlreadyBound),
+                Ok(_) => {
+                    return Err(BindError::AlreadyBound {
+                        state_dir: self.state_dir.clone(),
+                        requested_volume: request.device.map(|device| device.volume.to_owned()),
+                    });
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
             }
@@ -1684,8 +1717,24 @@ impl<K: Kernel> Binder<K> {
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
-        let lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
-            .map_err(BindError::Lock)?;
+        self.release_kept(others).0
+    }
+
+    /// `release_kept` returns the staging entries the owner lock's sweep retained, even if release later fails.
+    pub fn release_kept(
+        &self,
+        others: &[PathBuf],
+    ) -> (Result<(), BindError>, Vec<super::KeptStaging>) {
+        match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
+            Ok(mut lock) => {
+                let kept = lock.take_kept();
+                (self.released(others, lock), kept)
+            }
+            Err(error) => (Err(BindError::Lock(error)), Vec::new()),
+        }
+    }
+
+    fn released(&self, others: &[PathBuf], lock: OwnerLock) -> Result<(), BindError> {
         let mappings =
             checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;

@@ -80,7 +80,10 @@ line, with a value that is not empty and holds no `=`. A bind records
 carries it on its `wc` line, and the deployment that approves the modules
 names it; the host checks read `kernel`, `config_sha256` and the `module=`
 lines, and a manifest that differs in `patch` alone gets the same answer
-from each of them. One `module=` line stands for each approved module:
+from each of them. The tool gives `patch` no meaning: it takes any text
+of that form and compares it with nothing on the host, so a deployment
+whose kernel carries no patch revision still writes the line, with a
+label of its own. One `module=` line stands for each approved module:
 its name as `/sys/module` lists it, of ASCII letters, digits and `_`;
 its uncompressed file by an absolute path;
 that file's SHA-256 in lowercase hexadecimal; and the `srcversion` the file
@@ -164,17 +167,18 @@ hold:
 - The bind tool runs in the network namespace whose devices its `/sys`
   shows. A release finds the returned ENI and its interface index
   under `/sys` and names it to `ip` by that index. In another network
-  namespace than the one its `/sys` shows, the release holds the link
-  line of that index to the recorded MAC, as the item on the ENI's
-  interface index below
+  namespace than the one its `/sys` shows, the release holds the
+  link-type field of that index's line to the recorded MAC, as the item
+  on the ENI's interface index below
   states, in the listing ahead of its first command and in its route
   read behind the address commands: where no line or two lines lead
-  with the index there, or the line names another MAC, the replay
+  with the index there, or the line's link-type field is not
+  `link/ether` with the recorded MAC as its next word, the replay
   fails before its first command or before its first route command,
   and the release fails at its `network` step with the mappings file
-  kept. A device there that holds the index and shows the recorded MAC
-  passes the index and MAC checks of both reads: where every other check
-  passes, the release sets the MTU, the link state, the
+  kept. An Ethernet device there that holds the index and the recorded
+  MAC passes the index and MAC checks of both reads: where every other
+  check passes, the release sets the MTU, the link state, the
   addresses and the routes on it, and removes the mappings file where
   its commands succeed.
 - The host's `ip` is iproute2 5.5 or newer: from that release its link
@@ -195,10 +199,11 @@ hold:
   command the ENI stays registered in its network namespace, so the
   index stays the ENI's. A rename keeps the index and fails no
   command. Where the ENI leaves and another device takes the freed
-  index, the release holds the link line of that index to the recorded
-  MAC in the listing ahead of its first command and in its route read,
-  and fails at its `network` step where the line holds another; a
-  device that takes the index behind the route read, or holds the
+  index, the release holds the link-type field of that index's line to
+  the recorded MAC in the listing ahead of its first command and in its
+  route read, and fails at its `network` step where the field names
+  another link type or another MAC; a device that takes the index
+  behind the route read, or an Ethernet device that holds the
   recorded MAC, takes the commands that follow, and the release removes
   the mappings file where they succeed.
 - No address of the ENI, no policy rule and no link of the host holds
@@ -277,15 +282,52 @@ establishes none of them.
 
 A bind of a volume checks the volume twice, and each check reads the
 process table three times: once for open descriptors and, before and
-after that, for files registered with io_uring instances. The first
-check, which refuses early, ends each of its readings with its listing
-rounds. The second, immediately before the controller leaves its kernel
-driver, ends each of its three readings only once the kernel's count of
-entered tasks stood unchanged through one further listing of the
-process table and the 100 ms behind it. On a host that keeps starting
-processes or threads, either check can refuse with
-`identity: unverifiable what=processes` before any driver write; run
-the bind again once the starts have stopped.
+after that, for files registered with io_uring instances. Each of the
+second check's three readings answers only behind a quiet window: one
+further pass over the process table and the 100 ms behind it, through
+which the host has started no process or thread. A reading waits for
+such a window through 300 windows, so it can wait 30 seconds, with the
+time of its 300 passes on top, and the three readings together three
+times that: a bind of a volume on a host that keeps starting tasks can
+run more than 90 seconds before it answers, and it holds its owner
+lock, its device locks and its record that long. A check also reads
+the host's count of device events ahead of its three readings and
+behind them and refuses the bind as `loops` where that count moved, so
+a check that waits longer leaves such an event more time to fall
+inside it.
+A reading that has no answer refuses the bind before any driver write,
+and the tool prints `identity: unverifiable what=<label>` with the
+label of the reading's cause. The list of labels is closed, and of a
+check's three readings the first that has no answer names the label.
+Ahead of the first
+reading each check tests the tool's capability and user namespace,
+and a tool without them prints the capability's label, whatever a
+reading would meet. The
+reading of open descriptors: `processes-moving`, the host started a
+task in every window; `processes-listing`, every listing of the process
+table the reading allows found a new process or followed a fall of the
+last task ID; `processes-threads` and `processes-descriptors`, a
+process's threads or a table's descriptors changed through every
+listing the reading allows of them; `processes-capability`, the tool
+lacks `CAP_SYS_PTRACE` or runs outside the initial user namespace, or
+`/proc` does not show which; `processes-walker`, a thread of the
+reading failed to start or panicked; `processes-unread`, any other read
+failed, or the host refused the tool the wait behind a pass or
+interrupted it eight times in a row with no fall of the span left. A
+reading of the rings: `rings-moving`, as for the
+descriptors; `rings-listing`, every listing of the process table the
+reading allows found a new process; `rings-threads`, no two listings
+of a process's threads agreed within the reading's bound;
+`rings-reads`, a ring showed no whole listing of its registered files
+at every read; `rings-passes`, a task's descriptors showed a sign of a
+moved ring in every pass, a number that vanished, rings at other
+numbers, or a ring whose `fdinfo` entry was missing while its
+descriptor stood; `rings-unread`, any other failed or malformed read,
+or a wait behind a pass that failed as for the descriptors.
+Either reading: `processes-covered`, a mount covers an entry of `/proc`
+that the readings judge, or the tool cannot tell where `/proc` stands
+among the mounts. Under a `moving`, `listing` or `threads`
+label, run the bind again once the starts have stopped.
 
 Behind the second check the kernel counts the open files of the
 namespace's block device and of its partitions. The bind sets the
@@ -443,9 +485,9 @@ that fails, a line of
 either route listing that release cannot read, a line behind the first
 link line that no index opens, as a link whose alias holds a newline
 prints one, a line that an index opens with no device name closed by a
-colon, a second link line at the ENI's index, or a link line at
-the ENI's index with another MAC than
-the recorded one, fails the
+colon, a second link line at the ENI's index, or a line at
+the ENI's index whose link-type field is not `link/ether` with
+the recorded MAC, fails the
 release at its
 `network` step before any route command, with the mappings file kept;
 run the release again, behind the change of the host's state where the
@@ -501,8 +543,9 @@ before its first driver write and keeps it once the bind completes. A
 bind run under a file size limit below its mappings record's size, with
 `SIGXFSZ` at its default action and unblocked on the thread that runs
 the bind, ends by that signal at its `mappings` step, before any driver
-write, and can leave a partial `mappings.tmp` in the state directory,
-which the next bind removes ahead of its own write; with the signal
+write, and leaves no `mappings.tmp` in the state directory: the record's
+bytes go to a file with no name, which takes that name only once they
+are whole and synced; with the signal
 blocked or ignored, the write fails and the bind exits 1 at that step.
 
 A refusal's first line on standard error names its code, as

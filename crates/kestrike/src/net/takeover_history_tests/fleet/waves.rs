@@ -586,12 +586,14 @@ impl<'c> Fleet<'c> {
         self.waves.links.borrow_mut().insert(at, link);
         let key = RequestKey::derive(&super::hosts::host_key(host));
         let cap = super::roll_cap();
+        let run = self.run_or_start(member, at);
         duties
             .linked(crate::host::duties::Linked {
                 link,
-                run: super::hosts::run(member, at),
+                run,
                 status_us: 0,
                 recovery: Some(self.cells[at].marked(host)),
+                ended: self.behind(member, at, run.1),
             })
             .requesting(key, cap)
             .rolling(cap)
@@ -914,7 +916,13 @@ impl<'c> Fleet<'c> {
             self.reread_hosts(at);
             let serving = live[at].take().expect("the stopped tenure");
             let tenure = serving.tenure;
-            let _ = self.tear_down(at, serving);
+            // The outgoing owner's process is over once the teardown returned its parts, and no next
+            // incarnation of it is queued: its supervisor reads the end there. A kept owner's process runs on.
+            // The cell's holder is still that owner here, ahead of the target-dies cell's change of it.
+            let holder = self.cells[at].holder;
+            if self.tear_down(at, serving) {
+                self.end_process(holder, at, &crate::host::Exit::Stopped);
+            }
             self.release_watches(at);
             self.waves.log.borrow_mut().transfers[index].stopped = Some((round, tenure));
             // In the target-dies cell the target holds the shard from the transfer on, so its crash loses the shard
@@ -1042,20 +1050,25 @@ impl<'c> Fleet<'c> {
         self.waves.loading = (loading.into_iter())
             .filter(|&(_, _, at)| self.rising_at(at))
             .collect();
-        // The admitted restarts whose shard the report the loop read shows held or refused on the admitted host.
+        // The admitted restarts whose shard the report the loop read shows held or refused on the admitted host, by
+        // the gate's own predicate of a refused restart (`unhealthy` in `failover/rollout/grade.rs`): a hold, or a
+        // refused recovery but one of kind `fresh` on an entry that names no tenure, on which the gate does not halt.
         let held: Vec<u32> = match &survey.observation().zone {
             Ok(view) => (self.waves.pending.iter())
                 .filter(|(of, ..)| *of == zone.0)
                 .filter_map(|&(_, host, at, _)| {
+                    use crate::failover::report::{Hold, RecoveryKind, RecoveryOutcome};
                     let shard = self.cells[at].placement.shard;
                     let report = (view.hosts.iter())
                         .find(|seen| seen.entry.host.get() == host)
                         .and_then(|seen| seen.report.as_ref())?;
                     let refused = report.entries.iter().any(|entry| {
+                        let untenured_fresh = entry.recovery.kind == Some(RecoveryKind::Fresh)
+                            && entry.tenure.is_none();
                         entry.shard == shard
-                            && (entry.hold == Some(crate::failover::report::Hold::Held)
-                                || entry.recovery.outcome
-                                    == Some(crate::failover::report::RecoveryOutcome::Refused))
+                            && (entry.hold == Some(Hold::Held)
+                                || (entry.recovery.outcome == Some(RecoveryOutcome::Refused)
+                                    && !untenured_fresh))
                     });
                     refused.then_some(shard.get())
                 })

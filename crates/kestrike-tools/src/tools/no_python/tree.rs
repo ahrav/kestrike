@@ -1,8 +1,8 @@
 //! [`judged`] reads one tree out of Git and returns its faults by the rule.
 //!
 //! A tree is the index of a checkout or the tree of one commit. One Git child lists its entries
-//! and one `git cat-file --batch` gives each regular file's bytes. Line checks and the port
-//! list require the whole file. For other files, the rule reads the first line if the file
+//! and one `git cat-file --batch` gives each regular file's bytes. Line checks, the check of a
+//! Rust source and the port list require the whole file. For other files, the rule reads the first line if the file
 //! starts with `#!` and the first two bytes otherwise. [`WHOLE`] bounds the bytes held of one
 //! file. The port list is read from the tree being judged, the file at [`LEFT_PATH`], so a
 //! tree is held to its own list whatever checkout built the caller. Every record of a listing
@@ -17,7 +17,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::rule::{Finding, bounded, faults, listed, scanned, shown};
+use super::rule::{Finding, SCRATCH, Spent, bounded, faults, listed, scanned, shown, source};
 
 /// The port list's path from the top of a tree.
 pub const LEFT_PATH: &str = "crates/kestrike-tools/src/tools/no_python/left.rs";
@@ -263,6 +263,38 @@ pub fn output(start: Start<'_>, args: &[&str]) -> Result<Vec<u8>, String> {
 /// exceeds `limit`. After Git starts, `Git::refused` attempts to stop the child and appends
 /// the reason of a failed attempt to the error.
 pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
+    held_within(start, args, limit, None)
+}
+
+/// `output_of` runs Git with `args` and returns at most `most` bytes of standard output on
+/// success.
+///
+/// # Errors
+///
+/// `output_of` returns an error if Git writes more than `most` bytes to standard output.
+pub fn output_of(start: Start<'_>, args: &[&str], most: u64) -> Result<Vec<u8>, String> {
+    held_within(start, args, STALL, Some(most))
+}
+
+/// When `most < u64::MAX`, `capped` reads up to one extra byte so `held_within` can detect
+/// output exceeding `most`.
+fn capped(stream: impl Read, most: u64) -> io::Result<Vec<u8>> {
+    let limit = most.saturating_add(1);
+    let mut bytes = Vec::new();
+    let fits = usize::try_from(limit).is_ok_and(|room| bytes.try_reserve_exact(room).is_ok());
+    if !fits {
+        return Err(io::ErrorKind::OutOfMemory.into());
+    }
+    stream.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn held_within(
+    start: Start<'_>,
+    args: &[&str],
+    limit: Duration,
+    most: Option<u64>,
+) -> Result<Vec<u8>, String> {
     let name = command(args);
     let failed = |error: io::Error| format!("{name}: {error}");
     let child = start(args, false).map_err(failed)?;
@@ -275,8 +307,13 @@ pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result
         let (send, taken) = mpsc::channel();
         let listing = send.clone();
         threaded(move || {
-            let mut bytes = Vec::new();
-            let read = listed.read_to_end(&mut bytes).map(|_| bytes);
+            let read = match most {
+                Some(most) => capped(listed, most),
+                None => {
+                    let mut bytes = Vec::new();
+                    listed.read_to_end(&mut bytes).map(|_| bytes)
+                }
+            };
             let _ = listing.send(Sign::Output(read));
         })
         .map_err(failed)?;
@@ -284,7 +321,17 @@ pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result
         let (mut output, mut words) = (None, None);
         while output.is_none() || words.is_none() {
             match sign(&taken, limit, &name)? {
-                Sign::Output(read) => output = Some(read.map_err(failed)?),
+                Sign::Output(read) => {
+                    let read = read.map_err(failed)?;
+                    let held = u64::try_from(read.len()).unwrap_or(u64::MAX);
+                    if let Some(most) = most.filter(|most| held > *most) {
+                        return Err(format!(
+                            "{name}: Git wrote more than {most} bytes to standard output and is \
+                             stopped"
+                        ));
+                    }
+                    output = Some(read);
+                }
                 Sign::Said(read) => words = Some(read.map_err(failed)?),
                 Sign::Asked(_) | Sign::Reply | Sign::Read(_) => {}
             }
@@ -306,18 +353,20 @@ pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result
 }
 
 /// One entry of a listing: its path, and its object id where it is a regular file.
-type Entry = (Vec<u8>, Option<Vec<u8>>);
+pub type Entry = (Vec<u8>, Option<Vec<u8>>);
 
 /// `entries` reads a listing written under `-z`. A record is `<mode> <id> <stage>`, a tab and
 /// the path for the index, and `<mode> <type> <id>`, a tab and the path for a commit. The mode
-/// is 100644 or 100755 for a regular file, 120000 for a link and 160000 for a submodule. Of an
-/// unmerged path of the index, `entries` keeps one record: stage 2, else stage 3, else stage 1.
+/// is 100644 or 100755 for a regular file, 120000 for a link, 160000 for a submodule and 040000
+/// for a directory of a commit. Directory records participate in order validation. `entries`
+/// returns one entry per file, link, or submodule path. Of an unmerged path of the index,
+/// `entries` keeps one record: stage 2, else stage 3, else stage 1.
 ///
 /// # Errors
 ///
 /// `entries` returns an error for a malformed record or a record that violates the order Git
-/// lists in: paths ascend by their bytes, a path at stage 0 has one record, and the stages of
-/// an unmerged path ascend.
+/// lists in: paths ascend by their bytes, a directory's path with `/` appended, a path at
+/// stage 0 has one record, and the stages of an unmerged path ascend.
 fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     let form = || "a record has another form".to_owned();
     let Some(whole) = listing.strip_suffix(b"\0") else {
@@ -325,6 +374,7 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     };
     let mut found: Vec<Entry> = Vec::new();
     let mut last = b'0';
+    let mut before: Vec<u8> = Vec::new();
     for record in whole.split(|&byte| byte == 0) {
         let tab = record.iter().position(|&byte| byte == b'\t');
         let tab = tab.ok_or_else(form)?;
@@ -341,8 +391,9 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
             _ => return Err(form()),
         };
         let regular = match (mode, kind) {
-            (b"100644" | b"100755", None | Some(b"blob")) => true,
-            (b"120000", None | Some(b"blob")) | (b"160000", None | Some(b"commit")) => false,
+            (b"100644" | b"100755", None | Some(b"blob")) => Some(true),
+            (b"120000", None | Some(b"blob")) | (b"160000", None | Some(b"commit")) => Some(false),
+            (b"040000", Some(b"tree")) => None,
             _ => return Err(form()),
         };
         if !is_object_id(id) || !canonical(path) {
@@ -358,20 +409,24 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
                 named.len()
             ));
         }
-        let entry = (path.to_vec(), regular.then(|| id.to_vec()));
-        let ordered = match found.last_mut() {
-            Some(kept) if kept.0 == path => {
+        let key = match regular {
+            Some(_) => path.to_vec(),
+            None => [path, b"/"].concat(),
+        };
+        let ordered = match (regular, found.last_mut()) {
+            (Some(regular), Some(kept)) if before == key => {
                 let ascends = last != b'0' && last < stage;
                 if ascends && (stage == b'2' || last == b'1') {
-                    *kept = entry;
+                    *kept = (path.to_vec(), regular.then(|| id.to_vec()));
                 }
                 ascends
             }
-            Some(kept) if kept.0.as_slice() > path => false,
-            _ => {
-                found.push(entry);
+            _ if before >= key => false,
+            (Some(regular), _) => {
+                found.push((path.to_vec(), regular.then(|| id.to_vec())));
                 true
             }
+            (None, _) => true,
         };
         if !ordered {
             return Err(format!(
@@ -380,6 +435,7 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
             ));
         }
         last = stage;
+        before = key;
     }
     Ok(found)
 }
@@ -418,7 +474,7 @@ fn first_line(batch: &mut impl BufRead, held: &mut Vec<u8>, most: u64) -> io::Re
 
 /// `reply` reads one reply of `git cat-file --batch` for the blob `id` at `path`: the line
 /// `<id> blob <size>`, that many bytes and one line feed. It returns the blob's bytes where
-/// `list` is set or `scanned` selects the file. When the path alone does not select a `#!`
+/// `list` is set or `scanned` or `source` selects the file. When the path alone does not select a `#!`
 /// blob, `reply` passes the first line to `scanned` to decide whether to retain the whole
 /// blob. Otherwise, `reply` returns the first line, including its line feed if present. For
 /// other unselected blobs, `reply` returns the first `min(size, 2)` bytes.
@@ -471,7 +527,7 @@ fn reply(
         .take(size.min(2))
         .read_to_end(&mut held)
         .map_err(failed)?;
-    let mut whole = list || scanned(path, b"");
+    let mut whole = list || scanned(path, b"") || source(path);
     if !whole && held == b"#!" {
         let behind = size.saturating_sub(2);
         let most = behind.min(bound.saturating_sub(2));
@@ -537,7 +593,7 @@ pub struct Held {
 fn listing(tree: Tree<'_>) -> Result<Vec<&str>, String> {
     match tree {
         Tree::Commit(id) if is_object_id(id.as_bytes()) => {
-            Ok(vec!["ls-tree", "-r", "-z", "--full-tree", id])
+            Ok(vec!["ls-tree", "-r", "-t", "-z", "--full-tree", id])
         }
         Tree::Commit(id) => Err(format!("{id:?} is no full object id")),
         Tree::Staged => Ok(vec![
@@ -571,9 +627,15 @@ fn replied(
             None if list => return Err(format!("{LEFT_PATH} is no regular file")),
             None => None,
         };
-        let found = bounded(path, bytes.as_deref(), &mut room);
-        let found = found.ok_or_else(|| {
-            format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
+        let found = bounded(path, bytes.as_deref(), &mut room).map_err(|spent| match spent {
+            Spent::Room => {
+                format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
+            }
+            Spent::Scratch => format!(
+                "{}: the pieces of the Rust source take more than the {SCRATCH} bytes the rule \
+                 holds for one file, or the memory for them is refused",
+                shown(path)
+            ),
         })?;
         held.found.extend(found);
         if list {
@@ -666,6 +728,16 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
     read_within(start, tree, STALL)
 }
 
+fn entered_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Vec<Entry>, String> {
+    let args = listing(tree)?;
+    let records = output_within(start, &args, limit)?;
+    entries(&records, tree).map_err(|sentence| format!("{}: {sentence}", command(&args)))
+}
+
+pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
+    entered_within(start, tree, STALL)
+}
+
 /// `read_within` lists the entries of `tree` and reads each regular file from one
 /// `git cat-file --batch` child. It returns the entries' findings and, when [`LEFT_PATH`] is
 /// present, the port-list bytes. `limit` bounds each wait for a stream result, for a batch
@@ -690,11 +762,7 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
 /// - The batch's reply for an id departs from that blob's header and bytes.
 /// - The batch writes a byte after its last reply.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {
-    let args = listing(tree)?;
-    let listed = {
-        let records = output_within(start, &args, limit)?;
-        entries(&records, tree).map_err(|sentence| format!("{}: {sentence}", command(&args)))?
-    };
+    let listed = entered_within(start, tree, limit)?;
     let child =
         start(&["cat-file", "--batch"], true).map_err(|error| format!("{BATCH}: {error}"))?;
     let mut git = Git { child, stop: None };
@@ -850,6 +918,12 @@ mod tests {
             replied("scripts/x", &[b'a'; 17], 16),
             "the whole of the file of 17 bytes",
         );
+        // A Rust source is held whole as well, whatever its first line.
+        assert_eq!(replied("src/x.rs", &[b'a'; 16], 16), Ok(vec![b'a'; 16]));
+        larger(
+            replied("src/x.rs", &[b'a'; 17], 16),
+            "the whole of the file of 17 bytes",
+        );
         let line = |length: usize, feed: bool, more: &[u8]| {
             let mut body = b"#![".to_vec();
             body.resize(length - usize::from(feed), b'a');
@@ -860,21 +934,11 @@ mod tests {
         };
         for (feed, more) in [(false, &b""[..]), (true, b""), (true, b"more\nlines\n")] {
             let (first, body) = line(16, feed, more);
-            assert_eq!(
-                replied("data/x.rs", &body, 16),
-                Ok(first),
-                "{feed} {more:?}"
-            );
+            assert_eq!(replied("data/x", &body, 16), Ok(first), "{feed} {more:?}");
             let (_, body) = line(17, feed, more);
-            larger(
-                replied("data/x.rs", &body, 16),
-                "the first line of the file",
-            );
+            larger(replied("data/x", &body, 16), "the first line of the file");
             let (_, body) = line(18, feed, more);
-            larger(
-                replied("data/x.rs", &body, 16),
-                "the first line of the file",
-            );
+            larger(replied("data/x", &body, 16), "the first line of the file");
         }
     }
 
@@ -886,6 +950,58 @@ mod tests {
             replied("data/x", b"#!/bin/python", 16),
             Ok(b"#!/bin/python".to_vec())
         );
+    }
+
+    fn committed(records: &[(&str, &str)]) -> Result<Vec<String>, String> {
+        let id = "a".repeat(40);
+        let record = |(kind, path): &(&str, &str)| {
+            let mode = match *kind {
+                "tree" => "040000",
+                _ => "100644",
+            };
+            format!("{mode} {kind} {id}\t{path}\0")
+        };
+        let listing: String = records.iter().map(record).collect();
+        let listed = entries(listing.as_bytes(), Tree::Commit(&id))?;
+        let path = |(path, _): (Vec<u8>, _)| String::from_utf8_lossy(&path).into_owned();
+        Ok(listed.into_iter().map(path).collect())
+    }
+
+    #[test]
+    fn a_commit_s_directories_ascend_with_a_slash_behind_them_and_are_left_out() {
+        let ordered = [
+            ("blob", "a-b"),
+            ("blob", "a.b"),
+            ("tree", "a"),
+            ("blob", "a/x"),
+            ("blob", "a0"),
+            ("tree", "b"),
+            ("tree", "b/c"),
+            ("blob", "b/c/d"),
+        ];
+        let files = ["a-b", "a.b", "a/x", "a0", "b/c/d"].map(str::to_owned);
+        assert_eq!(committed(&ordered), Ok(files.to_vec()));
+        for refused in [
+            &[
+                ("tree", "src"),
+                ("blob", "src/a.rs"),
+                ("tree", "src"),
+                ("blob", "src/b.rs"),
+            ][..],
+            &[("tree", "src"), ("tree", "src"), ("blob", "src/b.rs")],
+            &[("tree", "b"), ("tree", "a")],
+            &[("blob", "a/x"), ("tree", "a")],
+            &[("tree", "a"), ("blob", "a.b")],
+        ] {
+            let sentence = committed(refused).expect_err("the order is refused");
+            assert!(
+                sentence.contains("repeats a path or breaks Git's order"),
+                "{refused:?}: {sentence}"
+            );
+        }
+        let staged = format!("040000 {} 0\tsrc\0", "a".repeat(40));
+        let form = Err("a record has another form".to_owned());
+        assert_eq!(entries(staged.as_bytes(), Tree::Staged), form);
     }
 
     fn staged(stages: &[(u8, char)]) -> Result<Vec<Option<Vec<u8>>>, String> {

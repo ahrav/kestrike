@@ -4,7 +4,8 @@
 //! the policy gaps of its `flaky-quarantine` rows on a given [`Day`], and the judgment of an `--ignored`
 //! listing's tests against the rows, or an error: a refusal with its code and reason, or a fault with
 //! its sentence. [`Pattern`] compiles a test inventory row's pattern and searches one output line with
-//! it.
+//! it. [`form_problem`] gives the first reason the obligation catalog's text stands outside its form:
+//! its records in the order of their ids, in the one layout of the crate's in-order writer.
 //!
 //! [`read`] reads one file, [`load_registry`] reads the registry's file through [`read`], and
 //! [`load_inventory`] and [`read_committed`] read the inventory's, the registry's and the catalog's
@@ -17,6 +18,7 @@
 //! [`judge_rows`] read a crate's manifest under the supplied root. Each other function computes its
 //! result from its arguments alone.
 
+mod catalog_form;
 mod check;
 mod command;
 mod day;
@@ -35,6 +37,7 @@ mod samples;
 mod sections;
 mod summaries;
 
+pub use catalog_form::form_problem;
 pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};
 pub use day::Day;
 pub use documents::judged_through;
@@ -42,6 +45,8 @@ pub use fleet_scenarios::judge_fleet_scenarios;
 #[cfg(target_os = "linux")]
 pub(crate) use input::read_within;
 pub use input::{Inputs, READ_BYTES, read, read_bytes, read_stream};
+#[cfg(any(target_os = "linux", test))]
+pub(crate) use inventory::WORKSPACE;
 pub use inventory::{
     Committed, FLEET_JUDGE_IDS, FUZZ_TARGETS, ISA_ARCHES, Lanes, TEST_KINDS, check_inventory,
     cited_tests, declare, load_inventory, qualified_lanes, read_committed,
@@ -66,14 +71,17 @@ pub use report::{
 pub use rows::{
     FLEET_CYCLE_RECONCILERS, FLEET_CYCLE_ROUNDS, FLEET_CYCLE_ZONES, FLEET_JUDGES,
     FLEET_LINK_ROUNDS, custom_harnesses, judge_fleet_cycle_set, judge_fleet_cycles, judge_rows,
-    libtest_lane, test_outputs,
+    libtest_lane, runs_custom_harness, test_outputs,
 };
-pub(crate) use summaries::STARTED;
 pub use summaries::{
     EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Refusal, Summary, TOOL_FAILURE, new_summary,
     parse_summaries, target_of,
 };
+pub(crate) use summaries::{Line, STARTED};
 
 #[cfg(test)]
 #[path = "lane_build_tests.rs"]
 mod lane_build_tests;
+#[cfg(test)]
+#[path = "other_crate_tests.rs"]
+pub(crate) mod other_crate_tests;

@@ -28,10 +28,10 @@ use super::seeded::SplitMix64;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::{TestPlatform, finalize};
 use super::volume_fixture::{
-    BUFFER, DEPTH, Device, SESSION, TICK, ample_io, arena, arena_with, bootstrap, device_with,
-    drive, extent, place, record_bytes, settle, step,
+    BUFFER, DEPTH, Device, TICK, ample_io, arena, arena_with, bootstrap, device_with, drive,
+    extent, place, record_bytes, settle, step,
 };
-use super::writable_tests::{bytes, reserve, wide};
+use super::writable_tests::{bytes, partition, reserve, reserve_until_refused, wide, wide_over};
 use super::{
     AttachError, FillPublishError, KeyReadError, ReadEvent, ReadOp, ReadRefusal, ReadStatus,
     ReceiveError, Volume,
@@ -131,15 +131,31 @@ fn read_by<'s>(
     }
 }
 
+/// Payload units of the volume that a held read's object is published on, an object whose payload is three chunk
+/// lengths: the object's seven, three reservations of two and the clean reserve's one. The reservations beside the
+/// object's extent therefore end for want of units, with the reserve's unit alone left free: a fourth would charge
+/// two units beside that reserve. The fixture's configuration is refused on a smaller volume.
+const HELD_READ_UNITS: usize = 7 + 3 * 2 + 1;
+
 /// `s4n-read-requires-lease-right`, `s4n-right-released-last-terminal`: a
 /// read takes over its lease's right before its first submit and returns the
 /// lease's credit; with its command held and the object invalidated, that
 /// right alone keeps the retired slot held through grace and service, so the
-/// extent is never reused under the read; the right is released once, at
+/// extent is never reused under the read: the reservations taken until the
+/// storage refuses one share no unit with it, the refusal is the one for
+/// want of units, and fewer units stay free than the extent holds, so an
+/// extent returned early would have been granted in part wherever the
+/// allocator places a grant; the terminal of the read's first command, with
+/// more of the object to read and no further command granted, delivers one
+/// chunk, the payload's first bytes, and leaves the right counted; the count
+/// read once more behind the grant that submits the read's last command,
+/// ahead of any device turn, is still one, with no service pass and no
+/// reservation taken there; the rest of the read carries the first chunk's
+/// header and the payload's remaining bytes; the right is released once, at
 /// the read's last terminal, and service then returns the slot.
 #[test]
 fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
-    let storage = wide(2, 8);
+    let storage = wide_over(2, 8, HELD_READ_UNITS);
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
     let payload = bytes(3 * 8192, 1);
@@ -181,25 +197,24 @@ fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
         SlotState::Retired
     );
     // No reservation receives the extent while the read is in flight.
-    let mut others = Vec::new();
-    let exhausted = loop {
-        match storage.reserve(Some(0), Some(IO_UNIT), &mut budget()) {
-            Ok(other) => {
-                let at = other.locator();
-                let overlap = at.start_unit()
-                    < locator.start_unit() + u64::from(locator.len_units())
-                    && locator.start_unit() < at.start_unit() + u64::from(at.len_units());
-                assert!(!overlap, "a reservation reused the extent under a read");
-                others.push(other);
-            }
-            Err(error) => break error,
-        }
-    };
+    let (others, exhausted) = reserve_until_refused(&storage);
+    for other in &others {
+        let at = other.locator();
+        let overlap = at.start_unit() < locator.start_unit() + u64::from(locator.len_units())
+            && locator.start_unit() < at.start_unit() + u64::from(at.len_units());
+        assert!(!overlap, "a reservation reused the extent under a read");
+    }
     assert!(!others.is_empty(), "the overlap check saw a reservation");
     assert_eq!(
         exhausted,
-        ReserveError::ObjectSlotsFull,
-        "reservations stop at the slots, the read's retired slot among them"
+        ReserveError::CleanReserve,
+        "reservations stop for want of free units, with the read's extent held"
+    );
+    let free = partition(&storage).0.free / IO_UNIT;
+    assert!(
+        free < locator.len_units() as usize,
+        "fewer units stay free than the held extent holds: {free} free, {} held",
+        locator.len_units()
     );
     drop(others);
     assert!(
@@ -207,9 +222,86 @@ fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
         "the held read command is still pending"
     );
     dev.control.release(token);
-    let delivered = drive(&mut dev.volume, &dev.control, op);
+    // The terminal of the read's first command is not its last: it delivers one chunk, a part of the object, no
+    // further command is granted, and the right stays counted behind it.
+    let mut out = Vec::with_capacity(8);
+    for _ in 0..8 {
+        step(&mut dev.volume, &dev.control, &mut out);
+        if !out.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        !out.is_empty(),
+        "no event of the read in eight rounds behind the release of its first command\n{}",
+        dev.control.describe()
+    );
+    let [
+        ReadEvent::Chunk {
+            op: of,
+            info,
+            range,
+            chunk,
+        },
+    ] = out.as_slice()
+    else {
+        let ended = out.iter().find_map(|event| match event {
+            ReadEvent::Done { status, .. } => Some(*status),
+            ReadEvent::Chunk { .. } => None,
+        });
+        match ended {
+            Some(status) => panic!(
+                "the read ended {status:?} with its first command's terminal; where that is `Complete`, the premise \
+                 that the read's first command is not its last is broken: {out:?}\n{}",
+                dev.control.describe()
+            ),
+            None => panic!(
+                "premise: the first command's terminal delivers one chunk: {out:?}\n{}",
+                dev.control.describe()
+            ),
+        }
+    };
+    let (taken, header) = (chunk.bytes().len(), *info);
+    assert_eq!(*of, op);
+    assert!(
+        0 < taken && taken < payload.len(),
+        "premise: the first command's terminal delivers a part of the object"
+    );
+    assert_eq!(*range, 0..taken as u64, "in order");
+    assert_eq!(chunk.bytes(), &payload[..taken]);
+    // The chunk's buffer returns to its pool ahead of the grants.
+    out.clear();
+    assert_eq!(
+        refs(&storage, slot),
+        1,
+        "the right stays counted behind a terminal that is not the read's last"
+    );
+    assert_eq!(
+        dev.volume.grant_read(op),
+        Ok(super::Grant::Added),
+        "premise: the read has more to read and held no grant behind its first terminal"
+    );
+    assert_eq!(
+        dev.volume.grant_read(op),
+        Ok(super::Grant::Exhausted),
+        "premise: the grant submitted the read's last command"
+    );
+    // This count is read ahead of any device turn: the last command is outstanding and no terminal of it has
+    // been applied.
+    assert_eq!(
+        refs(&storage, slot),
+        1,
+        "the right stays counted while the read's last command is outstanding"
+    );
+    let delivered =
+        super::volume_fixture::drive_from(&mut dev.volume, &dev.control, op, taken as u64);
     assert_eq!(delivered.status, ReadStatus::Complete);
-    assert_eq!(delivered.bytes, payload);
+    assert_eq!(
+        delivered.info,
+        Some(header),
+        "the rest of the read carries the first command's header"
+    );
+    assert_eq!(delivered.bytes, payload[taken..]);
     assert_eq!(refs(&storage, slot), 0, "released at the last terminal");
     drain(&storage);
     assert_eq!(
@@ -725,7 +817,7 @@ fn a_stale_earlier_incarnation_record_at_a_lease_s_extent_is_refused() {
     let id = lease.id();
     let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
     let earlier = AllocationId::new(id.slot(), id.incarnation() - 1);
-    let stale = record_bytes(&storage, k, earlier, SESSION, &[], &payload);
+    let stale = record_bytes(&storage, k, earlier, dev.volume.session(), &[], &payload);
     place(&storage, &dev.control, locator, &stale);
     let op = dev.volume.read(lease, u64::MAX).unwrap();
     let delivered = drive(&mut dev.volume, &dev.control, op);
@@ -825,6 +917,124 @@ fn a_forged_fingerprint_hit_ends_in_a_key_mismatch_and_exposes_no_byte() {
         dev.volume.report().lookup_false_positives,
         before.lookup_false_positives + 1
     );
+    settle(&mut dev.volume, &dev.control);
+}
+
+/// Another key's whole record at a resident's first extent, as a write the device acknowledged and did not keep
+/// leaves it: two objects of one length are published and the second's record is written over the first's
+/// extent. A lookup of the first key still names the first object, and its read ends `HeaderMismatch(Key)` with
+/// no byte exposed. The read counts once as a header mismatch and once among the first extents' key
+/// mismatches, with no chunk mismatch, and the count of read defects reads 1. A count that leaves the first
+/// extents' key mismatches out reads 0 here, for a read that no other member of the report's entry tells from
+/// a miss.
+#[test]
+fn another_key_s_whole_record_at_a_resident_s_first_extent_counts_one_read_defect() {
+    let storage = wide(2, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let (resident, other) = (key(0x11), key(0x12));
+    let lease = published(&storage, &mut dev, &resident, 0, &bytes(3000, 4));
+    let foreign = published(&storage, &mut dev, &other, 0, &bytes(3000, 5));
+    let records = storage.live_pool().unwrap().records();
+    let locator = |id: AllocationId| records[id.slot_index()].locator();
+    let record = extent(&storage, &dev.control, locator(foreign.id()));
+    place(&storage, &dev.control, locator(lease.id()), &record);
+    let mut reader = storage.register().unwrap();
+    let hit = lookup(&mut reader, &resident, RETRIES).unwrap();
+    assert_eq!(hit.id(), lease.id(), "the index still names the resident");
+    let before = dev.volume.report();
+    let op = dev.volume.read(hit, u64::MAX).unwrap();
+    let delivered = drive(&mut dev.volume, &dev.control, op);
+    assert_eq!(
+        delivered.status,
+        ReadStatus::HeaderMismatch(HeaderMismatch::Key)
+    );
+    assert!(delivered.bytes.is_empty() && delivered.ranges.is_empty());
+    let after = dev.volume.report();
+    assert_eq!(
+        (
+            after.header_mismatch - before.header_mismatch,
+            after.lookup_false_positives - before.lookup_false_positives,
+            after.chunk_mismatch - before.chunk_mismatch,
+        ),
+        (1, 1, 0)
+    );
+    assert_eq!(crate::failover::report::read_defects(&after), 1);
+    settle(&mut dev.volume, &dev.control);
+}
+
+/// The header, first-extent key and chunk mismatches of the volume's report, and its read defects.
+pub(super) fn counted(dev: &Device<'_, '_>) -> ((u64, u64, u64), u64) {
+    let report = dev.volume.report();
+    let mismatches = (
+        report.header_mismatch,
+        report.lookup_false_positives,
+        report.chunk_mismatch,
+    );
+    (mismatches, crate::failover::report::read_defects(&report))
+}
+
+/// Counted once or never, on one volume. A key read of a key nothing was published under, by each of the
+/// volume's two entries, is refused at its lookup and starts no read, and a read of the record as written
+/// completes: neither moves a mismatch count or the count of read defects. The record with one payload byte
+/// flipped ends `ChunkMismatch`, and a record of the object's own key and allocation word under another session
+/// ends `HeaderMismatch(Session)`: each failed read moves one mismatch count by one and the read defects by
+/// one, so the two failed reads count 2 and no read counts in two places.
+#[test]
+fn each_failed_read_counts_one_read_defect_and_a_miss_and_a_complete_read_count_none() {
+    fn read<'s>(dev: &mut Device<'s, '_>, lease: &ExtentLease<'s, TestPlatform>) -> ReadStatus {
+        let op = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        drive(&mut dev.volume, &dev.control, op).status
+    }
+    let storage = wide(2, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let payload = bytes(3000, 4);
+    let k = key(1);
+    let lease = published(&storage, &mut dev, &k, 0, &payload);
+    let locator = storage.live_pool().unwrap().records()[lease.id().slot_index()].locator();
+    let written = extent(&storage, &dev.control, locator);
+
+    let mut reader = storage.register().unwrap();
+    for entry in ENTRIES {
+        assert_eq!(
+            key_read(entry, &mut dev, &mut reader, &key(2)),
+            Some(KeyReadError::Lookup(LookupError::Missing)),
+            "{entry:?}"
+        );
+        assert_eq!(
+            counted(&dev),
+            ((0, 0, 0), 0),
+            "{entry:?}: a plain index miss"
+        );
+    }
+    assert_eq!(read(&mut dev, &lease), ReadStatus::Complete);
+    assert_eq!(counted(&dev), ((0, 0, 0), 0), "a complete read");
+
+    let mut flipped = written.clone();
+    let header = storage
+        .record
+        .layout(0, payload.len() as u32)
+        .header_bytes();
+    flipped[header + 5] ^= 0x10;
+    place(&storage, &dev.control, locator, &flipped);
+    assert_eq!(
+        read(&mut dev, &lease),
+        ReadStatus::ChunkMismatch { index: 0 }
+    );
+    assert_eq!(counted(&dev), ((0, 0, 1), 1), "a bad chunk");
+
+    let (session, other) = (dev.volume.session(), dev.volume.session() + 1);
+    let resealed = record_bytes(&storage, k, lease.id(), other, &[], &payload);
+    place(&storage, &dev.control, locator, &resealed);
+    assert_eq!(
+        read(&mut dev, &lease),
+        ReadStatus::HeaderMismatch(HeaderMismatch::Session {
+            expected: session,
+            found: other,
+        })
+    );
+    assert_eq!(counted(&dev), ((1, 0, 1), 2), "a same-key session failure");
     settle(&mut dev.volume, &dev.control);
 }
 
@@ -1048,11 +1258,14 @@ pub(super) fn settle_dones(dev: &mut Device<'_, '_>, now: u64) -> Vec<(ReadOp, R
 /// its deadline ends `Done { TimedOut }` while its command is held, and its
 /// right alone keeps the retired slot through the object's
 /// invalidation, grace and service, so no reservation receives the extent
-/// under the pending command. The late terminal delivers nothing more and
-/// releases the right, after which service returns the slot.
+/// under the pending command: the reservations taken until the storage
+/// refuses one share no unit with it, the refusal is the one for want of
+/// units, and fewer units stay free than the extent holds. The late terminal
+/// delivers nothing more and releases the right, after which service returns
+/// the slot.
 #[test]
 fn a_timed_out_read_keeps_its_extent_and_right_until_the_real_terminal() {
-    let storage = wide(2, 8);
+    let storage = wide_over(2, 8, HELD_READ_UNITS);
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
     let payload = bytes(3 * 8192, 5);
@@ -1072,8 +1285,8 @@ fn a_timed_out_read_keeps_its_extent_and_right_until_the_real_terminal() {
         storage.slot_state(SlotIndex(slot)).unwrap().0,
         SlotState::Retired
     );
-    let mut others = Vec::new();
-    while let Ok(other) = storage.reserve(Some(0), Some(IO_UNIT), &mut budget()) {
+    let (others, refusal) = reserve_until_refused(&storage);
+    for other in &others {
         let at = other.locator();
         let overlap = at.start_unit() < locator.start_unit() + u64::from(locator.len_units())
             && locator.start_unit() < at.start_unit() + u64::from(at.len_units());
@@ -1081,8 +1294,22 @@ fn a_timed_out_read_keeps_its_extent_and_right_until_the_real_terminal() {
             !overlap,
             "a reservation reused the extent under a timed-out read"
         );
-        others.push(other);
     }
+    assert!(
+        !others.is_empty(),
+        "premise: the storage grants a reservation beside the held extent"
+    );
+    assert_eq!(
+        refusal,
+        ReserveError::CleanReserve,
+        "reservations stop for want of free units, with the timed-out read's extent held"
+    );
+    let free = partition(&storage).0.free / IO_UNIT;
+    assert!(
+        free < locator.len_units() as usize,
+        "fewer units stay free than the held extent holds: {free} free, {} held",
+        locator.len_units()
+    );
     drop(others);
     dev.control.release(token);
     assert!(settle_dones(&mut dev, 10).is_empty(), "one Done per read");
@@ -1832,4 +2059,86 @@ fn a_lost_foreign_volume_refuses_publication_as_foreign() {
     assert_eq!(report(&storage, 0).visible, 0);
     assert!(candidates(&storage, &key(2)).is_empty());
     conserved_after_service(&storage, slot, FREE);
+}
+
+/// A joined command is at the device when a later poll's flush records the device's loss behind a refused submit, and the same poll takes the command's `Written` terminal. On the lost device the terminal completes no unit, so the fill's set fails as a device failure. Publication refuses the fill `Lost`: the shard's sequence and visible count stand, the key has no candidate, and a lookup of the key misses.
+#[test]
+fn a_written_terminal_taken_behind_a_flush_that_recorded_the_loss_leaves_the_fill_unpublished() {
+    let storage = super::owner_fixture::storage_joining(2 * IO_UNIT as u32);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let mut fill = reserve(&storage, &key(2), 0, 100).unwrap();
+    assert_eq!(
+        fill.receive(&mut dev.volume, &bytes(100, 2), &mut ample_io()),
+        Ok(100)
+    );
+    assert_eq!(
+        dev.volume.waiting_runs(),
+        1,
+        "premise: the fill's one segment waits in a run"
+    );
+    let mut out = Vec::with_capacity(8);
+    dev.volume.poll_storage(0, &mut out);
+    assert_eq!(
+        (
+            dev.volume.waiting_runs(),
+            dev.volume.report().writes_submitted
+        ),
+        (0, 1),
+        "premise: the joined command is at the device"
+    );
+    // Reserved before the loss, which withdraws readiness for later reservations.
+    let mut other = reserve(&storage, &key(3), 0, 100).unwrap();
+    assert_eq!(
+        other.receive(&mut dev.volume, &bytes(100, 3), &mut ample_io()),
+        Ok(100)
+    );
+    assert_eq!(dev.volume.waiting_runs(), 1, "premise: a second run waits");
+    dev.control.tick(64);
+    dev.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    });
+    out.clear();
+    dev.volume.poll_storage(0, &mut out);
+    let polled = dev.volume.report();
+    assert_eq!(
+        (
+            polled.writes_refused,
+            polled.writes_done,
+            polled.writes_failed
+        ),
+        (1, 0, 1),
+        "premise: one poll refused the second run's submit and took the joined command's Written terminal, which the lost device fails"
+    );
+    assert!(
+        dev.volume.is_lost(),
+        "premise: the refused submit recorded the loss"
+    );
+    let failed = fill.progress(&dev.volume);
+    assert!(
+        failed.failed && failed.completed_units == 0 && !fill.is_ready(&dev.volume),
+        "the terminal completed no unit on the lost device: {failed:?}"
+    );
+    let before = report(&storage, 0);
+    assert_eq!(
+        fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .err(),
+        Some(FillPublishError::Lost)
+    );
+    let after = report(&storage, 0);
+    assert_eq!(
+        (after.sequence, after.visible),
+        (before.sequence, 0),
+        "the refusal leaves the shard as it was"
+    );
+    assert!(candidates(&storage, &key(2)).is_empty());
+    let mut reader = storage.register().unwrap();
+    assert_eq!(
+        lookup(&mut reader, &key(2), RETRIES).err(),
+        Some(LookupError::Missing),
+        "a lookup of the key finds no object to serve"
+    );
+    drop(reader);
+    other.abort();
 }

@@ -52,6 +52,11 @@ impl Service {
     pub fn state(&self) -> &Path {
         &self.state
     }
+
+    /// The validated zone configuration.
+    pub fn bounds(&self) -> &ZoneBounds {
+        &self.bounds
+    }
 }
 
 #[derive(Debug)]

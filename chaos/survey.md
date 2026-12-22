@@ -18,9 +18,11 @@ The archive is a dev build with `CARGO_PROFILE_DEV_OPT_LEVEL=3`, build digest
 `CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive --output /data/tsw/campaigns/archive-2078`.
 The gate ran as the worker's user `tsw` inside a delegated cgroup scope, as
 `crates/campaign-supervisor/README.md`, "Host requirements", describes:
-`systemd-run --user --scope -p Delegate=yes --unit=gate-2078 -- bash gate.sh`. The
-script, verbatim; in its first comment line the bracket holds the name of the work whose
-tracker number the script gave:
+`systemd-run --user --scope -p Delegate=yes --unit=gate-2078 -- bash gate.sh`. The script,
+verbatim but for two places: in its first comment line the bracket holds the name of the work
+whose tracker number the script gave, and in the `HOME=` word of its `env -i` command the
+bracket holds a description of the value the script gave, the home directory of the user that
+the line above it names:
 
 ```sh
 #!/bin/bash
@@ -36,7 +38,7 @@ CHECKOUT=/data/tsw/checkout
 sudo unshare --net -- sh -c '
   echo $$ > "'"$D"'/controller/cgroup.procs" || exit 90
   exec setpriv --reuid=tsw --regid=tsw --init-groups -- env -i \
-    HOME=/home/tsw PATH="'"$CHECKOUT"'/target/release:/usr/bin:/bin" \
+    HOME=[the home directory of the user that the line above names] PATH="'"$CHECKOUT"'/target/release:/usr/bin:/bin" \
     CAMPAIGN_CGROUP_ROOT="'"$D"'/campaign" \
     sh -c "umask 077; cd '"$CHECKOUT"';
       python3 '"$OUT"'/interfaces.py;

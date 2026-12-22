@@ -12,7 +12,7 @@ use super::device::state_of;
 use super::inputs::{Inputs, USAGE};
 use super::measure::{
     Admitted, Advance, Claim, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by,
-    admitted, admitted_by, advanced, attribute_within, awaited, begun, checked, claim_kind,
+    admitted, admitted_by, advanced, attribute_within, awaited, begun, cell_checked, claim_kind,
     claimed, cleared, closed, collides, concluded, custody_begun, custody_ended, device as probed,
     finished, handed_back, load_of, mark, mark_written, marked, node_entry, node_serial,
     outside_run, persisted, persisted_by, pinned, placed, published, published_admitted,
@@ -461,7 +461,7 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         let mut given = variables.clone();
         let tools = tools.to_str().unwrap().to_owned();
         given.insert("KESTRIKE_CELL_TOOLS".to_owned(), tools);
-        on_low_cpus(|| checked(&|name| given.get(name).cloned().map(Into::into)))
+        on_low_cpus(|| cell_checked(&|name| given.get(name).cloned().map(Into::into)))
     };
     let usage = Some("KESTRIKE_CELL_TOOLS".to_owned());
     let mode = |file: &File, mode| {
@@ -632,18 +632,7 @@ fn an_unproven_driver_stop_skips_the_release_and_tells_the_operator_to_reboot() 
 fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
-    let ran = whole(&scratch);
-    let mut candidate = inputs.clone();
-    candidate.class = "candidate".to_owned();
-    let none = || Ok::<_, Unjudged>(Vec::new());
-    let end = ended(
-        (&candidate, "made"),
-        Ok(&ran),
-        released(),
-        none,
-        provenance(),
-    );
-    assert_eq!((end.exit, &end.record["verdict"]), (0, &"none".into()));
+    let end = passing_end(&scratch);
     let mut written: Vec<Vec<u8>> = Vec::new();
     let once = |line: &[u8]| {
         written.push(line.to_vec());
@@ -686,7 +675,10 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     if include_str!("binding.rs") != include_str!("binding_start.rs") {
         use super::binding::RecordStep;
         for (row, at) in [
-            ("a file at the staging name", RecordStep::FileSync),
+            (
+                "a file at the staging name",
+                super::owner_tests::link_step(),
+            ),
             ("a file installed at the record's name", RecordStep::Rename),
         ] {
             let typed = Scratch::new();
@@ -699,7 +691,9 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
                 let (name, mut planted) = (name.clone(), false);
                 let observe = Box::new(move |step| {
                     if step == at && !std::mem::replace(&mut planted, true) {
-                        std::fs::remove_file(&name).unwrap();
+                        if at == RecordStep::Rename {
+                            std::fs::remove_file(&name).unwrap();
+                        }
                         std::fs::write(&name, b"another writer's file").unwrap();
                     }
                 });
@@ -711,9 +705,13 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
             };
             let refused = sealed_by(end.clone(), planting, retire);
             assert_eq!((calls.get(), refused.exit), (1, 1), "{row}");
-            assert_eq!(state::read(dir, "record").unwrap(), None, "{row}");
+            // A staging conflict retires the record at its name, and a replaced publication leaves the entry
+            // that stands there.
+            let kept = at == super::owner_tests::link_step();
+            let record = state::read(dir, "record").unwrap();
+            let left = (!kept).then_some("another writer's file");
+            assert_eq!(record.as_deref(), left, "{row}");
             let staged = std::fs::read(&staging).ok();
-            let kept = at == RecordStep::FileSync;
             assert_eq!(
                 staged.as_deref() == Some(&b"another writer's file"[..]),
                 kept,
@@ -734,6 +732,174 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     symlink("/nonexistent/record", &entry).unwrap();
     assert_eq!(sealed(&inputs, end, true).exit, 1);
     assert!(entry.symlink_metadata().is_err());
+}
+
+/// An end of exit 0 for the seal's cases: a candidate run that judged no row.
+fn passing_end(scratch: &Scratch) -> super::record::Ended {
+    let mut candidate = inputs(scratch.path());
+    candidate.class = "candidate".to_owned();
+    let none = || Ok::<_, Unjudged>(Vec::new());
+    let end = ended(
+        (&candidate, "made"),
+        Ok(&whole(scratch)),
+        released(),
+        none,
+        provenance(),
+    );
+    assert_eq!((end.exit, &end.record["verdict"]), (0, &"none".into()));
+    end
+}
+
+/// The end that a seal returns behind a failed publication states the failure whole: the record reads exit 1
+/// with no measure, a null verdict and the error's kind under `unsynced`, and the end holds no measure.
+fn assert_failure_record(refused: &super::record::Ended) {
+    let record = &refused.record;
+    assert_eq!(
+        (&record["exit"], &record["measures"]),
+        (&1.into(), &0.into()),
+        "{record}"
+    );
+    assert!(record["verdict"].is_null(), "{record}");
+    assert!(record["unsynced"].is_string(), "{record}");
+    assert!(refused.measures.is_empty(), "{record}");
+}
+
+/// Behind a first publication that a staging conflict refused, the seal publishes no second time and retires
+/// the record at its name: an earlier record there is removed, and the entry at the staging name stays as it
+/// stood. The end reads exit 1 with `unsynced`.
+#[test]
+fn a_seal_refused_by_a_staging_conflict_retires_the_record_at_its_name() {
+    let end = passing_end(&Scratch::new());
+    let held = Scratch::new();
+    let dir = held.path();
+    state::publish(&held.anchored(), "record", b"an earlier record\n").unwrap();
+    let staging = dir.join("record.tmp");
+    std::fs::create_dir(&staging).unwrap();
+    let conflict = identity_of(&staging);
+    let calls = Cell::new(0);
+    let publishing = |line: &[u8]| {
+        calls.set(calls.get() + 1);
+        state::publish(dir, "record", line)
+    };
+    let retire = || {
+        let _ = state::remove(dir, "record");
+    };
+    let refused = sealed_by(end, publishing, retire);
+    assert_eq!(
+        (calls.get(), refused.exit),
+        (1, 1),
+        "one publication, and the end reads exit 1"
+    );
+    assert!(refused.record["unsynced"].is_string(), "{}", refused.record);
+    assert_eq!(
+        state::read(dir, "record").unwrap(),
+        None,
+        "the retirement removed the record at its name"
+    );
+    assert!(staging.is_dir(), "the entry at the staging name stays");
+    assert_eq!(identity_of(&staging), conflict, "by its inode");
+}
+
+/// Behind a first publication that another writer's entry replaced at the record's name, the seal writes
+/// nothing over that entry and retires nothing: the entry keeps its inode and its bytes. The end reads exit 1
+/// with `unsynced`.
+#[test]
+fn a_seal_whose_publication_was_replaced_leaves_the_entry_at_the_record_s_name_with_its_inode_and_bytes()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    // The end holds a measure, so the returned end shows that the failure cleared it.
+    let mut end = passing_end(&Scratch::new());
+    end.measures.push("MEASURE a row".to_owned());
+    end.record["measures"] = 1.into();
+    let held = Scratch::new();
+    let dir = held.path();
+    let named = dir.join("record");
+    let other = b"another writer's record\n";
+    // Another writer puts its file at the record's name behind the seal's rename, at the directory sync.
+    let (observe, planted) = replaced_at_a_sync_by(named.clone(), other.to_vec());
+    let mut observe = Some(observe);
+    let (calls, retired) = (Cell::new(0), Cell::new(false));
+    let publishing = |line: &[u8]| {
+        calls.set(calls.get() + 1);
+        let observe = observe.take().expect("one publication");
+        let publish = || state::publish(dir, "record", line);
+        super::owner_tests::scripted(vec![], observe, publish).0
+    };
+    let retire = || {
+        retired.set(true);
+        let _ = state::remove(dir, "record");
+    };
+    let refused = sealed_by(end, publishing, retire);
+    assert_eq!(
+        (calls.get(), retired.get(), refused.exit),
+        (1, false, 1),
+        "one publication and no retirement, and the end reads exit 1"
+    );
+    assert_failure_record(&refused);
+    let planted = planted
+        .get()
+        .expect("the other writer's file took the name");
+    assert_eq!(
+        (identity_of(&named), std::fs::read(&named).unwrap()),
+        (planted, other.to_vec()),
+        "the other writer's entry stands at the record's name with its inode and its bytes"
+    );
+}
+
+/// Behind a first publication that failed at the directory's sync, an amended publication that another
+/// writer's entry replaced at the record's name is followed by no retirement: the entry keeps its inode and
+/// its bytes. The end reads exit 1 with `unsynced`.
+#[test]
+fn a_seal_whose_amended_publication_was_replaced_leaves_the_entry_at_the_record_s_name_with_its_inode_and_bytes()
+ {
+    use super::binding::{RecordStep, Scripted};
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let end = passing_end(&Scratch::new());
+    let held = Scratch::new();
+    let dir = held.path();
+    let named = dir.join("record");
+    let other = b"another writer's record\n";
+    let (observe, planted) = replaced_at_a_sync_by(named.clone(), other.to_vec());
+    let mut observe = Some(observe);
+    let (calls, retired) = (Cell::new(0), Cell::new(false));
+    let publishing = |line: &[u8]| {
+        calls.set(calls.get() + 1);
+        let publish = || state::publish(dir, "record", line);
+        let (unsynced, observe) = match calls.get() {
+            // The first publication fails at the directory's sync, behind its rename.
+            1 => {
+                let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+                let unobserved: Box<dyn FnMut(RecordStep)> = Box::new(|_| {});
+                (vec![unsynced], unobserved)
+            }
+            // Another writer puts its file at the record's name behind the amended publication's rename.
+            _ => (vec![], observe.take().expect("two publications")),
+        };
+        super::owner_tests::scripted(unsynced, observe, publish).0
+    };
+    let retire = || {
+        retired.set(true);
+        let _ = state::remove(dir, "record");
+    };
+    let refused = sealed_by(end, publishing, retire);
+    assert_eq!(
+        (calls.get(), retired.get(), refused.exit),
+        (2, false, 1),
+        "two publications and no retirement, and the end reads exit 1"
+    );
+    assert_failure_record(&refused);
+    let planted = planted
+        .get()
+        .expect("the other writer's file took the name");
+    assert_eq!(
+        (identity_of(&named), std::fs::read(&named).unwrap()),
+        (planted, other.to_vec()),
+        "the other writer's entry stands at the record's name with its inode and its bytes"
+    );
 }
 
 #[test]
@@ -845,7 +1011,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(
         (read.inputs.targets.as_ref(), read.targets_sha256()),
@@ -868,7 +1034,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         " ".repeat(1024 * 1024)
     );
     std::fs::write(&workload, &padded).unwrap();
-    let long = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
+    let long = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let targets = scratch.path().join("targets.json");
@@ -878,7 +1044,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         targets.to_str().unwrap().to_owned(),
     );
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(read.targets_sha256(), Some(sha256_of(b"{}").as_str()));
     let stated = "RECORD's targets_sha256 is the SHA-256 of the copy's bytes, null for a run with no \
@@ -886,10 +1052,11 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
                   as an unreadable targets file does.";
     assert!(USAGE.replace('\n', " ").contains(stated));
     std::fs::write(&targets, &padded).unwrap();
-    let long = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
+    let long = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
-    let special = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
+    let special =
+        on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     assert!(!state.exists());
 }
@@ -917,7 +1084,7 @@ fn a_targets_copy_that_cannot_be_made_is_refused_as_an_unreadable_targets_file()
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), path(&targets));
     let read = |given: &std::collections::HashMap<String, String>| {
-        checked(&|name| given.get(name).cloned().map(Into::into))
+        cell_checked(&|name| given.get(name).cloned().map(Into::into))
     };
     let copied = on_low_cpus(|| read(&candidate).map(|preflight| preflight.tools.is_ok()));
     assert_eq!(copied, Ok(true), "premise: the copy is made with no filter");
@@ -945,7 +1112,7 @@ fn a_metadata_prefix_that_fills_the_volume_is_refused_ahead_of_any_effect() {
     std::fs::write(&workload, populous).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
-    let refused = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+    let refused = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
         .err()
         .unwrap();
     let named = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
@@ -2333,7 +2500,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         if name == "TARGETS" {
             changed.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
         }
-        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).err())
+        on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)).err())
     };
     let beside = state.join("workload.json");
     std::fs::write(&beside, super::measure_tests::WORKLOAD).unwrap();
@@ -4374,7 +4541,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
         let path = workload.to_str().unwrap().to_owned();
         whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
         whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
-        on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)).err())
+        on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)).err())
     };
     for detour in ["absent/../elsewhere", "absent/elsewhere/..", "../state"] {
         let refused = refusal(&scratch.path().join(detour));
@@ -4389,7 +4556,8 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let mut whole = super::measure_tests::variables(&scratch.path().join("absent/../state"));
     let inside = state.join("cell-tape").to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), inside);
-    let spelled = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
+    let spelled =
+        on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(spelled.as_deref(), Some("KESTRIKE_CELL_STATE"));
 }
 
@@ -4647,7 +4815,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         targets,
         bytes,
         limit_us,
-    } = match checked(var) {
+    } = match cell_checked(var) {
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
@@ -4698,7 +4866,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("gated(", 1),
         ("tenures(", 1),
         ("limit_reached =", 1),
-        ("checked(var)", 1),
+        ("cell_checked(var)", 1),
         ("drop(targets)", 1),
         ("let targets", 0),
         ("let inputs", 1),
@@ -4712,36 +4880,62 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
 
 #[test]
 fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
-    use super::binding::{BOOT, Binder, Check, mappings_path};
+    use super::binding::{BOOT, Binder, Check, RecordStep, Scripted, eio_on, mappings_path};
     use super::binding_tests::{EBS, planted};
     use super::measure::{Standing, bind};
-    let scratch = Scratch::new();
-    let state = scratch.path().join("state");
-    std::fs::create_dir(&state).unwrap();
-    let inputs = inputs(&state);
-    let mappings = Record::sample();
-    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
-    let host = made_host(scratch.path(), mappings.pair().0, BOOT);
-    let renumbered = "0000:00:1e.0";
-    planted(&host, "nvme1", renumbered, recorded.serial(), EBS);
-    std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
-    let driver = host.sys().join("bus/pci/devices").join(renumbered);
-    symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
-    mappings.write(&scratch.held_at(&state));
-    let lock = OwnerLock::acquire(&state).unwrap();
-    let device = probed(&inputs.base(), &host, &lock).unwrap();
-    assert_eq!(device.step, Binding::RemoveThenBind);
-    let binder = Binder::new(host, state.clone());
-    let manifest = mappings.manifest();
-    let mut now = clock();
-    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
-    let bound = with_one_failed_directory_sync(|| {
-        bind(&device, &manifest, &binder, lock, limit, &inputs.base())
-    });
-    let (why, standing) = bound.unwrap_err();
-    assert!(why.starts_with("mappings: "), "{why}");
-    assert_eq!(standing, Standing::None);
-    assert!(!mappings_path(&state).exists());
+    let _quiet = super::binding::spawn_quiet();
+    let other = Scratch::new();
+    let start = include_str!("binding.rs") == include_str!("binding_start.rs");
+    for at_state in [true, false] {
+        if start && !at_state {
+            continue;
+        }
+        let scratch = Scratch::new();
+        let state = scratch.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let inputs = inputs(&state);
+        let mappings = Record::sample();
+        let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+        let host = made_host(scratch.path(), mappings.pair().0, BOOT);
+        let renumbered = "0000:00:1e.0";
+        planted(&host, "nvme1", renumbered, recorded.serial(), EBS);
+        std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
+        let driver = host.sys().join("bus/pci/devices").join(renumbered);
+        symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
+        mappings.write(&scratch.held_at(&state));
+        let lock = OwnerLock::acquire(&state).unwrap();
+        let device = probed(&inputs.base(), &host, &lock).unwrap();
+        assert_eq!(device.step, Binding::RemoveThenBind);
+        let binder = Binder::new(host, state.clone());
+        let manifest = mappings.manifest();
+        let mut now = clock();
+        let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+        let failing = match at_state {
+            true => state.as_path(),
+            false => other.path(),
+        };
+        let failed = (RecordStep::DirectorySync, eio_on(failing));
+        let (bound, reached) = super::owner_tests::scripted(vec![failed], Box::new(|_| {}), || {
+            bind(&device, &manifest, &binder, lock, limit, &inputs.base())
+        });
+        let taken = match at_state {
+            true => failed.1,
+            false => Scripted::Pass,
+        };
+        let synced = (RecordStep::DirectorySync, Some(taken));
+        assert!(reached.contains(&synced), "{at_state}: {reached:?}");
+        assert!(!mappings_path(&state).exists(), "{at_state}");
+        let why = bound
+            .err()
+            .map(|(why, standing)| (why, standing == Standing::None));
+        let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+        let unsynced = (format!("mappings: {eio:?}"), true);
+        let driver = ("wc-manifest: Wc(Kernel)".to_owned(), true);
+        match at_state {
+            true => assert_eq!(why, Some(unsynced), "the state directory's sync fails"),
+            false => assert_eq!(why, Some(driver), "the removal passes and the bind goes on"),
+        }
+    }
 }
 
 #[test]
@@ -4945,7 +5139,7 @@ fn a_run_that_starts_with_a_kept_store_beside_a_live_one_zeroes_ahead_of_its_fir
     let tape = Tape::parse(TAPE).unwrap();
     let arena = plan
         .shape
-        .arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+        .arena(crate::storage::test_platform::TestPlatform::heap(4096));
     let mut rig = super::sim::Sim::new(&arena, plan.shape.bytes);
     let standing = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let (seen, root) = (std::rc::Rc::clone(&standing), store.clone());
@@ -4992,7 +5186,7 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     assert_eq!(held(), boot);
 
     let source = include_str!("measure.rs");
-    let from = source.find("pub(crate) fn tenures<T>(").unwrap();
+    let from = source.find("pub(crate) fn tenures_by<T>(").unwrap();
     let body = &source[from..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let at = |call: &str| body.find(call).unwrap();
@@ -5035,7 +5229,7 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let real = "    initialized(cpus, Environment::initialize)";
     assert_eq!(handed, Some(real), "{started}");
     let (driven, closed) = (
-        at("driven(of"),
+        at("drive(of"),
         at("closed(of.state, of.boot, early, driven)"),
     );
     assert!(locked < checked && checked < driven && driven < closed);
@@ -5054,13 +5248,24 @@ fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_t
         let text = &source[source.find(from).unwrap()..];
         &text[..text.find("\n}\n").unwrap()]
     };
-    let tenures = body("pub(crate) fn tenures<T>(");
+    let tenures = body("pub(crate) fn tenures_by<T>(");
     let driven = body("fn driven<T>(");
+    let forward = body("pub(crate) fn tenures<T>(");
+    assert!(forward.ends_with(concat!(
+        "    let early = no_iommu_allowed();\n",
+        "    tenures_by(of, early, |of, bound| {\n",
+        "        driven(of, io, bound, custody, run, last)\n",
+        "    })",
+    )));
     let rows = [
         (tenures, "        return Err(why.behind(unbound(env)));\n"),
         (
             tenures,
-            "    let driven = driven(of, io, (lock, env), custody, run, last);\n    closed(of.state, of.boot, early, driven)",
+            "    let held = match tenure_dir(&lock, of.state, of.admitted) {\n",
+        ),
+        (
+            tenures,
+            "    let driven = drive(of, (lock, env));\n    closed(of.state, of.boot, early, driven)",
         ),
         (
             driven,
@@ -5150,6 +5355,88 @@ fn the_stop_mark_of_a_clean_tenure_is_removed_under_the_tenure_s_lock() {
     };
     assert_eq!(closed(&dir, boot, true, (None, unproven())), unproven());
     assert_eq!(std::fs::read(&marker).unwrap(), boot.as_bytes());
+}
+
+/// Custody follows the owner lock across a rename. A clean early stop clears `cell-unstopped` in the locked directory, admitting the next tenure. An unproven stop leaves `BOOT` in that directory's `cell-unstopped`, blocking the next tenure. The replacement directory stays empty.
+fn replaced_behind_the_bind(
+    early: bool,
+    stopped: Stopped,
+) -> (Option<String>, Vec<std::ffi::OsString>, bool) {
+    use super::binding::{BOOT, Check};
+    use super::measure::{Tenures, tenures_by};
+    let _quiet = super::binding::spawn_quiet();
+    let shape = super::owner_tests::shape();
+    let mappings = Record::sample();
+    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+    let scratch = Scratch::new();
+    let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    super::owner_tests::private(&state);
+    let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
+    let binder = Told {
+        host: &host,
+        held: Ok(None),
+    };
+    let of = Tenures {
+        state: &state,
+        admitted: super::owner::dir_identity(&state).unwrap(),
+        binding: &recorded,
+        shape: &shape,
+        scope: ("run", 1),
+        limit_us: u64::MAX,
+        boot: BOOT,
+        binder: &binder,
+    };
+    let marker = |dir: &Path| std::fs::read_to_string(dir.join("cell-unstopped")).ok();
+    let mut custody = None;
+    let ended = tenures_by(&of, early, |_, (lock, env)| {
+        drop(env);
+        assert_eq!(marker(&state).is_some(), early, "the begun mark");
+        std::fs::rename(&state, &aside).unwrap();
+        super::owner_tests::private(&state);
+        let ended = Ok((7u8, stopped.clone()));
+        match stopped {
+            Stopped::Unproven(_) => {
+                custody = Some(lock);
+                (None, ended)
+            }
+            _ => (Some(lock), ended),
+        }
+    });
+    assert_eq!(ended, Ok((7, stopped)));
+    let next = custody_begun(&aside, BOOT, false);
+    drop(custody);
+    let at_name = super::commands_tests::listed(&state);
+    (marker(&aside), at_name, next.is_ok())
+}
+
+#[test]
+fn a_proven_early_stop_behind_a_replaced_state_path_removes_the_custody_mark_of_the_directory_its_lock_holds()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let found = replaced_behind_the_bind(true, Stopped::Clean);
+    let cleared = (None, Vec::new(), true);
+    assert_eq!(
+        found, cleared,
+        "(the held directory's mark, the names at the state path, the next tenure admitted)"
+    );
+}
+
+#[test]
+fn an_unproven_stop_behind_a_replaced_state_path_leaves_its_custody_mark_in_the_directory_its_lock_holds()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let unproven = || Stopped::Unproven("a driver's stop is unproven".to_owned());
+    let found = [false, true].map(|early| replaced_behind_the_bind(early, unproven()));
+    let marked = (Some(super::binding::BOOT.to_owned()), Vec::new(), false);
+    assert_eq!(
+        found,
+        [marked.clone(), marked],
+        "(the held directory's mark, the names at the state path, the next tenure admitted), late then early"
+    );
 }
 
 #[test]
@@ -5476,10 +5763,15 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
             .count()
     };
     let squashed = |text: &str| tokens(text).concat();
-    let tenures = squashed(body("pub(crate) fn tenures<T>("));
+    let tenures = squashed(body("pub(crate) fn tenures_by<T>("));
     let read = "of.binder.bound(of.state,of.binding,of.boot,of.shape.cpus)?;";
-    assert_eq!(binders(body("pub(crate) fn tenures<T>(")), 1, "{tenures}");
-    assert!(tenures.find(read).unwrap() < tenures.find("driven(of").unwrap());
+    assert_eq!(
+        binders(body("pub(crate) fn tenures_by<T>(")),
+        1,
+        "{tenures}"
+    );
+    assert_eq!(binders(body("pub(crate) fn tenures<T>(")), 0);
+    assert!(tenures.find(read).unwrap() < tenures.find("drive(of").unwrap());
     let unread = [
         ("driven", body("fn driven<T>(")),
         ("closed", body("pub(crate) fn closed<T>(")),
@@ -5606,6 +5898,45 @@ impl super::measure::Reads for Told<'_> {
 
     fn resolved(&self, _: &str) -> Result<super::binding::Resolved, String> {
         Err("a told controller".to_owned())
+    }
+}
+
+impl super::measure::Steps for Told<'_> {
+    fn attached(&self, _: &str) -> Result<(), String> {
+        unreachable!("a told kind attaches nothing")
+    }
+
+    fn state_dir(&self) -> &Path {
+        unreachable!("a told kind names no state directory")
+    }
+
+    fn bind(
+        &self,
+        _: &str,
+        _: &super::binding::Manifest,
+        _: bool,
+    ) -> Result<Option<super::binding::Recorded>, super::binding::Unbound> {
+        unreachable!("a told kind binds nothing")
+    }
+
+    fn bound(
+        &self,
+        state: &Path,
+        _: &super::binding::Recorded,
+        _: &str,
+        _: Option<super::owner::Cpus>,
+    ) -> Result<(OwnerLock, crate::native::Environment), Untenured> {
+        let lock = OwnerLock::acquire(state).map_err(|_| Untenured::refused("lock".to_owned()))?;
+        Ok((lock, crate::native::Environment::detached()))
+    }
+
+    fn release(
+        &self,
+        _: &str,
+        _: Option<&super::binding::Recorded>,
+        _: super::measure::Left<'_>,
+    ) -> Result<super::binding::Recorded, String> {
+        unreachable!("a told kind releases nothing")
     }
 }
 

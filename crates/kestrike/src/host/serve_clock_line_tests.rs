@@ -459,8 +459,9 @@ impl Write for Unwinding {
     }
 }
 
+/// The payload of an error that counts its drops and unwinds as it drops.
 #[derive(Debug)]
-struct Dropping(Arc<AtomicUsize>);
+pub(crate) struct Dropping(pub(crate) Arc<AtomicUsize>);
 
 impl std::fmt::Display for Dropping {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -17,7 +17,11 @@
 //! evaluated over the accepted views (`fleet::alarms::fired`).
 //!
 //! Each history's firings must equal its expected list, one entry per firing, so a missing row, an extra row and a
-//! second firing of a row each fail it, and its published records must be the ones its script names.
+//! second firing of a row each fail it, and its published records must be the ones its script names. An entry of a
+//! served tenure carries no phase and no exit label here: `Owner::report_entry` sets neither, and the host agent's
+//! seal, which no history runs, adds both from the status. So a row that filters on `entries.phase` or reads
+//! `entries.ended` reads nothing of a served tenure, `owner-stalled` among them, and the expected lists hold no
+//! such row.
 //!
 //! A sixth history serves the tenure at the full chain under the production serving duties (`host::Duties`) with a
 //! capture policy, where the five above hold no duties. The duties run the tenure's open, whose suffix reservation
@@ -353,6 +357,7 @@ fn duties_at_a_full_chain(slot_bound: usize, limit: usize) -> (Driver, bool, usi
         run: crate::host::link::tests::run(1),
         status_us: STATUS_VIEWS * super::fleet::DUTY_VIEW_US,
         recovery: Some(driver.recovery),
+        ended: None,
     };
     let taken = taken.expect("the takeover");
     let ended = serve(

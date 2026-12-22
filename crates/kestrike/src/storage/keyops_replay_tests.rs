@@ -84,7 +84,7 @@ fn object() -> Key {
 
 /// The trace with every ITF integer as a number, every set as an array and every map as an object keyed by its
 /// keys' decimal text.
-fn plain(v: &mut Value) {
+pub(super) fn plain(v: &mut Value) {
     match v {
         Value::Object(map) if map.contains_key("#bigint") => {
             *v = map["#bigint"]
@@ -116,11 +116,11 @@ fn plain(v: &mut Value) {
     }
 }
 
-fn n(v: &Value, field: &str) -> i64 {
+pub(super) fn n(v: &Value, field: &str) -> i64 {
     v[field].as_i64().unwrap()
 }
 
-fn text<'v>(v: &'v Value, field: &str) -> &'v str {
+pub(super) fn text<'v>(v: &'v Value, field: &str) -> &'v str {
     v[field].as_str().unwrap()
 }
 
@@ -785,7 +785,7 @@ fn judged(json: &str) -> Verdict {
 }
 
 /// `fixture` with `edit` applied to its parsed trace.
-fn altered(fixture: &str, edit: impl FnOnce(&mut Value)) -> String {
+pub(super) fn altered(fixture: &str, edit: impl FnOnce(&mut Value)) -> String {
     let mut trace: Value = serde_json::from_str(fixture).unwrap();
     edit(&mut trace);
     trace.to_string()

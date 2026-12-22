@@ -11,7 +11,7 @@ use kestrike_tools::text::Text;
 
 use super::support::{
     EXPECT, FAILED, Fixture, NO_EVIDENCE, TEST, TWO_LINES, assert_gone, at, has, json_of, keys,
-    pid_in, sha256, text, texts,
+    members, pid_in, sha256, text, texts,
 };
 
 /// Each wrong red is refused by a reason of its own, the receipt's result is that refusal, and the legs
@@ -104,6 +104,11 @@ fn each_wrong_red_is_refused_by_its_own_reason() {
         );
         if name == "absent" {
             assert!(line.contains("matched 0 listed"), "{line}");
+            let listed = members(&fx.tree_of("base"));
+            assert!(
+                listed.contains_key("notes.txt") && !listed.contains_key("table_tests.rs"),
+                "the listing ran in a base tree that carries the notes alone: {listed:?}"
+            );
         }
         if ["crash", "head-crash"].contains(&name) {
             let leg = if name == "head-crash" { "head" } else { "base" };
@@ -113,11 +118,20 @@ fn each_wrong_red_is_refused_by_its_own_reason() {
                 "0",
                 "{name}: PR_GET_DUMPABLE ahead of the signal"
             );
+            assert!(line.contains("died from signal 11"), "{name}: {line}");
         }
         if name == "hang" {
             assert_gone(pid_in(&fx.state.join("grandchild.pid")));
         }
         let (_, receipt) = fx.receipt(&done);
+        if name == "crash" {
+            let output = ["stdout", "stderr"].map(|stream| fx.attempt_output(&receipt, stream));
+            assert_eq!(
+                output,
+                ["running 1 test\n", ""],
+                "a crashed attempt printed nothing behind its first line"
+            );
+        }
         assert_eq!(
             text(at(&receipt, "result")),
             line.replacen("red-green refused: ", "refused: ", 1)

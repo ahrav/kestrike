@@ -13,6 +13,7 @@ mod owed;
 mod reclaim;
 mod rejection;
 mod replace;
+mod replace_displaced;
 mod retention;
 mod single_reach;
 mod slot_host;
