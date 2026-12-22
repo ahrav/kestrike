@@ -137,6 +137,16 @@ const DROP_REFUSED_OUTCOME: &str = concat!(
     "and held == {ver: 4, e: 2, ck: {at: 1, n: 1}} and hist[4] == 2 and cks[4] == {at: 1, n: 1} ",
     "and mark == {ver: 4, e: 2}"
 );
+const DROP_REFUSED_KEEPS: &str = "floor == {ck: {at: 1, n: 1}, e: 2} and logFloor == floor and pres == {ck: {at: 1, n: 1}, e: 2}";
+const DROP_KEEPS_FLOOR: &str = "watermark-run-refused-drop-keeps-the-adopted-floor";
+const REFUSAL_LOSES_FLOOR: forms::Mutation = (
+    r#"ev' = {act: "dropPass", res: "Refused"}, unchangedStore, unchangedHost, unjudged"#,
+    concat!(
+        r#"ev' = {act: "dropPass", res: "Refused"}, unchangedStore, unchangedHost, floor' = NOFLOOR, "#,
+        "logFloor' = NOFLOOR, seen' = UNHELD, pres' = pres, was' = UNSEEN, under' = NONE, obs' = obs, ",
+        "had' = false, grew' = false"
+    ),
+);
 
 #[rustfmt::skip]
 const UNACTIVATED_CLEAR: &[&str] =
@@ -220,7 +230,7 @@ const RUNS: [(&str, &[&str], &str); 26] = [
     ("watermark-run-clear-of-an-unactivated-capture-refused", UNACTIVATED_CLEAR, UNACTIVATED_CLEAR_OUTCOME),
 ];
 
-const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 7] = [
+const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 8] = [
     ("watermark-run-older-behind-the-clear", &[SEVEN_VERSIONS]),
     ("watermark-run-dropped-named-again", &[SEVEN_VERSIONS]),
     (
@@ -243,6 +253,7 @@ const RUN_MUTATIONS: [(&str, &[forms::Mutation]); 7] = [
         "watermark-run-drop-refused-behind-another-writers-fifth-version",
         &[SIX_VERSIONS],
     ),
+    (DROP_KEEPS_FLOOR, &[SIX_VERSIONS]),
 ];
 
 const CLEARS: &str = "pure def clears(c: Ck, e: int): bool = activated(c.at) and sameGeneration(e, c.at) and e > c.at";
@@ -388,7 +399,9 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     for witness in WITNESSES {
         cases.push(forms::reach(FAMILY_NAME, witness)?);
     }
-    for (name, recipe, outcome) in RUNS {
+    let kept = format!("{DROP_REFUSED_OUTCOME} and {DROP_REFUSED_KEEPS}");
+    let added = [(DROP_KEEPS_FLOOR, DROP_REFUSED, kept.as_str())];
+    for (name, recipe, outcome) in RUNS.into_iter().chain(added) {
         for case in forms::directed(FAMILY_NAME, name, recipe, outcome)? {
             let mut f = case.fields().clone();
             f.mutations = changes(run_mutations(name));
@@ -448,6 +461,14 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         format!(
             "  val runSafety = safety and (turn == {len} implies ({UNACTIVATED_CLEAR_OUTCOME}))\n"
         ),
+    )?);
+    let len = DROP_REFUSED.len();
+    cases.push(recipe_mutant(
+        "watermark-mutant-refused-drop-loses-the-floor",
+        "runSafety",
+        DROP_REFUSED,
+        &[SIX_VERSIONS, REFUSAL_LOSES_FLOOR],
+        format!("  val runSafety = safety and (turn == {len} implies ({kept}))\n"),
     )?);
     let mut f = forms::reach(FAMILY_NAME, "witnessUnknownCommitted")?
         .fields()
