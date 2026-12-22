@@ -249,6 +249,7 @@ impl Scene {
                 report: self.reports.get(&entry.host.get()).cloned().map(Arc::new),
                 advanced_us: (self.advanced.get(&entry.host.get()).copied())
                     .unwrap_or(Some(u64::MAX)),
+                preceded_us: Some(u64::MAX),
                 // A scene's lost host stands for one whose instance ended.
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
             })

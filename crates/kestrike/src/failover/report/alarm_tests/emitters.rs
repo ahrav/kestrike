@@ -832,6 +832,7 @@ mod survey {
             answered: true,
             report: report.map(std::sync::Arc::new),
             advanced_us: None,
+            preceded_us: None,
             down: verdict == HostEvidence::Lost,
         }
     }

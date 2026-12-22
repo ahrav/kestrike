@@ -6,6 +6,7 @@ use crate::failover::retire::Target;
 use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::standbys::Population;
+use crate::failover::zone_loop::directory::Color;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
@@ -472,4 +473,125 @@ fn the_dated_reading_s_limit_a_last_report_passes_where_the_exposure_clock_stood
         assert_eq!(cell.shard(1).standby, Some(deposed), "{shape}");
         cell.clean();
     }
+}
+
+#[test]
+fn a_deposed_owner_whose_last_report_the_loop_first_reads_behind_the_takeover_is_not_named_standby()
+{
+    for shape in 0..4 {
+        let mut cell = protected(2);
+        let record = cell.shard(1);
+        let last = shapes(&record)[shape].clone();
+        cell.fixture.world.faults.reports.insert(record.owner);
+        seal(&mut cell, record.owner, &last);
+        let (deposed, _) = take_over(&mut cell);
+        cell.silent.push(deposed.get());
+        for tick in 1..=5 {
+            if tick == 3 {
+                cell.fixture.world.faults.reports.clear();
+            }
+            let survey = round(&mut cell, &[]);
+            if tick == 3 {
+                assert_eq!(verdict(&survey, deposed), HostEvidence::Live, "{shape}");
+            }
+            let steps = &survey.plan().steps;
+            assert!(
+                !steps.iter().any(|step| names(step, deposed)),
+                "shape {shape}, tick {tick}: {steps:?}"
+            );
+            assert_eq!(cell.shard(1).standby, None, "{shape}, tick {tick}");
+        }
+        cell.silent.clear();
+        let waits = waiting(&cell, deposed);
+        let again = round(&mut cell, &[(deposed, waits)]);
+        let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
+        assert!(
+            again.plan().steps.iter().any(reserves),
+            "{shape}: {:?}",
+            again.plan()
+        );
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_healthy_attached_host_takes_the_slot_ahead_of_a_deposed_owner_whose_last_report_the_loop_reads_late()
+ {
+    let mut cell = Cell::new(3, 1);
+    let listing = cell.fixture.listing.as_mut().expect("a listing");
+    listing.hosts[2].placement.color = Color(2);
+    let enroll = |cell: &mut Cell, sealed: &[(Host, VolumeEntry)]| {
+        for _ in 0..40 {
+            if cell.shard(1).standby.is_some() {
+                break;
+            }
+            round(cell, sealed);
+        }
+    };
+    enroll(&mut cell, &[]);
+    let (third, lost) = take_over(&mut cell);
+    enroll(&mut cell, &[(third, lost)]);
+    let record = cell.shard(1);
+    assert!(record.standby.is_some_and(|standby| standby != third));
+    assert!(cell.volume(1).enrolled(third).is_some());
+    let waits = waiting(&cell, third);
+    let last = shapes(&record)[2][0];
+    cell.fixture.world.faults.reports.insert(record.owner);
+    round(&mut cell, &[(third, waits), (record.owner, last)]);
+    let (dead, _) = take_over(&mut cell);
+    cell.silent.extend([dead.get(), third.get()]);
+    let named =
+        |survey: &Survey, host: Host| survey.plan().steps.iter().any(|step| names(step, host));
+    let opening = round(&mut cell, &[]);
+    assert!(
+        !named(&opening, dead) && !named(&opening, third),
+        "{:?}",
+        opening.plan().steps
+    );
+    cell.fixture.world.faults.reports.clear();
+    let late = round(&mut cell, &[]);
+    assert_eq!(verdict(&late, dead), HostEvidence::Live);
+    assert!(
+        !named(&late, dead) && !named(&late, third),
+        "{:?}",
+        late.plan().steps
+    );
+    cell.silent.retain(|&number| number != third.get());
+    let waits = waiting(&cell, third);
+    let next = round(&mut cell, &[(third, waits)]);
+    let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == third);
+    assert!(next.plan().steps.iter().any(reserves), "{:?}", next.plan());
+    assert!(!named(&next, dead), "{:?}", next.plan().steps);
+    let last = round(&mut cell, &[(third, waits)]);
+    assert!(!named(&last, dead), "{:?}", last.plan().steps);
+    assert_eq!(cell.shard(1).standby, Some(third));
+    cell.clean();
+}
+
+#[test]
+fn a_former_owner_whose_report_source_failed_on_the_opening_survey_is_a_candidate_one_report_later()
+{
+    let mut cell = protected(2);
+    let closed = round(&mut cell, &[]);
+    assert_eq!(closed.plan().shards[0].state, ShardState::Protected);
+    let (deposed, _) = take_over(&mut cell);
+    let waits = waiting(&cell, deposed);
+    let named = |survey: &Survey| survey.plan().steps.iter().any(|step| names(step, deposed));
+    cell.fixture.world.faults.reports.insert(deposed);
+    let opening = round(&mut cell, &[(deposed, waits)]);
+    assert!(!named(&opening), "{:?}", opening.plan().steps);
+    cell.fixture.world.faults.reports.clear();
+    let first = round(&mut cell, &[(deposed, waits)]);
+    assert_eq!(verdict(&first, deposed), HostEvidence::Live);
+    assert!(!named(&first), "{:?}", first.plan().steps);
+    let second = round(&mut cell, &[(deposed, waits)]);
+    let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
+    assert!(
+        second.plan().steps.iter().any(reserves),
+        "{:?}",
+        second.plan()
+    );
+    round(&mut cell, &[(deposed, waits)]);
+    assert_eq!(cell.shard(1).standby, Some(deposed));
+    cell.clean();
 }
