@@ -115,7 +115,9 @@ sentence on standard error, since the detail is cut to its length; a failure of 
 sentence, as a mark that may stand unless the second write confirmed its link. A lone surrogate in the
 detail's text, from a reply's field or a byte of DIR with no UTF-8 form, is
 written as the six characters `\udXXX` before the detail is cut to its length. It reads the target's status once when a
-request may have left, prints that read and GD-2's restoration steps from the catalog, and exits 1. It sends no call
+request may have left, prints that read and GD-2's restoration steps from the catalog, then a last line that names the
+`restore` to run once the steps are done (`restore --reviewed` with the operator's record of them where `abort.json`
+counts as written, plain `restore` where it is unwritten or may stand), and exits 1. It sends no call
 that changes an instance, and the controller holds no call that starts one. `roles.json` counts as written once its
 write returns with the mark standing; a mark that may stand behind a link of unknown outcome counts as unwritten. A
 failure the controller did not foresee between the mark's link and the return of

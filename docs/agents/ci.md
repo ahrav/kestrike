@@ -3030,7 +3030,10 @@ qualifies each alarm to signal the loss of its source within
 `describe-instances` record apart from the request's reply, and its one abort
 path attempts `abort.json` and sends no call that changes an instance; a write
 of `abort.json` that fails is named on standard error, and the run still
-exits 1. The abort
+exits 1. The abort path's last line names the `restore` to run once GD-2's
+restoration steps are done: `restore --reviewed` with the operator's record
+of them where `abort.json` counts as written, and plain `restore` where it is
+unwritten or may stand. The abort
 path starts once `roles.json` counts as written, which is once its write
 returns with the mark standing; a mark that may stand behind a link of unknown
 outcome counts as unwritten. A failure of a run that has made

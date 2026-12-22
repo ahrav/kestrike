@@ -515,14 +515,11 @@ impl Case {
 }
 
 impl Case {
-    /// Standard output ends with the abort's line, the target's status line when a stop request may
-    /// have left, and GD-2's restoration steps; standard error holds only the lines of an abort
-    /// path's mark that failed.
     pub(crate) fn assert_abort_lines(&self, cause: &str, guardrail: Option<&str>, detail: &str) {
         let stdout = self.stdout();
         let lines: Vec<&str> = stdout.lines().collect();
         let sent = !self.stops().is_empty();
-        let count = if sent { 3 } else { 2 };
+        let count = if sent { 4 } else { 3 };
         assert!(lines.len() >= count, "{stdout}");
         let last = &lines[lines.len() - count..];
         let shown = guardrail.map_or_else(String::new, |guardrail| format!(" ({guardrail})"));
@@ -539,10 +536,16 @@ impl Case {
             );
         }
         assert_eq!(
-            last[count - 1],
+            last[count - 2],
             format!("GD-2's restoration steps: {}", steps()),
             "{stdout}"
         );
+        let stderr = self.stderr();
+        let abort_written = !stderr.lines().any(|line| {
+            line.starts_with("host-stop-controller: abort.json is unwritten: ")
+                || line.starts_with("host-stop-controller: abort.json may stand: ")
+        });
+        assert_eq!(last[count - 1], restore_line(abort_written), "{stdout}");
         let marks = self.marks();
         for line in self.stderr().lines() {
             let named = ["abort", "stopped"].iter().any(|name| {
@@ -555,6 +558,16 @@ impl Case {
             });
             assert!(named, "{line}");
         }
+    }
+}
+
+pub(crate) fn restore_line(abort_written: bool) -> &'static str {
+    if abort_written {
+        "host-stop-controller: once these steps are done, run restore --reviewed \
+         with the operator's record of them; restore without --reviewed prints that record's form"
+    } else {
+        "host-stop-controller: once these steps are done, run \
+         restore, which reads the marks that stand and names what it needs"
     }
 }
 

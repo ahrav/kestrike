@@ -711,6 +711,14 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         self.cx
             .say(Stream::Out, &Text::from(format!("{STEPS_LINE}{steps}")));
+        let next = if self.written.contains(&"abort") {
+            "once these steps are done, run restore --reviewed with the \
+             operator's record of them; restore without --reviewed prints that record's form"
+        } else {
+            "once these steps are done, run restore, which \
+             reads the marks that stand and names what it needs"
+        };
+        self.cx.say(Stream::Out, &text!(TOOL, next));
         1
     }
 }
