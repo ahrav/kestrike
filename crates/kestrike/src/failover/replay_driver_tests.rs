@@ -77,6 +77,7 @@ pub(in crate::failover) struct Shown {
 pub(in crate::failover) struct Proxy {
     calls: Sender<Message>,
     replies: Rc<Receiver<Reply>>,
+    listing: Option<crate::failover::loss::ListedLayout>,
 }
 
 impl Proxy {
@@ -84,6 +85,14 @@ impl Proxy {
         Self {
             calls,
             replies: Rc::new(replies),
+            listing: None,
+        }
+    }
+
+    pub(in crate::failover) fn listing(self, listed: crate::failover::loss::ListedLayout) -> Self {
+        Self {
+            listing: Some(listed),
+            ..self
         }
     }
 }
@@ -128,6 +137,13 @@ impl Provider for Proxy {
             Ok(Reply::Call(created)) => created,
             _ => Err(CreateError::Unknown),
         }
+    }
+
+    fn read_volume(
+        &mut self,
+        _volume: VolumeId,
+    ) -> Result<crate::failover::loss::ListedLayout, crate::failover::attachments::Unlisted> {
+        self.listing.ok_or(crate::failover::attachments::Unlisted)
     }
 }
 

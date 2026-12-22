@@ -277,7 +277,7 @@ fn a_success_settles_the_set_only_after_every_earlier_write() {
     );
 }
 
-fn layout(slot_units: u32) -> Layout {
+pub(crate) fn layout(slot_units: u32) -> Layout {
     Layout {
         units: crate::failover::records::FIRST_SLOT_UNIT + 3 * u64::from(slot_units),
         slots: 3,
@@ -309,7 +309,7 @@ pub(crate) fn load_limits(count: usize) -> LoadLimits {
     }
 }
 
-fn prefix(layout: &Layout, slot: u32, units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
+pub(crate) fn prefix(layout: &Layout, slot: u32, units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
     let mut bytes = vec![0xEE; layout.units as usize * IO_UNIT];
     let start = (crate::failover::records::FIRST_SLOT_UNIT as usize
         + slot as usize * layout.slot_units as usize)
@@ -491,12 +491,13 @@ fn the_estimate_charges_the_guards_buffers_the_bound_every_routing_keeps() {
     for units in [1, 2, 2001] {
         for destinations in [1, 9, 69] {
             assert_eq!(
-                guard_buffers(units as u32, &limits, destinations),
+                guard_buffers((units as u32, units as u32), &limits, destinations),
                 guard_bound(units, &limits, destinations),
                 "{units} units over {destinations} destinations"
             );
             let estimate = |limits: &LoadLimits| {
-                SlotDecode::bytes(units as u32, limits, destinations, (0, 0)).unwrap() as u128
+                SlotDecode::bytes((units as u32, units as u32), limits, destinations, (0, 0))
+                    .unwrap() as u128
             };
             assert_eq!(
                 estimate(&limits) - estimate(&small),
@@ -530,7 +531,13 @@ fn a_full_slot_decode_holds_exact_chunks_within_the_charge() {
     ] {
         let (layout, ck, bytes) = slot_image(entries, false);
         let charge = |windows| {
-            SlotDecode::bytes(ck.units, &limits, 4, (windows, READ_LEN as usize)).unwrap()
+            SlotDecode::bytes(
+                (ck.units, layout.slot_units),
+                &limits,
+                4,
+                (windows, READ_LEN as usize),
+            )
+            .unwrap()
         };
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
@@ -601,7 +608,13 @@ fn a_decode_whose_extents_reach_every_destination_holds_its_cap_within_the_charg
         ..load_limits(count)
     };
     let (layout, ck, bytes) = slot_image(&entries, false);
-    let charge = SlotDecode::bytes(ck.units, &limits, 64, (WINDOWS, READ_LEN as usize)).unwrap();
+    let charge = SlotDecode::bytes(
+        (ck.units, layout.slot_units),
+        &limits,
+        64,
+        (WINDOWS, READ_LEN as usize),
+    )
+    .unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut reader = SlotReader::new(
@@ -1018,6 +1031,9 @@ fn evict_reuse_during_capture() {
     };
     for removed in [true, false] {
         let s = storage(4, &index_config(&[4], (1, 1), 2));
+        let bound = crate::storage::volume_fixture::prefix_layout(&s);
+        s.set_attached_layout(bound).unwrap();
+        (s.set_block_write(crate::storage::device::BlockWrite::Atomic)).unwrap();
         let (bound, kept) = observed_completed(&s, key(3));
         bound.publish(TRIES, &mut budget()).unwrap();
         let (bound, before) = observed_completed(&s, key(1));
@@ -1804,20 +1820,48 @@ fn the_reader_refuses_a_slot_outside_the_layout_or_past_the_budget() {
         "a layout whose bytes pass u64, before the budget"
     );
     let bytes = SlotDecode::bytes(
-        ck.units,
+        (ck.units, layout.slot_units),
         &load_limits(entries.len()),
         4,
         (WINDOWS, READ_LEN as usize),
     )
     .unwrap();
     let limits = load_limits(entries.len());
-    let past = SlotDecode::bytes(ck.units, &limits, 4, (usize::MAX, usize::MAX));
+    let past = SlotDecode::bytes(
+        (ck.units, layout.slot_units),
+        &limits,
+        4,
+        (usize::MAX, usize::MAX),
+    );
     assert_eq!(past, None, "an estimate past u128 is refused");
     assert_eq!(reader(&layout, ck, &EngineBudget::new(bytes)), Ok(()));
     assert_eq!(
         reader(&layout, ck, &EngineBudget::new(bytes - 1)),
         Err(ReaderRefusal::Memory),
         "a budget one byte short of the decode"
+    );
+    let narrow = NamedCheckpoint { units: 2, ..ck };
+    assert!(layout.slot_units >= 2 * narrow.units, "{layout:?}");
+    let estimate = |slot_units| {
+        let windows = (WINDOWS, READ_LEN as usize);
+        SlotDecode::bytes((narrow.units, slot_units), &limits, 4, windows).unwrap()
+    };
+    let wide = estimate(layout.slot_units);
+    assert_eq!(
+        wide,
+        estimate(narrow.units),
+        "a narrow checkpoint is charged the rows it names, whatever rows its slot holds"
+    );
+    assert_eq!(
+        crate::storage::recovery::checkpoint::rows_bound(narrow.units, layout.slot_units),
+        u128::from(narrow.units - 1) * 41,
+        "the base's 41 rows a named data unit"
+    );
+    assert_eq!(reader(&layout, narrow, &EngineBudget::new(wide)), Ok(()));
+    assert_eq!(
+        reader(&layout, narrow, &EngineBudget::new(wide - 1)),
+        Err(ReaderRefusal::Memory),
+        "a narrow checkpoint is charged the rows it names"
     );
     let refused = SlotReader::new(
         Crc32c::detect(),
@@ -3353,15 +3397,27 @@ fn suffix_set(attempts: u32) -> PossiblyNamed {
     )
 }
 
-/// A storage of four slots whose metadata prefix holds the units of [`suffix_set`]'s layout, so a storage attached
-/// cold admits that layout for its suffix.
+/// A storage of four slots whose metadata prefix holds the units of [`suffix_set`]'s layout and whose shared words
+/// hold that layout as the one an attach bound, so the storage admits it for its suffix once a case stores the
+/// block-write verdict.
 fn suffix_storage() -> crate::storage::Storage<crate::storage::test_platform::TestPlatform> {
+    suffix_storage_binding(Some(*suffix_set(1).layout()))
+}
+
+/// [`suffix_storage`] whose shared words hold `bound` as the layout an attach bound, or none.
+fn suffix_storage_binding(
+    bound: Option<Layout>,
+) -> crate::storage::Storage<crate::storage::test_platform::TestPlatform> {
     use crate::storage::publish_tests::{PAGE, index_config, storage_config, storage_from};
     let mut config = storage_config(4);
     let units = suffix_set(1).layout().units;
     crate::storage::owner_fixture::grow_prefix(&mut config.volume, units);
     let platform = crate::storage::test_platform::TestPlatform::heap(PAGE);
-    storage_from(&config, &index_config(&[4], (1, 1), 2), platform)
+    let storage = storage_from(&config, &index_config(&[4], (1, 1), 2), platform);
+    if let Some(layout) = bound {
+        storage.set_attached_layout(layout).unwrap();
+    }
+    storage
 }
 
 /// The checkpoint a [`tenure`] record names at slot 0, below every capture a test stages.
@@ -3387,7 +3443,7 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     let session = SESSION;
     let mut possible = suffix_set(1);
     let current = read(&mut host);
-    reserve_suffix(
+    reserve_unbound(
         &mut host,
         &mut possible,
         (&current, own),
@@ -3395,7 +3451,7 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     )
     .unwrap();
     let current = read(&mut host);
-    reserve_suffix(
+    reserve_unbound(
         &mut host,
         &mut possible,
         (&current, own),
@@ -3407,7 +3463,7 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     assert_eq!(
         stored(&store).1.ancestry.as_slice(),
         &[suffix(session, 0, 6, 14)],
-        "reserve_suffix extends the tenure's own last suffix and certify raises its certified end"
+        "reserve_unbound extends the tenure's own last suffix and certify raises its certified end"
     );
     let mut proof = walked_at(1);
     proof.cut_at(8);
@@ -3622,7 +3678,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     let fifth = suffix((3 << 32) | 10, 40, 40, 50);
     let before = stored(&store);
     assert_eq!(
-        reserve_suffix(&mut host, &mut possible, (&current, own), fifth).map(|_| ()),
+        reserve_unbound(&mut host, &mut possible, (&current, own), fifth).map(|_| ()),
         Err(WriteRefused::Chain),
         "a suffix of another session than the set's tenure refuses below the cap, before any request"
     );
@@ -3638,7 +3694,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     let bare_read = read(&mut bare_host);
     let bare_before = stored(&bare);
     assert_eq!(
-        reserve_suffix(
+        reserve_unbound(
             &mut bare_host,
             &mut suffix_set(1),
             (&bare_read, Target::of(bare_read.value())),
@@ -3650,7 +3706,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     );
     assert_eq!(stored(&bare), bare_before);
     let own_suffix = suffix((3 << 32) | 8, 30, 33, 40);
-    reserve_suffix(&mut host, &mut possible, (&current, own), own_suffix).unwrap();
+    reserve_unbound(&mut host, &mut possible, (&current, own), own_suffix).unwrap();
     assert_eq!(
         stored(&store).1.ancestry.as_slice()[3],
         suffix((3 << 32) | 8, 30, 30, 40),
@@ -3665,7 +3721,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     let (full_store, mut full_host, full_own) = tenure(5, &four);
     let full = read(&mut full_host);
     assert_eq!(
-        reserve_suffix(&mut full_host, &mut suffix_set(5), (&full, full_own), fifth).map(|_| ()),
+        reserve_unbound(&mut full_host, &mut suffix_set(5), (&full, full_own), fifth).map(|_| ()),
         Err(WriteRefused::Chain),
         "a full chain refuses the tenure's own suffix before any request"
     );
@@ -3693,7 +3749,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
         (&mut possible, (&current, other_tenure), "another tenure"),
     ] {
         assert_eq!(
-            reserve_suffix(&mut host, possible, tenure, fifth).map(|_| ()),
+            reserve_unbound(&mut host, possible, tenure, fifth).map(|_| ()),
             Err(WriteRefused::Tenure),
             "{write}"
         );
@@ -3705,7 +3761,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     }
     assert_eq!(stored(&store), before, "a tenure refusal changes nothing");
     assert_eq!(
-        reserve_suffix(
+        reserve_unbound(
             &mut host,
             &mut possible,
             (&current, own),
@@ -3716,7 +3772,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
         "a suffix longer than the delta region refuses"
     );
     assert_eq!(
-        reserve_suffix(
+        reserve_unbound(
             &mut host,
             &mut possible,
             (&current, own),
@@ -3728,7 +3784,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     );
     let (exact_store, mut exact_host, exact_own) = tenure(1, &[]);
     let exact = read(&mut exact_host);
-    reserve_suffix(
+    reserve_unbound(
         &mut exact_host,
         &mut suffix_set(1),
         (&exact, exact_own),
@@ -3746,7 +3802,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     let own_session = (3 << 32) | 4;
     for end in [12, 15] {
         let current = read(&mut behind_host);
-        reserve_suffix(
+        reserve_unbound(
             &mut behind_host,
             &mut behind,
             (&current, behind_own),
@@ -4515,8 +4571,13 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
         let levels = dense_levels(kind, count, &limits);
         let (layout, ck, ancestry, bytes) = suffix_image(&entries, &levels, (&[], false));
         let blocks = ancestry[0].end;
-        let charge = SlotDecode::bytes(ck.units, &limits, shards, (WINDOWS, READ_LEN as usize))
-            .unwrap()
+        let charge = SlotDecode::bytes(
+            (ck.units, layout.slot_units),
+            &limits,
+            shards,
+            (WINDOWS, READ_LEN as usize),
+        )
+        .unwrap()
             + replay_bytes(blocks).unwrap();
         let reader = |budget: &EngineBudget| {
             SlotReader::new(
@@ -4542,8 +4603,13 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
         let end = first + u64::from(ck.units) * IO_UNIT as u64;
         let held = ((end - 1) / READ_LEN - first / READ_LEN + 1) as usize;
         assert!(held < WINDOWS, "the slot spans {held} windows");
-        let reached = SlotDecode::bytes(ck.units, &limits, shards, (held, READ_LEN as usize))
-            .unwrap()
+        let reached = SlotDecode::bytes(
+            (ck.units, layout.slot_units),
+            &limits,
+            shards,
+            (held, READ_LEN as usize),
+        )
+        .unwrap()
             + replay_bytes(blocks).unwrap();
         // In order, the replay lands before any slot window; at random, between them; with destination jobs held
         // until every read landed, after every slot window, which then reach their seals unclassified.
@@ -4635,6 +4701,89 @@ fn a_short_suffix_read_leaves_the_blocks_past_its_whole_units_unread() {
     assert_eq!(
         slot.suffix.unread,
         (lsn + 1..lsn + blocks).collect::<Vec<_>>()
+    );
+    assert!(!slot.installable());
+}
+
+/// The delta region's wrap can map two suffixes' LSNs to one device range, and a terminal names its read by range.
+/// The later suffix's read of a pending range waits for the earlier read's terminal, so each terminal lands on the
+/// LSNs of its own read.
+#[test]
+fn a_suffix_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal() {
+    let count = 300;
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 8 * count + 64;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let levels = dense_levels(0, count, &limits);
+    let (layout, ck, mut ancestry, bytes) = suffix_image(&entries, &levels, (&[], false));
+    let (unit, region) = (
+        IO_UNIT as u64,
+        crate::storage::recovery::delta::blocks(&layout),
+    );
+    let delta = (layout.units - region) * unit;
+    let mut probe = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let mut last = None;
+    while let Some(range) = probe.next_read().filter(|range| range.start() >= delta) {
+        last = Some(range);
+        let start = range.start() as usize;
+        probe.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    let last = last.expect("the suffix issues a read");
+    let blocks = u64::from(last.byte_len()) / unit;
+    let earlier = *ancestry.last().expect("one suffix");
+    let lsn = earlier.end - blocks;
+    assert_eq!(
+        (last.start() - delta) / unit,
+        lsn % region,
+        "the last read ends the suffix"
+    );
+    // Shifting the last read's LSNs by `region` makes the later suffix read the same device range.
+    ancestry.push(Suffix {
+        session: earlier.session + 2,
+        start: lsn + region,
+        certified: lsn + region,
+        end: lsn + region + blocks,
+    });
+    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    loop {
+        let range = reader.next_read().expect("the earlier suffix's reads");
+        if range == last {
+            break;
+        }
+        let start = range.start() as usize;
+        reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    for _ in 0..WINDOWS {
+        assert_eq!(
+            reader.next_read(),
+            None,
+            "the later suffix's read of {last:?} waits while the earlier read of it is pending"
+        );
+    }
+    reader.fail_read(last);
+    assert_eq!(
+        reader.next_read(),
+        Some(last),
+        "the later suffix reads the range once the earlier read ended"
+    );
+    let beside = reader.next_read();
+    let beside = beside.expect(
+        "the waits held no window, so a further read issues beside the later suffix's read",
+    );
+    for range in [last, beside] {
+        let start = range.start() as usize;
+        reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    while let Some(range) = reader.next_read() {
+        let start = range.start() as usize;
+        reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    let slot = reader.load();
+    assert_eq!(
+        slot.suffix.unread,
+        (lsn..earlier.end).collect::<Vec<_>>(),
+        "the failed terminal lands on the earlier suffix's LSNs"
     );
     assert!(!slot.installable());
 }
@@ -5749,9 +5898,13 @@ fn an_opening_over_a_checkpoint_whose_coordinates_do_not_fit_the_layout_reserves
     }
 }
 
-/// The log maps each block to a prefix unit by the set's layout, so it opens only over a layout that passes its
-/// floor and that the storage's attached volume admits: the recorded layout of a warm attach, and a layout over the
-/// metadata prefix of a cold one.
+/// The log maps each block to a prefix unit by the set's layout, so it opens only over the layout the storage's
+/// attach bound, equal in every field, and only where that layout passes its floor. Each row binds one layout, or
+/// none, and opens under another: three four-unit slots bound and three two-unit slots over the same metadata
+/// units offered, whose delta region starts six units lower; the same with one more metadata unit offered; a
+/// layout that fails its floor bound and offered, which the floor check alone refuses; and no layout bound, under
+/// which the storage admits no suffix work, the layout over its own metadata units included. The named
+/// checkpoint's slot and unit count fit every offered layout, so the layout alone decides.
 #[test]
 fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_before_any_request() {
     let loaded = *suffix_set(1).layout();
@@ -5768,19 +5921,31 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
         (narrow.check_floor(), wider.check_floor()),
         (Ok(()), Ok(()))
     );
+    assert_eq!(
+        (narrow.units, narrow.slots),
+        (loaded.units, loaded.slots),
+        "premise: the narrow layout keeps the metadata units and the slot count"
+    );
     // One entry more than the slots hold: the layout keeps the storage's units and fails its floor.
     let unfloored = Layout {
         entries: loaded.entries + 1,
         ..loaded
     };
     assert!(unfloored.check_floor().is_err());
+    for layout in [loaded, narrow, wider, unfloored] {
+        let fits = named_slot(&layout, &prior());
+        assert!(fits.is_some(), "premise: slot 0 fits {layout:?}");
+    }
+    let rows = [
+        ("another slot width", Some(loaded), narrow),
+        ("another unit count", Some(loaded), wider),
+        ("below its floor", Some(unfloored), unfloored),
+        ("none bound", None, loaded),
+    ];
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
-        for (warm, refused) in [(true, narrow), (false, wider), (false, unfloored)] {
-            let attached = suffix_storage();
+        for (row, bound, refused) in rows {
+            let attached = suffix_storage_binding(bound);
             attached.set_attached_pair((shard(), SESSION)).unwrap();
-            if warm {
-                attached.set_loaded_layout(loaded).unwrap();
-            }
             attached.set_block_write(write).unwrap();
             let store = opened_record(shard(), 1);
             let mut host = client(&store);
@@ -5795,24 +5960,28 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
                 open_bounds(),
             );
             let opened = opened.map(|(_, opened)| opened);
-            assert_eq!(opened, Err(WriteRefused::Layout), "{write:?} {warm}");
+            assert_eq!(opened, Err(WriteRefused::Layout), "{write:?} {row}");
             let after = (record_state(&store, shard()), log_state(&attached));
             let unopened = (false, suffix(0, 0, 0, 0));
             assert_eq!(
                 after,
                 (before, unopened),
-                "{write:?} {warm}: no request, no log"
+                "{write:?} {row}: no request, no log"
             );
+            // The same record opens on a storage whose attach bound the layout the set offers.
+            let admitting = suffix_storage_binding(Some(loaded));
+            admitting.set_attached_pair((shard(), SESSION)).unwrap();
+            admitting.set_block_write(write).unwrap();
             let mut possible = PossiblyNamed::new((shard(), SESSION), loaded, Some(prior()));
             let control = open_suffix(
                 &mut host,
                 &mut possible,
                 (current, own()),
-                (&attached, &[]),
+                (&admitting, &[]),
                 open_bounds(),
             );
             let control = control.map(|(_, opened)| opened);
-            assert_eq!(control, Ok(true), "{write:?} {warm}: the control opens");
+            assert_eq!(control, Ok(true), "{write:?} {row}: the control opens");
         }
     }
 }
@@ -5864,7 +6033,7 @@ fn a_reservation_under_a_layout_that_fails_its_floor_is_refused_before_any_reque
             let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
             let current = read(&mut host);
             let before = record_state(&store, shard());
-            let outcome = reserve_suffix(&mut host, &mut possible, (&current, own), reserved)
+            let outcome = reserve_unbound(&mut host, &mut possible, (&current, own), reserved)
                 .map(|read| read.value().ancestry.as_slice().to_vec());
             let after = record_state(&store, shard());
             observed.push((row, kind, outcome, after.0 == before.0, after.1 - before.1));
@@ -5948,6 +6117,141 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
         assert_eq!(again.map(|(_, opened)| opened), Ok(false), "{write:?}");
         let after = (record_state(&store, shard()), log_state(&attached));
         assert_eq!(after, (before, (true, own_suffix)), "{write:?}");
+    }
+}
+
+/// The tenure publishes at its reserved end after writing every reserved block, so the Publish drops its suffix from
+/// the record. A second opening on the same storage returns the published read with `false` and preserves the record
+/// and the log. The 16-block reservation places the cut at the log's bound: the tenure's store step returns the
+/// handoff signal and the unchanged chain, and an append returns `Exhausted`. After the four-block reservation the
+/// step records a four-block suffix from the cut, and an append returns a position in the cut's block. The
+/// successor's opening then returns `true` with its suffix recorded behind that chain.
+#[test]
+fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the_successor_opens() {
+    use crate::storage::recovery::suffix::SuffixRefusal;
+    let layout = *suffix_set(1).layout();
+    let region = crate::storage::recovery::delta::blocks(&layout);
+    assert_eq!(region, 16, "premise: the delta region holds 16 blocks");
+    let rows = [BlockWrite::Atomic, BlockWrite::Sealed].map(|write| [(write, region), (write, 4)]);
+    for (write, step) in rows.into_iter().flatten() {
+        let case = format!("{write:?}, a reservation of {step} blocks");
+        let bounds = SuffixBounds {
+            step,
+            ..open_bounds()
+        };
+        let attached = attached_as(write, Some((shard(), SESSION)));
+        let store = opened_record(shard(), 1);
+        let mut host = client(&store);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let current = (read(&mut host), own());
+        let first = open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds);
+        let (retained, opened) = first.expect("premise: the tenure opens its suffix");
+        let end = 40 + step;
+        assert!(opened, "premise: {case}: the log opens");
+        let reserved = (true, suffix(SESSION, 40, 40, end));
+        assert_eq!(log_state(&attached), reserved, "premise: {case}");
+        let cut = attached.with_suffix(|log| {
+            let mut unit = Box::new([0; crate::storage::recovery::delta::UNIT_LEN]);
+            for at in 0..step {
+                let insert = Record::Insert(entry(at as usize, 1, 8 * at));
+                log.append(0, &insert).expect("premise: a reserved block");
+                log.seal_cut();
+                let lsn = log.take(&mut unit).expect("premise: the sealed block");
+                log.written(lsn);
+            }
+            log.seal_cut()
+        });
+        assert_eq!(
+            cut,
+            Ok(end),
+            "premise: {case}: the head at the reserved end"
+        );
+        let mut proof = walked_at(1);
+        proof.cut_at(end);
+        let intact = proof.intact((shard(), SESSION), CaptureEpoch::default());
+        let mut stage = staged(&mut possible, named(1, 1));
+        let published = publish(
+            &mut host,
+            &mut possible,
+            &retained,
+            (own(), Some(prior())),
+            (&intact.unwrap(), CaptureEpoch::default()),
+            &mut stage,
+        )
+        .expect("premise: the tenure's Publish at its reserved end commits");
+        assert_eq!(
+            (published.value().cut, published.value().ancestry.as_slice()),
+            (end, &[][..]),
+            "premise: {case}: the Publish at the reserved end drops the tenure's suffix"
+        );
+        let before = (record_state(&store, shard()), log_state(&attached));
+        let again = open_suffix(
+            &mut host,
+            &mut possible,
+            (published.clone(), own()),
+            (&attached, &[]),
+            bounds,
+        );
+        let second = again.map(|(read, opened)| (*read.value(), opened));
+        let after = (record_state(&store, shard()), log_state(&attached));
+        let (stepped, due) = suffix_step(
+            &mut host,
+            &mut possible,
+            (published.clone(), own()),
+            &attached,
+            bounds,
+        );
+        let continued = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
+        let insert = Record::Insert(entry(99, 1, 800));
+        let wrote = attached.with_suffix(|log| log.append(0, &insert).map(|at| at >> 32));
+        let mut successor = client(&store);
+        let viewed = read(&mut successor);
+        let started = successor
+            .bump(&viewed)
+            .expect("premise: the successor's bump");
+        let started = started.committed().clone();
+        let later = attached_as(write, Some((shard(), LATER)));
+        let mut set = PossiblyNamed::new((shard(), LATER), layout, started.value().checkpoint);
+        let target = Target {
+            attempts: 2,
+            ..own()
+        };
+        let opening = open_suffix(
+            &mut successor,
+            &mut set,
+            (started, target),
+            (&later, &[]),
+            bounds,
+        );
+        let opening =
+            opening.map(|(read, opened)| (read.value().ancestry.as_slice().to_vec(), opened));
+        let (kept, handoff, admitted, mine) = if step == region {
+            // The 16-block reservation places the cut at the log's bound; the four-block reservation leaves 12
+            // blocks past the cut.
+            let exhausted = Err(SuffixRefusal::Exhausted);
+            (vec![], true, exhausted, suffix(LATER, end, end, end + step))
+        } else {
+            let continuation = suffix(SESSION, end, end, end + step);
+            let behind = suffix(LATER, end + step, end + step, end + 2 * step);
+            (vec![continuation], false, Ok(end), behind)
+        };
+        let signals = SuffixDue {
+            handoff,
+            publication: false,
+        };
+        let chain: Vec<_> = kept.iter().copied().chain([mine]).collect();
+        assert_eq!(
+            (second, after, opening),
+            (Ok((*published.value(), false)), before, Ok((chain, true))),
+            "{case}: the second opening's result, the record's version and requests with the log after it, and \
+             the successor's opening"
+        );
+        assert_eq!(
+            (continued, due, wrote),
+            (Ok(kept), Some(signals), Ok(admitted)),
+            "{case}: the chain the tenure's step leaves, its signals, and the live log's next append"
+        );
+        assert_eq!(log_state(&later), (true, mine), "{case}");
     }
 }
 

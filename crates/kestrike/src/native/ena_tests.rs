@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::ffi::c_int;
 use std::num::NonZeroU32;
 use std::ptr;
 use std::rc::Rc;
@@ -12,8 +13,9 @@ use super::burst::Port;
 use super::dataplane::{StopFailure, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
-    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, PortClaim, PortError, RESET_CAUSES, Written,
-    errno_of, llq, on_reset, qualify, received, reset_due, rx_ring_for, uncertain,
+    CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, MTU, PortClaim, PortError, RESET_CAUSES,
+    Written, counted, errno_of, holds_frame, llq, on_reset, qualify, received, reset_due,
+    rx_ring_for, uncertain,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role};
@@ -275,6 +277,63 @@ fn a_successful_driver_stop_grants_one_proof_that_takes_the_lease() {
     assert_eq!(stop_twice(0, 0), expected(0));
 }
 
+/// A proven stop is not repeated: behind it, `stop_once` makes no access to
+/// the function, so a command register that no longer reads back leaves the
+/// proof with the port and asks for no containment, and the same holds once
+/// the proof was taken. The `repeat` row is the premise: over the same
+/// function a second [`Port::stop`] is unproven, loses the proof and asks
+/// for containment.
+#[test]
+fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
+    for repeat in [false, true] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let mut registration = ready(&env, &arena);
+        let dir = Dir::new(0x0406, None);
+        let supervisor = Arc::new(Recorder::new());
+        let lease = registration.device_attached();
+        let mut port = EnaPort::detached(
+            Function::open(&dir.0).unwrap(),
+            None,
+            registration.id(),
+            false,
+            supervisor.clone(),
+        )
+        .leased(lease);
+        port.stop_once().expect("the first stop is proven");
+        assert_eq!(dir.command(), 0x0402, "the stop cleared bus mastering");
+        // An all-zero command register is a read the function refuses.
+        std::fs::write(dir.0.join("config"), [0u8; 256]).unwrap();
+        let second = if repeat {
+            Port::stop(&mut port)
+        } else {
+            port.stop_once()
+        };
+        assert_eq!(second.is_ok(), !repeat, "a repeated stop: {repeat}");
+        assert_eq!(
+            supervisor.requests(),
+            u32::from(repeat),
+            "a repeated stop: {repeat}"
+        );
+        match port.stop_proof() {
+            Some(proof) => {
+                assert!(!repeat, "a repeated stop kept the proof");
+                registration.device_stopped(proof).unwrap();
+                port.stop_once()
+                    .expect("a stopped port whose proof was taken stays as it is");
+                assert_eq!(supervisor.requests(), 0, "behind the taken proof");
+                let _undone = undone(registration);
+            }
+            None => {
+                assert!(repeat, "the proven stop lost its proof");
+                assert!(
+                    registration.unregister(&watchdog()).is_err(),
+                    "the held lease keeps the registration held"
+                );
+            }
+        }
+    }
+}
+
 /// The placement comes from the probe's one low-latency report and its entry size, the push prefix two descriptors shorter; a regular placement, a missing size, two probes or a descriptor fallback prove nothing.
 #[test]
 fn llq_placement_is_read_from_one_probe_report() {
@@ -476,6 +535,27 @@ fn only_a_preparation_error_makes_a_short_burst_uncertain() {
         || unreachable!("a full burst reads no counters"),
         &seen
     ));
+}
+
+/// A read by ID gives its values only where the driver counts every statistic asked for as read. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` writes no allowance counter and counts none, so its answer to a read of the five is a count of zero. A count one short leaves a value unwritten that the count does not name, a count above the five says the table was too small and holds no valid entry, and a negative return is the read's error: none of them is a reading, whatever the read wrote.
+#[test]
+fn a_read_by_id_gives_its_values_only_where_the_driver_counts_every_one() {
+    let wrote = |count: c_int| {
+        move |values: &mut [u64; 5]| {
+            *values = [11, 12, 13, 14, 15];
+            count
+        }
+    };
+    assert_eq!(
+        counted(|_: &mut [u64; 5]| 0),
+        None,
+        "a failed fetch: no allowance written and none counted"
+    );
+    assert_eq!(counted(wrote(0)), None, "none counted");
+    assert_eq!(counted(wrote(4)), None, "one of the five not counted");
+    assert_eq!(counted(wrote(6)), None, "a count above the five asked for");
+    assert_eq!(counted(wrote(-libc::EAGAIN)), None, "an error number");
+    assert_eq!(counted(wrote(5)), Some([11, 12, 13, 14, 15]));
 }
 
 /// Transmit queue 0 exists from start to stop. `tx_cleanup` returns zero locally for configured and stopped ports; `rte_eth_tx_done_cleanup` returns `-ENODEV` for the detached port ID.
@@ -926,4 +1006,15 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
             drop(receive);
         },
     );
+}
+
+/// The port's bound on a receive buffer's room, at the predicate its start and the hosted configuration both read: the least room that holds a frame is the headroom, the MTU and the Ethernet header, and one byte less holds none.
+#[test]
+fn a_receive_room_holds_a_frame_at_the_port_s_mtu_behind_the_headroom_and_not_a_byte_below() {
+    let headroom = sys::RTE_PKTMBUF_HEADROOM as u16;
+    let least = headroom + MTU + 14;
+    assert!(holds_frame(least));
+    assert!(!holds_frame(least - 1), "one byte short of the frame");
+    assert!(holds_frame(u16::MAX));
+    assert!(!holds_frame(0), "a room below the headroom holds nothing");
 }

@@ -3,6 +3,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::panic;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -47,11 +48,12 @@ fn answering(answers: &[(libc::c_long, u32)]) -> Vec<libc::sock_filter> {
 /// The filter makes each `openat` return descriptor number 0 whatever its
 /// path, and each `open` on x86-64.
 fn opens_return_0() -> Vec<libc::sock_filter> {
-    answering(&[
-        (libc::SYS_openat, libc::SECCOMP_RET_ERRNO),
-        #[cfg(target_arch = "x86_64")]
-        (libc::SYS_open, libc::SECCOMP_RET_ERRNO),
-    ])
+    answering_each(OPENS, libc::SECCOMP_RET_ERRNO)
+}
+
+fn answering_each(calls: &[libc::c_long], verdict: u32) -> Vec<libc::sock_filter> {
+    let answers: Vec<_> = calls.iter().map(|&call| (call, verdict)).collect();
+    answering(&answers)
 }
 
 /// The empty panic hook suppresses backtrace symbolization during
@@ -504,6 +506,33 @@ fn a_plain_install_behind_a_filter_that_answers_f_getfd_with_ebadf_adds_its_filt
 }
 
 #[test]
+fn a_listener_install_behind_a_filter_that_answers_f_getfd_with_ebadf_returns_its_listener() {
+    exact_child::run(
+        "seccomp_tests::a_listener_install_behind_a_filter_that_answers_f_getfd_with_ebadf_returns_its_listener",
+        CHILD_DEADLINE,
+        || {
+            install(&get_fd_fails(), 0);
+            let before = filters();
+            let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
+            let listener = install(&allow, LISTENER).expect("a listener install returns one");
+            let listening = listens(&listener);
+            closed(fs::File::from(listener));
+            assert!(listening, "the install returns a listener");
+            assert_eq!(filters(), before + 1, "a listener install adds one filter");
+        },
+    );
+}
+
+#[test]
+fn the_openat_0_case_passes_under_rust_backtrace() {
+    let id = "seccomp_tests::a_plain_install_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descriptor_0";
+    let outcome = ExactChild::spawn(id, &[("RUST_BACKTRACE", "1")])
+        .expect("the case's child spawns")
+        .finish(Instant::now() + CHILD_DEADLINE);
+    assert!(exact_child::credited(id, &outcome), "{outcome:?}");
+}
+
+#[test]
 fn a_plain_install_whose_two_status_opens_return_one_number_refuses_and_leaves_it_open() {
     exact_child::run(
         "seccomp_tests::a_plain_install_whose_two_status_opens_return_one_number_refuses_and_leaves_it_open",
@@ -560,40 +589,36 @@ fn a_plain_install_whose_two_status_opens_return_one_number_leaves_it_open_where
         "seccomp_tests::a_plain_install_whose_two_status_opens_return_one_number_leaves_it_open_where_one_kind_check_fails",
         CHILD_DEADLINE,
         || {
-            let (text, numbers, reported) = std::thread::scope(|scope| {
-                let (give, take) = mpsc::channel();
-                let answers = scope.spawn(move || {
-                    let mut reports = 0_u32;
-                    let answered = answer_reports(&take, &[libc::SYS_fstatfs], |report| {
-                        reports += 1;
-                        let mut reply = run_as_made(report);
-                        if reports == 2 {
-                            reply.error = -libc::EIO;
-                            reply.flags = 0;
-                        }
-                        Ok(reply)
-                    });
-                    answered.map(|()| reports)
-                });
-                let case = scope.spawn(move || {
+            let reports = std::sync::atomic::AtomicU32::new(0);
+            let ((text, held, zero), answered) = answered(
+                &[libc::SYS_fstatfs],
+                |report| {
+                    let mut reply = run_as_made(report);
+                    if reports.fetch_add(1, Ordering::SeqCst) == 1 {
+                        reply.error = -libc::EIO;
+                        reply.flags = 0;
+                    }
+                    Ok(reply)
+                },
+                |listen| {
+                    let identity = |status: fs::Metadata| (status.dev(), status.ino());
                     let status =
                         fs::File::open("/proc/thread-self/status").expect("the status opens");
+                    let held = status.metadata().map(identity).ok();
                     placed_at_0(&status);
                     install(&opens_return_0(), 0);
-                    let listener = listening(&reporting(&[libc::SYS_fstatfs]));
-                    give.send(listener)
-                        .expect("the answering thread takes the listener");
+                    listen();
                     let text = refusal();
-                    let identity = |status: fs::Metadata| (status.dev(), status.ino());
                     let zero = fs::metadata("/proc/thread-self/fd/0").map(identity).ok();
-                    let held = status.metadata().map(identity).ok();
-                    (text, (zero, held))
-                });
-                let ((text, numbers), reported) = joined(case, answers);
-                (text, numbers, reported)
-            });
-            assert_eq!(reported, Ok(2), "each status open makes one fstatfs");
-            let (zero, held) = numbers;
+                    (text, held, zero)
+                },
+            );
+            assert_eq!(answered, Ok(()));
+            assert_eq!(
+                reports.load(Ordering::SeqCst),
+                2,
+                "each status open makes one fstatfs"
+            );
             assert!(
                 held.is_some() && zero == held,
                 "descriptor 0 still names the held status file: {zero:?} and {held:?}"
@@ -604,9 +629,9 @@ fn a_plain_install_whose_two_status_opens_return_one_number_leaves_it_open_where
     );
 }
 
-/// A listener answers the first status open of each install with the
-/// number of a held file of another kind and lets the second open run as
-/// made, so the two opens return different numbers.
+/// A listener answers one status open of each install with the number of
+/// a held file of another kind, the first open in one install and the
+/// second open in the next, and lets the other open run as made.
 #[test]
 fn a_plain_install_refuses_a_status_number_that_names_a_file_outside_procfs_or_a_procfs_directory()
 {
@@ -614,22 +639,25 @@ fn a_plain_install_refuses_a_status_number_that_names_a_file_outside_procfs_or_a
         "seccomp_tests::a_plain_install_refuses_a_status_number_that_names_a_file_outside_procfs_or_a_procfs_directory",
         CHILD_DEADLINE,
         || {
-            let forged = AtomicI64::new(-1);
-            let (refusals, counts, answered) = std::thread::scope(|scope| {
-                let (give, take) = mpsc::channel();
-                let forged = &forged;
-                let answers = scope.spawn(move || {
-                    answer_reports(&take, OPENS, |report| {
-                        let mut reply = run_as_made(report);
-                        let number = forged.swap(-1, Ordering::SeqCst);
-                        if number >= 0 {
+            let forged = Mutex::new(None::<(usize, i64)>);
+            let identity = |status: fs::Metadata| (status.dev(), status.ino());
+            let ((refusals, counts), answered) = answered(
+                OPENS,
+                |report| {
+                    let mut reply = run_as_made(report);
+                    let mut forged = forged.lock().expect("the forged answer's lock");
+                    match *forged {
+                        Some((0, number)) => {
                             reply.val = number;
                             reply.flags = 0;
+                            *forged = None;
                         }
-                        Ok(reply)
-                    })
-                });
-                let case = scope.spawn(move || {
+                        Some((ahead, number)) => *forged = Some((ahead - 1, number)),
+                        None => {}
+                    }
+                    Ok(reply)
+                },
+                |listen| {
                     let status =
                         fs::File::open("/proc/thread-self/status").expect("the status opens");
                     let counted = || {
@@ -639,54 +667,135 @@ fn a_plain_install_refuses_a_status_number_that_names_a_file_outside_procfs_or_a
                         filter_count(&bytes)
                             .expect("the status counts the thread's seccomp filters")
                     };
-                    let executable =
-                        std::env::current_exe().expect("the test executable has a path");
-                    let outside = fs::File::open(executable).expect("the test executable opens");
+                    let outside = anonymous();
                     let directory =
                         fs::File::open("/proc/thread-self").expect("the directory opens");
-                    let identity = |status: fs::Metadata| (status.dev(), status.ino());
-                    let listener = listening(&reporting(OPENS));
-                    give.send(listener)
-                        .expect("the answering thread takes the listener");
-                    let before = counted();
                     let kinds = [
-                        (&outside, "a regular file outside procfs"),
-                        (&directory, "a procfs directory"),
+                        (&outside, "a regular file outside procfs", (true, false)),
+                        (&directory, "a procfs directory", (false, true)),
                     ];
-                    let refusals = kinds.map(|(held, kind)| {
+                    for (held, kind, expected) in kinds {
+                        assert_eq!(kind_of(held), expected, "premise: the fixture is {kind}");
+                    }
+                    listen();
+                    let before = counted();
+                    let mut refusals = Vec::new();
+                    for (held, kind, _) in kinds {
                         let number = held.as_raw_fd();
-                        forged.store(i64::from(number), Ordering::SeqCst);
-                        let text = refusal();
-                        let answered = forged.swap(-1, Ordering::SeqCst) == -1;
-                        let path = format!("/proc/thread-self/fd/{number}");
-                        let named = fs::metadata(path).map(identity).ok();
                         let kept = held.metadata().map(identity).ok();
-                        (kind, number, text, answered, named, kept)
-                    });
+                        for ahead in [0, 1] {
+                            *forged.lock().expect("the forged answer's lock") =
+                                Some((ahead, i64::from(number)));
+                            let text = refusal();
+                            let taken = forged.lock().expect("the forged answer's lock").is_none();
+                            let path = format!("/proc/thread-self/fd/{number}");
+                            let named = fs::metadata(path).map(identity).ok();
+                            let still = held.metadata().map(identity).ok();
+                            refusals.push((kind, ahead, number, text, taken, kept, (named, still)));
+                        }
+                    }
                     (refusals, (before, counted()))
-                });
-                let ((refusals, counts), answered) = joined(case, answers);
-                (refusals, counts, answered)
-            });
+                },
+            );
             assert_eq!(answered, Ok(()));
-            for (kind, number, text, answered, named, kept) in refusals {
-                assert!(answered, "{kind}: the listener answers the first open");
+            for (kind, ahead, number, text, taken, kept, (named, still)) in refusals {
+                let open = ["first", "second"][ahead];
+                assert!(taken, "{kind}: the listener answers the {open} open");
                 let premise = "premise: this thread reads its filter count ahead of the install";
                 let unowned = format!(
                     "the status open returned {number}, which names no regular file of procfs"
                 );
                 assert!(
                     text.starts_with(premise) && text.contains(&unowned),
-                    "{kind}: {text}"
+                    "{kind}, {open} open: {text}"
                 );
                 assert!(
-                    kept.is_some() && named == kept,
-                    "descriptor {number} still names {kind}: {named:?} and {kept:?}"
+                    kept.is_some() && named == kept && still == kept,
+                    "{kind}, {open} open: descriptor {number} still names the held file: {named:?} and {still:?}, recorded {kept:?}"
                 );
             }
             let (before, after) = counts;
             assert_eq!(after, before, "the refused installs add no filter");
         },
+    );
+}
+
+/// The memfd supplies a regular file outside procfs.
+fn anonymous() -> fs::File {
+    // SAFETY: `memfd_create` requires the name pointer to remain valid
+    // through the terminating NUL until the call returns.
+    let made = unsafe { libc::memfd_create(c"outside".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(
+        made >= 0,
+        "premise: the case makes a memory file: {}",
+        io::Error::last_os_error()
+    );
+    // SAFETY: `memfd_create` returned `made`, its new descriptor, which the
+    // returned `File` owns alone.
+    unsafe { fs::File::from_raw_fd(made) }
+}
+
+/// Whether `file` is a regular file, and whether it stands on procfs.
+fn kind_of(file: &fs::File) -> (bool, bool) {
+    let regular = file
+        .metadata()
+        .is_ok_and(|status| status.file_type().is_file());
+    let mut system = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `fstatfs` takes the descriptor `file` holds open by value and
+    // writes one `statfs` into `system`, storage sized for it.
+    let read = unsafe { libc::fstatfs(file.as_raw_fd(), system.as_mut_ptr()) };
+    // SAFETY: All-zero bytes represent a valid `statfs`.
+    let system = unsafe { system.assume_init() };
+    let procfs = read == 0 && i128::from(system.f_type) == i128::from(libc::PROC_SUPER_MAGIC);
+    (regular, procfs)
+}
+
+#[test]
+fn a_plain_install_whose_status_probe_fails_panics_with_the_probe_s_error_and_adds_no_filter() {
+    exact_child::run(
+        "seccomp_tests::a_plain_install_whose_status_probe_fails_panics_with_the_probe_s_error_and_adds_no_filter",
+        CHILD_DEADLINE,
+        || {
+            let refused = libc::SECCOMP_RET_ERRNO | libc::EIO.unsigned_abs();
+            install(&answering(&[(libc::SYS_fstatfs, refused)]), 0);
+            let before = filters();
+            let text = refusal();
+            let premise = "premise: this thread reads its filter count ahead of the install";
+            let failed = format!(
+                "whose fstatfs fails: Input/output error (os error {})",
+                libc::EIO
+            );
+            assert!(
+                text.starts_with(premise)
+                    && text.contains(&failed)
+                    && !text.contains("InvalidData"),
+                "{text}"
+            );
+            assert_eq!(filters(), before, "the refused install adds no filter");
+        },
+    );
+}
+
+#[test]
+fn a_plain_install_behind_a_filter_that_refuses_prctl_panics_with_the_error_and_adds_no_filter() {
+    let (before, refusal, after) = std::thread::spawn(|| {
+        let refused = libc::SECCOMP_RET_ERRNO | libc::EPERM.unsigned_abs();
+        install(&answering(&[(libc::SYS_prctl, refused)]), 0);
+        let before = filters();
+        let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
+        let refused = panic::catch_unwind(|| install(&allow, 0))
+            .expect_err("the install refuses a refused prctl");
+        let text = refused.downcast_ref::<String>().cloned();
+        (before, text, filters())
+    })
+    .join()
+    .expect("the case's thread");
+    assert_eq!(after, before, "the refused install adds no filter");
+    let text = refusal.unwrap_or_default();
+    let failed = format!("(os error {})", libc::EPERM);
+    assert!(
+        text.contains("premise: this thread sets no_new_privs") && text.contains(&failed),
+        "{text}"
     );
 }
 
@@ -704,30 +813,26 @@ fn a_plain_install_whose_count_read_answers_past_its_buffer_refuses_and_adds_no_
         "seccomp_tests::a_plain_install_whose_count_read_answers_past_its_buffer_refuses_and_adds_no_filter",
         CHILD_DEADLINE,
         || {
-            let (text, filtered, offered) = std::thread::scope(|scope| {
-                let (give, take) = mpsc::channel();
-                let answers = scope.spawn(move || {
-                    let mut offered = None;
-                    let answered = answer_reports(&take, &[libc::SYS_read], |report| {
-                        let mut reply = run_as_made(report);
-                        if offered.is_none() {
-                            let room = report.data.args[2];
-                            let past = room
-                                .checked_add(1)
-                                .and_then(|past| i64::try_from(past).ok());
-                            reply.val = past.ok_or_else(|| format!("no count follows {room}"))?;
-                            reply.flags = 0;
-                            offered = Some(room);
-                        }
-                        Ok(reply)
-                    });
-                    answered.map(|()| offered)
-                });
-                let case = scope.spawn(move || {
+            let offered = Mutex::new(None::<u64>);
+            let ((text, filtered), answered) = answered(
+                &[libc::SYS_read],
+                |report| {
+                    let mut reply = run_as_made(report);
+                    let mut offered = offered.lock().expect("the offered count's lock");
+                    if offered.is_none() {
+                        let room = report.data.args[2];
+                        let past = room
+                            .checked_add(1)
+                            .and_then(|past| i64::try_from(past).ok());
+                        reply.val = past.ok_or_else(|| format!("no count follows {room}"))?;
+                        reply.flags = 0;
+                        *offered = Some(room);
+                    }
+                    Ok(reply)
+                },
+                |listen| {
                     let before = filters();
-                    let listener = listening(&reporting(&[libc::SYS_read]));
-                    give.send(listener)
-                        .expect("the answering thread takes the listener");
+                    listen();
                     let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
                     let refused = panic::catch_unwind(|| install(&allow, 0))
                         .expect_err("the install refuses a count past its buffer");
@@ -736,12 +841,12 @@ fn a_plain_install_whose_count_read_answers_past_its_buffer_refuses_and_adds_no_
                         .cloned()
                         .unwrap_or_default();
                     (text, (before, filters()))
-                });
-                let ((text, filtered), offered) = joined(case, answers);
-                (text, filtered, offered)
-            });
-            let Ok(Some(offered)) = offered else {
-                panic!("the listener answers the install's read: {offered:?}");
+                },
+            );
+            assert_eq!(answered, Ok(()));
+            let offered = *offered.lock().expect("the offered count's lock");
+            let Some(offered) = offered else {
+                panic!("the listener answers the install's read");
             };
             let premise = "premise: this thread reads its filter count ahead of the install";
             let refusal = format!("a status read of {offered} bytes returned {}", offered + 1);
@@ -764,11 +869,29 @@ const OPENS: &[libc::c_long] = &[
 /// A filter that reports each call whose number is in `calls` to its
 /// listener.
 fn reporting(calls: &[libc::c_long]) -> Vec<libc::sock_filter> {
-    let reported: Vec<_> = calls
-        .iter()
-        .map(|&call| (call, libc::SECCOMP_RET_USER_NOTIF))
-        .collect();
-    answering(&reported)
+    answering_each(calls, libc::SECCOMP_RET_USER_NOTIF)
+}
+
+/// `case` installs the reporting filter of `calls` when it calls its
+/// `listen` callback, which sends the listener to the thread that answers
+/// each report through `answer`.
+fn answered<C: Send>(
+    calls: &[libc::c_long],
+    answer: impl FnMut(&libc::seccomp_notif) -> Result<libc::seccomp_notif_resp, String> + Send,
+    case: impl FnOnce(&dyn Fn()) -> C + Send,
+) -> (C, Result<(), String>) {
+    std::thread::scope(|scope| {
+        let (give, take) = mpsc::channel();
+        let answers = scope.spawn(move || answer_reports(&take, calls, answer));
+        let case = scope.spawn(move || {
+            let listen = || {
+                give.send(listening(&reporting(calls)))
+                    .expect("the answering thread takes the listener");
+            };
+            case(&listen)
+        });
+        joined(case, answers)
+    })
 }
 
 fn listening(filter: &[libc::sock_filter]) -> OwnedFd {
@@ -808,8 +931,46 @@ fn joined<C, A>(
 ) -> (C, A) {
     match (case.join(), answers.join()) {
         (Ok(case), Ok(answers)) => (case, answers),
-        (Err(panic), _) | (_, Err(panic)) => panic::resume_unwind(panic),
+        (Err(panic), answers) => {
+            // Dropping the answering thread's panic payload during the
+            // case's unwind could trigger a second panic.
+            kept_threads::forget_payload(answers);
+            panic::resume_unwind(panic)
+        }
+        (Ok(_), Err(panic)) => panic::resume_unwind(panic),
     }
+}
+
+struct Unruly;
+
+impl Drop for Unruly {
+    fn drop(&mut self) {
+        panic!("the answering thread's payload panics as it drops");
+    }
+}
+
+/// A second panic during an unwind aborts the process, so the case runs in
+/// a fresh child, whose abort fails the case.
+#[test]
+fn a_join_where_both_threads_panic_resumes_the_case_s_panic_and_drops_no_other_payload() {
+    exact_child::run(
+        "seccomp_tests::a_join_where_both_threads_panic_resumes_the_case_s_panic_and_drops_no_other_payload",
+        CHILD_DEADLINE,
+        || {
+            let left = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                std::thread::scope(|scope| {
+                    let answers = scope.spawn(|| panic::resume_unwind(Box::new(Unruly)));
+                    let case =
+                        scope.spawn(|| panic::resume_unwind(Box::new("the case's own panic")));
+                    joined(case, answers)
+                })
+            }));
+            let payload = left
+                .err()
+                .and_then(|payload| payload.downcast_ref::<&str>().copied());
+            assert_eq!(payload, Some("the case's own panic"));
+        },
+    );
 }
 
 #[test]

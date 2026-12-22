@@ -1,5 +1,13 @@
 //! The ignored case `measure`: inputs, identity and bind, the tape, five phases, release, the judge and `RECORD`.
 
+#[cfg(test)]
+mod recovery_tests;
+
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -12,16 +20,18 @@ use super::super::AbortOnUnwind;
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
-    Bound, Sessions, arena, bound, drawn, finish, held_dir, no_iommu_allowed, reported, state_of,
-    unbound,
+    Bound, Sessions, bound, cell_arena, drawn, finish, held_dir, no_iommu_allowed, reported,
+    state_of, unbound,
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
 use super::owner::{Cpus, Shape, cpus, dir_identity, recover_held_store, recover_store, startable};
 use super::phases::{Plan, Ran, Step, gated};
-use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
+use super::record::{
+    Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, busy_relayed, cell_ended, identity,
+};
 use super::samples::Samples;
-use super::shape::{Record, arena_pages};
+use super::shape::{Arena, Record, arena_pages};
 use super::state;
 use super::tape::Tape;
 use super::tools::{
@@ -29,7 +39,7 @@ use super::tools::{
     judged, limits_as_errors, sha256_of, taped, threaded, until,
 };
 use crate::native::Environment;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle;
 
 const BLOCK: usize = 4096;
@@ -37,9 +47,10 @@ const NODE_POLL_US: u64 = 50_000;
 pub(crate) const NODE_POLL: Duration = Duration::from_micros(NODE_POLL_US);
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
-const UNSTOPPED: &str = "cell-unstopped";
+pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
+#[cfg(test)]
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
 const UNPUBLISHED: &str = "the samples file was not published";
 
@@ -80,6 +91,7 @@ fn within(file: File, limit: usize) -> Option<Vec<u8>> {
     (bytes.len() <= limit).then_some(bytes)
 }
 
+#[cfg(test)]
 fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
     within(opened(path)?, limit)
 }
@@ -186,6 +198,7 @@ fn recorded(path: &Path) -> Result<Record, String> {
     Record::parse(&bytes)
 }
 
+#[cfg(test)]
 pub(crate) fn attribute_within(path: &Path, limit: usize) -> Option<String> {
     let bytes = bounded(path, limit)?;
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
@@ -928,6 +941,7 @@ fn linked_claim(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), Unclaimed> {
     admitted_by(state, line, step, || claimed(state, line))
 }
@@ -1512,6 +1526,18 @@ pub(crate) fn tenures<T>(
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> Result<(T, Stopped), Untenured> {
+    let early = no_iommu_allowed();
+    tenures_by(of, early, |of, bound| {
+        driven(of, io, bound, custody, run, last)
+    })
+}
+
+/// `tenures_by` uses the same [`held_state`](binding::held_state) path to begin and to end the custody mark, even after `drive` takes ownership of the lock.
+pub(crate) fn tenures_by<T>(
+    of: &Tenures<'_>,
+    early: bool,
+    drive: impl FnOnce(&Tenures<'_>, (OwnerLock, Environment)) -> Driven<T>,
+) -> Result<(T, Stopped), Untenured> {
     if !inside(clock_us(), of.limit_us) {
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
@@ -1527,13 +1553,15 @@ pub(crate) fn tenures<T>(
         state: &held,
         ..*of
     };
-    let early = no_iommu_allowed();
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(why.behind(unbound(env)));
     }
-    let driven = driven(of, io, (lock, env), custody, run, last);
+    let driven = drive(of, (lock, env));
     closed(of.state, of.boot, early, driven)
 }
+
+/// `None` indicates that the drive transferred the owner lock to another holder.
+pub(crate) type Driven<T> = (Option<OwnerLock>, Result<(T, Stopped), Untenured>);
 
 pub(crate) fn tenure_dir(
     lock: &OwnerLock,
@@ -1555,7 +1583,7 @@ pub(crate) fn closed<T>(
     state: &Path,
     boot: &str,
     early: bool,
-    (held, ended): (Option<OwnerLock>, Result<(T, Stopped), Untenured>),
+    (held, ended): Driven<T>,
 ) -> Result<(T, Stopped), Untenured> {
     let ended = custody_ended(state, boot, early, ended);
     drop(held);
@@ -1570,7 +1598,7 @@ fn driven<T>(
     custody: &mut Option<OwnerLock>,
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
-) -> (Option<OwnerLock>, Result<(T, Stopped), Untenured>) {
+) -> Driven<T> {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
     // In the binding file's head form `held` is the path of the lock's descriptor, and `recover_held_store` resolves every name of the recovery in the directory the lock holds, whatever the lock's state path names by then. In the start form `held` is the lock's state path.
     let held = binding::held_state(&lock);
@@ -1581,7 +1609,7 @@ fn driven<T>(
     if let Err(cut) = recovered {
         return (Some(lock), unset(cut.what, env));
     }
-    let arena = match arena(of.shape, TestPlatform::linux()) {
+    let arena = match cell_arena(of.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
         Err(refused) => return (Some(lock), unset(refused.code, env)),
     };
@@ -1721,6 +1749,7 @@ pub(crate) fn read_label(read: io::Result<usize>) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded) -> bool {
     same_node_within(sys, rdev, serial, expected, NO_END)
 }
@@ -2133,6 +2162,7 @@ pub(crate) fn release(
     .map_err(ReleaseReadError::reason)
 }
 
+/// `sealed_by` publishes the run's record through `publish` and returns the end that the run reports. Where the publication fails, that end reads exit 1 with no measure, a null verdict and the error's kind under `unsynced`, and `sealed_by` publishes the amended record in the first one's place. It calls `retire` where the amended publication fails with an error that [`state::replaced`] reads false for, and behind a first publication that a staging conflict refused ([`state::foreign_staging`]), where it publishes no second time. Where the error of the first or of the amended publication reads [`state::replaced`], an entry that this publication did not write stands at the record's name: one that another writer renamed onto that name behind the seal's rename, or one that took the staging name behind the publication's check of it and that the seal's own rename installed, which can hold bytes its writer had not finished or synced, or be a hard link of this seal's first record, so that the name keeps a record that can read exit 0 while the returned end reads exit 1. The seal cannot tell these apart: `sealed_by` writes nothing over that entry and calls no `retire`, so the entry keeps its inode and its bytes. The rule reaches a replacement that the publication reports and no other: a publication whose directory sync fails returns that sync's error, also where another writer's entry took the record's name meanwhile, and behind that error the amended publication replaces the entry at the name, or `retire` removes it where the amended publication fails with an error that reads no replacement.
 pub(crate) fn sealed_by(
     mut ended: Ended,
     mut publish: impl FnMut(&[u8]) -> io::Result<()>,
@@ -2148,9 +2178,13 @@ pub(crate) fn sealed_by(
     ended.record["measures"] = 0.into();
     ended.record["verdict"] = serde_json::Value::Null;
     ended.record["unsynced"] = format!("{:?}", error.kind()).into();
+    if state::replaced(&error) {
+        return ended;
+    }
     let amended = format!("{}\n", ended.record);
-    let foreign = state::foreign_staging(&error) || state::replaced(&error);
-    if foreign || publish(amended.as_bytes()).is_err() {
+    if state::foreign_staging(&error)
+        || publish(amended.as_bytes()).is_err_and(|again| !state::replaced(&again))
+    {
         retire();
     }
     ended
@@ -2454,6 +2488,7 @@ fn tools_of(inputs: &Inputs) -> Result<Result<Tools, String>, String> {
 }
 
 /// `pinned` returns the pinned tools of `inputs`, or either refusal of [`tools_of`] as its text.
+#[cfg(test)]
 pub(crate) fn pinned(inputs: &Inputs) -> Result<Tools, String> {
     tools_of(inputs).and_then(|image| image)
 }
@@ -2485,6 +2520,7 @@ pub(crate) struct Checked {
 
 impl Checked {
     /// `targets_sha256` returns the sealed copy's digest where `inputs.targets` names a file and `None` otherwise.
+    #[cfg(test)]
     pub(crate) fn targets_sha256(&self) -> Option<&str> {
         self.targets.as_ref().map(Pinned::sha256)
     }
@@ -2507,7 +2543,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// An owned top-level name reserves its entire subtree under `state`, including when the name carries a `.tmp` suffix.
-fn owned(state: &Path, entry: &Path) -> bool {
+pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
         super::record::SAMPLES,
@@ -2542,8 +2578,21 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
-/// `checked` reads the thread's affinity mask once and uses that snapshot for planning. Errors from `cpus` or `startable` take precedence over input errors.
+pub(crate) fn cell_checked(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Checked, String> {
+    checked_over(var, Arena::Cell)
+}
+
+#[cfg(test)]
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
+    checked_over(var, Arena::Stand)
+}
+
+fn checked_over(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    arena: Arena,
+) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
@@ -2582,7 +2631,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
-    super::shape::dry_checked(&plan.shape)?;
+    super::shape::dry_checked(&plan.shape, arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
         .map(|targets| regular(targets).and_then(|read| Pinned::of(&read)))
@@ -2597,7 +2646,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
     let shape = (plan.shape.record.as_ref()).map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
-    let hugepages = hugepaged(inputs.hugepages, &plan.shape, free_pages)?;
+    let hugepages = hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;
     Ok(Checked {
         inputs,
         workload,
@@ -2695,13 +2744,13 @@ fn free_pages(count: &Path) -> Option<u64> {
 /// All counts use 2 MiB pages. The rounded-up arena page count must fit both `share` and the combined free count on the configured pool nodes. The host-wide free count must cover `share`. The returned `free` field reports the host-wide count. Arena bring-up binds the backing to the configured pool nodes and fails if any page lands on another node.
 pub(crate) fn hugepaged(
     share: Option<u64>,
-    shape: &Shape,
+    pools: Result<crate::storage::ValidatedBufferConfig, String>,
     free: impl Fn(&Path) -> Option<u64>,
 ) -> Result<Option<serde_json::Value>, String> {
     let Some(share) = share else {
         return Ok(None);
     };
-    let pools = shape.pools().map_err(|why| format!("hugepages: {why}"))?;
+    let pools = pools.map_err(|why| format!("hugepages: {why}"))?;
     let arena = arena_pages(&pools);
     if arena > share {
         return Err(format!(
@@ -2861,7 +2910,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         targets,
         bytes,
         limit_us,
-    } = match checked(var) {
+    } = match cell_checked(var) {
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
@@ -3003,7 +3052,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         };
         guarded(kept, judge, &mut after, limit_us)
     };
-    let ended = ended(
+    let ended = cell_ended(
         (&inputs, &workload.kind),
         ran.as_ref().map_err(Clone::clone),
         released,
@@ -3012,6 +3061,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     );
     let locked = sealing.is_some();
     drop(copy);
+    let ended = busy_relayed(ended, ran.as_ref().ok());
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
     // When custody remains, the stop mark belongs in the directory where the driver ran under that lock.
     let stopped_in = stopped_in(custody.as_ref(), &sealed_in.state);
@@ -3032,6 +3082,10 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
 #[test]
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn measure() {
+    run();
+}
+
+pub(crate) fn run() -> ! {
     super::said::entered();
     std::process::exit(command(&|name| std::env::var_os(name), &ebs));
 }
@@ -3048,5 +3102,3 @@ pub(crate) fn built_at_the_shipped_tick() {
         "one install tick of a lane of {lane} entries: {installed} installed and {pending} pending"
     );
 }
-
-mod recovery_tests;

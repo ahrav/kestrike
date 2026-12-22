@@ -296,6 +296,67 @@ fn an_end_of_the_own_attach_after_the_register_refuses_the_arm_with_no_preempt()
     }
 }
 
+/// HOLD-UNDER-NAMED-SHARD at the arm's volume read: another shard's name that lands on the volume record after Report
+/// #1's volume reread and before the arm's preempt, here right after the Register, refuses at that read with no
+/// preempt. The read stands behind the arm's bump, so the refusal holds as every refusal there but a deposition
+/// does (DEVICE-FAILURE-HOLD): `Lineage::Confirm` of `Check::Volume(Trigger::VolumeState)`, no flip, and the
+/// bumped target as the recovery hint. The write changes the name alone: the attach entries, the pairs
+/// and the shard record stay as they were. The same write of no name or of the shard's own name preempts the
+/// predecessor and reaches the fencing boundary.
+#[test]
+fn another_shard_s_name_on_the_volume_record_after_the_register_refuses_the_arm_with_no_preempt() {
+    let another = Shard::new(shard().get() + 1).unwrap();
+    for (named, preempts) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+        let store = seeded(shard_record(5), handed());
+        let mut card = predecessor_holds();
+        let writes = store.clone();
+        card.after_register = Some(Box::new(move |_| {
+            let mut writer = client(&writes);
+            let read = writer
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap();
+            let next = VolumeRecord {
+                shard: named,
+                ..read.value().clone()
+            };
+            writer.replace(&read, next).unwrap();
+        }));
+        let ran = restart().run(&mut client(&store), &sample(), &mut card);
+        let stored = client(&store)
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap()
+            .into_value();
+        let expected = VolumeRecord {
+            shard: named,
+            ..handed()
+        };
+        assert_eq!(stored, expected, "naming {named:?}: the name alone moved");
+        assert_eq!(
+            shard_now(&store),
+            shard_record(6),
+            "naming {named:?}: the bump committed"
+        );
+        if preempts {
+            let restarted = ran.unwrap_or_else(|refused| panic!("naming {named:?}: {refused:?}"));
+            assert!(restarted.lineage(), "naming {named:?}");
+            assert_eq!(card.log, UNLISTED, "naming {named:?}");
+            assert_eq!(card.preempted, [standby_pair().key], "naming {named:?}");
+            continue;
+        }
+        let refused = ran.unwrap_err();
+        let held = Check::Lineage(Lineage::Confirm(Box::new(Check::Volume(
+            Trigger::VolumeState,
+        ))));
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (held, None, Some(Target::of(&shard_record(6)))),
+            "the refusal behind the bump holds at the bumped target"
+        );
+        assert_eq!(card.log, UNLISTED[..5], "no preempt");
+        assert!(card.preempted.is_empty());
+    }
+}
+
 /// ENDED-GRANTS-NOTHING at the arm's volume read applies to the entry that step 1 enrolled the own pair for, under a
 /// record of each state of [`STATES`]: the record's state, which step 1 and each Report's reread judge, decides
 /// nothing at that read.
@@ -653,6 +714,72 @@ fn control_a_restart_with_no_lineage_arm_holds_the_handoff_target() {
     assert_eq!(refused.check, Check::RecordedHolder);
     assert!(card.preempted.is_empty());
     assert_eq!(shard_now(&store), shard_record(5));
+}
+
+/// Control of `Plant::ShardRereadBeforeVolume` itself: the planted shard reread is the arm's first request after
+/// its Register and is judged where it runs. A store that fails that read refuses the arm as `Lineage::Reread` at
+/// the bumped target, and the shard read is the run's last request: no volume reread and no preempt follow it.
+#[test]
+fn control_a_planted_shard_reread_that_fails_ends_the_arm_before_its_volume_reread() {
+    let store = seeded(shard_record(5), handed());
+    let mut card = predecessor_holds();
+    let failing = store.clone();
+    card.after_register = Some(Box::new(move |_| failing.schedule(Arm::Unavailable)));
+    let (result, trace) = with_plant(Plant::ShardRereadBeforeVolume, || traced(&store, &mut card));
+    assert_eq!(
+        result.unwrap_err(),
+        Refused {
+            check: Check::Lineage(Lineage::Reread(StoreError::Unavailable)),
+            flip: None,
+            recovery: Some(Target::of(&shard_record(6))),
+        }
+    );
+    let register = trace
+        .iter()
+        .position(|request| *request == Request::Device("register"))
+        .expect("the arm registered");
+    assert_eq!(
+        trace[register + 1..],
+        [Request::Read(Key::Shard(shard()))],
+        "{trace:?}"
+    );
+    assert!(card.preempted.is_empty());
+}
+
+/// `Plant::ShardRereadBeforeVolume` adds one read and takes none away. Over a store that answers every read, an arm
+/// that registers issues its volume reread and then its shard reread between its Register and its lineage preempt.
+/// The planted run issues the unplanted run's requests and commands, in their order, with one shard read more
+/// directly behind the Register, so it reaches the preempt and the fencing boundary through the same two rereads.
+#[test]
+fn a_planted_shard_reread_stands_ahead_of_the_arms_two_rereads_and_replaces_neither() {
+    let shard_read = Request::Read(Key::Shard(shard()));
+    let run = |plant: Option<Plant>| {
+        let store = seeded(shard_record(5), handed());
+        let mut card = predecessor_holds();
+        let (result, trace) = match plant {
+            Some(plant) => with_plant(plant, || traced(&store, &mut card)),
+            None => traced(&store, &mut card),
+        };
+        assert!(result.unwrap().lineage(), "{plant:?}");
+        assert_eq!(card.preempted, [standby_pair().key], "{plant:?}");
+        trace
+    };
+    let unplanted = run(None);
+    let at = |command| {
+        unplanted
+            .iter()
+            .position(|request| *request == Request::Device(command))
+            .expect("the arm's command")
+    };
+    let (register, preempt) = (at("register"), at("lineage"));
+    assert_eq!(
+        unplanted[register + 1..preempt],
+        [Request::Read(Key::Volume(volume_id())), shard_read.clone()],
+        "{unplanted:?}"
+    );
+    let mut expected = unplanted;
+    expected.insert(register + 1, shard_read);
+    assert_eq!(run(Some(Plant::ShardRereadBeforeVolume)), expected);
 }
 
 /// Control: an arm that preempts with no bump, and one that registers and preempts before its bump, each issue the

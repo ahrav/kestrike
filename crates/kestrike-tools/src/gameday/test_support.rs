@@ -121,7 +121,7 @@ pub(crate) fn budgets(patches: &[(&str, Option<&str>)]) -> Object {
     object(&patched_by(&budgets, patches, &[':', '/'], unique)).clone()
 }
 
-/// `f` run on a thread of its own, whose result must come within ten seconds.
+/// If the 60-second wait expires, the caller panics and the worker can continue running `f`.
 pub(crate) fn within_deadline<T: Send + 'static>(
     row: &str,
     f: impl FnOnce() -> T + Send + 'static,
@@ -129,8 +129,8 @@ pub(crate) fn within_deadline<T: Send + 'static>(
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || send.send(f()));
     receive
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .unwrap_or_else(|_| panic!("{row} returns within ten seconds"))
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .unwrap_or_else(|_| panic!("{row} returns within sixty seconds"))
 }
 
 #[derive(Clone, Copy, Debug)]

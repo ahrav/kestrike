@@ -34,8 +34,7 @@
 //!   carries, all written before the create, and the volume the create returned, written after its provisioned volume
 //!   record. A reconciler that restarts reads the receipt: an issued attempt repeats the create under the same token
 //!   and layout, which a [`Provider`] answers with the volume that token created, and a receipt that records the volume
-//!   sends the provider no create and no settling read and returns its volume record, or, from
-//!   `Reconciler::create_replacement`, the refusal of [`Provider::admits`] for that record's layout. A volume record
+//!   sends the provider no create and no settling read and returns its volume record. A volume record
 //!   of another value under the returned name refuses
 //!   with the receipt still issued, so a retry meets the same conflicting record. Three events raise the attempt
 //!   and so the token: a create refused for good, [`CreateError::Failed`], which made zero volumes; a settling read
@@ -74,6 +73,7 @@
 
 use std::marker::PhantomData;
 
+use crate::failover::attachments::Unlisted;
 use crate::failover::flip::next_generation;
 use crate::failover::records::{
     CodecError, Host, Label, LabelState, Layout, LayoutRefusal, Namespace, Reach, Reader, Record,
@@ -353,6 +353,23 @@ pub trait Provider {
     fn settle(&mut self, _token: &str, _layout: Layout) -> Result<Option<VolumeId>, SettleError> {
         Err(SettleError::Unread)
     }
+
+    /// Reads the volume's capacity and tagged layout.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unlisted`] if the provider cannot obtain a complete listing for the volume.
+    fn read_volume(&mut self, _volume: VolumeId) -> Result<ListedLayout, Unlisted> {
+        Err(Unlisted)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListedLayout {
+    /// Volume capacity in storage units.
+    pub units: u64,
+    /// Layout from the volume's layout tag.
+    pub layout: Option<Layout>,
 }
 
 pub(crate) const RECEIPT_VERSION: u16 = 1;

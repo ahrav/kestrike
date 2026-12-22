@@ -130,6 +130,7 @@ fn probe(plain: Option<&str>) -> String {
         .arg("-Cstrip=debuginfo")
         .args(["-Cprefer-dynamic", "-Crpath"])
         .arg(format!("-Lnative={}", out.display()))
+        .arg(format!("-Lnative={}", out.join("archives").display()))
         .arg("-lstatic:+verbatim=probe.o");
     let plan = fs::read_to_string(out.join("link-plan.txt")).unwrap();
     let mut plain_archives = 0;
@@ -157,7 +158,10 @@ fn probe(plain: Option<&str>) -> String {
         };
         rustc
             .arg(format!("-Lnative={}", path.parent().unwrap().display()))
-            .arg(format!("-l{modifier}={name}"));
+            .arg(format!(
+                "-l{modifier}={}",
+                crate::metadata::checked_name(name)
+            ));
     }
     assert_eq!(
         plain_archives,

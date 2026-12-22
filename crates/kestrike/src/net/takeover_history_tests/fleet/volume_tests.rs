@@ -160,26 +160,353 @@ fn an_impaired_volume_is_retained_through_one_takeover_that_holds_and_the_succes
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
 }
 
-/// The same impairment with a stall that clears before any suspicion: no takeover starts, H3's restart after the
-/// stall loads warm and serves its retained set, and the shard drops `VolumeImpaired` once the control plane reports
-/// the volume healthy.
 #[test]
-fn an_impaired_volume_whose_stall_clears_early_restarts_warm_with_no_takeover() {
-    an_impaired_volume_whose_stall_clears_early_restarts_warm_with_no_takeover_on(1);
+fn an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nomination_refused_stale() {
+    an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nomination_refused_stale_on(
+        1,
+    );
 }
 
 /// The checks of the test above on one root; the scheduled case runs root 2.
-fn an_impaired_volume_whose_stall_clears_early_restarts_warm_with_no_takeover_on(root: u64) {
+fn an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nomination_refused_stale_on(
+    root: u64,
+) {
     let report = passing(&Config::impaired_brief(root));
     provisions_nothing(&report);
     assert_eq!(report.volumes.retained, 1);
-    assert!(report.hosts.takeovers.is_empty() && report.takeovers == 0);
+    let periods = &report.hosts.takeovers;
+    assert!(!periods.is_empty(), "H0 is nominated behind the hold");
+    for period in periods {
+        let refused = (period.shard, period.host, period.refused.as_deref());
+        assert_eq!(refused, (S3, H0, Some("Stopped")));
+        assert_eq!(period.commands, [""; 0]);
+    }
+    let rounds: Vec<u64> = periods.iter().map(|period| period.round).collect();
+    let stale: Vec<u64> = (report.hosts.stale_refusals.iter())
+        .map(|&(round, host, shard)| {
+            assert_eq!((host, shard), (H0, S3));
+            round
+        })
+        .collect();
+    assert_eq!(stale, rounds, "each period is a `Stale` refusal");
+    let versions = history(&report, S3);
+    let last = versions.last().unwrap();
+    let named = report.hosts.addressed_witnesses.iter();
+    for &(_, host, _, target) in named.filter(|(.., shard, _)| *shard == S3) {
+        assert_eq!((host, target.owner.get()), (H0, H3));
+        assert_eq!(target.attempts + 1, last.attempts);
+    }
+    assert_eq!((report.takeovers, moves(&report, S3)), (0, 0));
+    assert_eq!(
+        (last.owner.get(), last.standby.map(Host::get)),
+        (H3, Some(H0))
+    );
     assert!(entered(&report, S3).contains(&Blocker::VolumeImpaired));
     assert_eq!(carried(&report, S3), None);
     let recoveries = &report.shards[FAULTED].recoveries;
     let last = recoveries.last().unwrap();
     assert_eq!(recoveries.len(), 2);
     assert_eq!((last.host.get(), last.sweep), (H3, Some((7, 7))));
+    assert!(report.evidence.settled.iter().all(|settled| settled.served));
+    others_keep_serving(&report, &[S3]);
+}
+
+#[test]
+fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_event() {
+    let missing = |witness: &'static str| Verdict::Unrun(witness);
+    let served = passing(&Config::impaired_brief(1));
+    let unrefused = altered(&served, |r| r.hosts.stale_refusals.clear());
+    assert_eq!(unrefused, missing(hosts::STALE_NOMINATIONS));
+    let one_short = altered(&served, |r| {
+        r.hosts.stale_refusals.pop();
+    });
+    assert_eq!(one_short, missing(hosts::STALE_NOMINATIONS));
+    // Each refusal is credited from the period's own row. A row at the refused period's round that contradicts the
+    // stale row, on another host or with a reservation command issued, reads the witness missing.
+    let elsewhere = altered(&served, |r| r.hosts.takeovers[0].host = H5);
+    assert_eq!(elsewhere, missing(hosts::STALE_NOMINATIONS));
+    let commanded = altered(&served, |r| r.hosts.takeovers[0].commands.push("report"));
+    assert_eq!(commanded, missing(hosts::STALE_NOMINATIONS));
+    // The row names the nomination its period consumed, and the refusal stands on that nomination's target, the
+    // record ahead of the restart's bump. A consumed nomination of another generation, which the list of
+    // addresses holds as well, and a row that names no consumed nomination each read the witness missing.
+    let regenerated = altered(&served, |r| {
+        let consumed = r.hosts.takeovers[0].consumed.as_mut().unwrap();
+        assert_eq!(r.hosts.addressed_witnesses[0], consumed.nomination);
+        let generation = consumed.nomination.3.generation.get() + 1;
+        let generation = crate::net::ownership::ShardGeneration::new(generation);
+        consumed.nomination.3.generation = generation.unwrap();
+        r.hosts.addressed_witnesses[0] = consumed.nomination;
+    });
+    assert_eq!(regenerated, missing(hosts::STALE_NOMINATIONS));
+    let unconsumed = altered(&served, |r| r.hosts.takeovers[0].consumed = None);
+    assert_eq!(unconsumed, missing(hosts::STALE_NOMINATIONS));
+    let taken = passing(&Config::impaired_reread(1));
+    let unnamed = altered(&taken, |r| r.hosts.addressed_witnesses.clear());
+    assert_eq!(unnamed, missing(hosts::CURRENT_TAKEOVER));
+    let refused = altered(&taken, |r| {
+        r.hosts.takeovers[0].refused = Some("Stopped".to_owned());
+    });
+    assert_eq!(refused, missing(hosts::CURRENT_TAKEOVER));
+    // The witness adds one to no attempt count itself: it takes the bump's and the takeover's records from
+    // `flip::bumped` and `flip::taken_over`, which refuse at `ATTEMPTS_MAX`. A report whose bump version carries
+    // `u32::MAX` therefore reads the witness missing where a plain addition overflows. Three clauses miss on it:
+    // the bump's edge, the takeover's version and the taking period's row, whose nomination names another target
+    // and whose read is another record. So it isolates none. `kept_standby` and `recut` below alter the takeover's
+    // version and miss by two clauses, that version and the row's write, which stands as the run wrote it.
+    let exhausted = altered(&taken, |r| {
+        let mut histories = r.evidence.histories.iter_mut();
+        let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
+        let changed = (versions.windows(2)).position(|pair| pair[0].owner != pair[1].owner);
+        versions[changed.unwrap()].attempts = u32::MAX;
+    });
+    assert_eq!(exhausted, missing(hosts::CURRENT_TAKEOVER));
+    // The takeover's write clears the standby and keeps every member but the owner and the attempt count: a
+    // takeover version that still names a standby, or that names another checkpoint cut, is not that write.
+    let takeover_of = |versions: &[ShardRecord]| {
+        let changed = (versions.windows(2)).position(|pair| pair[0].owner != pair[1].owner);
+        changed.unwrap() + 1
+    };
+    let kept_standby = altered(&taken, |r| {
+        let mut histories = r.evidence.histories.iter_mut();
+        let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
+        let at = takeover_of(versions);
+        versions[at].standby = Some(versions[at - 1].owner);
+    });
+    assert_eq!(kept_standby, missing(hosts::CURRENT_TAKEOVER));
+    let recut = altered(&taken, |r| {
+        let mut histories = r.evidence.histories.iter_mut();
+        let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
+        let at = takeover_of(versions);
+        versions[at].cut += 1;
+    });
+    assert_eq!(recut, missing(hosts::CURRENT_TAKEOVER));
+    // The bump's write is `flip::bumped` of the version it read and nothing beside it: a bump version that
+    // introduces a binding, which every later version carries, is not that write.
+    let bound = altered(&taken, |r| {
+        use crate::failover::records::{EXECUTION, Execution, TenureBinding};
+        let instance = crate::failover::attachments::InstanceId::new("i-0123456789abcdef0");
+        let binding = TenureBinding {
+            instance: instance.expect("an instance ID"),
+            execution: Execution::new([7; EXECUTION]),
+        };
+        let mut histories = r.evidence.histories.iter_mut();
+        let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
+        let bump = takeover_of(versions) - 1;
+        assert_eq!(versions[bump - 1].attempts + 1, versions[bump].attempts);
+        for version in &mut versions[bump..] {
+            version.binding = Some(binding);
+        }
+    });
+    assert_eq!(bound, missing(hosts::CURRENT_TAKEOVER));
+    // The held restart's bump and the takeover both stand inside the stall's window. A window that opens at the
+    // takeover's version leaves the bump ahead of the stall, and one that opens behind the owner change leaves
+    // the takeover ahead of it as well.
+    for behind in [0, 1] {
+        let outside = altered(&taken, |r| {
+            let at = takeover_of(history(r, S3));
+            r.volumes.stall_versions[0].1 = at + behind;
+        });
+        assert_eq!(
+            outside,
+            missing(hosts::CURRENT_TAKEOVER),
+            "a window that opens {behind} behind the takeover's version"
+        );
+    }
+    let opened = altered(&taken, |r| r.hosts.deposed_unopened.clear());
+    assert_eq!(opened, missing(hosts::SUPERSEDED_UNSERVED));
+    // `unswept` drops the taker's recovery, and `short` leaves the taker's sweep one object short of the retained
+    // set. Each trips the clause that the taker's tenure swept the bumped record's volume whole, and the
+    // superseded successor's witness reads missing.
+    let unswept = altered(&taken, |r| r.shards[FAULTED].recoveries.truncate(1));
+    assert_eq!(unswept, missing(hosts::SUPERSEDED_UNSERVED));
+    let short = altered(&taken, |r| {
+        let last = r.shards[FAULTED].recoveries.last_mut().unwrap();
+        last.sweep = last.sweep.map(|(of, received)| (of, received - 1));
+    });
+    assert_eq!(short, missing(hosts::SUPERSEDED_UNSERVED));
+    // A takeover version that names another volume is not the takeover's write, and the taker's sweep behind it is
+    // not of the bumped record's volume: the takeover's witness reads missing, and the superseded successor's too.
+    let mut moved = taken.clone();
+    let other = moved.shards[FAULTED + 1].placement.volume;
+    let mut histories = moved.evidence.histories.iter_mut();
+    let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
+    let at = takeover_of(versions);
+    versions[at].active = other;
+    assert_eq!(hosts::expected(&moved), missing(hosts::CURRENT_TAKEOVER));
+    let reached = hosts::situations(&moved);
+    assert!(
+        reached.contains(&(false, hosts::SUPERSEDED_UNSERVED)),
+        "{reached:?}"
+    );
+    // The takeover is credited from the taking period's own row: the nomination it consumed stands on the list of
+    // addresses and was sent no later than the round the period ended in, the record it read is the version ahead
+    // of the takeover's, and its write was acknowledged. With the sole address to the taker dated behind the
+    // period's committed write, with the row's own nomination dated so beside it, with no record read and with
+    // the write unacknowledged, the witness reads missing.
+    assert_eq!(taken.hosts.addressed_witnesses.len(), 1);
+    let late = altered(&taken, |r| {
+        r.hosts.addressed_witnesses[0].0 = r.hosts.takeovers[0].round + 1;
+    });
+    assert_eq!(late, missing(hosts::CURRENT_TAKEOVER));
+    let late_row = altered(&taken, |r| {
+        let behind = r.hosts.takeovers[0].round + 1;
+        r.hosts.addressed_witnesses[0].0 = behind;
+        r.hosts.takeovers[0].consumed.as_mut().unwrap().nomination.0 = behind;
+    });
+    assert_eq!(late_row, missing(hosts::CURRENT_TAKEOVER));
+    let unread = altered(&taken, |r| {
+        r.hosts.takeovers[0].consumed.as_mut().unwrap().read = None;
+    });
+    assert_eq!(unread, missing(hosts::CURRENT_TAKEOVER));
+    let unacknowledged = altered(&taken, |r| {
+        let consumed = r.hosts.takeovers[0].consumed.as_mut().unwrap();
+        consumed.wrote = consumed.wrote.map(|(record, _)| (record, false));
+    });
+    assert_eq!(unacknowledged, missing(hosts::CURRENT_TAKEOVER));
+    // The shard names one active volume from the record the bump wrote through the version the takeover read: a
+    // version at the bumped count between the two that names another volume, which the takeover's write then
+    // keeps, misses both witnesses.
+    let mut switched = taken.clone();
+    let other = switched.shards[FAULTED + 1].placement.volume;
+    let mut histories = switched.evidence.histories.iter_mut();
+    let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
+    let at = takeover_of(versions);
+    let between = ShardRecord {
+        active: other,
+        ..versions[at - 1]
+    };
+    versions.insert(at, between);
+    for version in &mut versions[at + 1..] {
+        version.active = other;
+    }
+    let reached = hosts::situations(&switched);
+    for witness in [hosts::CURRENT_TAKEOVER, hosts::SUPERSEDED_UNSERVED] {
+        assert!(
+            reached.contains(&(false, witness)),
+            "{witness}: {reached:?}"
+        );
+    }
+    // The taker's whole sweep read as a first recovery, not one behind a crash, keeps the takeover's witnesses and
+    // misses the warm restart's.
+    let cold = altered(&taken, |r| {
+        r.shards[FAULTED].recoveries.last_mut().unwrap().after_crash = false;
+    });
+    assert_eq!(cold, missing(hosts::WARM_AFTER_STALL));
+    // The three facts of the warm restart are the taker's own recovery's: the boot recovery, read as one behind a
+    // crash with the taker's whole sweep, does not stand in for a taker's recovery that is no restart.
+    let borrowed = altered(&taken, |r| {
+        let recoveries = &mut r.shards[FAULTED].recoveries;
+        let whole = recoveries.last().unwrap().sweep;
+        (recoveries[0].after_crash, recoveries[0].sweep) = (true, whole);
+        recoveries.last_mut().unwrap().after_crash = false;
+    });
+    assert_eq!(borrowed, missing(hosts::WARM_AFTER_STALL));
+    // The warm restart is the recovery of the taker's tenure on the taker's host: with that recovery read as no
+    // restart, a later whole recovery of another tenure behind a crash does not stand in for it.
+    let later = altered(&taken, |r| {
+        let boot = r.shards[FAULTED].activated[0].0;
+        let recoveries = &mut r.shards[FAULTED].recoveries;
+        let taker = recoveries.last_mut().unwrap();
+        taker.after_crash = false;
+        let mut other = *taker;
+        (other.tenure, other.after_crash) = (boot, true);
+        recoveries.push(other);
+    });
+    assert_eq!(later, missing(hosts::WARM_AFTER_STALL));
+    // The impairment's blocker is the stalled shard's own: with each `VolumeImpaired` blocker attributed to a
+    // healthy neighbour, the impaired run and its two branches read the blocker's witness missing.
+    let configs = [
+        Config::impaired(1),
+        Config::impaired_brief(1),
+        Config::impaired_reread(1),
+    ];
+    for config in configs {
+        let neighbour = altered(&passing(&config), |r| {
+            for blocker in &mut r.recon.blockers {
+                assert_eq!(blocker.1, S3);
+                blocker.1 = S3 + 1;
+            }
+        });
+        assert_eq!(neighbour, missing(hosts::IMPAIRED), "{:?}", config.scenario);
+    }
+    // With no stalled shard the situations that the guards hold to a stalled shard read missing:
+    // `WARM_AFTER_STALL` and `STALE_NOMINATIONS` of the brief branch, `CURRENT_TAKEOVER`, `SUPERSEDED_UNSERVED` and
+    // `WARM_AFTER_STALL` of the reread branch, and `RESTART_AFTER_STALL` of the impaired and the shared stall.
+    let unstalled = |report: &Report| {
+        let mut copy = report.clone();
+        copy.volumes.stalled.clear();
+        copy.volumes.stall_versions.clear();
+        hosts::situations(&copy)
+    };
+    let brief = unstalled(&served);
+    for witness in [hosts::WARM_AFTER_STALL, hosts::STALE_NOMINATIONS] {
+        assert!(brief.contains(&(false, witness)), "{witness}: {brief:?}");
+    }
+    for config in [Config::impaired(1), Config::shared_stall(1)] {
+        let restarted = unstalled(&passing(&config));
+        assert!(
+            restarted.contains(&(false, hosts::RESTART_AFTER_STALL)),
+            "{restarted:?}"
+        );
+    }
+    let reread = unstalled(&taken);
+    for witness in [
+        hosts::CURRENT_TAKEOVER,
+        hosts::SUPERSEDED_UNSERVED,
+        hosts::WARM_AFTER_STALL,
+    ] {
+        assert!(reread.contains(&(false, witness)), "{witness}: {reread:?}");
+    }
+}
+
+#[test]
+fn a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_once() {
+    a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_once_on(1);
+}
+
+fn a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_once_on(root: u64) {
+    use crate::failover::retire::Target;
+    let report = passing(&Config::impaired_reread(root));
+    provisions_nothing(&report);
+    assert_eq!(report.volumes.retained, 1);
+    assert_eq!(report.volumes.cold, [0u32; 0]);
+    assert_eq!(report.verdicts.one_owner, Verdict::Pass);
+    assert_eq!(report.verdicts.retained, Verdict::Pass);
+    let versions = history(&report, S3);
+    let changed = (versions.windows(2)).position(|pair| pair[0].owner != pair[1].owner);
+    let (bump, taken) = changed
+        .map(|at| (&versions[at], &versions[at + 1]))
+        .unwrap();
+    assert_eq!((report.takeovers, moves(&report, S3)), (1, 1));
+    assert_eq!(
+        (bump.owner.get(), bump.standby.map(Host::get)),
+        (H3, Some(H0))
+    );
+    assert_eq!((taken.owner.get(), taken.attempts), (H0, bump.attempts + 1));
+    assert_eq!(taken.active, bump.active, "the takeover keeps the volume");
+    let periods: Vec<_> = (report.hosts.takeovers.iter())
+        .map(|period| (period.shard, period.host, period.refused.as_deref()))
+        .collect();
+    assert_eq!(periods, [(S3, H0, None)]);
+    assert_eq!(report.hosts.stale_refusals, []);
+    let named: Vec<_> = (report.hosts.addressed_witnesses.iter())
+        .filter(|(.., shard, _)| *shard == S3)
+        .map(|&(_, host, _, target)| (host, target))
+        .collect();
+    assert_eq!(named, [(H0, Target::of(bump))]);
+    let successor = owners::tenure_at(Target::of(bump));
+    let served = owners::tenure_at(Target::of(taken));
+    let row = &report.shards[FAULTED];
+    let activated: Vec<_> = (row.activated.iter())
+        .map(|&(tenure, host)| (tenure, host.get()))
+        .collect();
+    assert_eq!(activated[1..], [(successor, H3), (served, H0)]);
+    assert_eq!(report.hosts.deposed_unopened, [(S3, successor)]);
+    let swept: Vec<_> = (row.recoveries.iter())
+        .map(|recovery| (recovery.tenure, recovery.host.get(), recovery.sweep))
+        .collect();
+    assert_eq!(swept[1..], [(served, H0, Some((7, 7)))]);
     assert!(report.evidence.settled.iter().all(|settled| settled.served));
     others_keep_serving(&report, &[S3]);
 }
@@ -835,14 +1162,12 @@ fn control_a_host_loss_reported_as_volume_loss_fails_host_loss_keeps_volume_on(
     assert_eq!(sibling.volumes.calls, 0);
     let provisioned = Verdict::Fail(hosts::PROVISIONED, "1 create calls".to_owned());
     assert_eq!(hosts::expected(&report), provisioned);
-    // The flip deposes s0's serving tenure in its own slot. Its `Deposed` exit ends as `serve` ends it: torn down
-    // with its owner's parts returned.
     let exits = report.duties.exits.iter();
     let deposed = exits.filter(|(_, _, exit, _)| *exit == crate::host::Exit::Deposed);
     let deposed: Vec<_> = deposed
         .map(|&(shard, tenure, ..)| (shard, tenure, true))
         .collect();
-    assert_eq!(deposed.len(), 1, "{:?}", report.duties.exits);
+    assert_eq!(deposed, [], "{:?}", report.duties.exits);
     assert_eq!(report.duties.torn, deposed);
 }
 
@@ -1612,7 +1937,7 @@ fn a_served_shard_carries_only_volume_impaired_and_a_later_hold_leaves_a_volume_
 fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
     let moved = "a shard on a stalled volume changed hands more than once";
     let provisioned = "a host loss changed a shard's generation or provisioned a volume";
-    let checks: [(&str, &dyn Fn()); 12] = [
+    let checks: [(&str, &dyn Fn()); 13] = [
         ("no-fault root 2", &|| {
             with_no_fault_the_reconciler_writes_no_receipt_and_calls_no_provider_on(2)
         }),
@@ -1620,7 +1945,10 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
             an_impaired_volume_is_retained_through_one_takeover_that_holds_and_the_successor_s_restart_on(2)
         }),
         ("impaired-brief root 2", &|| {
-            an_impaired_volume_whose_stall_clears_early_restarts_warm_with_no_takeover_on(2)
+            an_impaired_volume_whose_stall_clears_early_restarts_warm_with_each_nomination_refused_stale_on(2)
+        }),
+        ("impaired-reread root 2", &|| {
+            a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_once_on(2)
         }),
         ("stall root 2", &|| {
             a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_recovers_on(2)
@@ -2036,8 +2364,10 @@ fn flips(report: &Report, shard: u32) -> usize {
 /// with both roots' version fields damaged, so its root pair shows no other format. The warm boot restart goes on to its
 /// load and serves s3, and the cold one refuses `Unsupported` and holds; neither raises a retirement request, the
 /// operator retires no volume and s3's record never flips, so each run misses the scenario's retirement witness.
-/// The warm run earns no credit for want of that witness. The cold run fails two verdicts. Its held bring-up
-/// publishes no entry, so the loop names no blocker for s3 and the settle verdict fails unsettled. Its record names
+/// The warm run earns no credit for want of that witness. The cold run fails two verdicts. Its held bring-up hands
+/// its host a final status whose entry names no tenure and no hold (phase `recovering`, label `held`, metadata
+/// `unsupported`), which the loop reads as no device hold whether or not a report seals it, so the loop names no
+/// blocker for s3 and the settle verdict fails unsettled. Its record names
 /// no checkpoint over a volume whose capture the plant leaves in place, so the history oracle fails the held
 /// tenure's activation as a cold start over a retained cut, which the credit reads first. Each run's report reads
 /// planted.

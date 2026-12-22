@@ -7,7 +7,7 @@ use crate::oracle::{
 };
 use crate::storage::device::sim::QuiesceMode;
 use crate::storage::owner_fixture::{MEDIA, SimControl, TestPlatform, reserve};
-use crate::storage::{BufferArena, CacheVersion, Crc32c, WritableFill};
+use crate::storage::{CacheVersion, Crc32c, PoolKind, WritableFill};
 
 use super::adapters::{Attempt, FRAGMENT, LEN, bound, drive, tenures};
 use super::client::Client;
@@ -17,10 +17,11 @@ use super::frame::{Kind, Status, parse};
 use super::link::{LinkEnd, TxRelease};
 use super::observe::{Cuts, Failure};
 use super::owner_tests::{key, payload};
-use super::put_tests::Scene;
+use super::put_tests::{Scene, Scoped, dropped_unrun, pending_at_the_scenes_end};
 use super::requests::RequestId;
 use super::restart::{
-    Disposition, Fresh, INCOMPLETE, Lifecycle, MANIFEST, Manifest, Refused, Run, restart_scene,
+    Disposition, Fresh, INCOMPLETE, Lifecycle, MANIFEST, Manifest, Refused, Run, boot_nonce,
+    restart_scene,
 };
 use super::rules::{Chain, Effect, MANIFEST as RULES, Rule, Selector};
 use super::upload::UploadOutcome;
@@ -90,8 +91,8 @@ fn device_held<'m>(client: &Client<'m, LinkEnd<'m>>) -> usize {
         .count()
 }
 
-fn charged(buffers: &BufferArena<TestPlatform>) -> u32 {
-    buffers.pools().held().iter().map(|(_, held)| held).sum()
+fn charged(buffers: Scoped<'_>) -> u32 {
+    PoolKind::ALL.iter().map(|&kind| buffers.held(kind)).sum()
 }
 
 /// What a death left: the media, the device's pending, executed-unposted
@@ -1226,4 +1227,90 @@ fn each_relaunched_incarnation_writes_a_higher_session() {
             assert!(scene.owner.record_session() > first);
         },
     );
+}
+
+/// The scene of incarnation 1 of `run`, relaunched cold once incarnation 0
+/// died idle and its dead queue drained.
+fn relaunched<'s, 'm>(run: Run<'s, 'm>) -> Scene<'s, 'm> {
+    let Run {
+        scene,
+        mut life,
+        mut fresh,
+        ..
+    } = run;
+    kill(&mut life, scene);
+    life.dead_mut(0).dispose(QuiesceMode::AllReturned).unwrap();
+    relaunch(&mut life, fresh.remove(0))
+}
+
+/// The control of incarnation 0's device, kept past [`restart_scene`],
+/// holds no pending command. The builder attaches the device over an arena
+/// of the run, which registers its control, and drops the device's pending
+/// commands, running none, before it unmaps the run's arenas.
+#[test]
+fn a_control_kept_past_a_restart_scene_holds_no_pending_command() {
+    let mut kept = None;
+    restart_scene(MANIFEST, |mut run| {
+        kept = Some(pending_at_the_scenes_end(&mut run.scene));
+    });
+    dropped_unrun(&kept.unwrap());
+}
+
+/// The control of a relaunched incarnation's device, kept past
+/// [`restart_scene`], holds no pending command either. The relaunch
+/// attaches the device over an arena of the run, which registers its
+/// control with the run's builder as incarnation 0's is.
+#[test]
+fn a_relaunched_incarnations_control_kept_past_a_restart_scene_holds_no_pending_command() {
+    let mut kept = None;
+    restart_scene(MANIFEST, |run| {
+        let mut scene = relaunched(run);
+        kept = Some(pending_at_the_scenes_end(&mut scene));
+    });
+    dropped_unrun(&kept.unwrap());
+}
+
+/// A control kept past a [`restart_scene`] whose body unwound holds no
+/// pending command either: the builder drops the device's pending commands
+/// as its frame unwinds, ahead of the run's arenas.
+#[test]
+fn a_control_kept_past_an_unwound_restart_scene_holds_no_pending_command() {
+    let mut kept = None;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        restart_scene(MANIFEST, |run| {
+            let mut scene = relaunched(run);
+            kept = Some(pending_at_the_scenes_end(&mut scene));
+            panic!("a body that unwinds with a command pending at its device");
+        });
+    }));
+    assert!(unwound.is_err(), "the body unwound through its builder");
+    dropped_unrun(&kept.unwrap());
+}
+
+/// Each boot nonce the restart builder fixes is nonzero and its own, also
+/// past the ordinals that fit one byte: an incarnation's start refuses a
+/// zero nonce, and each incarnation and actor boots under a nonce of its
+/// own. Incarnation 84's second client holds ordinal 255, the last that
+/// fits a byte, and incarnation 85's owner holds ordinal 256. An ordinal up
+/// to 255 gives its byte sixteen times.
+#[test]
+fn the_restart_builders_boot_nonces_are_nonzero_and_distinct_across_ordinal_256() {
+    let mut seen = std::collections::BTreeSet::new();
+    for n in 0..=85 {
+        for actor in 0..3 {
+            let ordinal = n * 3 + actor + 1;
+            let nonce = boot_nonce(n, actor);
+            assert_ne!(nonce, [0; 16], "ordinal {ordinal}: a zero nonce");
+            assert!(
+                seen.insert(nonce),
+                "ordinal {ordinal}: the nonce repeats an earlier one"
+            );
+            if let Ok(byte) = u8::try_from(ordinal) {
+                assert_eq!(
+                    nonce, [byte; 16],
+                    "ordinal {ordinal}: its byte, sixteen times"
+                );
+            }
+        }
+    }
 }

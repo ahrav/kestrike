@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::chaos_receipt_replay::streams::{polling, watchable};
 use crate::process_support::Pinned;
 use crate::restart::own_proc;
 use crate::rust_lane::scanned;
@@ -69,6 +70,29 @@ impl Case {
         assert!(read, "the command wrote no process ID to {name}");
         pid.unwrap_or_default()
     }
+
+    /// `logged` decodes the case's `err` log as UTF-8, substituting U+FFFD for each invalid
+    /// sequence. A log that cannot be read fails the case.
+    fn logged(&self) -> String {
+        let path = self.path("err");
+        let bytes = fs::read(&path)
+            .unwrap_or_else(|error| panic!("the log {} cannot be read: {error}", path.display()));
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+#[test]
+fn a_log_keeps_its_lines_beside_a_byte_that_is_no_utf_8() {
+    let case = Case::new();
+    fs::write(case.path("err"), b"before\n\xff\nbehind\n").expect("the log is written");
+    assert_eq!(case.logged(), "before\n\u{fffd}\nbehind\n");
+}
+
+#[test]
+#[should_panic(expected = "cannot be read")]
+fn a_log_that_cannot_be_read_fails_its_case() {
+    let case = Case::new();
+    case.logged();
 }
 
 fn within(bound: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -86,6 +110,45 @@ fn state(pid: u32) -> Option<u8> {
     let record = fs::read(format!("/proc/{pid}/stat")).ok()?;
     let close = record.iter().rposition(|&byte| byte == b')')?;
     record.get(close + 2).copied()
+}
+
+fn described(tool: u32, child: u32) -> bool {
+    let Ok(entries) = fs::read_dir(format!("/proc/{tool}/fd")) else {
+        return false;
+    };
+    let line = format!("Pid:\t{child}");
+    entries.flatten().any(|entry| {
+        let link = fs::read_link(entry.path());
+        let record = PathBuf::from(format!("/proc/{tool}/fdinfo")).join(entry.file_name());
+        link.is_ok_and(|link| names_a_pidfd(link.as_os_str()))
+            && fs::read_to_string(record).is_ok_and(|text| text.lines().any(|read| read == line))
+    })
+}
+
+/// A process descriptor's link reads `anon_inode:[pidfd]`, or `pidfd:[N]` with the decimal inode
+/// number `N` on kernels whose process descriptors live in pidfs.
+fn names_a_pidfd(link: &std::ffi::OsStr) -> bool {
+    let link = link.as_encoded_bytes();
+    let inode = link
+        .strip_prefix(b"pidfd:[")
+        .and_then(|rest| rest.strip_suffix(b"]"));
+    link == b"anon_inode:[pidfd]"
+        || inode.is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
+}
+
+#[test]
+fn a_process_descriptor_link_of_an_anonymous_inode_names_a_pidfd() {
+    assert!(names_a_pidfd("anon_inode:[pidfd]".as_ref()));
+    assert!(!names_a_pidfd("anon_inode:[eventfd]".as_ref()));
+    assert!(!names_a_pidfd("anon_inode:[pidfd] ".as_ref()));
+}
+
+#[test]
+fn a_process_descriptor_link_of_pidfs_names_a_pidfd() {
+    assert!(names_a_pidfd("pidfd:[12605462]".as_ref()));
+    assert!(!names_a_pidfd("pidfd:[]".as_ref()));
+    assert!(!names_a_pidfd("pidfd:[1260x]".as_ref()));
+    assert!(!names_a_pidfd("pipe:[12605462]".as_ref()));
 }
 
 fn pipe() -> (OwnedFd, OwnedFd) {
@@ -185,6 +248,19 @@ impl Hold {
 
     fn stop(&mut self) {
         self.stop = None;
+    }
+
+    /// The `Pid:` value of a process descriptor's fdinfo record uses the PID namespace of the procfs
+    /// mount.
+    fn handed(&self, case: &Case, name: &str) -> u32 {
+        own_proc();
+        let child = case.written(name);
+        let tool = self.tool.id();
+        assert!(
+            within(PROMPT, || described(tool, child)),
+            "premise: the tool holds a process descriptor of the child {child}, so its start returned"
+        );
+        child
     }
 
     fn grant(&mut self) {
@@ -410,7 +486,7 @@ fn a_stop_during_a_launch_held_in_execve_kills_the_child_and_writes_one_status_l
         }
         let line = hold.line_within(PROMPT);
         drop(lease);
-        let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+        let log = case.logged();
         let answer = if leg == "group" { 143 } else { 125 };
         assert_eq!(line, Some(format!("{answer}\n")), "{leg}: {log}");
         hold.stop();
@@ -429,7 +505,7 @@ fn a_child_that_job_control_stopped_takes_its_stop_signal() {
         let lines = "echo $$ > \"$1\"; kill -STOP $$; exec sleep 30";
         words.extend(["3", "4", "sh", "-c", lines, "sh", text(&pid)]);
         let mut hold = Hold::started(&case, &words, false, Stdio::null());
-        let child = case.written("pid");
+        let child = hold.handed(&case, "pid");
         assert!(
             within(PROMPT, || state(child) == Some(b'T')),
             "group {group}: premise: the child stops itself"
@@ -459,7 +535,7 @@ fn a_child_that_outlasts_its_stop_signal_gets_sigkill_at_the_tool_s_bound() {
         text(&member),
     ];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    case.written("pid");
+    hold.handed(&case, "pid");
     let member = case.written("member");
     let began = Instant::now();
     hold.stop();
@@ -556,7 +632,7 @@ fn the_stop_signal_is_the_first_of_term_hup_and_int_that_the_tool_did_not_inheri
                 });
             }
         });
-        case.written("pid");
+        hold.handed(&case, "pid");
         hold.stop();
         let line = hold.line_within(PROMPT);
         assert_eq!(line, Some(format!("{code}\n")), "{code}");
@@ -600,10 +676,7 @@ fn refused(ends: [RawFd; 2]) -> (Option<ExitStatus>, String) {
         let _ = tool.kill();
         let _ = within(REAP, || !matches!(tool.try_wait(), Ok(None)));
     }
-    (
-        status,
-        fs::read_to_string(case.path("err")).unwrap_or_default(),
-    )
+    (status, case.logged())
 }
 
 #[test]
@@ -637,13 +710,17 @@ fn a_stop_end_opened_by_path_or_the_two_ends_of_one_pipe_end_the_tool_with_2() {
     }
 }
 
-fn catches(pid: u32, signal: libc::c_int) -> bool {
+fn masked(pid: u32, field: &str, signal: libc::c_int) -> bool {
     let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     let mask = status
         .lines()
-        .find_map(|line| line.strip_prefix("SigCgt:"))
+        .find_map(|line| line.strip_prefix(field))
         .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok());
     mask.is_some_and(|mask| mask & (1 << (signal - 1)) != 0)
+}
+
+fn catches(pid: u32, signal: libc::c_int) -> bool {
+    masked(pid, "SigCgt:", signal)
 }
 
 #[test]
@@ -712,12 +789,15 @@ fn a_stop_before_the_grant_ends_the_tool_with_the_command_unstarted() {
     }
 }
 
+/// The member writes its process ID file once its shell ignores HUP, INT and TERM, so the stop
+/// ends the leader and the member runs until the tool's SIGKILL. `$$` in the subshell names the
+/// leader, so the member execs a shell that writes its own ID.
 #[test]
 fn a_group_member_that_outlives_its_leader_ends_before_the_status_line() {
     own_proc();
     let case = Case::new();
     let (pid, member) = (case.path("pid"), case.path("member"));
-    let lines = "(trap '' HUP INT TERM; exec sleep 120) & echo $! > \"$2\"; echo $$ > \"$1\"; wait";
+    let lines = "(trap '' HUP INT TERM; exec sh -c 'echo $$ > \"$1\" && exec sleep 120' sh \"$2\") & echo $$ > \"$1\"; wait";
     let words = [
         "--group",
         "3",
@@ -730,11 +810,24 @@ fn a_group_member_that_outlives_its_leader_ends_before_the_status_line() {
         text(&member),
     ];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    case.written("pid");
+    let leader = hold.handed(&case, "pid");
     let member = case.written("member");
+    let stops = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
+    assert!(
+        stops
+            .iter()
+            .all(|&signal| masked(member, "SigIgn:", signal)),
+        "premise: the member {member} ignores HUP, INT and TERM"
+    );
     let began = Instant::now();
     hold.stop();
-    let line = hold.line_within(ESCALATE + REAP + PROMPT);
+    let ended = within(PROMPT, || state(leader).is_none_or(|state| state == b'Z'));
+    let runs = state(member).is_some_and(|state| state != b'Z');
+    assert!(
+        ended && runs,
+        "the leader {leader} ends at the stop while the member {member} runs: ended {ended}, runs {runs}"
+    );
+    let line = hold.line_within((ESCALATE + REAP + PROMPT).saturating_sub(began.elapsed()));
     let took = began.elapsed();
     let gone = state(member).is_none_or(|state| state == b'Z');
     assert_eq!(line.as_deref(), Some("143\n"), "{took:?}");
@@ -757,7 +850,7 @@ fn a_tool_that_wakes_past_both_bounds_still_waits_the_reap_behind_its_sigkill() 
     let lines = "trap '' TERM; echo $$ > \"$1\"; exec sleep 300";
     let words = ["--group", "3", "4", "sh", "-c", lines, "sh", text(&pid)];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     hold.stop();
     let short = Duration::from_secs(5);
     thread::sleep(ESCALATE - short);
@@ -788,27 +881,32 @@ fn a_tool_that_a_job_control_stop_holds_past_its_bound_sends_sigkill_at_its_resu
         text(&taken),
     ];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    let child = case.written("pid");
-    let asked = Instant::now();
+    let child = hold.handed(&case, "pid");
+    let tool = hold.tool.id();
     hold.stop();
     assert!(
         within(PROMPT, || taken.exists()),
         "premise: the child {child} takes the stop signal"
     );
+    let polls = watchable(tool).unwrap_or_else(|reason| panic!("premise: {reason}"));
+    assert!(
+        within(PROMPT, || polling(tool, polls).is_ok_and(|one| one)),
+        "premise: the tool waits on the child {child} alone behind the stop signal"
+    );
+    let armed = Instant::now();
     hold.signal(libc::SIGSTOP);
-    let tool = hold.tool.id();
     assert!(
         within(PROMPT, || state(tool) == Some(b'T')),
         "premise: the tool stops"
     );
-    thread::sleep((ESCALATE + Duration::from_secs(1)).saturating_sub(asked.elapsed()));
-    hold.signal(libc::SIGCONT);
+    thread::sleep((ESCALATE + Duration::from_secs(1)).saturating_sub(armed.elapsed()));
     let resumed = Instant::now();
+    hold.signal(libc::SIGCONT);
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = resumed.elapsed();
     assert_eq!(line.as_deref(), Some("143\n"), "the child {child}");
     assert!(
-        took < PROMPT,
+        took < REAP - Duration::from_secs(1),
         "the answer came {took:?} after the tool's resume"
     );
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
@@ -822,7 +920,7 @@ fn a_direct_child_that_the_tool_s_sigkill_ends_reads_125() {
     let lines = "trap '' TERM; echo $$ > \"$1\"; exec sleep 300";
     let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     let began = Instant::now();
     hold.name(b"I");
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
@@ -841,6 +939,85 @@ fn a_direct_child_that_the_tool_s_sigkill_ends_reads_125() {
     hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125));
+}
+
+/// `pauses` returns whether the first thread of `pid` stands in a sleep, the call of the pause
+/// between two scans of a group. The tool's waits for a stop are `ppoll` calls.
+fn pauses(pid: u32) -> bool {
+    let record = fs::read_to_string(format!("/proc/{pid}/syscall")).unwrap_or_default();
+    let call = record.split_whitespace().next();
+    let call = call.and_then(|number| number.parse::<libc::c_long>().ok());
+    matches!(call, Some(libc::SYS_clock_nanosleep | libc::SYS_nanosleep))
+}
+
+/// The member ignores HUP, INT and TERM and ends by itself 4 seconds behind its start, and the
+/// leader exits with 0 once the member runs. The drain of the group so lasts until the member's
+/// end, with the three signals blocked in the tool and no `ppoll` that admits them.
+#[test]
+fn a_signal_to_the_tool_during_a_group_s_drain_gets_the_stop_s_code() {
+    own_proc();
+    let lines = "(trap '' HUP INT TERM; exec sh -c 'echo $$ > \"$1\" && exec sleep 4' sh \"$2\") & \
+                 echo $$ > \"$1\"; until [ -s \"$2\" ]; do sleep 0.05; done; exit 0";
+    let rows = [
+        (None, libc::SIGTERM, 143),
+        (Some(libc::SIGHUP), libc::SIGHUP, 0),
+    ];
+    for (ignored, signal, code) in rows {
+        let case = Case::new();
+        let (pid, member) = (case.path("pid"), case.path("member"));
+        let words = [
+            "--group",
+            "3",
+            "4",
+            "sh",
+            "-c",
+            lines,
+            "sh",
+            text(&pid),
+            text(&member),
+        ];
+        let err = File::create(case.path("err")).expect("the log");
+        let mut hold = Hold::started_with(&case, &words, false, err.into(), |command| {
+            // SAFETY: Between `fork` and `exec`, the hook uses async-signal-safe `libc::signal`
+            // and captures `errno` with `io::Error::last_os_error()` on `SIG_ERR`.
+            unsafe {
+                command.pre_exec(move || match ignored {
+                    Some(signal) if libc::signal(signal, libc::SIG_IGN) == libc::SIG_ERR => {
+                        Err(io::Error::last_os_error())
+                    }
+                    _ => Ok(()),
+                });
+            }
+        });
+        let (leader, member) = (case.written("pid"), case.written("member"));
+        let tool = hold.tool.id();
+        let draining = within(PROMPT, || state(leader) == Some(b'Z') && pauses(tool));
+        let running = state(member).is_some_and(|state| state != b'Z');
+        hold.signal(signal);
+        let line = hold.line_within(PROMPT + Duration::from_secs(4));
+        let log = case.logged();
+        assert!(
+            draining,
+            "premise: the leader {leader} ended and the tool pauses between two scans: {log}"
+        );
+        assert!(
+            running,
+            "premise: the member {member} runs at the signal: {log}"
+        );
+        assert_eq!(
+            line,
+            Some(format!("{code}\n")),
+            "the signal {signal} with {ignored:?} ignored: {log}"
+        );
+        let gone = state(member).is_none_or(|state| state == b'Z');
+        assert!(
+            gone,
+            "the member {member} outlives the tool's answer: {log}"
+        );
+        hold.stop();
+        let exit = hold.exit_within(PROMPT).and_then(|status| status.code());
+        assert_eq!(exit, Some(code), "{log}");
+    }
 }
 
 fn children(pid: u32) -> Vec<u32> {
@@ -970,7 +1147,7 @@ fn a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_stat
     let line = hold.line_within(REAP + PROMPT);
     drop(lease);
     let gone = state(init).is_none_or(|state| state == b'Z');
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         held,
         "premise: the namespace's init {init} outlives the group's SIGKILL"
@@ -1068,7 +1245,7 @@ fn a_wait_that_fails_behind_the_stop_keeps_the_deadline_of_the_sigkill() {
     let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
     let err = File::create(case.path("err")).expect("the log");
     let mut hold = Hold::started_with(&case, &words, false, err.into(), timed_polls_fail);
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     let began = Instant::now();
     hold.signal(libc::SIGTERM);
     let late = Duration::from_secs(20);
@@ -1076,7 +1253,7 @@ fn a_wait_that_fails_behind_the_stop_keeps_the_deadline_of_the_sigkill() {
     hold.stop();
     let line = hold.line_within((ESCALATE + PROMPT).saturating_sub(began.elapsed()));
     let took = began.elapsed();
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         log.contains("reach-measure: the wait for sh"),
         "premise: the wait fails behind the close of the stop end: {log}"
@@ -1118,7 +1295,7 @@ fn a_stop_during_a_launch_signals_the_child_through_its_descriptor_alone_until_t
     let runs = state(leader).is_some_and(|state| state != b'Z');
     let held = lease.breaking();
     drop(lease);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert_eq!(line.as_deref(), Some("125\n"), "{took:?}: {log}");
     assert!(
         runs && held,
@@ -1174,7 +1351,7 @@ fn a_byte_on_the_stop_end_names_the_signal_of_the_answer() {
         let lines = "echo $$ > \"$1\"; exec sleep 30";
         let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
         let mut hold = Hold::started(&case, &words, false, Stdio::null());
-        let child = case.written("pid");
+        let child = hold.handed(&case, "pid");
         hold.name(bytes);
         let line = hold.line_within(PROMPT);
         assert_eq!(line, Some(format!("{code}\n")), "{bytes:?}");
@@ -1296,13 +1473,144 @@ fn a_direct_child_that_the_start_returns_running_into_a_cut_reads_125() {
     let early = hold.answered_now();
     drop(lease);
     let line = hold.line_within(REAP + PROMPT);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(!early, "premise: the start held its child in execve: {log}");
     assert_eq!(line.as_deref(), Some("125\n"), "the child {child}: {log}");
     let gone = state(child).is_none_or(|state| state == b'Z');
     assert!(gone, "the child {child} outlives the cut");
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125), "{log}");
+}
+
+/// `cut` starts the tool with `--group` over a copy of `sleep` whose `execve` waits on a write
+/// lease, and returns the tool, the lease and the leader's process ID once the launch waits.
+/// The tool's filter answers each `kill` and each `getpgid` with `EPERM`: its SIGKILL of the
+/// group fails, and a scan of `/proc` for the group's members fails at its first `getpgid`.
+fn cut(case: &Case, err: Stdio, prepare: impl FnOnce(&mut Command)) -> (Hold, Lease, u32) {
+    let leased = case.path("leased");
+    fs::copy(program("sleep"), &leased).expect("a copy of sleep");
+    let lease = Lease::taken(&leased);
+    let words = ["--group", "3", "4", text(&leased), "30"];
+    let failing = [
+        (libc::SYS_kill, libc::EPERM),
+        (libc::SYS_getpgid, libc::EPERM),
+    ];
+    let hold = Hold::started_with(case, &words, false, err, |command| {
+        calls_fail(command, &failing);
+        prepare(command);
+    });
+    assert!(
+        within(PROMPT, || lease.breaking()),
+        "premise: the launch waits in execve on the lease"
+    );
+    let leader = only_child(hold.tool.id(), "the tool");
+    (hold, lease, leader)
+}
+
+/// The stop is a byte on the stop end, so the tool waits for that end's close behind its answer
+/// and the leader's record shows whether the tool reaped it. A scan behind the failed send
+/// would fail under the filter of `cut`, hold the answer to the drain's deadline and add a line.
+#[test]
+fn a_cut_launch_whose_group_sigkill_fails_reads_125() {
+    let case = Case::new();
+    let err = File::create(case.path("err")).expect("the log");
+    let (mut hold, lease, leader) = cut(&case, err.into(), |_| {});
+    hold.name(b"T");
+    let line = hold.line_within(PROMPT);
+    let record = state(leader);
+    let waits = hold.exit_within(Duration::ZERO).is_none();
+    drop(lease);
+    let log = case.logged();
+    assert_eq!(line.as_deref(), Some("125\n"), "{log}");
+    let failed = format!(
+        "reach-measure: the SIGKILL of the group of {} ({leader}) failed: ",
+        text(&case.path("leased"))
+    );
+    assert!(
+        log.starts_with(&failed) && log.contains("(os error 1)") && log.lines().count() == 1,
+        "the tool's one line names the group's SIGKILL that failed with EPERM, and no line of \
+         a scan follows it: {log}"
+    );
+    assert!(
+        waits,
+        "premise: the tool waits for the close of its stop end: {log}"
+    );
+    assert_eq!(
+        record, None,
+        "the tool answers with the leader {leader} unreaped: {log}"
+    );
+    hold.stop();
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(125), "{log}");
+}
+
+/// `limited` adds to `command` a hook that sets the soft file size limit to `length` bytes and
+/// SIGXFSZ to its default action, unblocked.
+fn limited(command: &mut Command, length: libc::rlim_t) {
+    // SAFETY: the hook runs in the forked child ahead of `exec` and calls `getrlimit`,
+    // `setrlimit`, `signal`, `sigemptyset`, `sigaddset` and `sigprocmask`, which are
+    // async-signal-safe, on storage of its own.
+    unsafe {
+        command.pre_exec(move || {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            limit.rlim_cur = length;
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGXFSZ);
+            if libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The tool's line on the failed SIGKILL of the group meets a standard error at its file size
+/// limit while SIGXFSZ has its default action, which ends a process whose writing thread
+/// leaves the signal unblocked. The tool's own record shows SIGXFSZ neither ignored nor blocked
+/// on its first thread, so the command starts with the signal as the tool inherited it.
+#[test]
+fn a_diagnostic_to_a_standard_error_at_its_file_size_limit_leaves_the_tool_s_125() {
+    own_proc();
+    let case = Case::new();
+    let log = case.path("err");
+    fs::write(&log, [b'x'; 4096]).expect("the file is written");
+    let err = fs::OpenOptions::new()
+        .append(true)
+        .open(&log)
+        .expect("the file opens");
+    let (mut hold, lease, leader) = cut(&case, err.into(), |command| limited(command, 4096));
+    let tool = hold.tool.id();
+    hold.name(b"T");
+    let line = hold.line_within(PROMPT);
+    let handles = catches(tool, libc::SIGTERM);
+    let ignored = masked(tool, "SigIgn:", libc::SIGXFSZ);
+    let blocked = masked(tool, "SigBlk:", libc::SIGXFSZ);
+    drop(lease);
+    assert_eq!(line.as_deref(), Some("125\n"), "the leader {leader}");
+    assert!(handles, "premise: the record of the tool {tool} is read");
+    assert!(
+        !ignored && !blocked,
+        "the tool ignores SIGXFSZ ({ignored}) or blocks it on its first thread ({blocked})"
+    );
+    let held = fs::metadata(&log).expect("the file stands").len();
+    assert_eq!(held, 4096, "the file took a byte past its limit");
+    hold.stop();
+    let status = hold.exit_within(PROMPT);
+    let code = status.and_then(|status| status.code());
+    assert_eq!(code, Some(125), "{status:?}");
 }
 
 #[test]
@@ -1314,7 +1622,7 @@ fn a_last_poll_of_the_grant_that_fails_starts_no_command_and_reads_125() {
     let err = File::create(case.path("err")).expect("the log");
     let mut hold = Hold::started_with(&case, &words, false, err.into(), polls_with_a_timeout_fail);
     let line = hold.line_within(PROMPT);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert_eq!(line.as_deref(), Some("125\n"), "{log}");
     assert!(
         !pid.exists(),
@@ -1335,7 +1643,7 @@ fn a_status_end_that_takes_no_line_feed_starts_no_command_and_ends_the_tool_with
     let mut hold = Hold::ungranted(&case, &words, false, err.into(), status_writes_fail);
     let closed = hold.hung_up_within(PROMPT);
     let read = hold.read_within(PROMPT, |_| false);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         closed,
         "the tool holds a status end that takes no byte: {log}"
@@ -1374,7 +1682,7 @@ fn a_stop_byte_behind_64_bytes_of_one_packet_names_the_signal_of_the_answer() {
     command.args([".", "reach-measure", "hold"]).args(words);
     let mut hold = Hold::through(&case, command, (false, Stdio::null()), packets(), |_| {});
     hold.grant();
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     let mut packet = vec![b'x'; 100];
     packet.push(b'I');
     hold.name(&packet);
@@ -1393,12 +1701,12 @@ fn a_direct_child_that_ends_by_its_own_sigkill_behind_a_failed_one_reads_the_sto
     let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
     let err = File::create(case.path("err")).expect("the log");
     let mut hold = Hold::started_with(&case, &words, false, err.into(), descriptor_signals_fail);
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     let began = Instant::now();
     hold.stop();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = began.elapsed();
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         log.contains("reach-measure: the SIGKILL of sh failed"),
         "premise: the tool's SIGKILL fails: {log}"
@@ -1586,7 +1894,7 @@ fn a_direct_child_that_the_tool_s_sigkill_ends_behind_its_execve_and_ahead_of_th
     let early = hold.answered_now();
     let resumed = starter.resumed();
     let answer = hold.line_within(REAP + PROMPT);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         ended && !early && resumed,
         "premise: the tool's SIGKILL ends the child {child} ahead of the start's return: \
@@ -1615,7 +1923,7 @@ fn a_child_that_a_tracer_holds_as_a_zombie_reads_125_at_the_reap_bound() {
     let line = hold.line_within(REAP + PROMPT);
     let took = began.elapsed();
     let released = traced.released();
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(released, "premise: the tracer reaps its tracee {child}");
     assert_eq!(line.as_deref(), Some("125\n"), "{took:?}: {log}");
     assert!(
@@ -1682,7 +1990,7 @@ fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_l
     );
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let gone = state(child).is_none_or(|state| state == b'Z');
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert_eq!(line.as_deref(), Some("0\n"), "{log}");
     assert!(gone, "the child {child} runs at the status line: {log}");
     hold.stop();
@@ -1703,14 +2011,14 @@ fn a_failed_wait_whose_state_reads_fail_still_sends_sigkill_at_the_tool_s_bound(
         calls_fail(command, &failing);
     });
     let written = within(PROMPT, || pid.exists());
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(written, "premise: the command starts: {log}");
-    let child = case.written("pid");
+    let child = hold.handed(&case, "pid");
     let began = Instant::now();
     hold.stop();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = began.elapsed();
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         log.contains("reach-measure: the wait for sh"),
         "premise: the wait on the process descriptor fails: {log}"
@@ -1747,35 +2055,158 @@ fn unshared(words: &[&str]) -> bool {
     false
 }
 
+/// `shows` returns whether `table` holds exactly one mount-table row whose source is `source`,
+/// and that row is a `proc` mount at `/proc` with one of `options` among its super options.
+fn shows(table: &str, source: &str, options: &[&str]) -> bool {
+    let mut rows = table.lines().filter_map(|line| {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let at = 6 + fields.iter().skip(6).position(|field| *field == "-")?;
+        let row = (*fields.get(4)?, *fields.get(at + 1)?, *fields.get(at + 3)?);
+        (fields.get(at + 2) == Some(&source)).then_some(row)
+    });
+    let Some((point, kind, shown)) = rows.next() else {
+        return false;
+    };
+    rows.next().is_none()
+        && point == "/proc"
+        && kind == "proc"
+        && shown.split(',').any(|option| options.contains(&option))
+}
+
 #[test]
-fn a_group_drain_under_a_procfs_that_hides_processes_reads_125() {
-    let spaces = ["--user", "--map-root-user", "--mount", "--pid", "--fork"];
-    let mounted = "mount -t proc -o hidepid=invisible proc /proc && exec \"$0\" \"$@\"";
-    let mut probe = spaces.to_vec();
-    probe.extend(["sh", "-c", mounted, "true"]);
-    if !unshared(&probe) {
-        return;
+fn a_mount_case_reads_its_option_on_the_row_of_its_own_mount_alone() {
+    let inherited = "281 259 0:24 / /proc rw,nosuid - proc proc rw,hidepid=noaccess";
+    let own = |point: &str, kind: &str, options: &str| {
+        format!("671 281 0:54 / {point} rw,relatime - {kind} reach-hold-own {options}")
+    };
+    let shared = "671 281 0:54 / /proc rw shared:13 master:2 - proc reach-hold-own rw,hidepid=1";
+    let legs = [
+        (
+            vec![inherited.to_owned(), own("/proc", "proc", "rw")],
+            false,
+        ),
+        (vec![inherited.to_owned()], false),
+        (
+            vec![
+                inherited.to_owned(),
+                own("/proc", "proc", "rw,hidepid=noaccess"),
+            ],
+            true,
+        ),
+        (vec![own("/proc", "proc", "rw,hidepid=1")], true),
+        (vec![shared.to_owned()], true),
+        (vec![own("/proc", "proc", "rw,hidepid=10")], false),
+        (vec![own("/mnt", "proc", "rw,hidepid=1")], false),
+        (vec![own("/proc", "tmpfs", "rw,hidepid=1")], false),
+        (
+            vec![
+                own("/proc", "proc", "rw,hidepid=1"),
+                own("/proc", "proc", "rw"),
+            ],
+            false,
+        ),
+    ];
+    for (rows, shown) in legs {
+        let table = rows.join("\n") + "\n";
+        let read = shows(&table, "reach-hold-own", &["hidepid=noaccess", "hidepid=1"]);
+        assert_eq!(read, shown, "{table}");
+    }
+}
+
+const SPACES: [&str; 5] = ["--user", "--map-root-user", "--mount", "--pid", "--fork"];
+
+/// `spaced` probes whether `unshare` can run `true` with [`SPACES`].
+fn spaced() -> bool {
+    let mut probe = SPACES.to_vec();
+    probe.push("true");
+    unshared(&probe)
+}
+
+/// A mount that fails, and a row of the case's own mount that shows none of `shown`, fail the
+/// case.
+fn drained_under(
+    option: &str,
+    shown: &[&str],
+) -> Option<(Option<String>, Duration, String, Option<i32>)> {
+    if !spaced() {
+        return None;
     }
     let case = Case::new();
+    let source = case.0.file_name().and_then(|name| name.to_str());
+    let source = source.expect("the name of the scratch directory is UTF-8");
+    let mounted = format!(
+        "mount -t proc -o {option} {source} /proc && grep ' /proc ' /proc/self/mountinfo >&2 && \
+         exec \"$0\" \"$@\""
+    );
     let mut command = Command::new("unshare");
-    command.args(spaces).args(["sh", "-c", mounted, BINARY]);
-    command.args([".", "reach-measure", "hold", "--group", "3", "4", "true"]);
+    command.args(SPACES).args(["sh", "-c", &mounted, BINARY]);
+    command.args([".", "reach-measure", "hold", "--group", "3", "4"]);
+    command.args(["sh", "-c", "exit 3"]);
     let err = File::create(case.path("err")).expect("the log");
     let mut hold = Hold::through(&case, command, (false, err.into()), pipe(), |_| {});
-    hold.grant();
+    let tick = hold.read_within(PROMPT, |bytes| !bytes.is_empty());
+    assert_eq!(
+        tick.as_deref(),
+        Some(&b"\n"[..]),
+        "premise: the fixture mounts a procfs with {option} and the tool writes its first line \
+         feed: {}",
+        case.logged()
+    );
     let began = Instant::now();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = began.elapsed();
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    hold.stop();
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    let log = case.logged();
+    assert!(
+        shows(&log, source, shown),
+        "premise: the row of the case's own mount {source} at `/proc` shows one of {shown:?}: {log}"
+    );
+    Some((line, took, log, code))
+}
+
+#[test]
+fn a_mount_case_whose_mount_fails_fails_where_unshare_makes_its_namespaces() {
+    if !spaced() {
+        return;
+    }
+    let drained = std::panic::catch_unwind(|| drained_under("hidepid=none-such", &[]).is_some());
+    let ended = match drained {
+        Ok(true) => "a drain".to_owned(),
+        Ok(false) => "no drain and no failure".to_owned(),
+        Err(panic) => panic
+            .downcast::<String>()
+            .map_or_else(|_| "a panic with no text".to_owned(), |text| *text),
+    };
+    assert!(
+        ended.contains("premise: the fixture mounts a procfs with hidepid=none-such"),
+        "a fixture whose mount fails ends its case with {ended}"
+    );
+}
+
+#[test]
+fn a_group_drain_under_a_procfs_that_hides_processes_reads_125() {
+    let shown = ["hidepid=invisible"];
+    let Some((line, took, log, code)) = drained_under("hidepid=invisible", &shown) else {
+        return;
+    };
     assert_eq!(line.as_deref(), Some("125\n"), "{took:?}: {log}");
-    assert!(log.contains("hidepid=invisible"), "{log}");
+    assert!(log.contains("mounted with hidepid=invisible"), "{log}");
     assert!(
         took >= ESCALATE - LOOK,
         "the drain ended {took:?} after the leader's end"
     );
-    hold.stop();
-    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125), "{log}");
+}
+
+#[test]
+fn a_group_drain_under_a_noaccess_procfs_reads_the_command_s_status() {
+    let shown = ["hidepid=noaccess", "hidepid=1"];
+    let Some((line, took, log, code)) = drained_under("hidepid=1", &shown) else {
+        return;
+    };
+    assert_eq!(line.as_deref(), Some("3\n"), "{took:?}: {log}");
+    assert_eq!(code, Some(3), "{log}");
 }
 
 #[test]
@@ -1844,7 +2275,7 @@ fn a_cut_launch_keeps_one_deadline_from_its_first_sigkill_through_the_drain() {
     let took = began.elapsed();
     holder.signal(libc::SIGCONT);
     drop(lease);
-    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    let log = case.logged();
     assert!(
         killed && released,
         "premise: the tracer holds the leader's end: {log}"

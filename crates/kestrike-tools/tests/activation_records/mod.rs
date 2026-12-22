@@ -84,12 +84,12 @@ fn swapped(text: &str, swaps: &[Swap]) -> String {
 }
 
 /// A scratch repository and the commit of each runbook text it holds at [`PATH`].
-struct Scratch {
+struct Runbooks {
     repo: Repo,
     commits: HashMap<String, String>,
 }
 
-impl Scratch {
+impl Runbooks {
     fn new(name: &str) -> Self {
         Self {
             repo: Repo::new(name),
@@ -271,7 +271,7 @@ const TABLE: [Row; 28] = [
 
 #[test]
 fn each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer() {
-    let mut scratch = Scratch::new("activation-records-table");
+    let mut scratch = Runbooks::new("activation-records-table");
     for row in &TABLE {
         let runbook = swapped(RUNBOOK, row.runbook);
         let record = match row.edits {
@@ -304,7 +304,7 @@ fn each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_sign
 /// member stands under another key.
 #[test]
 fn a_record_an_agent_signed_is_refused_by_the_signers_name() {
-    let mut scratch = Scratch::new("activation-records-agent");
+    let mut scratch = Runbooks::new("activation-records-agent");
     let persons = swapped(RUNBOOK, &PERSONS);
     let signed = passed(scratch.checked(&persons, &edited(FULL, BOTH), &[]));
     assert_eq!(signed, "two-person\n");
@@ -374,7 +374,7 @@ fn without(text: &str, index: usize) -> String {
 /// by each step ahead.
 #[test]
 fn a_record_with_a_step_ahead_absent_is_refused_by_that_step_under_the_strict_check() {
-    let mut scratch = Scratch::new("activation-records-absent");
+    let mut scratch = Runbooks::new("activation-records-absent");
     let planted = edited(FULL, &[(&["steps", "6"], None)]);
     let refusal = refused(scratch.checked(RUNBOOK, &planted, &[]));
     let line = "step 7 is absent, and the strict check takes each step ahead of step 9 closed";
@@ -422,7 +422,7 @@ fn a_record_with_a_step_ahead_absent_is_refused_by_that_step_under_the_strict_ch
 /// written ends with status 120.
 #[test]
 fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
-    let scratch = Scratch::new("activation-records-unread");
+    let scratch = Runbooks::new("activation-records-unread");
     let bare = scratch.repo.git(&["rev-parse", "HEAD"]);
     let bytes = scratch.repo.commit(&[(PATH, &b"\xff"[..])]);
     let large = scratch.repo.commit(&[(PATH, " ".repeat((1 << 22) + 1))]);
@@ -572,7 +572,7 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
 /// though Git by itself hands over the replacement, whose Action item names two persons.
 #[test]
 fn a_replace_ref_changes_no_reading_of_the_stored_runbook() {
-    let mut scratch = Scratch::new("activation-records-replace");
+    let mut scratch = Runbooks::new("activation-records-replace");
     let persons = swapped(RUNBOOK, &PERSONS);
     let other = scratch.repo.commit(&[(PATH, persons.as_str())]);
     let replacement = scratch.repo.git(&["rev-parse", &format!("{other}:{PATH}")]);
@@ -592,7 +592,7 @@ fn a_replace_ref_changes_no_reading_of_the_stored_runbook() {
 /// left unread, and the clone's object store lacks the object behind the run as ahead of it.
 #[test]
 fn a_partial_clone_that_lacks_the_runbooks_object_is_left_unread_and_fetches_nothing() {
-    let scratch = Scratch::new("activation-records-partial-clone");
+    let scratch = Runbooks::new("activation-records-partial-clone");
     let commit = scratch.repo.commit(&[(PATH, RUNBOOK)]);
     let blob = scratch
         .repo
@@ -738,7 +738,7 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_sig
     }
     assert_eq!(runbook.slots, slots);
 
-    let mut scratch = Scratch::new("activation-records-checkout");
+    let mut scratch = Runbooks::new("activation-records-checkout");
     let full = record_of(&text, &[]);
     let unsigned = scratch.checked(&text, &full, &[]);
     assert_eq!(

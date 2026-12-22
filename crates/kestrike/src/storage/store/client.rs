@@ -465,11 +465,51 @@ mod sealed {
     impl Sealed for VolumeRecord {}
     impl Sealed for super::Census {}
     impl Sealed for super::Receipt {}
+
+    /// Only the client can construct `Loan`, which authorizes a store write to borrow a record's encoding through
+    /// [`super::Tracked::lend`] and return it through [`super::Tracked::restore`].
+    pub struct Loan(pub(super) ());
 }
 
 /// A record kind the client reads and writes: the key it must name, its codec at the store boundary and the
 /// watermark entry its results check. This module implements it for the shard record, the coverage page, the
 /// volume record, the standby census and the replacement receipt, and no other.
+///
+/// [`Tracked::lend`] and [`Tracked::restore`] take a loan that only the client constructs:
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::{Key, Tracked};
+/// fn take(census: &mut Census, key: &Key) -> Vec<u8> {
+///     Tracked::lend(census, key, Default::default()).unwrap()
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::Tracked;
+/// fn put(census: &mut Census) {
+///     Tracked::restore(census, Vec::new(), Default::default())
+/// }
+/// ```
+///
+/// Both methods require the loan as their last argument:
+///
+/// ```compile_fail,E0061
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::{Key, Tracked};
+/// fn take(census: &mut Census, key: &Key) -> Vec<u8> {
+///     Tracked::lend(census, key).unwrap()
+/// }
+/// ```
+///
+/// ```compile_fail,E0061
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::Tracked;
+/// fn put(census: &mut Census) {
+///     Tracked::restore(census, Vec::new())
+/// }
+/// ```
 pub trait Tracked: Record + sealed::Sealed {
     fn names(&self, key: &Key) -> bool;
 
@@ -490,12 +530,12 @@ pub trait Tracked: Record + sealed::Sealed {
 
     /// LENT-ENCODING: the bytes [`Tracked::encoded`] returns, for one store write. A record kind that holds its
     /// encoding lends those bytes for one store write; [`Tracked::restore`] returns them to the record.
-    fn lend(&mut self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    fn lend(&mut self, key: &Key, _loan: sealed::Loan) -> Result<Vec<u8>, CodecError> {
         self.encoded(key)
     }
 
     /// Takes back the bytes [`Tracked::lend`] handed over.
-    fn restore(&mut self, _bytes: Vec<u8>) {}
+    fn restore(&mut self, _bytes: Vec<u8>, _loan: sealed::Loan) {}
 
     /// The store instance the value names; a record kind that names none returns `None`.
     fn namespace(&self) -> Option<Namespace> {
@@ -643,7 +683,7 @@ impl Tracked for Census {
         *key == Key::Standbys(self.zone())
     }
 
-    fn lend(&mut self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    fn lend(&mut self, key: &Key, _loan: sealed::Loan) -> Result<Vec<u8>, CodecError> {
         let named = self.names(key);
         let bytes = Census::lend(self)?;
         if named {
@@ -653,7 +693,7 @@ impl Tracked for Census {
         Err(CodecError::Field)
     }
 
-    fn restore(&mut self, bytes: Vec<u8>) {
+    fn restore(&mut self, bytes: Vec<u8>, _loan: sealed::Loan) {
         Census::restore(self, bytes);
     }
 
@@ -676,7 +716,7 @@ impl Tracked for Receipt {
 /// write. Whenever a call returns while the client is not withdrawn, the watermark it checks results against equals
 /// the one its log holds.
 ///
-/// Callers outside the crate flip generations through the gated `Reconciler::flip` and `Reconciler::flip_for`
+/// Callers outside the crate flip generations through the gated `Reconciler::flip_to` and `Reconciler::flip_for`
 /// methods. `Client::flip`, `Client::retire` and `Client::supersede` are crate-private:
 ///
 /// ```compile_fail,E0624
@@ -722,7 +762,7 @@ pub struct Client<S, L> {
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
     tally: Tally,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     single_reach_creates: bool,
     /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
     volumes: VolumeMemo,
@@ -731,8 +771,14 @@ pub struct Client<S, L> {
 impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// A client over `store` whose results are checked against the watermark `log` holds. A host records
     /// [`Watermark::default`] to its log before its first open, and only then. The client takes the watermark from
-    /// [`WatermarkLog::reload`], which makes it durable before the client issues a request, so a record whose
-    /// directory sync was unconfirmed, or a raise whose sync did not return, is durable.
+    /// [`WatermarkLog::reload`], which makes the watermark it returns durable before the client issues a
+    /// request: behind a record whose directory sync was unconfirmed, or a raise whose sync did not return,
+    /// each mark the reload read is durable at the value it read, its value before or after that write. The
+    /// open promises nothing of the interrupted record or raise itself. A sync that reported a
+    /// failed writeback stands outside that, as [`WatermarkLog::reload`] states: behind one, an open that
+    /// succeeds is no proof that the log's bytes and its directory entry reached the device, and a caller that
+    /// saw the failure does not take the next open's success for a repair. The failure is held by the process
+    /// that saw it alone: no opener carries it across a restart.
     ///
     /// # Errors
     ///
@@ -745,20 +791,20 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             mark,
             alarm: Alarm::Clear,
             tally: Tally::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "measure"))]
             single_reach_creates: false,
             volumes: VolumeMemo::default(),
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn admit_single_reach_creates(&mut self) {
         self.single_reach_creates = true;
     }
 
     fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
         match value.creation(key) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "measure"))]
             Err(CodecError::Version) if self.single_reach_creates => value.encoded(key),
             created => created,
         }
@@ -1056,17 +1102,19 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         mut next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.namespaced(&next)?;
-        let value = next.lend(&read.key).map_err(StoreError::Codec)?;
+        let value = next
+            .lend(&read.key, sealed::Loan(()))
+            .map_err(StoreError::Codec)?;
         let expect = read.version;
         let write = Write::Exact { expect, value };
         let submitted = self.submit(&read.key, &write);
         let (Write::Create(value) | Write::Exact { value, .. }) = write;
-        next.restore(value);
+        next.restore(value, sealed::Loan(()));
         self.adopt(read.key, submitted?, next)
     }
 
     /// Flips the shard of `read` to its spare: writes [`flipped`]'s record by an exact-version compare-and-swap on
-    /// `read`'s version. The caller must first make the spare, hold and receipt checks that `Reconciler::flip` and
+    /// `read`'s version. The caller must first make the spare, hold and receipt checks that `Reconciler::flip_to` and
     /// `Reconciler::flip_for` make under their gates.
     ///
     /// # Errors

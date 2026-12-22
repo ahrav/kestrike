@@ -1,5 +1,6 @@
 //! [`bring_up`] takes the [`Tenure`] that [`recover`](super::recover::recover) returned to a `Live` owner endpoint
-//! over that tenure's volume. [`serve`] polls that owner until one [`Exit`] ends its tenure and tears it down, and
+//! over that tenure's volume. [`serve`] polls that owner until one [`Exit`] ends its tenure and tears it down,
+//! [`turn`] is one serving turn of that loop, for a caller that steps its owners itself, and
 //! [`wait`] holds a process with no tenure, rereading its role once per view period.
 //!
 //! Invariants:
@@ -27,7 +28,13 @@
 //!   [`fall_back`](super::fallback::fall_back). Otherwise, [`bring_up`] attempts [`hand_over`] to the incarnation's
 //!   status cell before returning.
 //!   A hand-over that failed on every try comes back
-//!   in [`Unbrought::unpublished`]. Every other end of a bring-up publishes nothing.
+//!   in [`Unbrought::unpublished`].
+//! - EARLY-END: two more ends of a bring-up hand a final status over to the incarnation's status cell, with the
+//!   report entry of what the incarnation observed, as `recover` states them: a setup fault, which [`bring_up`]
+//!   hands over where its setup returns (`setup_fault_status`), and a hold short of `Live`
+//!   over a root of an unsupported version, which `ended_short` hands over (`unsupported_status`). A hand-over
+//!   that failed on every try comes back in [`Unbrought::unpublished`]. Every other end of a bring-up publishes
+//!   nothing.
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
 //!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
 //!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
@@ -55,13 +62,17 @@
 //!   client's watermark records it in the client's host-local log.
 
 use std::fmt::Write as _;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::cause;
 use super::exit::{Exit, Rerun};
 use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
-use super::recover::{Role, Tenure, hand_over, held_load_status, survey};
+use super::recover::{
+    Role, Tenure, hand_over, held_load_status, setup_fault_status, survey, unsupported_status,
+};
 use super::renewal::Renewal;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
@@ -144,11 +155,18 @@ pub enum Custody<'s, 'a, 'm, P: Platform, D: Disk, T> {
 pub struct Unbrought<'s, 'a, 'm, P: Platform, D: Disk, T> {
     pub exit: Exit,
     pub custody: Custody<'s, 'a, 'm, P, D, T>,
-    /// A final status of HELD-LOAD that awaits its hand-over by the supervisor that receives the incarnation's end,
-    /// before the volume's next incarnation starts (STARTING-ORDER in [`super`]): the status whose hand-over failed
-    /// on every try, or the status [`fall_back`](super::fallback::fall_back) released after a clear that did not
-    /// commit.
+    /// A final status of HELD-LOAD or of EARLY-END that awaits its hand-over by the supervisor that receives the
+    /// incarnation's end, before the volume's next incarnation starts (STARTING-ORDER in [`super`]): the status
+    /// whose hand-over failed on every try, or the status [`fall_back`](super::fallback::fall_back) released after
+    /// a clear that did not commit.
     pub unpublished: Option<Box<Status>>,
+    /// The typed cause of a refused [`Volume::attach`]: its `AttachError`, as [`OpenReason::Attach`]. It stays
+    /// where the unused authority unwound as it dropped behind that refusal, beside the exit [`Rerun::Unwound`].
+    /// `None` for every other end, but a start-up refused ahead of the attach whose unused authority unwound as
+    /// it dropped:
+    /// it keeps the fault it ended with here, as [`cause::Cause::Exit`], beside its exit [`Rerun::Unwound`]. A refused facade issue, registration, owner start or coverage install reaches the result
+    /// as the text of its [`Exit::Fault`] alone, and an end short of `Live` is named by the exit and the custody.
+    pub cause: Option<cause::Cause>,
     /// The final status [`bring_up`] retains under a verdict of [`Verdict::Drop`] until
     /// [`fall_back`](super::fallback::fall_back) settles it.
     withheld: Option<Box<Status>>,
@@ -170,8 +188,8 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Unbrought<'_, 'a, '_, P, D, T> 
     }
 }
 
-/// Where [`bring_up`] hands over the final status of a bring-up held on a refused warm load (HELD-LOAD), and what
-/// that status names beside the load.
+/// Where [`bring_up`] hands over the final status of a bring-up held on a refused warm load (HELD-LOAD) or of an
+/// end of EARLY-END, and what that status names beside what its end observed.
 pub struct Handover<'w> {
     /// The holder of the tenure's volume, which the status and its entry name.
     pub holder: Holder,
@@ -183,8 +201,8 @@ pub struct Handover<'w> {
     pub status: &'w StatusCell,
     /// The volume's recovery status as [`recover`](super::recover::recover) or
     /// [`stand_by`](super::recover::stand_by) left it for the sequence that acquired the tenure
-    /// (STATUS-FOLLOWS-SEQUENCE). The final entry's recovery part is what it reads at the bring-up's last reading
-    /// of its turn clock.
+    /// (STATUS-FOLLOWS-SEQUENCE). A final entry's recovery part is what it reads at the bring-up's last reading
+    /// of its turn clock; a setup fault's entry, which no reading dates, carries none.
     pub recovery: RecoveryStatus,
     /// The tries [`hand_over`] takes.
     pub tries: u32,
@@ -196,7 +214,16 @@ pub struct Handover<'w> {
     /// ```
     ///
     /// Before hand-over, on its own thread, [`bring_up`] offers the entire record to `sink` in a single `write` call,
-    /// so a short write emits only a prefix of the record. The caller supplies a nonblocking sink.
+    /// so a short write emits only a prefix of the record. The caller supplies a sink that never blocks, in its
+    /// call and in the drop of what it answers. [`bring_up`] drops that answer on its own thread with the owner in
+    /// custody, inside an unwind boundary that drops the payload of an unwind it catches there too, and it ends
+    /// no wait of the call or of either drop. A sink that reaches a descriptor of the process also needs
+    /// `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored for the process, or blocked on each thread that writes to it and
+    /// left blocked for the thread's life. The default action of `SIGXFSZ` and of `SIGPIPE` ends the process with
+    /// its custody held, and an unblock delivers the signal a refused write left pending. `SIGTTOU` answers a
+    /// background job's write to its controlling terminal while the terminal's `TOSTOP` is set, unless the job's
+    /// process group is orphaned, and its default action stops the whole process, the owner's thread with the
+    /// thread that wrote, until it is continued.
     pub sink: &'w mut dyn std::io::Write,
 }
 
@@ -274,7 +301,9 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// `bring_up` returns [`Exit::Fault`] when the storage's facade is already issued, or when `HostGate::admit`,
 /// [`Volume::attach`], the facade, its registration, [`Owner::start`] or [`Owner::install_coverage`] refuses. A
 /// refused shape, a refused attach and an issued facade return the driver and leave the storage's facade and
-/// attach untouched.
+/// attach untouched; a refused attach also returns its `AttachError` in [`Unbrought::cause`], beside a fault text
+/// that keeps the error's `Debug` form, and keeps that cause where its unused authority unwinds as it drops and
+/// the exit reads [`Rerun::Unwound`].
 ///
 /// When the bootstrap or the replay ends short of `Live`:
 /// - a withdrawal that requested the flip parks as [`Exit::Retire`] at its target;
@@ -285,8 +314,15 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// - every other end is [`Exit::Held`] at that tenure.
 ///
 /// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
-/// [`Owner::start`] take the driver by value and run outside that boundary. [`Unbrought::unpublished`] holds the
-/// HELD-LOAD status if all `held.tries` hand-over attempts fail. A bring-up that ends [`Exit::Held`] on a warm load
+/// [`Owner::start`] take the driver by value and run outside that boundary. The start-up contains the drop of
+/// the tenure's unused authority, with its serving clock, until the volume's attach takes it, as `start_up`
+/// states, and the attach and the owner's start contain that drop on the paths `start_up` names for them;
+/// LENT-DROPS in [`super`] lists those paths among the drops the host contains, and every other value the caller
+/// lends here (the driver, the transport, the clock inside a volume on its other paths) drops without unwinding.
+/// [`Unbrought::unpublished`] holds the
+/// final status of HELD-LOAD or of EARLY-END if all `held.tries` hand-over attempts fail: a setup fault hands its
+/// status over ahead of the first turn, and a hold over a root of an unsupported version behind the last one. A
+/// bring-up that ends [`Exit::Held`] on a warm load
 /// refused with cause [`LoadCause::Clock`] calls `held.sink.write` once with `clock_line` before the hand-over
 /// when the owner's recovery report holds the load's `ClockReason`, and discards the call's result.
 #[expect(clippy::too_many_arguments)]
@@ -305,14 +341,25 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
-    let mut owner = start_up(
+    let started = start_up(
         gate,
         tenure,
         attachment,
         endpoint,
         budget,
         records.as_deref_mut(),
-    )?;
+    );
+    let mut owner = match started {
+        Ok(owner) => owner,
+        // A setup fault hands its final status over here, ahead of its caller's fallback and release (EARLY-END).
+        Err(mut refused) => {
+            let key = (&held.holder, held.shard, held.run);
+            let last = setup_fault_status(key, &refused.exit);
+            refused.unpublished =
+                last.and_then(|status| hand_over(held.status, status, held.tries).err());
+            return Err(refused);
+        }
+    };
     // The last reading of the turn clock, which dates the recovery part of a final status.
     let mut at = 0;
     let ended = contain(|| {
@@ -334,10 +381,39 @@ where
         Ok(Some(exit)) => exit,
         Err(_) => Exit::Rerun(Rerun::Unwound),
     };
+    Err(ended_short(owner, exit, held, at))
+}
+
+/// `ended_short` prepares a rise that stopped short of `Live` for its one cold fallback
+/// ([`fall_back`](super::fallback::fall_back)). It takes the fallback's verdict from the owner first
+/// (DECIDE-BEFORE-HAND-OVER). For a held load it then builds the final status, dated at `at`, the rise's last
+/// reading of its turn clock. Under a verdict of [`Verdict::Drop`] it retains that status for the fallback;
+/// otherwise it calls [`hand_over`] on `held.status` and stores any status that [`hand_over`] returns in
+/// [`Unbrought::unpublished`] (HELD-LOAD). A hold with no refused load over a root of an unsupported version
+/// builds its final status at `at` and hands it over the same way, under the phase the duties' publication
+/// states for the owner's authority state (EARLY-END); the fallback's verdict drops no checkpoint behind such a
+/// root. If the verdict unwinds, `ended_short` returns
+/// `Exit::Rerun(Rerun::Unwound)` in [`Unbrought::exit`] before building the final status.
+///
+/// [`bring_up`] calls `ended_short` after its loop. A caller that drives [`turn_up`] directly calls `ended_short`
+/// once per short rise: after the [`turn_up`] that returned [`Rising::Short`], with that exit, or after a turn
+/// that unwound, with [`Rerun::Unwound`]. The caller calls `ended_short` before any further poll of `owner`.
+pub(crate) fn ended_short<'s, 'a, 'm, P, D, T>(
+    owner: Owner<'s, 'a, 'm, P, D, T>,
+    exit: Exit,
+    held: Handover<'_>,
+    at: u64,
+) -> Box<Unbrought<'s, 'a, 'm, P, D, T>>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
     let mut unbrought = Unbrought {
         exit,
         custody: Custody::Owner(Box::new(owner)),
         unpublished: None,
+        cause: None,
         withheld: None,
         verdict: None,
     };
@@ -347,7 +423,7 @@ where
             Ok(decided) => unbrought.verdict = decided,
             Err(_) => {
                 unbrought.exit = Exit::Rerun(Rerun::Unwound);
-                return Err(Box::new(unbrought));
+                return Box::new(unbrought);
             }
         }
     }
@@ -362,19 +438,23 @@ where
         // result inside `contain` keeps a panic from an error's destructor in the same scope as a panic from `write`.
         let _ = contain(|| drop(held.sink.write(line.as_bytes())));
     }
-    let last = held_load_status(
-        (&held.holder, held.shard, held.run),
-        (&unbrought.exit, load),
-        held.recovery,
-        at,
-    );
+    let key = (&held.holder, held.shard, held.run);
+    let last = held_load_status(key, (&unbrought.exit, load), held.recovery, at).or_else(|| {
+        // Where no held load's status is built, the owner in custody of a hold states its authority and its
+        // root's outcome (EARLY-END). An exit that is no hold reads nothing of the owner here.
+        let (true, Custody::Owner(owner)) = (held_exit, &unbrought.custody) else {
+            return None;
+        };
+        let risen = (owner.authority_state(), owner.volume_metadata_outcome());
+        unsupported_status(key, &unbrought.exit, risen, held.recovery, at)
+    });
     if falls_back {
         unbrought.withheld = last.map(Box::new);
     } else {
         unbrought.unpublished =
             last.and_then(|status| hand_over(held.status, status, held.tries).err());
     }
-    Err(Box::new(unbrought))
+    Box::new(unbrought)
 }
 
 /// Where one [`turn_up`] left a bring-up.
@@ -626,7 +706,21 @@ pub const SINGLE_REACH_FOREIGN: &str =
 ///
 /// # Errors
 ///
-/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. [`Exit::Held`]
+/// [`Exit::Fault`] with the custody that holds the driver, as [`bring_up`] states for its setup steps. A start-up
+/// refused ahead of the attach, for a facade already issued or a refused attach shape, or by the attach ahead of
+/// its claim of the storage, drops the tenure's unused authority inside an unwind boundary behind that end: a
+/// drop that unwinds there ends [`Rerun::Unwound`] with the same custody and, as the cause
+/// ([`Unbrought::cause`]), the attach's typed error or else the fault. An unwind of the driver's code inside the
+/// attach shape's check, or of the driver's or the clock's code inside the attach ahead of its claim, is no
+/// refusal: it leaves the start-up with its own payload, behind the drop of the tenure's unused authority inside
+/// an unwind boundary, and past the driver, in this frame or in the attach's, and the transport and the nonce
+/// fill in this frame, which LENT-DROPS in [`super`] holds to a drop that does not unwind. Behind its claim the
+/// attach drops the authority itself, inside a boundary of its own, where its command table's build refuses or
+/// unwinds, and a drop that unwinds there changes neither end ([`Volume::attach_lent`]). An unwind of the
+/// transport's ring read or of the nonce fill inside the owner's start leaves the start-up with its own payload
+/// behind the drop of the bundle, with the volume that took the authority, inside a boundary of that start
+/// ([`Owner::start`]). On every other path the serving clock drops inside its volume's authority, under the same
+/// rule. [`Exit::Held`]
 /// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
 /// `None` or the tenure's enrollment supplies no read that names the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
@@ -698,29 +792,60 @@ where
             exit: Exit::Fault(text),
             custody,
             unpublished: None,
+            cause: None,
             withheld: None,
             verdict: None,
         })
     };
     if storage.is_issued() {
-        return Err(fault(
+        let refused = fault(
             "storage: the facade is already issued".to_owned(),
             Custody::Driver { disk, transport },
-        ));
+        );
+        return Err(unattached((authority, fencing, enrolled, named), refused));
     }
-    if let Err(refused) = gate.admit(storage, arena, &disk, depth) {
-        return Err(fault(
+    // The shape check reads the driver, whose code may unwind through it. The authority would then drop in this
+    // frame as that unwind passes it, with the serving clock it holds, where a drop that unwinds is a second
+    // panic and aborts the process. So the unwind is caught with its payload kept, what the tenure held beside
+    // its driver drops once inside an unwind boundary, and the same payload resumes: an unwind of the check is
+    // no refusal of the shape.
+    let admitted = match catch_unwind(AssertUnwindSafe(|| {
+        gate.admit(storage, arena, &disk, depth)
+    })) {
+        Ok(admitted) => admitted,
+        Err(payload) => {
+            let _ = contain(move || drop((authority, fencing, enrolled, named)));
+            resume_unwind(payload)
+        }
+    };
+    if let Err(refused) = admitted {
+        let refused = fault(
             format!("attach shape: {refused:?}"),
             Custody::Driver { disk, transport },
-        ));
+        );
+        return Err(unattached((authority, fencing, enrolled, named), refused));
     }
-    let volume = match Volume::attach(storage, arena, disk, clock, authority, depth, tick, budget) {
-        Ok(volume) => volume,
-        Err((error, disk)) => {
-            return Err(fault(
+    // The attach reads the driver and the clock too, ahead of its claim of the storage, and takes the authority
+    // out of `lent` only at that claim. A refusal ahead of it and an unwind ahead of it therefore both leave the
+    // authority here: the refusal ends through `unattached` with its typed cause, and the unwind is caught as the
+    // shape check's is. Behind the claim the attach disposes of the authority itself.
+    let mut lent = Some(authority);
+    let attached = catch_unwind(AssertUnwindSafe(|| {
+        Volume::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
+    }));
+    let volume = match attached {
+        Ok(Ok(volume)) => volume,
+        Ok(Err((error, disk))) => {
+            let mut refused = fault(
                 format!("volume attach: {error:?}"),
                 Custody::Driver { disk, transport },
-            ));
+            );
+            refused.cause = Some(cause::Cause::Open(OpenReason::Attach(error)));
+            return Err(unattached((lent, fencing, enrolled, named), refused));
+        }
+        Err(payload) => {
+            let _ = contain(move || drop((lent, fencing, enrolled, named)));
+            resume_unwind(payload)
         }
     };
     let issued = storage
@@ -779,12 +904,31 @@ where
             exit: Exit::Held { recovery },
             custody: Custody::Owner(Box::new(owner)),
             unpublished: None,
+            cause: None,
             withheld: None,
             verdict: None,
         }));
     }
     *owner.warm_read(&Keeper(())) = named;
     Ok(owner)
+}
+
+/// The end `refused` of a start-up that was refused ahead of the volume's attach or by it, behind the drop of
+/// `unused`, what the tenure held beside its driver: the authority with its serving clock, the fencing and the
+/// reads. No volume took the authority there, so it drops here, inside an unwind boundary, with the custody
+/// outside it: the driver reaches the caller's stop whatever that drop does (an incarnation ends through one
+/// exit). A drop that unwinds changes the end's exit to [`Rerun::Unwound`] and nothing else of it: the cause it
+/// carried stays, the attach's typed error of a refused attach, and an end that carried none keeps the fault it
+/// had as the refused open's cause.
+fn unattached<'s, 'a, 'm, P: Platform, D: Disk, T, U>(
+    unused: U,
+    mut refused: Box<Unbrought<'s, 'a, 'm, P, D, T>>,
+) -> Box<Unbrought<'s, 'a, 'm, P, D, T>> {
+    if contain(move || drop(unused)).is_err() {
+        let fault = std::mem::replace(&mut refused.exit, Exit::Rerun(Rerun::Unwound));
+        refused.cause.get_or_insert(cause::Cause::Exit(fault));
+    }
+    refused
 }
 
 /// What [`teardown`] returns: the shut-down owner's parts, or the owner and its blockers when [`Owner::shutdown`]
@@ -829,14 +973,23 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// a tenure by returning an exit or through `stop`, except that a planned transfer's duties close the owner in their withdrawal turn; while
 /// the submitted transfer is outstanding the loop polls the closed owner and reads `stop`, so the tenure ends at the
 /// first exit the duties or [`ended`] return, or [`Exit::Stopped`] at a stop request.
-/// `record` is written on the owner's thread too, so the caller passes a sink that never blocks, a bounded buffer
-/// or a handoff it drains on another thread; a sink that blocks stalls the polls, the stop read and the teardown
-/// for that write.
+/// `record` is written on the owner's thread too, so the caller passes a sink that never blocks, in its call and
+/// in the drop of what it answers, a bounded buffer or a handoff it drains on another thread; a sink that blocks
+/// stalls the polls, the stop read and the teardown for that write. `serve` drops the sink's answer on that
+/// thread, and the payload of an unwind of the call or of that drop where its boundary catches one: a drop that
+/// waits stalls them the same way, and `serve` ends no such wait. A sink that reaches a descriptor of the
+/// process also needs `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored for the process, or blocked on each thread that
+/// writes to it and left blocked for the thread's life. The default action of `SIGXFSZ` and of `SIGPIPE` ends
+/// the process with its custody held, and an unblock delivers the signal a refused write left pending.
+/// `SIGTTOU` answers a background job's write to its controlling terminal while the terminal's `TOSTOP` is set,
+/// unless the job's process group is orphaned, and its default action stops the whole process, the owner's
+/// thread with the thread that wrote, until it is continued.
 ///
 /// Once the recovery report's first-safe-hit span has closed, `serve` makes one attempt to write one
-/// [`recovery_line`] to `record`, on the turn that closed the span even when that turn's duties unwound. A write
-/// error is neither retried nor reported, so the sink may hold a partial line, and a tenure that ends before its
-/// first safe hit writes no line.
+/// [`recovery_line`] to `record`, on the turn that closed the span even when that turn's duties unwound. The
+/// attempt is one `write` call that carries the whole line with its line feed. A write
+/// error is neither retried nor reported, and a sink that takes a part of the line is offered the rest no second
+/// time, so the sink may hold a partial line; a tenure that ends before its first safe hit writes no line.
 pub fn serve<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     mut owner: Owner<'s, 'a, 'm, P, D, T>,
@@ -857,30 +1010,13 @@ where
     let turns = contain(|| {
         loop {
             let at = now();
-            owner.poll(at);
-            let duty = duties(&mut owner, at);
-            if !recorded {
-                record_line(&owner, &mut recorded, record);
-            }
-            if let Some(exit) = ended(&owner).or(duty) {
+            let line = (&mut recorded, &mut *record);
+            if let Some(exit) = turn(gate, &mut owner, stop, at, &mut duties, line) {
                 break exit;
-            }
-            if stop.load(Ordering::Acquire) {
-                break Exit::Stopped;
             }
         }
     });
-    let exit = turns.unwrap_or_else(|_| {
-        // The turn that unwound takes the reading a completed turn takes: the line of a span its poll closed,
-        // then the exits, whose first reading of a lost volume withdraws the storage's readiness.
-        let _ = contain(|| {
-            if !recorded {
-                record_line(&owner, &mut recorded, record);
-            }
-            ended(&owner)
-        });
-        Exit::Rerun(Rerun::Unwound)
-    });
+    let exit = turns.unwrap_or_else(|_| unwound(&owner, (&mut recorded, &mut *record)));
     match teardown(gate, owner, now, patience_us) {
         Ok(shutdown) => Served::Ended {
             exit,
@@ -890,19 +1026,97 @@ where
     }
 }
 
+/// One serving turn of `owner` at `at`, the body of [`serve`]'s loop. The turn polls the owner, runs `duties` on
+/// it, makes the tenure's one attempt at its [`recovery_line`] once the line exists, and returns the exit that ends
+/// the tenure, if any: the exit [`ended`] names for the owner's state, ahead of the exit `duties` returned, or
+/// [`Exit::Stopped`] when `stop` reads set. `recorded` is the tenure's: false at its first turn, and set by the turn
+/// that writes the line.
+///
+/// `owner` is a `Live` owner with its tenure's coverage installed, as [`bring_up`] returns it and as a rise
+/// stepped through `turn_up` leaves it: a serving turn advances no bring-up. A turn latches no exit: a later
+/// turn polls and runs the duties again and may return `None` or another exit, so the caller acts on the first
+/// exit and calls no turn behind it.
+///
+/// A caller that steps turns itself owes what [`serve`] owes for `at`, `duties` and `record`, contains a turn's
+/// unwind as `serve` does, and tears the owner down behind the first exit. It keeps that exit while a
+/// [`teardown`] hands the owner back with its blockers, as [`Served::Kept`] states: the process neither parks nor
+/// ends on the exit until a teardown returns the owner's parts. Behind a turn that unwound it calls
+/// [`unwound`], which makes the readings `serve` makes before its teardown and returns the tenure's exit.
+///
+/// The turn inlines into its caller, so the serving loop holds no call of it.
+#[inline(always)]
+#[must_use = "the exit ends the tenure: the caller acts on the first one and calls no turn behind it"]
+pub fn turn<'s, 'a, 'm, P, D, T>(
+    _gate: &HostGate,
+    owner: &mut Owner<'s, 'a, 'm, P, D, T>,
+    stop: &AtomicBool,
+    at: u64,
+    duties: &mut impl FnMut(&mut Owner<'s, 'a, 'm, P, D, T>, u64) -> Option<Exit>,
+    (recorded, record): (&mut bool, &mut (dyn std::io::Write + '_)),
+) -> Option<Exit>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    owner.poll(at);
+    let duty = duties(owner, at);
+    if !*recorded {
+        record_line(owner, recorded, record);
+    }
+    if let Some(exit) = ended(owner).or(duty) {
+        return Some(exit);
+    }
+    if stop.load(Ordering::Acquire) {
+        return Some(Exit::Stopped);
+    }
+    None
+}
+
+/// The readings behind a serving turn that unwound, and the exit that ends its tenure, [`Rerun::Unwound`]:
+/// [`serve`] calls this behind its unwind boundary, and a caller that steps [`turn`] itself calls it behind a
+/// turn whose unwind it contained, ahead of its teardown. The turn that unwound takes the readings a completed
+/// turn takes: the tenure's one attempt at its [`recovery_line`], for a span that turn's poll closed and no turn
+/// wrote, and then the volume's loss ([`Owner::lost`]), whose first reading of a lost volume withdraws the
+/// storage's readiness. The loss is read for a poisoned owner too, where [`ended`] returns ahead of it: a poll
+/// that unwound ahead of the volume's tick leaves a device that was lost since the turn before unread. Each
+/// reading has an unwind boundary of its own, so a sink that unwinds under the line keeps the loss's reading.
+/// `recorded` is the flag the tenure's turns took, so the line is attempted once for the tenure.
+#[must_use = "the exit ends the tenure whose turn unwound"]
+pub fn unwound<'a, P, D, T>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    (recorded, record): (&mut bool, &mut (dyn std::io::Write + '_)),
+) -> Exit
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    if !*recorded {
+        let _ = contain(|| record_line(owner, recorded, record));
+    }
+    // The loss reading, whatever ended the turn: [`ended`] returns for a poisoned owner ahead of it, and a poll
+    // that unwound ahead of the volume's tick poisons the owner with a lost device unread.
+    let _ = contain(|| owner.lost());
+    Exit::Rerun(Rerun::Unwound)
+}
+
 /// Writes `owner`'s [`recovery_line`] to `record` once the line exists. It sets `recorded` before the write, so a
-/// write that unwinds is still the tenure's one attempt. It inlines into the serving loop, where a turn before the
-/// first safe hit costs the one read [`recovery_line`] starts with.
+/// write that unwinds is still the tenure's one attempt, and offers the line in one `write` call, so a sink that
+/// answers `Interrupted` or takes a part of the line is offered it no second time. It inlines into the serving
+/// loop, where a turn before the first safe hit costs the one read [`recovery_line`] starts with.
 #[inline(always)]
 fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
     recorded: &mut bool,
     record: &mut dyn std::io::Write,
 ) {
-    if let Some(line) = recovery_line(owner) {
+    if let Some(mut line) = recovery_line(owner) {
         *recorded = true;
-        // The line is an operator record; a sink that refuses it changes no serving decision.
-        let _ = writeln!(record, "{line}");
+        line.push('\n');
+        // The line is an operator record; a sink that refuses it changes no serving decision. `writeln!` would
+        // go through `write_all`, which offers the line again for as long as the sink answers `Interrupted`.
+        let _ = record.write(line.as_bytes());
     }
 }
 
@@ -1124,15 +1338,17 @@ fn clock_line(
     )
 }
 
-/// Holds a process with no tenure while it parks in `waiting`: the role the records name for this host when the
-/// park begins, which is `Restart` after a tenure or an acknowledged bump or takeover of this host, `Fresh` after a
-/// fresh refusal before its bump, and `Retired` for a retired volume. Once per view period it calls `period`, which
+/// Holds a process with no tenure while it parks in `waiting`: the role its caller expects the records to name
+/// for this host behind the attempt that ended, which is `Restart` after a tenure or an acknowledged bump or
+/// takeover of this host, `Fresh` after a fresh refusal before its bump or with a bump of unknown reply, and
+/// `Retired` for a retired volume. Once per view period it calls `period`, which
 /// returns once the period passed, reads `stop`, and rereads its role with [`role`](super::recover::role). A read
 /// of `waiting` or of a retired role keeps the park. A restart or fresh role other than `waiting` ends it with
-/// [`Rerun::RoleChanged`], and so does every standby or unnamed role: the next incarnation's recovery returns
-/// [`Recovery::Waits`](super::recover::Recovery::Waits) and its caller runs
-/// [`stand_by`](super::recover::stand_by), which holds the work of those two roles. A set `stop` ends the park
-/// with [`Exit::Stopped`].
+/// [`Rerun::RoleChanged`], and so does every standby or unnamed role: the next incarnation's role read names
+/// that role, and [`stand_by`](super::recover::stand_by) holds the work of those two roles, inside the next
+/// incarnation for a standby role (`incarnation::standby`) and in its caller's hands for an unnamed one
+/// ([`Recovery::Waits`](super::recover::Recovery::Waits)). A set `stop` ends the park
+/// with [`Exit::Stopped`], and a role read that unwinds ends it with [`Rerun::Unwound`] ([`wait_with`]).
 ///
 /// If a role read fails and the client remains usable, the park waits until the next period to retry. A failed
 /// role read on a withdrawn client ends the park with [`Rerun::Records`], so the next incarnation reads the role
@@ -1145,14 +1361,34 @@ pub fn wait<S: Store, L: WatermarkLog>(
     stop: &AtomicBool,
     period: impl FnMut(),
 ) -> Exit {
-    let parked = |read: Surveyed, _: &mut Client<S, L>| match read {
-        Ok((Role::Standby { .. } | Role::Unnamed, ..)) => {
-            Some(Err(Exit::Rerun(Rerun::RoleChanged)))
+    wait_seen(gate, waiting, (shard, holder), client, stop, period, |_| {})
+}
+
+/// [`wait`], with each role read shown to `seen` ahead of the park's judgment of it: every read that returned, and
+/// every read that failed on a usable client. A role read that unwinds, and one that fails on a withdrawn client,
+/// ends the park and reaches no `seen`. `seen` sees the reads [`wait`] makes and no other. Each of them, the first
+/// among them, follows a call of `period` and the stop check, so a `stop` that is set by then ends the park with
+/// no read and no call of `seen`. `seen` runs outside the read's unwind boundary, as `period` does.
+pub(super) fn wait_seen<S: Store, L: WatermarkLog>(
+    gate: &HostGate,
+    waiting: Role,
+    (shard, holder): (Shard, &Holder),
+    client: &mut Client<S, L>,
+    stop: &AtomicBool,
+    period: impl FnMut(),
+    mut seen: impl FnMut(&Surveyed),
+) -> Exit {
+    let parked = |read: Surveyed, _: &mut Client<S, L>| {
+        seen(&read);
+        match read {
+            Ok((Role::Standby { .. } | Role::Unnamed, ..)) => {
+                Some(Err(Exit::Rerun(Rerun::RoleChanged)))
+            }
+            Ok((read @ (Role::Restart | Role::Fresh), ..)) if read != waiting => {
+                Some(Err(Exit::Rerun(Rerun::RoleChanged)))
+            }
+            _ => None::<Result<std::convert::Infallible, Exit>>,
         }
-        Ok((read @ (Role::Restart | Role::Fresh), ..)) if read != waiting => {
-            Some(Err(Exit::Rerun(Rerun::RoleChanged)))
-        }
-        _ => None::<Result<std::convert::Infallible, Exit>>,
     };
     match wait_with(gate, (shard, holder), client, stop, period, parked) {
         Err(exit) => exit,
@@ -1166,8 +1402,10 @@ pub type Surveyed = Result<(Role, VolumeRecord, ShardRecord), StoreError>;
 /// [`wait`] and [`stand_by`](super::recover::stand_by) share this loop. If `stop` is set, the loop returns
 /// [`Exit::Stopped`] before reading the role. The loop returns the first value `act` produces. If the role read
 /// fails and `client.withdrawn()` is true, `wait_with` returns `Err(Exit::Rerun(Rerun::Records))` before calling
-/// `act`. For all other role reads, `act` decides whether to end the wait and handles enrollment for the unnamed
-/// host or takeover for the standby.
+/// `act`. A role read that unwinds, in the store or in its watermark log, ends the wait
+/// `Err(Exit::Rerun(Rerun::Unwound))`: the read runs inside an unwind boundary, and `period` and `act` run
+/// outside it. For all other role reads, `act` decides whether to end the wait and handles enrollment for the
+/// unnamed host or takeover for the standby.
 pub fn wait_with<S: Store, L: WatermarkLog, X>(
     _gate: &HostGate,
     (shard, holder): (Shard, &Holder),
@@ -1181,7 +1419,9 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
         if stop.load(Ordering::Acquire) {
             return Err(Exit::Stopped);
         }
-        let read = survey(client, shard, holder);
+        let Ok(read) = contain(|| survey(client, shard, holder)) else {
+            return Err(Exit::Rerun(Rerun::Unwound));
+        };
         if read.is_err() && client.withdrawn() {
             return Err(Exit::Rerun(Rerun::Records));
         }
@@ -1193,7 +1433,10 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
 
 #[cfg(test)]
 #[path = "serve_clock_line_tests.rs"]
-mod clock_line_tests;
+pub(super) mod clock_line_tests;
+#[cfg(test)]
+#[path = "serve_deadline_tests.rs"]
+mod deadline_tests;
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;

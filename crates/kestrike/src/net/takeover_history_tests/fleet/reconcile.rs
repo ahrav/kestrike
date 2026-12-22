@@ -979,6 +979,13 @@ impl Provider for Effects<'_> {
     fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
         Provider::admits(&*self.zone, layout)
     }
+
+    fn read_volume(
+        &mut self,
+        volume: VolumeId,
+    ) -> Result<crate::failover::loss::ListedLayout, Unlisted> {
+        Provider::read_volume(self.zone, volume)
+    }
 }
 
 impl Attacher for Effects<'_> {

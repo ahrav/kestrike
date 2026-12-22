@@ -1,9 +1,26 @@
 //! The cases hold the text of `.github/workflows/agent-checks.yml` and `.github/workflows/hardware.yml`,
 //! with the files a case names beside them, to the rules of each lane's step and deadlines, the jobs'
 //! runners, the gate's steps and the events that start a run. The cases read the checkout's files in the
-//! test's own process. A case that names a missing job fails with the job's name.
+//! test's own process. On Linux, these cases also run child processes, with a lane's scratch
+//! directory for their files:
+//!
+//! - `each_revision_step_reads_a_revision_that_holds_no_launcher`,
+//!   `each_revision_step_refuses_a_relative_home_or_search_path_entry_ahead_of_the_launcher`,
+//!   `each_revision_step_keeps_every_file_of_the_revision` and
+//!   `the_gate_s_build_reads_no_cargo_configuration_of_the_revision` run the revision step of each
+//!   device job of `.github/workflows/hardware.yml`, `hardware` and `fis`, under `bash`, and the
+//!   last of the four then runs Cargo with an alias in the revision's top;
+//! - `each_device_job_empties_its_workspace_ahead_of_its_checkouts` runs the first step of each of
+//!   those jobs under `bash` and `unshare`;
+//! - `a_tlc_startup_failure_clears_the_previous_run` and `a_refused_tlc_start_keeps_the_previous_evidence`
+//!   run `scripts/rust-lane.sh tlc` from the checkout's top with stand-ins for its tools;
+//! - `software_jobs_use_only_dedicated_build_runner_roles` runs the literal `run` block of the FIS
+//!   process-cases step under `bash` with a stand-in `cargo` first on `PATH`.
+//!
+//! A case that names a missing job fails with the job's name.
 
 mod event_policy;
+mod run_reader;
 pub mod selector;
 pub mod workflow;
 
@@ -12,6 +29,7 @@ use std::fs;
 
 use kestrike_tools::classes::{SPACE, WORD, captures_bounded, compiled};
 use kestrike_tools::json::{self, Value};
+use kestrike_tools::judge_quint::SHARDS;
 use regex::{Captures, Regex};
 
 use selector::Selector;
@@ -120,10 +138,18 @@ fn unknown_calls(text: &str) -> BTreeSet<String> {
         .iter()
         .flat_map(|(_, steps)| steps.iter().map(|(step, _)| *step))
         .collect();
+    assert_eq!(
+        workflow::foreign(text),
+        None,
+        "the text holds a character the run reader refuses"
+    );
     let values = run_values(text);
+    if let Some(hidden) = values.iter().find(|value| value.hides()) {
+        panic!("the run reader cannot tell which lane a value starts: {hidden:?}");
+    }
     let firsts = values
         .iter()
-        .filter_map(|value| groups(&call, value).into_iter().next());
+        .filter_map(|value| groups(&call, &value.text).into_iter().next());
     text.lines()
         .filter(|line| !line.trim_start_matches(' ').starts_with('#'))
         .flat_map(|line| groups(&call, line))
@@ -136,7 +162,7 @@ fn unknown_calls(text: &str) -> BTreeSet<String> {
 #[test]
 fn every_lane_step_execs_its_deadline() {
     let text = read(WORKFLOW) + &read(HARDWARE_WORKFLOW);
-    let commands = lane_commands(&text);
+    let commands = workflow::checkout_lane_commands();
     assert_eq!(sorted(commands.names()), sorted(LANES));
     for (lane, command) in commands.iter() {
         let step = compiled(&format!(
@@ -260,20 +286,31 @@ fn checkouts(job: &str) -> Vec<workflow::Keyed> {
     steps
         .iter()
         .filter(checkout)
-        .map(|step| {
-            let members: Vec<&str> = step
-                .find("with")
-                .unwrap_or("")
-                .lines()
-                .filter(|line| !line.is_empty())
-                .map(|line| {
-                    line.strip_prefix("          ")
-                        .unwrap_or_else(|| panic!("{line:?} is no member of a with block"))
-                })
-                .collect();
-            workflow::workflow_keys(&members.join("\n")).expect("the with block reads")
-        })
+        .map(|step| members(step.find("with").unwrap_or(""), 10))
         .collect()
+}
+
+/// `members` returns the keys of the mapping `nested`: the value that [`workflow::steps`] or
+/// [`workflow::job_keys`] gives a key whose members stand on the lines below it, `indent`
+/// blanks deep. A line without a character stays a line, so a literal block of the mapping
+/// keeps its blank lines.
+///
+/// # Panics
+///
+/// `members` panics with the line that holds a character behind fewer than `indent` blanks, and
+/// where the lines read as no mapping.
+fn members(nested: &str, indent: usize) -> workflow::Keyed {
+    let blanks = " ".repeat(indent);
+    let lines: Vec<&str> = nested
+        .lines()
+        .map(|line| match line {
+            "" => line,
+            _ => line
+                .strip_prefix(blanks.as_str())
+                .unwrap_or_else(|| panic!("{line:?} is no member of the mapping")),
+        })
+        .collect();
+    workflow::workflow_keys(&lines.join("\n")).expect("the mapping's members read")
 }
 
 fn checkout_paths(job: &str) -> Result<(String, String), String> {
@@ -310,6 +347,39 @@ fn checkout_paths(job: &str) -> Result<(String, String), String> {
     Ok((revision, gate))
 }
 
+/// `keyed_step` returns the keys of the step of `job` named `name`.
+///
+/// # Panics
+///
+/// `keyed_step` panics with the name where `job` holds no such step.
+fn keyed_step(job: &str, name: &str) -> workflow::Keyed {
+    workflow::steps(job)
+        .expect("the job's steps read")
+        .into_iter()
+        .find(|step| step.find("name") == Some(name))
+        .unwrap_or_else(|| panic!("the job has no step {name}"))
+}
+
+/// `step_names` returns the name of each step of `job`, in the job's order, and for a step
+/// without one the action it uses, without the `@` and the pin behind it.
+///
+/// # Panics
+///
+/// `step_names` panics where a step holds neither a name nor an action.
+fn step_names(job: &str) -> Vec<String> {
+    workflow::steps(job)
+        .expect("the job's steps read")
+        .iter()
+        .map(|step| {
+            let action = || step.find("uses").map(|uses| before(uses, "@"));
+            step.find("name")
+                .or_else(action)
+                .expect("a step without a name uses an action")
+                .to_owned()
+        })
+        .collect()
+}
+
 /// `named_step` returns the `working-directory` of the step of `job` named `name`, the empty
 /// string for a step without one, and the lines of the step's `run` value.
 ///
@@ -317,11 +387,7 @@ fn checkout_paths(job: &str) -> Result<(String, String), String> {
 ///
 /// `named_step` panics with the name where `job` holds no such step.
 fn named_step(job: &str, name: &str) -> (String, String) {
-    let steps = workflow::steps(job).expect("the job's steps read");
-    let step = steps
-        .iter()
-        .find(|step| step.find("name") == Some(name))
-        .unwrap_or_else(|| panic!("the job has no step {name}"));
+    let step = keyed_step(job, name);
     let run = step.find("run").expect("the step has a run value");
     let script = match run.strip_prefix("|\n") {
         Some(block) => block
@@ -353,15 +419,15 @@ pub(crate) fn revision_bound(job: &str) -> i128 {
     )
 }
 
-/// A stand-in `rustup`: it records an install's words in the file `INSTALLS` names and gives every
-/// other command line to the `rustup` of `REAL_PATH`.
+/// For commands other than `toolchain install`, the stand-in resolves `rustup` on the test process's
+/// `PATH`, which [`device_lane`] substitutes for `@REAL_PATH@`.
 #[cfg(target_os = "linux")]
 const RECORDING_RUSTUP: &str = r#"#!/bin/sh
 if [ "$1 $2" = "toolchain install" ]; then
   printf '%s\n' "$*" >> "$INSTALLS"
   exit 0
 fi
-PATH=$REAL_PATH
+PATH=@REAL_PATH@
 export PATH
 exec rustup "$@"
 "#;
@@ -385,7 +451,15 @@ struct Stepped {
 #[cfg(target_os = "linux")]
 fn device_lane() -> crate::rust_lane::Lane {
     let lane = crate::rust_lane::Lane::new();
-    crate::restart::executable(&lane.bin().join("rustup"), RECORDING_RUSTUP);
+    let path = crate::rust_lane::own_path();
+    let path = path
+        .to_str()
+        .expect("the test process's PATH reads as UTF-8");
+    let path = crate::restart::shell_word(std::path::Path::new(path));
+    crate::restart::executable(
+        &lane.bin().join("rustup"),
+        &RECORDING_RUSTUP.replace("@REAL_PATH@", &path),
+    );
     lane
 }
 
@@ -450,7 +524,6 @@ fn revision_step(
         .env("GITHUB_OUTPUT", files.join("output"))
         .env("NATIVE_SPDK", "")
         .env("INSTALLS", files.join("installs"))
-        .env("REAL_PATH", crate::rust_lane::own_path())
         .env("REAL_CARGO", own_cargo())
         .env("GATE_CARGO", files.join("cargo"))
         .envs(set.iter().copied());
@@ -885,14 +958,75 @@ fn every_rust_job_installs_toolchains_before_its_lane() {
 
 #[test]
 fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
+    const MODELS: &str = "Quint models under the pinned JDK, Node.js, Apalache and Quint";
+    const JUDGE: &str = "Judge all Quint shards";
     let jobs = workflow_jobs(&read(WORKFLOW));
     let (shard, join) = (jobs.get(runner("quint")), jobs.get("quint"));
-    assert!(
-        shard.contains("    strategy:\n      fail-fast: false\n"),
-        "one shard's failure leaves the other's cases running"
+    // The matrix runs the shards whose runs the Quint judge asks under `shards/` and no other
+    // leg, and one shard's failure leaves the other's cases running.
+    let keys = workflow::job_keys(shard).expect("the shard job's keys read");
+    let strategy = members(keys.get("strategy"), 6);
+    assert_eq!(strategy.get("fail-fast"), "false");
+    let indices = format!("{SHARDS:?}");
+    assert_eq!(
+        members(strategy.get("matrix"), 2)
+            .iter()
+            .collect::<Vec<_>>(),
+        [("shard", indices.as_str())]
     );
+    // The shard job's first step makes one directory and hands it on as the lane's `EVIDENCE`
+    // and as its own output `path`. The models' step runs the matrix's shard into `EVIDENCE`,
+    // and the upload stands behind it and takes the output's directory, so each raw run holds
+    // the cases of the shard its name gives. The first step holds its id, the shard's index
+    // and its command, the models' step the index and its command, and neither a key more, so
+    // each runs its command under no condition and in the runner's own shell.
+    assert_eq!(
+        step_names(shard),
+        [
+            "Prepare shard evidence",
+            "actions/checkout",
+            "Pinned toolchains",
+            MODELS,
+            "Raw shard evidence"
+        ]
+    );
+    assert_eq!(
+        prepared(
+            shard,
+            "Prepare shard evidence",
+            &["env", "id", "name", "run"]
+        ),
+        format!(
+            "umask 077\nevidence=$(mktemp -d \"$RUNNER_TEMP/quint-shard-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$QUINT_SHARD.XXXXXXXX\")\n{HANDED_ON}"
+        )
+    );
+    let models = keyed_step(shard, MODELS);
+    assert_eq!(sorted(models.names()), ["env", "name", "run"]);
+    for step in ["Prepare shard evidence", MODELS] {
+        assert_eq!(
+            members(keyed_step(shard, step).get("env"), 10)
+                .iter()
+                .collect::<Vec<_>>(),
+            [("QUINT_SHARD", "${{ matrix.shard }}")],
+            "{step}"
+        );
+    }
+    assert!(
+        models
+            .get("run")
+            .ends_with(" bash scripts/rust-lane.sh quint \"$QUINT_SHARD\""),
+        "{models:?}"
+    );
+    // The shard job's upload names each raw run for its shard's index, the run and the attempt
+    // and takes the shard's one evidence directory, so the join's download matches both runs
+    // and gives each the directory name the Quint judge asks under `shards/`.
     assert_in(
-        "      - name: Raw shard evidence\n        if: always() && steps.prepare.outputs.path != ''\n",
+        "      - name: Raw shard evidence\n        if: always() && steps.prepare.outputs.path != ''\n        \
+         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        \
+         with:\n          name: >-\n            \
+         quint-shard-${{ matrix.shard }}-${{ github.run_id\n            \
+         }}-${{ github.run_attempt }}\n          \
+         path: ${{ steps.prepare.outputs.path }}\n",
         shard,
     );
     assert_in(
@@ -906,16 +1040,41 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         ["summary"],
         "the join runs no case"
     );
-    let (before_judge, judge) = join
-        .split_once("      - name: Judge all Quint shards\n")
-        .expect("the join judges its shards");
+    // The join's first step makes one directory with `shards` in it and hands it on the same
+    // way, so the download and the two uploads, which read the output, and the judge, which
+    // reads `EVIDENCE`, stand in one directory. The first step holds its id and its command
+    // and the judge its command alone, so no condition, shell or environment of a step stands
+    // between either command and that directory. The download stands ahead of the judge,
+    // which reads the directories it fills, and the upload behind the judge and the credit
+    // step, which write the files it lists.
+    assert_eq!(
+        step_names(join),
+        [
+            "Prepare Quint receipt",
+            "actions/checkout",
+            "This attempt's Quint shards",
+            "Pinned toolchain",
+            JUDGE,
+            "Summary",
+            "Obligation receipt and credit",
+            "Evidence",
+            "Raw shards of a refused judgment"
+        ]
+    );
+    assert_eq!(
+        prepared(join, "Prepare Quint receipt", &["id", "name", "run"]),
+        format!(
+            "umask 077\nevidence=$(mktemp -d \"$RUNNER_TEMP/quint-receipt-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.XXXXXXXX\")\nmkdir \"$evidence/shards\"\n{HANDED_ON}"
+        )
+    );
     assert_in(
         "rustup toolchain install \"$STABLE\" --profile minimal",
-        before_judge,
+        keyed_step(join, "Pinned toolchain").get("run"),
     );
-    assert!(
-        judge.starts_with("        run: bash scripts/tool.sh judge-quint judge "),
-        "{judge}"
+    assert_eq!(sorted(keyed_step(join, JUDGE).names()), ["name", "run"]);
+    assert_eq!(
+        named_step(join, JUDGE).1,
+        "bash scripts/tool.sh judge-quint judge --evidence \"$EVIDENCE\"\n"
     );
     assert_eq!(find_all(r"timeout-minutes: (\d+)", join).len(), 1, "{join}");
     let refused = "      - name: Raw shards of a refused judgment\n        if: failure() && steps.prepare.outputs.path != ''\n";
@@ -932,6 +1091,135 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     ));
     assert_in("path: ${{ steps.prepare.outputs.path }}/shards\n", step);
     assert_in("retention-days: 90\n", step);
+    // The join's download takes the shard runs of this run and attempt alone and merges none, so
+    // the pinned action gives each of the two a directory of its name under `shards/`, the
+    // names the Quint judge asks there.
+    let download = keyed_step(join, "This attempt's Quint shards");
+    assert_eq!(sorted(download.names()), ["name", "uses", "with"]);
+    assert_eq!(
+        download.get("uses"),
+        "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
+    );
+    assert_eq!(
+        members(download.get("with"), 10).iter().collect::<Vec<_>>(),
+        [
+            (
+                "pattern",
+                "quint-shard-*-${{ github.run_id }}-${{ github.run_attempt }}"
+            ),
+            ("path", "${{ steps.prepare.outputs.path }}/shards"),
+            ("merge-multiple", "false")
+        ]
+    );
+    // Where the gate judges the lane a second time, it reads the join's artifact, so the
+    // upload lists the join's five saved files and the directory of both raw shard runs, in
+    // the `with` mapping the action reads.
+    let upload = keyed_step(join, "Evidence");
+    let with = members(upload.get("with"), 10);
+    let carried = [
+        "report.json",
+        "receipt.json",
+        "credit.json",
+        "pins.txt",
+        "quint-shards.json",
+        "shards",
+    ]
+    .map(|name| format!("${{{{ steps.prepare.outputs.path }}}}/{name}"));
+    assert_eq!(path_list(&with), carried, "{with:?}");
+    // A blank line ends no literal block, and the upload action reads an entry behind one, so
+    // the committed mapping with a blank line and an exclusion behind the line of its shards
+    // entry reads as the six paths, the blank and the exclusion.
+    let excluded = "!${{ steps.prepare.outputs.path }}/shards/**";
+    let mut planted = String::new();
+    for line in upload.get("with").lines() {
+        planted.push_str(line);
+        planted.push('\n');
+        if line.trim() == carried[5] {
+            let blanks = &line[..line.len() - line.trim_start().len()];
+            planted.push_str(&format!("\n{blanks}{excluded}\n"));
+        }
+    }
+    let mut read = carried.to_vec();
+    read.extend([String::new(), excluded.to_owned()]);
+    assert_eq!(path_list(&members(&planted, 10)), read, "{planted}");
+    // The mapping holds the list beside three inputs and no other. The gate's download matches
+    // the join's artifact by its whole name, and the aggregate reads the lane from the
+    // directory of that name.
+    assert_eq!(
+        sorted(with.names()),
+        ["if-no-files-found", "name", "path", "retention-days"]
+    );
+    assert_eq!(
+        with.get("name"),
+        "evidence-quint-${{ github.run_id }}-${{ github.run_attempt }}"
+    );
+    assert_eq!(
+        with.get("retention-days"),
+        "${{ job.status == 'success' && 14 || 90 }}"
+    );
+    assert_eq!(with.get("if-no-files-found"), "error");
+    // The step holds its guard, the action and that mapping, and no key beside them. It runs
+    // wherever the first step made the directory, so a join whose judge refused uploads what
+    // it holds. The action at this commit roots the listed paths at the directory they share
+    // and uploads files alone, so the artifact holds the five files beside `shards/`.
+    assert_eq!(sorted(upload.names()), ["if", "name", "uses", "with"]);
+    assert_eq!(
+        upload.get("if"),
+        "always() && steps.prepare.outputs.path != ''"
+    );
+    assert_eq!(
+        upload.get("uses"),
+        "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+    );
+}
+
+/// The lines by which a job's first step hands its directory `$evidence` on: as `EVIDENCE` to
+/// the commands of the job's later steps, and as the step's output `path` to the expressions
+/// of the job's upload and download steps.
+const HANDED_ON: &str = "printf 'EVIDENCE=%s\\n' \"$evidence\" >> \"$GITHUB_ENV\"\nprintf 'path=%s\\n' \"$evidence\" >> \"$GITHUB_OUTPUT\"\n";
+
+/// `prepared` returns the lines of the `run` value of the step of `job` named `name`, the step
+/// that makes the job's evidence directory.
+///
+/// # Panics
+///
+/// `prepared` panics where the step's keys, in the order of their names, are not `keys`, and
+/// where its `id` is not `prepare`, the id under which the job's expressions read the step's
+/// output.
+fn prepared(job: &str, name: &str, keys: &[&str]) -> String {
+    let step = keyed_step(job, name);
+    assert_eq!(sorted(step.names()), keys, "{name}");
+    assert_eq!(step.get("id"), "prepare", "{name}");
+    named_step(job, name).1
+}
+
+/// `path_list` is the entries of the literal block under `path` in `with`, the members of an
+/// upload step's `with` mapping, each without the blanks around it, as the upload action reads
+/// a listed line. A line without a character ends no literal block, so it is an entry of its
+/// own, the empty one, and the entries behind it are read.
+///
+/// # Panics
+///
+/// `path_list` panics where `with` holds no literal block under `path`, and with a line that
+/// holds a character and stands less deep than the block's first line, which is no line of
+/// the block.
+fn path_list(with: &workflow::Keyed) -> Vec<&str> {
+    let block = with
+        .get("path")
+        .strip_prefix("|\n")
+        .expect("the path is a literal block");
+    let depth = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let first = block.lines().find(|line| !line.is_empty()).map_or(0, depth);
+    block
+        .lines()
+        .map(|line| {
+            assert!(
+                line.is_empty() || depth(line) >= first,
+                "{line:?} stands less deep than the block's first line"
+            );
+            line.trim()
+        })
+        .collect()
 }
 
 #[test]
@@ -1254,15 +1542,38 @@ fn the_gate_aggregates_this_attempts_lane_evidence() {
             .ends_with("\n        run: bash scripts/tool.sh judge-verus reconcile"),
         "{reconcile}"
     );
-    assert_in(
-        "evidence-*-${{ github.run_id }}-${{ github.run_attempt }}",
-        gate,
+    // The download merges no artifact, so the pinned action gives each of several matched
+    // artifacts a directory of its name under `lanes`, where the aggregate reads the lanes.
+    let download = keyed_step(gate, "This attempt's lane evidence");
+    assert_eq!(
+        download.get("uses"),
+        "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
     );
-    assert_in(
-        "uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
-        gate,
+    assert_eq!(
+        members(download.get("with"), 10).iter().collect::<Vec<_>>(),
+        [
+            (
+                "pattern",
+                "evidence-*-${{ github.run_id }}-${{ github.run_attempt }}"
+            ),
+            ("path", "lanes")
+        ]
     );
-    assert_in("--run-attempt \"$GITHUB_RUN_ATTEMPT\"", gate);
+    // The step holds its guard and its command and no other key, so the runner's own shell
+    // runs the command and the step ends as the command does. The command is the aggregate
+    // alone, over the directory the download fills and for the revision, the run and the
+    // attempt of this workflow run.
+    let aggregate = "Every selected lane credited its declared domain";
+    assert_eq!(
+        sorted(keyed_step(gate, aggregate).names()),
+        ["if", "name", "run"]
+    );
+    assert_eq!(
+        named_step(gate, aggregate).1,
+        "bash scripts/tool.sh verify-receipts aggregate --lanes lanes \
+         --event \"$GITHUB_EVENT_NAME\" --revision \"$GITHUB_SHA\" \
+         --run \"$GITHUB_RUN_ID\" --run-attempt \"$GITHUB_RUN_ATTEMPT\"\n"
+    );
 }
 
 fn after<'a>(text: &'a str, separator: &str) -> &'a str {
@@ -1878,7 +2189,7 @@ const STR_RULES: &str = concat!(
 );
 
 #[test]
-fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
+fn the_jobs_follow_python_s_line_rules_and_the_runs_stand_on_step_items_of_a_synthetic_workflow() {
     let shard = concat!(
         "    steps:\n",
         "      - name: first\n",
@@ -1911,24 +2222,85 @@ fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
         [("quint-shard", shard), ("miri", miri), ("rc11", rc11)]
     );
     assert_eq!(
-        lane_commands(SYNTHETIC).iter().collect::<Vec<_>>(),
+        lane_commands(SYNTHETIC).err().as_deref(),
+        Some("a run value calls the lane loom behind its first call")
+    );
+    let value = |job: &str, step: &str, text: &str, refusal| workflow::RunValue {
+        job: job.to_owned(),
+        step: step.to_owned(),
+        text: text.to_owned(),
+        refusal,
+    };
+    assert_eq!(
+        run_values(SYNTHETIC),
         [
+            value(
+                "quint-shard",
+                "first",
+                "bash scripts/rust-lane.sh workspace first",
+                None
+            ),
+            value(
+                "quint-shard",
+                "lane",
+                "bash scripts/rust-lane.sh miri",
+                None
+            ),
+            value(
+                "miri",
+                "dropped",
+                "bash scripts/rust-lane.sh summary miri",
+                None
+            ),
+            value(
+                "rc11",
+                "other words",
+                "bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh loom",
+                None,
+            ),
+            value("rc11", "", "bash scripts/rust-lane.sh fuzz", None),
+            value(
+                "rc11",
+                "literal",
+                "bash scripts/rust-lane.sh loom",
+                Some("the run block is no `>-` block"),
+            ),
+            value(
+                "miri",
+                "folded",
+                "exec timeout --kill-after=60s 5m bash scripts/rust-lane.sh workspace",
+                Some("a blank line stands inside the run block"),
+            ),
+        ]
+    );
+    let literal = "        run: |\n          bash scripts/rust-lane.sh loom\n";
+    let broken = "\n\n           \tbash scripts/rust-lane.sh workspace\n";
+    let chained = "rust-lane.sh toolchains && bash scripts/rust-lane.sh loom";
+    let sound = SYNTHETIC
+        .replacen(chained, "rust-lane.sh toolchains", 1)
+        .replacen(literal, "        run: bash scripts/rust-lane.sh loom\n", 1)
+        .replacen(
+            broken,
+            "\n          bash scripts/rust-lane.sh workspace\n",
+            1,
+        );
+    assert_eq!(
+        lane_commands(&sound).err().as_deref(),
+        Some("two run values start the lane workspace")
+    );
+    let once = sound.replacen("rust-lane.sh workspace first", "rust-lane.sh tlc first", 1);
+    let commands = lane_commands(&once).expect("each lane has one sound step");
+    assert_eq!(
+        commands.iter().collect::<Vec<_>>(),
+        [
+            ("tlc", "bash scripts/rust-lane.sh tlc first"),
+            ("miri", "bash scripts/rust-lane.sh miri"),
+            ("fuzz", "bash scripts/rust-lane.sh fuzz"),
+            ("loom", "bash scripts/rust-lane.sh loom"),
             (
                 "workspace",
                 "exec timeout --kill-after=60s 5m bash scripts/rust-lane.sh workspace",
             ),
-            ("miri", "bash scripts/rust-lane.sh miri"),
-        ]
-    );
-    assert_eq!(
-        run_values(SYNTHETIC),
-        [
-            "bash scripts/rust-lane.sh workspace first",
-            "bash scripts/rust-lane.sh miri",
-            "bash scripts/rust-lane.sh summary miri",
-            "bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh loom",
-            "|",
-            "exec timeout --kill-after=60s 5m bash scripts/rust-lane.sh workspace",
         ]
     );
     assert_eq!(
@@ -1947,8 +2319,13 @@ fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
         ]
     );
     assert_eq!(
-        lane_commands(STR_RULES).iter().collect::<Vec<_>>(),
-        [("miri", "bash scripts/rust-lane.sh miri")]
+        lane_commands(STR_RULES).err().as_deref(),
+        Some("a step the run reader cannot place, a line of a form the reader cannot place: x")
+    );
+    let stripped = "jobs:\n  a:\n    steps:\n      - run: >-\n          bash scripts/rust-lane.sh miri\u{1f}\n";
+    assert_eq!(
+        lane_commands(stripped).err().as_deref(),
+        Some("the workflow holds U+001F, a character the run reader refuses")
     );
     let mut left = workflow::Keyed::default();
     left.insert("a".to_owned(), "1".to_owned());
@@ -1960,4 +2337,345 @@ fn the_readers_follow_the_python_rules_on_a_synthetic_workflow() {
         left.union(right).iter().collect::<Vec<_>>(),
         [("a", "1"), ("s", "3"), ("n", "4")]
     );
+}
+
+/// The FIS step's `>-` block, its two lines, and the command the block folds to.
+const OPEN: &str = "        run: >-";
+const FIRST: &str = "          exec timeout --kill-after=900s 225m";
+const SECOND: &str = "          bash scripts/rust-lane.sh fis";
+const FOLDED: &str = "exec timeout --kill-after=900s 225m bash scripts/rust-lane.sh fis";
+
+/// `fis` returns the command that [`lane_commands`] reads for the lane `fis` from a job of two
+/// steps, whose first step holds a name line and then the lines of `run`.
+fn fis(run: &[&str]) -> Result<Option<String>, String> {
+    let head = "jobs:\n  fis:\n    steps:\n      - name: FIS qualification episodes\n";
+    let job = format!("{head}{}\n      - name: Evidence\n", run.join("\n"));
+    lane_commands(&job).map(|commands| commands.find("fis").map(str::to_owned))
+}
+
+#[test]
+fn a_run_value_of_a_form_other_than_a_plain_value_or_an_even_folded_block_is_refused() {
+    for sound in [
+        &[OPEN, FIRST, SECOND][..],
+        &[OPEN, FIRST, SECOND, "", "   "],
+        &[&format!("        run: {FOLDED}")],
+        &[&format!("        'run': {FOLDED}")],
+        &[&format!("        run: {FOLDED}  \t")],
+        &[&format!("        \"run\": {FOLDED}")],
+    ] {
+        assert_eq!(fis(sound), Ok(Some(FOLDED.to_owned())), "{sound:?}");
+    }
+    let deeper = format!("  {SECOND}");
+    let quoted = format!("        run: \"{FOLDED}\"");
+    let single = format!("        run: '{FOLDED}'");
+    let tagged = format!("        run: !!str {FOLDED}");
+    let commented = format!("        run: # {FOLDED}");
+    let spaced = format!("        run:  \"{FOLDED}\"");
+    let dashed = format!("        run: - {FOLDED}");
+    let marked: Vec<String> = [",", "]", "}", "?", ":"]
+        .iter()
+        .map(|mark| format!("        run: {mark} {FOLDED}"))
+        .collect();
+    let trailed = "        run: >- ";
+    for (refused, refusal) in [
+        (
+            &[OPEN, FIRST, "", SECOND][..],
+            "a blank line stands inside the run block",
+        ),
+        (
+            &[OPEN, FIRST, "   ", SECOND],
+            "a blank line stands inside the run block",
+        ),
+        (
+            &[OPEN, FIRST, &deeper],
+            "a continuation line is indented other than the block's first line",
+        ),
+        (
+            &[OPEN, FIRST, &SECOND[1..]],
+            "a continuation line is indented other than the block's first line",
+        ),
+        (
+            &[OPEN, FIRST, "          \tbash scripts/rust-lane.sh fis"],
+            "a content line opens with whitespace behind the block's spaces",
+        ),
+        (
+            &[OPEN, FIRST, "          \u{a0}bash scripts/rust-lane.sh fis"],
+            "a content line opens with whitespace behind the block's spaces",
+        ),
+        (
+            &["        run: exec timeout --kill-after=900s 225m", SECOND],
+            "the run value continues on a deeper line",
+        ),
+        (
+            &[
+                "        run: exec timeout --kill-after=900s 225m",
+                "",
+                "         bash scripts/rust-lane.sh fis",
+            ],
+            "the run value continues on a deeper line",
+        ),
+        (
+            &[&format!("        run: {FOLDED}"), "         true"],
+            "the run value continues on a deeper line",
+        ),
+        (
+            &["        run:", FIRST, SECOND],
+            "the run value continues on a deeper line",
+        ),
+        (
+            &["        run: |", FIRST, SECOND],
+            "the run block is no `>-` block",
+        ),
+        (
+            &["        run: >", FIRST, SECOND],
+            "the run block is no `>-` block",
+        ),
+        (
+            &[
+                "        run: >",
+                "          exec timeout --kill-after=900s 225m bash scripts/rust-lane.sh",
+                "          fis",
+            ],
+            "the run block is no `>-` block",
+        ),
+        (&[&quoted], "the run value opens with a YAML indicator"),
+        (&[&single], "the run value opens with a YAML indicator"),
+        (&[&tagged], "the run value opens with a YAML indicator"),
+        (&[&commented], "the run value opens with a YAML indicator"),
+        (&[&spaced], "the run value opens with a YAML indicator"),
+        (&[&dashed], "the run value opens with a YAML indicator"),
+        (&[&marked[0]], "the run value opens with a YAML indicator"),
+        (&[&marked[1]], "the run value opens with a YAML indicator"),
+        (&[&marked[2]], "the run value opens with a YAML indicator"),
+        (&[&marked[3]], "the run value opens with a YAML indicator"),
+        (&[&marked[4]], "the run value opens with a YAML indicator"),
+        (&[trailed, FIRST, SECOND], "the run block is no `>-` block"),
+    ] {
+        assert_eq!(
+            fis(refused),
+            Err(format!("the step of the lane fis: {refusal}")),
+            "{refused:?}"
+        );
+    }
+    let other = [
+        OPEN,
+        FIRST,
+        "          bash scripts/rust-lane.sh toolchains",
+    ];
+    assert_eq!(fis(&other), Ok(None));
+    assert_eq!(
+        fis(&[OPEN, FIRST, SECOND, OPEN, FIRST, SECOND]),
+        Err("two run values start the lane fis".to_owned())
+    );
+    let chained = [
+        OPEN,
+        FIRST,
+        SECOND,
+        "      - run: bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh fis",
+    ];
+    assert_eq!(
+        fis(&chained),
+        Err("a run value calls the lane fis behind its first call".to_owned())
+    );
+}
+
+#[test]
+fn a_run_key_nested_under_a_step_s_key_is_no_command_and_white_space_outside_ascii_is_refused() {
+    let nested = [
+        OPEN,
+        FIRST,
+        SECOND,
+        "        env:",
+        "          run: bash scripts/rust-lane.sh fis --planted",
+    ];
+    assert_eq!(fis(&nested), Ok(Some(FOLDED.to_owned())));
+    let listed = [
+        OPEN,
+        FIRST,
+        SECOND,
+        "        with:",
+        "          - run: bash scripts/rust-lane.sh fis --planted",
+    ];
+    assert_eq!(fis(&listed), Ok(Some(FOLDED.to_owned())));
+    let fis_of = |text: &str| {
+        lane_commands(&format!("jobs:\n  fis:\n{text}"))
+            .expect("the steps are sound")
+            .find("fis")
+            .map(str::to_owned)
+    };
+    let command = Some("bash scripts/rust-lane.sh fis".to_owned());
+    for (form, text) in [
+        (
+            "a key behind the dash",
+            "    steps:\n      - run: bash scripts/rust-lane.sh fis\n",
+        ),
+        (
+            "spaces behind the dash",
+            "    steps:\n      -   run: bash scripts/rust-lane.sh fis\n",
+        ),
+        (
+            "a bare dash",
+            "    steps:\n      -\n        run: bash scripts/rust-lane.sh fis\n",
+        ),
+        (
+            "items at the key's column",
+            "    steps:\n    - run: bash scripts/rust-lane.sh fis\n",
+        ),
+        (
+            "a comment line between two steps",
+            "    steps:\n      - name: one\n  # note\n      - run: bash scripts/rust-lane.sh fis\n",
+        ),
+        (
+            "a quoted steps key",
+            "    \"steps\":\n      - run: bash scripts/rust-lane.sh fis\n",
+        ),
+    ] {
+        assert_eq!(fis_of(text), command, "{form}");
+    }
+    let unkeyed = "a step the run reader cannot place, a line of a form the reader cannot place";
+    for (text, line) in [
+        (
+            "    steps:\n      - name: one\n    - run: bash scripts/rust-lane.sh fis\n",
+            "- run: bash scripts/rust-lane.sh fis",
+        ),
+        (
+            "    steps:\n      - name: one\n    - name: two\n        run: bash scripts/rust-lane.sh fis\n",
+            "- name: two",
+        ),
+    ] {
+        assert_eq!(
+            lane_commands(&format!("jobs:\n  fis:\n{text}")).err(),
+            Some(format!("{unkeyed}: {line}")),
+            "{text}"
+        );
+    }
+    let noted = "    steps: # the lane\n      - run: bash scripts/rust-lane.sh fis\n";
+    assert_eq!(fis_of(noted), command);
+    let second = "two run values start the lane fis";
+    let behind = "a run value calls the lane fis behind its first call";
+    for (line, refusal) in [
+        (
+            "      - run : bash scripts/rust-lane.sh fis --planted",
+            second.to_owned(),
+        ),
+        (
+            "      - run:\tbash scripts/rust-lane.sh fis --planted",
+            second.to_owned(),
+        ),
+        (
+            "      - run: bash scripts/rust-lane.sh  fis --planted",
+            second.to_owned(),
+        ),
+        (
+            "      - run: bash scripts/rust-lane.sh\tfis --planted",
+            second.to_owned(),
+        ),
+        (
+            "      - run: bash scripts/rust-lane.sh toolchains && bash scripts/rust-lane.sh  fis",
+            behind.to_owned(),
+        ),
+        (
+            "      - {run: bash scripts/rust-lane.sh fis --planted}",
+            "a step the run reader cannot place, a step of a flow or alias form: \
+             {run: bash scripts/rust-lane.sh fis --planted}"
+                .to_owned(),
+        ),
+        (
+            "      - *first",
+            "a step the run reader cannot place, a step of a flow or alias form: *first".to_owned(),
+        ),
+        (
+            "      - [run, x]",
+            "a step the run reader cannot place, a step of a flow or alias form: [run, x]"
+                .to_owned(),
+        ),
+        (
+            "      - &two {run: x}",
+            "a step the run reader cannot place, a step of a flow or alias form: {run: x}"
+                .to_owned(),
+        ),
+        (
+            "      - &two run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      - !!map run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      - # note\n        run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      -   # note\n        run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      - &two\n        run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      - !!map\n        run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+        (
+            "      - name: two\n        &key run: bash scripts/rust-lane.sh fis",
+            second.to_owned(),
+        ),
+    ] {
+        assert_eq!(fis(&[OPEN, FIRST, SECOND, line]), Err(refusal), "{line:?}");
+    }
+    let unread = "a step the run reader cannot place, a steps key with a value behind its colon";
+    for (tail, below) in [
+        ("&steps", "\n      - run: bash scripts/rust-lane.sh fis"),
+        ("!!seq", "\n      - run: bash scripts/rust-lane.sh fis"),
+        ("[{run: bash scripts/rust-lane.sh fis}]", ""),
+    ] {
+        assert_eq!(
+            lane_commands(&format!("jobs:\n  fis:\n    steps: {tail}{below}\n")).err(),
+            Some(format!("{unread}: {tail}")),
+            "{tail}"
+        );
+    }
+    let edge = "a line of the run value holds white space outside ASCII";
+    for refused in [
+        &[OPEN, FIRST, "          bash scripts/rust-lane.sh fis\u{a0}"][..],
+        &[
+            OPEN,
+            FIRST,
+            "          bash scripts/rust-lane.sh fis\u{a0} ",
+        ],
+        &[
+            OPEN,
+            FIRST,
+            "          bash scripts/rust-lane.sh fis\u{a0}\t",
+        ],
+        &[
+            OPEN,
+            FIRST,
+            "          bash scripts/rust-lane.sh fis\u{2028}",
+        ],
+        &[
+            OPEN,
+            "          exec timeout --kill-after=900s 225m\u{3000}",
+            SECOND,
+        ],
+        &[&format!("        run: {FOLDED}\u{a0}")],
+        &[&format!("        run: {FOLDED}\u{a0} ")],
+        &[&format!("        run: {FOLDED}\u{85}")],
+        &[&format!("        run: \u{a0}{FOLDED}")],
+        &[&format!("        run:  \u{a0}{FOLDED}")],
+        &[&format!("        run: {FOLDED}\u{a0}--planted")],
+        &[
+            OPEN,
+            FIRST,
+            "          bash scripts/rust-lane.sh fis\u{a0}--planted",
+        ],
+    ] {
+        assert_eq!(
+            fis(refused),
+            Err(format!("the step of the lane fis: {edge}")),
+            "{refused:?}"
+        );
+    }
 }

@@ -2,6 +2,15 @@
 //!
 //! A release that moves the function back to the kernel driver itself writes the saved override once the stated serial resolves to the recorded address, namespace and geometry. It reads that identity again at each poll for the time its caller has left, and a release whose time passes refuses with the record in place.
 
+#[cfg(test)]
+#[path = "kinds_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io;
@@ -14,15 +23,17 @@ use super::super::device::started;
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
 use super::super::measure::{
-    Ahead, Left, NO_END, NODE_POLL, Reads, Steps, Unlocated, Untenured, command, located_by,
-    marked, unlisted,
+    Ahead, Left, NO_END, Reads, Steps, Unlocated, Untenured, command, located_by, marked, unlisted,
 };
 use super::super::owner::{Cpus, Refused};
+use super::super::subcommands::Kinds;
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
-    Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, discarded,
-    handed, handoff_cleared, held_state, state_held,
+    Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, Unshown,
+    discarded, handed, handoff_cleared, held_state, past, shown_by, state_held,
 };
+#[cfg(test)]
+use super::{Handing, handing};
 use crate::bind::{
     self, BindError, BindRequest, DeviceKind, DeviceRequest, IdentityError, Kernel, Mappings,
     MappingsError, NvmeBinding, SerialRule, Started, SysfsKernel, VfioPosture, format_pci,
@@ -39,13 +50,6 @@ pub(crate) const KIND: &str = "KIND";
 
 type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 
-const fn unstated_kind(rule: SerialRule) -> DeviceKind {
-    match rule {
-        SerialRule::Stated => DeviceKind::Nvme,
-        SerialRule::VolumeId => DeviceKind::Hdd,
-    }
-}
-
 /// When `KESTRIKE_CELL_SERIAL` is set, `KESTRIKE_CELL_VOLUME` names the cache and `serial` holds the stated serial. When `KESTRIKE_CELL_SERIAL` is unset, the binder requires `hdd`, interprets `KESTRIKE_CELL_VOLUME` as an `st1` volume ID and derives `serial` from it. The host identity row matching `kind` and `rule` supplies `pci`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stated {
@@ -61,7 +65,7 @@ impl Stated {
     pub(crate) fn read(var: Var<'_>, host: &Host) -> Result<Self, String> {
         let reader = Reader(var);
         let holds = format!(
-            "the cache's name beside {} or the volume ID of an st1 volume without it",
+            "the cache's name beside {} or, under kind hdd, the volume ID of an st1 volume without it",
             Reader::name(SERIAL)
         );
         let given = (reader.text(VOLUME)).map_err(|name| format!("{name}: {holds}"))?;
@@ -88,7 +92,10 @@ impl Stated {
                 (SerialRule::VolumeId, vol.clone(), vol)
             }
         };
-        let kind = word.unwrap_or(unstated_kind(rule));
+        let kind = word.unwrap_or(match rule {
+            SerialRule::Stated => DeviceKind::Nvme,
+            SerialRule::VolumeId => DeviceKind::Hdd,
+        });
         let rows = host.0.identity_rows();
         let row = (rows.into_iter()).find(|row| row.kind == kind && row.serial == rule);
         let pci = row
@@ -301,6 +308,7 @@ impl Local {
     fn sighted(&self, record: &Recorded, ahead: Ahead<'_>) -> Result<(), (String, bool)> {
         let located = || {
             let read = self.located(record.serial());
+            #[cfg(test)]
             tests::after_resolution();
             read
         };
@@ -318,14 +326,20 @@ impl Local {
     }
 
     fn stated_location(&self, serial: &str) -> Result<Resolved, StatedLocationError> {
+        #[cfg(test)]
+        if let Some(reason) = tests::stated_location_called() {
+            return Err(StatedLocationError::Mismatch(reason));
+        }
         if serial != self.stated.serial {
-            let why = format!("the serial {serial:?} is not the stated one");
-            return Err(StatedLocationError::Stated(why));
+            let reason = LocationMismatch::Serial(serial.to_owned());
+            return Err(StatedLocationError::Mismatch(reason));
         }
         let controller =
             (self.host().0.resolve(&self.stated.request())).map_err(|error| {
                 match self.other_kinds(&error) {
-                    Some(others) => StatedLocationError::Stated(format!("{error:?}: {others}")),
+                    Some(others) => {
+                        StatedLocationError::Mismatch(LocationMismatch::Kind { error, others })
+                    }
                     None => StatedLocationError::Identity(error),
                 }
             })?;
@@ -336,10 +350,7 @@ impl Local {
         );
         match (controller.kind, controller.pci, controller.serial.as_str()) == stated {
             true => Ok(Resolved(controller)),
-            false => {
-                let why = "the controller's kind, PCI pair or serial is not the stated one";
-                Err(StatedLocationError::Stated(why.to_owned()))
-            }
+            false => Err(StatedLocationError::Mismatch(LocationMismatch::Controller)),
         }
     }
 
@@ -394,7 +405,31 @@ impl Local {
 
 enum StatedLocationError {
     Identity(IdentityError),
-    Stated(String),
+    Mismatch(LocationMismatch),
+}
+
+enum LocationMismatch {
+    /// `Serial` carries the requested serial when it differs from the stated serial.
+    Serial(String),
+    /// `error` preserves the resolver's failure; `others` identifies the other kinds associated with that failure.
+    Kind {
+        error: IdentityError,
+        others: String,
+    },
+    /// `Controller` indicates that resolution succeeded but the resolved controller failed the stated-controller check.
+    Controller,
+}
+
+impl std::fmt::Display for LocationMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Serial(serial) => write!(f, "the serial {serial:?} is not the stated one"),
+            Self::Kind { error, others } => write!(f, "{error:?}: {others}"),
+            Self::Controller => {
+                f.write_str("the controller's kind, PCI pair or serial is not the stated one")
+            }
+        }
+    }
 }
 
 /// `sighted_by` is `Local::sighted` over its two reads: `located`, the resolver's read of the record's serial, and `unlisted`, whether the listing holds an entry without what an answer left unread.
@@ -453,8 +488,8 @@ impl Reads for Local {
     fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
         self.stated_location(serial).map_err(|error| match error {
             StatedLocationError::Identity(error) => super::unlocated(error),
-            StatedLocationError::Stated(answer) => Unlocated {
-                answer,
+            StatedLocationError::Mismatch(reason) => Unlocated {
+                answer: reason.to_string(),
                 absent: false,
                 unread: None,
             },
@@ -532,14 +567,14 @@ impl Owner for Local {
     }
 
     fn passed(&self) -> Vec<(String, String)> {
-        let volume = (Reader::name(VOLUME), self.stated.given.clone());
-        let serial = self.stated.request().serial;
-        let serial = serial.map(|serial| (Reader::name(SERIAL), serial.to_owned()));
-        let kind = (Reader::name(KIND), self.stated.kind.name().to_owned());
-        [Some(volume), serial, Some(kind)]
-            .into_iter()
-            .flatten()
-            .collect()
+        let mut passed = vec![
+            (Reader::name(VOLUME), self.stated.given.clone()),
+            (Reader::name(KIND), self.stated.kind.name().to_owned()),
+        ];
+        if let Some(serial) = self.stated.request().serial {
+            passed.push((Reader::name(SERIAL), serial.to_owned()));
+        }
+        passed
     }
 
     fn read_names(&self) -> Vec<String> {
@@ -585,6 +620,7 @@ impl Local {
     }
 
     /// `released_through` runs the release under `lock` with `kernel` as the seam that carries the product's writes and waits, and `left` as the time its caller has left for the wait behind the release's own bind.
+    #[cfg(test)]
     fn released_through(
         &self,
         lock: OwnerLock,
@@ -606,6 +642,8 @@ impl Local {
         if !fs::canonicalize(self.state_dir()).is_ok_and(|own| own == lock.0.state_dir()) {
             return Err("release: the owner lock is of another state directory".to_owned());
         }
+        #[cfg(test)]
+        handing(Handing::Checked);
         let (instance, boot) =
             (self.host().instance_and_boot()).ok_or("release: the host's identity")?;
         marked(&state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
@@ -763,65 +801,27 @@ const ENDED_BOUND: &str = "the caller's end has passed or is unread behind the r
 const LATE_SHOWN: &str =
     "the read that showed the recorded device returned at or past the window's end";
 
-fn past((within, waited): (Duration, Duration), last: &str) -> String {
-    let (ms, spent) = (within.as_millis(), waited.as_millis());
-    format!(
-        "{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind, in {spent} ms of waiting: {last}"
-    )
-}
-
 impl<K: Kernel> Restoring<'_, K> {
-    /// Where `self` found the function on `KERNEL_DRIVER`, `shown` reads once. After its own bind, `shown` retries while `sighted` reports that the driver is still listing the controller or namespace. Between attempts, `shown` waits for the shorter of `NODE_POLL` and the remaining window. Success requires `sighted` to match the serial to the recorded address, namespace, and geometry, followed by a driver-link read showing `KERNEL_DRIVER`. `shown` starts a retry only where the clock reads strictly before the window's end, and a retry's match counts only where the clock behind it reads before that end.
-    ///
-    /// # Errors
-    ///
-    /// The refusal's words: `UNLINKED` where the link left the kernel driver, else `UNSHOWN` with the last read's answer, and with the window's length where it passed.
     fn shown(&self) -> Result<(), String> {
         let (host, bdf) = (self.local.host(), self.record.bdf());
-        let mut retry = false;
-        loop {
-            let first = Cell::new(true);
-            let ahead = || {
-                self.ahead()
-                    && (first.replace(false) && !retry || !self.bound.get() || {
-                        let (within, waited) = self.spent();
-                        waited < within
-                    })
-            };
-            let sighted = self.local.sighted(self.record, &ahead);
-            self.unended()?;
-            if host.0.driver_link(bdf).flatten().as_deref() != Some(KERNEL_DRIVER) {
-                return Err(UNLINKED.to_owned());
+        let linked = || host.0.driver_link(bdf).flatten().as_deref() == Some(KERNEL_DRIVER);
+        let read = shown_by(
+            &self.kernel,
+            self.bound.get(),
+            &|| self.ahead(),
+            || self.spent(),
+            |ahead| self.local.sighted(self.record, ahead),
+            linked,
+        );
+        read.map_err(|unshown| match unshown {
+            Unshown::Ended => self.ended(),
+            Unshown::Unlinked => UNLINKED.to_owned(),
+            Unshown::Answered(answer) => format!("{UNSHOWN}: the read answered {answer}"),
+            Unshown::Past(span, answer) => {
+                past(UNSHOWN, span, &format!("the last read answered {answer}"))
             }
-            let (answer, listing) = match sighted {
-                Ok(()) if !retry => return Ok(()),
-                Ok(()) => {
-                    let (within, waited) = self.spent();
-                    return match waited < within {
-                        true => Ok(()),
-                        false => Err(past((within, waited), LATE_SHOWN)),
-                    };
-                }
-                Err(unsighted) => unsighted,
-            };
-            let last = format!("the last read answered {answer}");
-            if !(self.bound.get() && listing) {
-                let late = retry.then(|| self.spent());
-                return match late.filter(|(within, waited)| waited >= within) {
-                    Some(late) => Err(past(late, &last)),
-                    None => Err(format!("{UNSHOWN}: the read answered {answer}")),
-                };
-            }
-            let (within, waited) = self.spent();
-            if waited < within {
-                self.kernel.settle((within - waited).min(NODE_POLL));
-            }
-            let (within, waited) = self.spent();
-            if waited >= within {
-                return Err(past((within, waited), &last));
-            }
-            retry = true;
-        }
+            Unshown::Late(span) => past(UNSHOWN, span, LATE_SHOWN),
+        })
     }
 
     /// `restored` forwards one of the guard's own writes behind a refused override, and names the write where the kernel refuses it.
@@ -832,15 +832,21 @@ impl<K: Kernel> Restoring<'_, K> {
     }
 
     fn unended(&self) -> Result<(), String> {
-        if self.ahead() {
-            Ok(())
-        } else if self.bound.get() {
-            Err(ENDED_BOUND.to_owned())
-        } else if self.unbound.get() {
-            Err(ENDED_UNBOUND.to_owned())
-        } else {
-            Err(ENDED.to_owned())
+        match self.ahead() {
+            true => Ok(()),
+            false => Err(self.ended()),
         }
+    }
+
+    fn ended(&self) -> String {
+        let ended = if self.bound.get() {
+            ENDED_BOUND
+        } else if self.unbound.get() {
+            ENDED_UNBOUND
+        } else {
+            ENDED
+        };
+        ended.to_owned()
     }
 
     /// `unfit` runs the admitted record's restore behind a refused override and returns the refusal's words. When `self` bound the function and the link shows the kernel driver, it writes the saved override once `shown` returns `Ok`. When `self` forwarded the `vfio-pci` unbind, has yet to bind the function and the link shows an unbound function, it writes `KERNEL_DRIVER` as the override and the recorded address to `bind`, and the saved override once a fresh read of the link shows the kernel driver and `shown` returns `Ok`. In every other state it writes nothing. The words name the first step of the restore that did not hold, and that the saved override stays unwritten.
@@ -922,7 +928,11 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
             self.unended()
                 .map_err(|why| io::Error::new(io::ErrorKind::TimedOut, why))?;
         }
-        match tests::control_write(path, value) {
+        #[cfg(test)]
+        let scripted = tests::control_write(path, value);
+        #[cfg(not(test))]
+        let scripted = None::<io::Result<()>>;
+        match scripted {
             Some(result) => result?,
             None => self.kernel.write(path, value)?,
         }
@@ -1001,7 +1011,7 @@ fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &|binder, word| owned(var, binder, word))
 }
 
-/// `stopping` reads the record as a lock-free preflight. `stop` rereads the record under the owner lock. When the record matches the host's boot ID, release resolves the stated serial under the owner lock. When the record is missing or its boot ID differs, `stopping` reports `StatedLocationError::Stated` before polling so the error identifies the controller mismatch. For `StatedLocationError::Identity` on that path, `stop` polls the block node until its deadline. On both paths, `stopping` rejects an identity record whose serial differs from the stated serial. If the identity record read fails, `stop` proceeds with unit shutdown.
+/// `stop_by` runs `stopping` before `stop_run` acquires the lifecycle lock. `stop_run` repeats the preflight under the lifecycle lock before listing units. Each preflight reads the mappings record. If `identity_serial` returns a serial for the command's base, which it does for an identity record that is present, well formed and of this run, cycle, size and device, `stopping` requires it to match `local.stated.serial`. Otherwise, `stopping` continues with the remaining checks. If the mappings record is missing or its boot ID differs from the host's, `stopping` passes `local.stated.serial` to `stated_location`, satisfying its serial check. `stopping` rejects the stop on `Mismatch` and permits it on an `Identity` error. `stop_run` chooses between ending the units alone and settling the device by its own reread of the identity record under the lifecycle lock.
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     let recorded = local.recorded()?;
@@ -1012,10 +1022,15 @@ fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
         );
     }
     let current = recorded.is_some_and(|(_, current)| current);
-    if !current
-        && let Err(StatedLocationError::Stated(why)) = local.stated_location(&local.stated.serial)
-    {
-        return Err(format!("the stated serial: {why}"));
+    if !current {
+        match local.stated_location(&local.stated.serial) {
+            Err(StatedLocationError::Mismatch(
+                reason @ (LocationMismatch::Serial(_)
+                | LocationMismatch::Kind { .. }
+                | LocationMismatch::Controller),
+            )) => return Err(format!("the stated serial: {reason}")),
+            Ok(_) | Err(StatedLocationError::Identity(_)) => {}
+        }
     }
     Ok(Box::new(local))
 }
@@ -1027,8 +1042,9 @@ fn stop_command(var: Var<'_>) -> i32 {
 const NOTE: &str = "\
 The shared usage text names the cases of kind ebs. This entry binds a local NVMe disk (kind nvme), an st1
 volume (kind hdd) or a directly attached rotating disk (kind hdd with a stated serial): run its own ignored
-case in place of the case that text names:
+case, or the measure binary's subcommand kinds-<case>, in place of the case that text names:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::<case> --nocapture
+  <binary> kinds-<case>
 with that text's variables and three of its own:
   KESTRIKE_CELL_VOLUME       the cache's name under nvme, the volume ID under hdd of an st1 volume; the
                              cache's name under hdd of a directly attached disk
@@ -1038,28 +1054,35 @@ with that text's variables and three of its own:
                              directly attached disk. Where unset, a stated serial selects nvme and an unset
                              serial hdd. The workload's kind must be the selected one, and start hands its
                              owner the selected kind
-fill and check have one case for every kind, the case that text names, and read none of these three
-variables. While the record of a directly attached disk stands, from start's bind to the release behind stop,
-fill and check exit 2 unless the disk's stated serial is the serial of its cache name: their read of the record
-holds a record of kind hdd to the serial of its volume ID, and a cache name's serial is the name without its
-hyphen.
-A disk whose Identify data reports a volatile write cache binds and is released, and its volume's open and the
-measure's zeroing refuse it at the persistence profile.";
+fill and check have one case for every kind, storage::device::spdk::hardware_tests::cell::commands::fill and
+storage::device::spdk::hardware_tests::cell::commands::check, and read the variables of the usage text of owner,
+start, fill, stop and check alone.
+While the record of a directly attached disk stands, from start's bind to the release behind stop, the read of
+the record by fill and check admits it where the disk's stated serial is the serial of its cache name, and fill
+and check exit 2 with any other stated serial: that read holds a record of kind hdd to the serial of its volume
+ID, and a cache name's serial is the name without its hyphen.
+A disk whose Identify data reports a volatile write cache binds. The owner's and the measure's own hand-back of
+it behind a driver that attached it follows that driver's proven stop; stop's release of it holds the mark of an
+unproven driver stop in this boot as a refusal, beside its checks of the lock, the record and the device. Its
+volume's open and the measure's zeroing refuse it at the persistence profile.";
 
 const PARTING: &str = "\
 Under these two kinds the owner's release behind its stop takes the end of the parting that the shared text
-states: it waits for the device until 100 ms ahead of that end. The owner admits its release ahead of that end
-alone and refuses an answer of the release that comes at or behind it. A write of the release in flight at
-that end can return after the end. The owner attempts to publish status 1 if the write returns before
-the service manager ends it. Where that end has passed or is unread at the owner's check ahead of its
-release, the owner makes no device step, keeps the record for this entry's stop case,
+states: it waits for the device until 100 ms ahead of that end. The owner admits its release, and an answer of
+the release, ahead of that end alone, and holds an answer at or behind that end as a refusal. A write of the
+release in flight at that end can return after the end. The owner attempts to publish status 1 if the write
+returns before the service manager ends it. Where that end has passed or is unread at the owner's check ahead
+of its release, the owner leaves the device as it stands, keeps the record for this entry's stop case,
 storage::device::spdk::hardware_tests::cell::binding::kinds::stop, attempts to publish status 1 and
 exits 1. Where the end passes during a release that returns its record, the record is gone and the owner
 attempts to publish status 1 and exits 1 with the block node unread.
-An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its
+An owner that fails ahead of its open hands the device back with seven sixteenths of the limit for its
 release's wait, or with none where the unit's stop is already requested. The block node must answer a
 whole read before a separate limit ends. Resolution runs on the caller; an in-flight resolution can
-outlast that limit. The caller stops waiting for an in-flight node open or read at the limit.";
+outlast that limit. The caller stops waiting for an in-flight node open or read at the limit.
+An owner whose open is refused or whose announcement fails parts as an owner behind its stop does, under a
+parting that ends seven sixteenths of the limit behind its start, and makes no device step where the unit's
+stop is already requested.";
 
 fn note(case: &str) -> String {
     let note = NOTE.replace("<case>", case);
@@ -1094,9 +1117,26 @@ fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     std::process::exit(noted(status, case))
 }
 
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the cases run each command through its own case")
+)]
+pub(crate) fn kinds_subcommand(kinds: Kinds) -> ! {
+    match kinds {
+        Kinds::Measure => measured(),
+        Kinds::Owner => run("owner", owner_command),
+        Kinds::Start => run("start", start_command),
+        Kinds::Stop => run("stop", stop_command),
+    }
+}
+
 #[test]
 #[ignore = "needs a cell: root, a disposable local NVMe disk, directly attached HDD or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
 fn measure() {
+    measured();
+}
+
+fn measured() -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
     let status = measure_command(&|name| std::env::var_os(name));
@@ -1120,7 +1160,3 @@ fn start() {
 fn stop() {
     run("stop", stop_command);
 }
-
-#[cfg(test)]
-#[path = "kinds_tests.rs"]
-mod tests;

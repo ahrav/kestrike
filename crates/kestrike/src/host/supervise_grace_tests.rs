@@ -255,6 +255,19 @@ fn the_constructor_holds_the_sum_to_the_grace_unless_the_policy_names_the_wait()
         ..summing(60 * S)
     };
     assert_eq!(early.sum_us(), None);
+    // The run-behind bound and the cap together stand at the last `u64`: with no start bound the sum is that
+    // value, and one microsecond of start bound passes it.
+    let brim = Terms {
+        run_behind_us: u64::MAX - BACKOFF_CAP_US,
+        start_us: 0,
+        ..summing(60 * S)
+    };
+    assert_eq!(brim.sum_us(), Some(u64::MAX));
+    let over = Terms {
+        start_us: 1,
+        ..brim
+    };
+    assert_eq!(over.sum_us(), None);
 }
 
 /// Control of GRACE-SUM: a planted constructor that sums the cap and the start bound alone admits the terms

@@ -95,6 +95,30 @@ fn a_dropped_lane_kills_a_process_of_its_marker_in_a_session_of_its_own() {
 }
 
 #[test]
+fn the_check_for_remaining_processes_names_a_survivor_past_its_limit_and_waits_for_one_that_ends_inside_it()
+ {
+    let lane = Lane::new();
+    let marked = sleeper(&lane);
+    let pid = marked.0.id();
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        lane.assert_no_remaining_processes(Duration::from_millis(200), "the control step");
+    }))
+    .expect_err("the check panics while the sleeper runs");
+    assert_eq!(
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some(format!("the control step left processes: {pid} (/usr/bin/sleep 30)").as_str())
+    );
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            signal(pid, libc::SIGTERM);
+        });
+        lane.assert_no_remaining_processes(Duration::from_secs(10), "the ended step");
+    });
+    drop(marked);
+}
+
+#[test]
 fn a_dropped_lane_panics_where_its_directory_is_gone_unless_its_case_unwinds() {
     let lane = Lane::new();
     let dir = lane.dir().to_path_buf();

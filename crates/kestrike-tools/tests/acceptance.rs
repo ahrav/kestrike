@@ -10,8 +10,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use kestrike_tools::temp_dir::make_temp_dir;
-
+use crate::paths::tests::Scratch;
 use crate::pre_push_checks::file_size::started;
 use crate::pre_push_checks::push::{Run, Tool, finished};
 use crate::restart::{executable, waitable};
@@ -41,24 +40,6 @@ fn tree() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("the checkout's top resolves")
-}
-
-/// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("acceptance-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 /// `tool` prepares `kestrike-tools <checkout> acceptance` with `args` and, in the child, SIGXFSZ
@@ -91,7 +72,7 @@ fn ran(mut command: Command, out: Stdio) -> Run {
 /// comparison.
 #[test]
 fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::within(scratch_root(), "acceptance");
     let limited = scratch.0.join("limited");
     let empty = File::create_new(&limited).expect("the limited arm's output file is made");
     let run = ran(tool(&["-h"], libc::SIG_DFL, Some(0)), empty.into());
@@ -154,7 +135,7 @@ fn logged(log: &Path, run: &Run) -> Vec<(bool, bool)> {
 /// ignore and the block it inherits.
 #[test]
 fn a_child_of_check_starts_with_the_file_size_signal_unblocked_and_unignored() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::within(scratch_root(), "acceptance");
     let (bin, log) = (scratch.0.join("bin"), scratch.0.join("signals"));
     fs::create_dir(&bin).expect("the stand-ins' directory is made");
     for name in ["cargo", "git", "python3"] {

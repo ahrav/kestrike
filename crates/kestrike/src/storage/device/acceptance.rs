@@ -57,8 +57,12 @@
 
 use std::fmt;
 
-use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed};
+use super::identify::{
+    AttachFacts, BlockWrite, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed, IdentifySnapshot,
+    ReadShare,
+};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
+use super::torn_write::TornWriteFields;
 use super::{SpdkAttachError, recorded_identity};
 
 use crate::bind::{
@@ -331,7 +335,7 @@ impl LossState {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Assumption {
     /// `Supplies` accepts S1, S2 and S4 unjudged.
@@ -339,34 +343,34 @@ enum Assumption {
     Label,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 thread_local! {
     static ASSUMED: std::cell::Cell<Option<(DeviceKind, Assumption)>> =
         const { std::cell::Cell::new(None) };
 }
 
 /// Returns `true` when the calling thread holds either [`Assumption`] for `kind`.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn assumed(kind: DeviceKind) -> bool {
     ASSUMED.get().is_some_and(|(selected, _)| selected == kind)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn unjudged(kind: DeviceKind) -> bool {
     ASSUMED.get() == Some((kind, Assumption::Supplies))
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "measure")))]
 const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "measure")))]
 const fn unjudged(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "measure")))]
 const _: () = assert!(
     !assumed(DeviceKind::Ebs)
         && !assumed(DeviceKind::Nvme)
@@ -374,7 +378,7 @@ const _: () = assert!(
         && !unjudged(DeviceKind::Ebs)
         && !unjudged(DeviceKind::Nvme)
         && !unjudged(DeviceKind::Hdd),
-    "only the crate's tests select a kind whose supplies are assumed"
+    "only the crate's tests and the measure build select a kind whose supplies are assumed"
 );
 
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
@@ -385,20 +389,20 @@ pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
 }
 
 /// [`Assumption::Label`] selects `kind` for S4's label at open on a single-reach identity, on the calling thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[must_use]
 pub(crate) fn assume_label(kind: DeviceKind) -> Assumed {
     Assumed::selecting(kind, Assumption::Label)
 }
 
 /// `Assumed` restores the selection its thread held before the call, on drop. The guard stays on that thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct Assumed(
     Option<(DeviceKind, Assumption)>,
     std::marker::PhantomData<*const ()>,
 );
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Assumed {
     fn selecting(kind: DeviceKind, assumption: Assumption) -> Self {
         Self(
@@ -408,7 +412,7 @@ impl Assumed {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Drop for Assumed {
     fn drop(&mut self) {
         ASSUMED.set(self.0);
@@ -416,7 +420,7 @@ impl Drop for Assumed {
 }
 
 /// If [`Assumed`] implements `Send`, two `AmbiguousIfSend` implementations apply and the lookup becomes ambiguous.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const _: () = {
     trait AmbiguousIfSend<A> {
         fn item() {}
@@ -471,9 +475,41 @@ pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
     crate::bind::identity_row(kind, pci).is_some() && attaches_row(mechanisms(kind, pci))
 }
 
-/// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure in `raw`.
-fn shared_namespace(raw: &super::identify::IdentifyRaw) -> bool {
-    raw.namespace()[std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nmic)] & 1 == 1
+/// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure `page`.
+fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
+    page[std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nmic)] & 1 == 1
+}
+
+/// Whether `controller` and `namespace`, later bytes of the two Identify structures `accepted` holds, still
+/// report what a driver holds of them while it runs: every fact the attach decodes and reads, with NMIC bit 0,
+/// the torn-write fields and the reservation capabilities.
+///
+/// - Every fact [`IdentifyFacts::decode`] reads: the controller's vendor, serial, model, firmware, version,
+///   volatile write cache, ONCS, CTRATT, MDTS, AWUN, AWUPF and ACWU, and the namespace's size (NSZE), active
+///   format with its block size and metadata size, NSFEAT bits 1 and 6, NAWUN, NAWUPF, NACWU, NABSN, NABO,
+///   NABSPF and NOIOB.
+/// - NMIC bit 0, which S3 reads, and the torn-write fields the profile reads.
+/// - RESCAP, the namespace's reservation capabilities: a driver that fences by reservations rests on the
+///   reservation types the namespace takes and on whether a reservation persists through a power loss.
+///
+/// The fields it does not hold are the namespace's allocation counts (NCAP, NUSE, NVMCAP) and the fields that
+/// neither the acceptance, the driver's limits nor the persistence profile reads, so bytes that differ in those
+/// alone answer `true`. A snapshot that did not decode has no facts to hold: it is held byte for byte. The
+/// comparison reads the bytes in place and allocates nothing.
+pub(crate) fn facts_hold(
+    accepted: &IdentifySnapshot,
+    controller: &[u8; IDENTIFY_LEN],
+    namespace: &[u8; IDENTIFY_LEN],
+) -> bool {
+    let raw = accepted.raw();
+    let Ok(facts) = accepted.decoded() else {
+        return controller == raw.controller() && namespace == raw.namespace();
+    };
+    let rescap = std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nsrescap);
+    raw.decoded_bytes_hold(facts.lba_format, controller, namespace)
+        && shared_namespace(namespace) == shared_namespace(raw.namespace())
+        && TornWriteFields::of_page(namespace, facts) == TornWriteFields::decode(raw, facts)
+        && namespace[rescap] == raw.namespace()[rescap]
 }
 
 fn observe<T>(
@@ -524,6 +560,7 @@ impl DeviceAcceptance {
     ) -> (AttachFacts, Self) {
         let acceptance = Self::form(kind, address, model, pci, &facts, share_fits);
         facts.block_write = acceptance.block_write();
+        facts.read_share = acceptance.read_share();
         (facts, acceptance)
     }
 
@@ -568,9 +605,9 @@ impl DeviceAcceptance {
             below_unit(kind).filter(|_| unit_bytes < UNIT_BYTES)
         });
         let refusal = derived.err();
-        let shared_namespace = shared_namespace(facts.identify.raw());
+        let shared_namespace = shared_namespace(facts.identify.raw().namespace());
         let verdict = |supply: Supply| {
-            let unjudged = unjudged(kind) && supply != Supply::Ownership;
+            let assumed_supply = unjudged(kind) && supply != Supply::Ownership;
             let mechanism = row[supply.index()].map(|mechanism| match (mechanism, small) {
                 (Mechanism::IdentifyAtomicUnit, Some(sealed)) => sealed,
                 (mechanism, _) => mechanism,
@@ -580,7 +617,7 @@ impl DeviceAcceptance {
                 Some(Mechanism::SingleReach) if shared_namespace => {
                     SupplyVerdict::Refused(SupplyRefusal::SharedNamespace)
                 }
-                Some(mechanism) if unjudged => SupplyVerdict::Accepted(mechanism),
+                Some(mechanism) if assumed_supply => SupplyVerdict::Accepted(mechanism),
                 Some(mechanism) => mechanism.judge(refusal),
             }
         };
@@ -670,6 +707,13 @@ impl DeviceAcceptance {
         }
     }
 
+    pub fn read_share(&self) -> ReadShare {
+        match self.kind {
+            DeviceKind::Ebs => ReadShare::Lent,
+            DeviceKind::Nvme | DeviceKind::Hdd => ReadShare::Kept,
+        }
+    }
+
     /// Whether some slot reads [`SupplyRefusal::NoMechanism`] or [`SupplyRefusal::SharedNamespace`].
     pub fn unsupplied(&self) -> bool {
         self.verdicts().iter().any(|verdict| {
@@ -747,7 +791,10 @@ impl fmt::Display for AcceptanceReport<'_> {
         writeln!(
             f,
             "address={} kind={} serial={} nsid={}",
-            identity.address, record.kind, identity.serial, identity.nsid
+            identity.address,
+            record.kind,
+            Word(&identity.serial),
+            identity.nsid
         )?;
         writeln!(
             f,
@@ -805,17 +852,14 @@ pub(crate) struct Named<'r>(&'r NvmeBinding);
 impl<'r> Named<'r> {
     /// # Errors
     ///
-    /// `Named::of` returns `Format("nvme.volume")` unless `volume` starts with `vol-`, satisfies [`is_volume_id`],
-    /// and fits within [`MAX_VOLUME_LEN`] bytes.
     /// `Named::of` returns `Format("nvme.serial")` when `serial` is empty or exceeds [`SERIAL_MAX`] bytes.
     pub(crate) fn of(device: &'r NvmeBinding) -> Result<Self, MappingsError> {
         let volume = device.volume.as_str();
-        let stated = identity_row(device.kind, device.pci)
-            .is_some_and(|row| row.serial == SerialRule::Stated);
-        let named = if stated {
-            is_volume(volume)
-        } else {
-            volume.len() <= MAX_VOLUME_LEN && volume.starts_with("vol-") && is_volume_id(volume)
+        let named = match identity_row(device.kind, device.pci).map(|row| row.serial) {
+            Some(SerialRule::VolumeId) => {
+                volume.len() <= MAX_VOLUME_LEN && volume.starts_with("vol-") && is_volume_id(volume)
+            }
+            Some(SerialRule::Stated) | None => is_volume(volume),
         };
         if !named {
             return Err(MappingsError::Format("nvme.volume"));

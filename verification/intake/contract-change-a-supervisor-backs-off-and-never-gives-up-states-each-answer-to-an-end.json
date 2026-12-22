@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-supervisor-backs-off-and-never-gives-up-states-each-answer-to-an-end",
+  "kind": "contract-change",
+  "changed": "One sentence of the invariant of a-supervisor-backs-off-and-never-gives-up is qualified. It read: every end of a child, under each exit label and by a signal, leaves the core in a backoff with its wake, and the restart carries that label. It now reads: the end of the running child, under each exit label and by a signal, starts a backoff, and the restart carries that label: where the end names no unpublished final status of the ended incarnation the core stands in the backoff at once and answers with its wake, where it names one the core answers with the first publish try and enters the backoff at the hand-over's close, and a backoff whose end passes u64::MAX has no wake; behind a forwarded stop request the end starts no backoff and exits. The sentence that no end and no count of ends exits or stops the restarts now begins with the words: without a stop request. No code and no case changes with these sentences.",
+  "property_action": {
+    "action": "none",
+    "reason": "The core's behaviour and the record's cases stand. The old sentence claimed a backoff with its wake for every end, while rows of the record's table case state three other answers: the first publish try for an end that names the ended incarnation's unpublished status, with the wake at the hand-over's close; no wake for a backoff whose end passes u64::MAX; and the exit for the end of a child a stop request was forwarded to. The new sentence states what those rows hold."
+  }
+}

@@ -129,14 +129,10 @@ const ENTRY_BYTES: usize = libc::NAME_MAX as usize;
 
 /// A line of an install record that starts with one of these states the lineage of the controlled
 /// native build.
-const LINEAGE_LINES: [&str; 6] = [
-    "Source: ",
-    "Patches: ",
-    "Build inputs: ",
-    "Compilers: ",
-    "Configure: ",
-    "Archive: ",
-];
+const LINEAGE_LINES: [&str; 2] = ["Source: ", "Patches: "];
+
+/// Each matching line measures a single build.
+const MEASUREMENT_LINES: [&str; 4] = ["Build inputs: ", "Compilers: ", "Configure: ", "Archive: "];
 
 pub(super) fn get<'a>(members: &'a Object, name: &str) -> &'a Value {
     members.get(name).unwrap_or(&Value::Null)
@@ -490,9 +486,38 @@ pub(super) fn lineage_gaps_with(
     let read = str::from_utf8(&bytes).map_err(|error| {
         Fault::new("UnicodeDecodeError", text!(record, ": ", error.to_string()))
     })?;
-    let recorded = read
-        .split(['\n', '\r'])
-        .any(|line| LINEAGE_LINES.iter().any(|start| line.starts_with(start)));
+    let lines = || read.split(['\n', '\r']);
+    let starts = |prefix: &str| lines().any(|line| line.starts_with(prefix));
+    if let Some(prefix) = MEASUREMENT_LINES.iter().find(|prefix| starts(prefix)) {
+        return Ok(vec![text!(
+            "the committed ",
+            said(install),
+            " holds a line that starts with ",
+            prefix.trim_end_matches(": "),
+            ", which measures one build; a record's lineage holds Source and Patches alone"
+        )]);
+    }
+    let recorded = LINEAGE_LINES.iter().any(|prefix| starts(prefix));
+    for prefix in LINEAGE_LINES.iter().filter(|_| recorded) {
+        let mut values = lines().filter_map(|line| line.strip_prefix(prefix));
+        let first = values.next();
+        let count = usize::from(first.is_some()).saturating_add(values.count());
+        let named = prefix.trim_end_matches(": ");
+        let held = match (count, first) {
+            (1, Some("" | "unrecorded" | "stale")) => {
+                text!("a ", named, " line that names no value")
+            }
+            (1, _) => continue,
+            _ => text!(count.to_string(), " lines that start with ", named),
+        };
+        return Ok(vec![text!(
+            "the committed ",
+            said(install),
+            " holds ",
+            held,
+            "; a record's lineage holds Source and Patches once each"
+        )]);
+    }
     let expected = if recorded {
         python::hexdigest(&bytes)
     } else {

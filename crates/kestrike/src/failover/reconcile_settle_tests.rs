@@ -34,15 +34,16 @@ fn recorded(store: &Shared, id: VolumeId) -> bool {
 
 /// The create step records the one volume the provider holds under the issued token: it names the receipt's
 /// shard on the volume's record and writes `Phase::Created`, after one settling read and zero creates, and
-/// `create_replacement` returns the provider's refusal of the receipt's layout. A repeat reads the stored record
-/// with zero provider calls and returns the same refusal, so the receipt records the token's volume once.
+/// `create_replacement` returns the refusal of `Layout::check_listed` for the volume's listed capacity.
+/// A repeat reads the stored record, sends zero creates and zero settling reads, and returns that refusal again.
 #[test]
 fn an_issued_token_of_a_refused_layout_records_its_tagged_volume_and_sends_no_create() {
     let (store, issued) = issued_world(false);
     let volume = vol("vol-0c0");
     let mut provider = narrow(vec![(issued.token(), volume)]);
-    let clause = provider.admits(&issued.layout).unwrap_err();
-    let refusal = Err(ReconcileError::Layout(clause));
+    assert!(provider.admits(&issued.layout).is_err());
+    let listed = (issued.layout).check_listed(layout().units + 1, Some(issued.layout));
+    let refusal = Err(ReconcileError::Layout(listed.unwrap_err()));
     assert_eq!(create(&store, &mut provider).map(|_| ()), refusal);
     let held = stored_volume(&store, volume);
     assert_eq!(

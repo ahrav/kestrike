@@ -39,8 +39,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use super::binder::{BindError, Binder, VFIO, mappings_path};
 use super::binder_tests::bind_eni;
 use super::fixture::{
-    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, INSTANCE, Journal, VOLUME, euid,
-    host_at, neighbor_entry, temp_base,
+    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, INSTANCE, Journal, ROUTE_READ, VOLUME,
+    euid, host_at, neighbor_entry, temp_base,
 };
 use super::host::Kernel;
 use super::mappings::{Mappings, MappingsError};
@@ -921,6 +921,9 @@ fn converge_by(episode: &mut Episode, cut: &Cut, killed: &[Entry], release: Acti
                     format!("ip link set dev if6 mtu {}", episode.mtu.trim()).as_str(),
                     "ip link set dev if6 up",
                     "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
+                    ROUTE_READ[0],
+                    ROUTE_READ[1],
+                    ROUTE_READ[2],
                     "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
                 ],
                 "{}: the fresh release replays the recorded network state on the ENI alone",

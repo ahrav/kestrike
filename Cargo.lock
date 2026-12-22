@@ -1022,12 +1022,20 @@ dependencies = [
  "hmac",
  "kept-threads",
  "kestrike",
+ "libc",
  "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "ureq",
  "ureq-proto",
+]
+
+[[package]]
+name = "kestrike-c"
+version = "0.1.0"
+dependencies = [
+ "kestrike",
 ]
 
 [[package]]

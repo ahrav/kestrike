@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-placement-behind-a-close-writes-no-returned-unit",
+  "kind": "contract-change",
+  "changed": "The invariant of placement-behind-a-close-writes-no-returned-unit in verification/obligations.json changes in two clauses, each of which states a premise of the record's helper, placement_behind_a_close of crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs. The record keeps its property, its judgments, its test and its control. First, the clause on the premise of the removal read \"one block with a record behind it, its open block, whose LSN the position word of the entry's slot names\" and reads \"one block with a record behind it, its open block, the one open ahead of the removal, whose LSN the position word of the entry's slot names\": the helper compares the LSN of the open block behind the removal with the one it read ahead of the removal, and the clause now says which block that is. Second, the clause on the premise of the placement read \"behind the closed return the builder places both extents and its sequence lists two\" and reads \"behind the closed return the builder places both extents, its sequence lists two, and the units they name are, each once, the units that left the allocator's free set across the placement\": the helper reads the allocator's free set ahead of the placement and behind it and asserts that equality, where it counted the listed extents alone, so a sequence that names a unit the placement did not take fails the premise.",
+  "property_action": {
+    "action": "none",
+    "reason": "The change states two premises of the record's helper and adds no property. The first clause words a comparison the helper already made. The second states an assertion the helper gains on its own listing: it narrows the histories the helper accepts ahead of the judgments and changes no judgment, test list, control or expected outcome for either listed case."
+  }
+}

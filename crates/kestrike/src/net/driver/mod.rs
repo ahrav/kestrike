@@ -1,0 +1,709 @@
+//! The request driver: one engine client for each configured owner endpoint behind one hub, turned by its caller, which routes each key to its slot's owner, serves get, miss, put and invalidate over any [`Datagrams`] transport and ends every operation once.
+//!
+//! Invariants owned by this module:
+//!
+//! - CALLER-DRIVEN: the driver reads no clock, starts no thread and touches no device. The caller passes the time to every call that needs one, the boot-nonce source and the key function at construction, and calls [`Driver::turn`] in its own loop.
+//! - BOUNDED: the table's entries, the set of its occupied entries, its waiting queue and its index of sent pending invalidates are allocated at construction and charged to the caller's budget with the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record and its place in its slot's list), and each client's request table and the client's own tables; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
+//! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
+//! - A PASS READS THE OPERATIONS THE TABLE HOLDS: the driver keeps the set of the entries that hold an operation (`occupied`), one bit an entry, set where a submit takes an entry and cleared where a take or a turn's step releases one. The four passes of a turn over every operation, its step, the pass behind an activating READY, the pass behind an unsent INVALIDATE and the read of the operations' wake times, walk that set from the lowest entry up, so each reads the operations the table holds, in entry order, and no entry that holds none, however high the table's high-water mark stands. The walk takes a run of adjacent occupied entries at a time and counts through it, so over a table whose entries all hold an operation a pass counts from entry to entry as a walk of every entry does, beside one run taken from the set for each 64 entries.
+//! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
+//! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned with the key and the interval it sent, taken no later than the turn that takes the next session's activating READY, which under CONFIRM UNCHALLENGED, the premise below, ends every invalidate sent before it. The engine's INVALIDATED names no session, so within that one turn the tie to the session of the call rests on the owner, which seals each INVALIDATED under the session of its INVALIDATE, and on the engine's request fields, which never repeat over the client's life.
+//! - CONFIRM UNCHALLENGED, a premise apart from the two on an acknowledgment's session: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Under it the engine's state leaves `Active` only where this driver opens a session and returns to it only where an activating READY is accepted, which answers a CONFIRM a poll sent after its receive batch, so the driver sees each activation the engine accepted as a turn that began in another engine state and ended `Active`. Where the engine takes one, a poll's receive batch can hold an activation that the turn's two reads of the state do not show: a READY with the CHALLENGE behind it, which leaves the state outside `Active` at both ends, or the CHALLENGE with, behind it, the READY that echoes the number the engine took for its next CONFIRM, which leaves the state `Active` at both ends. The driver then sees no activation in that turn: it counts no generation and leaves the invalidates sent before that READY pending, to end `Failed` in the turn of the next activation it sees, else by their deadline or a cancel. The session generation counts the activations the driver saw, up to its last value, where it stands. The count is a reading for the caller and for the session policy, which counts the ending of a get or a put only under the generation of its admission and counts none admitted at the last value: what ties an acknowledgment to the session of its invalidate is the order of a turn's passes, not this number. A session the engine ends with no activating READY behind it, one whose send sequence is spent, changes neither the engine's state nor this count: its invalidates end by their deadline or a cancel, unless a later activation comes first.
+//! - Every INVALIDATED the engine admitted reaches a turn's match: the engine keeps 64 of them between two reads and drops the next, a turn reads all it kept once, behind its one receive, and a build refuses a client whose one receive could bring more than the engine keeps.
+//! - ONLY THE POLICY OPENS: the driver calls the engine's `session` and `abandon_opening` nowhere but for an action of `policy::decide`, whose record it keeps for each peer. A turn gives the policy what its poll showed, then what each operation's ending and each refusal showed, an invalidate's refusal only in a turn that offers it, and the passed time last, so what the poll read is weighed ahead of a deadline of the same turn. An abandonment takes the engine's state from `Opening` to `Failed`, never from or to `Active`, so it shows no activation and hides none. The READY that replaces a session ends what the session before it held unsettled: the engine fails its gets and ends its puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and, under CONFIRM UNCHALLENGED, the turn whose poll takes that READY ends `Failed` each invalidate sent before it that is still pending behind that turn's step and its acknowledgments: one at or past its deadline ends `Expired` there, a cancelled one `Cancelled`, and one an INVALIDATED of that poll names `Acknowledged`. An invalidate no engine call had sent is not ended: that turn offers it under the new session. A session whose send sequence is spent shows the policy its end as the `NoSession` refusal of the next offer, and the session that refusal opens is the later activation its invalidates then meet where its READY comes ahead of their deadline.
+//!
+//! An operation waits in its entry until a turn's engine call admits it. The engine's `RequestPressure` and `ReceivePressure` leave it waiting at its endpoint; a refusal for `NoSession` or `Unrouted` passes it to the next endpoint of its slot and, past the slot's last endpoint, ends it [`Outcome::OwnerUnavailable`]; one still waiting at its deadline never starts. An invalidate is not offered while a sent invalidate of its key and interval is pending, until the slot's route has moved from that one's endpoint to another endpoint of the slot: the owner holds one asker for a key and an interval under a session and answers the INVALIDATE of the highest sequence alone, so of two such invalidates out at once the earlier would never be acknowledged. The driver sends them one behind the other, each in the turn that ends the one before it, and each gets its own INVALIDATED. The route has moved from an endpoint once that endpoint no longer holds it and another endpoint of the slot does, as the router reads it: a route bound to one tenure is bound to none below it again, so the next one is never sent under the pending one's session, whose endpoint refuses it with nothing sent where the walk reaches it, the endpoint that holds the route is offered it under another owner's session, and no INVALIDATED of the pending one is admitted any more. The pending one stays with its endpoint and ends by its deadline, a cancel or that endpoint's next activating READY.
+//!
+//! # Sessions
+//!
+//! The driver opens a session at its first turn, and again on the engine's state `Failed`, on a `NoSession` refusal or a get its session ended while the session stood, on an `Unrouted` refusal, and when the owner stays silent, each inside the bounds of [`SessionPolicy`]; the policy's module states the rule and the condition under which the client serves again. A put its session ended shows no lost session: it ends `Unknown`, or `NotStarted` where no send call was offered a frame of it, and an `Unknown` one shows silence where the client's poll accepted no datagram since its admission and nothing else. The next request then ends `OwnerUnavailable` with nothing sent, and its refusal opens: at once behind `NoSession`, which a spent send sequence leaves, and one opening time later behind `Unrouted`, which a withdrawn route leaves. A client that submits nothing more opens nothing where the put showed no silence and no get was in flight: an `Unknown` put that showed silence opens at its silence deadline, and a get in flight that its session ended opens at once.
+//!
+//! The owner is heard only in a datagram the client's poll accepted. The driver reads the poll report's `accepted`, the third item of the engine's client the policy rests on beside `first_taken` and `abandon_opening`: it sums that field as its count of the peer's datagrams, which an admission keeps and a request's ending compares, and shows the policy a heard owner where a poll accepted one. A datagram the client dropped, whoever sent it, clears no silence deadline and keeps no request from showing silence. Three limits stand, which the policy's module states in full: a copy of the standing session's READY and an ownership frame that the shard routes take count with no sequence check and still clear the deadline; a healthy owner all of whose datagrams since a request's admission the client dropped reads as silent and is opened again, once a floor, and at that opening's READY the gets in flight end `Failed` and the puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and a request at or past its deadline in that turn `Expired`; and a turn weighs one receive, so a silence deadline that comes due in a turn whose receive returned a full batch of dropped datagrams, or fewer on a transport whose receive refuses frames itself, opens a session though a datagram of the owner stands unread behind them.
+//!
+//! # Slots
+//!
+//! Every submit routes its key through the key function to a slot. The configuration lists the slots in one order, each with the shard number it declares and every endpoint that may be designated for that shard, the owner and its standbys; the key function maps a key to a slot by that order and the count alone, for get, put and invalidate alike, and an index at or above the slot count names no slot, whose operation ends `OwnerUnavailable` with nothing sent. A service gives every client of one shard set the same slot order, count, key function and declared numbers; nothing on the wire checks the order, the count or the function, and the declared number catches only an endpoint that stands under another slot's number.
+//!
+//! # Several owners
+//!
+//! The driver holds one unchanged engine client for each endpoint. Each statement above on the client, the owner, the peer and the session holds for each endpoint by itself: its session, its generation, its policy record, its count of accepted datagrams, and the request fields its client counts.
+//!
+//! - The hub (`hub`) makes the turn's one receive on the transport and files each datagram for the endpoint the transport attributed it to; a datagram of no configured endpoint reaches no client and is counted in [`Counters::strangers`]. Each client sees its endpoint as its peer 0, and the hub holds no received lease behind a turn.
+//! - The router (`router`) offers a waiting operation to the endpoints of its slot in the configured order: to the next one only behind an endpoint that refused it with nothing sent, for no session or no route, or that holds its slot's fault. Nothing sent is the transport's word, and the router's module states what that leaves open for an INVALIDATE. Behind the slot's last endpoint the operation ends `OwnerUnavailable`; no frame of it reaches an endpoint of another slot. An operation the engine admitted stays with its endpoint, so a put a send call was offered a frame of is never sent to a second endpoint: where its endpoint's session ends it, it ends `Unknown`, as possibly published.
+//! - READY is a check: an endpoint whose activating READY names another shard than its slot declares holds the slot's fault until its next activating READY and is offered no request; the slot serves through an endpoint whose READY named the declared shard, and ends its requests `OwnerUnavailable` where none serves. The check runs on every activating READY of an endpoint, the first included. An operation that passes a faulted endpoint over shows its policy an unrouted refusal, so the driver opens a session with it anew one opening time later and the fault ends once an owner of the declared shard answers there. The build holds a place of the shard route table for each declared shard, so the READY of an owner of the declared shard finds its shard's place whatever shards the endpoint announced before.
+//! - A takeover inside a slot is a route change: a standby's READY at a higher tenure raises the shared shard route, the former owner's client then refuses the slot's next request with nothing sent, and the router offers it to the standby. When the policy record of an endpoint that holds no fault leaves up, the records of its slot's other endpoints start their backoff anew, and one of them that reads up, holds no fault and does not hold the slot's route is first shown an unrouted refusal, which takes it down for one opening time. So a standby is opened within one opening time of the owner's leaving, whether its openings had failed or its record read up over a session the route has left.
+//! - A configured set is fixed at the build. A successor that no slot lists is reached by no request: the slot's requests end `OwnerUnavailable` while the route stands above its listed endpoints' tenures.
+//!
+//! [`Driver::peers`] gives one row for each endpoint: its slot, whether its last activating READY was admitted, the slot's fault, and its client's session as the engine's observer reads it.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use crate::records::Records;
+use crate::storage::EngineBudget;
+
+use super::auth::{EntropyError, KeyEntry};
+use super::client::{AdmissionRefusals, Client, ClientMemory, SessionState};
+use super::datagram::{Datagrams, PeerId};
+use super::fetch::{FetchReport, OutcomeCounts};
+
+mod config;
+pub(in crate::net) mod hub;
+mod invalidates;
+mod occupied;
+#[cfg(test)]
+mod occupied_tests;
+mod operation;
+mod policy;
+mod router;
+pub(crate) mod table;
+#[cfg(kani)]
+mod table_kani;
+#[cfg(test)]
+mod table_sequences_tests;
+#[cfg(test)]
+mod table_tests;
+
+#[cfg(test)]
+use super::client::Invalidated;
+#[cfg(test)]
+use super::driver_tests::{Plant, planted};
+pub use config::{
+    DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, KeyFunction, PeerMemory, Slot,
+    boxes_fit, key_number, routes_needed, slots_stand,
+};
+use hub::{Hub, Port};
+use invalidates::Invalidates;
+use occupied::{Occupied, Walk};
+pub use operation::{
+    Limits, Object, OperationId, Outcome, Refusal, Refused, Request, Submit, Taken, Terminal,
+};
+use operation::{Offered, Operation};
+pub use policy::SessionPolicy;
+#[cfg(test)]
+pub(super) use policy::{Action, Record};
+pub(super) use policy::{Bounds, Signal};
+#[cfg(test)]
+pub(super) use policy::{Standing, decide};
+pub use router::PeerRow;
+use router::Router;
+
+/// The most datagrams a client of this driver receives in one poll: the INVALIDATED frames the engine keeps until [`Client::take_invalidated`] takes them. The engine drops the INVALIDATED that arrives while it holds this many, and a turn empties them once, behind its poll, so a larger batch could bring acknowledgments the turn never reads. The number is the engine client's own bound, which its case `an_inbox_filled_to_its_bound_drops_nothing` pins at 64; the driver's case `a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive` fails where the engine keeps fewer than this. The hosted start reads the same constant, so it refuses a client's batch above it ahead of any native step and this build's refusal stays the driver's own.
+pub(crate) const INVALIDATED_INBOX: u32 = 64;
+
+#[cfg(test)]
+thread_local! {
+    /// The entries whose operations a turn's passes read on this thread, in the order read, once a case has asked for them.
+    static READ: RefCell<Option<Vec<u32>>> = const { RefCell::new(None) };
+}
+
+/// Notes for a case that a pass read the operation of entry `at`, where a case on this thread asked for the record; the record's own growth stays out of the thread's count of allocations.
+#[cfg(test)]
+fn note_read(at: u32) {
+    READ.with_borrow_mut(|record| {
+        if let Some(record) = record {
+            crate::instrument::unmeasured(|| record.push(at));
+        }
+    });
+}
+
+/// Starts a case's record of the entries the passes read on this thread, and returns what the record held.
+#[cfg(test)]
+pub(super) fn take_read() -> Vec<u32> {
+    READ.replace(Some(Vec::new())).unwrap_or_default()
+}
+
+/// One owned snapshot of the driver's counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counters {
+    /// The engines' fetch counters, summed over every endpoint's client.
+    pub fetch: FetchReport,
+    /// The engines' refusals of a GET at admission, summed over every endpoint's client; a get that waits for engine room counts once a turn, and a get that one endpoint refused with nothing sent counts there also where the slot's next endpoint admits it.
+    pub refusals: AdmissionRefusals,
+    /// Entries that hold an operation: pending, ended and untaken, or taken with its engine request still retiring. A retired entry holds none.
+    pub entries_in_use: u32,
+    /// Results dropped behind a terminal: each result the owner decided that the engine held in the turn whose deadline or cancel wrote the terminal, and each INVALIDATED the client handed on that acknowledged no pending invalidate, naming none by its request field, key and interval. Not counted: a reply that arrives for a get or a put after that turn, which the driver no longer reads; a get's reply in the poll of its deadline's turn, which the engine drops; an owner's PUT ERROR that said the outcome is unknown, which the engine's outcome does not tell from no reply; and an INVALIDATED the engine dropped at its full inbox, which the client hands on to no one and no count of the driver holds.
+    pub late_results: u64,
+    /// Turns in which the transport failed the hub's receive or a client's send, or a frame failed to encode or tag, at least once: one count a turn, however many of its clients' polls reported a failure. The poll's other receives and sends stand, its turn does everything else a turn does, and the returned time takes no account of the failure: an operation can still end by its owner's reply in it, and where the failure lasts, operations end as under a silent owner, so this count and [`last_failure`](Self::last_failure) are what show it. An INVALIDATE the transport fails at its offer is no poll's failure: the engine reports it as no room, and the next turn offers it again.
+    pub failed_polls: u64,
+    /// What the last failed poll's report named, the last in endpoint order where several polls of one turn failed and the last where one poll failed more than once: `None` while no poll failed; `Some(None)` for a closed transport, a failure with no error number and a frame that failed to encode or tag alike; else the transport's error number. The value stays behind later polls that the transport served, so a rise of [`failed_polls`](Self::failed_polls) between two snapshots is what shows a new failure.
+    pub last_failure: Option<Option<i32>>,
+    /// Datagrams the hub dropped at its receive as of no configured endpoint: the transport attributed them to no peer, or to a peer index the driver holds no client for. No client saw them.
+    pub strangers: u64,
+}
+
+/// A request driver over transport `D`, borrowing its clients' receive pool and release boards for `'m`.
+pub struct Driver<'m, D> {
+    /// The transport behind the turn's one receive, which every client's port shares.
+    hub: Rc<RefCell<Hub<'m, D>>>,
+    /// One engine client for each endpoint, in endpoint order, each over its port of the hub.
+    clients: Box<[Client<'m, Port<'m, D>>]>,
+    /// The slots, and each endpoint's READY check and session policy record.
+    router: Router,
+    limits: Limits,
+    key_function: KeyFunction,
+    /// The table: each operation under its entry and the count of the entry's earlier operations, which its handle carries.
+    operations: Records<Operation>,
+    /// The entries of `operations` that hold an operation: an entry is a member from the submit that takes it to the take or the step that releases it. A turn's passes over every operation walk it.
+    occupied: Occupied,
+    /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
+    waiting: VecDeque<u32>,
+    /// The entries whose invalidates an engine call sent and that have no terminal yet, by key and interval: an invalidate joins in the offer that sends it and leaves at its ending, by its INVALIDATED, its deadline, a cancel or the next activation the driver sees at its own endpoint. A waiting invalidate of a key and interval is sent only once `Router::moved_from` reads the route as moved from the endpoint of each one held here; the limit of one for each endpoint of a slot rests on that read.
+    invalidates: Invalidates,
+    /// The records the turns' deferral tests read so far, for a case to hold against the invalidates sent and pending.
+    #[cfg(test)]
+    deferral_reads: u64,
+    late_results: u64,
+    failed_polls: u64,
+    last_failure: Option<Option<i32>>,
+}
+
+impl<'m, D: Datagrams<'m>> Driver<'m, D> {
+    /// Builds the hub over `transport`, one engine client for each of `config.clients` over its port of the hub, each with a request table built from `memory.endpoint` and a boot nonce filled by `nonce`, and a table of `config.entries` operations, charging all of it to `budget`. `nonce` is called once for each client, in endpoint order. Each nonce it fills must differ from that of every earlier client of this principal the owner has seen, and from the other clients' of this driver; a fill of fixed values serves a simulation whose owners start with them.
+    ///
+    /// The receive view is shared: the clients' fetch boxes are held together to its data capacity, and its control reserve once, by each client's own check, to the transport's receive ring plus that client's own batch, so to the ring plus the largest batch where the clients' batches differ. The clients add no second ring and no second batch, since the hub receives once a turn for the least batch of the clients and holds no received lease behind a turn.
+    ///
+    /// # Errors
+    ///
+    /// `Entries` for a table of no entry, `Clients` for no client, more clients than a peer index names or another count of boards and sources in `memory`, `Slots` as [`slots_stand`] judges the slots over the clients, `Batch` for a client batch above the 64 INVALIDATED frames the engine keeps between two turns, `BackoffCeiling` and `SilenceFloor` as the policy's two values stand against each client's timing, `Boxes` for fetch boxes that together pass the receive view's data capacity, `Routes` for a shard route table of fewer routes than [`routes_needed`], `Budget` when the table's bytes, the hub's, what the driver holds of each endpoint or a request table's do not fit, `Client` as [`Client::initialize`] refuses a client, the first in endpoint order, `Nonce` for a fill that handed two clients one nonce, and last `Routes` for a table whose vacant places do not take the declared shards that have none; `budget` and `memory.routes` are unchanged on every error, `nonce` runs only where a client's own checks reach it, a nonce drawn for a build that is then refused reached no owner, since no client polls inside the build, and a refused build drops `transport`, as the client's own does.
+    ///
+    /// The build holds a place of `memory.routes` for each slot's declared shard, all of them or none, as its last refusal, ahead of its first turn, so the frames of other shards share the spare places and a declared shard's READY finds its own. A client takes a frame only in a turn, so no frame reaches the table between a client's build and the claim. A held place holds no route and stays for the table's life, and a later build over the same table finds it held.
+    pub fn new(
+        config: DriverConfig<'_>,
+        memory: DriverMemory<'m>,
+        transport: D,
+        keys: &[KeyEntry<'_>],
+        key_epoch: u32,
+        budget: &mut EngineBudget,
+        mut nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+    ) -> Result<Self, DriverError> {
+        if config.entries == 0 {
+            return Err(DriverError::Entries);
+        }
+        let endpoints = config.clients.len();
+        if !config::clients_stand(endpoints, memory.peers.len()) {
+            return Err(DriverError::Clients);
+        }
+        if !slots_stand(config.slots, endpoints) {
+            return Err(DriverError::Slots);
+        }
+        if (config.clients.iter()).any(|client| client.batch > INVALIDATED_INBOX) {
+            return Err(DriverError::Batch);
+        }
+        let bounds = (config.clients.iter())
+            .map(|client| Bounds::new(config.policy, client))
+            .collect::<Result<Vec<_>, _>>()?;
+        if !boxes_fit(config.clients, memory.receive.data_cap()) {
+            return Err(DriverError::Boxes);
+        }
+        if memory.routes.capacity() < routes_needed(config.slots.len(), endpoints) {
+            return Err(DriverError::Routes);
+        }
+        let entries = config.entries as usize;
+        // ONE RECEIVE A TURN: the hub receives the least batch of the clients, so each client's own poll takes everything filed for it.
+        let batch = (config.clients.iter().map(|client| client.batch).min()).unwrap_or(0);
+        let mut staged = *budget;
+        // The table, the set of its occupied entries, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, and what the driver holds of each endpoint: its client and its row of the router.
+        let table = Records::<Operation>::metadata_bytes(config.entries)
+            .saturating_add(Occupied::bytes(config.entries))
+            .saturating_add(entries.saturating_mul(size_of::<u32>()))
+            .saturating_add(Invalidates::bytes(config.entries))
+            .saturating_add(Hub::<D>::bytes(batch))
+            .saturating_add(endpoints.saturating_mul(size_of::<Client<'m, Port<'m, D>>>()))
+            .saturating_add(Router::bytes(config.slots.len(), endpoints));
+        staged.charge(table).map_err(DriverError::Budget)?;
+        let hub = Hub::new(transport, memory.receive, batch, endpoints as u16);
+        // Each nonce the fill handed out, so a fill that hands two clients one nonce is refused.
+        let mut drawn = Vec::with_capacity(endpoints);
+        let mut repeated = false;
+        let mut clients = Vec::with_capacity(endpoints);
+        for (at, (client, peer)) in config.clients.iter().zip(memory.peers).enumerate() {
+            let requests =
+                (memory.endpoint.request_table(&mut staged)).map_err(DriverError::Budget)?;
+            let memory = ClientMemory {
+                receive: memory.receive,
+                releases: peer.releases,
+                requests,
+                sources: peer.sources,
+                routes: memory.routes.clone(),
+            };
+            let fill = |filled: &mut [u8; 16]| {
+                nonce(filled)?;
+                repeated |= drawn.contains(filled);
+                drawn.push(*filled);
+                Ok(())
+            };
+            let port = Port::new(&hub, PeerId(at as u16));
+            let built = Client::initialize_with_nonce(
+                *client,
+                memory,
+                port,
+                keys,
+                key_epoch,
+                &mut staged,
+                fill,
+            );
+            clients.push(built.map_err(DriverError::Client)?);
+            if repeated {
+                return Err(DriverError::Nonce);
+            }
+        }
+        // A PLACE FOR EACH DECLARED SHARD, ALL OR NONE: the build's last refusal, so a refused build leaves the table as it leaves the budget. A client takes a frame only in a turn, so no frame takes a place for another shard ahead of the claim.
+        if !(memory.routes).hold(config.slots.iter().map(|slot| slot.shard)) {
+            return Err(DriverError::Routes);
+        }
+        *budget = staged;
+        Ok(Self {
+            hub,
+            clients: clients.into(),
+            router: Router::new(config.slots, bounds, memory.routes),
+            limits: config.limits,
+            key_function: config.key_function,
+            operations: Records::new(config.entries),
+            occupied: Occupied::new(config.entries),
+            waiting: VecDeque::with_capacity(entries),
+            invalidates: Invalidates::new(config.entries),
+            #[cfg(test)]
+            deferral_reads: 0,
+            late_results: 0,
+            failed_polls: 0,
+            last_failure: None,
+        })
+    }
+
+    /// The activations the driver saw at endpoint `endpoint` so far, each a turn that began outside `Active` and ended `Active`: 0 until the endpoint's first session is active, and one more for each of its sessions the driver saw become active since; a session that ends with no activating READY behind it changes nothing here. Under CONFIRM UNCHALLENGED of the module's invariants the count equals the engine's count of the activating READYs that endpoint's client accepted, which the endpoint's row of [`peers`](Self::peers) gives. At `u64::MAX`, its last value, the count stands, and every session that becomes active from then on reads that one value. Invalidates end there as below it: no rule on an operation's terminal reads this count. The session policy alone reads it, to count the ending of a get or a put only under the generation of its admission, and it counts none admitted at the last value.
+    ///
+    /// # Panics
+    ///
+    /// Where `endpoint` is at or above the count of the driver's clients.
+    pub fn session_generation(&self, endpoint: u32) -> u64 {
+        self.router.peer(endpoint as usize).record.generation
+    }
+
+    /// Takes `submit` into a free entry at `now_us`, the time of the caller's call, to wait there until a turn's engine call admits it.
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` as [`Limits::admits`] judges the submit at `now_us`, then `Busy` for a table with no free entry, a retired entry among those gone. A refusal changes nothing, allocates nothing and returns the submit whole.
+    pub fn submit(&mut self, submit: Submit, now_us: u64) -> Result<OperationId, Refused> {
+        let cause = if !self.limits.admits(&submit, now_us) {
+            Some(Refusal::Invalid)
+        } else if !self.operations.has_free() {
+            Some(Refusal::Busy)
+        } else {
+            None
+        };
+        if let Some(cause) = cause {
+            return Err(Refused { cause, submit });
+        }
+        // The key function runs ahead of the entry's take, so a function that fails leaves the table as it was.
+        let slot = (self.key_function)(&submit.key, self.router.slots());
+        let Ok((entry, generation)) = self.operations.insert(Operation::new(submit, slot)) else {
+            unreachable!("a free entry takes the operation")
+        };
+        self.occupied.set(entry);
+        self.waiting.push_back(entry);
+        Ok(OperationId { entry, generation })
+    }
+
+    /// Cancels operation `id`, a handle of this driver, and returns whether this call did: true for an operation with no terminal that no earlier call cancelled. The next turn acts on it, after its poll and behind its deadline: at or after the deadline the operation ends `Expired`; else a get or an invalidate ends `Cancelled`, where an invalidate the engine had sent may have applied, a put the engine has not admitted ends `NotStarted`, and a put the engine holds, whose BEGIN that poll may still send, ends in the outcome the engine settles, or `Expired` at its deadline. The engine sends a PUT CANCEL only for a put it has not settled and a send call was offered a frame of: a put it had settled keeps that outcome, one no send call was offered a frame of ends `NotStarted` at once, and any other ends as a reply of the owner settles it, or `Unknown` where none does, whether or not the transport took its PUT CANCEL.
+    pub fn cancel(&mut self, id: OperationId) -> bool {
+        (self.operations.get_mut(id.entry, id.generation)).is_some_and(Operation::cancel)
+    }
+
+    /// Reads and removes the terminal of operation `id`, a handle of this driver: the handle of another driver is read as one of this driver's own. The entry takes another operation once the terminal was taken and the engine's request retired, which a later turn may complete; an entry whose count of operations stands at its last value takes none and retires.
+    pub fn take(&mut self, id: OperationId) -> Taken {
+        let Some(operation) = self.operations.get_mut(id.entry, id.generation) else {
+            return Taken::Gone;
+        };
+        let taken = operation.take();
+        if operation.released() {
+            self.release(id.entry);
+        }
+        taken
+    }
+
+    /// The time of the turn whose engine call admitted operation `id`, a handle of this driver, for an invalidate the turn in which the transport took its INVALIDATE: `None` while the engine has not admitted the operation, and for a handle that names no operation of the table. A caller that publishes an admission ahead of the terminal reads it here; the terminal carries the same time.
+    pub fn admitted_us(&self, id: OperationId) -> Option<u64> {
+        (self.operations.get(id.entry, id.generation)).and_then(Operation::admitted_us)
+    }
+
+    /// Whether operation `id`, a handle this driver issued, has left the table: its terminal was taken and the engine's request retired, so its entry takes another operation or, at its last count, none. False while the operation is pending, while its terminal stands untaken, and while the engine still retires its request.
+    pub fn retired(&self, id: OperationId) -> bool {
+        self.operations.get(id.entry, id.generation).is_none()
+    }
+
+    /// One turn at `now_us`, which is at or after the time of every earlier call: makes the hub's one receive and polls each endpoint's client, in endpoint order; gives the session policy what each poll showed of its endpoint, a datagram it accepted, then an activating READY, which starts the endpoint's next session generation, or the engine's state `Failed` or `Opening`, and reads the READY check from the client's observer; steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; ends `Failed`, under CONFIRM UNCHALLENGED of the module's invariants, the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged; offers each waiting operation to the engine in submit order, an invalidate only while no sent invalidate of its key and interval holds it back, as the module's text states, and gives the policy what each refusal shows; where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more, and what an ending decided there shows the policy; and gives the policy the passed time last, so a datagram the poll accepted or a READY it took is weighed ahead of a deadline that came in the same turn. A session the policy opens in a turn has its HELLO offered to the transport in the next turn's poll, where the engine queued one: an opening the session table refuses, at a retired peer or a spent bootstrap sequence, queues no HELLO and leaves the engine's state `Failed`.
+    ///
+    /// Returns the earliest time the driver knows a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline, which is 0 while a HELLO waits to leave behind a poll whose transport refused no send, and else the retry time of the refused send; the deadline of each operation with no terminal; the policy's next-open time, the abandonment of its opening in flight or its silence deadline; and `now_us` while an ended request waits to retire, where an INVALIDATE this turn offered stayed unsent, in a turn in which the policy opened a session, whatever retry time a send that the poll's transport refused left in the engine, and behind a turn whose receive returned a datagram, whether or not a client accepted it or the hub filed it, since one turn makes one receive call and the transport may hold more than that call returned. An invalidate that waits behind a pending one of its key and interval asks for no turn of its own: the turn that ends the pending one offers it, and so does the first turn that finds the slot's route moved from the pending one's endpoint to another, which the READY that moves it brings. `None` when the driver knows of no such time. The returned time is no bound on the caller's sleep. The driver sees no datagram that stands behind a receive that returned none, which a receive that failed, would block or dropped every frame it took does; it sees no return by the device of a source slot a put waits for or of a receive buffer a get waits for; and it sees no change another holder makes to the shard routes its client shares, which ends the session's gets and puts at the next poll once the route stops admitting the session's tenure. A level-triggered readiness read of the transport shows the first of the three and neither of the others, so the caller keeps that read and, where its device returns capacity with no datagram or another holder can change its shard routes, also turns again within a period of its own. A submit or a cancel behind the turn gives the next turn work at once, whatever time this one returned.
+    pub fn turn(&mut self, now_us: u64) -> Option<u64> {
+        // ONE RECEIVE A TURN: the hub files what the transport returned, and each client's poll takes its own endpoint's datagrams.
+        let received = self.hub.borrow_mut().receive();
+        // Whether a decision of this turn opened a session, whose HELLO then waits for the next turn's poll.
+        let mut opened = false;
+        let mut failed = None;
+        // Whether any endpoint's poll took an activating READY.
+        let mut any_activated = false;
+        let Self {
+            clients, router, ..
+        } = self;
+        for at in 0..clients.len() {
+            let began = clients[at].state();
+            let report = clients[at].poll(now_us);
+            failed = report.failed.or(failed);
+            router.heard(at, report.accepted);
+            // The peer was heard where the poll accepted a datagram: one the client dropped, whoever sent it, is no word of the owner's.
+            if report.accepted > 0 {
+                opened |= router.signal(clients, at, Signal::Heard, now_us);
+            }
+            let state = clients[at].state();
+            let activated = began != SessionState::Active && state == SessionState::Active;
+            router.peer_mut(at).activated = activated;
+            any_activated |= activated;
+            let shown = match state {
+                SessionState::Active if activated => Some(Signal::Activated),
+                SessionState::Failed => Some(Signal::Failed),
+                SessionState::Opening => Some(Signal::Reopened),
+                SessionState::Active | SessionState::Idle => None,
+            };
+            if let Some(shown) = shown {
+                opened |= router.signal(clients, at, shown, now_us);
+            }
+            // READY IS A CHECK: the observer is read behind the poll, ahead of every offer of this turn. The engine's count of activating READYs moves only on a READY the poll accepted, so a poll that accepted nothing leaves the verdict as it stands.
+            if report.accepted > 0 {
+                router.check(at, clients[at].observe());
+            }
+        }
+        // NO LEASE BEHIND A TURN: what no client took is dropped.
+        self.hub.borrow_mut().finish();
+        if failed.is_some() {
+            self.failed_polls += 1;
+            self.last_failure = failed;
+        }
+        // Whether a sent invalidate is pending, read behind each step and each offer, and whether an INVALIDATE this turn offered stayed unsent.
+        let (mut sent, mut unsent) = (false, false);
+        let mut walk = Walk::default();
+        while let Some(at) = self.read(&mut walk) {
+            let Some((_, operation)) = self.operations.slot_mut(at) else {
+                continue;
+            };
+            let endpoint = operation.endpoint();
+            #[cfg(test)]
+            if operation.strand(&self.clients[endpoint]) {
+                self.waiting.push_back(at);
+                continue;
+            }
+            let turn = self.router.turn(endpoint, now_us);
+            let (dropped, shown) = operation.advance(&mut self.clients[endpoint], turn);
+            self.late_results += u64::from(dropped);
+            sent |= operation.invalidation().is_some();
+            if operation.invalidation().is_none() {
+                self.invalidates.unfile(at);
+            }
+            if operation.released() {
+                self.release(at);
+            }
+            if let Some(shown) = shown {
+                opened |= (self.router).signal(&mut self.clients, endpoint, shown, now_us);
+            }
+        }
+        self.acknowledge(now_us);
+        // The acknowledgments come first, the offers last: every invalidate still sent and pending here at an endpoint whose poll took an activating READY went out before that READY, and no INVALIDATED the engine admitted ahead of that READY named it.
+        if any_activated {
+            let mut walk = Walk::default();
+            while let Some(at) = self.read(&mut walk) {
+                if let Some((_, operation)) = self.operations.slot_mut(at)
+                    && self.router.peer(operation.endpoint()).activated
+                {
+                    operation.outlive(now_us);
+                    self.invalidates.unfile(at);
+                }
+            }
+        }
+        // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue. An invalidate keeps its place unoffered while a sent invalidate of its key and interval is pending, one this pass sent among them, so each such invalidate leaves behind the ending of the one before it. A pending one whose endpoint the slot's route has moved from holds none back: the walk takes the next past that endpoint's refusal to the endpoint that holds the route.
+        self.waiting.retain(|&at| {
+            let live = |at| self.operations.get(at, self.operations.generation_of(at)?);
+            let deferred = sent
+                && live(at).is_some_and(|new| {
+                    new.unsent()
+                        && new.interval().is_some_and(|(key, first, last)| {
+                            // ONE LOOKUP: every sent pending invalidate of the waiting one's key and interval stands in the one chain the index gives for them, so the test reads that chain's records and no other.
+                            let filed = self.invalidates.filed(key, first, last);
+                            // A negative control's planted defect: the test reads every entry of the table to its mark. With the plant off the range it adds is empty.
+                            #[cfg(test)]
+                            let filed = {
+                                let whole = planted(Plant::TableRead);
+                                let mark = if whole {
+                                    self.operations.high_water()
+                                } else {
+                                    0
+                                };
+                                (filed.filter(move |_| !whole)).chain(0..mark)
+                            };
+                            filed.filter_map(live).any(|out| {
+                                #[cfg(test)]
+                                {
+                                    self.deferral_reads += 1;
+                                }
+                                out.defers(new)
+                                    && !self.router.moved_from(&self.clients, out.endpoint())
+                            })
+                        })
+                });
+            deferred
+                || (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
+                    let (router, clients) = (&mut self.router, &mut self.clients);
+                    // OFFERED ONCE A PEER: the operation walks its slot's endpoints in order, to the next one only past a refusal with nothing sent or a fault, and ends past the last.
+                    let waits = operation.waiting() && {
+                        let (slot, mut place) = operation.stands();
+                        loop {
+                            let Some(endpoint) = router.route(slot, place) else {
+                                operation.unavailable(now_us);
+                                break false;
+                            };
+                            // A FAULT IS PASSED OVER AS AN UNROUTED REFUSAL: nothing is offered, and the endpoint's policy opens a session anew.
+                            let shown = if router.faulted(endpoint) {
+                                Signal::Unrouted
+                            } else {
+                                operation.stand_at(place, endpoint);
+                                let turn = router.turn(endpoint, now_us);
+                                match operation.offer(&mut clients[endpoint], self.limits, turn) {
+                                    Offered::Admitted => {
+                                        joined(&mut self.invalidates, at, operation);
+                                        break false;
+                                    }
+                                    Offered::Waits => break true,
+                                    Offered::Refused(shown) => shown,
+                                }
+                            };
+                            opened |= router.signal(clients, endpoint, shown, now_us);
+                            place += 1;
+                        }
+                    };
+                    unsent |= operation.unsent();
+                    sent |= operation.invalidation().is_some();
+                    waits
+                })
+        });
+        // The index holds exactly the invalidates sent and pending: each joined in the offer that sent it and left at its ending.
+        debug_assert_eq!(
+            self.invalidates.len() as usize,
+            self.each().filter_map(Operation::invalidation).count()
+        );
+        // An INVALIDATE the engine did not send may have spent its session's send sequence, which ends that session's gets and puts inside the engine behind this turn's step: each operation is read once more, and what its ending shows the session policy with it.
+        if unsent {
+            let mut walk = Walk::default();
+            while let Some(at) = self.read(&mut walk) {
+                let Some((_, operation)) = self.operations.slot_mut(at) else {
+                    continue;
+                };
+                let endpoint = operation.endpoint();
+                let turn = self.router.turn(endpoint, now_us);
+                if let Some(shown) = operation.settle(&mut self.clients[endpoint], turn) {
+                    opened |= (self.router).signal(&mut self.clients, endpoint, shown, now_us);
+                }
+            }
+        }
+        // The passed time comes last, behind everything the turn read.
+        for at in 0..self.clients.len() {
+            opened |= (self.router).signal(&mut self.clients, at, Signal::Tick, now_us);
+        }
+        let wakes = self
+            .each()
+            .filter_map(|operation| operation.wake_us(now_us));
+        // A turn makes one receive call, and a transport promises no empty queue behind a call that returned datagrams, whether or not a client accepted any of them. One that returned none proves no empty queue either, and that wait is the caller's to bound.
+        let more = (received > 0).then_some(now_us);
+        (self.clients.iter())
+            .filter_map(Client::next_deadline_us)
+            .chain(more)
+            .chain(unsent.then_some(now_us))
+            // The engine names no turn at once for a HELLO that waits behind a send its poll's transport refused; the turn that opened does.
+            .chain(opened.then_some(now_us))
+            .chain(self.router.wake_us())
+            .chain(wakes)
+            .min()
+    }
+
+    /// Drops the operation of `entry` from the table and takes the entry out of the occupied set: the one removal, which a take and a turn's step share.
+    fn release(&mut self, entry: u32) {
+        self.operations.remove(entry);
+        self.occupied.clear(entry);
+    }
+
+    /// The next entry `walk` reads: the next that holds an operation. A PASS READS THE OPERATIONS THE TABLE HOLDS: each pass over every operation takes its entries here, from a walk of its own. A walk gives a run of entries as they stood when it reached the run, so each entry it gives still holds its operation while a pass releases no entry but the one its walk gave last, which is the one release a pass makes.
+    #[inline]
+    fn read(&self, walk: &mut Walk) -> Option<u32> {
+        let at = self.occupied.next(walk)?;
+        debug_assert!(
+            self.operations.generation_of(at).is_some(),
+            "entry {at} holds no operation: its release left it in the occupied set, or a pass released it ahead of its walk"
+        );
+        #[cfg(test)]
+        note_read(at);
+        Some(at)
+    }
+
+    /// The operations in entry order.
+    fn each(&self) -> impl Iterator<Item = &Operation> {
+        let mut walk = Walk::default();
+        std::iter::from_fn(move || self.read(&mut walk)).filter_map(|at| {
+            let generation = self.operations.generation_of(at)?;
+            self.operations.get(at, generation)
+        })
+    }
+
+    /// Shows the session policy a lost session of endpoint 0 at `now_us`, as a get ended by its session does, so a case replaces a session through the policy's own opening.
+    #[cfg(test)]
+    pub(super) fn lose_session(&mut self, now_us: u64) {
+        (self.router).signal(&mut self.clients, 0, Signal::Lost, now_us);
+    }
+
+    /// The session policy's record of endpoint 0.
+    #[cfg(test)]
+    pub(super) fn record(&self) -> Record {
+        self.record_of(0)
+    }
+
+    /// The session policy's record of `endpoint`.
+    #[cfg(test)]
+    pub(super) fn record_of(&self, endpoint: usize) -> Record {
+        self.router.peer(endpoint).record
+    }
+
+    /// An owned snapshot of the counters: the engine's fetch counters and admission refusals summed over every endpoint's client, the late results, the failed polls with the last failure and the strangers as the last turn left them, and the entries in use at this call, which a submit and a take change between turns.
+    pub fn counters(&self) -> Counters {
+        let clients = self.clients.iter();
+        Counters {
+            fetch: (clients.clone().map(Client::fetch_report))
+                .reduce(summed)
+                .unwrap_or_default(),
+            refusals: clients.map(Client::refusals).fold(
+                AdmissionRefusals::default(),
+                |sum, refused| AdmissionRefusals {
+                    no_session: sum.no_session + refused.no_session,
+                    receive_pressure: sum.receive_pressure + refused.receive_pressure,
+                    request_pressure: sum.request_pressure + refused.request_pressure,
+                    unrouted: sum.unrouted + refused.unrouted,
+                },
+            ),
+            entries_in_use: self.operations.live(),
+            late_results: self.late_results,
+            failed_polls: self.failed_polls,
+            last_failure: self.last_failure,
+            strangers: self.hub.borrow().strangers(),
+        }
+    }
+
+    /// One row for each endpoint, in endpoint order: its slot, whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and its client's session as the observer reads it at this call.
+    pub fn peers(&self) -> impl ExactSizeIterator<Item = PeerRow> + '_ {
+        (self.clients.iter().enumerate()).map(|(at, client)| self.router.row(at, client.observe()))
+    }
+
+    /// The records the turns' deferral tests read so far.
+    #[cfg(test)]
+    pub(super) fn deferral_reads(&self) -> u64 {
+        self.deferral_reads
+    }
+
+    /// The engine client of endpoint 0, for a test's reading of its session and its requests.
+    #[cfg(test)]
+    pub(super) fn client(&self) -> &Client<'m, Port<'m, D>> {
+        &self.clients[0]
+    }
+
+    /// The engine client of endpoint 0, for a test that spends its session's send sequence.
+    #[cfg(test)]
+    pub(super) fn client_mut(&mut self) -> &mut Client<'m, Port<'m, D>> {
+        &mut self.clients[0]
+    }
+
+    /// The leases the hub holds between two turns.
+    #[cfg(test)]
+    pub(super) fn hub_held(&self) -> usize {
+        self.hub.borrow().held()
+    }
+
+    /// Sets the session generation of endpoint 0, so a test reaches the count's last value.
+    #[cfg(test)]
+    pub(super) fn start_generation_at(&mut self, generation: u64) {
+        self.router.peer_mut(0).record.generation = generation;
+    }
+
+    /// Starts free entry `entry` at `generation`, so a test reaches an entry's last generation.
+    #[cfg(test)]
+    pub(super) fn start_entry_at(&mut self, entry: u32, generation: u64) {
+        self.operations.start_slot_at(entry, generation);
+    }
+
+    /// Ends `Acknowledged` each pending invalidate whose own endpoint's client received an INVALIDATED that names its request field, key and interval. An invalidate sent before the READY this turn's poll of its endpoint took is still pending here, so an INVALIDATED the engine admitted ahead of that READY, under the invalidate's own session, acknowledges it. The engine's INVALIDATED names no session, so one admitted behind that READY would acknowledge too; an owner that seals each INVALIDATED under the session of its INVALIDATE sends none, and a client's request fields never repeat, so no later invalidate of that endpoint bears the field an earlier one bore. Two clients count their request fields apart, so an INVALIDATED acknowledges only an invalidate its own client sent: the match is one lookup of the index by the INVALIDATED's key and interval, which gives the entries of one bucket, then, of each entry found, the endpoint, the request field, and the key and the interval of its record, since a bucket holds the entries of other keys and intervals too and a key and interval can stand sent and pending at more than one endpoint of its slot. Under CONFIRM UNCHALLENGED of the module's invariants the turn ends the invalidates left `Failed` behind this call. An INVALIDATED that acknowledges no pending invalidate so is dropped and counted.
+    fn acknowledge(&mut self, now_us: u64) {
+        for endpoint in 0..self.clients.len() {
+            while let Some(invalidated) = self.clients[endpoint].take_invalidated() {
+                #[cfg(test)]
+                let invalidated = Invalidated {
+                    request: (planted(Plant::OldestAcknowledged))
+                        .then(|| self.each().filter_map(Operation::invalidation).min())
+                        .flatten()
+                        .unwrap_or(invalidated.request),
+                    ..invalidated
+                };
+                let named = (self.invalidates)
+                    .filed(&invalidated.key, invalidated.low, invalidated.high)
+                    .find_map(|at| {
+                        let generation = self.operations.generation_of(at)?;
+                        let operation = self.operations.get(at, generation)?;
+                        (operation.endpoint() == endpoint
+                            && operation.acknowledged_by(&invalidated))
+                        .then_some((at, generation))
+                    });
+                match named.and_then(|(at, generation)| {
+                    Some((at, self.operations.get_mut(at, generation)?))
+                }) {
+                    Some((at, operation)) => {
+                        operation.acknowledge(now_us);
+                        self.invalidates.unfile(at);
+                    }
+                    None => self.late_results += 1,
+                }
+            }
+        }
+    }
+}
+
+/// JOINS WHERE ITS OFFER IS SENT: files `at`, the entry of `operation`, which an engine call has just admitted, in the index of sent pending invalidates where the operation is an invalidate, whose admission is the send of its INVALIDATE. An entry is offered only while its operation waits, so it is admitted, and filed, once.
+fn joined(invalidates: &mut Invalidates, at: u32, operation: &Operation) {
+    if let Some((key, low, high)) = operation.interval() {
+        invalidates.file(at, key, low, high);
+    }
+}
+
+/// The sum of two clients' fetch counters, field by field. Every field is named, so a field the report gains is summed here or fails to build.
+fn summed(a: FetchReport, b: FetchReport) -> FetchReport {
+    fn each<const N: usize>(a: [u64; N], b: [u64; N]) -> [u64; N] {
+        std::array::from_fn(|at| a[at] + b[at])
+    }
+    let (a_outcomes, b_outcomes) = (a.outcomes, b.outcomes);
+    FetchReport {
+        get_retries: a.get_retries + b.get_retries,
+        ack_retries: a.ack_retries + b.ack_retries,
+        gap_acks: a.gap_acks + b.gap_acks,
+        parked_answers: a.parked_answers + b.parked_answers,
+        reordered: a.reordered + b.reordered,
+        dropped: a.dropped + b.dropped,
+        data_pressure: a.data_pressure + b.data_pressure,
+        outcomes: OutcomeCounts {
+            complete: a_outcomes.complete + b_outcomes.complete,
+            missing: a_outcomes.missing + b_outcomes.missing,
+            pressure: a_outcomes.pressure + b_outcomes.pressure,
+            failed: a_outcomes.failed + b_outcomes.failed,
+            incomplete: a_outcomes.incomplete + b_outcomes.incomplete,
+            timed_out: a_outcomes.timed_out + b_outcomes.timed_out,
+            cancelled: a_outcomes.cancelled + b_outcomes.cancelled,
+            session_ended: a_outcomes.session_ended + b_outcomes.session_ended,
+        },
+        gets_per_datagram: each(a.gets_per_datagram, b.gets_per_datagram),
+        first_send_us: a.first_send_us.saturating_add(b.first_send_us),
+        first_sends: each(a.first_sends, b.first_sends),
+    }
+}

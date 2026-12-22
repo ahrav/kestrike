@@ -28,6 +28,19 @@
 //!     taskset -c 2 target/debug/deps/kestrike-<hash> --ignored net::host_pair_tests::the_client_fetches_the_volume --nocapture
 //! ```
 //!
+//! At an owner, `KESTRIKE_OWNER_KEYS` sets the room of its storage: the
+//! limit of its index's visible keys, with one object slot more in the
+//! volume, which maintenance keeps free. A storage of room `N` holds `N`
+//! objects that are each published once, the owner's four records among
+//! them, where the volume's 64 MiB of payload and its watermarks hold their
+//! bytes; the start refuses a word that is no count or is below four. At `N`
+//! objects every further fill is refused, a put of a held key among them,
+//! and maintenance evicts nothing to admit one, so a run that puts a held
+//! key again counts that put as one more object. Without the word the
+//! storage is the fixture's, of eight keys and eight object slots: seven
+//! objects stay through maintenance, and an eighth takes the last slot until
+//! maintenance evicts one. A word of 8 is therefore not the default.
+//!
 //! For the PUT run, the owner lists both client addresses in
 //! `KESTRIKE_PEER` and grants each PUT. On the client host two processes
 //! run, each with its own ENI bound into its own state directory, its own
@@ -66,6 +79,7 @@
 //! drivers.
 
 mod hit_gate;
+mod raw_wire;
 
 use std::cell::RefCell;
 use std::net::Ipv4Addr;
@@ -77,9 +91,8 @@ use super::Datagrams;
 use super::adapters::{ID, fills_written};
 use super::client::{Client, ClientMemory, GetRefused, SessionState};
 use super::ena_hardware_tests::{
-    BATCH, CLIENT_PORT, OWNER_PORT, PATIENCE, POOLS, RECEIVE, RESERVE, SPDK, Unexpected, arena,
-    check_page_edges, check_report, dataplane, environment, finish, mappings, now_us, peer,
-    recovery_watch, reservations, teardown,
+    BATCH, CLIENT_PORT, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, mappings, now_us, peer,
+    recovery_watch, reservations, served, served_alone,
 };
 use super::fetch::{FragmentLease, Outcome, Releases};
 use super::frame::Status;
@@ -94,10 +107,10 @@ use super::packet::PacketPool;
 use super::requests::{RequestId, RequestTable};
 use super::serving::Serving;
 use super::upload::{PrepareRefused, SourceSlot, SupplyRefused, UploadOutcome};
-use crate::bind::Host;
+use crate::bind::{Host, Mappings, OwnerLock};
 use crate::native::{
-    ArenaRegistration, Burst, DmaPolicy, EnaPort, PacketMempool, Port, Station, Wire, attach_port,
-    start_port, stations,
+    ArenaRegistration, Burst, CallerStage, Dataplane, DeviceStopped, EnaPort, PacketMempool, Port,
+    Station, Unregistered, Wire, stations,
 };
 use crate::oracle::MAX_KEYS;
 use crate::oracle::{
@@ -105,14 +118,16 @@ use crate::oracle::{
     Owner as OracleOwner, Recorder, Verdict,
 };
 use crate::sim::round::{Act, Actor, round};
+use crate::storage::device::Spdk;
 use crate::storage::device::scripted_reserving;
 use crate::storage::owner_fixture::{
-    SimControl, TestPlatform, arena_on, hardware_storage_on, heap_storage_on,
-    heap_storage_with_metadata_on, reserve,
+    HARDWARE_METADATA_UNITS, SimControl, TestPlatform, arena_on, device_shaped,
+    hardware_storage_holding, hardware_storage_on, heap_storage_on, heap_storage_with_metadata_on,
+    publish, reserve,
 };
 use crate::storage::{
-    BufferArena, BufferConfig, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, QuiesceStatus,
-    Released, TickConfig, Volume, WorkBudget,
+    BufferArena, BufferConfig, Disk, EngineBudget, FillReserveError, HugepageSize, Maintained,
+    NodeMask, PoolKind, QuiesceStatus, SpdkDisk, Storage, TickConfig, Volume, WorkBudget,
 };
 
 /// The body and metadata lengths of the served records, keyed `key(n)` for
@@ -128,9 +143,11 @@ const TICK: TickConfig = TickConfig {
     validate_bytes: 1 << 20,
 };
 const SESSION: u64 = 0x4b36;
-/// Payload bytes of the storage's volume; `test_volume` adds two `IO_UNIT`s of metadata prefix.
+/// Payload bytes of the storage's volume; the fixture adds its metadata prefix, [`HARDWARE_METADATA_UNITS`] units for the hardware storage.
 const RAW: usize = 64 << 20;
 const BODY_CAP: usize = 512 << 10;
+/// The engine budget of the volume attach in the owner's start.
+const ATTACH_BUDGET: usize = 1 << 24;
 /// The client's silence after its first round, during which the owner drains on transmit reclamation alone.
 const QUIET: Duration = Duration::from_secs(2);
 /// How long the client keeps fetching for the owner's close to meet GETs in flight.
@@ -193,6 +210,196 @@ fn the_host_pair_owner_keeps_a_write_command_per_peer() {
     );
 }
 
+/// No room that the fixture's build accepts overruns the budget of the
+/// start's volume attach, so the build's refusal is the upper bound of the
+/// word `KESTRIKE_OWNER_KEYS`. The case finds the largest room the build
+/// accepts, by a bisection of at most 24 steps between the owner's four
+/// records and a room the build refuses, and requires that the build refuses
+/// the room one above it. It then attaches a volume over a storage of that
+/// largest room on a scripted disk, with the start's queue depth,
+/// reservations, tick and attach budget.
+#[test]
+fn the_largest_room_the_build_accepts_attaches_within_the_start_s_budget() {
+    let builds = |room: usize| std::panic::catch_unwind(|| drop(owner_storage(Some(room)))).is_ok();
+    let (mut accepted, mut refused) = (RECORDS.len(), 1usize << 24);
+    assert!(builds(accepted) && !builds(refused), "the bisection's ends");
+    while refused - accepted > 1 {
+        let room = accepted + (refused - accepted) / 2;
+        if builds(room) {
+            accepted = room;
+        } else {
+            refused = room;
+        }
+    }
+    assert!(
+        !builds(accepted + 1),
+        "the build refuses the room above {accepted}"
+    );
+    let config = BufferConfig {
+        hugepage: HugepageSize::TwoMiB,
+        nodes: NodeMask::from_nodes(&[0]).unwrap(),
+        pools: &POOLS,
+    };
+    let arena = BufferArena::initialize(
+        &config.validate().unwrap(),
+        TestPlatform::heap(4096),
+        &mut EngineBudget::unlimited(),
+    )
+    .unwrap();
+    let storage = owner_storage(Some(accepted));
+    let disk = scripted_reserving(
+        "scripted:host-pair-largest-room",
+        SPDK.queue_depth,
+        reservations(),
+    );
+    let refusal = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture_limits(
+            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+        ),
+        u16::try_from(SPDK.queue_depth).unwrap(),
+        TICK,
+        &mut EngineBudget::new(ATTACH_BUDGET),
+    )
+    .map_err(|(error, _)| error)
+    .err();
+    assert!(
+        refusal.is_none(),
+        "no room that the build accepts overruns the attach's budget, so the build's refusal is the word's upper bound: a volume over a storage of room {accepted}, the largest, attaches, and not {refusal:?}"
+    );
+}
+
+/// The room the word `KESTRIKE_OWNER_KEYS` asks, as the module's text
+/// defines it; `None` where the word is absent.
+///
+/// # Panics
+///
+/// Where the word is set and is no count, or is a count below the owner's
+/// records.
+fn room(word: Option<&std::ffi::OsStr>) -> Option<usize> {
+    let text = word?.to_str().expect("KESTRIKE_OWNER_KEYS is text");
+    let keys: usize = text.parse().expect("KESTRIKE_OWNER_KEYS is a count");
+    assert!(
+        keys >= RECORDS.len(),
+        "KESTRIKE_OWNER_KEYS of {keys} holds the owner's {} records",
+        RECORDS.len()
+    );
+    Some(keys)
+}
+
+/// The storage of the owner's start: the fixture's where `room` is `None`,
+/// and of that room otherwise.
+fn owner_storage(room: Option<usize>) -> Storage<TestPlatform> {
+    match room {
+        Some(keys) => hardware_storage_holding(RAW, BODY_CAP, PUT_METADATA, keys),
+        None => hardware_storage_on(RAW, BODY_CAP, PUT_METADATA),
+    }
+}
+
+/// The reader of the owner's room takes an absent word for the fixture's
+/// storage and a count of four or more for that room. It refuses every other
+/// word: text that is no count, a count below the owner's four records, and
+/// a word that is no text, which a reader through `std::env::var` takes for
+/// an absent one. A room whose slot count passes `usize`, a room whose tables
+/// pass the storage's engine budget and a room of zero fail where the
+/// storage is built.
+#[test]
+fn the_owner_s_room_is_absent_or_a_count_that_holds_its_records() {
+    use std::os::unix::ffi::OsStrExt;
+    let word = |bytes: &'static [u8]| room(Some(std::ffi::OsStr::from_bytes(bytes)));
+    assert_eq!(room(None), None);
+    assert_eq!(word(b"4"), Some(4));
+    assert_eq!(word(b"12"), Some(12));
+    let refused: [&[u8]; 7] = [
+        b"",
+        b"x",
+        b"-1",
+        b"0",
+        b"3",
+        b"99999999999999999999",
+        b"\xff",
+    ];
+    for bytes in refused {
+        let read = std::panic::catch_unwind(|| word(bytes));
+        assert!(read.is_err(), "the word {bytes:?} is refused");
+    }
+    for keys in [0, 1 << 24, usize::MAX] {
+        let built = std::panic::catch_unwind(|| drop(owner_storage(Some(keys))));
+        assert!(built.is_err(), "a room of {keys} is refused at the build");
+    }
+}
+
+/// The owner's storage of room twelve holds twelve objects at once, through
+/// a maintenance call, and no thirteenth. The twelve are four of the owner's
+/// record lengths and eight more: bodies of 8,192, 15,743, 200,000 and
+/// 241,011 bytes, three of 30,000 bytes, and one of the put's body and
+/// metadata lengths. Each is published once through a simulated device under
+/// a key of its position, with generated bytes, and a fill-service pass
+/// behind each publication frees its fill record. One maintenance call then
+/// runs its headroom stage to its end, reads no stage short and evicts
+/// nothing. Every key is still found, the slot ledger counts twelve
+/// residents and one free slot, and a thirteenth key's reservation is
+/// refused by the index.
+///
+/// Empty, a storage's free slots are its slot count: eight with no room, and
+/// nine at a room of eight, which is therefore not the storage of no room.
+#[test]
+fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
+    let slots =
+        |storage: &Storage<TestPlatform>| storage.pool_report().unwrap().ledger.unwrap().slots;
+    assert_eq!(slots(&owner_storage(None)).free, 8);
+    assert_eq!(slots(&owner_storage(Some(8))).free, 9);
+    let storage = owner_storage(Some(12));
+    let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
+    let capacity = RAW + HARDWARE_METADATA_UNITS as usize * crate::storage::IO_UNIT;
+    let mut device = device_shaped(&storage, &buffers, 8, 128 << 10, capacity as u64);
+    let fill = [8_192, 15_743, 200_000, 241_011].map(|body| (body, 48));
+    let held = [
+        &RECORDS[..],
+        &fill[..],
+        &[(30_000, 48); 3],
+        &[(PUT_BODY, PUT_METADATA)],
+    ]
+    .concat();
+    for (n, &(body, metadata)) in held.iter().enumerate() {
+        let bytes = payload(metadata + body, n as u64);
+        publish(&storage, &mut device, &key(n as u8 + 1), metadata, &bytes);
+        storage
+            .service_fills(
+                crate::index::ShardIndex(0),
+                2,
+                &mut WorkBudget::new(1 << 12),
+            )
+            .unwrap();
+    }
+    let maintained = storage.maintain(&mut WorkBudget::new(1 << 20));
+    assert!(
+        matches!(maintained, Ok(Maintained::Open(report)) if report.headroom.done),
+        "the maintenance call ran its headroom stage to its end"
+    );
+    let totals = storage.maintain_totals();
+    assert_eq!(
+        (totals.evicted, totals.short_stages),
+        (0, 0),
+        "maintenance found its free slot and evicted nothing"
+    );
+    let mut reader = storage.register().unwrap();
+    for name in 1..=held.len() as u8 {
+        let found = reader.lookup(&key(name), 4, &mut WorkBudget::new(1 << 16));
+        assert!(found.is_ok(), "key {name} is held");
+    }
+    let ledger = slots(&storage);
+    assert_eq!((ledger.resident, ledger.free), (12, 1));
+    let thirteenth = reserve(&storage, &key(13), 48, 30_000).err();
+    assert!(
+        matches!(thirteenth, Some(FillReserveError::IndexFull)),
+        "the index refuses a thirteenth key"
+    );
+}
+
 /// The owner attaches its volume's controller and its ENA port to one
 /// registration, verifies it, passes the storage canary and starts the port;
 /// it publishes every record through the volume, writes the PUT a granted
@@ -210,8 +417,14 @@ fn the_host_pair_owner_keeps_a_write_command_per_peer() {
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_owner_serves_the_volume() {
-    let (mappings, mut lock) = mappings();
-    let authority = crate::soak::tenure_authority(&mut lock);
+    // The word is read and its storage built ahead of the mappings, the tenure's attempt and every device: a word that is no count, a count below the owner's records and a room the fixture cannot build fail here. The volume's attach, behind the devices, has a budget of its own.
+    let room = room(std::env::var_os("KESTRIKE_OWNER_KEYS").as_deref());
+    let storage = owner_storage(room);
+    if let Some(keys) = room {
+        eprintln!("owner room: {keys} keys");
+    }
+    let (mappings, lock) = mappings();
+    let authority = crate::soak::tenure_authority(lock);
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(600, |text| text.parse().unwrap());
     // SAFETY: reads this thread's CPU.
@@ -220,28 +433,147 @@ fn the_owner_serves_the_volume() {
         "owner on core {core}, state directory {:?}",
         std::env::var("KESTRIKE_MAPPINGS")
     );
-    dataplane!(
-        mappings,
-        env,
-        arena,
-        registration,
-        view,
-        pools,
-        port,
-        disk = disk,
-        lock
+    let clients = peers();
+    assert!(
+        (1..=PRINCIPALS.len()).contains(&clients.len()),
+        "one or two clients"
     );
-    let allowances = port.allowances();
-    let storage = hardware_storage_on(RAW, BODY_CAP, PUT_METADATA);
+    let addressed: Vec<_> = clients.iter().map(|&ip| (ip, CLIENT_PORT)).collect();
+    let mut controller = Controller { lock, disk: None };
+    let supervisor = Arc::new(Unexpected);
+    served(
+        &mappings,
+        lock,
+        (OWNER_PORT, &addressed),
+        supervisor,
+        &mut controller,
+        |dataplane, controller| {
+            serve_the_volume(
+                dataplane,
+                controller,
+                authority,
+                (seconds, &storage),
+                clients.len(),
+            )
+        },
+    );
+}
+
+/// The owner's stage: the volume's controller beside the port on the one
+/// registration, attached with no authority record. The body takes the
+/// driver for its volume and gives it back once the owner shut down.
+struct Controller<'l> {
+    lock: &'l OwnerLock,
+    disk: Option<SpdkDisk<'l, Spdk>>,
+}
+
+/// Polls `disk`'s quiesce until the controller is disabled, and gives up
+/// once a quiesce that is still pending has outlasted the patience: the
+/// patience bounds the polling, not one quiesce call. A quiesce that found
+/// nothing outstanding leaves the controller enabled; its stop proof needs
+/// the disable.
+fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
+    let stopping = Instant::now();
+    loop {
+        match disk.quiesce() {
+            QuiesceStatus::Stopped => return Ok(()),
+            QuiesceStatus::Failed(error) => {
+                return Err(format!("the controller's disable failed: {error:?}"));
+            }
+            QuiesceStatus::Pending if stopping.elapsed() < PATIENCE => {}
+            QuiesceStatus::Pending => return Err("the controller stayed enabled".to_owned()),
+        }
+    }
+}
+
+impl CallerStage<TestPlatform> for Controller<'_> {
+    type Error = String;
+
+    /// A refused attach whose rollback ended its lease leaves the
+    /// registration as it found it. One whose rollback detach the device
+    /// refused leaves the controller's lease counted with no driver to stop
+    /// it: the release counts that lease ahead of the teardown watchdog and
+    /// holds at the undo's stage with the arena mapped, the undo itself not
+    /// attempted.
+    fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), String> {
+        // The pair the case's authority carries.
+        let own = crate::storage::gate_fixture::own();
+        let host = Host::system();
+        let limits = reservations();
+        let disk =
+            SpdkDisk::attach_without_authority(&host, self.lock, registration, SPDK, own, limits)
+                .map_err(|error| format!("{error:?}"))?;
+        self.disk = Some(disk);
+        Ok(())
+    }
+
+    /// The storage canary over the verified registration.
+    fn check(
+        &mut self,
+        registration: &ArenaRegistration<'_>,
+        arena: &BufferArena<TestPlatform>,
+    ) -> Result<(), String> {
+        let disk = self.disk.as_mut().ok_or("no controller is attached")?;
+        let canary = arena
+            .acquire(PoolKind::ReadResponse)
+            .map_err(|error| format!("{error:?}"))?;
+        disk.enable_reservations(registration)
+            .map_err(|error| format!("{error:?}"))?;
+        let canary = disk.canary(registration, canary, Duration::from_secs(5));
+        drop(canary.map_err(|error| format!("{error:?}"))?);
+        eprintln!("volume geometry {:?}", Disk::geometry(disk));
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<Option<DeviceStopped>, String> {
+        let disk = self.disk.as_mut().ok_or("the body kept the controller")?;
+        disable(disk)?;
+        let proof = disk
+            .stop_proof()
+            .ok_or("the controller's stop is unproven")?;
+        Ok(Some(proof))
+    }
+
+    /// A refused detach hands the driver back, and the stage keeps it:
+    /// still stopped, still attached and holding its device lock.
+    fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), String> {
+        let disk = self.disk.take().ok_or("no controller is attached")?;
+        disk.detach(undone).map_err(|disk| {
+            self.disk = Some(disk);
+            "the controller stayed attached after the undo".to_owned()
+        })
+    }
+}
+
+/// The body of [`the_owner_serves_the_volume`] over the started `dataplane`,
+/// with the driver `controller` attached: over `storage` it serves `clients`
+/// clients for `seconds`, closes, drains, shuts down and disables the
+/// controller, gives the driver back to `controller` and returns the port.
+fn serve_the_volume<'e>(
+    dataplane: Dataplane<'_, 'e, TestPlatform>,
+    controller: &mut Controller<'_>,
+    authority: crate::storage::ServingAuthority,
+    (seconds, storage): (u64, &Storage<TestPlatform>),
+    clients: usize,
+) -> EnaPort<'e> {
+    let Dataplane {
+        transport: burst,
+        view,
+        arena,
+        pools,
+        ..
+    } = dataplane;
+    let disk = controller.disk.take().expect("the stage attached it");
+    let allowances = burst.port().allowances();
     let mut volume = Volume::attach(
-        &storage,
-        &arena,
+        storage,
+        arena,
         disk,
         crate::storage::portable::scripted::ScriptedClock::trusted(),
         authority,
         u16::try_from(SPDK.queue_depth).unwrap(),
         TICK,
-        &mut EngineBudget::new(1 << 24),
+        &mut EngineBudget::new(ATTACH_BUDGET),
     )
     .map_err(|(error, _)| error)
     .unwrap();
@@ -249,18 +581,6 @@ fn the_owner_serves_the_volume() {
     eprintln!("read shape {:?}", volume.read_shape());
     let cache = storage.issue_cache().unwrap();
     let cache_registration = cache.register().unwrap();
-    let clients = peers();
-    assert!(
-        (1..=PRINCIPALS.len()).contains(&clients.len()),
-        "one or two clients"
-    );
-    let addressed: Vec<_> = clients.iter().map(|&ip| (ip, CLIENT_PORT)).collect();
-    let burst = over(
-        port,
-        route(&mappings, OWNER_PORT, &addressed),
-        &pools,
-        &registration,
-    );
     let mut owner = Owner::start(
         OWNER,
         Bundle {
@@ -269,13 +589,13 @@ fn the_owner_serves_the_volume() {
             volume,
         },
         Keys {
-            principals: &PRINCIPALS[..clients.len()],
-            entries: &entries()[..clients.len()],
+            principals: &PRINCIPALS[..clients],
+            entries: &entries()[..clients],
             epoch: 1,
-            put: &PRINCIPALS[..clients.len()],
+            put: &PRINCIPALS[..clients],
         },
         burst,
-        &view,
+        view,
         &mut EngineBudget::new(1 << 26),
     )
     .map_err(|refused| refused.error)
@@ -283,7 +603,7 @@ fn the_owner_serves_the_volume() {
     let start = Instant::now();
     for (n, &(body, metadata)) in RECORDS.iter().enumerate() {
         let bytes = record(n);
-        let mut fill = reserve(&storage, &key(n as u8 + 1), metadata, body).expect("a fill");
+        let mut fill = reserve(storage, &key(n as u8 + 1), metadata, body).expect("a fill");
         let mut taken = 0;
         while !owner.fill_progress(&fill).is_ready() {
             assert!(
@@ -332,7 +652,7 @@ fn the_owner_serves_the_volume() {
     let signalled = serving.signalled();
     drop(serving);
     // A single client's silence after its first round leaves the owner frameless; two clients keep frames arriving.
-    if clients.len() == 1 && !signalled {
+    if clients == 1 && !signalled {
         assert!(
             quiet.drains > 0,
             "requests drain with no further incoming frame"
@@ -378,17 +698,9 @@ fn the_owner_serves_the_volume() {
         ..
     } = owner.shutdown().map_err(|_| "shut down").unwrap();
     drop((cache, cache_registration));
-    // A quiesce that found nothing outstanding leaves the controller enabled; its stop proof needs the disable.
-    let stopping = Instant::now();
-    loop {
-        match disk.quiesce() {
-            QuiesceStatus::Stopped => break,
-            QuiesceStatus::Failed(error) => panic!("the controller's disable failed: {error:?}"),
-            QuiesceStatus::Pending => {
-                assert!(stopping.elapsed() < PATIENCE, "the controller disabled");
-            }
-        }
-    }
+    // The disable stands ahead of the port's DMA stop, which follows this body. The stage's own disable then
+    // finds the controller stopped; it is for a start that fails behind the attach, where no body runs.
+    disable(&mut disk).unwrap_or_else(|error| panic!("{error}"));
     let sent = burst.report();
     eprintln!("burst {sent:?}");
     let port = burst.into_port();
@@ -396,45 +708,22 @@ fn the_owner_serves_the_volume() {
         "allowances before {allowances:?} after {:?}",
         port.allowances()
     );
-    registration
-        .device_stopped(disk.stop_proof().expect("the controller's stop is proven"))
-        .expect("the stop proof is this registration's");
-    let undone = teardown(port, pools, registration, &arena);
-    assert!(
-        disk.detach(&undone).is_ok(),
-        "the controller detached after the undo"
-    );
-    drop(view);
-    finish(env);
-    assert!(matches!(
-        arena.release().map_err(|_| "held"),
-        Ok(Released::Complete)
-    ));
+    controller.disk = Some(disk);
+    port
 }
 
-/// This host's station at base port `local` and its `peers`', which every
-/// burst over them shares.
-fn route(
-    mappings: &crate::bind::Mappings,
-    local: u16,
-    peers: &[(Ipv4Addr, u16)],
-) -> (Station, &'static [Station]) {
-    let (station, stations) = stations(mappings, local, peers).unwrap();
-    (station, Box::leak(stations.into_boxed_slice()))
-}
-
-/// The burst logic over `port` along `route`.
+/// The burst logic over `port` from this host's `station` toward `stations`.
 fn over<'a, 'e>(
     port: EnaPort<'e>,
-    (station, stations): (Station, &'static [Station]),
-    pools: &'a [PacketMempool<'_>; 3],
+    (station, stations): (Station, &'a [Station]),
+    pools: [&'a PacketMempool<'_>; 3],
     registration: &'a ArenaRegistration<'_>,
 ) -> Burst<'a, EnaPort<'e>> {
     let wire = Wire::new(station, stations, &mut EngineBudget::unlimited()).unwrap();
     Burst::over(
         port,
         wire,
-        [&pools[0], &pools[1], &pools[2]],
+        pools,
         registration,
         recovery_watch(),
         BATCH,
@@ -757,23 +1046,26 @@ fn ended_by_stop(outcome: Outcome) -> bool {
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_client_fetches_the_volume() {
-    let (mappings, _lock) = mappings();
+    let (mappings, lock) = mappings();
     // SAFETY: `sched_getcpu` is safe to call from any thread.
     eprintln!("client on core {}", unsafe { libc::sched_getcpu() });
-    dataplane!(mappings, env, arena, registration, view, pools, port);
-    let allowances = port.allowances();
-    let burst = over(
-        port,
-        route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]),
-        &pools,
-        &registration,
-    );
+    let owner = [(peer(), OWNER_PORT)];
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), fetch_the_volume);
+}
+
+fn fetch_the_volume<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
+    let Dataplane {
+        transport: burst,
+        view,
+        ..
+    } = dataplane;
+    let allowances = burst.port().allowances();
     let mut budget = EngineBudget::new(1 << 24);
     let releases = Releases::new(4, &mut budget).unwrap();
     let mut pump = Wall::new();
     let mut client = client(
         client_index(),
-        &view,
+        view,
         &releases,
         Box::default(),
         burst,
@@ -811,10 +1103,7 @@ fn the_client_fetches_the_volume() {
         "a lease held across close and the port's stop stays readable"
     );
     drop(kept);
-    let _undone = teardown(port, pools, registration, &arena);
-    finish(env);
-    drop(view);
-    release(arena);
+    port
 }
 
 /// GETs `key` under `metadata_cap` until the owner's close ends one. Every
@@ -1014,23 +1303,27 @@ fn read_put_back<'m, D: Datagrams<'m>>(
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_client_puts_an_object_onto_the_volume() {
-    let (mappings, _lock) = mappings();
+    let (mappings, lock) = mappings();
     // SAFETY: `sched_getcpu` is safe to call from any thread.
     eprintln!("PUT client {} on core {}", client_index(), unsafe {
         libc::sched_getcpu()
     });
-    dataplane!(mappings, env, arena, registration, view, pools, port);
-    let burst = over(
-        port,
-        route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]),
-        &pools,
-        &registration,
-    );
+    let owner = [(peer(), OWNER_PORT)];
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), put_an_object);
+}
+
+fn put_an_object<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
+    let Dataplane {
+        transport: burst,
+        view,
+        arena,
+        ..
+    } = dataplane;
     let mut budget = EngineBudget::new(1 << 24);
     let releases = Releases::new(4, &mut budget).unwrap();
-    let sources = super::memory::sources(&arena, SOURCES, &mut budget).unwrap();
+    let sources = super::memory::sources(arena, SOURCES, &mut budget).unwrap();
     let mut pump = Wall::new();
-    let mut client = client(client_index(), &view, &releases, sources, burst, &mut pump)
+    let mut client = client(client_index(), view, &releases, sources, burst, &mut pump)
         .map_err(|_| "no session")
         .expect("the session opened");
     let id = put_once(&mut client, &mut pump, WAIT_US);
@@ -1052,10 +1345,7 @@ fn the_client_puts_an_object_onto_the_volume() {
         after.nic_held, 0,
         "no source reference remains after the stop"
     );
-    let _undone = teardown(port, pools, registration, &arena);
-    finish(env);
-    drop(view);
-    release(arena);
+    port
 }
 
 /// A second client, at a different `KESTRIKE_CLIENT` than the PUT
@@ -1066,23 +1356,26 @@ fn the_client_puts_an_object_onto_the_volume() {
 #[test]
 #[ignore = "needs the host pair's devices, the owner's volume once scripts/bind-holders.sh showed no process holds it, bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn an_independent_client_reads_the_put_back() {
-    let (mappings, _lock) = mappings();
+    let (mappings, lock) = mappings();
     // SAFETY: `sched_getcpu` is safe to call from any thread.
     eprintln!("reading client {} on core {}", client_index(), unsafe {
         libc::sched_getcpu()
     });
-    dataplane!(mappings, env, arena, registration, view, pools, port);
-    let burst = over(
-        port,
-        route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]),
-        &pools,
-        &registration,
-    );
+    let owner = [(peer(), OWNER_PORT)];
+    served_alone(&mappings, lock, (CLIENT_PORT, &owner), read_the_put_back);
+}
+
+fn read_the_put_back<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>) -> EnaPort<'e> {
+    let Dataplane {
+        transport: burst,
+        view,
+        ..
+    } = dataplane;
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
     let mut pump = Wall::new();
     let mut client = client(
         client_index(),
-        &view,
+        view,
         &releases,
         Box::default(),
         burst,
@@ -1101,25 +1394,13 @@ fn an_independent_client_reads_the_put_back() {
     );
     let (report, burst) = client.close(pump.now_us());
     eprintln!("close {report:?}");
-    let mut port = burst.into_port();
-    port.stop().expect("the port's DMA stop is proven");
-    let _undone = teardown(port, pools, registration, &arena);
-    finish(env);
-    drop(view);
-    release(arena);
-}
-
-fn release(arena: BufferArena<TestPlatform>) {
-    assert!(matches!(
-        arena.release().map_err(|_| "held"),
-        Ok(Released::Complete)
-    ));
+    burst.into_port()
 }
 
 #[test]
 #[ignore = "needs two owners and the client's ENI bound by kestrike-bind, KESTRIKE_MAPPINGS, KESTRIKE_PEERS and KESTRIKE_STOPPED"]
 fn the_client_fetches_from_two_owners() {
-    let (mappings, _lock) = mappings();
+    let (mappings, lock) = mappings();
     let owners: Vec<Ipv4Addr> = std::env::var("KESTRIKE_PEERS")
         .expect("set KESTRIKE_PEERS; see the module docs")
         .split(',')
@@ -1132,35 +1413,57 @@ fn the_client_fetches_from_two_owners() {
         .unwrap();
     let seconds: u64 =
         std::env::var("KESTRIKE_CLIENT_SECONDS").map_or(900, |text| text.parse().unwrap());
-    dataplane!(mappings, env, arena, registration, view, pools, port);
+    let both: Vec<_> = owners.iter().map(|&owner| (owner, OWNER_PORT)).collect();
+    served_alone(&mappings, lock, (CLIENT_PORT, &both), |dataplane| {
+        fetch_from_two_owners(dataplane, &mappings, &owners, expected, seconds)
+    });
+}
+
+/// The body of [`the_client_fetches_from_two_owners`] over the started
+/// `dataplane`: each cycle takes the port into a burst of its own toward one
+/// owner alone, so a session's one peer is that owner; it returns the port.
+fn fetch_from_two_owners<'e>(
+    dataplane: Dataplane<'_, 'e, TestPlatform>,
+    mappings: &Mappings,
+    owners: &[Ipv4Addr],
+    expected: usize,
+    seconds: u64,
+) -> EnaPort<'e> {
+    let Dataplane {
+        transport,
+        view,
+        pools,
+        registration,
+        ..
+    } = dataplane;
     let routes: Vec<_> = owners
         .iter()
-        .map(|&owner| route(&mappings, CLIENT_PORT, &[(owner, OWNER_PORT)]))
+        .map(|&owner| stations(mappings, CLIENT_PORT, &[(owner, OWNER_PORT)]).unwrap())
         .collect();
     let index = client_index();
     let mut pump = Wall::new();
-    let mut port = Some(port);
+    let mut port = Some(transport.into_port());
     let (mut served, mut survived, mut gone) = ([0u32; 2], [0u32; 2], [false; 2]);
     let mut first = None;
     let mut cycle = 0;
     while pump.start.elapsed() < Duration::from_secs(seconds) && gone.contains(&false) {
-        for (at, &route) in routes.iter().enumerate() {
+        for (at, (local, owner)) in routes.iter().enumerate() {
             if gone[at] {
                 continue;
             }
             let releases = Releases::new(4, &mut EngineBudget::new(1 << 16)).unwrap();
-            let burst = over(port.take().unwrap(), route, &pools, &registration);
-            let mut session =
-                match client(index, &view, &releases, Box::default(), burst, &mut pump) {
-                    Ok(session) => session,
-                    Err(mut burst) => {
-                        burst.reclaim();
-                        port = Some(burst.into_port());
-                        stopped(&mut gone, &served, at, cycle, "its session did not open");
-                        first.get_or_insert(at);
-                        continue;
-                    }
-                };
+            let burst = over(port.take().unwrap(), (*local, owner), pools, registration);
+            let mut session = match client(index, view, &releases, Box::default(), burst, &mut pump)
+            {
+                Ok(session) => session,
+                Err(mut burst) => {
+                    burst.reclaim();
+                    port = Some(burst.into_port());
+                    stopped(&mut gone, &served, at, cycle, "its session did not open");
+                    first.get_or_insert(at);
+                    continue;
+                }
+            };
             let mut whole = true;
             for n in 0..RECORDS.len() {
                 let id = match get(&mut session, n, pump.now_us(), WAIT_US) {
@@ -1213,11 +1516,7 @@ fn the_client_fetches_from_two_owners() {
         survived[1 - expected] > 0,
         "the other owner served exact bytes after the first stopped"
     );
-    let port = port.expect("the port came back from the last cycle");
-    let _undone = teardown(port, pools, registration, &arena);
-    finish(env);
-    drop(view);
-    release(arena);
+    port.expect("the port came back from the last cycle")
 }
 
 fn stopped(gone: &mut [bool; 2], served: &[u32; 2], at: usize, cycle: usize, why: &str) {

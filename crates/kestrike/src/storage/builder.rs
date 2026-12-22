@@ -346,14 +346,9 @@ impl<'s, P: Platform> Builder<'s, P> {
         let mut place = || {
             // Readiness under the gate and before the hold's first table write, as for the promise
             // (ALLOCATION-READY). A withdrawal and the volume's close move the readiness word, so a
-            // placement after either claims nothing. `Storage::close` stores the admission cutoff
-            // and leaves the word, so a placement after it can still take units, those of a slot
-            // that service returned under the close included. The placed object gets its writable
-            // owner only from the shard hold's revalidation: where that reaches its cutoff read
-            // under the shard gate it refuses `Closed`, ahead of the place claim and of every
-            // device write, and an earlier refusal of it (`Superseded`, `TornDown`,
-            // `BudgetExhausted`, `Contended`) leaves the fill with no writable owner and no device
-            // write as well.
+            // placement after either claims nothing. That word is the one admission state a
+            // placement reads; the head of the `writable` module says what a placement after
+            // `Storage::close` takes and which refusal its owner meets.
             if let Some(refusal) = self.storage.readiness.fill_refusal() {
                 return Err(refused(refusal));
             }

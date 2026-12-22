@@ -2,12 +2,14 @@
 //! marker, against real state directories on the Cargo target directory's
 //! filesystem.
 
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, File};
 use std::os::unix::fs::symlink;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::fixture::{Case, Snapshot, name, observed, recovered, replace, scripted, snapshot};
+use super::fixture::{
+    Case, Snapshot, name, observed, recovered, replace, scripted, snapshot, traced,
+};
 use super::{Error, Refusal, Store, Unreadable};
 use crate::exit::{Exit, Supervisor};
 use crate::step::{Outcome, Step};
@@ -306,6 +308,124 @@ fn missing_paths_wrong_modes_symlinks_and_filesystems_are_refused() {
         matches!(proc, Err(Error::Refused(Refusal::Filesystem(ref fstype))) if fstype == "proc"),
         "{proc:?}"
     );
+}
+
+/// The store checks a directory against its contract before it takes the
+/// directory's lock, so a contract refusal is the same while another open
+/// holds that lock. The admitted open is the positive control for
+/// `Step::Lock` in the trace. Concurrent test processes resolve
+/// `/proc/self` to distinct lock targets.
+#[test]
+fn a_directory_the_contract_refuses_is_refused_under_a_held_lock_before_the_lock_step() {
+    type Open = fn(&Path) -> Result<Store, Error>;
+    fn refused(dir: &Path, expected: &Refusal) {
+        let held = File::open(dir).expect("the directory opens a second time");
+        held.try_lock().expect("the second open takes the lock");
+        let opens: [Open; 2] = [Store::open, Store::for_collection];
+        for open in opens {
+            let (opened, reached) = scripted(None, || open(dir));
+            let opened = opened.expect("the open ran");
+            assert!(
+                matches!(&opened, Err(Error::Refused(refusal)) if refusal == expected),
+                "{}: {opened:?}",
+                dir.display()
+            );
+            assert!(
+                !reached.contains(&Step::Lock),
+                "{}: {reached:?}",
+                dir.display()
+            );
+        }
+    }
+    let case = Case::new();
+    let (opened, reached) = scripted(None, || Store::open(&case.state));
+    opened
+        .expect("the open ran")
+        .expect("an admitted directory opens");
+    let locks = reached.iter().filter(|&&step| step == Step::Lock).count();
+    assert_eq!(locks, 1, "{reached:?}");
+
+    let own = Path::new("/proc/self")
+        .canonicalize()
+        .expect("this process has a directory under /proc");
+    refused(&own, &Refusal::Filesystem("proc".into()));
+
+    fs::set_permissions(&case.state, fs::Permissions::from_mode(0o750)).expect("the mode changes");
+    refused(&case.state, &Refusal::Mode(0o750));
+    fs::set_permissions(&case.state, fs::Permissions::from_mode(0o700)).expect("the mode changes");
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            sys::private_fs(0o477).expect("the thread gets its own umask");
+            refused(&case.state, &Refusal::Umask(Some(0o477)));
+        });
+    });
+
+    fs::set_permissions(&case.root, fs::Permissions::from_mode(0o770)).expect("the mode changes");
+    refused(
+        &case.state,
+        &Refusal::Ancestor(case.root.display().to_string()),
+    );
+}
+
+/// Under the lock, both open paths reject a state directory whose mode
+/// changed to `0o750`, whose parent directory became group-writable or
+/// whose path now names a replacement, before any sync or new entry.
+#[test]
+fn a_change_completed_before_the_lock_call_is_refused_before_the_first_write() {
+    type Open = fn(&Path) -> Result<Store, Error>;
+    let opens: [Open; 2] = [Store::open, Store::for_collection];
+    for open in opens {
+        let case = Case::new();
+        let before = snapshot(&case.state);
+        let state = case.state.clone();
+        let chmod = move |at| {
+            if at == Step::Lock {
+                fs::set_permissions(&state, fs::Permissions::from_mode(0o750))
+                    .expect("the mode changes");
+            }
+        };
+        let (opened, reached) = traced(chmod, || open(&case.state));
+        assert!(
+            matches!(opened, Err(Error::Refused(Refusal::Mode(0o750)))),
+            "{opened:?}"
+        );
+        assert!(reached.contains(&Step::Lock), "{reached:?}");
+        assert!(!reached.contains(&Step::Sync), "{reached:?}");
+        assert_eq!(snapshot(&case.state), before);
+
+        let case = Case::new();
+        let before = snapshot(&case.state);
+        let (root, parent) = (case.root.clone(), case.root.display().to_string());
+        let shared = move |at| {
+            if at == Step::Lock {
+                fs::set_permissions(&root, fs::Permissions::from_mode(0o770))
+                    .expect("the mode changes");
+            }
+        };
+        let (opened, reached) = traced(shared, || open(&case.state));
+        assert!(
+            matches!(&opened, Err(Error::Refused(Refusal::Ancestor(ancestor))) if *ancestor == parent),
+            "{opened:?}"
+        );
+        assert!(reached.contains(&Step::Lock), "{reached:?}");
+        assert!(!reached.contains(&Step::Sync), "{reached:?}");
+        assert_eq!(snapshot(&case.state), before);
+
+        let case = Case::new();
+        let (state, old) = (case.state.clone(), case.root.join("old"));
+        let moved = move |at| {
+            if at == Step::Lock {
+                replace(&state, &old);
+            }
+        };
+        let (opened, reached) = traced(moved, || open(&case.state));
+        assert!(matches!(opened, Err(Error::Replaced)), "{opened:?}");
+        assert!(reached.contains(&Step::Lock), "{reached:?}");
+        assert!(!reached.contains(&Step::Sync), "{reached:?}");
+        assert!(snapshot(&case.state).is_empty());
+        assert!(snapshot(&case.root.join("old")).is_empty());
+    }
 }
 
 /// A fault or a kill at every startup step leaves a directory the next

@@ -1,12 +1,14 @@
 //! The bytes a get returned, kept as a checksum in the slot of the request that asked for them.
 //!
-//! [`Summed`] is a rig that hands every call on to the rig it wraps and, behind each step, folds each read chunk into the running CRC-32C of the chunk's read operation. [`Slotted`] is operations that hand every call on to the operations they wrap, note each request's slot at its start and, at its end, at the start or at a settle, move what the request moved into that slot where the request ended acknowledged or hit with its work in hand. A hit takes the sum of a complete read of its key at its version: every complete read of one key at one version returned the same record. A slot is the request's place among the starts, so its value is the same for every order in which the requests end, and the gets run together up to the batch's concurrency.
+//! [`Summed`] is a rig that hands every call on to the rig it wraps and, behind each step, folds each read chunk into the running CRC-32C of the chunk's read operation. [`Slotted`] is operations that hand every call on to the operations they wrap, note each request's slot at its start and, at its end, at the start or at a settle, move what the request moved into that slot where the request ended acknowledged or hit with its work in hand. A slot is the request's place among the starts, so its value is the same for every order in which the requests end, and the gets run together up to the batch's concurrency.
+//!
+//! A hit takes the sum of a complete read of its key at its version. The cell's operations pair a read with its request in private, so the sums know a read by its key and its version alone, and a hit's sum is its own read's on two premises that this module holds in code. The gets of one stretch ask one version: [`Slotted`] ends a get that asks another at its start, in error. And every complete read belongs to a request of the stretch: a request that ends acknowledged or hit with no work for its slot is handed on as an error, which cuts the loop ahead of its next start, and [`Slotted::digest`] gives no digest where a complete sum stands that no request took.
 
 use std::cell::RefCell;
 
 use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, key_bytes};
 use super::super::cell::owner::Cut;
-use super::requests::room;
+use super::requests::{room, work};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::RunningCrc;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -94,13 +96,26 @@ impl Sums {
             .extend(read.filter(|_| status == ReadStatus::Complete));
     }
 
-    /// The count and the checksum of the first complete read of `key` at `version` that ended, taken once, whatever the order in which the reads ended. Two reads of one key in flight are told apart by their read operations alone, and each complete read of one key at one version returned the same record, so either read's sum is the request's.
+    /// The count and the checksum of the first complete read of `key` at `version` that ended, taken once, whatever the order in which the reads ended. The sums know a read by its key and its version, so the sum is the request's own read's on the two premises [`Slotted`] holds: the gets of a stretch ask one version, and each complete read belongs to a request of the stretch. Under them every complete read of the key in the pool returned the record the request asks, so either read's sum is the request's.
+    ///
+    /// Where no complete read of `key` stands at `version`, the first complete read of the key at another version is dropped and `None` returned: under the premises that read is the request's own, which returned another record than the request asks, and its sum serves no request.
     pub(super) fn taken(&mut self, key: u64, version: u64) -> Option<(u64, u32)> {
         let key = key_bytes(key);
-        let held = |sum: &Sum| sum.key == key && sum.version == version;
-        let at = self.ended.iter().position(held)?;
+        let asked = |sum: &Sum| sum.key == key && sum.version == version;
+        let own = self.ended.iter().position(asked);
+        let at = own.or_else(|| self.ended.iter().position(|sum| sum.key == key))?;
         let sum = self.ended.remove(at);
-        Some((sum.bytes, sum.crc.finish()))
+        own.map(|_| (sum.bytes, sum.crc.finish()))
+    }
+
+    /// Whether a complete read's sum stands that no request took.
+    pub(super) fn untaken(&self) -> bool {
+        !self.ended.is_empty()
+    }
+
+    /// The count of the reads whose sums run: each returned a chunk and has not ended. A read's end takes its sum out of them whatever its status.
+    pub(super) fn running(&self) -> usize {
+        self.running.len()
     }
 }
 
@@ -151,6 +166,28 @@ impl<'a, R: Rig<'a>> Rig<'a> for Summed<'_, R> {
 /// A request in flight: its id, its slot and the request.
 pub(super) type Flight = (u64, usize, Request);
 
+/// Why a request that [`Slotted`] handed on as an error left its place empty. A place is also empty for a request in flight and for one that ended otherwise than acknowledged or hit; those the loop's own cut names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unworked {
+    /// A get ended hit and no complete read of its key at its version left a sum.
+    Sum,
+    /// A fill was acknowledged in a class that the stretch's classes do not hold.
+    Class,
+    /// A get asks another version than the stretch's first get, and was not started.
+    Version,
+}
+
+impl Unworked {
+    /// The words of the cause, which the runner's cut holds behind the request's operation and key.
+    pub(super) fn words(self) -> &'static str {
+        match self {
+            Self::Sum => "hit with no sum of a complete read at its version",
+            Self::Class => "acknowledged in a class the stretch does not hold",
+            Self::Version => "asks another version than the stretch's first get",
+        }
+    }
+}
+
 /// The room of one stretch's requests: the sums of its reads, the slots of its starts and its flights. A run reserves it ahead of the stretch's open, so a reservation that is refused cuts the run with no tenure standing, and the requests allocate none of it as they start and end.
 pub(super) struct Room {
     pub(super) sums: RefCell<Sums>,
@@ -170,12 +207,16 @@ impl Room {
 }
 
 /// Operations that hand every call on to `ops`. `slots` holds one place for each start, in the order of the starts. A place holds `Some` once its request ended with its work in hand: an acknowledged fill whose class `classes` holds, or a hit with the sum of a complete read of its key at its version. Every other place holds `None`: a request in flight, a request that ended otherwise, and an acknowledged fill or a hit whose work is missing.
+///
+/// A get that ends hit, or a fill that ends acknowledged, with no work for its place is handed on as [`Outcome::Error`], from `start` and from `settle`, so the loop's taker cuts the stretch ahead of the next start. `asked` is the version of the stretch's first get: a get that asks another version ends at its start in error, with its place empty and `ops` not called for it. `unworked` keeps the first request that was handed on so, with its cause, which the loop's outcome has no word for.
 pub(super) struct Slotted<'o, O> {
     ops: O,
     sums: &'o RefCell<Sums>,
     classes: &'o [Class],
     flights: Vec<Flight>,
     slots: Vec<Option<Slot>>,
+    asked: Option<u64>,
+    unworked: Option<(Request, Unworked)>,
 }
 
 impl<'o, O: Ops> Slotted<'o, O> {
@@ -197,12 +238,25 @@ impl<'o, O: Ops> Slotted<'o, O> {
             classes,
             flights,
             slots,
+            asked: None,
+            unworked: None,
         }
+    }
+
+    /// The first request that was handed on as an error with its place empty, and why its place is empty. It is `None` where every error the loop took was the wrapped operations' own.
+    pub(super) fn unworked(&self) -> Option<(Request, Unworked)> {
+        self.unworked
     }
 
     /// The slots of every request started so far, in the order of the starts.
     pub(super) fn slots(&self) -> &[Option<Slot>] {
         &self.slots
+    }
+
+    /// The digest of a stretch of `count` requests, by [`work`] over their slots in the order of the starts. It is `None` where another count of requests started, where a place is empty, and where a complete read's sum stands that no request took: such a read belongs to no request of the stretch, so the stretch's sums are not known to be its requests' own.
+    pub(super) fn digest(&self, count: usize) -> Option<u32> {
+        let whole = self.slots.len() == count && !self.sums.borrow().untaken();
+        whole.then(|| work(&self.slots)).flatten()
     }
 
     /// Where the slots and the flights stand in memory, for a case that holds both to the room they were given.
@@ -232,6 +286,21 @@ impl<'o, O: Ops> Slotted<'o, O> {
             _ => None,
         }
     }
+
+    /// Moves what `request` moved into `slot` at its end `outcome`, and returns the outcome to hand on: [`Outcome::Error`] where a get ended hit or a fill acknowledged and left its place empty, and else `outcome`, which the loop's taker reads by its own words. The first request handed on so is kept with its cause: a hit with no sum, or a fill in no class of the stretch.
+    fn ended(&mut self, slot: usize, request: Request, outcome: Outcome) -> Outcome {
+        self.slots[slot] = self.moved(request, outcome);
+        let cause = match (request.op, outcome) {
+            (Op::Get, Outcome::Hit) => Unworked::Sum,
+            (Op::Fill, Outcome::Acked) => Unworked::Class,
+            _ => return outcome,
+        };
+        if self.slots[slot].is_some() {
+            return outcome;
+        }
+        self.unworked.get_or_insert((request, cause));
+        Outcome::Error
+    }
 }
 
 impl<O: Ops> Ops for Slotted<'_, O> {
@@ -242,12 +311,18 @@ impl<O: Ops> Ops for Slotted<'_, O> {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
         let slot = self.slots.len();
         self.slots.push(None);
+        if request.op == Op::Get && *self.asked.get_or_insert(request.version) != request.version {
+            self.unworked.get_or_insert((request, Unworked::Version));
+            return Some(Outcome::Error);
+        }
         let ended = self.ops.start(id, request);
         match ended {
-            Some(outcome) => self.slots[slot] = self.moved(request, outcome),
-            None => self.flights.push((id, slot, request)),
+            Some(outcome) => Some(self.ended(slot, request, outcome)),
+            None => {
+                self.flights.push((id, slot, request));
+                None
+            }
         }
-        ended
     }
 
     fn poll(&mut self) {
@@ -261,12 +336,13 @@ impl<O: Ops> Ops for Slotted<'_, O> {
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let from = ended.len();
         self.ops.settle(ended);
-        for &(id, outcome) in &ended[from..] {
-            let Some(at) = self.flights.iter().position(|(flight, ..)| *flight == id) else {
+        for end in &mut ended[from..] {
+            let (id, outcome) = *end;
+            let Some(flight) = self.flights.iter().position(|(flight, ..)| *flight == id) else {
                 continue;
             };
-            let (_, slot, request) = self.flights.swap_remove(at);
-            self.slots[slot] = self.moved(request, outcome);
+            let (_, slot, request) = self.flights.swap_remove(flight);
+            end.1 = self.ended(slot, request, outcome);
         }
     }
 }

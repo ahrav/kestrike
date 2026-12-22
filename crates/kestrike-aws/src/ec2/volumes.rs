@@ -6,15 +6,39 @@
 //!   listing preserves reply order and includes records in every attachment
 //!   state. An entry is the record's `instanceId` text as the reply holds
 //!   it, and the empty string when the record holds no `instanceId`,
-//!   several, or one with child elements; `attachments::check` reads the
-//!   empty string as foreign. A call fault, any reply but an HTTP 200 that
-//!   parses as one `DescribeVolumesResponse`, a reply with a continuation
-//!   token, and a `volumeSet` other than exactly the requested volume with
-//!   one `attachmentSet` each give `Unlisted`.
+//!   several, one with child elements, or one leaf `instanceId` beside
+//!   non-whitespace text in the record; `attachments::check` reads the
+//!   empty string as foreign. An empty `attachmentSet` lists no record only
+//!   where the volume's `status` reads a documented state other than
+//!   `in-use`. An `in-use` volume holds an attachment, so an empty set beside
+//!   `in-use` lists one empty entry, an attachment whose instance cannot be
+//!   read, and an empty set beside an undocumented state or beside no
+//!   `status` gives `Unlisted`. A call fault, any reply but
+//!   an HTTP 200 that parses as one `DescribeVolumesResponse`, a reply with a
+//!   continuation token, and a `volumeSet` other than exactly the requested
+//!   volume with one `attachmentSet` each give `Unlisted`.
 //! - `volumes`, on a `Volumes` built with `for_zone`, lists every volume of the
 //!   zone through `DescribeVolumes`, for each volume's state and attachment
 //!   records, then through `DescribeVolumeStatus`, for its status, both
-//!   filtered to the zone and paged by `ZoneListing`. The zone filter
+//!   filtered to the zone and paged by `ZoneListing`. A listing that reads
+//!   `Unlisted` keeps, for `VolumeSource::sighted`, the attachment entries of
+//!   each row whose volume ID and attachment set it read ahead of its
+//!   refusal, an `in-use` row with no attachment record as one empty entry.
+//!   The view holds every row the replies hold, whatever zone a row names,
+//!   and refuses none for its zone. The listing reads no zone from a row, and
+//!   the zone loop selects rows by the volume ID a record of its zone names.
+//!   So a row of another zone whose volume ID no record of the zone names can
+//!   add a hold, as one more listed volume that reads impaired, and never an
+//!   act, and a row that carries a recorded volume's ID counts as that
+//!   volume's evidence whatever zone it names. That claim is about a row a
+//!   reply holds. It does not cover a row a reply lacks: a reply that holds
+//!   another zone's rows where the zone's own should stand reads as a whole
+//!   listing without the zone's volumes, and the zone loop reads a volume's
+//!   attachment as absent from a whole listing that omits the volume
+//!   (`zone_loop::plan`). The listing holds no guard against such a reply.
+//!   A refusal on a row of another
+//!   zone would make the view `Unlisted` and take the whole listing from the
+//!   zone for as long as the reply holds the row. The zone filter
 //!   selects the account's volumes of every workload, so the page bound
 //!   covers all of them. The loop judges the volumes its records name. On an
 //!   observation call that can reach a loss decision it also reads the store
@@ -59,6 +83,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kestrike::failover::attachments::{ControlPlane, Unlisted};
+use kestrike::failover::loss::ListedLayout;
 use kestrike::failover::records::{Layout, VolumeId};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
@@ -112,6 +137,8 @@ const ZONE_STATUSES: Describe = Describe {
 pub struct Volumes<W, C = SystemClock, Z = ()> {
     client: Client<W, C>,
     listing: Z,
+    /// The attachment sightings of the last zone listing that read `Unlisted` (`VolumeSource::sighted`).
+    sighted: Vec<(VolumeId, Vec<String>)>,
 }
 
 impl<W: Wire, C: Clock> Volumes<W, C> {
@@ -120,6 +147,7 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
         client.is_ec2().then_some(Self {
             client,
             listing: (),
+            sighted: Vec::new(),
         })
     }
 
@@ -131,30 +159,42 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
         listing.served_by(&self.client).then(|| Volumes {
             client: self.client,
             listing,
+            sighted: Vec::new(),
         })
     }
 }
 
 impl<W: Wire, C: Clock, Z> ControlPlane for Volumes<W, C, Z> {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        let params = [("VolumeId.1", volume.as_str())];
-        let deadline = self.client.deadline_from_now();
-        let document = query::exchange(&mut self.client, DESCRIBE_VOLUMES, &params, deadline)?;
-        if next_token(&document)?.is_some() {
-            return Err(Unlisted);
-        }
-        let [listed] = document.items("volumeSet").ok_or(Unlisted)? else {
-            return Err(Unlisted);
-        };
-        if listed.text_of("volumeId") != Some(volume.as_str()) {
-            return Err(Unlisted);
-        }
-        attachment_entries(listed)
+        one_volume(&mut self.client, volume, held_entries)
     }
 }
 
 impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
+        self.sighted.clear();
+        let mut sighted = Vec::new();
+        let listed = self.zone_listing(zone, &mut sighted);
+        if listed.is_err() {
+            self.sighted = sighted;
+        }
+        listed
+    }
+
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        std::mem::take(&mut self.sighted)
+    }
+}
+
+impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
+    /// The zone listing of `VolumeSource::volumes`. Each row whose volume ID and attachment set read adds its
+    /// sighting to `sighted` as it is read, ahead of every check that can refuse the listing: an `in-use` row with
+    /// no attachment record adds one empty entry, and a row of another state with none adds no sighting.
+    fn zone_listing(
+        &mut self,
+        zone: Zone,
+        sighted: &mut Vec<(VolumeId, Vec<String>)>,
+    ) -> Result<Vec<ListedVolume>, Unlisted> {
         self.listing.check(zone)?;
         let deadline = self.client.deadline_from_now();
         let mut listed: Vec<(VolumeId, Row)> = Vec::new();
@@ -164,9 +204,18 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
             .read(&mut self.client, &ZONE_VOLUMES, deadline, |item| {
                 let volume = volume_id(item)?;
                 let state = item.text_of("status").and_then(volume_state);
+                let entries = attachment_entries(item);
+                if let Ok(entries) = &entries {
+                    let unread = entries.is_empty() && state == Some(ListedVolumeState::InUse);
+                    match unread {
+                        true => sighted.push((volume, vec![String::new()])),
+                        false if !entries.is_empty() => sighted.push((volume, entries.clone())),
+                        false => {}
+                    }
+                }
                 let row = Row {
                     state: state.ok_or(Unlisted)?,
-                    attachments: attachment_entries(item)?,
+                    attachments: entries?,
                     units: capacity(item)?,
                     tags: stated_layout(item)?,
                 };
@@ -246,6 +295,48 @@ fn sorted(entries: &[String]) -> Vec<&String> {
     entries
 }
 
+/// Sends one `DescribeVolumes` request for `volume`. `one_volume` calls
+/// `read` only when the exchange succeeds, the reply is the last page, and
+/// `volumeSet` contains exactly one item whose `volumeId` matches `volume`.
+/// Otherwise, `one_volume` returns `Unlisted`.
+pub(crate) fn one_volume<W: Wire, C: Clock, T>(
+    client: &mut Client<W, C>,
+    volume: &VolumeId,
+    read: impl FnOnce(&Element) -> Result<T, Unlisted>,
+) -> Result<T, Unlisted> {
+    let params = [("VolumeId.1", volume.as_str())];
+    let deadline = client.deadline_from_now();
+    let document = query::exchange(client, DESCRIBE_VOLUMES, &params, deadline)?;
+    if next_token(&document)?.is_some() {
+        return Err(Unlisted);
+    }
+    let [listed] = document.items("volumeSet").ok_or(Unlisted)? else {
+        return Err(Unlisted);
+    };
+    if listed.text_of("volumeId") != Some(volume.as_str()) {
+        return Err(Unlisted);
+    }
+    read(listed)
+}
+
+/// The attachment entries of a one-volume listing, which lists an empty
+/// `attachmentSet` as no record only beside a `status` that reads a
+/// documented state other than `in-use`. Beside `in-use` the volume holds an
+/// attachment the reply leaves out, which lists as one empty entry, the entry
+/// of a record whose instance cannot be read. Beside any other `status`, or
+/// none, the reply is `Unlisted`.
+fn held_entries(volume: &Element) -> Result<Vec<String>, Unlisted> {
+    let entries = attachment_entries(volume)?;
+    if !entries.is_empty() {
+        return Ok(entries);
+    }
+    match volume.text_of("status").and_then(volume_state) {
+        Some(ListedVolumeState::InUse) => Ok(vec![String::new()]),
+        Some(_) => Ok(entries),
+        None => Err(Unlisted),
+    }
+}
+
 fn attachment_entries(volume: &Element) -> Result<Vec<String>, Unlisted> {
     let records = volume.items("attachmentSet").ok_or(Unlisted)?;
     Ok(records
@@ -309,6 +400,13 @@ fn stated_layout(volume: &Element) -> Result<Tags, Unlisted> {
         reading: settled.then_some(layout),
         unread,
     })
+}
+
+pub(crate) fn listed_layout(volume: &Element) -> Result<ListedLayout, Unlisted> {
+    let units = capacity(volume)?;
+    let tags = stated_layout(volume)?;
+    let layout = (tags.reading.flatten()).filter(|_| !tags.unread);
+    Ok(ListedLayout { units, layout })
 }
 
 fn volume_id(item: &Element) -> Result<VolumeId, Unlisted> {

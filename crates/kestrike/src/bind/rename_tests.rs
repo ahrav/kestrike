@@ -9,7 +9,7 @@
 //! The kernel here finds a device by the name or altname it has and then by
 //! its index, as `ip` does, and keeps what the commands set on each device.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
@@ -21,7 +21,7 @@ use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
 use super::eni::NetState;
 use super::fixture::{FakeKernel, FakeMetadata, Fixture, make_fifo, release};
-use super::host::{Kernel, Started};
+use super::host::{Kernel, Started, run_once_finished};
 
 /// What batch commands set on the device, whatever its name was.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -71,7 +71,8 @@ const OTHER_BDF: &str = "0000:00:07.0";
 const OTHER_MAC: &str = "0a:77:77:77:77:77";
 
 /// A [`FakeKernel`] under which a second device takes the ENI's vacated
-/// name. The ENI returns as `eth0`. Before the batch command at `at`, udev
+/// name. The ENI returns as `eth0`. Before the batch command at `at`,
+/// counted across the batches of a restore, udev
 /// renames the ENI to `enp0s1` and the other owner's device, returning to
 /// `ena`, is enumerated as `eth0`. Each command lands on the device that holds the name it gives at that
 /// moment or holds it as an altname and, when no device holds it, on the
@@ -81,6 +82,9 @@ struct Reuse<'f> {
     inner: FakeKernel,
     fixture: &'f Fixture,
     at: Option<usize>,
+    /// The batch commands run so far. A restore runs its routes in a batch
+    /// of their own behind its route read.
+    commands: Cell<usize>,
     /// The ENI's name and, once it has returned, the other device's.
     names: RefCell<(String, Option<String>)>,
     /// The other device's altname, which `ip -o link show` lists.
@@ -92,6 +96,10 @@ struct Reuse<'f> {
 /// The interface indexes of the ENI and of the other device.
 const INDEXES: [u32; 2] = [6, 7];
 
+/// The batch commands a release of the fixture's record runs: the MTU, the
+/// link state, one address and one route.
+const WRITES: usize = 4;
+
 impl Reuse<'_> {
     fn reuse(&self) {
         let net = self.fixture.host.sys.join("class/net");
@@ -102,7 +110,8 @@ impl Reuse<'_> {
     }
 
     fn batch(&self, input: &str) -> io::Result<String> {
-        for (index, line) in input.lines().enumerate() {
+        for line in input.lines() {
+            let index = self.commands.replace(self.commands.get() + 1);
             let words: Vec<&str> = line.split_whitespace().collect();
             let named = words[words.iter().position(|word| *word == "dev").unwrap() + 1];
             if self.at == Some(index) && self.names.borrow().1.is_none() {
@@ -136,6 +145,17 @@ impl Kernel for Reuse<'_> {
 
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         self.inner.start(program, args)
+    }
+
+    /// A listing run goes through [`run`](Self::run), which answers the
+    /// link listing.
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(run_once_finished(self, program, args, stdout))
     }
 
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
@@ -261,6 +281,7 @@ fn release_beside_as(
             inner: kernel,
             fixture: &fixture,
             at,
+            commands: Cell::new(0),
             names: RefCell::new(("eth0".to_owned(), other.map(str::to_owned))),
             altname,
             devices: RefCell::default(),
@@ -268,6 +289,16 @@ fn release_beside_as(
         state_dir,
     };
     let result = binder.release(&[]).map_err(|error| format!("{error:?}"));
+    assert!(
+        at.is_none() || binder.kernel.names.borrow().1.is_some(),
+        "premise: the other device took the vacated name before batch command {at:?} of {} run: {result:?}",
+        binder.kernel.commands.get()
+    );
+    assert!(
+        at.is_none() || result.is_err() || binder.kernel.commands.get() == WRITES,
+        "premise: a release of the fixture's record runs {WRITES} batch commands, and ran {}",
+        binder.kernel.commands.get()
+    );
     let devices = binder.kernel.devices.take();
     let record_kept = mappings_path(&fixture.state_dir()).exists();
     (recorded, result, devices, record_kept)
@@ -283,7 +314,7 @@ fn release_beside_as(
 /// recorded state on its own ENI.
 #[test]
 fn release_beside_a_device_that_takes_the_vacated_name_writes_only_its_eni() {
-    for at in 0..4 {
+    for at in 0..WRITES {
         let (recorded, result, devices, record_kept) = release_beside(Some(at));
         assert_eq!(
             judge_reuse(&recorded, &result, &devices, record_kept),

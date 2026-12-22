@@ -1,12 +1,14 @@
 //! Tests can script individual filesystem calls in mappings record and
-//! single-reach hold operations.
+//! single-reach hold operations, and in the removals and directory syncs of
+//! a lab cycle's reset of the soak store.
 //!
 //! A scripted outcome governs one occurrence of its step on the calling
 //! thread: an errno fails the step before the call takes effect, an
 //! `ErrnoOn` fails a [`RecordStep::DirectorySync`] when the synced directory
 //! matches the scripted device and inode, a short count at
 //! [`RecordStep::Write`] passes only that prefix of the buffer to the file,
-//! and `Pass` makes the call unchanged.
+//! and `Pass` makes the call unchanged. A directory sync takes an `ErrnoOn`
+//! as `Pass` when the device or the inode differs.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -16,10 +18,13 @@ use std::io::{self, Write};
 /// create.
 ///
 /// A mappings record's write ([`Mappings::write`](super::Mappings::write),
-/// [`Mappings::write_bytes_in`](super::Mappings::write_bytes_in)) unlinks a
-/// stale temporary file, best effort, creates the temporary file
-/// exclusively, writes it, syncs it, renames it onto the record's path, and
-/// opens and syncs the directory holding that path. Its removal
+/// [`Mappings::write_bytes_in`](super::Mappings::write_bytes_in)) opens an
+/// unnamed file in the record's directory (`Create`), writes it, syncs it,
+/// links it at the staging name, renames it onto the record's path, and
+/// opens and syncs the directory holding that path. A create-only write
+/// (`Mappings::create_bytes`, `Mappings::create_bytes_in`) takes the same
+/// steps, and its [`RecordStep::Rename`] is a rename that leaves an entry
+/// standing under the record's name. Its removal
 /// ([`Mappings::remove_in`](super::Mappings::remove_in),
 /// [`Mappings::discard_in`](super::Mappings::discard_in)) unlinks the record,
 /// then opens and syncs its directory.
@@ -33,13 +38,27 @@ use std::io::{self, Write};
 /// create when the probe fails. After the exclusive create, the hold's
 /// operation writes and syncs the hold file, then opens and syncs its
 /// directory.
+///
+/// A lab cycle's reset of the soak store (`soak::store::emptied`) takes its
+/// steps in this order: it reads the shard record's name and then the
+/// watermark's in the store directory, each as [`RecordStep::Probe`];
+/// unlinks each record of the store directory but
+/// the last as [`RecordStep::Unlink`], with an open and a sync of that
+/// directory behind the first, through
+/// [`Mappings::sync_directory_of`](super::Mappings::sync_directory_of);
+/// removes the authority record and its staging entry through
+/// [`Mappings::remove_in`](super::Mappings::remove_in); reads the authority
+/// record's name as [`RecordStep::Probe`]; removes the refusals and holds
+/// that were retained for the record through the same removal; syncs the
+/// store directory, unlinks its last entry, and syncs the store directory at
+/// its end.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
-    TemporaryUnlink,
     Create,
     Write,
     FileSync,
+    Link,
     Rename,
     DirectoryOpen,
     DirectorySync,
@@ -56,7 +75,8 @@ pub(crate) enum Scripted {
     Errno(i32),
     /// `ErrnoOn` fails a [`RecordStep::DirectorySync`] with `errno` before
     /// the sync when the synced directory has the scripted device and inode.
-    /// A sync of a directory with another device or inode calls `sync_all`.
+    /// A sync of a directory with another device or inode calls `sync_all`
+    /// and records `Pass` in [`Script::reached`].
     /// An `ErrnoOn` scripted at any other step panics.
     ErrnoOn { errno: i32, device: u64, inode: u64 },
     /// A `write` passes the first `min(count, len)` bytes of its buffer to
@@ -70,7 +90,8 @@ pub(crate) enum Scripted {
 
 /// The scripted outcomes, each consumed by the next occurrence of its step,
 /// and every step reached with the outcome it took: `None` when no outcome
-/// was scripted for that occurrence.
+/// was scripted for that occurrence, and `Pass` for an `ErrnoOn` that names
+/// a different directory.
 #[cfg(test)]
 pub(crate) struct Script {
     pub(crate) outcomes: Vec<(RecordStep, Scripted)>,
@@ -89,9 +110,9 @@ thread_local! {
 }
 
 /// Records that `at` was reached on this thread and returns the outcome
-/// scripted for this occurrence, if any.
+/// this occurrence takes, if any.
 #[cfg(test)]
-fn scripted(at: RecordStep) -> Option<Scripted> {
+fn scripted(at: RecordStep, directory: Option<&File>) -> Option<Scripted> {
     SCRIPT.with(|script| {
         let mut script = script.borrow_mut();
         let script = script.as_mut()?;
@@ -100,16 +121,39 @@ fn scripted(at: RecordStep) -> Option<Scripted> {
             .outcomes
             .iter()
             .position(|(step, _)| *step == at)
-            .map(|index| script.outcomes.remove(index).1);
+            .map(|index| script.outcomes.remove(index).1)
+            .map(|outcome| taken(outcome, directory));
         script.reached.push((at, outcome));
         outcome
     })
 }
 
+/// `taken` maps an `ErrnoOn` to `Pass` when `directory` has another device
+/// or inode. It returns every other outcome unchanged, including an
+/// `ErrnoOn` when `directory` is `None`.
+///
+/// # Panics
+///
+/// `taken` panics if `directory.metadata()` fails.
+#[cfg(test)]
+fn taken(outcome: Scripted, directory: Option<&File>) -> Scripted {
+    use std::os::unix::fs::MetadataExt;
+    let (Scripted::ErrnoOn { device, inode, .. }, Some(directory)) = (outcome, directory) else {
+        return outcome;
+    };
+    let meta = directory
+        .metadata()
+        .expect("the metadata of the synced directory");
+    match (meta.dev(), meta.ino()) == (device, inode) {
+        true => outcome,
+        false => Scripted::Pass,
+    }
+}
+
 /// A scripted `Errno` makes `step` return the errno before `call` runs, and
 /// a scripted `Short` or `ErrnoOn` panics.
 #[inline(always)]
-pub(super) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     admitted(at, None)?;
     call()
 }
@@ -119,7 +163,7 @@ pub(super) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> i
 /// step when `directory` has the scripted device and inode, and a scripted
 /// `Short` panics.
 #[inline(always)]
-pub(crate) fn sync_directory(directory: &File) -> io::Result<()> {
+pub(super) fn sync_directory(directory: &File) -> io::Result<()> {
     admitted(RecordStep::DirectorySync, Some(directory))?;
     directory.sync_all()
 }
@@ -131,21 +175,13 @@ pub(crate) fn sync_directory(directory: &File) -> io::Result<()> {
 #[inline(always)]
 fn admitted(_at: RecordStep, _directory: Option<&File>) -> io::Result<()> {
     #[cfg(test)]
-    match scripted(_at) {
+    match scripted(_at, _directory) {
         Some(Scripted::Errno(errno)) => return Err(io::Error::from_raw_os_error(errno)),
-        Some(Scripted::ErrnoOn {
-            errno,
-            device,
-            inode,
-        }) => {
-            use std::os::unix::fs::MetadataExt;
-            let Some(directory) = _directory else {
+        Some(Scripted::ErrnoOn { errno, .. }) => {
+            if _directory.is_none() {
                 panic!("a directory's outcome is scripted at {_at:?}");
-            };
-            let meta = directory.metadata()?;
-            if (meta.dev(), meta.ino()) == (device, inode) {
-                return Err(io::Error::from_raw_os_error(errno));
             }
+            return Err(io::Error::from_raw_os_error(errno));
         }
         Some(Scripted::Short(_)) => panic!("a short outcome is scripted at {_at:?}"),
         Some(Scripted::Pass) | None => {}
@@ -158,7 +194,7 @@ fn admitted(_at: RecordStep, _directory: Option<&File>) -> io::Result<()> {
 #[inline(always)]
 fn prefix(_at: RecordStep, buf: &[u8]) -> io::Result<&[u8]> {
     #[cfg(test)]
-    match scripted(_at) {
+    match scripted(_at, None) {
         Some(Scripted::Errno(errno)) => return Err(io::Error::from_raw_os_error(errno)),
         Some(Scripted::ErrnoOn { .. }) => panic!("a directory's outcome is scripted at {_at:?}"),
         Some(Scripted::Short(count)) => return Ok(&buf[..count.min(buf.len())]),
@@ -180,4 +216,34 @@ impl<W: Write> Write for StepWriter<W> {
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
     }
+}
+
+/// The steps one scripted run reached, each with the outcome it took.
+#[cfg(test)]
+pub(crate) type Reached = Vec<(RecordStep, Option<Scripted>)>;
+
+/// Installs `outcomes` and `observe` on this thread, runs `body`, and returns
+/// its result with the steps it reached; every scripted outcome must have
+/// been consumed.
+#[cfg(test)]
+pub(crate) fn scripted_run<T>(
+    outcomes: &[(RecordStep, Scripted)],
+    observe: impl FnMut(RecordStep) + 'static,
+    body: impl FnOnce() -> T,
+) -> (T, Reached) {
+    SCRIPT.with(|script| {
+        *script.borrow_mut() = Some(Script {
+            outcomes: outcomes.to_vec(),
+            reached: Vec::new(),
+            observe: Box::new(observe),
+        })
+    });
+    let result = body();
+    let script = SCRIPT.with(|script| script.borrow_mut().take()).unwrap();
+    assert!(
+        script.outcomes.is_empty(),
+        "every scripted outcome was reached: {:?}",
+        script.outcomes
+    );
+    (result, script.reached)
 }

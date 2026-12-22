@@ -10,6 +10,10 @@
 //! directory, probes no-replace rename, and writes the marker into a
 //! directory that holds nothing but the staging directory.
 //!
+//! [`Store::open`] runs its ancestor check and its filesystem-contract
+//! check before attempting the lock, so either check's error takes
+//! precedence over [`Error::Busy`].
+//!
 //! The first failed mutation, an `fsync` or `close` error included,
 //! poisons the store: every later one fails with [`Error::Poisoned`], and
 //! the controller exits 4. Only `EINTR` is retried.

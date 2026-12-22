@@ -9,6 +9,7 @@ use super::super::os::HugepageSize;
 use super::super::placement::NodeMask;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{BUFFER, Unit, device_with};
+use super::loss_pairing;
 use super::sim::{
     Captured, Effect, Event, Fault, Injection, Mode, Origin, QuiesceMode, SCRIPT, ScriptCapacity,
     ScriptKind, ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage, StatusForm,
@@ -984,6 +985,74 @@ fn a_loss_latched_at_an_accepted_submit_reads_lost_and_keeps_the_command() {
     );
     assert!(disk.lost(), "the latch stands behind the pick");
     drop((a, b));
+    assert!(arena.release().is_ok());
+}
+
+/// `sampled_now` resets the shared `unwind_skips` counter to zero when it applies `AtSample::UnwindLossQuery`.
+#[test]
+fn a_sampled_loss_query_unwind_takes_the_next_query_behind_a_left_over_skip_count() {
+    use super::sim::{AtSample, Unwind};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let arena = arena();
+    let (mut disk, control) = modeled(8);
+    let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+    control.unwind_after(3, Some(Unwind::Pick));
+    control.at_sample(AtSample::UnwindLossQuery);
+    submit(&mut disk, Operation::Read, 1, block(0), &a).unwrap();
+    control.tick(1);
+    let (picked, _) = pick(&mut disk, 2);
+    assert_eq!(
+        picked.len(),
+        1,
+        "premise: the pick passes behind its skip count"
+    );
+    control.sampled_now();
+    let unwound = catch_unwind(AssertUnwindSafe(|| disk.lost())).is_err();
+    assert!(unwound, "the first loss query behind the sample unwinds");
+    let later = catch_unwind(AssertUnwindSafe(|| disk.lost()));
+    assert_eq!(later.ok(), Some(false), "the unwind is spent at its query");
+    drop(a);
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_latched_loss_reads_its_captured_count_and_reads_none_behind_a_cleared_capture_and_a_rebase() {
+    let arena = arena();
+    for rebased in [false, true] {
+        let (mut disk, control) = modeled(8);
+        let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+        submit(&mut disk, Operation::Read, 1, block(0), &a).unwrap();
+        control.tick(1);
+        assert_eq!(
+            pick(&mut disk, 2).0.len(),
+            1,
+            "premise: the command completes"
+        );
+        let held = control.capture().events.len();
+        assert!(held > 0, "premise: the capture holds the command's events");
+        assert_eq!(
+            control.lost_at(),
+            None,
+            "rebased {rebased}: no loss latched"
+        );
+        control.set_gone();
+        assert_eq!(
+            control.lost_at(),
+            Some(held),
+            "rebased {rebased}: the latch reads the captured count"
+        );
+        if rebased {
+            control.rebase();
+        } else {
+            control.clear_capture();
+        }
+        assert_eq!(
+            (control.lost_at(), control.gone()),
+            (None, true),
+            "rebased {rebased}: the emptied capture holds no latch, and the device stays gone"
+        );
+        drop(a);
+    }
     assert!(arena.release().is_ok());
 }
 
@@ -2041,6 +2110,46 @@ unsafe impl Disk for LateStore {
         }
         self.disk.quiesce()
     }
+
+    fn lost(&self) -> bool {
+        self.disk.lost()
+    }
+
+    fn loss_word(&self) -> Option<super::LossWord> {
+        self.disk.loss_word()
+    }
+}
+
+fn late_store(
+    disk: SimDisk,
+    control: SimControl,
+    target: CommandToken,
+    late: Late,
+    at_pick: bool,
+) -> LateStore {
+    LateStore {
+        disk,
+        control,
+        at_pick,
+        target,
+        late,
+        memory: None,
+        before: 0,
+        landed: None,
+        completions: 0,
+        reported: false,
+        stored: false,
+    }
+}
+
+#[test]
+fn a_late_store_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    loss_pairing::reports::<LateStore>(|| {
+        let (disk, control) = sim(config(37, Mode::Direct));
+        let (target, at_pick) = (CommandToken::from_raw(0), false);
+        let disk = late_store(disk, control.clone(), target, Late::AtStop, at_pick);
+        loss_pairing::Subject::simulated(disk, control)
+    });
 }
 
 /// Runs the shared contract over the given device with one late access to
@@ -2057,19 +2166,7 @@ fn late_store_contract(
     let arena = arena();
     control.set_quiesce(QuiesceMode::Reset);
     let count = (disk.geometry().queue_depth as usize).min(4);
-    let mut disk = LateStore {
-        disk,
-        control: control.clone(),
-        at_pick,
-        target,
-        late: late(count),
-        memory: None,
-        before: 0,
-        landed: None,
-        completions: 0,
-        reported: false,
-        stored: false,
-    };
+    let mut disk = late_store(disk, control.clone(), target, late(count), at_pick);
     // SAFETY: the simulated device and the planted store reach the buffers only on this thread inside driver and control calls, so an unwind leaves no access in flight.
     unsafe {
         super::disk_contract::meets_the_disk_contract(&mut disk, &arena, Duration::ZERO, || {
@@ -2714,4 +2811,126 @@ fn a_substitute_refuses_one_device_named_twice_in_place_of_another() {
 fn a_shorter_substitute_is_refused_before_any_device_reads_it() {
     use super::sim::{media, substitute};
     substitute(&media(8192), &media(4096), &[]);
+}
+
+#[test]
+fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion() {
+    let arena = arena();
+    let (mut disk, control) = modeled(4);
+    assert!(!disk.drained(), "a device that has not picked reads false");
+    let (done, _) = pick(&mut disk, 2);
+    assert!(done.is_empty());
+    assert!(
+        disk.drained(),
+        "premise: an empty pick of an idle device reads true"
+    );
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReadResponse).unwrap())
+        .collect();
+    for (raw, buffer) in buffers.iter().enumerate() {
+        submit(
+            &mut disk,
+            Operation::Read,
+            raw as u64,
+            block(raw as u64),
+            buffer,
+        )
+        .unwrap();
+    }
+    control.tick(3);
+    assert_eq!(
+        control.deliverable(),
+        3,
+        "premise: three completions are open"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!(
+        (done.len(), refused),
+        (2, 1),
+        "premise: the sink refused one"
+    );
+    assert!(
+        !disk.drained(),
+        "behind a true pick, a sink that refuses an open completion reads false"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!((done.len(), refused), (1, 0), "premise: the last one fits");
+    assert!(
+        disk.drained(),
+        "a pick that took every open completion reads true"
+    );
+    let (done, _) = pick(&mut disk, 2);
+    assert!(done.is_empty());
+    assert!(disk.drained(), "an empty pick of an idle device reads true");
+    let (done, _) = pick(&mut disk, 0);
+    assert!(done.is_empty());
+    assert!(
+        disk.drained(),
+        "with nothing open, a pick with no room leaves nothing behind"
+    );
+    let held: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReadResponse).unwrap())
+        .collect();
+    for (raw, buffer) in (3..).zip(&held) {
+        submit(&mut disk, Operation::Read, raw, block(raw), buffer).unwrap();
+    }
+    let closed = control.select(Stage::Post, 0).unwrap();
+    assert_eq!(
+        (closed.token, closed.effect),
+        (token(3), Effect::Posted),
+        "premise: token 3's completion posts behind a closed gate"
+    );
+    control.post(token(4));
+    let (done, refused) = pick(&mut disk, 0);
+    assert_eq!(
+        (done.len(), refused, disk.drained()),
+        (0, 1, false),
+        "premise: a sink that refuses token 4's open completion reads false"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!(
+        (
+            done.iter()
+                .map(|completion| completion.token)
+                .collect::<Vec<_>>(),
+            refused,
+            control.candidates(Stage::Admit).len(),
+            control.deliverable()
+        ),
+        (vec![token(4)], 0, 1, 0),
+        "premise: the pick delivers the open completion and the closed one stays posted"
+    );
+    assert!(
+        disk.drained(),
+        "behind a pick that read false, a pick that leaves only a closed posted completion behind reads true"
+    );
+    assert_eq!(
+        control.select(Stage::Admit, 0).unwrap().effect,
+        Effect::Admitted,
+        "premise: the completion's gate opens"
+    );
+    let (done, refused) = pick(&mut disk, 0);
+    assert_eq!(
+        (done.len(), refused, disk.drained()),
+        (0, 1, false),
+        "behind its admit a sink that refuses the completion reads false"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!(
+        (
+            done.iter()
+                .map(|completion| completion.token)
+                .collect::<Vec<_>>(),
+            refused
+        ),
+        (vec![token(3)], 0),
+        "the next pick with room delivers the admitted completion"
+    );
+    assert!(
+        disk.drained(),
+        "behind a pick that read false, a pick that took the admitted completion reads true"
+    );
+    assert_eq!(control.outstanding(), 0);
+    drop((buffers, held));
+    assert!(arena.release().is_ok());
 }

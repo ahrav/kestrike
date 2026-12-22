@@ -1,5 +1,7 @@
 //! `duties` runs an owner's turn with its serving duties, and `reconcile` a reconciler's tick; `owners` holds a host's
-//! recovery. Fleet scenarios use these functions as actor entry points.
+//! recovery. Fleet scenarios use these functions as actor entry points. A turn of a tenure that runs its serving
+//! duties is one `host::incarnation::turn`, the turn the hardware's serving loop runs, with the device's round as a
+//! step of the fleet's own ahead of it.
 
 use crate::failover::records::ShardRecord;
 use crate::net::ownership::Shard;
@@ -9,34 +11,36 @@ use crate::storage::store_tests::client as store_client;
 
 use super::super::Serving;
 
-/// `duties` steps `serving`'s owner one round and then, when the tenure runs its serving duties and no exit ended
-/// them yet, one [`Duties::turn`](crate::host::Duties::turn) at that round's time and, until it is held, the read
-/// of the tenure's recovery line (`serve::recovery_line`), the serving loop's turn in its order. As the serving loop does after
-/// a turn, it takes the exit the owner's state names ([`serve::ended`](crate::host::serve::ended)) over the duties'
-/// own. A turn whose duties withdrew the authority emits the tenure's `Commands` and `Withdrawn` steps at once, so
-/// the ownership monitor judges every later round of its device, the teardown's drain included. Returns the exit of
-/// this turn, which `serving` keeps with the shard's records as that turn left them (`Serving::exit_seen`).
+/// `duties` steps `serving`'s owner one round. When the tenure runs its serving duties and no exit ended them yet,
+/// the round's owner turn is one serving turn (`Serving::serve_turn`, a call of `host::incarnation::turn`) at that
+/// round's time, behind the link, the client's poll and the device's round: the owner's poll, one
+/// [`Duties::turn`](crate::host::Duties::turn), the read of the tenure's recovery line (`serve::recovery_line`)
+/// until it is held, and the exit the owner's state names ([`serve::ended`](crate::host::serve::ended)) ahead of
+/// the duties' own. A tenure with no serving duties, and one whose duties an exit ended, takes the round's owner
+/// turn alone. A turn whose duties withdrew the authority emits the tenure's `Commands` and `Withdrawn` steps at
+/// once, so the ownership monitor judges every later round of its device, the teardown's drain included. Returns
+/// the exit of this turn, which `serving` keeps with the shard's records as that turn left them
+/// (`Serving::exit_seen`).
 pub(super) fn duties(serving: &mut Serving<'_>) -> Option<crate::host::Exit> {
-    let now = serving.step();
-    if serving.duty_exit.is_some() {
+    if serving.duty_exit.is_some() || serving.duties.is_none() {
+        serving.step();
         return None;
     }
-    let named = serving.duties.as_mut()?.turn(&mut serving.owner, now);
-    serving.note_units();
-    serving.note_late_withdrawal();
-    // The serving loop's one write of the tenure's recovery line, once its first-safe-hit span has closed.
-    if serving.recovery_line.is_none() {
-        serving.recovery_line = crate::host::serve::recovery_line(&serving.owner);
-    }
-    let exit = crate::host::serve::ended(&serving.owner).or(named)?;
+    let now = serving.begin_round();
+    serving.poll_client();
+    let deposed = serving.round_device();
+    let exit = serving.serve_turn(now, Some(deposed));
+    serving.turn += 1;
+    let exit = exit?;
     serving.duty_exit = Some(exit.clone());
     serving.exit_seen = Some(serving.records_seen());
     Some(exit)
 }
 
 /// `duties_between_reports` runs one turn of the serving loop at the time of `serving`'s owner's last round, with no
-/// device round: the owner's poll at that time and then one [`Duties::turn`](crate::host::Duties::turn) at that
-/// time, the loop's order. A tenure with no serving duties takes no turn, so its owner takes no poll here: its owner
+/// device round: one serving turn (`Serving::serve_turn`, a call of `host::incarnation::turn`), the owner's poll at
+/// that time and then one [`Duties::turn`](crate::host::Duties::turn) at that time, the loop's order. A tenure with
+/// no serving duties takes no turn, so its owner takes no poll here: its owner
 /// turns are those of its rounds (`Serving::turn_owner`), which run a rising tenure's bring-up in place of the poll
 /// and emit each turn's steps. The owner's Report period is one round, so a poll at the time its last Report was
 /// submitted finds the next Report not due: the turn is one the loop runs between two Reports. As in [`duties`], a
@@ -44,16 +48,11 @@ pub(super) fn duties(serving: &mut Serving<'_>) -> Option<crate::host::Exit> {
 /// takes its exit the same way. Returns the exit of this turn, which `serving` keeps with the shard's records as
 /// that turn left them (`Serving::exit_seen`).
 pub(super) fn duties_between_reports(serving: &mut Serving<'_>) -> Option<crate::host::Exit> {
-    if serving.duty_exit.is_some() {
+    if serving.duty_exit.is_some() || serving.duties.is_none() {
         return None;
     }
     let now = serving.now.get();
-    let duties = serving.duties.as_mut()?;
-    serving.owner.poll(now);
-    let named = duties.turn(&mut serving.owner, now);
-    serving.note_units();
-    serving.note_late_withdrawal();
-    let exit = crate::host::serve::ended(&serving.owner).or(named)?;
+    let exit = serving.serve_turn(now, None)?;
     serving.duty_exit = Some(exit.clone());
     serving.exit_seen = Some(serving.records_seen());
     Some(exit)

@@ -6,9 +6,8 @@ use crate::storage::device::sim::{Event, Fault, Unwind};
 use crate::storage::owner_fixture::write_tokens;
 use crate::storage::owner_fixture::{
     BODY_CAP, Device, FIXTURE, INTERPOSE_BEFORE_REVALIDATION, PUTS, SimControl, SimDisk,
-    TestPlatform, arena, cut_next_publication, device_with, publish,
-    sequence_storage_with_metadata, set_clock, storage, storage_leasing, storage_marked,
-    storage_watched,
+    TestPlatform, arena, cut_next_publication, publish, sequence_storage_with_metadata, set_clock,
+    storage, storage_leasing, storage_marked, storage_watched,
 };
 use crate::storage::{
     BufferArena, CommandToken, Crc32c, DeviceStatus, EngineBudget, RawPartition, RefusalReason,
@@ -53,9 +52,11 @@ pub(crate) struct Scene<'s, 'm> {
     /// of client 0's link, with its own source slots and no session until a
     /// test opens one.
     pub(super) spare: Option<Client<'m, LinkEnd<'m>>>,
-    /// The owner's buffer arena, which serves its read responses.
-    pub(super) buffers: Option<&'m BufferArena<TestPlatform>>,
-    pub(super) sourcing: &'m BufferArena<TestPlatform>,
+    /// The owner's buffer arena, which serves its read responses, scoped by
+    /// its builder.
+    pub(super) buffers: Option<Scoped<'m>>,
+    /// Client 0's source arena, scoped by its builder.
+    pub(super) sourcing: Scoped<'m>,
     pub(super) rings: [KeyRing; 2],
     templates: [Header; 2],
     /// The handle of the GET each peer's latest refresh admitted, `None` before its first refresh.
@@ -98,9 +99,18 @@ pub(super) fn start_owner<'s, 'a, 'm>(
     put: &[u32],
     nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
 ) -> Started<'s, 'a, 'm> {
-    let mut device = Device::new(storage, buffers);
-    publish(storage, &mut device, &key(1), 0, &payload(1000, 1));
+    let device = published(storage, Device::new(storage, buffers));
     start_on(device, storage, receive, ends, (config, put), nonce)
+}
+
+/// `device`, the volume of `storage`, with the object of key 1 published
+/// through it.
+fn published<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    mut device: Device<'s, 'a>,
+) -> Device<'s, 'a> {
+    publish(storage, &mut device, &key(1), 0, &payload(1000, 1));
+    device
 }
 
 /// Starts an owner over `device`, the volume of `storage`, serving the peers
@@ -179,21 +189,28 @@ pub(super) fn scene_over(
 
 /// What a scene draws from a run's chooser: the owner's and two clients'
 /// boot nonces, in that order, and its two links' faults at the sites of
-/// the named link actors.
+/// the named link actors. Each nonce is nonzero, and so is client 0's with
+/// its first byte flipped, which the spare takes ([`spare_nonce`]): a
+/// scene's build panics on a zero nonce.
 pub(super) struct Drawn<'d> {
     pub(super) nonces: [[u8; 16]; 3],
     pub(super) draws: &'d super::link::Draws,
     pub(super) links: [u16; 2],
 }
 
-/// Source slots client 0 of [`scene_drawn`] and [`scene_unformatted`]
-/// holds, and its spare as well; client 1 holds none, except in a
-/// [`scene_relaunching`] scene that gives it a count.
+/// Source slots client 0 of [`scene_drawn`], [`scenes_drawn`] and
+/// [`scene_unformatted`] holds, and its spare as well; client 1 holds none,
+/// except in a [`scene_relaunching`] scene that gives it a count.
 pub(crate) const SOURCES: u32 = 4;
 
 /// [`scene_over`] whose owner and clients start from the drawn nonces and
 /// whose links draw from the run's chooser when `drawn` is given, else from
 /// the operating system's entropy and each link's own chooser.
+///
+/// # Panics
+///
+/// Before `body` runs, when `drawn` holds a nonce the doc of [`Drawn`]
+/// rules out: the scene is built whole ahead of `body`.
 pub(super) fn scene_drawn(
     storage: Storage<TestPlatform>,
     config: OwnerConfig,
@@ -223,7 +240,7 @@ pub(super) fn scene_with_client(
     scene_built(storage(8), (config, true), client, sources, put, None, body);
 }
 
-/// A scene whose owner's volume found both root slots invalid and was never formatted, so its bootstrap holds every fill at `Bootstrapping`; the scene publishes nothing.
+/// A scene whose owner's volume attaches to a blank disk and is never formatted: its bootstrap, as the owner drives it, finds both root slots invalid and holds every fill at `Bootstrapping`; the scene publishes nothing.
 pub(super) fn scene_unformatted(body: impl FnOnce(Scene<'_, '_>)) {
     scene_built(
         storage(8),
@@ -253,7 +270,8 @@ pub(super) fn scene_built(
 }
 
 /// What [`scene_relaunching`] builds one more scene's resources from: its
-/// storage, its owner's and clients' boot nonces, and the link actors its
+/// storage, its owner's and clients' boot nonces, each nonzero, and the
+/// link actors its
 /// two links draw at over the run's chooser. A relaunch's successor's links
 /// draw only once that relaunch launches them as their actors' next
 /// incarnations; a scene that starts beside the first launches its links
@@ -268,7 +286,31 @@ pub(super) struct Successor {
 
 /// [`scene_drawn`] beside the resources of one more scene per entry of
 /// `successors`; client 1 of the first scene holds `second_sources` source
-/// slots.
+/// slots. A successor's resources fit the owner and the clients the
+/// restart fixture starts over them
+/// ([`restart::incarnate`](super::restart::incarnate)): an owner under
+/// `config`, or under [`OWNER`] where the fixture launches it by itself,
+/// client 0 under [`client_config`] with [`SOURCES`] source slots, and
+/// client 1 with none. The read-response buffers are counted for a volume
+/// that reads no command ahead ([`read_buffers`]): a successor whose
+/// storage reads ahead fits only while its owner's need,
+/// `BUFFERS_PER_READ + read_ahead` buffers a request slot past its PUT cap, stays within
+/// that count, and its owner refuses to start over fewer. A successor's
+/// arenas reach `body` scoped
+/// ([`Scoped`]), as the first scene's do, so each device `body` attaches
+/// over one, a relaunch's successor and a peer owner among them, registers
+/// its control with the call. As it ends, on return and on unwind, the call
+/// drops the pending commands of every such device and of the first
+/// scene's, running none, ahead of the arenas they name. `body` can keep a
+/// control of any of them past the call, and that control then holds no
+/// pending command. A device `body` attaches over a scoped arena attaches
+/// under the condition [`Scoped`] states for the thread's device unit.
+///
+/// # Panics
+///
+/// As [`scene_drawn`] for `drawn`. A successor's nonces are read as its
+/// incarnation starts ([`restart::incarnate`](super::restart::incarnate)),
+/// which panics on a zero one.
 pub(super) fn scene_relaunching(
     storage: Storage<TestPlatform>,
     (config, second_sources): (OwnerConfig, u32),
@@ -295,7 +337,11 @@ pub(super) fn spare_nonce(drawn: [u8; 16]) -> [u8; 16] {
 }
 
 /// [`scene_built`] that also builds each successor's [`Fresh`](super::restart::Fresh)
-/// resources in the scene's scope, after the scene's own links.
+/// resources in the scene's scope, after the scene's own links. Its
+/// [`Controls`] hold the control of the scene's device and of every device
+/// `body` attaches over an arena of the scope, and at its end they drop
+/// those devices' pending commands ahead of the arenas they name, as
+/// [`scene_relaunching`] states.
 fn scene_incarnations(
     storage: Storage<TestPlatform>,
     (config, formatted): (OwnerConfig, bool),
@@ -304,25 +350,20 @@ fn scene_incarnations(
     successors: Vec<Successor>,
     body: impl for<'s, 'm> FnOnce(Scene<'s, 'm>, Vec<super::restart::Fresh<'s, 'm>>),
 ) {
-    let nonces = drawn.as_ref().map(|drawn| drawn.nonces);
-    let nonce = |actor: usize| {
-        move |bytes: &mut [u8; 16]| match nonces {
-            Some(drawn) => {
-                *bytes = drawn[actor];
-                Ok(())
-            }
-            None => super::auth::os_entropy(bytes),
-        }
-    };
     let later = successors.len();
-    let later_buffers: Vec<_> = (0..later).map(|_| arena(16)).collect();
-    let later_sourcing: Vec<_> = (0..later).map(|_| arena(sources)).collect();
+    // A successor's owner starts under the first scene's configuration, or under `OWNER` where the restart fixture launches it by itself. Its arena holds the read-response buffers `read_buffers` gives the first scene's configuration, two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead and whose floor of sixteen serves `OWNER` too, and the four receive-write buffers of `arena` or the count its attach requires where that is more.
+    let later_buffers: Vec<_> = successors
+        .iter()
+        .map(|successor| {
+            let receive = attach_floor(&successor.storage).max(4);
+            crate::storage::volume_fixture::arena_with(read_buffers(&config), receive)
+        })
+        .collect();
+    // A successor's client 0 runs under `client_config(0)` and holds `SOURCES` source slots, whatever the first scene's client 0 runs under and holds.
+    let later_sourcing: Vec<_> = (0..later).map(|_| arena(SOURCES)).collect();
     let later_packets: Vec<_> = (0..3 * later)
         .map(|_| super::packet::test_arena(32, 16384))
         .collect();
-    fn view(arena: &BufferArena<TestPlatform>) -> super::packet::PacketPool<'_> {
-        super::packet::PacketPool::new(arena, crate::storage::PoolKind::PacketReceive, 8).unwrap()
-    }
     let later_receive: Vec<_> = (0..later).map(|n| view(&later_packets[3 * n])).collect();
     let later_pools: Vec<[_; 2]> = (0..later)
         .map(|n| {
@@ -334,100 +375,23 @@ fn scene_incarnations(
         .collect();
     let later_releases: Vec<[Releases; 2]> = (0..later)
         .map(|_| {
-            [first.caps.slots, 4]
+            [client_config(0).caps.slots, 4]
                 .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap())
         })
         .collect();
-    // `BUFFERS_PER_READ` read-response buffers a request slot, which an owner over a volume that reads no command ahead needs, and at least sixteen. Two receive-write buffers a fill record, at least the four of `arena`, so each upload stages a segment while another is at the device.
-    let buffers = crate::storage::volume_fixture::arena_with(
-        (super::BUFFERS_PER_READ * config.request_slots).max(16),
-        (2 * storage.fill_capacity() as u32).max(4),
-    );
     // Every arena, pool and release set lives in this scope, so a scene returns every byte it took.
-    let packets = [0; 4].map(|_| super::packet::test_arena(32, 16384));
-    let receive = view(&packets[0]);
-    let sourcing = arena(sources);
-    let spare_sourcing = arena(sources);
-    let second_sourcing = (second_sources > 0).then(|| arena(second_sources));
-    let pools = [view(&packets[1]), view(&packets[2]), view(&packets[3])];
-    let releases = [first.caps.slots, 4, first.caps.slots]
-        .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap());
+    let arenas = Arenas::new(&storage, &config, [sources, second_sources]);
+    let pools = Pools::over(&arenas, first);
+    let controls = Controls::default();
+    let scene = built(
+        &storage,
+        &pools,
+        &controls,
+        (config, formatted),
+        put,
+        drawn.as_ref(),
+    );
     let clean = [Faults::default(); 2];
-    let ((end0, owner0, net0), (end1, owner1, net1)) = match &drawn {
-        Some(drawn) => (
-            super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[0])),
-            super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[1])),
-        ),
-        None => (network(64, 8384, 102, clean), network(64, 8384, 103, clean)),
-    };
-    let ends = vec![owner0, owner1];
-    let (owner, control) = if formatted {
-        start_owner(&storage, &buffers, &receive, ends, config, put, nonce(0))
-    } else {
-        let (disk, control) = device_with(7, crate::storage::owner_fixture::BUFFER);
-        let volume = crate::storage::Volume::attach(
-            &storage,
-            &buffers,
-            disk,
-            crate::storage::portable::scripted::ScriptedClock::trusted(),
-            crate::storage::ServingAuthority::fixture(),
-            crate::storage::owner_fixture::DEPTH,
-            crate::storage::owner_fixture::TICK,
-            &mut EngineBudget::new(1 << 24),
-        )
-        .map_err(|(error, _)| error)
-        .expect("attach");
-        let device = Device { volume, control };
-        start_on(device, &storage, &receive, ends, (config, put), nonce(0))
-    }
-    .unwrap();
-    let nets = [net0, net1];
-    let spare_end = end0.rejoin();
-    let routes = super::client_tests::routes();
-    let clients = [
-        configured_client(
-            0,
-            first,
-            &pools[0],
-            &releases[0],
-            end0,
-            super::memory::sources(&sourcing, sources, &mut EngineBudget::new(1 << 20)).unwrap(),
-            nonce(1),
-            routes.clone(),
-        ),
-        configured_client(
-            1,
-            super::owner_tests::client_config(1),
-            &pools[1],
-            &releases[1],
-            end1,
-            second_sourcing.as_ref().map_or_else(Box::default, |arena| {
-                super::memory::sources(arena, second_sources, &mut EngineBudget::new(1 << 20))
-                    .unwrap()
-            }),
-            nonce(2),
-            routes,
-        ),
-    ];
-    let mut scene = assemble((owner, control), nets, &storage, clients, &sourcing, 0);
-    let spare = move |bytes: &mut [u8; 16]| match nonces {
-        Some(drawn) => {
-            *bytes = spare_nonce(drawn[1]);
-            Ok(())
-        }
-        None => super::auth::os_entropy(bytes),
-    };
-    scene.buffers = Some(&buffers);
-    scene.spare = Some(configured_client(
-        0,
-        first,
-        &pools[2],
-        &releases[2],
-        spare_end,
-        super::memory::sources(&spare_sourcing, sources, &mut EngineBudget::new(1 << 20)).unwrap(),
-        spare,
-        super::client_tests::routes(),
-    ));
     let mut links: Vec<_> = scene.nets.iter().map(Rc::clone).collect();
     let fresh = (0..later)
         .map(|n| {
@@ -445,9 +409,9 @@ fn scene_incarnations(
             links.extend([Rc::clone(&net0), Rc::clone(&net1)]);
             super::restart::Fresh {
                 storage: &successors[n].storage,
-                buffers: &later_buffers[n],
+                buffers: controls.scope(&later_buffers[n]),
                 receive: &later_receive[n],
-                sourcing: &later_sourcing[n],
+                sourcing: controls.scope(&later_sourcing[n]),
                 links: super::restart::Links {
                     clients: [end0, end1],
                     owners: [owner0, owner1],
@@ -460,6 +424,62 @@ fn scene_incarnations(
         })
         .collect();
     body(scene, fresh);
+    recorded(&links);
+}
+
+/// One [`scene_drawn`] scene for each entry of `cells`, its storage and
+/// its draws, every owner under `config` with PUT granted to `put`. Every
+/// scene's arenas, pools and release sets live in this one scope, so the
+/// scenes share one pair of lifetimes and one transport can join link ends
+/// of several. `body` takes the scenes in the order of `cells`, and a scene
+/// is built whole as `body` takes it: its links launch, its owner starts
+/// and its clients open their sessions after everything `body` did with
+/// the scene before it. Every scene's arenas and pools are made before the
+/// first scene is taken. The maintenance buffer of each owner's buffer
+/// arena is sized then, from the thread's device unit, and a scene's device
+/// reads that unit when the scene is taken: the unit must stay as it is
+/// from this call until the last scene is taken. At its end, on return and
+/// on unwind, the call drops the pending commands of every scene's device,
+/// and of every device `body` attaches over a scene's arena, running none,
+/// ahead of the arenas they name; a control `body` keeps past the call then
+/// holds no pending command. A device `body` attaches over a scene's arena
+/// attaches under the condition [`Scoped`] states for the thread's device
+/// unit.
+///
+/// # Panics
+///
+/// As `body` takes a scene whose [`Drawn`] holds a nonce its doc rules
+/// out. If `body` returns with a scene left untaken, or with a link still
+/// holding a draw the chooser refused. A body that reports the refusal as
+/// its run's defect takes it from the link first.
+pub(super) fn scenes_drawn(
+    cells: Vec<(Storage<TestPlatform>, Drawn<'_>)>,
+    config: OwnerConfig,
+    put: &[u32],
+    body: impl for<'s, 'm> FnOnce(&mut dyn Iterator<Item = Scene<'s, 'm>>),
+) {
+    let arenas: Vec<_> = cells
+        .iter()
+        .map(|(storage, _)| Arenas::new(storage, &config, [SOURCES, 0]))
+        .collect();
+    let pools: Vec<_> = arenas
+        .iter()
+        .map(|arenas| Pools::over(arenas, client_config(0)))
+        .collect();
+    let controls = Controls::default();
+    let mut links = Vec::new();
+    let mut scenes = cells.iter().zip(&pools).map(|((storage, drawn), pools)| {
+        let scene = built(storage, pools, &controls, (config, true), put, Some(drawn));
+        links.extend(scene.nets.iter().map(Rc::clone));
+        scene
+    });
+    body(&mut scenes);
+    assert_eq!(links.len(), 2 * cells.len(), "the body took every scene");
+    recorded(&links);
+}
+
+/// Asserts that no link of `links` still holds a draw the chooser refused.
+fn recorded(links: &[Rc<RefCell<Net<'_>>>]) {
     for net in links {
         assert_eq!(
             net.borrow().draw_error(),
@@ -467,6 +487,404 @@ fn scene_incarnations(
             "every link draw was a recorded choice"
         );
     }
+}
+
+pub(crate) use scope::{Controls, Scoped};
+
+/// The controls of a builder's scope and the arenas a builder scopes through
+/// them. The module keeps their fields from the cases of this file, so a
+/// case reaches a scoped arena through the methods of [`Scoped`] alone.
+mod scope {
+    use std::cell::RefCell;
+    use std::marker::PhantomData;
+
+    use crate::failover::records::{Layout, ShardRecord};
+    use crate::storage::device::sim::{Media, QuiesceMode};
+    use crate::storage::owner_fixture::{
+        BUFFER, DEPTH, Device, SimControl, TICK, TestPlatform, device_with,
+    };
+    use crate::storage::page_coverage::Coverage;
+    use crate::storage::portable::scripted::ScriptedClock;
+    use crate::storage::warm_sim::{LoadClock, warm_device};
+    use crate::storage::{
+        Buffer, BufferArena, BufferPoolReport, EngineBudget, PoolExhausted, PoolKind,
+        ServingAuthority, Session, Storage, Volume,
+    };
+
+    use super::super::{SourceSlot, SourcesError};
+
+    /// The device controls of one builder's scope: of every device made
+    /// over an arena of the scope, the devices of the builder's own scenes
+    /// among them. Its drop drops each registered device's pending
+    /// commands, running none. Those commands name memory of the arenas,
+    /// which the builder unmaps as it ends, so a builder declares its
+    /// controls behind its arenas and ahead of the scenes that borrow them:
+    /// the controls are then dropped ahead of the arenas on return and on
+    /// unwind, and a control that a body keeps past the builder has no
+    /// command to run. The controls hold each registered control, and with
+    /// it the device's core and its handle on the media, until the builder
+    /// ends.
+    ///
+    /// The drop retires a registered device whole: the device is gone at
+    /// the builder's end wherever its driver is bound then, also where a
+    /// body released the driver and bound it to a table over an arena of
+    /// its own. Behind the dropped commands the drop disarms a driver-call
+    /// unwind that a body left scripted and sets the device's quiesce mode
+    /// to [`QuiesceMode::Reset`]; neither runs a command or logs an event
+    /// by itself. A table that still holds the driver with commands
+    /// outstanding then gets its stop proof from its next quiesce, which
+    /// ends as many of those commands, and so returns as many of their
+    /// buffers, as its output has room for: it reports `Delivering` while
+    /// commands remain and `Quiesced(DeviceStopped)` with the last. The
+    /// controls cover their own builder's arenas alone: such a table's
+    /// commands name memory of the body's arena, which has to outlive the
+    /// builder.
+    ///
+    /// `'a` is the lifetime of the arenas the builder scopes. The type is
+    /// invariant in `'a` and has a destructor, so each arena it scopes
+    /// outlives it: a builder that declares its controls ahead of one of
+    /// those arenas does not compile.
+    #[derive(Default)]
+    pub(crate) struct Controls<'a> {
+        devices: RefCell<Vec<SimControl>>,
+        arenas: PhantomData<fn(&'a ()) -> &'a ()>,
+    }
+
+    impl<'a> Controls<'a> {
+        /// `arena`, an arena of the scope these controls guard, as a body
+        /// holds it.
+        pub(crate) fn scope<'m>(&'m self, arena: &'a BufferArena<TestPlatform>) -> Scoped<'m> {
+            Scoped {
+                arena,
+                devices: &self.devices,
+            }
+        }
+    }
+
+    impl Drop for Controls<'_> {
+        fn drop(&mut self) {
+            for control in self.devices.get_mut().iter() {
+                control.drop_pending();
+                control.unwind_next(None);
+                control.set_quiesce(QuiesceMode::Reset);
+            }
+        }
+    }
+
+    /// A buffer arena of a builder's scope as a body holds it: with the
+    /// builder's [`Controls`], and with no reference to the arena itself. A
+    /// body takes buffers and reads the pools' counts through it, and it
+    /// makes a device over the arena only through the `device` methods,
+    /// each of which registers the device's control. So the builder drops
+    /// the pending commands of every device over the arena before it unmaps
+    /// the arena.
+    ///
+    /// The arena's maintenance buffer was sized as its builder made the
+    /// arena, from the thread's device unit then, rounded up to a power of
+    /// two. Each `device` method attaches under the thread's unit as it
+    /// stands at that call, and the attach is refused where a block of that
+    /// unit is longer than the maintenance buffer. So a body that attaches
+    /// a device late, a second device over a scene's arena, a relaunch's
+    /// successor or a peer owner, does so under a unit whose block fits the
+    /// buffer sized at the builder's entry.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Scoped<'m> {
+        arena: &'m BufferArena<TestPlatform>,
+        devices: &'m RefCell<Vec<SimControl>>,
+    }
+
+    impl<'m> Scoped<'m> {
+        /// [`Device::new`] over the arena, its control registered.
+        pub(crate) fn device<'s>(self, storage: &'s Storage<TestPlatform>) -> Device<'s, 'm> {
+            self.registered(Device::new(storage, self.arena))
+        }
+
+        /// [`Device::over`] the arena, its control registered.
+        pub(crate) fn device_over<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+            media: Media,
+        ) -> Device<'s, 'm> {
+            self.registered(Device::over(storage, self.arena, media))
+        }
+
+        /// [`Device::attached`] over the arena under `authority`, its control
+        /// registered.
+        pub(crate) fn device_attached<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+            media: Media,
+            authority: ServingAuthority,
+        ) -> Device<'s, 'm> {
+            self.registered(Device::attached(storage, self.arena, media, authority))
+        }
+
+        /// [`warm_device`] over the arena, its control registered where the
+        /// load builds a device.
+        pub(crate) fn device_warm<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+            media: &Media,
+            named: (&ShardRecord, Layout, Session),
+            clock: Option<LoadClock>,
+            coverage: Option<&Coverage>,
+        ) -> Option<Device<'s, 'm>> {
+            warm_device(storage, self.arena, media, named, clock, coverage)
+                .map(|device| self.registered(device))
+        }
+
+        /// A device over the arena whose volume attaches to a fresh
+        /// simulated disk and is never formatted: the call drives no
+        /// bootstrap, and the volume's bootstrap, once driven, finds both
+        /// root slots invalid. Its control is registered.
+        pub(crate) fn device_unformatted<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+        ) -> Device<'s, 'm> {
+            let (disk, control) = device_with(7, BUFFER);
+            let volume = Volume::attach(
+                storage,
+                self.arena,
+                disk,
+                ScriptedClock::trusted(),
+                ServingAuthority::fixture(),
+                DEPTH,
+                TICK,
+                &mut EngineBudget::new(1 << 24),
+            )
+            .map_err(|(error, _)| error)
+            .expect("attach");
+            self.registered(Device { volume, control })
+        }
+
+        /// `device`, which this arena's method made, with its control
+        /// registered with the builder's [`Controls`].
+        fn registered<'s>(self, device: Device<'s, 'm>) -> Device<'s, 'm> {
+            self.devices.borrow_mut().push(device.control.clone());
+            device
+        }
+
+        pub(crate) fn acquire(self, kind: PoolKind) -> Result<Buffer<'m>, PoolExhausted> {
+            self.arena.acquire(kind)
+        }
+
+        pub(crate) fn report(self, kind: PoolKind) -> BufferPoolReport {
+            self.arena.report(kind)
+        }
+
+        /// The buffers of the arena's `kind` pool that are neither free nor
+        /// retired.
+        pub(crate) fn held(self, kind: PoolKind) -> u32 {
+            self.arena.pools().pool(kind).held()
+        }
+
+        /// Each buffer's device-reference count for `kind`, in index order,
+        /// copied into `out`.
+        pub(crate) fn device_counts_into(self, kind: PoolKind, out: &mut Vec<u16>) {
+            self.arena.pools().device_counts_into(kind, out);
+        }
+
+        /// `count` of the arena's read-response buffers as source slots, as
+        /// [`net::sources`](crate::net::sources) takes them.
+        pub(crate) fn sources(
+            self,
+            count: u32,
+            budget: &mut EngineBudget,
+        ) -> Result<Box<[SourceSlot<'m>]>, SourcesError> {
+            crate::net::sources(self.arena, count, budget)
+        }
+    }
+}
+
+/// A packet pool over `arena`'s receive buffers.
+fn view(arena: &BufferArena<TestPlatform>) -> PacketPool<'_> {
+    PacketPool::new(arena, crate::storage::PoolKind::PacketReceive, 8).unwrap()
+}
+
+/// The receive-write buffers a volume's attach requires over `storage`: one more than its fill records.
+fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
+    let records: usize = storage
+        .index_geometry()
+        .map_or(0, |index| index.fills().iter().sum());
+    u32::try_from(records + 1).expect("a fixture storage's fill records fit a buffer count")
+}
+
+/// The read-response buffers a scene's owner under `config` takes over a volume that reads no command ahead: `BUFFERS_PER_READ` a request slot, and at least sixteen. An owner over a volume that reads `read_ahead` commands ahead needs `BUFFERS_PER_READ + read_ahead` for each request slot past its PUT cap and refuses to start over fewer, so this count serves such a volume only while that need stays within it.
+fn read_buffers(config: &OwnerConfig) -> u32 {
+    (super::BUFFERS_PER_READ * config.request_slots).max(16)
+}
+
+/// The arenas one scene takes its memory from.
+struct Arenas {
+    /// The owner's buffer arena.
+    buffers: BufferArena<TestPlatform>,
+    /// The packet arenas of the owner, client 0, client 1 and the spare, in that order.
+    packets: [BufferArena<TestPlatform>; 4],
+    /// Client 0's source arena. Its read-response pool, which the source slots take their buffers from, holds one buffer where client 0 holds no source slot.
+    sourcing: BufferArena<TestPlatform>,
+    /// The spare's source arena, sized as client 0's.
+    spare_sourcing: BufferArena<TestPlatform>,
+    /// Client 1's source arena, when it holds source slots.
+    second_sourcing: Option<BufferArena<TestPlatform>>,
+    /// The source slots client 0 and its spare each hold, then client 1's.
+    sources: [u32; 2],
+}
+
+impl Arenas {
+    /// The arenas of a scene whose owner runs under `config` over `storage`, whose client 0 and its spare hold `sources` source slots each and whose client 1 holds `second_sources`.
+    fn new(
+        storage: &Storage<TestPlatform>,
+        config: &OwnerConfig,
+        [sources, second_sources]: [u32; 2],
+    ) -> Self {
+        // Two receive-write buffers for each fill the storage admits at once, so each upload stages a segment while another is at the device. A fill holds two lease credits, so the fills admitted at once are at most half the lease limit and the doubling fits a `usize`.
+        let staged = u32::try_from(2 * storage.fill_capacity())
+            .expect("a fixture storage's fill capacity fits a buffer count");
+        Self {
+            // The read-response buffers `read_buffers` gives the owner's configuration: two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
+            buffers: crate::storage::volume_fixture::arena_with(
+                read_buffers(config),
+                staged.max(attach_floor(storage)).max(4),
+            ),
+            packets: [0; 4].map(|_| super::packet::test_arena(32, 16384)),
+            // A pool of no buffers is refused, so the read-response pool of the source arena of a client with no source slot holds one.
+            sourcing: arena(sources.max(1)),
+            spare_sourcing: arena(sources.max(1)),
+            second_sourcing: (second_sources > 0).then(|| arena(second_sources)),
+            sources: [sources, second_sources],
+        }
+    }
+}
+
+/// What one scene borrows from the scope that outlives it: its [`Arenas`], the packet pools over them and its clients' release sets.
+struct Pools<'m> {
+    /// The arenas the pools view, which also hold the owner's buffers and the clients' sources.
+    arenas: &'m Arenas,
+    /// The owner's receive pool.
+    receive: PacketPool<'m>,
+    /// The pools of client 0, client 1 and the spare, in that order.
+    clients: [PacketPool<'m>; 3],
+    /// The release sets of client 0, client 1 and the spare, in that order.
+    releases: [Releases; 3],
+    /// The configuration client 0 and its spare run under.
+    first: ClientConfig,
+}
+
+impl<'m> Pools<'m> {
+    /// The pools over `arenas` for a scene whose client 0 and its spare run under `first`.
+    fn over(arenas: &'m Arenas, first: ClientConfig) -> Self {
+        let [receive, clients @ ..] = arenas.packets.each_ref().map(view);
+        Self {
+            arenas,
+            receive,
+            clients,
+            releases: [first.caps.slots, 4, first.caps.slots]
+                .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap()),
+            first,
+        }
+    }
+}
+
+/// One scene over `storage` and its own `memory`, built whole: its two links launch, drawing from the run's chooser when `drawn` is given, its owner starts over a formatted volume when `formatted`, its two clients open their sessions from turn 0 when the owner is live, and the spare joins client 0's link. The clients run under the configuration and hold the source slots `memory` was made for; `storage` and `config` are those its arenas were made from. The scene holds its owner's buffer arena and client 0's source arena scoped by `controls`, which its device registers with.
+fn built<'s, 'm, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    memory: &'m Pools<'a>,
+    controls: &'m Controls<'a>,
+    (config, formatted): (OwnerConfig, bool),
+    put: &[u32],
+    drawn: Option<&Drawn<'_>>,
+) -> Scene<'s, 'm> {
+    let nonces = drawn.map(|drawn| drawn.nonces);
+    let nonce = |actor: usize| {
+        move |bytes: &mut [u8; 16]| match nonces {
+            Some(drawn) => {
+                *bytes = drawn[actor];
+                Ok(())
+            }
+            None => super::auth::os_entropy(bytes),
+        }
+    };
+    let (first, [sources, second_sources]) = (memory.first, memory.arenas.sources);
+    let Pools {
+        arenas,
+        receive,
+        clients: pools,
+        releases,
+        ..
+    } = memory;
+    let Arenas {
+        buffers,
+        sourcing,
+        spare_sourcing,
+        second_sourcing,
+        ..
+    } = arenas;
+    let clean = [Faults::default(); 2];
+    let ((end0, owner0, net0), (end1, owner1, net1)) = match drawn {
+        Some(drawn) => (
+            super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[0])),
+            super::link::network_drawn(64, 8384, clean, (drawn.draws, drawn.links[1])),
+        ),
+        None => (network(64, 8384, 102, clean), network(64, 8384, 103, clean)),
+    };
+    let ends = vec![owner0, owner1];
+    let buffers = controls.scope(buffers);
+    let device = if formatted {
+        published(storage, buffers.device(storage))
+    } else {
+        buffers.device_unformatted(storage)
+    };
+    let (owner, control) =
+        start_on(device, storage, receive, ends, (config, put), nonce(0)).unwrap();
+    let nets = [net0, net1];
+    let spare_end = end0.rejoin();
+    let routes = super::client_tests::routes();
+    let clients = [
+        configured_client(
+            0,
+            first,
+            &pools[0],
+            &releases[0],
+            end0,
+            super::memory::sources(sourcing, sources, &mut EngineBudget::new(1 << 20)).unwrap(),
+            nonce(1),
+            routes.clone(),
+        ),
+        configured_client(
+            1,
+            super::owner_tests::client_config(1),
+            &pools[1],
+            &releases[1],
+            end1,
+            second_sourcing.as_ref().map_or_else(Box::default, |arena| {
+                super::memory::sources(arena, second_sources, &mut EngineBudget::new(1 << 20))
+                    .unwrap()
+            }),
+            nonce(2),
+            routes,
+        ),
+    ];
+    let sourcing = controls.scope(sourcing);
+    let mut scene = assemble((owner, control), nets, storage, clients, sourcing, 0);
+    let spare = move |bytes: &mut [u8; 16]| match nonces {
+        Some(drawn) => {
+            *bytes = spare_nonce(drawn[1]);
+            Ok(())
+        }
+        None => super::auth::os_entropy(bytes),
+    };
+    scene.buffers = Some(buffers);
+    scene.spare = Some(configured_client(
+        0,
+        first,
+        &pools[2],
+        &releases[2],
+        spare_end,
+        super::memory::sources(spare_sourcing, sources, &mut EngineBudget::new(1 << 20)).unwrap(),
+        spare,
+        super::client_tests::routes(),
+    ));
+    scene
 }
 
 /// A scene over a started owner and its two clients: the clients open their
@@ -477,7 +895,7 @@ pub(super) fn assemble<'s, 'm>(
     nets: [Rc<RefCell<Net<'m>>>; 2],
     storage: &'s Storage<TestPlatform>,
     mut clients: [Client<'m, LinkEnd<'m>>; 2],
-    sourcing: &'m BufferArena<TestPlatform>,
+    sourcing: Scoped<'m>,
     mut turn: u64,
 ) -> Scene<'s, 'm> {
     let live = owner.readiness() == crate::storage::Readiness::Live;
@@ -502,7 +920,7 @@ pub(super) fn unopened<'s, 'm>(
     nets: [Rc<RefCell<Net<'m>>>; 2],
     storage: &'s Storage<TestPlatform>,
     clients: [Client<'m, LinkEnd<'m>>; 2],
-    sourcing: &'m BufferArena<TestPlatform>,
+    sourcing: Scoped<'m>,
     turn: u64,
 ) -> Scene<'s, 'm> {
     let rings = [0, 1].map(|peer| {
@@ -859,6 +1277,25 @@ impl<'s, 'm> Scene<'s, 'm> {
             false
         });
         replies
+    }
+
+    /// PUT ACK grants are cumulative: the largest grant for `(request, serial)` authorizes fragment indices below that grant.
+    fn take_put_grant(&mut self, peer: usize, request: u64, serial: u64) -> u32 {
+        let crc = Crc32c::detect();
+        let mut grant = 0;
+        self.nets[peer].borrow_mut().retain(0, |bytes| {
+            if let Ok(frame) = parse(crc, bytes, false) {
+                let header = frame.header();
+                if (header.kind, header.request, header.allocation)
+                    == (Kind::PutAck, request, serial)
+                {
+                    grant = grant.max(header.grant);
+                    return false;
+                }
+            }
+            true
+        });
+        grant
     }
 
     fn send(&mut self, peer: usize, header: &Header) -> Vec<Header> {
@@ -3788,6 +4225,64 @@ fn cancel_after_both_fragments(writes_ended: bool) {
     });
 }
 
+/// When two peers share a write command, `put_peer_commands` counts each peer's in-flight member, and `write_ends` counts completions per member.
+#[test]
+fn a_joined_command_counts_one_command_a_member_on_each_peer_and_ends_once_a_member() {
+    let storage =
+        crate::storage::owner_fixture::storage_joining(2 * crate::storage::IO_UNIT as u32);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let objects = [41, 42].map(|seed| payload(1000, seed));
+        let uploads = [(7, 0), (8, 1)].map(|(name, peer)| {
+            (
+                name,
+                ready_upload_from(&mut scene, peer, at, name, &objects[peer]),
+            )
+        });
+        let (before, ends) = (scene.owner.volume_report(), scene.owner.write_ends());
+        for (peer, (name, serial)) in uploads.into_iter().enumerate() {
+            let (header, body) = scene.fragment_from(peer, at, serial, name, &objects[peer], 0);
+            scene.inject_edited(peer, &header, &body, |_| {});
+        }
+        scene.polls(3);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            (
+                report.writes_submitted - before.writes_submitted,
+                report.write_members - before.write_members
+            ),
+            (1, 2),
+            "the two segments ride one command"
+        );
+        assert_eq!(
+            [0, 1].map(|peer| scene.owner.put_peer_commands(PeerId(peer))),
+            [1, 1],
+            "each peer counts its own member in flight"
+        );
+        assert_eq!(
+            scene.owner.write_ends(),
+            ends,
+            "premise: the command is in flight"
+        );
+        scene.turns(20);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            scene.owner.write_ends() - ends,
+            report.write_members - before.write_members,
+            "one end a member"
+        );
+        assert!(
+            report.writes_submitted - before.writes_submitted
+                < report.write_members - before.write_members,
+            "{report:?}"
+        );
+        assert_eq!(
+            [0, 1].map(|peer| scene.owner.put_peer_commands(PeerId(peer))),
+            [0, 0]
+        );
+    });
+}
+
 /// A peer's upload spends its PUT share while it is active and, once
 /// cancelled, while it drains its writes. With the owner-wide cap free, the
 /// peer's fresh BEGIN is each time refused `RequestPressure`, counted once
@@ -4168,6 +4663,125 @@ fn a_peer_takes_the_write_commands_an_idle_peer_leaves() {
     });
 }
 
+/// `Feeding` tracks one upload's fragments across calls. `grant` starts at `total.min(4)` and grows when an ACK advertises a higher limit.
+struct Feeding<'o> {
+    peer: usize,
+    at: u64,
+    upload: (u64, u8),
+    object: &'o [u8],
+    total: u32,
+    sent: u32,
+    grant: u32,
+}
+
+impl<'o> Feeding<'o> {
+    fn new(peer: usize, at: u64, upload: (u64, u8), object: &'o [u8]) -> Self {
+        let total = FragmentGeometry::fragments(object.len() as u64) as u32;
+        Self {
+            peer,
+            at,
+            upload,
+            object,
+            total,
+            sent: 0,
+            grant: total.min(4),
+        }
+    }
+
+    /// `fill_to` returns if the upload has at least `held` outstanding write commands before a step. Each step sends at most one granted fragment, then calls `scene.polls(1)`. If every pre-step check falls short, `fill_to` panics immediately after step `4 * total + 1`.
+    fn fill_to(&mut self, scene: &mut Scene<'_, '_>, held: usize) {
+        for _ in 0..=4 * self.total {
+            let outstanding = written_by(scene, self.upload.0)
+                .iter()
+                .filter(|command| command.delivered.is_none())
+                .count();
+            if outstanding >= held {
+                return;
+            }
+            self.step(scene);
+        }
+        panic!(
+            "the upload holds fewer than {held} commands after {} fragments",
+            self.sent
+        );
+    }
+
+    fn feed(&mut self, scene: &mut Scene<'_, '_>, steps: u32) {
+        for _ in 0..steps {
+            self.step(scene);
+        }
+    }
+
+    fn step(&mut self, scene: &mut Scene<'_, '_>) {
+        let granted = scene.take_put_grant(self.peer, self.at, self.upload.0);
+        self.grant = self.grant.max(granted);
+        if self.sent < self.grant.min(self.total) {
+            let (serial, name) = self.upload;
+            let (header, body) =
+                scene.fragment_from(self.peer, self.at, serial, name, self.object, self.sent);
+            scene.inject_edited(self.peer, &header, &body, |_| {});
+            self.sent += 1;
+        }
+        scene.polls(1);
+    }
+}
+
+fn lending_storage(read_ops: u32, puts: u32, fills: usize) -> Storage<TestPlatform> {
+    crate::storage::owner_fixture::sequence_storage_for_puts(
+        33 * FRAGMENT_LEN as usize,
+        crate::storage::owner_fixture::Shape {
+            units: 512,
+            slots: 8,
+        },
+        (read_ops, puts, fills),
+    )
+}
+
+/// Fragments of peer 1's upload in the freed-command scene, whose segments outnumber the write commands the idle volume admits.
+const LENDING_FRAGMENTS: usize = 28;
+
+#[test]
+fn a_feeder_takes_the_put_acks_of_its_own_upload_alone() {
+    let config = OwnerConfig {
+        request_slots: 6,
+        peer_requests: 3,
+        serve: ServeConfig {
+            slots: 6,
+            ..OWNER.serve
+        },
+        put: PutConfig {
+            puts: 4,
+            peer_puts: 2,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    let storage = lending_storage(6, 4, 6);
+    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let (at, second) = (request(1, 1), request(2, 1));
+        let objects = [35, 36].map(|seed| payload(8 * FRAGMENT_LEN as usize, seed));
+        let other = ready_upload_from(&mut scene, 0, at, 6, &objects[0]);
+        let fed = ready_upload_from(&mut scene, 0, second, 7, &objects[1]);
+        let (header, body) = scene.fragment_from(0, at, other, 6, &objects[0], 0);
+        scene.inject_edited(0, &header, &body, |_| {});
+        scene.polls(1);
+        let mut feeding = Feeding::new(0, second, (fed, 7), &objects[1]);
+        feeding.step(&mut scene);
+        let left: Vec<_> = (scene.replies(0).iter())
+            .map(|reply| (reply.kind, reply.request, reply.allocation))
+            .collect();
+        assert!(
+            left.contains(&(Kind::PutAck, at, other)),
+            "the other upload's PUT ACK stays queued after the feeder's step: {left:?}"
+        );
+        assert_eq!(
+            (feeding.sent, feeding.grant),
+            (1, 4),
+            "the feeder sent one fragment under its own PUT READY grant"
+        );
+    });
+}
+
 /// What one run of the freed-command scene showed.
 struct FreedCommand {
     /// The PUT core's count of command waits before peer 0's fragments could arrive.
@@ -4178,46 +4792,41 @@ struct FreedCommand {
     next: [Option<u64>; 2],
 }
 
-/// Peer 1's upload holds every write command the volume admits, three times the peer's share of one, with a segment waiting, and the device holds those commands. With `borrower_fed` peer 0's upload then receives its fragments and finds no command; without it the upload is prepared and never fed. One held command is released and three turns pass. Peer 1's upload is admitted first with `lender_first`, and the progress pass visits the upload admitted first before the other, so the two admission orders cover both visit orders in the turn that sees the freed command.
+/// Peer 1 fills the idle volume's write-command capacity, beyond its share, with a segment still waiting, and the device holds those commands. `borrower_fed` selects whether peer 0 also waits for a command or stays prepared. The scene releases one command and runs three turns. The progress pass visits uploads in admission order, so `lender_first` selects which peer gets the first visit after the release.
 fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
     let at = request(1, 1);
-    let commands = |scene: &Scene<'_, '_>, serial: u64| {
-        super::adapters::written_commands(
-            scene.owner.volume_bound(),
-            &scene.control.capture(),
-            serial,
-        )
-    };
     let mut shown = None;
-    // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it, and three fill records give the scene six receive-write buffers, so the uploads wait for commands with buffers to spare.
-    let storage = crate::storage::owner_fixture::storage_filling(6, 3);
+    let storage = lending_storage(4, crate::storage::owner_fixture::PUTS, 5);
     scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
-        let objects = [21, 22].map(|seed| payload(6 * FRAGMENT_LEN as usize, seed));
+        let (room, share) = (
+            scene.owner.volume_write_room(),
+            scene.owner.put_peer_share(),
+        );
+        let lending = payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, 21);
+        let borrowing = payload(6 * FRAGMENT_LEN as usize, 22);
         let (borrower, lender) = if lender_first {
-            let lender = ready_upload_from(&mut scene, 1, at, 5, &objects[0]);
-            (ready_upload_from(&mut scene, 0, at, 6, &objects[1]), lender)
+            let lender = ready_upload_from(&mut scene, 1, at, 5, &lending);
+            (ready_upload_from(&mut scene, 0, at, 6, &borrowing), lender)
         } else {
-            let borrower = ready_upload_from(&mut scene, 0, at, 6, &objects[1]);
-            (
-                borrower,
-                ready_upload_from(&mut scene, 1, at, 5, &objects[0]),
-            )
+            let borrower = ready_upload_from(&mut scene, 0, at, 6, &borrowing);
+            (borrower, ready_upload_from(&mut scene, 1, at, 5, &lending))
         };
-        for batch in [0..2, 2..6] {
-            for index in batch {
-                let (header, body) = scene.fragment_from(1, at, lender, 5, &objects[0], index);
-                scene.inject_edited(1, &header, &body, |_| {});
-            }
-            scene.polls(3);
-        }
-        let held: Vec<_> = commands(&scene, lender)
+        let mut feeding = Feeding::new(1, at, (lender, 5), &lending);
+        feeding.fill_to(&mut scene, room);
+        let waited = scene.owner.put_report().command_waits;
+        feeding.feed(&mut scene, 4);
+        let held: Vec<_> = written_by(&scene, lender)
             .into_iter()
             .filter(|command| command.delivered.is_none())
             .collect();
         assert_eq!(
             held.len(),
-            3,
-            "peer 1 holds the write share and the idle metadata slot, three times its share, with segments waiting"
+            room,
+            "peer 1 holds every write command the idle volume admits, beyond its share of {share}"
+        );
+        assert!(
+            scene.owner.put_report().command_waits > waited,
+            "peer 1's upload has a received fragment waiting for a command"
         );
         for command in &held {
             scene
@@ -4229,8 +4838,7 @@ fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
         for batch in [0..2, 2..6] {
             if borrower_fed {
                 for index in batch {
-                    let (header, body) =
-                        scene.fragment_from(0, at, borrower, 6, &objects[1], index);
+                    let (header, body) = scene.fragment_from(0, at, borrower, 6, &borrowing, index);
                     scene.inject_edited(0, &header, &body, |_| {});
                 }
             }
@@ -4243,7 +4851,7 @@ fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
             }
         }
         assert!(
-            commands(&scene, borrower).is_empty(),
+            written_by(&scene, borrower).is_empty(),
             "peer 0's upload holds no command while peer 1's are held"
         );
         let last = held.iter().map(|command| command.ordinal).max();
@@ -4252,7 +4860,7 @@ fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
             .release(crate::storage::CommandToken::from_raw(held[0].token));
         scene.turns(3);
         let next = [borrower, lender].map(|serial| {
-            commands(&scene, serial)
+            written_by(&scene, serial)
                 .iter()
                 .map(|command| command.ordinal)
                 .filter(|ordinal| Some(*ordinal) > last)
@@ -4263,8 +4871,8 @@ fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
     shown.expect("the scene ran its body")
 }
 
-/// Peer 1's upload holds every write command the volume admits, more than
-/// the peer's share of one, and has a segment waiting when peer 0's upload
+/// Peer 1's upload holds every write command the idle volume admits, beyond its share of two,
+/// and has a segment waiting when peer 0's upload
 /// has writes to submit. The turn after the one in which peer 0's upload
 /// first finds no command lends nothing, and the first command the device
 /// accepts after one of peer 1's ends is peer 0's, whichever upload was
@@ -4273,10 +4881,10 @@ fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
 fn a_freed_write_command_goes_to_the_peer_below_its_share() {
     for lender_first in [false, true] {
         let run = freed_command(lender_first, true);
-        let waited = run
-            .polls
-            .iter()
-            .position(|&(waits, _)| waits > run.waits)
+        // Only peer 1 waits in the unfed twin, so the first poll where the fed run gains more waits since baseline than the twin does identifies a wait by peer 0's upload.
+        let twin = freed_command(lender_first, false);
+        let waited = (run.polls.iter().zip(&twin.polls))
+            .position(|(&(fed, _), &(unfed, _))| fed - run.waits > unfed - twin.waits)
             .expect("peer 0's upload waits for a command");
         let &(_, lent) = run
             .polls
@@ -4318,102 +4926,85 @@ fn a_freed_command_goes_to_the_over_share_upload_while_no_peer_below_its_share_w
     );
 }
 
-/// Two uploads, one a peer, hold the three write commands the volume admits,
-/// the older upload two and the younger one, and each has a segment waiting.
-/// The younger upload's command ends. The freed command goes to the upload
+/// Two uploads, one per peer, hold every write command the idle volume admits: the younger upload its peer's share and the older upload the rest. Each has a segment waiting.
+/// One of the younger upload's commands ends. The freed command goes to the upload
 /// whose BEGIN was admitted first, whichever peer began first, with the
 /// terminal seen after zero or one idle turn.
 #[test]
 fn a_freed_write_command_goes_to_the_upload_admitted_first() {
     let at = request(1, 1);
-    let commands = |scene: &Scene<'_, '_>, serial: u64| {
-        super::adapters::written_commands(
-            scene.owner.volume_bound(),
-            &scene.control.capture(),
-            serial,
-        )
-    };
-    let feed = |scene: &mut Scene<'_, '_>,
-                peer: usize,
-                (name, serial): (u8, u64),
-                object: &[u8],
-                fragments: std::ops::Range<u32>| {
-        for index in fragments {
-            let (header, body) = scene.fragment_from(peer, at, serial, name, object, index);
-            scene.inject_edited(peer, &header, &body, |_| {});
-        }
-        scene.polls(3);
-    };
     for (older, younger) in [(0, 1), (1, 0)] {
         for idle in 0..2 {
-            // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
-            let storage = crate::storage::owner_fixture::storage_filling(6, 3);
+            let storage = lending_storage(4, crate::storage::owner_fixture::PUTS, 5);
             scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
-                let objects = [31, 32].map(|seed| payload(6 * FRAGMENT_LEN as usize, seed));
+                let room = scene.owner.volume_write_room();
+                let share = scene.owner.put_peer_share();
+                let objects =
+                    [31, 32].map(|seed| payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, seed));
                 let first = ready_upload_from(&mut scene, older, at, 7, &objects[0]);
                 let second = ready_upload_from(&mut scene, younger, at, 8, &objects[1]);
-                // Four fragments complete one segment of an upload, and the last two complete its other three.
-                feed(&mut scene, older, (7, first), &objects[0], 0..4);
-                feed(&mut scene, younger, (8, second), &objects[1], 0..4);
-                feed(&mut scene, older, (7, first), &objects[0], 4..6);
-                feed(&mut scene, younger, (8, second), &objects[1], 4..6);
-                let held = [first, second].map(|serial| commands(&scene, serial));
+                let mut feeds = [
+                    Feeding::new(older, at, (first, 7), &objects[0]),
+                    Feeding::new(younger, at, (second, 8), &objects[1]),
+                ];
+                feeds[0].fill_to(&mut scene, room - share);
+                feeds[1].fill_to(&mut scene, share);
+                for feed in &mut feeds {
+                    feed.feed(&mut scene, 4);
+                }
+                let held = [first, second].map(|serial| written_by(&scene, serial));
                 assert_eq!(
                     held.each_ref().map(Vec::len),
-                    [2, 1],
-                    "the older upload holds two commands and the younger one, each at least its peer's share, with segments of both waiting"
+                    [room - share, share],
+                    "the older upload holds every write command of the idle volume's room but the younger's share, each at least its peer's share, with segments of both waiting"
                 );
                 scene.polls(idle);
-                for command in &held[0] {
+                for command in held[0].iter().chain(&held[1][1..]) {
                     scene
                         .control
                         .hold(crate::storage::CommandToken::from_raw(command.token));
                 }
                 scene.turns(1);
                 assert_eq!(
-                    [first, second].map(|serial| commands(&scene, serial).len()),
-                    [3, 1],
+                    [first, second].map(|serial| written_by(&scene, serial).len()),
+                    [room - share + 1, share],
                     "older {older}, idle {idle}: the freed command goes to the upload admitted first"
+                );
+                for command in &held[1][1..] {
+                    scene
+                        .control
+                        .release(crate::storage::CommandToken::from_raw(command.token));
+                }
+                scene.turns(1);
+                let after = [first, second].map(|serial| written_by(&scene, serial).len());
+                assert!(
+                    after[0] == room - share + 1 && after[1] > share,
+                    "older {older}, idle {idle}: the younger upload, below its share with a segment waiting, takes the next freed command in a turn that lends nothing: {after:?}"
                 );
             });
         }
     }
 }
 
-/// Peer 1's upload holds four write commands, twice its share, and peer 0's
-/// upload takes the last command the volume admits for its one segment: it
-/// holds fewer commands than its share of two and has nothing left to
-/// submit. That turn and each turn after it lends, because an upload that
-/// waits for its terminals alone asks for no command.
+/// Peer 1 has submitted every unit and holds `room - 1` write commands, exceeding its share. Peer 0 submits its only segment with the remaining command and stays below its two-command share. That turn lends, and lending continues while both uploads await terminals because neither needs another write command.
 #[test]
 fn an_upload_waiting_for_its_terminals_alone_leaves_the_turn_lending() {
     let at = request(1, 1);
-    let commands = |scene: &Scene<'_, '_>, serial: u64| {
-        super::adapters::written_commands(
-            scene.owner.volume_bound(),
-            &scene.control.capture(),
-            serial,
-        )
-    };
-    // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
-    let storage = crate::storage::owner_fixture::storage_filling(4, 3);
+    let storage = lending_storage(4, crate::storage::owner_fixture::PUTS, 5);
     scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let room = scene.owner.volume_write_room();
         let small = payload(FRAGMENT_LEN as usize, 23);
-        let large = payload(6 * FRAGMENT_LEN as usize, 24);
+        // With `2 * (room - 1) - 1` fragments, the borrower's object fills `room - 1` write commands.
+        let large = payload((2 * (room - 1) - 1) * FRAGMENT_LEN as usize, 24);
         let waiter = ready_upload_from(&mut scene, 0, at, 6, &small);
         let borrower = ready_upload_from(&mut scene, 1, at, 5, &large);
         let before = scene.owner.volume_report().writes_submitted;
-        for batch in [0..2, 2..6] {
-            for index in batch {
-                let (header, body) = scene.fragment_from(1, at, borrower, 5, &large, index);
-                scene.inject_edited(1, &header, &body, |_| {});
-            }
-            scene.polls(3);
-        }
+        Feeding::new(1, at, (borrower, 5), &large).fill_to(&mut scene, room - 1);
         assert_eq!(
-            commands(&scene, borrower).len(),
-            4,
-            "peer 1 holds four write commands, twice its share"
+            written_by(&scene, borrower).len(),
+            room - 1,
+            "peer 1 holds every command of the idle room but one, beyond its share of {}",
+            scene.owner.put_peer_share()
         );
         let (header, body) = scene.fragment_from(0, at, waiter, 6, &small, 0);
         scene.inject_edited(0, &header, &body, |_| {});
@@ -4425,13 +5016,16 @@ fn an_upload_waiting_for_its_terminals_alone_leaves_the_turn_lending() {
             );
         }
         assert_eq!(
-            commands(&scene, waiter).len(),
+            written_by(&scene, waiter).len(),
             1,
             "peer 0's one segment is at the device"
         );
         assert_eq!(
-            scene.owner.volume_report().writes_submitted,
-            before + 5,
+            (
+                scene.owner.volume_report().writes_submitted,
+                scene.owner.volume_write_room()
+            ),
+            (before + room as u64, 0),
             "the two uploads hold every write command the volume admits"
         );
     });
@@ -4461,7 +5055,7 @@ fn a_spent_turn_budget_gives_the_next_command_to_the_peer_below_its_share() {
         },
         ..OWNER
     };
-    // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
+    // Four read records leave two write slots per peer, and three fill records provide six receive-write buffers. The turn allows only one command across both peers.
     let storage = crate::storage::owner_fixture::storage_filling(4, 3);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
         let small = payload(FRAGMENT_LEN as usize, 25);
@@ -4532,7 +5126,7 @@ fn the_copy_budget_goes_to_the_upload_admitted_first() {
         ..OWNER
     };
     for (older, younger) in [(1, 0), (0, 1)] {
-        // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
+        // Four read records leave two write slots per peer, and three fill records provide six receive-write buffers.
         let storage = crate::storage::owner_fixture::storage_filling(4, 3);
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
             let large = payload(6 * FRAGMENT_LEN as usize, 27);
@@ -6643,6 +7237,8 @@ struct Bound {
     copy: Option<u64>,
     maintain: Option<u64>,
     wake: Option<u64>,
+    /// The first turn that submitted a payload command's member while its fills were charged no write command. Each member is charged in the turn its fill issues it, so that member joined its run in an earlier turn and this turn's flush submitted the carried run.
+    carried: Option<u64>,
 }
 
 /// One owner turn, then its per-turn spending against `limits`, recording in `bound` the first turn each allowance bound; a failure names the turn.
@@ -6650,6 +7246,7 @@ struct Bound {
 fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound) {
     let writes = scene.owner.put_report().write_commands;
     let submitted = scene.owner.volume_report().writes_submitted;
+    let members = scene.owner.volume_report().write_members;
     let verified = scene.owner.volume_report().validated_bytes;
     let maintain_calls = scene.owner.report().maintained + scene.owner.report().maintenance_refused;
     let parked = scene.owner.parked_count() as usize;
@@ -6657,6 +7254,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     scene.turns(1);
     let commands = (scene.owner.put_report().write_commands - writes) as usize;
     let submits = (scene.owner.volume_report().writes_submitted - submitted) as usize;
+    let members = scene.owner.volume_report().write_members - members;
     let copied = scene.owner.put_turn_copy_bytes();
     let (maintained, stopped) = scene.owner.maintain_spent();
     let calls =
@@ -6684,6 +7282,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     first(&mut bound.maintain, stopped);
     // The wake allowance binds in a turn that began with more GETs parked than it visits.
     first(&mut bound.wake, woke == limits.wake && parked > limits.wake);
+    first(&mut bound.carried, commands == 0 && members > 0);
 }
 
 /// Owner turns over a publication burst: eight objects of six fragments, one per slot, uploaded one after another by injected PUT frames, each window of granted DATA frames arriving in one turn, under one write command and two datagrams of copy per turn and maintenance at its minimum.
@@ -6692,8 +7291,12 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
 /// The verification allowance stays at or below its limit and is slack here, since the burst only writes; the volume tick tests show it and the tick bursts binding.
 /// The loop caps guard against a hang; the bounds are the per-turn assertions.
 /// `lower` maps the configured allowances to the thresholds each turn is checked against; the identity keeps them.
-fn allowances_over_a_burst(lower: impl FnOnce(Allowances) -> Allowances) {
-    let storage = storage(8);
+/// `carried` states whether some turn of the burst flushes a run carried from an earlier turn: the turns at a nonzero `write_join` do, and at `write_join` 0 every member goes out in the turn that charges it.
+fn allowances_over_a_burst(
+    storage: Storage<TestPlatform>,
+    lower: impl FnOnce(Allowances) -> Allowances,
+    carried: bool,
+) {
     let minimum = storage.maintain_minimum();
     let config = OwnerConfig {
         put: PutConfig {
@@ -6840,42 +7443,72 @@ fn allowances_over_a_burst(lower: impl FnOnce(Allowances) -> Allowances) {
                 && bound.wake.is_some(),
             "each of the command, copy, maintenance and wake allowances binds in some turn: {bound:?}"
         );
+        assert_eq!(
+            bound.carried.is_some(),
+            carried,
+            "whether a turn submitted a member that an earlier turn's fill joined to a run: {bound:?}"
+        );
     });
 }
 
 #[test]
 fn owner_turns_stay_within_their_command_copy_verification_maintenance_and_wake_allowances() {
-    allowances_over_a_burst(|configured| configured);
+    allowances_over_a_burst(storage(8), |configured| configured, false);
+}
+
+/// Each object's last segment joins a run at a two-unit `write_join`. The turn whose flush submits that run spends its one write command on it.
+#[test]
+fn owner_turns_stay_within_their_allowances_when_a_later_turn_submits_a_run() {
+    let unit = crate::storage::IO_UNIT as u32;
+    assert_eq!(
+        crate::storage::volume_fixture::BUFFER,
+        4 * unit,
+        "premise: a segment of four units"
+    );
+    let storage = crate::storage::owner_fixture::storage_joining(2 * unit);
+    allowances_over_a_burst(storage, |configured| configured, true);
 }
 
 /// The planted lower threshold: one write command below the configured allowance fails the same check in the first turn whose fill spends the whole budget.
 #[test]
 #[should_panic(expected = "turn 9: 1 write commands above 0")]
 fn negative_control_a_lower_command_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
-        commands: configured.commands - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            commands: configured.commands - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 /// The planted lower threshold for wake visits: one visit below the configured allowance fails the same check in the first turn whose pass makes every visit it may.
 #[test]
 #[should_panic(expected = "turn 8: 1 wake visits above 0")]
 fn negative_control_a_lower_wake_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
-        wake: configured.wake - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            wake: configured.wake - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 /// The planted lower threshold for copy bytes: one byte below the configured allowance fails the same check in the first turn whose copies spend the whole budget.
 #[test]
 #[should_panic(expected = "turn 8: 16768 copy bytes above 16767")]
 fn negative_control_a_lower_copy_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
-        copy_bytes: configured.copy_bytes - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            copy_bytes: configured.copy_bytes - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 const RUN_WAIT_SHAPE: crate::storage::owner_fixture::Shape = crate::storage::owner_fixture::Shape {
@@ -10988,7 +11621,7 @@ fn a_spent_command_byte_budget_gives_the_next_command_to_the_peer_below_its_shar
         },
         ..OWNER
     };
-    // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
+    // Four read records leave two write slots per peer, and three fill records provide six receive-write buffers.
     let storage = crate::storage::owner_fixture::storage_filling(4, 3);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
         let small = payload(FRAGMENT_LEN as usize, 25);
@@ -11157,7 +11790,7 @@ fn refused_lending(
         .len()
     };
     let (mut trace, mut ended) = (Vec::new(), 0);
-    // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
+    // Four read records leave two write slots per peer, and three fill records provide six receive-write buffers.
     let storage = crate::storage::owner_fixture::storage_filling(4, 3);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
         let large = payload(6 * FRAGMENT_LEN as usize, 41);
@@ -11404,13 +12037,13 @@ fn a_receive_that_stops_for_a_buffer_at_the_end_of_a_first_segment_ends_the_lend
 /// The write-command rule of the PUT core's module documentation: a turn in
 /// which a PUT with a write to submit, of a peer holding fewer commands than
 /// its share, finds no command it may take is followed by a turn that lends
-/// nothing. Peer 0 has two uploads and a share of one. Its second upload
-/// holds the peer's one command with every unit submitted, peer 1's upload
-/// holds the other two commands the volume admits with segments waiting,
-/// and peer 0's first upload waits with a write to submit. The second
-/// upload's command ends. In the turn that sees the terminal, peer 1's
+/// nothing. Peer 0 has two uploads and a share of half the write share. Its second upload
+/// holds the peer's share with every unit submitted, peer 1's upload
+/// holds the rest of the idle volume's write room with segments waiting,
+/// and peer 0's first upload waits with a write to submit. One of the second
+/// upload's commands ends. In the turn that sees the terminal, peer 1's
 /// upload, admitted first, takes the freed command, and peer 0's waiting
-/// upload finds none while its peer holds no command. The next turn lends
+/// upload finds none while its peer holds fewer commands than its share. The next turn lends
 /// nothing, and the waiting upload writes before peer 1 takes a further
 /// command, whichever of peer 0's uploads the progress pass visits first.
 #[test]
@@ -11432,50 +12065,48 @@ fn a_command_ended_on_a_peers_other_upload_leaves_the_peer_below_its_share_in_th
     };
     // The progress pass visits uploads in admission order, so the two orders of peer 0's uploads cover the waiting upload visited before and after the upload whose command ended.
     for holder_first in [true, false] {
-        // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it.
-        let storage = crate::storage::owner_fixture::storage_for_puts(6, 4);
+        let storage = lending_storage(6, 4, 6);
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
             let (at, second) = (request(1, 1), request(2, 1));
-            let large = payload(6 * FRAGMENT_LEN as usize, 31);
-            let smalls = [32, 33].map(|seed| payload(FRAGMENT_LEN as usize, seed));
+            let (room, share) = (
+                scene.owner.volume_write_room(),
+                scene.owner.put_peer_share(),
+            );
+            let large = payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, 31);
+            let small = payload(FRAGMENT_LEN as usize, 32);
+            // With `2 * share - 1` fragments, the holder's object fills its peer's share.
+            let shared = payload((2 * share - 1) * FRAGMENT_LEN as usize, 34);
             let lender = ready_upload_from(&mut scene, 1, at, 5, &large);
             let (waiter, holder) = if holder_first {
-                let holder = ready_upload_from(&mut scene, 0, second, 7, &smalls[1]);
-                (ready_upload_from(&mut scene, 0, at, 6, &smalls[0]), holder)
+                let holder = ready_upload_from(&mut scene, 0, second, 7, &shared);
+                (ready_upload_from(&mut scene, 0, at, 6, &small), holder)
             } else {
-                let waiter = ready_upload_from(&mut scene, 0, at, 6, &smalls[0]);
-                (
-                    waiter,
-                    ready_upload_from(&mut scene, 0, second, 7, &smalls[1]),
-                )
+                let waiter = ready_upload_from(&mut scene, 0, at, 6, &small);
+                (waiter, ready_upload_from(&mut scene, 0, second, 7, &shared))
             };
-            let (header, body) = scene.fragment_from(0, second, holder, 7, &smalls[1], 0);
-            scene.inject_edited(0, &header, &body, |_| {});
-            scene.polls(3);
+            Feeding::new(0, second, (holder, 7), &shared).fill_to(&mut scene, share);
             let own = written_by(&scene, holder);
-            assert_eq!(own.len(), 1, "premise: peer 0 holds its share of one");
-            scene
-                .control
-                .hold(crate::storage::CommandToken::from_raw(own[0].token));
-            for batch in [0..2, 2..6] {
-                for index in batch {
-                    let (header, body) = scene.fragment_from(1, at, lender, 5, &large, index);
-                    scene.inject_edited(1, &header, &body, |_| {});
-                }
-                scene.polls(3);
+            assert_eq!(own.len(), share, "premise: peer 0 holds its share");
+            for command in &own {
+                scene
+                    .control
+                    .hold(crate::storage::CommandToken::from_raw(command.token));
             }
+            let mut lending = Feeding::new(1, at, (lender, 5), &large);
+            lending.fill_to(&mut scene, room - share);
+            lending.feed(&mut scene, 4);
             let lent = written_by(&scene, lender);
             assert_eq!(
                 lent.len(),
-                2,
-                "premise: peer 1 holds the rest of the write room, with segments waiting"
+                room - share,
+                "premise: peer 1 holds the rest of the idle volume's write room, with segments waiting"
             );
             for command in &lent {
                 scene
                     .control
                     .hold(crate::storage::CommandToken::from_raw(command.token));
             }
-            let (header, body) = scene.fragment_from(0, at, waiter, 6, &smalls[0], 0);
+            let (header, body) = scene.fragment_from(0, at, waiter, 6, &small, 0);
             scene.inject_edited(0, &header, &body, |_| {});
             scene.polls(2);
             assert_eq!(commands(&scene, waiter), 0, "premise: no command is free");
@@ -11487,9 +12118,10 @@ fn a_command_ended_on_a_peers_other_upload_leaves_the_peer_below_its_share_in_th
                 .control
                 .release(crate::storage::CommandToken::from_raw(own[0].token));
             scene.turns(1);
+            let taken = room - share + 1;
             assert_eq!(
                 (commands(&scene, lender), commands(&scene, waiter)),
-                (3, 0),
+                (taken, 0),
                 "premise: peer 1's upload, admitted first, takes the freed command in a turn that lends"
             );
             let mut trace = Vec::new();
@@ -11506,8 +12138,8 @@ fn a_command_ended_on_a_peers_other_upload_leaves_the_peer_below_its_share_in_th
             }
             assert_eq!(
                 trace,
-                [(3, 1, false)],
-                "holder first {holder_first}: the turn after peer 0's upload found no command lends nothing, and that upload writes before peer 1 takes a fourth command"
+                [(taken, 1, false)],
+                "holder first {holder_first}: the turn after peer 0's upload found no command lends nothing, and that upload writes before peer 1 takes a further command"
             );
         });
     }
@@ -11700,7 +12332,6 @@ fn a_submit_refused_inside_a_receive_after_a_command_ended_on_the_peers_other_up
     };
     // The progress pass visits uploads in admission order, so the two orders of peer 0's uploads cover the upload whose submit is refused visited before and after the upload whose command ended.
     for (holder_first, ended) in [(true, false), (false, false), (true, true), (false, true)] {
-        // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it.
         let storage = crate::storage::owner_fixture::storage_for_puts(6, 4);
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
             let (at, second) = (request(1, 1), request(2, 1));
@@ -11777,11 +12408,11 @@ fn a_submit_refused_inside_a_receive_after_a_command_ended_on_the_peers_other_up
 /// that lends nothing a PUT takes a command while its peer holds fewer than
 /// its share, and such a peer waits for at most the terminals of the commands
 /// held beyond the other peers' shares and for the budget earlier admissions
-/// take. The volume admits three write commands and each peer's share is
-/// one. Peer 0's holder upload, its every unit submitted, holds all three,
+/// take. The idle volume admits `room` write commands and each peer's share is
+/// half the write share. Peer 0's holder upload has submitted every unit and holds all `room` commands,
 /// so peer 1's upload, holding none, finds none and the next turn lends
 /// nothing. The holder's commands end. In the turn that sees the terminals
-/// peer 0 holds no command and three are free, so peer 0's waiting upload
+/// peer 0 holds no command and `room` commands are free, so peer 0's waiting upload
 /// takes one, whichever of peer 0's uploads the progress pass visits first.
 #[test]
 fn a_turn_that_lends_nothing_gives_a_command_to_a_peer_whose_other_uploads_commands_ended() {
@@ -11802,39 +12433,41 @@ fn a_turn_that_lends_nothing_gives_a_command_to_a_peer_whose_other_uploads_comma
     };
     // The progress pass visits uploads in admission order, so the two orders of peer 0's uploads cover the waiting upload visited before and after the upload whose commands ended.
     for holder_first in [true, false] {
-        // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it.
-        let storage = crate::storage::owner_fixture::storage_for_puts(6, 4);
+        let storage = lending_storage(6, 4, 6);
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
             let (at, second) = (request(1, 1), request(2, 1));
-            let large = payload(5 * FRAGMENT_LEN as usize, 41);
-            let smalls = [42, 43].map(|seed| payload(FRAGMENT_LEN as usize, seed));
+            let room = scene.owner.volume_write_room();
+            let share = scene.owner.put_peer_share();
+            // With `2 * room - 1` fragments, the holder occupies every write command the idle volume admits.
+            let large = payload((2 * room - 1) * FRAGMENT_LEN as usize, 41);
+            // With `2 * share + 1` fragments, the waiter has a segment more than its share.
+            let waiting = payload((2 * share + 1) * FRAGMENT_LEN as usize, 42);
+            let small = payload(FRAGMENT_LEN as usize, 43);
             let (waiter, holder) = if holder_first {
                 let holder = ready_upload_from(&mut scene, 0, second, 7, &large);
-                (ready_upload_from(&mut scene, 0, at, 6, &smalls[0]), holder)
+                (ready_upload_from(&mut scene, 0, at, 6, &waiting), holder)
             } else {
-                let waiter = ready_upload_from(&mut scene, 0, at, 6, &smalls[0]);
+                let waiter = ready_upload_from(&mut scene, 0, at, 6, &waiting);
                 (waiter, ready_upload_from(&mut scene, 0, second, 7, &large))
             };
-            let other = ready_upload_from(&mut scene, 1, at, 5, &smalls[1]);
-            for index in 0..5 {
-                let (header, body) = scene.fragment_from(0, second, holder, 7, &large, index);
-                scene.inject_edited(0, &header, &body, |_| {});
-            }
-            scene.polls(3);
+            let other = ready_upload_from(&mut scene, 1, at, 5, &small);
+            Feeding::new(0, second, (holder, 7), &large).fill_to(&mut scene, room);
             let own = written_by(&scene, holder);
             assert_eq!(
                 own.len(),
-                3,
-                "premise: peer 0's holder upload holds every write command the volume admits"
+                room,
+                "premise: peer 0's holder upload holds every write command the idle volume admits"
             );
             for command in &own {
                 scene
                     .control
                     .hold(crate::storage::CommandToken::from_raw(command.token));
             }
-            let (header, body) = scene.fragment_from(0, at, waiter, 6, &smalls[0], 0);
-            scene.inject_edited(0, &header, &body, |_| {});
-            let (header, body) = scene.fragment_from(1, at, other, 5, &smalls[1], 0);
+            for index in 0..2 * share as u32 + 1 {
+                let (header, body) = scene.fragment_from(0, at, waiter, 6, &waiting, index);
+                scene.inject_edited(0, &header, &body, |_| {});
+            }
+            let (header, body) = scene.fragment_from(1, at, other, 5, &small, 0);
             scene.inject_edited(1, &header, &body, |_| {});
             scene.polls(2);
             assert_eq!(
@@ -11854,30 +12487,35 @@ fn a_turn_that_lends_nothing_gives_a_command_to_a_peer_whose_other_uploads_comma
                     commands(&scene, holder),
                     commands(&scene, other)
                 ),
-                (false, 3, 1),
+                (false, room, 1),
                 "premise: the turn that sees the terminals lends nothing, the holder asks for no command, and peer 1 takes its share"
             );
-            let taken = commands(&scene, waiter);
+            let taken = (commands(&scene, waiter), scene.owner.volume_write_room());
             scene.turns(1);
             let after = (commands(&scene, waiter), scene.owner.put_lends());
+            assert!(
+                taken.0 == share && taken.1 > 0,
+                "holder first {holder_first}: peer 0 holds no command in a turn that lends nothing, so its waiting upload takes its share and no more while lent slots stay free: {taken:?}"
+            );
             assert_eq!(
-                taken, 1,
-                "holder first {holder_first}: peer 0 holds no command in a turn that lends nothing and leaves commands free, so its waiting upload takes one; one turn later its commands and whether that turn lent: {after:?}"
+                after,
+                (share + 1, true),
+                "holder first {holder_first}: the next turn lends, and the waiting upload takes its last segment's command"
             );
         });
     }
 }
 
-/// Two peers share four write commands, two each, and the volume admits one
-/// more while no metadata command claims its slot. Peer 1's upload, admitted
+/// Two peers share four write commands, two each, and the idle volume admits
+/// `room` commands in total. Peer 1's upload, admitted
 /// first, holds commands beyond its share on a disk that completes nothing,
 /// and its client keeps two fragments a turn arriving. Peer 0's upload of two
 /// extents holds none and has consumed all but the last fragment of its first
 /// extent.
 ///
-/// In the held arm peer 1 holds all five commands when peer 0's fragment
+/// In the held arm peer 1 holds all `room` commands when peer 0's fragment
 /// arrives, so the fragment stays held and its upload finds no command. In
-/// the staged arm peer 1 holds four, so the fragment is consumed with one
+/// the staged arm peer 1 holds one fewer, so the fragment is consumed with one
 /// command: the extent's last segment is submitted, the submit of its header
 /// segment is refused for the receive's one command and stays staged, and in
 /// the next turn the upload, holding one command of its share of two, finds
@@ -11903,16 +12541,13 @@ fn a_staged_segment_that_finds_no_command_makes_the_next_turn_lend_nothing() {
         (written.len(), outstanding)
     };
     for staged in [false, true] {
-        // Five fill records give the scene ten receive-write buffers, so peer 1's upload holds five commands beside both uploads' staged buffers.
-        let storage = crate::storage::owner_fixture::sequence_storage_filling(
-            33 * FRAGMENT_LEN as usize,
-            crate::storage::owner_fixture::Shape {
-                units: 512,
-                slots: 8,
-            },
-            5,
-        );
+        // The six fill records provide staging buffers for both uploads while peer 1 holds `room` commands in the held arm or `room - 1` in the staged arm.
+        let storage = lending_storage(4, crate::storage::owner_fixture::PUTS, 6);
         scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+            let (room, share) = (
+                scene.owner.volume_write_room(),
+                scene.owner.put_peer_share(),
+            );
             let other = payload(31 * FRAGMENT_LEN as usize, 32);
             let object = payload(33 * FRAGMENT_LEN as usize, 31);
             let earlier = ready_upload_from(&mut scene, 1, at, 5, &other);
@@ -11957,15 +12592,15 @@ fn a_staged_segment_that_finds_no_command_makes_the_next_turn_lend_nothing() {
                     scene.owner.put_lends(),
                 ));
             };
-            let borrowed = if staged { 4 } else { 5 };
+            let borrowed = if staged { room - 1 } else { room };
             for _ in 0..12 {
-                feed(&mut scene, 2 + 2 * borrowed);
+                feed(&mut scene, (2 + 2 * borrowed) as u32);
                 poll(&mut scene);
             }
             assert_eq!(
                 commands(&scene, earlier),
-                (borrowed as usize, borrowed as usize),
-                "premise: peer 1's upload holds {borrowed} commands, beyond its share of two: {trace:?}"
+                (borrowed, borrowed),
+                "premise: peer 1's upload holds {borrowed} commands, beyond its share of {share}: {trace:?}"
             );
             let (header, body) = scene.fragment_from(0, at, serial, 6, &object, 30);
             scene.inject_edited(0, &header, &body, |_| {});
@@ -11981,9 +12616,9 @@ fn a_staged_segment_that_finds_no_command_makes_the_next_turn_lend_nothing() {
             }
             let before = (commands(&scene, serial), commands(&scene, earlier));
             assert_eq!(
-                (before.0.1 < 2, before.0.1 + before.1.1),
-                (true, 5),
-                "premise: peer 0's upload, below its share of two, ended the turn with a segment to submit and no command, because the volume admits none: {trace:?}"
+                (before.0.1 < share, before.0.1 + before.1.1),
+                (true, room),
+                "premise: peer 0's upload, below its share of {share}, ended the turn with a segment to submit and no command, because the volume admits none: {trace:?}"
             );
             scene.control.tick(1);
             feed(&mut scene, 31);
@@ -12300,5 +12935,820 @@ fn an_owner_loss_before_the_last_write_terminal_publishes_nothing() {
             "the upload ends as the lost owner's other uploads do"
         );
         assert!(!scene.visible(5), "a lost owner published the key");
+    });
+}
+
+/// A scene's owner attaches over a storage whose fill records reach its
+/// lease limit, and serves the published object. Attach asks for one
+/// receive-write buffer more than the storage's fill records, and twice the
+/// fill capacity, which the lease limit caps, is one short of that here.
+#[test]
+fn a_scene_attaches_over_fill_records_at_the_lease_limit() {
+    let storage = crate::storage::owner_fixture::storage_filling(4, 16);
+    let records: usize = storage.index_geometry().unwrap().fills().iter().sum();
+    assert_eq!(
+        2 * storage.fill_capacity(),
+        records,
+        "the lease limit caps the fill capacity at half the fill records"
+    );
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let receive = scene
+            .buffers
+            .unwrap()
+            .report(crate::storage::PoolKind::ReceiveWrite)
+            .count;
+        assert_eq!(receive as usize, records + 1);
+        assert_eq!(scene.fetch(1), payload(1000, 1));
+    });
+}
+
+/// A scene whose client 0 and its spare hold no source slot builds, and
+/// client 0 reads the published object: a client with no source slot still
+/// has a source arena, whose read-response pool holds one buffer, since a
+/// pool of no buffers is refused.
+#[test]
+fn a_scene_builds_for_a_client_0_with_no_source_slot() {
+    scene_with_client(OWNER, client_config(0), 0, &PRINCIPALS, |mut scene| {
+        assert!(scene.clients[0].sources().is_empty());
+        assert!(scene.spare.as_ref().unwrap().sources().is_empty());
+        assert_eq!(scene.fetch(1), payload(1000, 1));
+    });
+}
+
+/// Leaves `scene` with both writes of an upload accepted by its device,
+/// unexecuted and free to run, and returns the device's control with the
+/// count of events the device has logged by then. A tick skips held
+/// commands, so the writes stay unheld: [`dropped_unrun`] then detects a
+/// builder that ticks the device at the scene's end.
+pub(super) fn pending_at_the_scenes_end(scene: &mut Scene<'_, '_>) -> (SimControl, u64) {
+    let object = payload(2 * FRAGMENT_LEN as usize, 47);
+    let (at, serial) = ready_upload(scene, &object);
+    let writes = send_all(scene, at, serial, &object, 0..2);
+    let ready = scene
+        .control
+        .ready(crate::storage::device::sim::Stage::Execute);
+    assert!(
+        writes.iter().all(|write| ready.contains(write)),
+        "the scene ends with each write pending at its device and free to run"
+    );
+    (scene.control.clone(), scene.control.logged())
+}
+
+/// Asserts that the builder of `kept`'s scene dropped the device's commands
+/// as it ended and ran none: the device holds no pending command and no
+/// posted completion, it is gone, and it has logged no event since the
+/// scene's body kept the control. An executed or posted command, a written
+/// back cache and a stop each log one.
+pub(super) fn dropped_unrun((kept, logged): &(SimControl, u64)) {
+    assert_eq!(kept.pending(), 0);
+    assert_eq!(kept.outstanding(), 0);
+    assert!(kept.gone());
+    assert_eq!(kept.logged(), *logged);
+}
+
+/// A device control kept past its scene's builder holds no pending command.
+/// A pending command names memory of the scene's arenas, which the builder
+/// unmaps as it returns, so the builder drops the device's pending commands
+/// first, without running them, and the kept control has none to run.
+#[test]
+fn a_control_kept_past_its_scene_holds_no_pending_command() {
+    let mut kept = None;
+    scene(&PRINCIPALS, |mut scene| {
+        kept = Some(pending_at_the_scenes_end(&mut scene));
+    });
+    dropped_unrun(&kept.unwrap());
+}
+
+/// A control kept past a builder whose body unwound holds no pending
+/// command either: the builder drops the device's pending commands as its
+/// frame unwinds, ahead of the arenas.
+#[test]
+fn a_control_kept_past_an_unwound_builder_holds_no_pending_command() {
+    let mut kept = None;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        scene(&PRINCIPALS, |mut scene| {
+            kept = Some(pending_at_the_scenes_end(&mut scene));
+            panic!("a body that unwinds with a command pending at its device");
+        });
+    }));
+    assert!(unwound.is_err(), "the body unwound through its builder");
+    dropped_unrun(&kept.unwrap());
+}
+
+/// Two cells for [`scenes_drawn`] over the link actors 5 to 8, with fixed
+/// nonces. Their links are clean and draw at no site of `draws`.
+fn two_cells(draws: &super::link::Draws) -> Vec<(Storage<TestPlatform>, Drawn<'_>)> {
+    [([5, 6], 16), ([7, 8], 32)]
+        .map(|(links, cell)| {
+            let drawn = Drawn {
+                nonces: [1, 2, 3].map(|actor| [cell + actor; 16]),
+                draws,
+                links,
+            };
+            (storage(8), drawn)
+        })
+        .into()
+}
+
+/// The controls of two scenes of one [`scenes_drawn`] call, kept past the
+/// call, hold no pending command either: the call drops the pending
+/// commands of every scene's device before it unmaps the scenes' arenas.
+#[test]
+fn controls_kept_past_scenes_drawn_hold_no_pending_command() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut kept = Vec::new();
+    scenes_drawn(two_cells(&draws), OWNER, &PRINCIPALS, |scenes| {
+        let mut scenes: Vec<_> = scenes.collect();
+        kept.extend(scenes.iter_mut().map(pending_at_the_scenes_end));
+    });
+    assert_eq!(kept.len(), 2);
+    kept.iter().for_each(dropped_unrun);
+}
+
+/// The control of a scene of a [`scenes_drawn`] call whose body unwound
+/// with the next scene untaken holds no pending command either: the call
+/// drops the pending commands of every scene the body took as its frame
+/// unwinds, ahead of the arenas.
+#[test]
+fn a_control_kept_past_an_unwound_scenes_drawn_holds_no_pending_command() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut kept = None;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        scenes_drawn(two_cells(&draws), OWNER, &PRINCIPALS, |scenes| {
+            let mut scene = scenes.next().unwrap();
+            kept = Some(pending_at_the_scenes_end(&mut scene));
+            panic!("a body that unwinds with a scene untaken and a command pending");
+        });
+    }));
+    assert!(unwound.is_err(), "the body unwound through its builder");
+    dropped_unrun(&kept.unwrap());
+}
+
+/// Runs `body` over the resources of one successor over `later`, built
+/// beside a first scene whose owner runs under `config` over `first` and
+/// whose client 0 runs under `client` and holds `sources` source slots.
+fn successor_beside(
+    (first, later): (Storage<TestPlatform>, Storage<TestPlatform>),
+    config: OwnerConfig,
+    (client, sources): (ClientConfig, u32),
+    body: impl for<'s, 'm> FnOnce(super::restart::Fresh<'s, 'm>),
+) {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let drawn = Drawn {
+        nonces: [1, 2, 3].map(|actor| [16 + actor; 16]),
+        draws: &draws,
+        links: [5, 6],
+    };
+    let successor = Successor {
+        storage: later,
+        nonces: [1, 2, 3].map(|actor| [32 + actor; 16]),
+        links: [7, 8],
+        relaunched: false,
+    };
+    scene_incarnations(
+        first,
+        (config, true),
+        (client, [sources, 0], &PRINCIPALS),
+        Some(drawn),
+        vec![successor],
+        |_, mut fresh| body(fresh.pop().expect("the successor's resources")),
+    );
+}
+
+/// A successor's read-response buffers are provisioned for the first
+/// scene's request slots where those ask for more than the floor of
+/// sixteen: nine request slots are given eighteen, two a slot, which the
+/// count below holds. The owner's start needs fourteen of them, two for
+/// each of the seven slots past its PUT cap of two, so it starts over the
+/// eighteen and would start over the floor as well.
+#[test]
+fn a_successor_starts_under_the_first_scenes_request_slots() {
+    use crate::storage::owner_fixture::storage_filling;
+
+    let config = OwnerConfig {
+        request_slots: 9,
+        ..OWNER
+    };
+    let storages = (storage_filling(9, 2), storage_filling(9, 2));
+    successor_beside(storages, config, (client_config(0), SOURCES), |fresh| {
+        let buffers = fresh.buffers;
+        let device = buffers.device(fresh.storage);
+        let ((owner, _), ..) = super::restart::incarnate(device, fresh, (config, SOURCES));
+        assert_eq!(
+            owner.readiness(),
+            crate::storage::Readiness::Live,
+            "the successor's owner serves"
+        );
+        let reads = buffers.report(crate::storage::PoolKind::ReadResponse).count;
+        assert_eq!(reads, super::BUFFERS_PER_READ * config.request_slots);
+    });
+}
+
+/// A successor's read-response buffers are counted for a volume that reads
+/// no command ahead, as the doc of [`scene_relaunching`] states. [`OWNER`]'s
+/// four request slots leave two past its PUT cap of two, each of which needs
+/// a read's buffers: the floor of sixteen still serves a successor whose
+/// storage reads six commands ahead, which needs sixteen, and a successor
+/// whose storage reads seven ahead needs eighteen, which its owner refuses
+/// to start over.
+#[test]
+fn a_successor_reading_ahead_starts_only_within_its_read_response_buffers() {
+    use crate::storage::owner_fixture::storage_reading_ahead_by;
+
+    let starts = |ahead: u8| {
+        std::panic::catch_unwind(|| {
+            let storages = (storage(8), storage_reading_ahead_by(8, ahead));
+            successor_beside(storages, OWNER, (client_config(0), SOURCES), |fresh| {
+                let buffers = fresh.buffers;
+                let reads = buffers.report(crate::storage::PoolKind::ReadResponse);
+                assert_eq!(
+                    reads.count, 16,
+                    "the floor of sixteen read-response buffers"
+                );
+                let device = buffers.device(fresh.storage);
+                let ((owner, _), ..) = super::restart::incarnate(device, fresh, (OWNER, SOURCES));
+                assert_eq!(owner.readiness(), crate::storage::Readiness::Live);
+            });
+        })
+    };
+    let backed = OWNER.request_slots - OWNER.put.puts;
+    assert_eq!(backed * (super::BUFFERS_PER_READ + 6), 16);
+    assert!(
+        starts(6).is_ok(),
+        "a need of sixteen read-response buffers fits the floor"
+    );
+    let refused = starts(7).expect_err("a need of eighteen read-response buffers passes the floor");
+    assert_eq!(
+        refused.downcast_ref::<&str>(),
+        Some(&"an incarnation's owner starts"),
+        "the successor's owner refused to start"
+    );
+}
+
+/// A successor's client 0 runs under its own configuration and holds its
+/// [`SOURCES`] source slots beside a first scene whose client 0 runs under
+/// fewer request slots and holds fewer source slots, or none: the
+/// successor's source arena and its client 0's release set are sized for
+/// the successor's client, which the first scene's client does not shape.
+#[test]
+fn a_successor_holds_its_source_slots_beside_a_client_0_with_fewer() {
+    let narrow = ClientConfig {
+        caps: super::session::Caps {
+            slots: 2,
+            ..client_config(0).caps
+        },
+        ..client_config(0)
+    };
+    for sources in [0, SOURCES - 1] {
+        successor_beside(
+            (storage(8), storage(8)),
+            OWNER,
+            (narrow, sources),
+            |fresh| {
+                let slots = client_config(0).caps.slots;
+                assert!(
+                    fresh.links.releases[0].check(slots).is_ok(),
+                    "client 0's release set holds a slot for each of its request slots"
+                );
+                let device = fresh.buffers.device(fresh.storage);
+                let (_, _, clients) = super::restart::incarnate(device, fresh, (OWNER, SOURCES));
+                assert_eq!(clients[0].sources().len(), SOURCES as usize);
+            },
+        );
+    }
+}
+
+/// A successor's device attaches over a storage whose fill records reach
+/// its lease limit: the successor's arena holds the receive-write buffers
+/// attach asks for, one more than the fill records, where the four of a
+/// plain arena fall short.
+#[test]
+fn a_successor_attaches_over_fill_records_at_the_lease_limit() {
+    let later = crate::storage::owner_fixture::storage_filling(4, 16);
+    let records: usize = later.index_geometry().unwrap().fills().iter().sum();
+    successor_beside(
+        (storage(8), later),
+        OWNER,
+        (client_config(0), SOURCES),
+        |fresh| {
+            let buffers = fresh.buffers;
+            let device = buffers.device(fresh.storage);
+            let ((owner, _), ..) = super::restart::incarnate(device, fresh, (OWNER, SOURCES));
+            assert_eq!(
+                owner.readiness(),
+                crate::storage::Readiness::Live,
+                "the successor's owner serves"
+            );
+            let receive = buffers.report(crate::storage::PoolKind::ReceiveWrite).count;
+            assert_eq!(receive as usize, records + 1);
+        },
+    );
+}
+
+/// The scene of a successor started over `fresh` as a peer owner starts:
+/// its device made over the successor's arena and fresh media, with the
+/// object of key 1 published, and its clients' sessions opened from turn 0.
+fn successor_scene<'s, 'm>(fresh: super::restart::Fresh<'s, 'm>) -> Scene<'s, 'm> {
+    let (storage, sourcing) = (fresh.storage, fresh.sourcing);
+    let device = published(storage, fresh.buffers.device(storage));
+    let (owner, nets, clients) = super::restart::incarnate(device, fresh, (OWNER, SOURCES));
+    assemble(owner, nets, storage, clients, sourcing, 0)
+}
+
+/// The control of a successor's device, kept past the builder of the
+/// successor's resources, holds no pending command. The body makes the
+/// device over the successor's arena and starts the successor's owner over
+/// it, as a relaunch and a peer owner do. The arena registers the device's
+/// control with the builder, which drops the device's pending commands,
+/// running none, before it unmaps the successor's arena.
+#[test]
+fn a_successors_control_kept_past_its_builder_holds_no_pending_command() {
+    let mut kept = None;
+    successor_beside(
+        (storage(8), storage(8)),
+        OWNER,
+        (client_config(0), SOURCES),
+        |fresh| {
+            let mut successor = successor_scene(fresh);
+            kept = Some(pending_at_the_scenes_end(&mut successor));
+        },
+    );
+    dropped_unrun(&kept.unwrap());
+}
+
+/// A successor's control kept past a builder whose body unwound holds no
+/// pending command either: the builder drops the successor device's
+/// pending commands as its frame unwinds, ahead of the successor's arena.
+#[test]
+fn a_successors_control_kept_past_an_unwound_builder_holds_no_pending_command() {
+    let mut kept = None;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        successor_beside(
+            (storage(8), storage(8)),
+            OWNER,
+            (client_config(0), SOURCES),
+            |fresh| {
+                let mut successor = successor_scene(fresh);
+                kept = Some(pending_at_the_scenes_end(&mut successor));
+                panic!("a body that unwinds with a command pending at its successor's device");
+            },
+        );
+    }));
+    assert!(unwound.is_err(), "the body unwound through its builder");
+    dropped_unrun(&kept.unwrap());
+}
+
+/// The control of a second device a body makes over a scene's arena, kept
+/// past the scene's builder, holds no pending command either. The scene
+/// gives out its arena scoped, so the second device registers with the
+/// builder's controls as the scene's own device did, and the builder drops
+/// its pending write, without running it, before it unmaps the arena.
+#[test]
+fn a_second_devices_control_kept_past_its_scene_holds_no_pending_command() {
+    use crate::storage::device::sim::Stage;
+    use crate::storage::owner_fixture::reserve;
+    use crate::storage::volume_fixture::receive_all;
+
+    let other = storage(8);
+    let mut kept = None;
+    scene(&PRINCIPALS, |scene| {
+        let buffers = scene.buffers.expect("the scene holds its owner's arena");
+        let mut second = buffers.device(&other);
+        let before = write_tokens(&second.control).len();
+        let object = payload(1000, 7);
+        let mut fill = reserve(&other, &key(7), 0, object.len()).expect("a fill");
+        receive_all(
+            &mut fill,
+            &mut second.volume,
+            &second.control,
+            &object,
+            4096,
+        );
+        let writes = write_tokens(&second.control).split_off(before);
+        let ready = second.control.ready(Stage::Execute);
+        assert!(
+            !writes.is_empty() && writes.iter().all(|write| ready.contains(write)),
+            "the fill's writes are pending at the second device and free to run"
+        );
+        kept = Some((second.control.clone(), second.control.logged()));
+    });
+    dropped_unrun(&kept.unwrap());
+}
+
+/// The controls of two devices over one arena of a scene, kept past the
+/// scene's builder, hold no pending command: the builder's controls keep
+/// the registration of the scene's own device beside that of a device the
+/// body makes over the same arena later. The body drops its scene, idle,
+/// before it makes the second device, so one volume at a time draws on the
+/// arena's pools, and leaves the second device a write pending and free to
+/// run.
+#[test]
+fn both_controls_over_one_arena_kept_past_its_scene_hold_no_pending_command() {
+    use crate::storage::device::sim::Stage;
+    use crate::storage::owner_fixture::{reserve, writes_logged_from};
+    use crate::storage::volume_fixture::receive_all;
+
+    let other = storage(8);
+    let mut kept = None;
+    scene(&PRINCIPALS, |scene| {
+        let buffers = scene.buffers.expect("the scene holds its owner's arena");
+        let first = scene.control.clone();
+        assert_eq!(first.outstanding(), 0, "the scene's own device is idle");
+        drop(scene);
+        assert!(!first.gone(), "the scene's device outlives its scene");
+        let first = (first.clone(), first.logged());
+        let mut second = buffers.device(&other);
+        let from = second.control.logged();
+        let object = payload(1000, 7);
+        let mut fill = reserve(&other, &key(7), 0, object.len()).expect("a fill");
+        receive_all(
+            &mut fill,
+            &mut second.volume,
+            &second.control,
+            &object,
+            4096,
+        );
+        let writes = writes_logged_from(&second.control, from);
+        let ready = second.control.ready(Stage::Execute);
+        assert!(
+            !writes.is_empty() && writes.iter().all(|write| ready.contains(write)),
+            "the fill's writes are pending at the second device and free to run"
+        );
+        kept = Some([first, (second.control.clone(), second.control.logged())]);
+    });
+    kept.unwrap().iter().for_each(dropped_unrun);
+}
+
+/// The control of an unformatted scene's device, kept past the scene's
+/// builder, is gone and holds no command: the device of an unformatted
+/// volume registers with its builder's controls as a formatted one's does.
+#[test]
+fn an_unformatted_scenes_control_kept_past_its_builder_is_gone() {
+    let mut kept = None;
+    scene_unformatted(|scene| {
+        assert!(!scene.control.gone(), "the device lives inside its scene");
+        kept = Some((scene.control.clone(), scene.control.logged()));
+    });
+    dropped_unrun(&kept.unwrap());
+}
+
+/// A control kept past its builder holds no posted completion either. At
+/// the scene's end one write of an upload stands pending and free to run,
+/// and the completion of the other stands posted, which the owner has not
+/// picked: the body polls nothing behind the post. The builder drops the
+/// posted completion with the pending command and runs none.
+#[test]
+fn a_control_kept_with_a_posted_completion_holds_no_command() {
+    use crate::storage::device::sim::Stage;
+
+    let mut kept = None;
+    scene(&PRINCIPALS, |mut scene| {
+        let (control, _) = pending_at_the_scenes_end(&mut scene);
+        let writes = control.ready(Stage::Execute);
+        control.post(writes[0]);
+        assert!(
+            control.outstanding() > control.pending(),
+            "a posted completion stands unpicked"
+        );
+        assert!(
+            control.ready(Stage::Execute).contains(&writes[1]),
+            "a write stands pending and free to run"
+        );
+        kept = Some((control.clone(), control.logged()));
+    });
+    dropped_unrun(&kept.unwrap());
+}
+
+/// A table that a body bound to a released driver, kept past the builder,
+/// proves the device's stop. The body makes a second device over the
+/// scene's arena, releases its idle driver, binds the driver to a command
+/// table over an arena of its own that outlives the builder, and submits two
+/// writes there, of which it posts one: its completion stands at the
+/// device, unpicked, beside the other write, pending. The builder's end
+/// drops both with the device's other commands and sets the device's
+/// quiesce mode to `Reset`: the table's quiesce then ends `Quiesced` with
+/// both writes' buffers back, and the arena releases whole. Under the mode
+/// `AllReturned`, which the device starts with, the quiesce would report
+/// `Draining` on every call.
+#[test]
+fn a_table_bound_to_a_released_driver_proves_the_stop_past_its_builder() {
+    use crate::storage::owner_fixture::BUFFER;
+    use crate::storage::{
+        CommandTable, DeviceRange, PoolKind, QuiesceProgress, Quiesced, Released,
+    };
+
+    let other = storage(8);
+    let outer = arena(4);
+    {
+        let mut kept = None;
+        scene(&PRINCIPALS, |scene| {
+            let buffers = scene.buffers.expect("the scene holds its owner's arena");
+            let second = buffers.device(&other);
+            let Ok((proof, driver)) = second.volume.release_driver() else {
+                panic!("an idle volume releases its driver");
+            };
+            assert_eq!(proof, Quiesced::AllReturned);
+            let mut table = CommandTable::new(driver, &outer, 2, &mut EngineBudget::new(1 << 20))
+                .map_err(|(error, _)| error)
+                .expect("a table over the body's own arena");
+            let mut write = |block: u64| {
+                let buffer = outer.acquire(PoolKind::ReceiveWrite).expect("a buffer");
+                let range = DeviceRange::new(block * u64::from(BUFFER), BUFFER);
+                let submitted = table.submit_write(buffer, range.expect("a range of one buffer"));
+                let Ok(token) = submitted else {
+                    panic!("the table accepts a write");
+                };
+                token
+            };
+            let (posted, _pending) = (write(0), write(1));
+            second.control.post(posted);
+            assert_eq!(
+                (second.control.pending(), second.control.outstanding()),
+                (1, 2),
+                "one write stands pending and the other's completion posted, unpicked"
+            );
+            kept = Some(table);
+        });
+        let mut table = kept.expect("the body kept its table");
+        let mut out = Vec::with_capacity(4);
+        let progress = table.quiesce(&mut out);
+        assert_eq!(
+            progress,
+            QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+            "the table proves the device's stop"
+        );
+        assert_eq!(out.len(), 2, "both writes' buffers came back with the stop");
+    }
+    assert_eq!(outer.release().map_err(|_| ()), Ok(Released::Complete));
+}
+
+/// The handoff of
+/// `a_table_bound_to_a_released_driver_proves_the_stop_past_its_builder` as
+/// its body ends: a second device over a scene's arena, its idle driver
+/// released and bound to a command table over `outer`, two writes submitted
+/// there, one of them posted and unpicked. Behind the last submit and the
+/// post the body scripts `left` at the device: a driver call that unwinds,
+/// or none. It keeps the table and the device's control past the builder,
+/// and the call returns both.
+fn bound_to_a_released_driver(
+    outer: &BufferArena<TestPlatform>,
+    left: Option<Unwind>,
+) -> (crate::storage::CommandTable<'_, SimDisk>, SimControl) {
+    use crate::storage::owner_fixture::BUFFER;
+    use crate::storage::{CommandTable, DeviceRange, PoolKind, Quiesced};
+
+    let other = storage(8);
+    let mut kept = None;
+    scene(&PRINCIPALS, |scene| {
+        let buffers = scene.buffers.expect("the scene holds its owner's arena");
+        let second = buffers.device(&other);
+        let Ok((proof, driver)) = second.volume.release_driver() else {
+            panic!("an idle volume releases its driver");
+        };
+        assert_eq!(proof, Quiesced::AllReturned);
+        let mut table = CommandTable::new(driver, outer, 2, &mut EngineBudget::new(1 << 20))
+            .map_err(|(error, _)| error)
+            .expect("a table over the body's own arena");
+        let mut write = |block: u64| {
+            let buffer = outer.acquire(PoolKind::ReceiveWrite).expect("a buffer");
+            let range = DeviceRange::new(block * u64::from(BUFFER), BUFFER);
+            let submitted = table.submit_write(buffer, range.expect("a range of one buffer"));
+            let Ok(token) = submitted else {
+                panic!("the table accepts a write");
+            };
+            token
+        };
+        let (posted, _pending) = (write(0), write(1));
+        second.control.post(posted);
+        assert_eq!(
+            (second.control.pending(), second.control.outstanding()),
+            (1, 2),
+            "one write stands pending and the other's completion posted, unpicked"
+        );
+        second.control.unwind_next(left);
+        kept = Some((table, second.control.clone()));
+    });
+    kept.expect("the body kept its table and its control")
+}
+
+/// Asserts that a table bound to a released driver, whose body left the
+/// driver call `left` scripted to unwind, gets its stop proof from its
+/// first quiesce behind the builder, which has room in its output for every
+/// buffer: the quiesce does not unwind, it ends `Quiesced(DeviceStopped)`
+/// with both writes' buffers, and the arena releases whole. The script is
+/// single-use, so a quiesce that unwound there would leave the next one to
+/// pass: the first one's result is the one read.
+fn proves_the_stop_at_its_first_quiesce_past(left: Unwind) {
+    use crate::storage::{QuiesceProgress, Quiesced, Released, Terminal};
+
+    let outer = arena(4);
+    {
+        let (mut table, _control) = bound_to_a_released_driver(&outer, Some(left));
+        let mut out = Vec::with_capacity(4);
+        let first =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table.quiesce(&mut out)));
+        assert_eq!(
+            first.map_err(|_| "the quiesce unwound"),
+            Ok(QuiesceProgress::Quiesced(Quiesced::DeviceStopped)),
+            "{left:?}: the table's first quiesce behind the builder proves the device's stop"
+        );
+        assert!(
+            matches!(
+                out.as_slice(),
+                [Terminal::Quiesced { .. }, Terminal::Quiesced { .. }]
+            ),
+            "{left:?}: both writes' buffers came back with the stop: {out:?}"
+        );
+    }
+    assert_eq!(outer.release().map_err(|_| ()), Ok(Released::Complete));
+}
+
+/// A table bound to a released driver proves the stop at its first quiesce
+/// behind the builder also where its body left the driver's next pick
+/// scripted to unwind: the builder's end disarms the script with the
+/// commands it drops. The table's quiesce picks ahead of its stop request,
+/// so a pick left scripted would unwind the quiesce with no stop proof and
+/// no buffer.
+#[test]
+fn a_table_bound_to_a_released_driver_proves_the_stop_past_a_pick_left_scripted_to_unwind() {
+    proves_the_stop_at_its_first_quiesce_past(Unwind::Pick);
+}
+
+/// A table bound to a released driver proves the stop at its first quiesce
+/// behind the builder also where its body left the driver's next loss
+/// query scripted to unwind: the builder's end disarms the script. The
+/// table's quiesce asks the driver for its loss behind its pick and ahead
+/// of its stop request, so a query left scripted would unwind the quiesce
+/// with no stop proof and no buffer.
+#[test]
+fn a_table_bound_to_a_released_driver_proves_the_stop_past_a_loss_query_left_scripted_to_unwind() {
+    proves_the_stop_at_its_first_quiesce_past(Unwind::LossQuery);
+}
+
+/// A control that a body keeps past its builder still scripts a driver-call
+/// unwind. The builder's end disarms what its body left scripted and
+/// disables nothing: behind it the kept control scripts the driver's next
+/// pick, or its next loss query, to unwind, and the table's quiesce unwinds
+/// at that call with no buffer delivered. The script is then spent, and the
+/// quiesce behind it proves the stop with both writes' buffers.
+#[test]
+fn a_control_kept_past_its_builder_still_scripts_a_driver_call_unwind() {
+    use crate::storage::{QuiesceProgress, Quiesced, Released};
+
+    for late in [Unwind::Pick, Unwind::LossQuery] {
+        let outer = arena(4);
+        {
+            let (mut table, control) = bound_to_a_released_driver(&outer, None);
+            control.unwind_next(Some(late));
+            let mut out = Vec::with_capacity(4);
+            let unwound =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table.quiesce(&mut out)));
+            let payload = unwound.err();
+            assert_eq!(
+                payload.as_ref().and_then(|payload| payload.downcast_ref()),
+                Some(&"the driver unwound"),
+                "{late:?}: the quiesce unwinds at the driver call the kept control scripted"
+            );
+            assert!(
+                out.is_empty(),
+                "{late:?}: the unwound quiesce delivered nothing"
+            );
+            assert_eq!(
+                table.quiesce(&mut out),
+                QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+                "{late:?}: the script is spent, and the next quiesce proves the device's stop"
+            );
+            assert_eq!(out.len(), 2, "{late:?}: both writes' buffers came back");
+        }
+        assert_eq!(outer.release().map_err(|_| ()), Ok(Released::Complete));
+    }
+}
+
+/// At a two-unit join a fully received upload's one segment waits in a run, and the turn's flush ends the run unwritten: refused `Closed` behind a storage withdrawal, or failed by the device loss that the run's refused submit records.
+/// The PUT ERROR names the cause the flush saved, as a refused receive names it: `Closed` for the withdrawal and `OwnerUnavailable` for the loss.
+#[test]
+fn an_upload_whose_run_the_flush_ends_unwritten_answers_the_cause_the_flush_saved() {
+    for lost in [false, true] {
+        let storage =
+            crate::storage::owner_fixture::storage_joining(2 * crate::storage::IO_UNIT as u32);
+        scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+            let at = request(1, 1);
+            let object = payload(1000, 41);
+            let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+            let before = scene.owner.volume_report();
+            if lost {
+                scene.control.refuse_next(SubmitRefusal {
+                    reason: RefusalReason::DeviceGone,
+                    code: None,
+                });
+            } else {
+                let _ = scene.storage.withdraw();
+            }
+            let (header, body) = scene.fragment_from(1, at, serial, 7, &object, 0);
+            scene.inject_edited(1, &header, &body, |_| {});
+            scene.turns(4);
+            let report = scene.owner.volume_report();
+            assert_eq!(
+                (
+                    report.write_members - before.write_members,
+                    report.writes_submitted - before.writes_submitted,
+                    report.writes_refused - before.writes_refused
+                ),
+                (0, 0, u64::from(lost)),
+                "premise: the upload's segment joined a run that the flush ended unwritten, lost {lost}"
+            );
+            let errors: Vec<_> = (scene.replies(1).iter())
+                .filter(|reply| reply.request == at)
+                .filter_map(error)
+                .collect();
+            assert_eq!(
+                errors,
+                [if lost {
+                    Status::OwnerUnavailable
+                } else {
+                    Status::Closed
+                }],
+                "lost {lost}"
+            );
+        });
+    }
+}
+
+/// At `put.commands` 1 and a join of the segment's size, a caller offers a local fill's next segment before every poll, and each segment it stages opens a run that reserves the next turn's one command. A remote PUT whose fragment arrives meanwhile is a peer below its share that finds no command, so the owner refuses the local fill `TableFull` until the PUT took one: the PUT's write command is counted within two turns of its fragment, while the local fill still has segments to stage.
+#[test]
+fn a_remote_put_takes_its_command_within_two_turns_beside_a_local_fill_that_stages_a_run_every_poll()
+ {
+    let unit = crate::storage::IO_UNIT as u32;
+    assert_eq!(
+        crate::storage::volume_fixture::BUFFER,
+        4 * unit,
+        "premise: a segment of four units"
+    );
+    let storage = crate::storage::owner_fixture::storage_joining(4 * unit);
+    let config = OwnerConfig {
+        put: PutConfig {
+            commands: 1,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let object = payload(1000, 41);
+        let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+        let body = payload(44_000, 43);
+        let mut local = crate::storage::owner_fixture::reserve_at(
+            scene.storage,
+            &key(5),
+            crate::storage::CacheVersion(4),
+            0,
+            body.len(),
+        )
+        .unwrap();
+        let (mut taken, mut refused) = (0, 0);
+        // One command a call: each admitted call stages at most one segment, which fills a run of its own.
+        macro_rules! offer {
+            () => {{
+                let mut one = WorkBudget::with_io(0, 1, usize::MAX);
+                match (scene.owner).receive_fill(&mut local, &body[taken..], &mut one) {
+                    Ok(count) => taken += count,
+                    Err(crate::storage::ReceiveError::TableFull) => refused += 1,
+                    Err(crate::storage::ReceiveError::Budget(_)) => {}
+                    Err(error) => panic!("the local fill: {error:?}"),
+                }
+            }};
+        }
+        let before = scene.owner.put_report().write_commands;
+        let (header, fragment) = scene.fragment_from(1, at, serial, 7, &object, 0);
+        scene.inject_edited(1, &header, &fragment, |_| {});
+        let mut served = None;
+        for turn in 1..=6u32 {
+            offer!();
+            scene.turns(1);
+            if served.is_none() && scene.owner.put_report().write_commands > before {
+                served = Some((turn, scene.owner.fill_progress(&local)));
+            }
+        }
+        let (turn, staged) = served.expect("the PUT took its command");
+        assert!(
+            turn <= 2,
+            "the PUT's command is counted in the turn behind the one its fragment arrives in: turn {turn}, the local fill {staged:?}, refused {refused}"
+        );
+        assert!(
+            staged.submitted_units > 0 && staged.submitted_units < staged.len_units,
+            "premise: the local fill staged a run ahead of the PUT and has segments left to stage: {staged:?}"
+        );
+        assert!(
+            refused > 0,
+            "the owner held the local fill back while the PUT waited"
+        );
+        scene.turns(20);
+        let errors: Vec<_> = (scene.replies(1).iter())
+            .filter(|reply| reply.request == at)
+            .filter_map(error)
+            .collect();
+        assert_eq!(errors, [], "the upload meets no error");
+        assert!(scene.visible(7), "the PUT's object publishes");
+        local.abort();
     });
 }

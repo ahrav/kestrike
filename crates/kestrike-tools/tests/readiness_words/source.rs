@@ -1,0 +1,99 @@
+//! The source reader returns the code of a Rust file. It takes the file's tokens from the lexer
+//! crate of the compiler and blanks each comment, a leading byte order mark and a shebang line.
+
+use std::ops::Range;
+
+use kestrike_tools::text::{LONE_RETURN, lone_return};
+use ra_ap_rustc_lexer::{self as lexer, FrontmatterAllowed, LiteralKind, TokenKind};
+
+use super::cuts::Reading;
+
+/// `code` reads each `\r\n` of `text` as `\n` and returns the text with one blank in place of
+/// each character of each comment, of a leading byte order mark and of a shebang line, and with
+/// each line feed kept. A literal's token includes its suffix. The lexer gives `#"` and `##` as
+/// one prefix token; the reader takes its `#` alone and reads on behind it, as the compiler
+/// splits that token. The mask veils each string and character literal from behind its opening
+/// quote, or behind the `r` of a raw string, through its closing quote and hashes.
+///
+/// # Errors
+///
+/// `code` reports the 1-based line number of a carriage return with no line feed behind it, or
+/// the opening line of an unterminated block comment, string literal or character literal. A
+/// line comment extends across a lone carriage return to the next line feed, and the line cuts
+/// end a line at a line feed alone.
+pub(super) fn code(text: &str) -> Result<Reading, String> {
+    if let Some(line) = lone_return(text) {
+        return Err(format!("line {line} holds {LONE_RETURN}"));
+    }
+    let text = text.replace("\r\n", "\n");
+    let mark = if text.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let start = mark + lexer::strip_shebang(&text[mark..]).unwrap_or(0);
+    let mut code = String::with_capacity(text.len());
+    blank(&mut code, &text[..start]);
+    let mut veils: Vec<Range<usize>> = Vec::new();
+    let mut at = start;
+    while let Some(token) = lexer::tokenize(&text[at..], FrontmatterAllowed::No).next() {
+        let span = &text[at..at + token.len as usize];
+        let unclosed = |what: &str| {
+            format!(
+                "line {} opens {what} that never closes",
+                text[..at].matches('\n').count() + 1
+            )
+        };
+        match token.kind {
+            TokenKind::LineComment { .. }
+            | TokenKind::BlockComment {
+                terminated: true, ..
+            } => blank(&mut code, span),
+            TokenKind::BlockComment {
+                terminated: false, ..
+            } => return Err(unclosed("a block comment")),
+            TokenKind::GuardedStrPrefix => {
+                code.push('#');
+                at += 1;
+                continue;
+            }
+            TokenKind::Literal { kind, suffix_start } => {
+                match closed(kind) {
+                    Some(true) => {
+                        // A quoted literal opens with `b` or `c`, then `r` or its quote.
+                        let open = span.find(['"', '\'', 'r']).unwrap_or_default();
+                        veils.push(code.len() + open + 1..code.len() + suffix_start as usize);
+                    }
+                    Some(false) => return Err(unclosed("a literal")),
+                    None => {}
+                }
+                code.push_str(span);
+            }
+            _ => code.push_str(span),
+        }
+        at += span.len();
+    }
+    Ok(Reading::veiled(code, &veils))
+}
+
+fn blank(code: &mut String, span: &str) {
+    code.extend(
+        span.chars()
+            .map(|each| if each == '\n' { '\n' } else { ' ' }),
+    );
+}
+
+/// `closed` is `None` for a number, and for a string or character literal whether it closes.
+fn closed(kind: LiteralKind) -> Option<bool> {
+    match kind {
+        LiteralKind::Int { .. } | LiteralKind::Float { .. } => None,
+        LiteralKind::Char { terminated }
+        | LiteralKind::Byte { terminated }
+        | LiteralKind::Str { terminated }
+        | LiteralKind::ByteStr { terminated }
+        | LiteralKind::CStr { terminated } => Some(terminated),
+        LiteralKind::RawStr { n_hashes }
+        | LiteralKind::RawByteStr { n_hashes }
+        | LiteralKind::RawCStr { n_hashes } => Some(n_hashes.is_some()),
+    }
+}

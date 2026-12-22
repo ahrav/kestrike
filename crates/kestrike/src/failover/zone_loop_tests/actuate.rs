@@ -284,6 +284,16 @@ impl Provider for Calls<'_> {
         }
         Provider::settle(self.world, token, layout)
     }
+
+    fn read_volume(
+        &mut self,
+        volume: VolumeId,
+    ) -> Result<crate::failover::loss::ListedLayout, Unlisted> {
+        if self.faults.borrow().dead {
+            return Err(Unlisted);
+        }
+        Provider::read_volume(self.world, volume)
+    }
 }
 
 impl RequestSink for Calls<'_> {
@@ -323,8 +333,7 @@ impl Attacher for Calls<'_> {
                 DetachReply::Unknown
             }
             Some(_) => {
-                self.world
-                    .check_dropped(witness.volume(), witness.instance());
+                self.world.check_detach(witness);
                 DetachReply::Unknown
             }
         }
@@ -2627,10 +2636,33 @@ pub(super) fn plant_volume(cell: &Cell, number: u32, change: impl FnOnce(&mut Vo
 
 /// Stores `volume`'s record with `change` applied, by a store write that asks no successor rule.
 pub(super) fn plant_record(cell: &Cell, volume: VolumeId, change: impl FnOnce(&mut VolumeRecord)) {
+    plant_stored(cell.store(), volume, change);
+}
+
+pub(super) fn plant_stored(
+    store: &Shared,
+    volume: VolumeId,
+    change: impl FnOnce(&mut VolumeRecord),
+) {
     let key = Key::Volume(volume);
-    let mut store = cell.store().clone();
+    let mut store = store.clone();
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut planted: VolumeRecord = stored(&store, key);
+    change(&mut planted);
+    let write = Write::Exact {
+        expect: item.version,
+        value: planted.encoded(&key).unwrap(),
+    };
+    let written = store.write(&key, &write);
+    assert!(matches!(written, Written::Committed(_)), "{written:?}");
+}
+
+/// Stores shard `number`'s record with `change` applied, by a store write that asks no successor rule.
+pub(super) fn plant_shard(cell: &Cell, number: u32, change: impl FnOnce(&mut ShardRecord)) {
+    let key = Key::Shard(shard(number));
+    let mut store = cell.store().clone();
+    let item = store.0.borrow().current(&key).cloned().unwrap();
+    let mut planted = cell.shard(number);
     change(&mut planted);
     let write = Write::Exact {
         expect: item.version,

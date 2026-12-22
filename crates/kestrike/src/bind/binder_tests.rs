@@ -15,7 +15,8 @@ use super::binder::{
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
-    RELEASE, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo, neighbor_entry,
+    RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo, neighbor_entry,
+    release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -190,8 +191,286 @@ fn bind_moves_only_the_volume_s_controller_and_records_it() {
     // A second bind refuses while the first is recorded.
     assert!(matches!(
         bind_volume(&binder, VOLUME, ALLOWLISTED),
-        Err(BindError::AlreadyBound)
+        Err(BindError::AlreadyBound { .. })
     ));
+}
+
+/// A volume ID that the fixture's host lists no controller for.
+const UNLISTED: &str = "vol-0fedcba9876543210";
+
+/// Sets the modification time of the entry at `path`, a file, a directory or
+/// a FIFO, to a fixed past instant: a write of the entry in place would move
+/// its modification time off that instant.
+fn aged(path: &Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, SystemTime};
+    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    // An open for reading that does not wait returns at once for a FIFO with no writer.
+    let opened = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .unwrap();
+    opened.set_modified(past).unwrap();
+}
+
+/// What stands at `path`, following no link there: the entry's inode, its
+/// type and mode, its modification time and, for a regular file, its bytes.
+fn standing(path: &Path) -> (u64, u32, std::time::SystemTime, Option<Vec<u8>>) {
+    use std::os::unix::fs::MetadataExt;
+    let entry = fs::symlink_metadata(path).unwrap();
+    let bytes = entry.is_file().then(|| fs::read(path).unwrap());
+    (entry.ino(), entry.mode(), entry.modified().unwrap(), bytes)
+}
+
+/// A bind of a state directory that holds a mappings record refuses with
+/// `AlreadyBound`, and the refusal says what it shows: the state directory
+/// as the binder was given it, the volume the refused request named, and
+/// that the bind was not performed. The second binder names the state
+/// directory through a link, and its requests name the recorded volume,
+/// then a volume the host does not list, then the ENI alone: the text holds
+/// the link's path and what each request named, and nothing of the record.
+/// Each refusal leaves the record's file, its modification time and its
+/// bytes as they stood, and writes no driver file.
+#[test]
+fn a_bind_over_a_record_names_the_directory_and_the_requested_volume_and_leaves_the_record() {
+    let fixture = Fixture::new(4096);
+    bind_volume(&new_binder(&fixture), VOLUME, ALLOWLISTED).unwrap();
+    let record = mappings_path(&fixture.state_dir());
+    aged(&record);
+    let written = standing(&record);
+    assert!(
+        written.3.is_some(),
+        "premise: the bind wrote a regular file"
+    );
+    let alias = fixture.root.join("run-alias");
+    symlink(fixture.state_dir(), &alias).unwrap();
+    let second = Binder {
+        state_dir: alias.clone(),
+        ..new_binder(&fixture)
+    };
+    for requested in [Some(VOLUME), Some(UNLISTED), None] {
+        let refusal = match requested {
+            Some(volume) => bind_volume(&second, volume, ALLOWLISTED),
+            None => bind_eni(&second, None, &FakeMetadata::new()),
+        }
+        .unwrap_err();
+        let of_volume = requested.map_or(String::new(), |volume| format!(" of volume {volume:?}"));
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "AlreadyBound: a mappings record exists in {alias:?}; the requested bind{of_volume} \
+                 was not performed"
+            )
+        );
+        assert!(
+            matches!(
+                &refusal,
+                BindError::AlreadyBound { state_dir, requested_volume }
+                    if *state_dir == alias && requested_volume.as_deref() == requested
+            ),
+            "{refusal:?}"
+        );
+        assert_eq!(
+            standing(&record),
+            written,
+            "{requested:?}: the record's file, its modification time and its bytes"
+        );
+        assert!(
+            untouched(&second),
+            "{requested:?}: the refusal writes no driver file"
+        );
+    }
+}
+
+/// The refusal looks the record's name up and makes no check of the
+/// request, and the entry's content does not decide it: over an entry at
+/// that name that no reader takes as a record, it refuses a request of a
+/// volume the host does not list, ahead of that volume's resolution, and a
+/// request that names no device, ahead of the request's own check, as it
+/// refuses a request of an ENI alone whose peer list that check refuses.
+/// The entry stands as it stood: its inode, its mode, its modification
+/// time, set to a past instant ahead of the binds, and its bytes. The case
+/// does not watch the entry for a read.
+#[test]
+fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_bound() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let record = mappings_path(&fixture.state_dir());
+    fs::write(&record, "no record\n").unwrap();
+    aged(&record);
+    let planted = standing(&record);
+    let manifest = Fixture::manifest_of(&binder.host);
+    for (device, requested, of_volume) in [
+        (
+            Some(DeviceRequest::ebs(UNLISTED)),
+            Some(UNLISTED),
+            format!(" of volume {UNLISTED:?}"),
+        ),
+        (None, None, String::new()),
+    ] {
+        let request = BindRequest {
+            device,
+            eni: None,
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: &[],
+        };
+        let refusal = binder.bind(&request).unwrap_err();
+        // The variant and its two fields, ahead of the text: another refusal that printed the same
+        // words would not pass.
+        assert!(
+            matches!(
+                &refusal,
+                BindError::AlreadyBound { state_dir, requested_volume }
+                    if *state_dir == fixture.state_dir()
+                        && requested_volume.as_deref() == requested
+            ),
+            "{refusal:?}"
+        );
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "AlreadyBound: a mappings record exists in {:?}; the requested bind{of_volume} \
+                 was not performed",
+                fixture.state_dir()
+            )
+        );
+    }
+    // A request of an ENI alone whose peer list the request's own check refuses, empty or one longer
+    // than the key ring counts: the refusal by the entry comes first for it as well, and names no
+    // volume.
+    let metadata = FakeMetadata::new();
+    let crowded: Vec<Ipv4Addr> = (0..=u16::MAX as u32)
+        .map(|at| Ipv4Addr::from(0x0a00_0000 + at))
+        .collect();
+    for peers in [&[][..], &crowded[..]] {
+        let request = BindRequest {
+            device: None,
+            eni: Some(EniRequest {
+                id: ENI,
+                peers,
+                metadata: &metadata,
+            }),
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: &[],
+        };
+        let refusal = binder.bind(&request).unwrap_err();
+        assert!(
+            matches!(
+                &refusal,
+                BindError::AlreadyBound { state_dir, requested_volume: None }
+                    if *state_dir == fixture.state_dir()
+            ),
+            "a peer list of {}: {refusal:?}",
+            peers.len()
+        );
+    }
+    assert_eq!(
+        standing(&record),
+        planted,
+        "the entry's file, its modification time and its bytes"
+    );
+    assert_eq!(fs::read(&record).unwrap(), b"no record\n");
+    assert!(untouched(&binder));
+}
+
+/// The entry's type does not decide the refusal either, where it is no
+/// symbolic link: over a directory and over a FIFO at the record's name, a
+/// bind of a volume the host does not list refuses as `AlreadyBound`,
+/// ahead of that volume's resolution, with the state directory and that
+/// volume. Each entry stands as it stood, by its inode, its type and mode
+/// and its modification time, and no driver file is written. No writer
+/// holds the FIFO, so a bind that opened the entry to read it would wait at
+/// that open: each bind runs on a thread of its own, and the case fails
+/// where the refusal has not come within a minute. Ahead of that failure
+/// the case opens both ends of the FIFO, so that a bind which waits there
+/// returns and ends its fixture, which the cases beside this one wait for.
+/// A fixture's end removes its scratch tree, so the bind's thread sends its
+/// fixture back with its answer, and the tree stands until the entry has
+/// been read again.
+#[test]
+fn a_bind_over_a_directory_or_a_fifo_at_the_record_s_name_refuses_as_already_bound() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+    let limit = Duration::from_secs(60);
+    for fifo in [false, true] {
+        let fixture = Fixture::new(4096);
+        let state_dir = fixture.state_dir();
+        let record = mappings_path(&state_dir);
+        if fifo {
+            make_fifo(&record);
+        } else {
+            fs::create_dir(&record).unwrap();
+        }
+        aged(&record);
+        let planted = standing(&record);
+        let (sent, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            let binder = new_binder(&fixture);
+            let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED);
+            let _ = sent.send((refusal, untouched(&binder), fixture));
+        });
+        let (refusal, unwritten, _fixture) = match received.recv_timeout(limit) {
+            Ok(answered) => answered,
+            Err(RecvTimeoutError::Timeout) => {
+                let _reader = release(&record);
+                let writer = fs::File::options()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&record);
+                drop(writer);
+                let _ = received.recv_timeout(Duration::from_secs(10));
+                panic!("a FIFO: {fifo}: the bind did not return within {limit:?}")
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("a FIFO: {fifo}: the bind's thread ended with no answer")
+            }
+        };
+        assert!(
+            matches!(
+                &refusal,
+                Err(BindError::AlreadyBound { state_dir: named, requested_volume })
+                    if *named == state_dir && requested_volume.as_deref() == Some(UNLISTED)
+            ),
+            "a FIFO: {fifo}: {refusal:?}"
+        );
+        assert_eq!(standing(&record), planted, "a FIFO: {fifo}");
+        assert!(
+            unwritten,
+            "a FIFO: {fifo}: the refusal writes no driver file"
+        );
+    }
+}
+
+/// The lock's refusal comes ahead of the refusal by a standing entry: while
+/// another holder has the state directory's lock, a bind over an entry at
+/// the record's name refuses with the lock's `WouldBlock`, and not with
+/// `AlreadyBound`. Once the holder lets go, the same bind refuses by the
+/// entry, which stands as it stood. The case holds which refusal a caller
+/// gets; it does not show when the lookup of the name ran.
+#[test]
+fn a_bind_beside_a_held_owner_lock_refuses_by_the_lock_ahead_of_a_standing_record() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let record = mappings_path(&fixture.state_dir());
+    fs::write(&record, "no record\n").unwrap();
+    let held = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();
+    assert!(
+        matches!(&refusal, BindError::Lock(error) if error.kind() == io::ErrorKind::WouldBlock),
+        "{refusal:?}"
+    );
+    drop(held);
+    let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();
+    assert!(
+        matches!(&refusal, BindError::AlreadyBound { .. }),
+        "{refusal:?}"
+    );
+    assert_eq!(fs::read(&record).unwrap(), b"no record\n");
+    assert!(untouched(&binder));
 }
 
 #[test]
@@ -266,15 +545,24 @@ fn every_failed_bind_step_restores_the_kernel_driver_and_reports_the_state() {
 
 #[test]
 fn a_refusal_by_the_second_check_makes_no_driver_write() {
+    use super::record_step::{RecordStep, SCRIPT, Script};
     let fixture = Fixture::new(4096);
-    // Writing the record first removes `mappings.tmp`, so a swap table
-    // linked there reads for the first check and is gone for the second.
-    let staged = fixture.state_dir().join("mappings.tmp");
-    fs::copy(fixture.host.proc.join("swaps"), &staged).unwrap();
-    fs::remove_file(fixture.host.proc.join("swaps")).unwrap();
-    symlink(&staged, fixture.host.proc.join("swaps")).unwrap();
+    // `RecordStep::Link` falls between the first and second swap-table checks.
+    let swaps = fixture.host.proc.join("swaps");
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Link {
+                fs::remove_file(&swaps).unwrap();
+            }
+        }),
+    }));
     let binder = new_binder(&fixture);
     let refused = bind_volume(&binder, VOLUME, ALLOWLISTED);
+    let reached = SCRIPT.take().unwrap().reached;
+    let links = reached.iter().filter(|(step, _)| *step == RecordStep::Link);
+    assert_eq!(links.count(), 1, "{reached:?}");
     assert!(
         matches!(
             refused,
@@ -965,6 +1253,9 @@ fn release_restores_the_eni_and_its_network_state() {
             "ip link set dev if6 mtu 9001",
             "ip link set dev if6 up",
             "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
+            ROUTE_READ[0],
+            ROUTE_READ[1],
+            ROUTE_READ[2],
             "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
         ]
     );
@@ -973,9 +1264,21 @@ fn release_restores_the_eni_and_its_network_state() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    // A second bind of the ENI alone refuses, and its text names no volume.
+    let refusal = bind_eni(&binder, None, &FakeMetadata::new()).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "AlreadyBound: a mappings record exists in {:?}; the requested bind was not performed",
+            fixture.state_dir()
+        )
+    );
     assert!(matches!(
-        bind_eni(&binder, None, &FakeMetadata::new()),
-        Err(BindError::AlreadyBound)
+        refusal,
+        BindError::AlreadyBound {
+            requested_volume: None,
+            ..
+        }
     ));
     fs::remove_dir_all(fixture.root.join("sys/class/net/ens6")).unwrap();
     binder.kernel.runs.borrow_mut().clear();
@@ -1709,15 +2012,23 @@ fn record_changed(state_dir: &Path) -> String {
     format!("RecordChanged {{ state_dir: {state_dir:?} }}")
 }
 
+/// The bind runbook, from the crate's directory.
+const RUNBOOK: &str = "../../docs/runbooks/failover/RB-bind-volume.md";
+
+/// The bind runbook's text with each run of whitespace as one space, so a
+/// quoted diagnostic matches across the runbook's line breaks.
+fn runbook_words() -> String {
+    let runbook = Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
+    let text = fs::read_to_string(&runbook)
+        .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The bind runbook's Deviation and rollback routes each quote the `kestrike-bind` diagnostic for
 /// `RecordChanged` once, using `<directory>` for `state_dir`.
 #[test]
 fn the_bind_runbook_routes_the_record_changed_refusal_as_the_tool_prints_it() {
-    let runbook = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/runbooks/failover/RB-bind-volume.md");
-    let text = fs::read_to_string(&runbook)
-        .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = runbook_words();
     let refusal = BindError::RecordChanged {
         state_dir: "<directory>".into(),
     };
@@ -1731,8 +2042,35 @@ fn the_bind_runbook_routes_the_record_changed_refusal_as_the_tool_prints_it() {
             .each_ref()
             .map(|route| words.matches(route.as_str()).count()),
         [1, 1],
-        "(the Deviation's route, the rollback's route) each quote {printed} once in {}",
-        runbook.display()
+        "(the Deviation's route, the rollback's route) each quote {printed} once in {RUNBOOK}"
+    );
+}
+
+/// The bind runbook's Deviation quotes the `kestrike-bind` diagnostic for `AlreadyBound` whole once,
+/// using `<directory>` for `state_dir` and `<volume>` for `requested_volume`, and quotes its start, up to
+/// the directory, once more where it speaks of a client that holds the lock.
+#[test]
+fn the_bind_runbook_routes_the_already_bound_refusal_as_the_tool_prints_it() {
+    let words = runbook_words();
+    let refusal = BindError::AlreadyBound {
+        state_dir: "<directory>".into(),
+        requested_volume: Some("<volume>".to_owned()),
+    };
+    let printed = format!("`kestrike-bind: {refusal}`");
+    let start = printed
+        .split_once(" \"<directory>\"")
+        .map(|(start, _)| start)
+        .expect("the diagnostic names the directory");
+    let routes = [
+        format!("{printed}: the state directory holds a mappings record"),
+        format!("refuses with a line that starts {start}`"),
+    ];
+    assert_eq!(
+        routes
+            .each_ref()
+            .map(|route| words.matches(route.as_str()).count()),
+        [1, 1],
+        "(the compare's route, the client's route) each quote {printed} or its start once in {RUNBOOK}"
     );
 }
 
@@ -3170,7 +3508,7 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
                 Err((
                     io::ErrorKind::PermissionDenied,
                     format!(
-                        "{} must be a root-owned directory only root can write",
+                        "{} must be root's or the owner's, writable by them alone, on a local file system type",
                         refused.display()
                     )
                 ))
@@ -3229,7 +3567,7 @@ fn a_preparation_refused_for_an_owner_that_reads_as_the_overflow_user_id_creates
                 Err((
                     io::ErrorKind::PermissionDenied,
                     format!(
-                        "{} must be a root-owned directory only root can write",
+                        "{} must be root's or the owner's, writable by them alone, on a local file system type",
                         refused.display()
                     )
                 )),
@@ -5629,7 +5967,8 @@ const LISTING_ALTNAMED: &str = "\
 /// when another device holds it as its name or an altname. With no holder,
 /// the case the batch resolves by index, the check passes; a device's own
 /// name, a VLAN's lower device and a word another device does not hold
-/// pass as well.
+/// pass as well. A line that opens with no index counts as holding the
+/// word, alone and beside the device's own line.
 #[test]
 fn an_index_word_counts_as_held_only_by_another_devices_name_or_altname() {
     assert!(!held_elsewhere(LISTING_NONE, "if2", 2));
@@ -5640,6 +5979,72 @@ fn an_index_word_counts_as_held_only_by_another_devices_name_or_altname() {
     assert!(held_elsewhere(LISTING_NONE, "d0.5", 2));
     assert!(held_elsewhere(LISTING_ALTNAMED, "x9", 2));
     assert!(held_elsewhere("garbage\n", "if2", 2));
+    // A line that opens with no index is refused beside the device's own line as well. The words
+    // behind a newline in a link's alias print as such a line, and the altnames of the alias's device
+    // then stand on it: here `d1` holds the alias `x`, a newline and `y`, and the altname `if2`.
+    assert!(held_elsewhere(
+        &format!("{LISTING_NONE}garbage\n"),
+        "if2",
+        2
+    ));
+    let aliased = LISTING_NONE.replace(
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\n",
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    alias x\ny\\    altname if2\n",
+    );
+    assert_ne!(aliased, LISTING_NONE, "premise: the alias stands on d1");
+    assert!(held_elsewhere(&aliased, "if2", 2));
+}
+
+/// The index word counts only on a listing that leads exactly one line
+/// with the device's index. An empty listing, and one that lists no device
+/// there, show no device to name; a second line led by the index is what a
+/// newline in a link's alias prints, and the altnames of the alias's device
+/// then stand on that line: here `d1` holds the alias `x`, a newline and
+/// `2: y`, and the altname `if2`, which the line led by 2 would hide.
+#[test]
+fn an_index_word_counts_only_on_a_listing_with_one_line_led_by_the_index() {
+    let aliased = LISTING_NONE.replace(
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\n",
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    alias x\n2: y\\    altname if2\n",
+    );
+    assert_ne!(aliased, LISTING_NONE, "premise: the alias stands on d1");
+    assert!(!held_elsewhere(LISTING_NONE, "if2", 2), "the control");
+    assert!(held_elsewhere(&aliased, "if2", 2));
+    assert!(held_elsewhere("", "if2", 2));
+    assert!(held_elsewhere(LISTING_NONE, "if9", 9));
+    assert!(held_elsewhere(
+        &LISTING_NONE.replace("3: d1:", "2: d1:"),
+        "if2",
+        2
+    ));
+    // The words `altname if2` inside a link's alias name no altname: `ip` prints an altname behind
+    // the backslash that ends a line of the link's listing.
+    let described = LISTING_ALTNAMED.replace(
+        "\\    altname x9\\    altname if2",
+        "\\    alias backup altname if2",
+    );
+    assert_ne!(
+        described, LISTING_ALTNAMED,
+        "premise: the alias stands on d1"
+    );
+    assert!(!held_elsewhere(&described, "if2", 2));
+}
+
+/// A word of the listing ends at ASCII whitespace alone, as `ip` ends it:
+/// the kernel admits a device name that holds U+2003, and a VLAN on such a
+/// device prints its name and its lower device as one word. Here the VLAN
+/// at index 4 is named `if2` on a lower device named `d`, U+2003 and `0`,
+/// so it holds the index word of the device at index 2. A split at every
+/// Unicode space would end the word at `if2@d`, which closes with no colon
+/// and names no device.
+#[test]
+fn an_index_word_counts_as_held_by_a_vlan_whose_lower_device_s_name_holds_other_whitespace() {
+    let spaced = LISTING_NONE.replace("4: d0.5@d0:", "4: if2@d\u{2003}0:");
+    assert_ne!(spaced, LISTING_NONE, "premise: the VLAN is renamed");
+    assert!(!held_elsewhere(LISTING_NONE, "if2", 2), "the control");
+    assert!(held_elsewhere(&spaced, "if2", 2));
+    // The VLAN's own line holds the word for no other device.
+    assert!(!held_elsewhere(&spaced, "if2", 4));
 }
 
 /// The VFIO no-IOMMU parameter is read at the fixed sysfs path
@@ -5740,6 +6145,13 @@ fn a_bind_moves_a_device_only_under_a_record_its_reader_admits() {
 /// second address, `10.0.3.5/24`, then releases, and returns the commands
 /// each `ip` process of the release read, processes and commands in order.
 fn released_processes(routes: &str) -> Vec<Vec<String>> {
+    released_processes_beside(routes, "")
+}
+
+/// [`released_processes`] with `host` as the complete route listing the
+/// release's route read prints, where the bind's captures listed no route
+/// of another device.
+fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let mut outputs = binder.kernel.outputs.borrow_mut();
@@ -5752,6 +6164,10 @@ fn released_processes(routes: &str) -> Vec<Vec<String>> {
     outputs.insert(SHOW_ROUTE.into(), Some(routes.to_owned()));
     drop(outputs);
     bind_eni(&binder, None, &FakeMetadata::new()).expect("the bind");
+    if !host.is_empty() {
+        let mut outputs = binder.kernel.outputs.borrow_mut();
+        outputs.insert(ROUTE_READ[1].into(), Some(host.to_owned()));
+    }
     binder.kernel.runs.borrow_mut().clear();
     binder.kernel.processes.borrow_mut().clear();
     binder.release(&[]).expect("the release");
@@ -5767,7 +6183,8 @@ fn released_processes(routes: &str) -> Vec<Vec<String>> {
 
 /// The first route command, among the commands each `ip` process read, whose
 /// protocol, scope, realm or type of service `ip` writes as another value
-/// than the word names.
+/// than the word names. A route command is a `route replace` or a
+/// `route append`: `ip` reads both through one parser and one state.
 ///
 /// One `ip` process keeps, for each of those four attributes, the last name
 /// it resolved and one result slot. A name equal to the kept name returns
@@ -5776,20 +6193,34 @@ fn released_processes(routes: &str) -> Vec<Vec<String>> {
 /// again returns the number, until another name of that attribute is
 /// resolved. The state lasts for the process: every command of one
 /// `ip -batch` shares it. `ip` reads a word as a number when it is decimal,
-/// or hexadecimal after `0x`.
+/// or hexadecimal after `0x`, and a type of service that no name matches
+/// in base 16 whatever opens it, so `c` and `a0` are numbers there. It
+/// reads a realm's word as a pair at its first `/` and resolves each side
+/// in turn, and resolves the word of every other attribute whole.
 fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
-    let numbered = |word: &str| {
+    /// The slots of the realm and of the type of service among the four
+    /// attributes.
+    const REALM: usize = 2;
+    const TOS: usize = 3;
+    let numbered = |slot: usize, word: &str| {
+        let hexadecimal = |digits: &str| u32::from_str_radix(digits, 16).is_ok();
         word.strip_prefix("0x").map_or_else(
-            || word.parse::<u32>().is_ok(),
-            |digits| u32::from_str_radix(digits, 16).is_ok(),
+            || word.parse::<u32>().is_ok() || (slot == TOS && hexadecimal(word)),
+            hexadecimal,
         )
+    };
+    // A type of service of hexadecimal digits that opens with a letter is a number where the host's
+    // table holds no such name and a name where it holds one, as `AF11` and `EF` are in the stock table.
+    let named = |slot: usize, word: &str| {
+        !numbered(slot, word)
+            || (slot == TOS && word.starts_with(|c: char| c.is_ascii_alphabetic()))
     };
     processes.iter().find_map(|commands| {
         // Per attribute: the kept name, and whether a number was read since it was resolved.
         let mut kept: [Option<(&str, bool)>; 4] = [None; 4];
         commands.iter().find(|command| {
             let words: Vec<&str> = command.split(' ').collect();
-            let ["ip", "route", "replace", _, rest @ ..] = &words[..] else {
+            let ["ip", "route", "replace" | "append", _, rest @ ..] = &words[..] else {
                 return false;
             };
             let mut misread = false;
@@ -5809,12 +6240,13 @@ fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
                 else {
                     continue;
                 };
-                // A realm word may hold a source and a destination realm, each resolved in turn.
-                for word in text.split('/') {
+                // A realm word may hold a source and a destination realm, each resolved in turn; a
+                // word of another attribute is one name or number, whatever it holds.
+                for word in text.splitn(if slot == REALM { 2 } else { 1 }, '/') {
                     match &mut kept[slot] {
-                        Some((_, stale)) if numbered(word) => *stale = true,
                         Some((name, stale)) if *name == word => misread |= *stale,
-                        _ if numbered(word) => {}
+                        Some((_, stale)) if numbered(slot, word) => *stale = true,
+                        _ if !named(slot, word) => {}
                         entry => *entry = Some((word, false)),
                     }
                 }
@@ -5864,6 +6296,103 @@ fn a_named_protocol_replayed_after_a_numbered_one_keeps_its_own_number() {
     );
 }
 
+/// The same hazard through an appended route. Another device holds a route
+/// under the key of the numbered route at the release, so that route is
+/// appended, between the replaces of the two prefix routes. `ip` reads an
+/// append's words through the state a replace's leave, so the second
+/// `proto kernel` still starts a process of its own.
+#[test]
+fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_own_number() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    let processes = released_processes_beside(
+        &format!("{first}\n10.0.2.0/24 proto 250 scope link\n{second}\n"),
+        "10.0.2.0/24 dev ens7 proto static scope link \n\
+         local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n",
+    );
+    let written: Vec<Vec<&String>> = processes
+        .iter()
+        .map(|commands| {
+            let routes = commands.iter().filter(|command| {
+                command.starts_with("ip route replace ") || command.starts_with("ip route append ")
+            });
+            routes.collect::<Vec<_>>()
+        })
+        .filter(|routes| !routes.is_empty())
+        .collect();
+    assert_eq!(
+        written,
+        [
+            vec![
+                "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
+                "ip route append 10.0.2.0/24 proto 250 scope link dev if6",
+            ],
+            vec!["ip route replace 10.0.3.0/24 proto kernel scope link src 10.0.3.5 dev if6"],
+        ],
+        "the route commands of each process that ran one"
+    );
+    let misread = first_misread_name(&processes);
+    assert!(
+        misread.is_none(),
+        "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+    );
+}
+
+/// The same hazard through a type of service that is hexadecimal digits
+/// alone. `ip` reads `c` in base 16 where the host's table holds no such
+/// name, so between two routes at `tos bulk` it leaves the number 12 behind
+/// the kept name, and the second `bulk` starts a process of its own.
+#[test]
+fn a_named_type_of_service_replayed_after_a_bare_hexadecimal_one_keeps_its_own_number() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    let processes = released_processes(&format!(
+        "{first}\n10.0.2.0/24 tos bulk scope link\n10.0.4.0/24 tos c scope link\n\
+         10.0.5.0/24 tos bulk scope link\n{second}\n"
+    ));
+    let split = processes.iter().any(|commands| {
+        (commands.first()).is_some_and(|command| command.contains("10.0.5.0/24 tos bulk"))
+    });
+    assert!(
+        split,
+        "the second `tos bulk` opens a process: {processes:#?}"
+    );
+    let misread = first_misread_name(&processes);
+    assert!(
+        misread.is_none(),
+        "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+    );
+}
+
+/// A type of service is one whole word to `ip`, which takes a realm's word
+/// alone apart at `/`. On a host whose table names a type of service
+/// `0x0c/0x0c`, a route under that name, a route at the number `0x0c` and
+/// a third under the name again are a name, a number and the name read
+/// again, and one `ip` process would write the third at the number 12. So
+/// the third opens a process of its own, as the second `bulk` does behind
+/// `0x0c` in the control.
+#[test]
+fn a_type_of_service_named_with_a_slash_replayed_after_a_number_keeps_its_own_number() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    for name in ["0x0c/0x0c", "bulk"] {
+        let processes = released_processes(&format!(
+            "{first}\n10.0.2.0/24 tos {name} scope link\n10.0.4.0/24 tos 0x0c scope link\n\
+             10.0.5.0/24 tos {name} scope link\n{second}\n"
+        ));
+        let again = format!("ip route replace 10.0.5.0/24 tos {name} scope link dev if6");
+        let opened: Vec<&String> = (processes.iter())
+            .filter_map(|commands| commands.first())
+            .collect();
+        assert!(
+            opened.contains(&&again),
+            "the second `tos {name}` opens a process: {processes:#?}"
+        );
+        let misread = first_misread_name(&processes);
+        assert!(
+            misread.is_none(),
+            "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+        );
+    }
+}
+
 /// The same hazard through the scope: a link route at a scope number the
 /// host does not name, listed between two `scope link` routes, makes one
 /// `ip` process write the later prefix route at that number. The kernel then
@@ -5882,9 +6411,11 @@ fn a_named_scope_replayed_after_a_numbered_one_keeps_its_own_number() {
     );
 }
 
-/// A state in which no name follows a number of its attribute replays
-/// through one batch after the link listing: names alone, and numbers
-/// listed after every name.
+/// A state in which no name follows a number of its attribute replays its
+/// routes through one batch: names alone, and numbers listed after every
+/// name. The restore is then four `ip` processes: the link listing, the
+/// batch of the MTU, the link state and the addresses, the route read, and
+/// the batch of the routes.
 #[test]
 fn routes_without_a_name_after_a_number_replay_through_one_batch() {
     let [first, second] = TWO_PREFIX_ROUTES;
@@ -5896,16 +6427,24 @@ fn routes_without_a_name_after_a_number_replay_through_one_batch() {
     ] {
         let processes = released_processes(&routes);
         assert_eq!(first_misread_name(&processes), None, "{processes:#?}");
-        let [listing, replay] = &processes[..] else {
-            panic!("the link listing and one batch: {processes:#?}");
+        let [listing, state, read, replay] = &processes[..] else {
+            panic!(
+                "the link listing, the batch ahead of the route read, the read and one batch of routes: \
+                 {processes:#?}"
+            );
         };
         assert_eq!(listing[..], ["ip -o link show"]);
-        assert_eq!(
-            replay
+        assert_eq!(read[..], ROUTE_READ);
+        let routed = |batch: &[String]| {
+            batch
                 .iter()
                 .filter(|command| command.starts_with("ip route replace "))
-                .count(),
-            routes.lines().count()
+                .count()
+        };
+        assert_eq!(
+            (routed(state), routed(replay), replay.len()),
+            (0, routes.lines().count(), routes.lines().count()),
+            "(route commands ahead of the read, route commands behind it, commands behind it): {processes:#?}"
         );
     }
 }
@@ -5926,6 +6465,21 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
         again.clone(),
     ]];
     assert_eq!(first_misread_name(&one_process), Some(&one_process[0][2]));
+    let appended = [vec![
+        kernel.clone(),
+        run("ip route append 10.0.2.0/24 proto 250 scope link dev if6"),
+        again.clone(),
+    ]];
+    assert_eq!(first_misread_name(&appended), Some(&appended[0][2]));
+    let appended_again = [vec![
+        kernel.clone(),
+        numbered_protocol.clone(),
+        run("ip route append 10.0.3.0/24 proto kernel scope link dev if6"),
+    ]];
+    assert_eq!(
+        first_misread_name(&appended_again),
+        Some(&appended_again[0][2])
+    );
     let apart = [
         vec![kernel.clone()],
         vec![numbered_protocol.clone()],
@@ -5951,6 +6505,8 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
         ("scope link", "scope 100"),
         ("tos AF11 scope link", "tos 0x10 scope link"),
         ("dsfield AF11 scope link", "tos 0x10 scope link"),
+        ("tos 0x0c/0x0c scope link", "tos 0x0c scope link"),
+        ("scope 7/7", "scope 7"),
         ("scope link realm red", "scope link realm 9"),
     ] {
         let named = format!("ip route replace 10.0.1.0/24 {first} dev if6");
@@ -6146,4 +6702,57 @@ fn release_refuses_a_guarded_eni_its_restore_finds_on_a_third_driver() {
         mappings_path(&fixture.state_dir()).exists(),
         "the record stays for a retry"
     );
+}
+
+#[test]
+fn a_release_reports_the_staging_entries_its_lock_kept_beside_its_result() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let staged = fixture.state_dir().join("authority.tmp");
+    fs::write(&staged, b"a cut authority record").unwrap();
+    let (released, kept) = binder.release_kept(&[]);
+    released.unwrap();
+    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        kept,
+        ["kept the staging entry \"authority.tmp\": bytes its record's proof refuses"]
+    );
+    assert_eq!(fs::read(&staged).unwrap(), b"a cut authority record");
+    assert!(!mappings_path(&fixture.state_dir()).exists());
+}
+
+#[test]
+fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() {
+    let fixture = Fixture::new(4096);
+    let staged = fixture.state_dir().join("mappings.tmp");
+    fs::write(&staged, b"format=4\ninstance=cut").unwrap();
+    let binder = new_binder(&fixture);
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = BindRequest {
+        device: Some(DeviceRequest::ebs(VOLUME)),
+        eni: None,
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let (bound, kept) = binder.bind_kept(&request);
+    let Err(BindError::Step {
+        step: "mappings",
+        error: Some(error),
+        ..
+    }) = &bound
+    else {
+        panic!("the bind refuses at its record: {bound:?}");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+    assert!(error.to_string().contains("\"mappings.tmp\""), "{error}");
+    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        kept,
+        ["kept the staging entry \"mappings.tmp\": bytes its record's proof refuses"]
+    );
+    assert_eq!(fs::read(&staged).unwrap(), b"format=4\ninstance=cut");
+    assert!(!mappings_path(&fixture.state_dir()).exists());
+    assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
 }

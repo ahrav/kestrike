@@ -5,7 +5,7 @@ mod fixture;
 mod role;
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use kestrike_tools::json::text_sorted;
@@ -607,6 +607,34 @@ fn the_plants_lane_hands_the_runner_a_copy_of_the_campaign_it_built_in_a_directo
     }
 }
 
+/// The real runner cannot start a campaign that its owner may not execute, so the handoff refuses
+/// one: a copy that drops the execute bit of the built campaign fails the lane.
+#[test]
+fn a_copy_of_the_campaign_without_its_execute_bit_fails_the_handoff() {
+    let copy = "  cp \"$CARGO_TARGET_DIR/debug/campaign\" \"$run/campaign\" \\\n";
+    let plain =
+        "  cp --no-preserve=mode \"$CARGO_TARGET_DIR/debug/campaign\" \"$run/campaign\" \\\n";
+    let f = Plants::with_swaps(&store(), &[(copy, plain)]);
+    let run = f.run(Some(&f.score(None)), Settings::default());
+    run.expect(1);
+    assert!(!f.lane.path("campaign-ran").exists());
+    assert_eq!(run.read("exit.txt"), "64\n");
+    let refusal = "handoff: the file gives its owner no execute permission";
+    let reported = run.read("runner-err.txt");
+    assert!(reported.contains(refusal), "{reported}");
+    let built = f
+        .lane
+        .dir()
+        .join(role::expected_cache())
+        .join("debug/campaign");
+    let mode = fs::metadata(&built).unwrap().permissions().mode();
+    assert_eq!(
+        mode & 0o777,
+        0o755,
+        "the fixture's campaign keeps the build's mode"
+    );
+}
+
 #[test]
 fn a_plants_build_refuses_an_inherited_target_before_writing() {
     let outside = crate::rust_lane::Lane::new();
@@ -685,11 +713,17 @@ fn a_plant_role_refuses_a_missing_or_foreign_token_and_a_tree_of_another_identit
     no_identity.env_remove("STUB_TREE_ID");
     let mut other_tree = role();
     other_tree.env("STUB_TREE", other.tree().for_child());
+    let mut other_fixture = role();
+    other_fixture.env("STUB_FIXTURE", other.dir());
     for (cmd, refusal) in [
         (no_token, "STUB_PLANT_TOKEN is missing"),
         (foreign_token, "the role's token is not the held tree's"),
         (no_identity, "STUB_TREE_ID is missing"),
         (other_tree, "directory is not the held tree"),
+        (
+            other_fixture,
+            "STUB_FIXTURE: directory is not the held tree",
+        ),
     ] {
         let run = f.lane.run(cmd);
         assert_eq!(run.code, Some(101), "{refusal}: {run:?}");
@@ -741,10 +775,12 @@ fn plant_writers_and_handoff_refuse_paths_outside_their_owned_entries() {
 
     fs::remove_file(&file).unwrap();
     symlink(&kept, &file).unwrap();
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o755)).unwrap();
     let mut cmd = plant_role(&f, "handoff");
     cmd.env("PLANT_OPERAND", &file);
     let linked = f.lane.run(cmd);
     assert_eq!(linked.code, Some(101), "{linked:?}");
+    assert!(linked.stderr.contains("(os error 40)"), "{linked:?}");
     assert!(!f.lane.path("campaign-ran").exists());
     fs::remove_file(&file).unwrap();
     new_file(&file, &[0; 4097]);
@@ -895,6 +931,7 @@ fn handoff_keeps_non_utf8_bytes_in_a_fixture_path() {
     let relative = std::ffi::OsStr::from_bytes(b"tmp/campaign-\xff");
     let file = f.lane.dir().join(relative);
     new_file(&file, b"handed copy");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
     new_file(&f.lane.path("allocated"), relative.as_encoded_bytes());
     let mut handoff = plant_role(&f, "handoff");
     handoff.env("PLANT_OPERAND", &file);

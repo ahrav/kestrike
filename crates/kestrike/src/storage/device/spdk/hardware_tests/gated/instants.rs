@@ -300,17 +300,38 @@ pub(crate) fn line(record: &impl Serialize) -> String {
     line
 }
 
+/// A case's hook of a reader of the open records, which takes the reader's name.
+type Listed = Box<dyn FnMut(&str)>;
+
+thread_local! {
+    /// `LISTED` runs in a reader of the open records between its listing of them and its read of the first, with
+    /// the reader's name: `earlier` in [`earlier`], and `interruptions` in the crash commands' list of a cycle's
+    /// interrupted starts. It holds nothing unless a case installed a hook on the reading thread.
+    pub(super) static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
+}
+
+/// `listed` runs the calling thread's [`LISTED`] hook for the reader `reader`, where one is installed.
+pub(super) fn listed(reader: &str) {
+    LISTED.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(reader);
+        }
+    });
+}
+
 /// `earlier` finds the start that `ordinal` stands behind: the latest start below it whose open record reads warm
 /// or cold, with that record. Such a start ran a tenure of the cycle, so the start behind it arms no hold. It reads
 /// the open records the directory lists, so its cost follows the directory's bounded entries and not the ordinal.
 /// An entry named `cell-open.<ordinal>` that is no regular file, and an entry under `cell-open.` whose name holds
 /// no ordinal and is neither a staging name nor a removal name, refuse the lookup at any ordinal, as the cell's
-/// scan of its own records does.
+/// scan of its own records does. Between the listing and its first read it runs the thread's [`LISTED`] hook.
 ///
 /// # Errors
 ///
 /// `earlier` returns the failure of the directory's scan and the refusal of an open record below `ordinal` that
-/// the cell's reader refuses.
+/// the cell's reader refuses. It returns an error for an open record that the listing named and that is absent at
+/// its read: an older start would then answer for a start whose open the lookup never read. An open record that
+/// stands and reads refused is passed over.
 pub(crate) fn earlier(
     dir: &Path,
     base: &Base,
@@ -324,10 +345,15 @@ pub(crate) fn earlier(
         ordinals(dir, "open").map_err(|error| format!("the open records: {:?}", error.kind()))?;
     opens.retain(|before| *before < ordinal);
     opens.sort_unstable();
+    listed("earlier");
     for before in opens.into_iter().rev() {
-        if let Some((opening, _)) = opening(dir, before, &any_launch)?
-            && opening.open != Opened::Refused
-        {
+        let Some((opening, _)) = opening(dir, before, &any_launch)? else {
+            return Err(format!(
+                "{} left its name behind the listing of the open records",
+                record_name("open", before)
+            ));
+        };
+        if opening.open != Opened::Refused {
             return Ok(Some((before, opening)));
         }
     }
@@ -610,8 +636,10 @@ pub(crate) struct Reuse {
 
 /// The owner's record `cell-instant.<ordinal>`, written at a hold and when a command asks.
 ///
-/// `owed` counts the acknowledged acts whose sample of the journal's end, taken on the turn of the acknowledgment,
-/// lies at or below `journal.persisted`. That end is at or past the end of the act's journal record, so `owed` may
+/// `owed` counts the acknowledged acts whose sample of the journal's end lies at or below `journal.persisted`.
+/// An act's sample is taken on the turn of its acknowledgment or, where that turn's try of the capture mutex
+/// failed, under the first later try that succeeded, the try of the record's own publisher included. That end is
+/// at or past the end of the act's journal record, so `owed` may
 /// leave out an act whose blocks are written and never counts one whose blocks are not. `ranges` holds, for a fill
 /// in flight under an armed held instant, the device byte ranges of the held extents whose slot is not resident
 /// and whose holder was not held when the fill was taken; `unlisted_rise` is the rise of the held-extent lens's
@@ -630,7 +658,13 @@ pub(crate) struct Record {
     pub(crate) session: u64,
     pub(crate) outstanding: Outstanding,
     pub(crate) journal: Journal,
+    /// The count of the fills and invalidations that the owner's wire ended as acknowledged in this tenure, in
+    /// the order it ended them. The wire counts an act where it ends it, ahead of the reply's write on the cell's
+    /// socket, so the count holds an act whose reply was never written and whatever a client read of a reply.
     pub(crate) acked: u64,
+    /// The count of those acts that are owed, as the record's text defines it: those whose sample of the
+    /// journal's end lies at or below the persisted prefix. It is a count of the owner's wire too, whatever reply
+    /// was written on the socket and whatever row a client wrote.
     pub(crate) owed: u64,
     pub(crate) in_flight: Option<Flight>,
     /// Each pair is a range `[start, end)` in bytes from the device's first byte, the volume's metadata region
@@ -648,7 +682,8 @@ impl Record {
     /// `read` returns [`recorded`]'s error, and an error for a record whose word and ask do not pair: an answer
     /// states [`ASKED`] with its ask's number, which is above 0, and a hold states a held instant's word with no
     /// number. It returns an error for a hold's record that states what no hold writes, as [`Record::held`]
-    /// reads it.
+    /// reads it, and for a record, an answer and a hold's alike, that counts more owed acts than acknowledged
+    /// ones: the owner counts its owed acts among its acknowledged ones.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let record: Option<Self> = recorded(dir, "instant", ordinal, base)?;
         let paired = |record: &Self| match record.ask {
@@ -662,6 +697,10 @@ impl Record {
             )),
             Some(record) if record.ask.is_none() && !record.held() => Err(format!(
                 "{} states a hold that no hold writes",
+                record_name("instant", ordinal)
+            )),
+            Some(record) if record.owed > record.acked => Err(format!(
+                "{} counts more owed acts than acknowledged ones",
                 record_name("instant", ordinal)
             )),
             record => Ok(record),
@@ -886,16 +925,22 @@ impl Watch {
 
     /// Each acknowledgment takes the journal end of its turn: the head, and one block past it where the open
     /// block holds a record. The act's journal record lies below that end, whether its block is sealed or open.
-    /// Where the turn's try of the capture mutex fails, the acknowledgment takes the end of the first later turn
-    /// whose try succeeds, which is no earlier an end.
-    fn acknowledged(&mut self, turn: &Turn<'_>) {
+    /// It reads that end through [`Watch::sampled`], the one reader of the journal the watch has. Where the
+    /// turn's try of the capture mutex fails, the acknowledgment takes the end of the first later try
+    /// that succeeds, which is no earlier an end: the try of a later turn, or the try of a publisher of the
+    /// owner's record on this turn.
+    pub(super) fn acknowledged(&mut self, turn: &Turn<'_>) {
         let acked = usize::try_from(turn.acts.acked).unwrap_or(usize::MAX);
-        if self.ends.len() >= acked {
-            return;
+        if self.ends.len() < acked {
+            let _ = self.sampled(turn);
         }
-        if let Ok(end) = turn.storage.with_suffix(|log| end(log)) {
-            self.ends.resize(acked, end);
-        }
+    }
+
+    /// `sampled` reads the journal for a publisher of the owner's record, as [`sampled`] reads it over the
+    /// watch's ends and the turn's count of acknowledged acts: a record's `owed` is counted over every act its
+    /// turn counts as acknowledged, also where the acknowledgment's own try found the capture mutex held.
+    fn sampled(&mut self, turn: &Turn<'_>) -> Option<(Journal, bool)> {
+        sampled(turn.storage, &mut self.ends, turn.acts.acked)
     }
 
     /// `hold` publishes the record and parks at the end of the first turn of an armed watch on which the
@@ -913,7 +958,7 @@ impl Watch {
     /// no record stands, the command that waits for it ends at its limit: that command is the crash exercise's
     /// `fill`, which the exercise's cases add. Behind a publication that failed earlier in the tenure, the hold
     /// parks with no further publication tried and writes at once that its record is not written.
-    fn hold(&mut self, turn: &Turn<'_>) -> bool {
+    pub(super) fn hold(&mut self, turn: &Turn<'_>) -> bool {
         let armed = self.armed(turn.acts.acked);
         let Some(instant) = self.instant.filter(|_| armed) else {
             return false;
@@ -922,7 +967,7 @@ impl Watch {
         if outstanding.of_kind(instant).is_none_or(|count| count == 0) {
             return false;
         }
-        let Some((journal, pending)) = journal(turn.storage) else {
+        let Some((journal, pending)) = self.sampled(turn) else {
             return false;
         };
         let write_outstanding = journal.persisted < journal.head && !pending;
@@ -951,7 +996,7 @@ impl Watch {
     /// it answered. Where the try of the capture mutex fails, the ask stands for the next look. An answer is
     /// written and synced on the owner's thread, inside the turn, so a tenure that is asked pays one publication
     /// of its record a look.
-    fn asked(&mut self, turn: &Turn<'_>) {
+    pub(super) fn asked(&mut self, turn: &Turn<'_>) {
         if turn.now_us.saturating_sub(self.looked_us) < ASK_PERIOD_US {
             return;
         }
@@ -963,7 +1008,7 @@ impl Watch {
         let Some(number) = (ask.map(|ask| ask.ask)).filter(|number| *number > self.answered) else {
             return;
         };
-        let Some((journal, _)) = journal(turn.storage) else {
+        let Some((journal, _)) = self.sampled(turn) else {
             return;
         };
         if self.published(turn, Cause::Asked(number), journal) {
@@ -1082,19 +1127,36 @@ pub(super) fn owed(ends: &[u64], persisted: u64) -> u64 {
     ends.iter().filter(|end| **end <= persisted).count() as u64
 }
 
-/// `journal` reads the journal's words, and whether the log reads a block as pending (a sealed block waits for its
+/// `late` gives each of the `acked` acknowledgments that has no end in `ends` yet `end`, a journal end read on
+/// the acknowledgment's turn or behind it.
+pub(super) fn late(ends: &mut Vec<u64>, acked: u64, end: u64) {
+    let acked = usize::try_from(acked).unwrap_or(usize::MAX);
+    if ends.len() < acked {
+        ends.resize(acked, end);
+    }
+}
+
+/// `sampled` reads the journal's words, and whether the log reads a block as pending (a sealed block waits for its
 /// write and no block's write is outstanding), under one try of the
-/// capture mutex. `None` where the try finds the mutex held or the storage closed.
-fn journal(storage: &Storage<TestPlatform>) -> Option<(Journal, bool)> {
+/// capture mutex, and under that same try gives each of the `acked` acknowledgments that has no end in `ends`
+/// yet the journal's end, as [`late`] does. `None`, with `ends` as they were, where the try finds the mutex held
+/// or the storage closed.
+pub(super) fn sampled(
+    storage: &Storage<TestPlatform>,
+    ends: &mut Vec<u64>,
+    acked: u64,
+) -> Option<(Journal, bool)> {
     let read = storage.with_suffix(|log| {
         let words = Journal {
             certified: log.recorded().certified,
             persisted: log.durable(),
             head: log.head(),
         };
-        (words, log.pending())
+        (words, log.pending(), end(log))
     });
-    read.ok()
+    let (words, pending, end) = read.ok()?;
+    late(ends, acked, end);
+    Some((words, pending))
 }
 
 /// Whether every byte of `range` lies inside one of `sorted`, ranges in the order of their starts.

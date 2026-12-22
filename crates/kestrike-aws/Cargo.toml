@@ -17,6 +17,9 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kestrike_lab)"] }
 # rustls is the release ureq resolves, with features ureq already enables.
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
 kept-threads = { path = "../kept-threads", features = ["test-support"] }
+# `tests/owner_cli.rs` includes `crates/kestrike/src/scratch.rs` by path, so the test target needs `libc` to
+# compile `crates/kestrike/src/bind/local_fs.rs`.
+libc = "0.2.189"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 
 # The TLS stack is rustls with the ring provider and the bundled webpki-roots

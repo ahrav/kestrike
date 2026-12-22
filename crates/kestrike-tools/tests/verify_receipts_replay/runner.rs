@@ -9,8 +9,9 @@ use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::symlink;
+use std::io::Write;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -184,7 +185,7 @@ impl Places {
 /// One entry of a planted or written tree: a file's bytes, a symbolic link's target, an empty
 /// directory, or an entry of another type.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Entry {
+pub(super) enum Entry {
     File(Vec<u8>),
     Link(PathBuf),
     Directory,
@@ -192,7 +193,7 @@ enum Entry {
 }
 
 /// The entries under one directory by their path below it. An empty directory's name ends in `/`.
-type Tree = BTreeMap<String, Entry>;
+pub(super) type Tree = BTreeMap<String, Entry>;
 
 /// `linked` returns `Ok(true)` where the last part of `path` is itself a symbolic link and
 /// `Ok(false)` where that part is missing or has another type. It hands on every other error of
@@ -208,10 +209,13 @@ fn linked(path: &Path) -> std::io::Result<bool> {
 /// `plant` writes each member of `files` below `root`: a text or an array of bytes as a file, an
 /// object as the symbolic link to its `link`, a name that ends in `/` as a directory, and `null`
 /// as the removal of the entry. `plant` requires a name of one part or more, each a plain name
-/// (`Component::Normal`). It rejects a member where a directory of its name below `root` is a
+/// (`Component::Normal`), none of them the repository's own `.git` in any case of its letters:
+/// the harness alone writes a repository's own entries, so no recorded name turns a Git command
+/// of a fixture to a repository outside the scratch checkout. It rejects a member where a
+/// directory of its name below `root` is a
 /// symbolic link, before any write or removal for that member. A file, a link or a directory
 /// replaces a symbolic link at its own path, leaving the link's target unchanged.
-fn plant(root: &Path, files: &Object) -> Result<(), String> {
+pub(super) fn plant(root: &Path, files: &Object) -> Result<(), String> {
     for (name, value) in files.iter() {
         let name = name.to_str().ok_or("a planted name holds a surrogate")?;
         let parts: Vec<_> = Path::new(name).components().collect();
@@ -221,6 +225,12 @@ fn plant(root: &Path, files: &Object) -> Result<(), String> {
         let Some((last, directories)) = parts.split_last().filter(|_| inside) else {
             return Err(format!("{name:?} names no place below its directory"));
         };
+        let own = |part: &std::path::Component| part.as_os_str().eq_ignore_ascii_case(".git");
+        if parts.iter().any(own) {
+            return Err(format!(
+                "{name:?} names an entry of the repository's own directory"
+            ));
+        }
         let failed = |error: std::io::Error| format!("{name} cannot be planted: {error}");
         let mut path = root.to_path_buf();
         for directory in directories {
@@ -265,14 +275,52 @@ fn plant(root: &Path, files: &Object) -> Result<(), String> {
     Ok(())
 }
 
+/// `planted` writes one entry below `top` through [`plant`]: a text or an array of bytes as a
+/// file, an object as the symbolic link to its `link` and `null` as a removal. That writer
+/// refuses a path below a symbolic link and replaces a link at the path itself, so no write of
+/// a fixture or of a case leaves the scratch directory.
+pub(super) fn planted(top: &Path, path: &str, value: Value) {
+    let mut files = Object::new();
+    files.insert(path, value);
+    plant(top, &files).unwrap_or_else(|refused| panic!("{refused}"));
+}
+
+/// `beneath` is the place of `path` below `top`, reached through no symbolic link, so a fixture
+/// or an edit of a case reads and opens no file outside the scratch directory, as [`planted`]
+/// writes none there. A link at the path itself is refused where `whole` holds; an edit that
+/// removes or replaces the entry at the path takes a link there as that entry.
+pub(super) fn beneath(top: &Path, path: &str, whole: bool) -> PathBuf {
+    let parts: Vec<_> = Path::new(path).components().collect();
+    let mut place = top.to_path_buf();
+    for (at, part) in parts.iter().enumerate() {
+        let named = matches!(part, std::path::Component::Normal(_));
+        assert!(named, "{path} names no place below its directory");
+        place.push(part);
+        let status = fs::symlink_metadata(&place);
+        let linked = status.is_ok_and(|status| status.file_type().is_symlink());
+        let taken = at + 1 == parts.len() && !whole;
+        assert!(
+            !linked || taken,
+            "{path} is reached through the symbolic link {}",
+            place.display()
+        );
+    }
+    place
+}
+
 /// `snapshot` reads every entry below `root` but the repository directory `.git` at its top.
-fn snapshot(root: &Path) -> Tree {
+/// A name that is UTF-8 is the entry's key as it stands; a name that is not is held by its
+/// bytes in their escaped form, so that such an entry is one of the snapshot as every other.
+pub(super) fn snapshot(root: &Path) -> Tree {
     fn walk(root: &Path, at: &Path, tree: &mut Tree) {
         let below = |path: &Path| {
             let name = path
                 .strip_prefix(root)
                 .expect("an entry lies below the root");
-            name.to_str().expect("an entry's name is UTF-8").to_owned()
+            match name.to_str() {
+                Some(name) => name.to_owned(),
+                None => name.as_os_str().as_bytes().escape_ascii().to_string(),
+            }
         };
         let mut empty = true;
         for entry in fs::read_dir(at).expect("a scratch directory lists") {
@@ -305,12 +353,31 @@ fn snapshot(root: &Path) -> Tree {
     tree
 }
 
+/// `git` runs `git -C <top> <words>` under [`AUTHOR`] and the caller's `PATH` alone and returns
+/// its standard output, so a commit's id is a function of the files it holds.
+pub(super) fn git(top: &Path, words: &[&str]) -> Result<Vec<u8>, String> {
+    let search = std::env::var_os("PATH").unwrap_or_else(|| SEARCH.into());
+    let mut git = Command::new("git");
+    git.arg("-C").arg(top).args(words);
+    git.env_clear().env("PATH", &search).envs(AUTHOR);
+    let run = git
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("git {} cannot start: {error}", words[0]))?;
+    if !run.status.success() {
+        let said = String::from_utf8_lossy(&run.stderr);
+        return Err(format!(
+            "git {} ended with {}: {said}",
+            words[0], run.status
+        ));
+    }
+    Ok(run.stdout)
+}
+
 /// `committed` makes `top` a repository whose one commit holds the files that stand in it, on the
 /// branch `replay` and under the name `origin/main`. The repository names its objects by SHA-1
-/// and starts from an empty template. Each Git command runs under [`AUTHOR`] and the caller's
-/// `PATH` alone, so the commit's id is a function of the files.
+/// and starts from an empty template.
 fn committed(top: &Path) -> Result<(), String> {
-    let search = std::env::var_os("PATH").unwrap_or_else(|| SEARCH.into());
     for words in [
         &[
             "init",
@@ -324,20 +391,7 @@ fn committed(top: &Path) -> Result<(), String> {
         &["commit", "-q", "-m", "the base"],
         &["update-ref", "refs/remotes/origin/main", "HEAD"],
     ] {
-        let mut git = Command::new("git");
-        git.arg("-C").arg(top).args(words);
-        git.env_clear().env("PATH", &search).envs(AUTHOR);
-        let run = git
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| format!("git {} cannot start: {error}", words[0]))?;
-        if !run.status.success() {
-            let said = String::from_utf8_lossy(&run.stderr);
-            return Err(format!(
-                "git {} ended with {}: {said}",
-                words[0], run.status
-            ));
-        }
+        git(top, words)?;
     }
     Ok(())
 }
@@ -508,7 +562,75 @@ fn differing(name: &str, ran: &Outcome, recorded: &Outcome) -> Result<(), String
     Ok(())
 }
 
-fn planted(root: &Path, holder: &Object, name: &str, what: &str) -> Result<(), String> {
+/// `manifests` writes a package manifest for each crate directory of `top` that holds
+/// `src/lib.rs` and no `Cargo.toml`. The frozen script read no manifest, so a recorded checkout
+/// holds none, and the verifier reads a record of a lane that runs one crate's library from
+/// that library by the crate's manifest. [`ran`] writes the files behind a row's base commit, so
+/// each commit id of a recorded result is that of the recorded files alone.
+///
+/// `manifests` checks the file type of `crates`, each crate entry, its `src`, and its
+/// `src/lib.rs`, using each entry's own metadata. A crate qualifies when its entry and `src`
+/// are directories and `src/lib.rs` is a regular file. If any of the four entries is a
+/// symbolic link, `manifests` reports its path relative to `top` and ends: a manifest for that
+/// crate could land outside the checkout if `crates` or the crate entry redirected creation.
+/// Exclusive creation preserves every existing `Cargo.toml` entry, including a dangling
+/// symbolic link.
+///
+/// # Errors
+///
+/// `manifests` returns an error that names the path for a symbolic link at `crates`, at a
+/// crate's name, at the crate's `src` or at the crate's `src/lib.rs`, and for a metadata error
+/// other than `NotFound` on one of those paths. On a creation error other than `AlreadyExists`,
+/// or on a write error, `manifests` reports the crate's name. It also returns an error for a
+/// crate name outside UTF-8. On a `read_dir` error for `crates`, or an error on one of the
+/// listing's entries, `manifests` reports `crates`. If `crates` is missing, `manifests` returns
+/// `Ok(())`.
+pub(crate) fn manifests(top: &Path) -> Result<(), String> {
+    let own = |path: &Path| {
+        let place = path.strip_prefix(top).unwrap_or(path).display();
+        match fs::symlink_metadata(path) {
+            Ok(status) if status.file_type().is_symlink() => Err(format!(
+                "{place} is a symbolic link, and a manifest is written for no crate behind one"
+            )),
+            Ok(status) => Ok(Some(status.file_type())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{place} cannot be read: {error}")),
+        }
+    };
+    let directory = |path: &Path| Ok::<_, String>(own(path)?.is_some_and(|kind| kind.is_dir()));
+    let crates = top.join("crates");
+    if own(&crates)?.is_none() {
+        return Ok(());
+    }
+    let unlisted = |error: std::io::Error| format!("crates cannot be listed: {error}");
+    for entry in fs::read_dir(&crates).map_err(unlisted)? {
+        let entry = entry.map_err(unlisted)?;
+        let package = entry.path();
+        let source = package.join("src");
+        if !(directory(&package)? && directory(&source)?) {
+            continue;
+        }
+        if !own(&source.join("lib.rs"))?.is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_str().ok_or("a crate's name is no text")?;
+        let text =
+            format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
+        let failed =
+            |error: std::io::Error| format!("the manifest of {name} cannot be written: {error}");
+        match fs::File::create_new(package.join("Cargo.toml")) {
+            Ok(mut manifest) => manifest.write_all(text.as_bytes()).map_err(failed)?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(failed(error)),
+        }
+    }
+    Ok(())
+}
+
+/// `member_planted` plants the files that the member `name` of `holder` holds, where it holds
+/// one, below `root`.
+fn member_planted(root: &Path, holder: &Object, name: &str, what: &str) -> Result<(), String> {
     match holder.get(name) {
         Some(files) => plant(root, members(files, what)?),
         None => Ok(()),
@@ -519,7 +641,9 @@ fn planted(root: &Path, holder: &Object, name: &str, what: &str) -> Result<(), S
 /// it, and runs the row's `args` through the seam under the row's `env`, `PATH` as [`SEARCH`]
 /// and the row's `results` as `RESULTS`. A row with a `base` member first commits the checkout
 /// with the `base` files over it and then writes the checkout's files again, so a `base` file
-/// that replaced a file of the checkout stands in that commit alone. A run that changes the
+/// that replaced a file of the checkout stands in that commit alone. A crate of the checkout
+/// that holds a library root and no manifest gets one by [`manifests`], behind that commit. A
+/// run that changes the
 /// checkout triggers an error.
 fn ran(
     seam: &dyn Seam,
@@ -538,12 +662,13 @@ fn ran(
     }
     plant(&places.top, checkout)?;
     if row.get("base").is_some() {
-        planted(&places.top, row, "base", name)?;
+        member_planted(&places.top, row, "base", name)?;
         committed(&places.top)?;
         plant(&places.top, checkout)?;
     }
-    planted(&places.top, row, "files", name)?;
-    planted(&places.work, row, "work", name)?;
+    member_planted(&places.top, row, "files", name)?;
+    manifests(&places.top).map_err(|error| format!("{name}: {error}"))?;
+    member_planted(&places.work, row, "work", name)?;
     let (held, before) = (snapshot(&places.top), snapshot(&places.work));
     let mut environ: Vec<(OsString, OsString)> = vec![("PATH".into(), SEARCH.into())];
     if let Some(env) = row.get("env") {
@@ -911,13 +1036,23 @@ pub(super) fn refusing(seam: &dyn Seam, command: &str, recorded: &str) {
     assert_eq!(refused(empty), "no case: the document lists no row");
 }
 
+/// `link` is the member that [`plant`] writes as a symbolic link to `target`.
+fn link(target: &Path) -> Value {
+    let mut link = Object::new();
+    let target = target.to_str().expect("a scratch path is UTF-8");
+    link.insert("link", Value::String(target.into()));
+    Value::Object(link)
+}
+
 /// `planting` holds that [`plant`] keeps each write and each removal below its root. A replay of
 /// `recorded`, a document of `command`, whose checkout holds a symbolic link to a directory
 /// beside the root and a member below that link ends at that member. With the link planted, a
 /// file, a directory, a link and a removal named below it each fail. After each of these the
 /// directory beside the root holds its one file with that file's bytes. A file, a directory and
 /// a second link planted at a name a link holds each replace that link, and the first link's
-/// target keeps its bytes. A name of zero parts fails and the root stays.
+/// target keeps its bytes. A name of zero parts fails and the root stays. The link at such a
+/// name is written by [`planted`] and found by [`beneath`], which takes a link at the path
+/// itself as the entry there.
 pub(super) fn planting(seam: &dyn Seam, command: &str, recorded: &str) {
     let (scratch, _removed) = seam.scratch();
     let (root, outside) = (scratch.join("root"), scratch.join("outside"));
@@ -926,13 +1061,7 @@ pub(super) fn planting(seam: &dyn Seam, command: &str, recorded: &str) {
     }
     let kept = outside.join("kept");
     fs::write(&kept, "kept").expect("the file beside the root is written");
-    let link = |target: &Path| {
-        let mut link = Object::new();
-        let target = target.to_str().expect("a scratch path is UTF-8");
-        link.insert("link", Value::String(target.into()));
-        Value::Object(link)
-    };
-    let planted = |name: &str, value: Value| {
+    let tried = |name: &str, value: Value| {
         let mut files = Object::new();
         files.insert(name, value);
         plant(&root, &files)
@@ -957,7 +1086,7 @@ pub(super) fn planting(seam: &dyn Seam, command: &str, recorded: &str) {
         Err("out/planted lies below the symbolic link out".to_owned())
     );
     untouched();
-    assert_eq!(planted("out", link(&outside)), Ok(()));
+    assert_eq!(tried("out", link(&outside)), Ok(()));
     for (name, value) in [
         ("out/planted", Value::String("text".into())),
         ("out/kept", Value::String("text".into())),
@@ -968,7 +1097,7 @@ pub(super) fn planting(seam: &dyn Seam, command: &str, recorded: &str) {
         ("out/kept", Value::Null),
     ] {
         assert_eq!(
-            planted(name, value),
+            tried(name, value),
             Err(format!("{name} lies below the symbolic link out")),
         );
         untouched();
@@ -979,10 +1108,10 @@ pub(super) fn planting(seam: &dyn Seam, command: &str, recorded: &str) {
         ("link", link(&root)),
     ] {
         let held = name.trim_end_matches('/');
-        let path = root.join(held);
-        assert_eq!(planted(held, link(&kept)), Ok(()));
+        planted(&root, held, link(&kept));
+        let path = beneath(&root, held, false);
         assert_eq!(fs::read_link(&path).expect("the link reads"), kept);
-        assert_eq!(planted(name, value), Ok(()), "{name}");
+        assert_eq!(tried(name, value), Ok(()), "{name}");
         untouched();
         let status = fs::symlink_metadata(&path).expect("the entry has a status");
         match name {
@@ -993,10 +1122,129 @@ pub(super) fn planting(seam: &dyn Seam, command: &str, recorded: &str) {
         assert_eq!(status.file_type().is_symlink(), name == "link", "{name}");
     }
     assert_eq!(
-        planted("", Value::Null),
+        tried("", Value::Null),
         Err("\"\" names no place below its directory".to_owned())
     );
     assert!(root.is_dir());
+}
+
+/// [`manifests`] creates a missing `Cargo.toml` for a crate with a library root and keeps the
+/// bytes of an existing one. A second call preserves the checkout. [`manifests`] skips regular
+/// files in `crates`, a directory without `src` and a crate without `src/lib.rs`. If `crates`,
+/// `crates/<crate>`, `src`, or `src/lib.rs` on the crate path is a symbolic link, [`manifests`]
+/// reports the link's checkout-relative path. [`manifests`] preserves a dangling `Cargo.toml`
+/// symlink. Each call preserves the contents of `outside`.
+pub(super) fn manifesting(seam: &dyn Seam) {
+    let (scratch, _removed) = seam.scratch();
+    let text = |text: &str| Value::String(text.into());
+    let checkout = |name: &str, files: &[(&str, Value)]| {
+        let top = scratch.join(name);
+        fs::create_dir(&top).expect("the directory is made");
+        let mut planted = Object::new();
+        for (name, value) in files {
+            planted.insert(*name, value.clone());
+        }
+        plant(&top, &planted).expect("the files are planted");
+        top
+    };
+    let outside = checkout("outside", &[("crates/behind/src/lib.rs", text(""))]);
+    let held = snapshot(&outside);
+    let plain = checkout(
+        "plain",
+        &[
+            ("crates/made/src/lib.rs", text("")),
+            ("crates/kept/src/lib.rs", text("")),
+            ("crates/kept/Cargo.toml", text("own\n")),
+            ("crates/rootless/src/main.rs", text("")),
+            ("crates/sourceless/notes", text("")),
+            ("crates/notes", text("")),
+        ],
+    );
+    let mut expected = snapshot(&plain);
+    let manifest = "[package]\nname = \"made\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    expected.insert(
+        "crates/made/Cargo.toml".to_owned(),
+        Entry::File(manifest.into()),
+    );
+    for _ in 0..2 {
+        assert_eq!(manifests(&plain), Ok(()));
+        assert_eq!(snapshot(&plain), expected);
+    }
+    let behind = outside.join("crates/behind");
+    for (name, linked, target) in [
+        ("linked-crates", "crates", outside.join("crates")),
+        ("linked-crate", "crates/behind", behind.clone()),
+        ("linked-source", "crates/behind/src", behind.join("src")),
+        (
+            "linked-root",
+            "crates/behind/src/lib.rs",
+            behind.join("src/lib.rs"),
+        ),
+    ] {
+        let top = checkout(name, &[(linked, link(&target))]);
+        let planted = snapshot(&top);
+        let refused = manifests(&top);
+        assert_eq!(snapshot(&outside), held, "{linked}");
+        assert_eq!(snapshot(&top), planted, "{linked}");
+        assert_eq!(
+            refused,
+            Err(format!(
+                "{linked} is a symbolic link, and a manifest is written for no crate behind one"
+            )),
+        );
+    }
+    let dangling = checkout(
+        "dangling",
+        &[
+            ("crates/made/src/lib.rs", text("")),
+            ("crates/made/Cargo.toml", link(&outside.join("absent.toml"))),
+        ],
+    );
+    let planted = snapshot(&dangling);
+    let passed = manifests(&dangling);
+    assert_eq!(snapshot(&outside), held);
+    assert_eq!(snapshot(&dangling), planted);
+    assert_eq!(passed, Ok(()));
+}
+
+/// If `crates` is missing, [`manifests`] returns `Ok(())`. If `crates` is a regular file, or a
+/// directory this process lacks permission to list, [`manifests`] reports `crates`.
+pub(super) fn scanning(seam: &dyn Seam) {
+    let (scratch, _removed) = seam.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the directory is made");
+    assert_eq!(manifests(&top), Ok(()));
+    assert_eq!(snapshot(&top), Tree::new());
+    let unlisted = |found: Result<(), String>| {
+        let named = matches!(&found, Err(error) if error.starts_with("crates cannot be listed: "));
+        assert!(named, "{found:?}");
+    };
+    let crates = top.join("crates");
+    fs::write(&crates, "").expect("the file is written");
+    unlisted(manifests(&top));
+    fs::remove_file(&crates).expect("the file is removed");
+    let mut files = Object::new();
+    files.insert(
+        "crates/made/src/lib.rs",
+        Value::String(String::new().into()),
+    );
+    plant(&top, &files).expect("the files are planted");
+    let planted = snapshot(&top);
+    let mode = |mode| {
+        fs::set_permissions(&crates, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o000);
+    let closed = fs::read_dir(&crates).is_err();
+    let found = manifests(&top);
+    mode(0o700);
+    if closed {
+        unlisted(found);
+        assert_eq!(snapshot(&top), planted);
+    } else {
+        eprintln!("this process passes permission checks, so no denial is exercised");
+    }
+    assert_eq!(manifests(&top), Ok(()));
+    assert!(top.join("crates/made/Cargo.toml").is_file());
 }
 
 /// A seam whose rows run in a directory of the given name, made in a scratch directory of the

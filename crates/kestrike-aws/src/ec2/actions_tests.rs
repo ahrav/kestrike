@@ -1,8 +1,8 @@
 use std::io::{self, ErrorKind};
 use std::time::{Duration, Instant};
 
-use kestrike::failover::attachments::InstanceId;
-use kestrike::failover::loss::{CreateError, Provider, SettleError};
+use kestrike::failover::attachments::{InstanceId, Unlisted};
+use kestrike::failover::loss::{CreateError, ListedLayout, Provider, SettleError};
 use kestrike::failover::reconcile::{Detachable, Reconciler, Relisted};
 use kestrike::failover::records::{
     AttachmentEvent, CreationSource, EventKind, Host, Layout, Lineage, MIN_ERA, Namespace, Reach,
@@ -906,6 +906,72 @@ fn every_settling_reply_but_a_complete_listing_is_unread_after_one_request() {
         let replay = Replay::new([answer]);
         let outcome = actions(&replay).settle(TOKEN, narrow());
         assert_eq!(outcome, Err(SettleError::Unread), "{name}");
+        assert_eq!(replay.count(), 1, "{name}");
+    }
+}
+
+#[test]
+fn a_volume_read_returns_the_listed_capacity_and_layout_tag_of_the_one_volume_it_names() {
+    let created = VolumeId::new(CREATED).unwrap();
+    let page = fixture("describe-volumes-token.xml");
+    let units = (500_u64 << 30) / kestrike::storage::IO_UNIT as u64;
+    let replay = Replay::new([ok(&page)]);
+    let listed = actions(&replay).read_volume(created);
+    let tagged = ListedLayout {
+        units,
+        layout: Some(narrow()),
+    };
+    assert_eq!(listed, Ok(tagged));
+    assert_eq!(tagged.layout.map(layout_tag).as_deref(), Some(NARROW_TAG));
+    let sent = replay.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].body,
+        "Action=DescribeVolumes&Version=2016-11-15&VolumeId.1=vol-0f1e2d3c4b5a69788"
+    );
+    let untagged = page.replace("<key>kestrike:layout</key>", "<key>Name</key>");
+    let replay = Replay::new([ok(&untagged)]);
+    let listed = actions(&replay).read_volume(created);
+    assert_eq!(
+        listed,
+        Ok(ListedLayout {
+            units,
+            layout: None
+        })
+    );
+    let volume = listed_volume(&page);
+    let set = format!("<volumeSet>\n{volume}    </volumeSet>");
+    let mut answers = unusable(&page);
+    for (name, body) in [
+        (
+            "a continuation token",
+            page.replace("</volumeSet>", "</volumeSet><nextToken>more</nextToken>"),
+        ),
+        ("no volume set", page.replace(&set, "")),
+        ("an empty set", page.replace(&set, "<volumeSet/>")),
+        (
+            "two volumes",
+            page.replace(
+                &set,
+                &format!("<volumeSet>\n{volume}{volume}    </volumeSet>"),
+            ),
+        ),
+        ("another volume", page.replace(CREATED, VOLUME)),
+        ("no size", page.replace("<size>500</size>", "")),
+        (
+            "a size with a sign",
+            page.replace("<size>500</size>", "<size>+500</size>"),
+        ),
+        ("truncated", half(&page).to_owned()),
+        ("error document", error("InternalError", "on a 200")),
+    ] {
+        assert_ne!(body, page, "{name}");
+        answers.push((name.to_owned(), ok(&body)));
+    }
+    for (name, answer) in answers {
+        let replay = Replay::new([answer]);
+        let outcome = actions(&replay).read_volume(created);
+        assert_eq!(outcome, Err(Unlisted), "{name}");
         assert_eq!(replay.count(), 1, "{name}");
     }
 }

@@ -1,4 +1,4 @@
-//! The slots of [`Slotted`] over operations that end their requests in another order than they started them, the sums a hit takes by its key and version, and the failed read step that [`Slotted`] and [`Summed`] hand on.
+//! The slots of [`Slotted`] over operations that end their requests in another order than they started them, the sums a hit takes by its key and version, the failed read step that [`Slotted`] and [`Summed`] hand on, and the events of a step that [`Summed`] folds.
 
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
@@ -8,7 +8,8 @@ use super::super::cell::owner::{Cut, Storages, open, stop, zero};
 use super::super::cell::sim::Sim;
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 use super::requests::{Row, fills, hits, work};
-use super::sums::{Room, Slot, Slotted, Summed, Sums};
+use super::run::served;
+use super::sums::{Room, Slot, Slotted, Summed, Sums, Unworked};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{Crc32c, ReadEvent, ReadOp, ReadStatus, ServingAuthority, Storage};
@@ -206,7 +207,7 @@ fn a_get_s_slot_holds_the_sum_of_its_own_read_whatever_the_order_of_the_ends() {
     assert_eq!(sums.borrow_mut().taken(5, 1), None);
 }
 
-/// The sum of a read that ended otherwise than complete is dropped, so a hit of its key takes the sum of a complete read. Two reads of key 3 run: the first returns a prefix of the record and fails at the device, and the second returns the record whole. Whichever of the two gets ends in error, its place is empty, and the hit's slot holds the count and the checksum of the whole record.
+/// The sum of a read that ended otherwise than complete is dropped, from the running sums as from the ended ones, so a hit of its key takes the sum of a complete read. Two reads of key 3 run: the first returns a prefix of the record and fails at the device, and the second returns the record whole. Whichever of the two gets ends in error, its place is empty, and the hit's slot holds the count and the checksum of the whole record.
 #[test]
 fn a_read_that_fails_behind_a_prefix_leaves_its_sum_to_no_hit_of_its_key() {
     for ends in [
@@ -221,6 +222,11 @@ fn a_read_that_fails_behind_a_prefix_leaves_its_sum_to_no_hit_of_its_key() {
             fed.done(read(0), ReadStatus::DeviceError);
             fed.chunk(read(1), (key_bytes(3), 1), b" whole");
             fed.done(read(1), ReadStatus::Complete);
+            assert_eq!(
+                fed.running(),
+                0,
+                "{ends:?}: no sum runs on behind its read's end"
+            );
         }
         let whole = hit(3, b"three whole");
         let slots = ends.map(|outcome| whole.filter(|_| outcome == Outcome::Hit));
@@ -231,7 +237,7 @@ fn a_read_that_fails_behind_a_prefix_leaves_its_sum_to_no_hit_of_its_key() {
     }
 }
 
-/// A hit takes the sum of a read at its own version alone. A complete read of key 3 returned the record of version 2: the slot of a get of version 1 that ends hit stays empty, so its batch has no digest, and the sum stands for a get of version 2.
+/// A hit takes the sum of a read at its own version alone, and a hit with no sum is handed on as an error. A complete read of key 3 returned the record of version 2: the slot of a get of version 1 that ends hit stays empty, so its batch has no digest, the get's end is handed on as an error in the place of the hit, and the read's sum is dropped from the pool, where it would serve no request of the stretch.
 #[test]
 fn a_hit_takes_the_sum_of_a_read_at_its_own_version_alone() {
     let sums = RefCell::new(Sums::new());
@@ -240,11 +246,157 @@ fn a_hit_takes_the_sum_of_a_read_at_its_own_version_alone() {
         fed.chunk(read(0), (key_bytes(3), 2), b"second");
         fed.done(read(0), ReadStatus::Complete);
     }
-    let slots = settled(&sums, &[3], &[(3, Outcome::Hit)]);
-    assert_eq!(slots, [None]);
-    assert_eq!(work(&slots), None);
-    let second = Crc32c::detect().checksum(b"second");
-    assert_eq!(sums.borrow_mut().taken(3, 2), Some((6, second)));
+    let ops = Ended {
+        flights: Vec::new(),
+        ends: vec![(3, Outcome::Hit)],
+    };
+    let mut ops = Slotted::over(ops, &sums, &CLASSES);
+    assert_eq!(ops.start(0, get(3)), None);
+    let mut ended = Vec::new();
+    ops.settle(&mut ended);
+    assert_eq!(
+        ended,
+        [(0, Outcome::Error)],
+        "the hit is handed on in error"
+    );
+    assert_eq!(ops.slots(), [None]);
+    assert_eq!(ops.unworked(), Some((get(3), Unworked::Sum)), "its cause");
+    assert_eq!((work(ops.slots()), ops.digest(1)), (None, None));
+    assert!(!sums.borrow().untaken(), "the unusable sum is dropped");
+    assert_eq!(sums.borrow_mut().taken(3, 2), None);
+}
+
+/// A get of `key` at `version`.
+fn get_at(key: u64, version: u64) -> Request {
+    Request {
+        version,
+        ..get(key)
+    }
+}
+
+/// Feeds `sums` a complete read `op` that returned `bytes` as the record of `key` at `version`.
+fn returned(sums: &RefCell<Sums>, op: u32, (key, version): (u64, u64), bytes: &[u8]) {
+    let mut fed = sums.borrow_mut();
+    fed.chunk(read(op), (key_bytes(key), version), bytes);
+    fed.done(read(op), ReadStatus::Complete);
+}
+
+/// The gets of one stretch ask one version, so no get takes the sum of a read that another get of its key asked at another version. Two gets of key 3 ask versions 1 and 2, and their reads returned the records of versions 2 and 1, each the other's. The second get asks another version than the stretch's first: it ends at its start in error, its place stays empty and the operations below are not called for it. The stretch has no digest, though the first get ends hit with a sum at its version.
+#[test]
+fn gets_of_two_versions_in_one_stretch_leave_no_digest() {
+    let sums = RefCell::new(Sums::new());
+    returned(&sums, 0, (3, 2), b"second");
+    returned(&sums, 1, (3, 1), b"first");
+    let ops = Ended {
+        flights: Vec::new(),
+        ends: vec![(3, Outcome::Hit)],
+    };
+    let mut ops = Slotted::over(ops, &sums, &CLASSES);
+    assert_eq!(ops.start(0, get_at(3, 1)), None);
+    let crossed = ops.start(1, get_at(3, 2));
+    assert_eq!(crossed, Some(Outcome::Error), "another version");
+    let cause = Some((get_at(3, 2), Unworked::Version));
+    assert_eq!(ops.unworked(), cause, "its cause");
+    let mut ended = Vec::new();
+    ops.settle(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Hit)], "one get reached the operations");
+    assert_eq!(ops.slots(), [hit(3, b"first"), None]);
+    assert_eq!(ops.digest(2), None);
+}
+
+/// A complete read that no request of the stretch took leaves the stretch no digest. A read of key 3 returned the record of version 1 and belongs to no request, and the stretch's one get asks key 3 at version 2 and ends hit with the sum of its own read. Every place holds its slot, and the slots alone would fold into a digest; the stretch has none, since the sums do not know that read from a request's own. Once that sum is gone, the same slots give their digest.
+#[test]
+fn a_complete_read_that_no_request_took_leaves_the_stretch_no_digest() {
+    let sums = RefCell::new(Sums::new());
+    returned(&sums, 0, (3, 1), b"unowned");
+    returned(&sums, 1, (3, 2), b"second");
+    let ops = Ended {
+        flights: Vec::new(),
+        ends: vec![(3, Outcome::Hit)],
+    };
+    let mut ops = Slotted::over(ops, &sums, &CLASSES);
+    assert_eq!(ops.start(0, get_at(3, 2)), None);
+    let mut ended = Vec::new();
+    ops.settle(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Hit)]);
+    assert_eq!(ops.slots(), [hit(3, b"second")]);
+    assert!(work(ops.slots()).is_some(), "premise: every place is full");
+    assert!(sums.borrow().untaken());
+    assert_eq!(ops.digest(1), None, "a read of no request");
+    let unowned = Crc32c::detect().checksum(b"unowned");
+    assert_eq!(sums.borrow_mut().taken(3, 1), Some((7, unowned)));
+    assert_eq!(ops.digest(1), work(ops.slots()), "every sum taken");
+    assert_eq!(ops.digest(2), None, "another count of starts");
+}
+
+/// Operations that take every start in flight and end each flight hit at the next settle, behind a complete read that returned the record of the flight's key at `version`.
+struct Reading<'s> {
+    sums: &'s RefCell<Sums>,
+    version: u64,
+    flights: Vec<(u64, u64)>,
+    starts: u32,
+}
+
+impl Ops for Reading<'_> {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.flights.push((id, request.key));
+        self.starts += 1;
+        None
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        for (id, key) in self.flights.drain(..) {
+            returned(self.sums, self.starts, (key, self.version), b"a record");
+            ended.push((id, Outcome::Hit));
+        }
+    }
+}
+
+/// A hit whose read returned another version than the get asks cuts the stretch at that get's end, ahead of the next start. At one request in flight, two gets of key 3 ask version 1 and each read returns the record of version 2. The first get ends hit below, its place stays empty, and the loop's taker reads its end as an error: the loop is cut there with the get's key, not at the limit, the second get is never started, and no sum is left in the pool. The same gets over reads of version 1 run whole and leave their digest.
+#[test]
+fn a_hit_whose_read_returned_another_version_cuts_the_loop_ahead_of_the_next_start() {
+    let rows: Vec<timed::Row> = [3, 3]
+        .map(|key| timed::Row {
+            offset_us: None,
+            request: get_at(key, 1),
+        })
+        .to_vec();
+    let run = |version: u64| {
+        let sums = RefCell::new(Sums::new());
+        let ops = Reading {
+            sums: &sums,
+            version,
+            flights: Vec::new(),
+            starts: 0,
+        };
+        let mut ops = Slotted::over(ops, &sums, &CLASSES);
+        let bounds = Bounds {
+            concurrency: NonZeroUsize::new(1).unwrap(),
+            cut_us: u64::MAX,
+            cut: "limit",
+            phase: "hit",
+            filling: false,
+            ends: Ends::AtPoll,
+        };
+        let mut now = 0u64;
+        let mut clock = || {
+            now += 1;
+            Some(now)
+        };
+        let mut take = |sample: Sample| served("hit", &sample);
+        let rows = (rows.as_slice(), CLASSES.as_slice());
+        let ran = timed::run(&mut ops, &mut clock, rows, Mode::Closed, bounds, &mut take);
+        let left = sums.borrow().untaken();
+        (ran.err(), ops.slots().to_vec(), ops.digest(2), left)
+    };
+    let (cut, slots, digest, left) = run(2);
+    assert_eq!(cut, Some(Cut::new("hit: get of key 3 error")));
+    assert_eq!(slots, [None], "one start");
+    assert_eq!((digest, left), (None, false), "no digest and no sum left");
+    let (cut, slots, digest, left) = run(1);
+    assert_eq!(cut, None);
+    assert_eq!(slots, [hit(3, b"a record"); 2]);
+    assert_eq!((digest, left), (work(&slots), false));
 }
 
 /// Runs `rows` over `ops` in the timed loop's closed mode with `slots` requests in flight, under a clock that ticks at each reading, and hands each ended request's key to `ended`.
@@ -292,7 +444,7 @@ fn rows_of(keys: &[u64]) -> Vec<timed::Row> {
     keys.iter().map(row).collect()
 }
 
-/// Through the timed loop's closed mode, four requests are in flight together and each turn's four end from the last started to the first, and the digest is the digest of the rows in their own order. The slots and the flights stand in a room reserved for the ten starts and the four flights, and neither moves from it nor passes it: both vectors stand behind the loop where they were reserved, with every slot inside the room's count.
+/// Through the timed loop's closed mode, up to four requests are in flight together and the requests of each turn end from the last started to the first, four in the first two turns and the last two in the third, and the digest is the digest of the rows in their own order. The slots and the flights stand in a room reserved for the ten starts and the four flights, and neither moves from it nor passes it: both vectors stand behind the loop where they were reserved, with every slot inside the room's count.
 #[test]
 fn the_digest_of_requests_that_end_out_of_order_is_the_digest_of_the_rows_in_order() {
     let keys = [0u64, 1, 2, 3, 5, 6, 7, 8, 10, 11];
@@ -365,8 +517,12 @@ fn a_failed_read_step_of_the_operations_cuts_the_loop_through_the_slots() {
     assert_eq!(ops.slots(), [None]);
 }
 
-/// The simulated rig with a read step that failed: every other call goes on to the rig.
-struct Failed<'a>(Sim<'a>);
+/// The simulated rig with a read step that fails: its read step reads as failed once the rig has made `after` steps, at once for 0 and never for `None`. Every other call goes on to the rig.
+struct Failed<'a> {
+    sim: Sim<'a>,
+    steps: u32,
+    after: Option<u32>,
+}
 
 impl<'a> Rig<'a> for Failed<'a> {
     type Disk = <Sim<'a> as Rig<'a>>::Disk;
@@ -378,23 +534,25 @@ impl<'a> Rig<'a> for Failed<'a> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> RigVolume<'s, 'a, Self::Disk> {
-        self.0.attach(storage, authority)
+        self.sim.attach(storage, authority)
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
-        self.0.step(volume, out);
+        self.steps += 1;
+        self.sim.step(volume, out);
     }
 
     fn read_failure(&self) -> Option<String> {
-        Some("the window closed".to_owned())
+        let failed = self.after.is_some_and(|after| self.steps >= after);
+        failed.then(|| "the window closed".to_owned())
     }
 
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
-        self.0.fault(volume, captured);
+        self.sim.fault(volume, captured);
     }
 
     fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
-        self.0.close(volume);
+        self.sim.close(volume);
     }
 }
 
@@ -406,9 +564,60 @@ fn a_failed_read_step_of_the_rig_reads_through_the_sums() {
     let sums = RefCell::new(Sums::new());
     let mut whole = Sim::shaped(&arena, &shape);
     assert_eq!(Summed::over(&mut whole, &sums).read_failure(), None);
-    let mut failed = Failed(whole);
+    let mut failed = Failed {
+        sim: whole,
+        steps: 0,
+        after: Some(0),
+    };
     let summed = Summed::over(&mut failed, &sums);
     assert_eq!(summed.read_failure().as_deref(), Some("the window closed"));
+}
+
+/// A read step that fails behind steps that worked cuts the stretch through every link at once: the rig's failure reads through [`Summed`], the cell's operations and [`Slotted`] to the timed loop, which cuts the stretch in the failure's words. A stretch of fills over the simulated rig runs whole where no step fails, and its count of steps is the premise. The same stretch over a rig whose read step fails at half that count is cut there: the fills that ended ahead of the failure hold their slots, a fill behind it holds none, and the stretch has no digest.
+#[test]
+fn a_read_step_that_fails_behind_steps_that_worked_cuts_the_stretch_through_every_link() {
+    let batch = super::run_tests::batch(Row::Fill, 7, (12, 1), 2);
+    let (shape, pattern) = (&batch.shape, &batch.pattern);
+    let (seed, classes) = (pattern.seed, shape.classes.as_slice());
+    let rows = fills(pattern, batch.pattern.keys).unwrap();
+    let run = |after: Option<u32>| {
+        let scratch = super::run_tests::Scratch::new();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, shape);
+        let mut admit = || -> Result<(), Cut> { Ok(()) };
+        zero(&mut sim, scratch.path(), shape, &mut admit).unwrap();
+        let storages = Storages::default();
+        let (_, tenure) = open(&mut sim, scratch.path(), shape, &storages, &mut admit);
+        let mut tenure = tenure.expect("a cold open");
+        let sums = RefCell::new(Sums::new());
+        let mut failing = Failed {
+            sim,
+            steps: 0,
+            after,
+        };
+        let mut summed = Summed::over(&mut failing, &sums);
+        let local = Local::new(&mut summed, &mut tenure, seed, classes).expect("a reader");
+        let mut ops = Slotted::over(local, &sums, classes);
+        let ran = looped_in(&mut ops, (&rows, classes), 2, &mut Vec::new());
+        let (slots, digest) = (ops.slots().to_vec(), ops.digest(rows.len()));
+        drop(ops);
+        let steps = failing.steps;
+        stop(&mut failing.sim, tenure).unwrap();
+        (ran.err(), slots, digest, steps)
+    };
+    let (cut, slots, digest, steps) = run(None);
+    assert_eq!(cut, None, "premise: the stretch runs whole");
+    assert!(slots.iter().all(Option::is_some) && digest.is_some());
+    assert!(steps > 2, "premise: the stretch takes steps: {steps}");
+    let (cut, slots, digest, _) = run(Some(steps / 2));
+    assert_eq!(cut, Some(Cut::new("read-step the window closed")));
+    let ended = slots.iter().flatten().count();
+    assert!(
+        0 < ended && ended < rows.len(),
+        "fills ended ahead of the failure and not behind it: {ended} of {}",
+        rows.len()
+    );
+    assert_eq!(digest, None);
 }
 
 /// A rig whose step is two steps of the rig it wraps into one output, so the second step finds the first step's events there. Every other call goes on to the rig.
@@ -459,8 +668,8 @@ fn a_step_folds_its_own_events_alone_where_the_output_holds_an_earlier_step_s() 
     let storages = Storages::default();
     let (_, tenure) = open(&mut sim, scratch.path(), shape, &storages, &mut admit);
     let mut tenure = tenure.expect("a cold open");
-    let mut rows = fills(pattern, batch.fills).unwrap();
-    rows.extend(hits(pattern, batch.fills, batch.hits).unwrap());
+    let mut rows = fills(pattern, batch.pattern.keys).unwrap();
+    rows.extend(hits(pattern, batch.pattern.keys, batch.hits).unwrap());
     let sums = RefCell::new(Sums::new());
     let mut twice = Twice(Summed::over(&mut sim, &sums));
     let local = Local::new(&mut twice, &mut tenure, seed, classes).expect("a reader");
@@ -487,4 +696,122 @@ fn a_step_folds_its_own_events_alone_where_the_output_holds_an_earlier_step_s() 
     );
     drop(ops);
     stop(&mut sim, tenure).unwrap();
+}
+
+/// A rig over the rig `R` in which the first read to return a chunk ends in a device error behind that chunk, as a read does whose later command fails at the device. It hands that chunk on, keeps each later chunk of the read from its caller, and hands the read's end on with the status [`ReadStatus::DeviceError`]. The read itself runs whole on the volume, so the volume serves the reads behind it. Every other event and every other call goes on as `R` gives it.
+struct Severed<R> {
+    rig: R,
+    /// The read that fails, and the count of the bytes of its one chunk that went on.
+    failed: Option<(ReadOp, u64)>,
+    /// Whether the failed read's end went on.
+    ended: bool,
+}
+
+impl<'a, R: Rig<'a>> Rig<'a> for Severed<R> {
+    type Disk = R::Disk;
+
+    const PATIENCE: Patience = R::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.rig.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        let from = out.len();
+        self.rig.step(volume, out);
+        for event in out.split_off(from) {
+            let failed = self.failed.map(|(op, _)| op);
+            match event {
+                ReadEvent::Chunk { op, chunk, .. } if failed == Some(op) => {
+                    drop(chunk);
+                    // The operations grant a read one command for each chunk they see, so this rig grants in their place for a chunk it keeps from them.
+                    let _ = volume.grant_read(op);
+                }
+                ReadEvent::Done { op, info, .. } if failed == Some(op) => {
+                    self.ended = true;
+                    out.push(ReadEvent::Done {
+                        op,
+                        info,
+                        status: ReadStatus::DeviceError,
+                    });
+                }
+                event => {
+                    if let (ReadEvent::Chunk { op, chunk, .. }, None) = (&event, failed) {
+                        self.failed = Some((*op, chunk.bytes().len() as u64));
+                    }
+                    out.push(event);
+                }
+            }
+        }
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.rig.read_failure()
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
+        self.rig.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.rig.close(volume);
+    }
+}
+
+/// [`Summed`] hands the status of a read's end on to the sums with the read's chunks, so a read that a step ends otherwise than complete leaves its sum to no hit of its key. Over the simulated rig, two gets of the key of a long record run one behind the other: the first get's read returns one chunk and ends in a device error, and the second's returns the record whole. The first get's place stays empty, the second's slot holds the count and the checksum of the whole record, no sum of the key is left, and no sum runs on behind the stretch.
+#[test]
+fn a_read_that_a_step_ends_in_a_device_error_leaves_its_chunk_to_no_hit_of_its_key() {
+    let batch = super::run_tests::batch(Row::Hit, 7, (6, 12), 1);
+    let (shape, pattern) = (&batch.shape, &batch.pattern);
+    let (seed, classes) = (pattern.seed, shape.classes.as_slice());
+    let long = |key: &u64| classes[pattern.class(*key)].body > 100_000;
+    let key = (0..batch.pattern.keys)
+        .find(long)
+        .expect("a key of the long class");
+    let scratch = super::run_tests::Scratch::new();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, shape);
+    let mut admit = || -> Result<(), Cut> { Ok(()) };
+    zero(&mut sim, scratch.path(), shape, &mut admit).unwrap();
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut sim, scratch.path(), shape, &storages, &mut admit);
+    let mut tenure = tenure.expect("a cold open");
+    let mut rows = fills(pattern, batch.pattern.keys).unwrap();
+    let request = Request {
+        class: pattern.class(key),
+        ..get(key)
+    };
+    let row = timed::Row {
+        offset_us: None,
+        request,
+    };
+    rows.extend([row, row]);
+    let sums = RefCell::new(Sums::new());
+    let mut severed = Severed {
+        rig: sim,
+        failed: None,
+        ended: false,
+    };
+    let mut summed = Summed::over(&mut severed, &sums);
+    let local = Local::new(&mut summed, &mut tenure, seed, classes).expect("a reader");
+    let mut ops = Slotted::over(local, &sums, classes);
+    let ran = looped_in(&mut ops, (&rows, classes), 1, &mut Vec::new());
+    assert!(ran.is_ok(), "{ran:?}");
+    let class = classes[pattern.class(key)];
+    let whole = content(seed, key, 1, class.metadata + class.body);
+    let gets = &ops.slots()[batch.pattern.keys as usize..];
+    assert_eq!(gets, [None, hit(key, &whole)]);
+    let left = sums.borrow_mut().taken(key, 1);
+    assert_eq!(left, None, "the chunk's sum is dropped");
+    let running = sums.borrow().running();
+    assert_eq!(running, 0, "the failed read's sum runs on behind its end");
+    drop(ops);
+    let (_, chunk) = severed.failed.expect("a read that failed");
+    assert!(severed.ended, "the failed read's end went on");
+    assert!(0 < chunk && chunk < whole.len() as u64, "{chunk}");
+    stop(&mut severed.rig, tenure).unwrap();
 }

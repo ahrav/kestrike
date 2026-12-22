@@ -122,9 +122,9 @@ use crate::failover::zone_loop::actuate::records;
 use crate::failover::zone_loop::config::Controller;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
-use crate::failover::zone_loop::observe::{Observation, ZoneView};
+use crate::failover::zone_loop::observe::{Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, complete_loss, hold_due, inert, need_of, next_generation,
+    Moves, Plan, Step, Survey, complete_loss, created, hold_due, inert, need_of, next_generation,
     owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
@@ -246,9 +246,9 @@ impl Deploy {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// Opens the deploy phase with a fresh gate; admission waits for [`ZoneLoop::rebuild_deploy`] to take the
-    /// controller's action log and its standing moves outside the gate. A reopened phase carries no move of the
-    /// earlier gate: the controller's record is their one source ([`Gate::rebuild`]).
+    /// The gate admits only after [`ZoneLoop::rebuild_deploy`] takes the controller's action log and standing moves.
+    /// The controller's record is the one source of a reopened phase's moves ([`Gate::rebuild`]).
+    /// The gate of a reopened phase inherits the halt that the earlier gate latched ([`Gate::succeeding`]).
     ///
     /// ```compile_fail,E0599
     /// # use kestrike::failover::reconcile::StandbyGate;
@@ -260,9 +260,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `zone_loop::actuate`): that survey's plan read the earlier gate, so [`ZoneLoop::actuate`] refuses it
     /// `Superseded` and the new gate's phase runs on no survey taken ahead of the reopen. A first open replaces no
     /// gate and withdraws nothing, and neither does an open the loop refuses.
-    ///
-    /// Reopening a `Halted` gate with `open_deploy` replaces the gate and clears its latched halt.
-    /// To preserve a `Halted` gate during repair, the caller must defer `open_deploy` until the repair is complete.
     ///
     /// # Errors
     ///
@@ -299,13 +296,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if resent.is_none_or(|resent_us| resent_us >= bounds.progress_us()) {
             return Err(OpenRefusal::RetryWindow);
         }
-        let reopened = self.deploy.take();
-        if reopened.is_some() {
-            self.survey.revoke();
-        }
-        let commands = reopened.map_or_else(Vec::new, |deploy| deploy.commands);
+        let (gate, commands) = match self.deploy.take() {
+            Some(reopened) => {
+                self.survey.revoke();
+                (Gate::succeeding(bounds, &reopened.gate), reopened.commands)
+            }
+            None => (Gate::new(bounds), Vec::new()),
+        };
         self.deploy = Some(Deploy {
-            gate: Gate::new(bounds),
+            gate,
             started_s,
             counter: 0,
             deadline_us,
@@ -684,7 +683,14 @@ fn designating(survey: &Survey, needed: u32) -> bool {
                 || !complete_loss(&records.judgement, needed)
                 || admits(view, &records.record, host).is_some()
         });
-        inert(records, host) || waits
+        let made = pending(records).and_then(|receipt| receipt.phase.volume());
+        let fenced = made.is_some_and(|made| {
+            let attacher = created(records, made).and_then(debtor);
+            let named = records.record.spare == Some((made, host)) && attacher == Some(host);
+            let displaced = view.listing(records.record.active);
+            named && displaced.is_none_or(|ids| !ids.is_empty())
+        });
+        inert(records, host) || waits || fenced
     };
     (survey.plan().steps.iter()).any(|step| match *step {
         Step::Designate { .. } => true,

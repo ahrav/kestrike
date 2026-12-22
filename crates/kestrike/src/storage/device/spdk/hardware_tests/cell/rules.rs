@@ -87,7 +87,7 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`, and optionally `launch`, a string of 32 lowercase hexadecimal digits. `ordinal` is a whole number above 0, and the record satisfies `consistent`. `fallback` is `harness` beside a cold open of `Composition::Fixture` that names an owner file and null beside every other open, except that a refused open of `Composition::Cache` carries null or one of `CACHE_FALLBACKS`.
+    /// `parse` requires the exact `serde_json::to_string` representation of an object followed by one line feed. Required members: `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run`, `session`. Optional members: `launch`, `warm_reads_peak`. `launch` must contain 32 lowercase hexadecimal digits. A cold or refused open permits `warm_reads_peak: null`, and a warm open permits an integer in `1..=u32::MAX`. `ordinal` must be a positive integer, and the record must satisfy `consistent`. A cold `Composition::Fixture` open with an owner file requires `fallback: "harness"`. A refused `Composition::Cache` open permits null or a value from `CACHE_FALLBACKS`. All other opens require `fallback: null`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -105,7 +105,16 @@ impl Opening {
             None => Some(0),
             Some(launch) => (launch.as_str()).filter(|id| Launch::formed(id)).map(|_| 1),
         };
-        if launch.map(|launch| MEMBERS + launch) != Some(object.len()) {
+        let warm = word("open") == Some("warm");
+        let peak = match object.get("warm_reads_peak") {
+            None => Some(0),
+            Some(serde_json::Value::Null) => (!warm).then_some(1),
+            Some(peak) => (peak.as_u64())
+                .filter(|peak| warm && (1..=u64::from(u32::MAX)).contains(peak))
+                .map(|_| 1),
+        };
+        let optional = launch.zip(peak).map(|(launch, peak)| launch + peak);
+        if optional.map(|optional| MEMBERS + optional) != Some(object.len()) {
             return None;
         }
         object
@@ -190,6 +199,10 @@ impl Opening {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the cases alone answer `Other`")
+)]
 pub(crate) enum Answer {
     Hit(Hit),
     Miss,
@@ -290,10 +303,12 @@ pub(crate) struct Peer<'c> {
 
 /// `Cell` is the name of one of the two cells of a takeover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Cell<'c>(pub(crate) &'c str);
 
 /// `Tenure` is one cell's open at the exclusion: the cell and its open record's `session`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Tenure<'c> {
     pub(crate) cell: Cell<'c>,
     pub(crate) session: u64,
@@ -301,6 +316,7 @@ pub(crate) struct Tenure<'c> {
 
 /// One `Takeover` serves cases from either cell. `former` and `successor` identify the tenures at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, and `replies` records the former owner's subsequent reply outcomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Takeover<'t> {
     pub(crate) former: Tenure<'t>,
     pub(crate) successor: Tenure<'t>,
@@ -308,6 +324,7 @@ pub(crate) struct Takeover<'t> {
     pub(crate) replies: &'t [(Op, Outcome)],
 }
 
+#[cfg(test)]
 impl<'t> Takeover<'t> {
     /// `boundary` returns the boundary for the case whose own cell is `cell`.
     ///
@@ -364,14 +381,17 @@ impl Boundary<'_> {
 
     fn produced(&self) -> bool {
         (self.replies.iter()).all(|(op, outcome)| match outcome {
-            Outcome::Hit | Outcome::Miss => *op == Op::Get,
+            Outcome::Hit | Outcome::Miss | Outcome::Mismatched => *op == Op::Get,
             Outcome::Acked => *op != Op::Get,
             Outcome::Refused | Outcome::Error => true,
         })
     }
 
+    /// `late` classifies the former owner's replies by reply timing: an `Acked`, `Hit`, or `Mismatched` reply counts as late if it arrives after exclusion.
     pub(crate) fn late(&self) -> bool {
-        (self.replies.iter()).any(|(_, outcome)| matches!(outcome, Outcome::Acked | Outcome::Hit))
+        (self.replies.iter()).any(|(_, outcome)| {
+            matches!(outcome, Outcome::Acked | Outcome::Hit | Outcome::Mismatched)
+        })
     }
 }
 
@@ -382,7 +402,7 @@ pub(crate) enum Six {
     Peer,
     /// Rule 6 requires a takeover boundary to judge the former owner's acts.
     BoundaryAbsent,
-    /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or returns a hit for `Op::Get`.
+    /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or ends an `Op::Get` as a hit or a mismatched read.
     Late,
     /// Rule 6 requires former line sessions below the successor's open session, successor line sessions above the former's open session and every former line's session, and hits answered by the successor's cell alone.
     Sessions,
@@ -432,6 +452,7 @@ fn refills(ledger: &Ledger, written: usize) -> bool {
         .all(|line| line.op == Op::Fill && last.get(&line.key) == Some(&(Op::Fill, line.version)))
 }
 
+#[cfg(test)]
 pub(crate) fn follows(pattern: &Pattern, ledger: &Ledger) -> bool {
     refills(ledger, matched(pattern, ledger).0)
 }
@@ -440,10 +461,12 @@ pub(crate) fn unwritten(pattern: &Pattern, ledger: &Ledger) -> Option<Act> {
     matched(pattern, ledger).1.next()
 }
 
+#[cfg(test)]
 pub(crate) fn unjudged(pattern: &Pattern, ledger: &Ledger) -> Option<u64> {
     unwritten(pattern, ledger).map(|act| act.key)
 }
 
+#[cfg(test)]
 pub(crate) fn filled(ledger: &Ledger, key: u64) -> Option<u64> {
     (ledger.last(key)).and_then(|line| (line.op == Op::Fill).then_some(line.version))
 }
@@ -752,10 +775,12 @@ impl Case<'_> {
     /// # Errors
     ///
     /// `successor` propagates errors from `admissible` before evaluating rule 6.
+    #[cfg(test)]
     pub(crate) fn successor(&self) -> Result<Result<(), Six>, String> {
         Ok(self.judged()?.rule_6())
     }
 
+    #[cfg(test)]
     pub(crate) fn verdict(&self) -> Result<Option<&'static str>, String> {
         self.verdict_under(Arm::Event)
     }

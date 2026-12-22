@@ -53,6 +53,23 @@ fn attach_error_torn_down() {
     );
 }
 
+/// A storage that closed and still holds its root refuses an attach as `Closed`, behind the torn-down check.
+#[test]
+fn attach_error_closed() {
+    let storage = plain(2);
+    storage.close();
+    assert!(
+        storage.is_closed() && storage.root_descriptor().is_some(),
+        "premise: the storage is closed and not torn down"
+    );
+    let refused = attach_refusal(&storage, &arena());
+    assert_eq!(refused, Some(AttachError::Closed));
+    assert_eq!(
+        OpenReason::Attach(refused.unwrap()).to_string(),
+        "AttachError::Closed"
+    );
+}
+
 #[test]
 fn attach_error_missing_kind() {
     let pools = [
@@ -288,7 +305,7 @@ const ROWS: &[(&str, &str)] = &[
     ("AttachError::AuthorityBounds", "driver_limits_that_disagree_with_the_serving_bounds_refuse_attach"),
     ("AttachError::AuthoritySession", "a_machine_from_another_session_refuses_attach"),
     ("AttachError::TornDown", "attach_error_torn_down"),
-    ("AttachError::Closed", "a_clean_inspection_is_never_followed_by_a_warm_install_it_misses"),
+    ("AttachError::Closed", "attach_error_closed"),
     ("AttachError::MissingKind", "attach_error_missing_kind"),
     ("AttachError::ZeroTickField", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::BurstAboveDepth", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
@@ -305,6 +322,7 @@ const ROWS: &[(&str, &str)] = &[
     ("AttachError::Table", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::VolumeExceedsDevice", "attach_refuses_a_volume_larger_than_the_device"),
     ("AttachError::Envelope", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
+    ("AttachError::WriteJoin", "attach_refuses_a_write_join_off_the_unit_or_above_write_max_with_its_reason"),
     ("AttachError::AlreadyAttached", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::RecoveryLimits", "a_zero_recovery_limit_refuses_at_attach"),
     ("AttachError::NamedSlot", "attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold"),
@@ -603,6 +621,20 @@ fn no_two_codes_print_one_name() {
     assert_eq!(codes.len(), ROWS.len());
 }
 
+/// The checks of the three ownership sequences print with their module, since the enums share the name `Check`:
+/// no two of their codes print one name, among themselves or beside a code of an open reason.
+#[test]
+fn no_two_codes_print_one_name_beside_the_sequences_checks() {
+    use crate::failover::{fresh, restart, takeover};
+    let mut names = codes();
+    let open = names.len();
+    names.extend(listed::<restart::Check>());
+    names.extend(listed::<fresh::Check>());
+    names.extend(listed::<takeover::Check>());
+    assert!(names.len() > open + 60, "the three tables list their codes");
+    assert_unique(&names);
+}
+
 mod planted {
     use super::super::{Coded, Listed};
     use std::fmt;
@@ -699,6 +731,7 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         attach(AttachError::Table(TableError::ZeroDepth), "AttachError::Table error=ZeroDepth"),
         attach(AttachError::VolumeExceedsDevice { raw_bytes: 8192, capacity: 4096 }, "AttachError::VolumeExceedsDevice raw_bytes=8192 capacity=4096"),
         attach(AttachError::Envelope(budget), "AttachError::Envelope error=EngineBudgetExceeded { limit: 1, used: 2, requested: 3 }"),
+        attach(AttachError::WriteJoin { write_join: 6144, write_max: 16384 }, "AttachError::WriteJoin write_join=6144 write_max=16384"),
         attach(AttachError::RecoveryLimits { unit: 0 }, "AttachError::RecoveryLimits unit=0"),
         attach(AttachError::NamedSlot { units: 5, metadata_units: 16 }, "AttachError::NamedSlot units=5 metadata_units=16"),
         (OpenReason::Area(AreaRefusal::Unqualified { block: 3 }), "AreaRefusal::Unqualified block=3"),

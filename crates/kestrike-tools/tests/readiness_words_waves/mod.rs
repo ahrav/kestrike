@@ -21,7 +21,7 @@ use kestrike_tools::readiness::{self, Effect};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::{self, Text};
 
-use crate::readiness_words::{Region, cut, document, hand, hand_rows, table, top};
+use crate::readiness_words::{Region, cut, document, hand, hand_rows, table, top, written};
 use crate::scratch_support::scratch_root;
 
 const TABLES: [&str; 7] = [
@@ -88,7 +88,12 @@ const READ: [(&str, &str, &str, &[&str]); 27] = [
         "steps",
         &["document", "step", "steps"],
     ),
-    ("RB-activation", RETIRE, "code", &["marker", "counts"]),
+    (
+        "RB-activation",
+        RETIRE,
+        "code",
+        &["marker", "counts", "docs"],
+    ),
     (
         "RB-activation",
         RETIRE,
@@ -157,7 +162,14 @@ const READ: [(&str, &str, &str, &[&str]); 27] = [
         "RB-rollback",
         FAMILIES,
         "families",
-        &["source", "pattern", "document", "region", "separator"],
+        &[
+            "source",
+            "pattern",
+            "all",
+            "document",
+            "region",
+            "separator",
+        ],
     ),
     (
         "RB-rollback",
@@ -745,6 +757,35 @@ fn a_committed_control_plane_runbook_names_both_persons_of_each_two_person_step(
     );
 }
 
+fn label(variant: &str) -> String {
+    let mut label = String::new();
+    for letter in variant.chars() {
+        if letter.is_ascii_uppercase() && !label.is_empty() {
+            label.push(' ');
+        }
+        label.push(letter.to_ascii_lowercase());
+    }
+    label
+}
+
+fn family_differences(variants: &[&str], listed: &str, separator: &str) -> Vec<String> {
+    let labels: Vec<String> = variants.iter().map(|variant| label(variant)).collect();
+    let names: Vec<&str> = listed.split(separator).collect();
+    let mut differences = Vec::new();
+    for label in &labels {
+        let times = names.iter().filter(|name| **name == label).count();
+        if times != 1 {
+            differences.push(format!("{label} stands {times} times"));
+        }
+    }
+    for name in &names {
+        if !labels.iter().any(|label| label == name) {
+            differences.push(format!("{name} names no family"));
+        }
+    }
+    differences
+}
+
 #[test]
 fn a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed_status() {
     let row = words("RB-rollback", FAMILIES, "families");
@@ -759,10 +800,43 @@ fn a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed
         .unwrap_or_else(|| panic!("{source}: the pattern {pattern} holds no group 1"));
     let count =
         python::decimal(digits.as_str()).unwrap_or_else(|error| panic!("{source}: {error}"));
+    let all = region_text(&code, at(&row, "all"), source);
+    let variants: Vec<&str> = (all.split(','))
+        .map(str::trim)
+        .filter(|variant| !variant.is_empty())
+        .map(|variant| {
+            variant
+                .strip_prefix("Self::")
+                .unwrap_or_else(|| panic!("{source}: {variant} is no variant of the list"))
+        })
+        .collect();
+    assert_eq!(Integer::from(variants.len()), count, "{source}: {all}");
     let path = string(at(&row, "document"));
     let families = region_text(&read(path), at(&row, "region"), path);
-    let names = families.split(mark(at(&row, "separator"))).count();
-    assert_eq!(Integer::from(names), count, "{path}: {families}");
+    let separator = mark(at(&row, "separator"));
+    assert_eq!(
+        family_differences(&variants, &families, separator),
+        [""; 0],
+        "{path}: {families}"
+    );
+    let (first, last) = (label(variants[0]), label(variants[variants.len() - 1]));
+    let retired = families.replace(&last, "status");
+    assert_ne!(retired, families);
+    assert_eq!(
+        family_differences(&variants, &retired, separator),
+        [
+            format!("{last} stands 0 times"),
+            "status names no family".to_owned()
+        ]
+    );
+    let doubled = families.replace(&last, &first);
+    assert_eq!(
+        family_differences(&variants, &doubled, separator),
+        [
+            format!("{first} stands 2 times"),
+            format!("{last} stands 0 times")
+        ]
+    );
 }
 
 #[test]
@@ -867,7 +941,8 @@ fn a_committed_wave_and_the_gates_docs_end_a_halt_by_a_rollback_the_gate_install
     let row = words("RB-wave", DOCS, "docs");
     let source = string(at(&row, "source"));
     let marker = mark(at(&row, "marker"));
-    let text_lines = lines(&read(source));
+    let source_text = written(source).unwrap_or_else(|failure| panic!("{source}: {failure}"));
+    let text_lines = lines(&source_text);
     let docs: Vec<&str> = text_lines
         .iter()
         .filter_map(|line| text::strip_str(line).strip_prefix(marker))
@@ -1099,13 +1174,23 @@ fn retire_sweep() {
 fn retire_codes() {
     let code = words("RB-activation", RETIRE, "code");
     let marker = mark(at(&code, "marker"));
-    let Value::Object(sources) = at(&code, "counts") else {
+    counted(at(&code, "counts"), &|source| joined(&read(source)));
+    counted(at(&code, "docs"), &|source| {
+        let text = written(source).unwrap_or_else(|failure| panic!("{source}: {failure}"));
+        joined(&text.replace(marker, " "))
+    });
+}
+
+/// `counted` holds each count of `sources`, an object of a source's path to an object of marks and
+/// their counts, against the text `flat` gives for the path.
+fn counted(sources: &Value, flat: &dyn Fn(&str) -> String) {
+    let Value::Object(sources) = sources else {
         panic!("the counts are no object");
     };
     assert!(!sources.is_empty(), "the counts name no source");
     for (source, codes) in sources.iter() {
         let source = key(source);
-        let flat = joined(&read(source).replace(marker, " "));
+        let flat = flat(source);
         let asked = counts(codes);
         assert!(!asked.is_empty(), "{source}: no code is counted");
         for (code, asked) in asked {

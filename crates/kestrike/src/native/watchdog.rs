@@ -20,13 +20,18 @@
 //! one hold of the lock. An expiry is published under the lock before the
 //! supervisor runs, so containment entry always sees the watchdog expired.
 //! A drop that follows no checkpoint ends the deadline with no clock
-//! reading. The loop's time source and timed wait are one [`Timer`] bound
-//! when the worker starts.
+//! reading, so an owner makes the final checkpoint at every exit of the
+//! work its deadline bounds, an error's among them, as the bring-up's
+//! release does behind each watched stage that refuses. The loop's time
+//! source and timed wait are one [`Timer`] bound when the worker starts.
 //!
 //! In-place recovery reuses one worker across its episodes through
 //! [`Rearmable`]: the worker starts idle, each episode's arm stamps its start
-//! instant under the lock and wakes the worker, and each disarm clears the
-//! stamp under the lock. The worker contains at most once; after an expiry it
+//! instant under the lock and wakes the worker. For a running deadline whose
+//! expiry is still unlatched, [`Rearmable::disarm`] checks the clock under
+//! the same lock it holds to clear the stamp. [`Rearmable::due`] checks the running episode's
+//! deadline under the lock: at or past the deadline it latches the expiry
+//! and wakes the worker. The worker contains at most once; after an expiry it
 //! ends and every later arm is refused. [`Reserved`] starts a one-shot
 //! worker idle, and [`Reserved::begin`] stamps the deadline's start under
 //! the lock and wakes the worker.
@@ -100,6 +105,13 @@ pub(crate) struct State {
     done: bool,
     expired: bool,
     armed: Option<Duration>,
+}
+
+#[cfg(test)]
+impl State {
+    pub(crate) fn decided(&self) -> bool {
+        self.expired || self.done
+    }
 }
 
 /// The state and the condvar the owner uses to wake the worker, shared
@@ -353,8 +365,9 @@ impl Rearmable {
     }
 
     /// Starts a deadline at the timer's current reading, wakes the worker to
-    /// time it, and returns `true`. After the worker decides expiry, `rearm`
-    /// returns `false` and the state stays expired.
+    /// time it, and returns `true`. After the worker, [`due`](Self::due) or
+    /// [`disarm`](Self::disarm) latched expiry, `rearm` returns `false` and
+    /// the state stays expired.
     ///
     /// # Panics
     ///
@@ -373,18 +386,33 @@ impl Rearmable {
         true
     }
 
-    /// Ends the running deadline and returns whether the worker decided
-    /// expiry first. After an expiry it joins the worker, so the supervisor's
-    /// containment has ended by its return or its unwind; otherwise the
-    /// worker idles until the next [`rearm`](Self::rearm).
+    /// `due` checks the running episode's deadline. Under the state lock it
+    /// reads the timer's clock against the arm's reading. At or past the
+    /// deadline it latches the expiry and wakes the worker, which contains.
+    /// It returns `true` for an expiry that it or the worker latched, and
+    /// `false` for a deadline with time left and for an idle worker. The
+    /// owner calls it before and after each stage of an episode, so a stage
+    /// that returned at or past the deadline is an expiry whichever thread
+    /// reaches the lock first.
+    pub(crate) fn due(&self) -> bool {
+        self.0.due()
+    }
+
+    /// For a running deadline whose expiry is still unlatched, `disarm`
+    /// checks the clock under the same lock it holds to clear the deadline
+    /// stamp. At or past the deadline it latches the expiry and wakes the
+    /// worker. `disarm` returns the expiry flag. If the flag is set and a worker handle remains,
+    /// it joins the worker, so the supervisor's containment has ended by its
+    /// return or its unwind; otherwise the worker idles until the next
+    /// [`rearm`](Self::rearm).
     pub(crate) fn disarm(&mut self) -> bool {
         let expired = {
-            let mut state = self
-                .0
-                .shared
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let (lock, wake) = &*self.0.shared;
+            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            if !state.expired && self.0.passed(&state) {
+                state.expired = true;
+                wake.notify_all();
+            }
             state.armed = None;
             state.expired
         };
@@ -394,7 +422,9 @@ impl Rearmable {
         expired
     }
 
-    /// Whether the worker decided expiry, which it does at most once.
+    /// `expired` reads the expiry flag under the lock. The worker,
+    /// [`due`](Self::due), or [`disarm`](Self::disarm) can latch expiry.
+    #[cfg(test)]
     pub(crate) fn expired(&self) -> bool {
         self.0.expired()
     }

@@ -280,7 +280,7 @@ fn check_comparison(declared: &Value, harnesses: &BTreeMap<String, Harness>) -> 
             .map(|argument| str_of(argument).to_string())
             .collect();
         let run = format!(
-            "cargo kani -p {package} --exact --harness {neither} ... -Z unstable-options --export-json"
+            "cargo kani -p {package} --lib --exact --harness {neither} ... -Z unstable-options --export-json"
         );
         return Err(tool_failure(format!(
             "{neither} is in neither compared nor argument_only: run `bash scripts/rust-lane.sh \

@@ -448,7 +448,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.metadata_admitted(crate::failover::serving::MetadataKind::CheckpointRoot, now)
     }
 
-    #[cfg(test)]
+    /// The Report window's start, its end and its last close, read with no clock sample.
     pub(crate) fn serving_window(&self) -> (Option<u64>, Option<u64>, Option<u64>) {
         let machine = &self.authority.machine;
         (
@@ -456,6 +456,18 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             machine.window_end(),
             machine.expired_at(),
         )
+    }
+
+    /// The refusal the authority recorded, which its report states in the place of its read gate's denial. Read
+    /// with no clock sample.
+    pub(crate) fn authority_refusal(&self) -> Option<super::authority::AuthorityRefusal> {
+        self.authority.refusal
+    }
+
+    /// The inputs of the availability withhold, which the authority's report judges at its clock reading. Read
+    /// with no clock sample.
+    pub(crate) fn withhold_inputs(&self) -> crate::failover::withhold::Withhold {
+        *self.authority.machine.withhold()
     }
 
     /// Whether the serving machine withdrew, closed or reached its window's end while the gate runs. A gated machine
@@ -523,12 +535,15 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
     }
 
-    /// If `fenced.own()` and a held serving token differ in `exhid` or `key`, `pass_gate` ends the attach with `Unfenced(NotHolder)` before attempting the crossing. The driver admits medium commands only after the serving machine crosses its fencing boundary into `Recovering` under `fenced`. The bootstrap then probes slot A, and the readiness word becomes `Loading`. If the machine rejects the crossing, the driver keeps its medium gate shut: `pass_gate` panics with debug assertions enabled; otherwise, it records [`AuthorityRefusal::Boundary`](super::authority::AuthorityRefusal::Boundary) and ends the attach with `Unfenced(AuthorityLost)`.
+    /// `pass_gate` first reads the driver's latched loss: a lost volume stops its bootstrap ahead of the crossing and keeps the driver's medium gate shut. If `fenced.own()` and a held serving token differ in `exhid` or `key`, `pass_gate` ends the attach with `Unfenced(NotHolder)` before attempting the crossing. The driver admits medium commands only after the serving machine crosses its fencing boundary into `Recovering` under `fenced`. The bootstrap then probes slot A, and the readiness word becomes `Loading`. If the machine rejects the crossing, the driver keeps its medium gate shut: `pass_gate` panics with debug assertions enabled; otherwise, it records [`AuthorityRefusal::Boundary`](super::authority::AuthorityRefusal::Boundary) and ends the attach with `Unfenced(AuthorityLost)`.
     fn pass_gate(&mut self, fenced: Fenced) {
         debug_assert!(
             self.metadata.fenced.is_none() && matches!(self.metadata.phase, Phase::Gate { .. }),
             "the gate passes once, from its own phase"
         );
+        if self.observe_driver_loss() {
+            return;
+        }
         if self.held_by_another(&fenced) {
             self.end(MetadataOutcome::Unfenced(GateRefusal::NotHolder));
             return;

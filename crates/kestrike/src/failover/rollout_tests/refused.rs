@@ -427,3 +427,48 @@ fn a_refused_tick_latches_a_takeover_that_a_restart_s_report_alone_shows() {
         assert_eq!(gate.halt(), Some(Reason::Takeover));
     }
 }
+
+#[test]
+fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
+    let rollback = |until_us: u64| Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us,
+        },
+        release: release(1, NEW),
+    };
+    let standing = (State::Halted, Some(Reason::StoreRegression));
+    let mut world = solo();
+    let extra = crowd_reported(&mut world);
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![rollback(u64::MAX)]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let alarmed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&alarmed), standing);
+    world.inputs.store_alarm = false;
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    reopened.rebuild([], [], [], None, 0).unwrap();
+    world.later(1);
+    let fitting = tick(&mut reopened, &mut world, vec![rollback(u64::MAX)]);
+    assert_eq!(
+        (read(&fitting), fitting.decisions),
+        (standing, vec![Decision::Accepted])
+    );
+    world.omitted.clone_from(&extra);
+    world.later(1);
+    let commands = vec![rollback(u64::MAX), rollback(u64::MAX - 1)];
+    let over = tick(&mut reopened, &mut world, commands);
+    let refused = Decision::Refused(Reason::Inventory);
+    assert_eq!(
+        (read(&over), over.decisions),
+        (standing, vec![Decision::Accepted, refused]),
+        "the refused tick answers the carried copy and installs no renewed rollback"
+    );
+    assert_eq!(reopened.halt(), Some(Reason::StoreRegression));
+}
