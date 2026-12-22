@@ -9411,21 +9411,21 @@ and a fresh acquisition, 3).
 
 ## Binding end model
 
-No lane of this repository checks [endbind.qnt](endbind.qnt) until the
-family is enrolled in the Rust runner. The case
+No lane of this repository checks [endbind.qnt](endbind.qnt). The case
 `the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts`
-in `crates/kestrike-tools/src/quint_check/endbind_tests.rs` holds the 27
+in `crates/kestrike-tools/src/quint_check/endbind_tests.rs` holds the 29
 committed traces under `crates/kestrike/src/failover/endbind_replay_fixtures`
 to the model's digest and to their declaration in
 `crates/kestrike-tools/src/quint_check/endbind.rs`. The replay in
 `crates/kestrike/src/failover/endbind_replay_tests.rs` reads those traces
 against the reconciler and not against the model: it compares the digest
 each trace records with the model file's bytes, reads the actions of the
-model's `step` from its text, and runs no state of the model. The model's
-runner cases stand in `crates/kestrike-tools/src/quint_check/endbind.rs`,
-where no lane runs them, and the generator that makes a trace stands in no
-file here, so `safety` below is the model's statement and no checked result
-of this tree.
+model's `step` from its text, and runs no state of the model.
+`bash scripts/tool.sh endbind_fixtures --quint QUINT --output DIR` writes the
+traces from that declaration. The model's 68 runner cases stand in the same
+declaration; the runner's dispatch does not list the family, so `safety`
+below is checked only where a person runs those cases under
+`quint verify --backend tlc`.
 
 The file models the end of a live attach, the detach judge and the gone mark
 over one volume record whose entries bind instances:
@@ -9442,17 +9442,29 @@ The record is a list of entries, each a host, a kind (`attach`, `detach`,
 is its place. Two processes each run one operation at a time, an end or a
 gone mark, one store request a step. A write commits only at the version its
 operation read; a write's reply may be lost with or without its commit.
-`bind` is any other writer: it proposes an instance for an entry, and the
-write commits where the successor rule's instance clause admits it: the
-instance stays, or the entry binds none, is its host's live attach and takes
-an instance that no attach or ended entry binds. The constant `ROOT` chooses
-the record a search starts on, one of four.
+An end reads the shard record, reads and writes the volume record, and
+writes the shard record back at the version of that first read; over an
+entry it finds ended it goes from the volume read to the write-back. It
+returns `ended` or `found` once the write-back commits, and `conflict` where
+another write moved the shard record. `touch` is any other writer of the
+shard record: it raises the version and changes no field.
+`bind` is any other writer of the volume record: it proposes an instance for
+an entry, and the write commits where the successor rule's instance clause
+admits it: the instance stays, or the entry binds none, is its host's live
+attach and takes an instance that no attach or ended entry binds. The
+constant `ROOT` chooses the record a search starts on, one of four.
 
 The model leaves out, and so the replay of its traces does not show:
 
 - a recorded pair: no entry of the model holds one;
-- a shard record that moves: it is fixed, host 1 owns the shard at `E = 1`
-  and no host stands by;
+- a shard record whose value changes: host 1 owns the shard at `E = 1` and no
+  host stands by, and only the record's version moves;
+- the directory lookup of the detach judge: `detach_ready` also refuses an
+  instance that another host holds through the caller's directory lookup, and
+  the model's judge has no input for that lookup;
+- the zone loop's write-back ahead of a detach of an entry it found ended
+  (`Reconciler::confirm_ends`): the model's gone mark takes its witness from
+  the ended entry alone;
 - a new entry: no action adds one, so a host's latest entry never moves;
 - the listings of a gone mark: the mark reads the volume record twice and
   writes, and sees no listing;
@@ -9461,7 +9473,7 @@ The model leaves out, and so the replay of its traces does not show:
   changes one entry;
 - a root that holds two entries on one instance: none of the four does.
 
-`safety` is the conjunction of eleven invariants:
+`safety` is the conjunction of thirteen invariants:
 
 | Invariant | Statement |
 |---|---|
@@ -9476,6 +9488,8 @@ The model leaves out, and so the replay of its traces does not show:
 | `GoneNamesItsInstance` | Every gone entry that the root did not hold gone names an instance. |
 | `OneEntryBindsAnInstance` | No two attach or ended entries bind one instance, in every state reached from a root whose record held no such two. |
 | `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
+| `KindMovesForward` | An entry's kind stays, or moves from attach to ended or from ended to gone. |
+| `EndReturnsBehindItsWriteBack` | An end returns `ended` or `found` in the step that commits its write of the shard record at the version it read. |
 
 ## Parked table model
 
