@@ -1278,20 +1278,25 @@ fn a_base_branch_whose_name_differs_from_the_default_branchs_in_case_ends_the_fi
 }
 
 /// Under two equal names the first step's body ends at exit 0 with nothing on either stream, so
-/// the step ends no job of a pull request into the default branch.
+/// the step ends no job of a pull request into the default branch. The second pair is equal and is
+/// not `main`: a body that compares the base branch's name with a fixed `main`, or with the
+/// `BASE_REF` that the harness sets, exits 1 under it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
     let body = shell_text(&Workflow::read().step_named(EXACT_BASE));
-    assert_eq!(
-        ended("BASE_BRANCH=main DEFAULT_BRANCH=main", &body),
-        compared(0, "")
-    );
+    for names in [
+        "BASE_BRANCH=main DEFAULT_BRANCH=main",
+        "BASE_BRANCH=Main DEFAULT_BRANCH=Main",
+    ] {
+        assert_eq!(ended(names, &body), compared(0, ""), "under `{names}`");
+    }
 }
 
 /// The compare is the job's first step, so it ends the job ahead of the checkout and of every
 /// step that reads the pull request's commit or asks the code host. [`Workflow::job`] holds the
-/// step's keys to the frame, which gives it no `if` and no `continue-on-error`.
+/// step's keys to `name`, `env` and `run`, so the step runs in every job and its status ends the
+/// job.
 #[test]
 fn the_compare_of_the_base_branchs_name_is_the_jobs_first_step() {
     let workflow = Workflow::read();
@@ -1310,7 +1315,7 @@ fn the_compare_of_the_base_branchs_name_is_the_jobs_first_step() {
 /// the default branch's name of the event, and [`commands`] refuses a body that holds an
 /// expression.
 #[test]
-fn the_compare_reads_both_names_from_its_environment_and_its_body_holds_no_expression() {
+fn the_first_step_reads_both_names_from_its_environment_and_its_body_holds_no_expression() {
     let step = Workflow::read().step_named(EXACT_BASE);
     let default = "${{ github.event.repository.default_branch }}";
     for entry in [
