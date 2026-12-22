@@ -402,6 +402,51 @@ fn a_standard_output_above_its_bound_is_refused() {
     assert_eq!(reason, "own wrote more than 65536 bytes to standard output");
 }
 
+fn answering(scratch: &Scratch, body: &str) -> String {
+    let program = scratch.0.join("program");
+    crate::stand_in::executable(&program, &format!("#!/bin/sh\n{body}\n"));
+    program.to_str().expect("UTF-8").to_owned()
+}
+
+#[test]
+fn an_asked_program_s_standard_output_comes_back_behind_its_exit_0_alone() {
+    let scratch = Scratch::new("measure-raw-children-asked");
+    let quiet = Interrupt::new();
+    let ask = |program: &str| asked(program, "--word", "own", (later(), &quiet), &PATIENT);
+    let said = answering(&scratch, "echo \"$# $1\"; readlink /proc/self/fd/0");
+    assert_eq!(ask(&said), Ok(b"1 --word\n/dev/null\n".to_vec()));
+    let failed = answering(&scratch, "echo line; exit 3");
+    assert_eq!(
+        ask(&failed),
+        Err("own ended with exit status: 3".to_owned())
+    );
+    let killed = answering(&scratch, "kill -KILL $$");
+    let reason = ask(&killed).expect_err("a signal's end");
+    assert!(reason.starts_with("own ended with signal: 9"), "{reason}");
+    let absent = scratch.0.join("absent");
+    let reason = ask(absent.to_str().expect("UTF-8")).expect_err("no program");
+    assert!(reason.starts_with("own does not start: "), "{reason}");
+}
+
+#[test]
+fn an_asked_program_that_runs_at_its_bound_or_at_a_signal_is_stopped_and_refused() {
+    let scratch = Scratch::new("measure-raw-children-asked-late");
+    let stalled = answering(&scratch, "echo line; exec sleep 600");
+    let quiet = Interrupt::new();
+    let reason = asked(&stalled, "--word", "own", (soon(), &quiet), &PATIENT);
+    assert_eq!(
+        reason,
+        Err("own passed the bound the command holds it to; it ended behind SIGTERM".to_owned())
+    );
+    let heard = Interrupt::new();
+    heard.record(libc::SIGTERM);
+    let reason = asked(&stalled, "--word", "own", (later(), &heard), &PATIENT);
+    assert_eq!(
+        reason,
+        Err("signal 15 arrived while own ran; it ended behind SIGTERM".to_owned())
+    );
+}
+
 #[test]
 fn a_start_that_passes_its_bound_is_left_on_its_thread_which_stops_the_child_it_hands_back() {
     let made = Made::default();

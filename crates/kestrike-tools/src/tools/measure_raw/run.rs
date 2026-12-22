@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,6 +48,17 @@ const SAID: Duration = Duration::from_secs(1);
 const SETTLE: Duration = REAP;
 const POLL_MS: libc::c_int = 100;
 
+pub(super) const RELEASE: &str = "fio-3.32";
+const RELEASE_S: u64 = 10;
+const ASKED: Patience = Patience {
+    term: Duration::from_secs(2),
+    kill: REAP,
+    drain: Duration::from_secs(2),
+};
+const SHOWN_MAX_BYTES: usize = 64;
+/// The admission counts one second of prefill for each `PREFILL_GIB_PER_S` GiB of the span.
+pub(super) const PREFILL_GIB_PER_S: u64 = 4;
+
 pub(super) const USAGE: &str = "usage: measure-raw
 One raw-mode measure of a cell: the steps of measure-judge fio-run, then the judgement of
 measure-judge fio over the receipt that run published. The command takes no argument and reads
@@ -57,7 +68,8 @@ these variables, each UTF-8:
   KESTRIKE_CELL_COMMIT    the commit the tools binary was built from, 40 lowercase hexadecimal
                           digits
   KESTRIKE_CELL_DEVICE    the device fio writes, an absolute path that gives fio one device
-                          word: a block device or a regular file. Its data is lost: fio's
+                          word: a block device or a regular file that the command's user
+                          opens for reading and writing. Its data is lost: fio's
                           prefill writes the whole span. fio opens it by name: the caller
                           keeps that name bound to one disposable device that nothing else
                           uses until no process of the run uses it
@@ -67,12 +79,14 @@ these variables, each UTF-8:
                           no slash, . or .. behind that name. It stays at that path until
                           the command exits
   KESTRIKE_CELL_LIMIT_S   seconds of CLOCK_MONOTONIC the command may take, in decimal digits,
-                          1 to 604800 and above 365 plus the workload's timed sections
+                          1 to 604800 and above 365 plus the prefill's seconds plus the
+                          workload's timed sections
   KESTRIKE_CELL_WORKLOAD  the workload file, an absolute path whose last name is no symbolic
                           link, of at most 1 MiB
   KESTRIKE_CELL_FIO       the fio program, an absolute path: an executable regular file. The
-                          judge takes the output of fio 3.32 alone, and reads the release from
-                          the output, behind fio's writes
+                          judge takes the output of fio 3.32 alone, and the command reads
+                          the release from the program's answer to --version, ahead of
+                          fio's writes
   KESTRIKE_CELL_TOOLS     the kestrike-tools binary whose measure-judge runs, an absolute path:
                           an executable regular file of at most 1 GiB that the command's
                           user may execute and that starts as an ELF program
@@ -100,10 +114,18 @@ subreaper (PR_SET_CHILD_SUBREAPER), so that a process of the run whose parent ex
 child of the command, reaps each child it holds at its start that has ended and refuses a start
 at which one still runs, whatever exit signal the child was made with (each wait for any child
 passes __WALL); reads and fits the workload file; refuses a KESTRIKE_CELL_BYTES other
-than the span; refuses a limit whose seconds left, less 365, are not above the workload's timed
-sections, three of durations.steady_s and two of durations.saturation_s; requires the fio
+than the span; refuses a limit that is not above 365 plus the prefill's seconds, one for each
+4 GiB of the span, rounded up, plus the workload's timed sections, three of durations.steady_s
+and two of durations.saturation_s, and names both figures; requires the fio
 program and the device to stand; reads the targets file where one is given and refuses one that
-names no raw target, ahead of every file and of fio; opens the state
+names no raw target, ahead of every file and of fio; opens the device for reading and writing,
+the access fio's prefill takes, with no byte written, requires the opened file to be a block
+device or a regular file, closes it, and refuses a device that does not open so, with the
+device's name, that access and the error of the open; starts the
+fio program with the one word --version and the null device as standard input, waits up to 10
+seconds for its exit 0, and refuses a program whose standard output is anything but the one
+line fio-3.32, with that release and what the program wrote, its first 64 bytes where it wrote
+more; opens the state
 directory with no link followed at its last name, takes an exclusive lock on it, which a second
 run meets as a refusal, and requires it empty; creates the file cell-probe there, moves it to
 cell-probe.moved with the rename that each removal below starts with (renameat2 with
@@ -114,11 +136,25 @@ KESTRIKE_CELL_TOOLS once
 as a regular file, asks the kernel whether the command's user may execute the opened file
 (faccessat2 with X_OK on that descriptor), copies it into a sealed memory file, takes the
 SHA-256 of that copy behind its seals and requires the SHA-256 of the bytes it read from the
-file, so that a memory file a writer changed ahead of the seals refuses the run; and holds the
-limit to the timed sections once more with the seconds then
-left. A signal recorded during the admission refuses the run there.
+file, so that a memory file a writer changed ahead of the seals refuses the run; and refuses a
+limit whose seconds then left, less 365, are below the prefill's seconds and the timed sections
+together, with the three figures. A signal recorded during the admission refuses the run there.
+The prefill's seconds are a least count, the span at 4 GiB a second. A device that takes the
+prefill's writes more slowly needs the seconds
+its prefill takes above that count inside the limit as well: fio-run is stopped at its limit
+behind the bytes the prefill wrote. The second above the three figures is the admission's: a
+limit at the least value the bound admits runs fio where the command takes a second or less
+ahead of fio-run's start.
+The fio that states its release is a child of the command, which the admission's thread starts
+and waits for.
+At its 10 seconds, at the admission's bound or at a recorded signal that thread sends it
+SIGTERM through a process descriptor, SIGKILL 2 seconds later to a child that still runs, waits
+up to 10 seconds more and refuses the run. A process that holds its standard output open 2
+seconds behind its exit refuses the run as well. Where the command exits ahead of that stop,
+as behind a recorded signal, that fio can run on: it is started with the word --version alone.
 A state directory on a file system that refuses the flag of that rename is refused at the
-probe, ahead of fio: in Linux 6.12 NFS and 9p refuse it, as do a FUSE file system whose server
+probe, ahead of fio's writes: in Linux 6.12 NFS and 9p refuse it, as do a FUSE file system
+whose server
 takes no flagged rename and OpenZFS before 2.2. The probe is one rename: it makes no hard link,
 which the record's publication also needs.
 From its wait for the children it holds at its start on, the admission runs on a thread of its
@@ -151,8 +187,9 @@ name of the descriptor it holds (/proc/self/fd/<n>), which the kernel resolves a
 start and no word of a step holds. It starts measure-judge fio-run under lane-supervise --drain
 from the sealed copy of the tools binary, with the seconds left at that start less 365 as its
 limit, the names ./cell-workload, ./cell-job, ./cell-samples and ./cell-receipt, and the null
-device as standard input. It refuses that start where those seconds are not above the
-workload's timed sections. fio-run writes cell-job, the job file, and cell-samples, fio's JSON
+device as standard input. It refuses that start where those seconds are below the prefill's
+seconds and the workload's timed sections together. fio-run writes cell-job, the job file, and
+cell-samples, fio's JSON
 output, and publishes cell-receipt; a stopped fio-run can leave cell-receipt.part. fio's own
 output goes to standard error. Behind an exit 0 of fio-run the command reads cell-samples (at
 most 16 MiB) and cell-receipt (at most 1 MiB) once: it opens each through the held directory as
@@ -190,7 +227,8 @@ stopped its step, and while it lives it ends the step at the step's limit. Where
 behind the SIGTERM fails, the command has no reading of the child, sends no SIGKILL and says
 the same. lane-supervise stops its step at SIGTERM:
 SIGTERM to the step's process group, up to 30 seconds, SIGKILL. The command signals those two
-children alone. Where the process descriptor of a child does not open at its start, the command
+children and, in its admission, the fio that states its release, and no other process. Where
+the process descriptor of a child does not open at its start, the command
 stops that child by the process id its start returned, with SIGTERM, SIGKILL and the same
 waits, reaps it and refuses the run. SIGKILL to the command leaves its child to the child's own
 limit. A supervisor that ends behind the command's SIGKILL can leave its own stop of the step
@@ -350,7 +388,7 @@ struct Admitted {
     image: Image,
     top: PathBuf,
     state: State,
-    timed_s: u64,
+    need: Need,
     bounds: Bounds,
     starts: Starts,
 }
@@ -383,17 +421,59 @@ pub(super) fn timed_s(workload: &Workload) -> u64 {
     steady.saturating_add(workload.saturation_s().saturating_mul(2))
 }
 
-pub(super) fn budget(limit_s: u64, spent: Duration, timed_s: u64) -> Result<Budget, String> {
+pub(super) fn prefill_s(workload: &Workload) -> u64 {
+    workload.volume_gib().div_ceil(PREFILL_GIB_PER_S)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Need {
+    pub(super) prefill_s: u64,
+    pub(super) timed_s: u64,
+}
+
+impl Need {
+    pub(super) fn of(workload: &Workload) -> Need {
+        Need {
+            prefill_s: prefill_s(workload),
+            timed_s: timed_s(workload),
+        }
+    }
+
+    pub(super) fn total_s(self) -> u64 {
+        self.prefill_s.saturating_add(self.timed_s)
+    }
+
+    fn stated(self) -> String {
+        format!(
+            "the {} s of the prefill and the {} s of the workload's timed sections",
+            self.prefill_s, self.timed_s
+        )
+    }
+}
+
+pub(super) fn admissible(limit_s: u64, need: Need) -> Result<(), String> {
+    let least = RESERVE_S.saturating_add(need.total_s());
+    match limit_s > least {
+        true => Ok(()),
+        false => Err(format!(
+            "KESTRIKE_CELL_LIMIT_S of {limit_s} is not above {least}, the sum of {RESERVE_S}, \
+             {}: fio-run gets the seconds left of the limit less {RESERVE_S}",
+            need.stated()
+        )),
+    }
+}
+
+pub(super) fn budget(limit_s: u64, spent: Duration, need: Need) -> Result<Budget, String> {
     let end = Duration::from_secs(limit_s);
     let fio_s = end
         .saturating_sub(spent)
         .as_secs()
         .saturating_sub(RESERVE_S);
-    if fio_s <= timed_s {
+    if fio_s < need.total_s() {
         return Err(format!(
-            "KESTRIKE_CELL_LIMIT_S of {limit_s} leaves fio-run {fio_s} s, and the workload's \
-             timed sections alone take {timed_s} s: fio-run gets the seconds left of the limit \
-             less {RESERVE_S}"
+            "KESTRIKE_CELL_LIMIT_S of {limit_s} leaves fio-run {fio_s} s at the admission's end, \
+             below {} together: fio-run gets the seconds left of the limit less {RESERVE_S}",
+            need.stated()
         ));
     }
     let close = end.saturating_sub(Duration::from_secs(CLOSE_S));
@@ -534,6 +614,10 @@ fn read(args: &[OsString]) -> Result<Inputs, String> {
     }
 }
 
+fn unfit(device: &str) -> String {
+    format!("KESTRIKE_CELL_DEVICE {device:?} names neither a block device nor a regular file")
+}
+
 fn standing(inputs: &Inputs) -> Result<(), String> {
     let program = fs::metadata(inputs.fio())
         .map_err(|error| format!("KESTRIKE_CELL_FIO {:?}: {error}", inputs.fio()))?;
@@ -547,11 +631,64 @@ fn standing(inputs: &Inputs) -> Result<(), String> {
         .map_err(|error| format!("KESTRIKE_CELL_DEVICE {:?}: {error}", inputs.device()))?;
     match device.is_file() || device.file_type().is_block_device() {
         true => Ok(()),
+        false => Err(unfit(inputs.device())),
+    }
+}
+
+fn writable(device: &str) -> Result<(), String> {
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(device);
+    let held = opened.map_err(|error| {
+        format!(
+            "KESTRIKE_CELL_DEVICE {device:?} does not open for reading and writing, the access \
+             fio's prefill takes: {error}"
+        )
+    })?;
+    let kind = held
+        .metadata()
+        .map_err(|error| format!("KESTRIKE_CELL_DEVICE {device:?}: {error}"))?
+        .file_type();
+    match kind.is_file() || kind.is_block_device() {
+        true => Ok(()),
+        false => Err(unfit(device)),
+    }
+}
+
+fn shown(output: &[u8]) -> String {
+    let (head, rest) = output.split_at(output.len().min(SHOWN_MAX_BYTES));
+    let head = String::from_utf8_lossy(head);
+    match rest.len() {
+        0 => format!("{head:?}"),
+        more => format!("{head:?} and {more} bytes more"),
+    }
+}
+
+pub(super) fn taken(fio: &str, output: &[u8]) -> Result<(), String> {
+    match output.strip_suffix(b"\n") == Some(RELEASE.as_bytes()) {
+        true => Ok(()),
         false => Err(format!(
-            "KESTRIKE_CELL_DEVICE {:?} names neither a block device nor a regular file",
-            inputs.device()
+            "KESTRIKE_CELL_FIO {fio:?} answers --version with {}, and the judge takes the fio \
+             that answers with the one line {RELEASE:?}",
+            shown(output)
         )),
     }
+}
+
+fn released(fio: &str, watch: &Watch) -> Result<(), String> {
+    let name = "the fio that states its release";
+    let named = |reason: String| format!("KESTRIKE_CELL_FIO {fio:?}: {reason}");
+    watch
+        .open()
+        .map_err(|error| named(format!("{name} is not started: {error}")))?;
+    let cutoff = watch.cutoff();
+    let own = Instant::now().checked_add(Duration::from_secs(RELEASE_S));
+    let bound = own.map_or(cutoff, |own| own.min(cutoff));
+    let output =
+        children::asked(fio, "--version", name, (bound, &INTERRUPT), &ASKED).map_err(named)?;
+    taken(fio, &output)
 }
 
 fn held<T: Send + 'static>(
@@ -626,8 +763,8 @@ fn surveyed(
             inputs.bytes()
         ));
     }
-    let timed = timed_s(&read);
-    budget(inputs.limit_s(), begun.elapsed(), timed)?;
+    let need = Need::of(&read);
+    admissible(inputs.limit_s(), need)?;
     standing(inputs)?;
     let (targets, expected) = match inputs.targets() {
         Some(path) => {
@@ -649,11 +786,13 @@ fn surveyed(
         }
         None => (None, fio::MEASURES.to_vec()),
     };
+    writable(inputs.device())?;
+    released(inputs.fio(), watch)?;
     let top = std::path::absolute(top)
         .map_err(|error| format!("the top {top:?} gives no absolute path: {error}"))?;
     let state = State::admitted(Path::new(inputs.state()), &|| watch.open())?;
     let image = Image::of(Path::new(inputs.tools()))?;
-    let budget = budget(inputs.limit_s(), begun.elapsed(), timed)?;
+    let budget = budget(inputs.limit_s(), begun.elapsed(), need)?;
     let bounds = bounds(begun, &budget)
         .ok_or("the monotonic clock cannot hold KESTRIKE_CELL_LIMIT_S from the command's start")?;
     if let Some(signal) = INTERRUPT.recorded() {
@@ -663,7 +802,7 @@ fn surveyed(
         kind: read.kind().to_owned(),
         workload_sha256: read.sha256().to_owned(),
         job_sha256: sha256::hex(job.as_bytes()),
-        timed_s: timed,
+        need,
         read,
         workload,
         targets,
@@ -814,7 +953,7 @@ impl Admitted {
     fn stepped(
         &self,
         name: &str,
-        (cap, floor): (u64, u64),
+        (cap, need): (u64, Option<Need>),
         bound: Instant,
         words: &[&OsStr],
         output: Output,
@@ -830,10 +969,11 @@ impl Admitted {
                 "{name} is not started: no second of the limit is left for it at its start"
             ));
         }
-        if seconds <= floor {
+        if let Some(need) = need.filter(|need| seconds < need.total_s()) {
             return Err(format!(
                 "{name} is not started: {seconds} s of the limit are left for it at its start, \
-                 and the workload's timed sections alone take {floor} s"
+                 below {} together",
+                need.stated()
             ));
         }
         let step = Step {
@@ -904,7 +1044,7 @@ impl Run {
             &receipt,
         ]
         .map(OsStr::new);
-        let fio = (u64::MAX, admitted.timed_s);
+        let fio = (u64::MAX, Some(admitted.need));
         admitted.stepped("fio-run", fio, bounds.fio, &run, Output::Passed)?;
         Ok(())
     }
@@ -930,7 +1070,7 @@ impl Run {
         }
         let judge: Vec<&OsStr> = judge.into_iter().map(OsStr::new).collect();
         let bound = admitted.bounds.judge;
-        admitted.stepped("the judge", (JUDGE_S, 0), bound, &judge, Output::Kept)
+        admitted.stepped("the judge", (JUDGE_S, None), bound, &judge, Output::Kept)
     }
 
     fn stepped(&self) -> Result<(Vec<u8>, Arc<Pair>), Unstepped> {

@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -558,11 +558,25 @@ fn drained(reader: io::Result<Reader>, patience: Duration, name: &str) -> Result
 }
 
 pub(super) fn ended(
-    mut started: Started,
+    started: Started,
     bound: Instant,
     interrupt: &Interrupt,
     patience: &Patience,
 ) -> Result<(u8, Vec<u8>), String> {
+    let name = started.name.clone();
+    let (status, output) = finished(started, bound, interrupt, patience)?;
+    match status.code().and_then(|code| u8::try_from(code).ok()) {
+        Some(code) => Ok((code, output)),
+        None => Err(format!("the supervisor of {name} ended with {status}")),
+    }
+}
+
+fn finished(
+    mut started: Started,
+    bound: Instant,
+    interrupt: &Interrupt,
+    patience: &Patience,
+) -> Result<(ExitStatus, Vec<u8>), String> {
     let name = started.name.clone();
     let recorded = || interrupt.recorded().is_some();
     let waited = until(bound, &recorded, || started.child.try_wait())
@@ -582,9 +596,29 @@ pub(super) fn ended(
         Some(reader) => drained(reader, patience.drain, &name)?,
         None => Vec::new(),
     };
-    match status.code().and_then(|code| u8::try_from(code).ok()) {
-        Some(code) => Ok((code, output)),
-        None => Err(format!("the supervisor of {name} ended with {status}")),
+    Ok((status, output))
+}
+
+pub(super) fn asked(
+    program: &str,
+    word: &str,
+    name: &str,
+    (bound, interrupt): (Instant, &Interrupt),
+    patience: &Patience,
+) -> Result<Vec<u8>, String> {
+    let environ: Environ = std::env::vars_os().collect();
+    let child = crate::git::spawned(&environ, program, |command| {
+        command
+            .arg(word)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        Ok(())
+    });
+    let child = child.map_err(|error| format!("{name} does not start: {error}"))?;
+    let started = Started::of(child, name, patience)?;
+    match finished(started, bound, interrupt, patience)? {
+        (status, output) if status.success() => Ok(output),
+        (status, _) => Err(format!("{name} ended with {status}")),
     }
 }
 

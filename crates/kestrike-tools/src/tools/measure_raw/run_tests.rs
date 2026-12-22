@@ -28,7 +28,7 @@ fn admitted_in(scratch: &Scratch, reads: Duration, last: Duration) -> Run {
         kind: read.kind().to_owned(),
         workload_sha256: read.sha256().to_owned(),
         job_sha256: sha256::hex(job.as_bytes()),
-        timed_s: timed_s(&read),
+        need: Need::of(&read),
         read,
         workload: Vec::new(),
         targets: None,
@@ -369,7 +369,29 @@ fn the_reserve_is_the_sum_of_its_parts_and_the_usage_text_states_it() {
     assert_eq!(STOP_S, 55);
     assert_eq!(RESERVE_S, 365);
     assert!(USAGE.contains("KESTRIKE_CELL_LIMIT_S of 365 or less"));
-    assert!(USAGE.contains("1 to 604800 and above 365 plus the workload's timed sections"));
+    assert!(USAGE.contains(
+        "1 to 604800 and above 365 plus the prefill's seconds plus the\n                          \
+         workload's timed sections"
+    ));
+    assert_eq!(PREFILL_GIB_PER_S, 4);
+    assert!(USAGE.contains(
+        "refuses a limit that is not above 365 plus the prefill's seconds, one for each\n4 GiB \
+         of the span, rounded up, plus the workload's timed sections"
+    ));
+    assert!(USAGE.contains("the span at 4 GiB a second"));
+    assert_eq!(RELEASE_S, 10);
+    assert_eq!(ASKED.term.as_secs(), 2);
+    assert_eq!(ASKED.kill.as_secs(), 10);
+    assert_eq!(ASKED.drain.as_secs(), 2);
+    assert!(USAGE.contains(
+        "waits up to 10\nseconds for its exit 0, and refuses a program whose standard output is \
+         anything but the one\nline fio-3.32"
+    ));
+    assert!(USAGE.contains(
+        "sends it\nSIGTERM through a process descriptor, SIGKILL 2 seconds later to a child that \
+         still runs, waits\nup to 10 seconds more and refuses the run. A process that holds its \
+         standard output open 2\nseconds behind its exit refuses the run as well"
+    ));
     assert!(USAGE.contains(
         "120 for each step's supervisor beside its limit (its probe, launch, stop\ngrace and \
          reap), 60 for the judge, 55 for one stop of a child by the command and 10 for the\n\
@@ -402,10 +424,112 @@ fn a_step_gets_the_whole_seconds_left_to_its_bound_less_the_overhead_and_at_most
     assert_eq!(allowed(seconds(OVERHEAD_S + 7), JUDGE_S), 7);
     assert_eq!(allowed(Duration::MAX, u64::MAX), u64::MAX - OVERHEAD_S);
     let spent = Duration::from_millis(2_500);
-    let split = budget(1_000, spent, 8).expect("the limit fits the run");
+    let split = budget(1_000, spent, TIMED).expect("the limit fits the run");
     assert_eq!(allowed(split.fio - spent, u64::MAX), split.fio_s);
     let later = spent + seconds(40);
     assert_eq!(allowed(split.fio - later, u64::MAX), split.fio_s - 40);
+}
+
+const TIMED: Need = Need {
+    prefill_s: 0,
+    timed_s: 8,
+};
+
+fn spanning(volume_gib: u64) -> Workload {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/measure/workload.json");
+    let text = fs::read_to_string(&path).expect("the golden workload reads");
+    assert_eq!(text.matches("\"volume_gib\": 1,").count(), 1);
+    let wider = text.replacen(
+        "\"volume_gib\": 1,",
+        &format!("\"volume_gib\": {volume_gib},"),
+        1,
+    );
+    Workload::read(wider.as_bytes()).expect("the workload is taken")
+}
+
+#[test]
+fn the_prefill_s_seconds_are_one_for_each_four_gib_of_the_span_rounded_up() {
+    for (volume_gib, seconds) in [
+        (1, 1),
+        (4, 1),
+        (5, 2),
+        (64, 16),
+        (65, 17),
+        (u64::MAX, u64::MAX / 4 + 1),
+    ] {
+        assert_eq!(prefill_s(&spanning(volume_gib)), seconds, "{volume_gib}");
+    }
+    let golden = golden();
+    let need = Need::of(&golden);
+    assert_eq!((need.prefill_s, need.timed_s, need.total_s()), (1, 8, 9));
+    let widest = Need {
+        prefill_s: u64::MAX,
+        timed_s: 8,
+    };
+    assert_eq!(widest.total_s(), u64::MAX, "the sum saturates");
+    let job = fio::job_file(&golden).expect("the golden workload fits");
+    let prefill = job
+        .split("\n\n")
+        .next()
+        .expect("the job file's first section");
+    assert!(prefill.starts_with("[prefill]\n"), "{prefill}");
+    assert!(
+        prefill.ends_with("rw=write\nbs=1048576") && !prefill.contains("runtime="),
+        "the prefill writes the span with no time of its own: {prefill}"
+    );
+}
+
+#[test]
+fn the_release_the_command_takes_is_the_one_the_judge_takes() {
+    let workload = golden();
+    let stating = |release: &str| format!("{{\"fio version\": {release:?}}}");
+    let other = fio::judge(&workload, stating("fio-0.0").as_bytes()).expect_err("a refusal");
+    assert_eq!(other, fio::Refusal::Release("fio-0.0".to_owned()));
+    assert_eq!(
+        other.to_string(),
+        format!("output: fio version is \"fio-0.0\" where the judge takes {RELEASE:?}")
+    );
+    let own = fio::judge(&workload, stating(RELEASE).as_bytes()).expect_err("a refusal");
+    assert_eq!(
+        own,
+        fio::Refusal::Shape("output.global options".to_owned()),
+        "the judge reads on behind the release"
+    );
+    let number = RELEASE.strip_prefix("fio-").expect("the release's form");
+    assert!(USAGE.contains(&format!("judge takes the output of fio {number} alone")));
+    assert!(USAGE.contains(&format!("anything but the one\nline {RELEASE},")));
+}
+
+#[test]
+fn an_answer_to_version_other_than_the_release_s_one_line_is_refused_with_both() {
+    assert_eq!(taken("/opt/fio", b"fio-3.32\n"), Ok(()));
+    let long = [b'x'; 70];
+    let rows: [(&[u8], &str); 8] = [
+        (b"fio-3.36\n", "\"fio-3.36\\n\""),
+        (b"fio-3.32", "\"fio-3.32\""),
+        (b"fio-3.32\n\n", "\"fio-3.32\\n\\n\""),
+        (b"fio-3.32\r\n", "\"fio-3.32\\r\\n\""),
+        (b" fio-3.32\n", "\" fio-3.32\\n\""),
+        (b"fio-3.32-dirty\n", "\"fio-3.32-dirty\\n\""),
+        (b"", "\"\""),
+        (b"\xff\n", "\"\u{fffd}\\n\""),
+    ];
+    for (output, shown) in rows {
+        assert_eq!(
+            taken("/opt/fio", output),
+            Err(format!(
+                "KESTRIKE_CELL_FIO \"/opt/fio\" answers --version with {shown}, and the judge \
+                 takes the fio that answers with the one line \"fio-3.32\""
+            )),
+            "{output:?}"
+        );
+    }
+    let reason = taken("/opt/fio", &long).expect_err("a long answer");
+    let head = "x".repeat(SHOWN_MAX_BYTES);
+    assert!(
+        reason.contains(&format!("with \"{head}\" and 6 bytes more, and the judge")),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -426,7 +550,7 @@ fn the_timed_seconds_are_the_runtimes_of_the_job_file() {
 fn a_budget_gives_fio_the_seconds_left_less_the_reserve_and_orders_its_bounds() {
     let seconds = Duration::from_secs;
     let spent = Duration::from_millis(2_500);
-    let split = budget(1_000, spent, 8).expect("the limit fits the run");
+    let split = budget(1_000, spent, TIMED).expect("the limit fits the run");
     assert_eq!(split.fio_s, 1_000 - 3 - RESERVE_S);
     assert_eq!(split.end, seconds(1_000));
     assert_eq!(split.close + seconds(CLOSE_S), split.end);
@@ -439,26 +563,74 @@ fn a_budget_gives_fio_the_seconds_left_less_the_reserve_and_orders_its_bounds() 
 }
 
 #[test]
-fn a_limit_that_leaves_fio_no_second_above_the_timed_sections_is_refused() {
-    let none = Duration::ZERO;
-    let fits = budget(RESERVE_S + 9, none, 8).expect("one second above the timed sections");
-    assert_eq!(fits.fio_s, 9);
-    for (limit_s, spent, left) in [
-        (RESERVE_S + 8, none, 8),
-        (RESERVE_S + 9, Duration::from_millis(1), 8),
-        (RESERVE_S, none, 0),
-        (1, none, 0),
-        (RESERVE_S + 9, Duration::from_secs(u64::MAX), 0),
-    ] {
-        let reason = budget(limit_s, spent, 8).expect_err("the limit is refused");
-        let stated = format!(
-            "KESTRIKE_CELL_LIMIT_S of {limit_s} leaves fio-run {left} s, and the workload's \
-             timed sections alone take 8 s"
-        );
+fn a_limit_at_the_bound_s_least_value_is_admitted_and_one_below_it_is_refused_with_both_figures() {
+    let need = Need::of(&golden());
+    let least = RESERVE_S + need.prefill_s + need.timed_s + 1;
+    assert_eq!(least, 375);
+    assert_eq!(admissible(least, need), Ok(()));
+    assert_eq!(admissible(super::super::inputs::LIMIT_MAX_S, need), Ok(()));
+    assert_eq!(
+        admissible(least - 1, need),
+        Err(
+            "KESTRIKE_CELL_LIMIT_S of 374 is not above 374, the sum of 365, the 1 s of the \
+             prefill and the 8 s of the workload's timed sections: fio-run gets the seconds \
+             left of the limit less 365"
+                .to_owned()
+        )
+    );
+    for limit_s in [0, 1, RESERVE_S, RESERVE_S + need.timed_s + 1] {
+        let reason = admissible(limit_s, need).expect_err("the limit is refused");
+        let stated = format!("KESTRIKE_CELL_LIMIT_S of {limit_s} is not above 374, the sum");
         assert!(reason.starts_with(&stated), "{reason}");
     }
-    let widest = budget(u64::MAX, none, u64::MAX - RESERVE_S).expect_err("no second is left");
-    assert!(widest.contains("timed sections alone take"), "{widest}");
+    let sealed = Need::of(&spanning(64));
+    assert_eq!(sealed.prefill_s, 16);
+    let floor = RESERVE_S + 16 + sealed.timed_s;
+    assert!(admissible(floor, sealed).is_err() && admissible(floor + 1, sealed).is_ok());
+    let widest = Need {
+        prefill_s: u64::MAX,
+        timed_s: u64::MAX,
+    };
+    let reason = admissible(u64::MAX, widest).expect_err("no limit is above the widest need");
+    assert!(
+        reason.contains(&format!("is not above {}, the sum", u64::MAX)),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_budget_refuses_the_seconds_left_that_are_below_the_prefill_and_the_timed_sections() {
+    let need = Need::of(&golden());
+    let least = RESERVE_S + need.total_s() + 1;
+    let second = Duration::from_secs(1);
+    for spent in [Duration::ZERO, Duration::from_millis(1), second] {
+        let fits = budget(least, spent, need).expect("the admission's second is left");
+        assert!(fits.fio_s >= need.total_s(), "{spent:?}: {fits:?}");
+    }
+    assert_eq!(budget(least, second, need).map(|fits| fits.fio_s), Ok(9));
+    for (limit_s, spent, left) in [
+        (least, second + Duration::from_millis(1), 8),
+        (least + 2, Duration::from_millis(5_001), 6),
+        (least, Duration::from_secs(u64::MAX), 0),
+        (RESERVE_S, Duration::ZERO, 0),
+        (1, Duration::ZERO, 0),
+    ] {
+        let reason = budget(limit_s, spent, need).expect_err("the seconds left are refused");
+        assert_eq!(
+            reason,
+            format!(
+                "KESTRIKE_CELL_LIMIT_S of {limit_s} leaves fio-run {left} s at the admission's \
+                 end, below the 1 s of the prefill and the 8 s of the workload's timed sections \
+                 together: fio-run gets the seconds left of the limit less 365"
+            )
+        );
+    }
+    let widest = Need {
+        prefill_s: u64::MAX,
+        timed_s: 1,
+    };
+    let reason = budget(u64::MAX, Duration::ZERO, widest).expect_err("no second is left");
+    assert!(reason.contains("below the 18446744073709551615 s of the prefill"));
 }
 
 /// `full_pipe` returns a pipe whose write end takes no further byte while the read end stays
@@ -569,25 +741,32 @@ fn a_step_with_no_second_or_too_few_left_at_its_start_is_refused_with_no_start()
     let far = Duration::from_secs(600);
     let run = admitted_in(&scratch, far, far);
     let words = [OsStr::new("fio-run")];
-    let step = |bound: Instant, floor: u64| {
-        let range = (u64::MAX, floor);
+    let step = |bound: Instant, need: Option<Need>| {
+        let range = (u64::MAX, need);
         run.admitted
             .stepped("fio-run", range, bound, &words, Output::Passed)
     };
     assert_eq!(
-        step(Instant::now(), 0),
+        step(Instant::now(), None),
         Err(
             "fio-run is not started: no second of the limit is left for it at its start".to_owned()
         )
     );
     let at_overhead = Instant::now() + Duration::from_secs(OVERHEAD_S);
-    assert!(step(at_overhead, 0).is_err(), "the overhead alone is left");
+    assert!(
+        step(at_overhead, None).is_err(),
+        "the overhead alone is left"
+    );
     let ahead = Instant::now() + Duration::from_secs(OVERHEAD_S + 6);
+    let need = Need {
+        prefill_s: 2,
+        timed_s: 4,
+    };
     assert_eq!(
-        step(ahead, 5),
+        step(ahead, Some(need)),
         Err(
-            "fio-run is not started: 5 s of the limit are left for it at its start, and the \
-             workload's timed sections alone take 5 s"
+            "fio-run is not started: 5 s of the limit are left for it at its start, below the \
+             2 s of the prefill and the 4 s of the workload's timed sections together"
                 .to_owned()
         )
     );
