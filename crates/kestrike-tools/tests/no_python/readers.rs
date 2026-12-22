@@ -391,7 +391,13 @@ const QUICK: Duration = Duration::from_millis(300);
 
 const STEADY: Duration = Duration::from_secs(2);
 
+const STALL: u64 = 120;
+
+/// A case that asserts an elapsed time below `PROMPT` fails when `output_within` or `read_within`
+/// waits for a stand-in's `sleep` of [`STALL`] seconds to end.
 const PROMPT: Duration = Duration::from_secs(30);
+
+const _: () = assert!(PROMPT.as_secs() < STALL);
 
 fn scripted<'a>(
     repo: &'a Repo,
@@ -422,13 +428,14 @@ fn a_git_that_gives_no_sign_within_the_limit_is_killed_and_reaped() {
     let repo = passing("no-python-stalled");
     let started = Cell::new(0);
     let began = Instant::now();
-    let start = scripted(&repo, "exec sleep 120", &started);
+    let stall = format!("exec sleep {STALL}");
+    let start = scripted(&repo, &stall, &started);
     let stalled = output_within(&start, &["rev-parse", "HEAD"], QUICK);
     let sentence = "git rev-parse HEAD: Git gave no sign for 0.3 seconds and is stopped";
     assert_eq!(stalled, Err(sentence.to_owned()));
     assert!(gone(started.get()), "the listing's child");
-    let batch = r#"case "$1" in cat-file) exec sleep 120;; *) exec git "$@";; esac"#;
-    let start = scripted(&repo, batch, &started);
+    let batch = format!(r#"case "$1" in cat-file) exec sleep {STALL};; *) exec git "$@";; esac"#);
+    let start = scripted(&repo, &batch, &started);
     let stalled = read_within(&start, Tree::Staged, STEADY);
     let sentence = format!(
         "git cat-file --batch: Git gave no sign for {} seconds and is stopped",
@@ -436,8 +443,8 @@ fn a_git_that_gives_no_sign_within_the_limit_is_killed_and_reaped() {
     );
     assert_eq!(stalled, Err(sentence));
     assert!(gone(started.get()), "the batch's child");
-    let closed = "exec >&- 2>&-; exec sleep 120";
-    let start = scripted(&repo, closed, &started);
+    let closed = format!("exec >&- 2>&-; exec sleep {STALL}");
+    let start = scripted(&repo, &closed, &started);
     let stalled = output_within(&start, &["rev-parse", "HEAD"], QUICK);
     let sentence = "git rev-parse HEAD: Git closed its streams, did not exit within 0.3 seconds \
                     and is stopped";
@@ -459,7 +466,7 @@ fn a_refused_reply_is_reported_while_another_process_holds_the_batch_s_streams()
     let token = format!("no-python-held-{}", std::process::id());
     let batch = format!(
         r#"case "$1" in
-        cat-file) HOLDER={token} sh -c 'echo $$ > holder; echo bogus; exec sleep 120' & wait;;
+        cat-file) HOLDER={token} sh -c 'echo $$ > holder; echo bogus; exec sleep {STALL}' & wait;;
         *) exec git "$@";;
     esac"#
     );
