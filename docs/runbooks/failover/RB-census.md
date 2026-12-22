@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -275,7 +275,13 @@
   admitted: under `{directory_lock}`, held until the first document after the restart, the latest `status.json`
   comes from a tick whose `observed_at_us` is later than the last modification of `{directory_file}`, its
   `directory_version` is non-null and equals the file's `version`, and no shard reads `Unobserved` with source
-  `Succession` or `Directory`. The version comparison binds the document to the file. Without it the two other
+  `Succession` or `Directory`. Hold the two times as counts of microseconds since the Unix epoch, which read
+  the same in every time zone: `observed_at_us` is such a count, and `stat -c %.6Y -- {directory_file}` prints
+  the last modification as seconds since that epoch with six decimals, which without the point is the count
+  of its microseconds. The tick is later only where `observed_at_us` reads above that count. Both are
+  readings of one clock, the wall clock of `{reconciler_host}`. Record each count with its time in UTC, which
+  `jq -r '.observed_at_us / 1000000 | todate'` on the document prints for the tick and `date -u -d @<seconds>`
+  for the seconds that `stat` printed. The version comparison binds the document to the file. Without it the two other
   checks pass on a file written before a tick and renamed into place after it, since a rename keeps the write's
   modification time and that tick read the file it replaced, and on the document of a run that has admitted no
   directory, which prints a null `directory_version` and no shard row. A restart starts the directory succession
@@ -346,7 +352,8 @@
   The directory proof fails: stop. Where `directory_version` reads null, or a shard reads `Unobserved` with source
   `Succession` or `Directory`, the tick refused the file: follow the rule of
   [editing the directory file](README.md#editing-the-directory-file) for a refused file first. Where the document
-  is older than the file's last modification, or reads another `directory_version` than the file's `version`, the
+  is older than the file's last modification, its `observed_at_us` at or below the count of microseconds that
+  the target proof takes from `stat`, or reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
   value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
