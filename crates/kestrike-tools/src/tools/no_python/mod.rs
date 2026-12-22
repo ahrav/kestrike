@@ -3,7 +3,8 @@
 //! [`judged`] is the one rule: it fails a tree for each tracked path whose name ends in one of
 //! [`ENDINGS`], for each regular file whose first line names a Python interpreter, for each
 //! line of a Rust source that [`launches`] takes, and for each
-//! line that starts one in a file [`scanned`] takes, outside the rows of the port list the tree
+//! line that starts one in a file [`scanned`] takes or that [`invokes`] takes in a Rust source,
+//! outside the rows of the port list the tree
 //! holds at [`LEFT_PATH`], which [`LEFT`] is in the tree this crate was built from. Each entry
 //! calls it on its own tree: `--staged` on the index, which the pre-commit hook starts,
 //! `--pushed` on the tip of each ref line of standard input, which the pre-push hook starts,
@@ -32,8 +33,8 @@ use std::process::Stdio;
 pub use left::LEFT;
 pub use range::{chain, gained, ranged};
 pub use rule::{
-    ENDINGS, Finding, bounded, faults, faults_within, findings, launches, listed, scanned, source,
-    starts,
+    ENDINGS, Finding, bounded, faults, faults_within, findings, invokes, launches, listed, scanned,
+    source, starts,
 };
 use tree::STALL;
 pub use tree::{
@@ -106,6 +107,15 @@ fn help() -> String {
          absolute path to such a name; and a literal that spells a script's text, opening with\n\
          #! and a word, in which the word behind an exec is such an absolute path. A comment\n\
          passes, and so does a start the file spells in no such form.\n\n\
+         A line of a file whose name ends in .rs, outside the rule's own directories\n\
+         crates/kestrike-tools/src/tools/no_python/ and crates/kestrike-tools/tests/no_python/,\n\
+         starts a Python interpreter as well, and passes on a row of the port list as every\n\
+         starting line does, where a string literal opens on it whose text holds one of two\n\
+         forms and the line names no interpreter as a program to start: a first line that opens\n\
+         with #! and a word and holds the letters python in any case; or exec or env, spaces\n\
+         or tabs, and python, alone or with a version, as the executable's one shell word, by\n\
+         itself or as the last part of a path. The text is read with the escapes \\n, \\r, \\t,\n\
+         \\0, \\\\, \\' and \\\" as the bytes they spell.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
          that BASE does not reach, and COMMIT's own tree alone, by its own list, where BASE\n\
          reaches it. A commit of that chain\n\

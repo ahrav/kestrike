@@ -4,7 +4,9 @@
 //! findings of every entry into the tree's faults: one for each path whose name is a Python
 //! file's, one for each first line that names a Python interpreter, one for each line of a Rust
 //! source that names one as a program to start, and one for each difference
-//! between the lines that start one and the port list. A tree passes where [`faults`] returns no
+//! between the lines that start one and the port list. A line starts one by [`starts`] in a file
+//! [`scanned`] takes, and by [`invokes`] in a Rust source outside the rule's own two
+//! directories. A tree passes where [`faults`] returns no
 //! line. The rule reads the tree alone: no commit before it, no file of the tree that lists
 //! paths, no count.
 
@@ -23,8 +25,9 @@ pub enum Finding {
     /// The entry is a regular file whose first line is a script's and holds `python` in any
     /// ASCII case.
     Interpreter(Vec<u8>),
-    /// A line that [`starts`] takes, in a regular file that [`scanned`] takes: the path and the
-    /// line without its line feed.
+    /// A line that [`starts`] takes, in a regular file that [`scanned`] takes, or a line that
+    /// [`invokes`] takes and [`launches`] does not, in a Rust source outside the rule's own two
+    /// directories: the path and the line without its line feed.
     Starts(Vec<u8>, Vec<u8>),
     /// A line that [`launches`] takes, in a regular file that [`source`] takes: the path and the
     /// line without its line feed. No row of the port list passes it.
@@ -40,6 +43,18 @@ fn script(first: &[u8]) -> bool {
         let word = rest.trim_ascii_start();
         !word.is_empty() && !word.starts_with(b"[")
     })
+}
+
+/// `lettered` tells whether `text` holds `python` in any ASCII case.
+fn lettered(text: &[u8]) -> bool {
+    let letters = |piece: &[u8]| piece.eq_ignore_ascii_case(b"python");
+    text.windows(6).any(letters)
+}
+
+/// `names` tells whether `first`, the first line of a file or of a string literal's text, is a
+/// script's and holds `python` in any ASCII case.
+fn names(first: &[u8]) -> bool {
+    script(first) && lettered(first)
 }
 
 /// `shell` returns `true` if `path` ends in `.sh` or `first` starts with `#!` and a token after
@@ -407,10 +422,11 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// spells in pieces, with an escape or builds at run time, a constant of another source that
 /// no constant of this source shares its name with, a
 /// program that a function looks up on the `PATH`, a start behind another program or through a
-/// function other than `Command::new`, an `exec` of the bare name, which the `PATH` resolves,
-/// a script's text with no `#!` line, a line of a script's text that the shell itself joins
+/// function other than `Command::new`, a line of a script's text that the shell itself joins
 /// with the next, a literal in parentheses, and the code of a doctest, which stands in a
-/// comment. An `exec` in a comment of a script's text is refused as one in its code is.
+/// comment. An `exec` in a comment of a script's text is refused as one in its code is. An
+/// `exec` of the bare name, which the `PATH` resolves, and a script's text with no `#!` line
+/// hold no form of this function either, and [`invokes`] reads both.
 ///
 /// The pieces of the source take `most` bytes at the most, [`SCRATCH`] for a tree. The bytes
 /// counted are the room that the reader asks for the pieces ahead of each growth, so a source
@@ -724,6 +740,204 @@ pub enum Spent {
     Scratch,
 }
 
+/// The rule's own two directories. A Rust source below one holds the texts [`invokes`] takes as
+/// the rule's words and its cases, and the rule reads none of them by that function.
+const OWN: [&[u8]; 2] = [
+    b"crates/kestrike-tools/src/tools/no_python/",
+    b"crates/kestrike-tools/tests/no_python/",
+];
+
+/// `ends` tells whether `byte` ends a word of a shell line: a space, a tab, a line feed, a
+/// carriage return, `<`, `>`, `|`, `&`, `;`, `(`, `)`, a quote mark and a backtick.
+fn ends(byte: &u8) -> bool {
+    b" \t\n\r<>|&;()\"'`".contains(byte)
+}
+
+/// `runs` tells whether `text`, the bytes a string literal spells, holds `exec` or `env`, one
+/// space or tab or more, and the executable's word, which names a Python interpreter by
+/// [`program`]. The word runs to the text's end or to its first byte that [`ends`] takes, and a
+/// word that opens with `-` or holds `=` ahead of its first `/` is none.
+fn runs(text: &[u8]) -> bool {
+    found(text, b'e', |at| {
+        let rest = &text[at..];
+        let behind = rest
+            .strip_prefix(b"exec")
+            .or_else(|| rest.strip_prefix(b"env"));
+        let Some(behind) = behind else {
+            return false;
+        };
+        let blank = |byte: &&u8| matches!(byte, b' ' | b'\t');
+        let gap = behind.iter().take_while(blank).count();
+        let word = behind[gap..].split(ends).next().unwrap_or_default();
+        // An option opens with `-` and an assignment holds `=` ahead of any `/`: neither is the
+        // executable.
+        let ahead = word.split(|&byte| byte == b'/').next().unwrap_or_default();
+        gap > 0 && !word.starts_with(b"-") && !ahead.contains(&b'=') && program(word)
+    })
+}
+
+/// `carries` tells whether `line`, a line of a text without its line feed, ends in a backslash,
+/// a carriage return aside. In a literal with escapes the bytes of the next line then stand on
+/// the same line of the text the literal spells.
+fn carries(line: &[u8]) -> bool {
+    line.strip_suffix(b"\r").unwrap_or(line).ends_with(b"\\")
+}
+
+/// `opening` returns the first line of `text` as the source spells it, with its line feed and
+/// with each line that a backslash at a line's end carries it on to.
+fn opening(text: &[u8]) -> &[u8] {
+    let mut end = 0;
+    for line in text.split_inclusive(|&byte| byte == b'\n') {
+        end += line.len();
+        if !line.strip_suffix(b"\n").is_some_and(carries) {
+            break;
+        }
+    }
+    &text[..end]
+}
+
+/// `heads` tells whether `text` opens with `#!` and holds `python` in any ASCII case on its
+/// [`opening`] line.
+fn heads(text: &[u8]) -> bool {
+    text.starts_with(b"#!") && lettered(opening(text))
+}
+
+/// `words` tells whether `text` spells the interpreter's name where the word behind an `exec`
+/// or an `env` holds it: `python` and its version behind a `/`, white space or the escape of a
+/// tab, with the end of `text`, a byte that [`ends`] a word or a backslash behind the version,
+/// and with a call ahead of it by [`calls`].
+fn words(text: &[u8]) -> bool {
+    // Each name ahead of `read` was read and its line held no call, so a later name's line is
+    // searched for one from `read` on: the search reads a byte once, however many names a line
+    // holds.
+    let mut read = 0;
+    found(text, b'y', |at| {
+        // Most of a source's `y` bytes stand in another word, which the next byte tells.
+        if text.get(at + 1) != Some(&b't') {
+            return false;
+        }
+        let name = at
+            .checked_sub(1)
+            .and_then(|from| text[from..].strip_prefix(b"python"));
+        let Some(rest) = name else {
+            return false;
+        };
+        let ahead = &text[..at - 1];
+        let opens = matches!(ahead, [.., b'/'] | [.., b'\\', b't'])
+            || ahead.last().is_some_and(u8::is_ascii_whitespace);
+        let closes = |byte: &u8| ends(byte) || *byte == b'\\';
+        if !(opens && rest.get(version(rest)).is_none_or(closes)) {
+            return false;
+        }
+        let called = calls(&ahead[read..]);
+        read = ahead.len();
+        called
+    })
+}
+
+/// `calls` tells whether `ahead`, bytes of a text that end where a name opens, hold `exec` or
+/// `env` with a space, a tab or a backslash behind it on the name's line as the source spells
+/// it, or on a line before it that a backslash at its end carries on. No line feed stands
+/// between the two in the bytes a form holds, so a call on any other line is none of the name's.
+fn calls(ahead: &[u8]) -> bool {
+    let called = |line: &[u8]| {
+        found(line, b'e', |at| {
+            let rest = &line[at..];
+            let behind = rest
+                .strip_prefix(b"exec")
+                .or_else(|| rest.strip_prefix(b"env"));
+            matches!(behind, Some([b' ' | b'\t' | b'\\', ..]))
+        })
+    };
+    let mut lines = ahead.rsplit(|&byte| byte == b'\n');
+    let mut line = lines.next().unwrap_or_default();
+    loop {
+        if called(line) {
+            return true;
+        }
+        match lines.next() {
+            Some(before) if carries(before) => line = before,
+            _ => return false,
+        }
+    }
+}
+
+/// `invokes` returns each line of the Rust source `held` on which a string literal opens whose
+/// text starts a Python interpreter, in the source's order and once each, without its line
+/// feed. The text is the bytes [`spelled`] gives for the literal, and it holds one of two forms:
+///
+/// - its first line, which ends at the text's first line feed, is a script's and names the
+///   interpreter, by the test of a file's first line: `#!`, a word that does not open with `[`,
+///   and `python` in any ASCII case. A text that opens with a Rust attribute holds none, as a
+///   file that opens with one is no script;
+/// - `exec` or `env`, one space or tab or more, and the executable's word, which is the name
+///   [`starts`] reads, `python` alone or with a version, and nothing more, alone or as the last
+///   part of a path. The word ends at the text's end, at a space, a tab, a line feed and a
+///   carriage return, and at `<`, `>`, `|`, `&`, `;`, `(`, `)`, a quote mark and a backtick. A
+///   word that opens with `-`, or that holds `=` ahead of its first `/`, is an option or an
+///   assignment and no executable. The form reads `exec` and `env` at any byte of the text,
+///   also at the end of a longer word, as in `pyenv python3`.
+///
+/// Code outside a string literal, a comment and a char literal hold no form, and the line of a
+/// form that stands on a later line of its literal is the line on which the literal opens. A
+/// literal is read for a form only where its text holds the letters as the source spells them,
+/// by [`heads`] for the first form and by [`words`] for the second, so the verdict on a literal
+/// is that of its own bytes. The function reads one source by its text, so these pass it: a
+/// name behind an option of `env` or of `exec`, behind an assignment or behind a quote mark, a
+/// file that the text calls by its name with neither `exec` nor `env` ahead of it, and a name
+/// that a literal spells in pieces, with another escape than [`spelled`] reads or builds at run
+/// time.
+///
+/// The pieces of the source take `most` bytes at the most, as [`launches`] counts them: a source
+/// whose pieces pass that limit, or for whose pieces the memory is refused, has no list of
+/// lines, `None`.
+pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
+    // A source whose bytes pass neither test holds no literal that passes one, which spares
+    // each build the cutting of nearly every source. The bytes ahead of `clear` stand on an
+    // opening line that holds no letters, so a `#!` among them opens none that does.
+    let mut clear = 0;
+    let opens = |at: usize| {
+        let quoted = at >= clear && at > 0 && held[at - 1] == b'"';
+        if !(quoted && held[at..].starts_with(b"#!")) {
+            return false;
+        }
+        let line = opening(&held[at..]);
+        clear = at + line.len();
+        lettered(line)
+    };
+    if !(words(held) || found(held, b'#', opens)) {
+        return Some(Vec::new());
+    }
+    // The pieces stand in the source's order, so the line of each literal opens at or behind
+    // `start`, where the line of the byte at `read` opens.
+    let (mut read, mut start) = (0, 0);
+    let mut opened: Vec<usize> = Vec::new();
+    for (offset, piece) in pieces(held, most)? {
+        let Piece::Text(text, escapes) = piece else {
+            continue;
+        };
+        let (headed, worded) = (heads(text), words(text));
+        if !(headed || worded) {
+            continue;
+        }
+        let text = spelled(text, escapes);
+        let first = text.split(|&byte| byte == b'\n').next().unwrap_or_default();
+        if headed && names(first) || worded && runs(&text) {
+            let feed = held[read..offset].iter().rposition(|&byte| byte == b'\n');
+            start = feed.map_or(start, |feed| read + feed + 1);
+            read = offset;
+            if opened.last() != Some(&start) {
+                opened.push(start);
+            }
+        }
+    }
+    let line = |from: usize| {
+        let length = held[from..].iter().position(|&byte| byte == b'\n');
+        &held[from..from + length.unwrap_or(held.len() - from)]
+    };
+    Some(opened.into_iter().map(line).collect())
+}
+
 /// `findings` reads the entry at `path`. `held` is the bytes of a regular file and `None` for a
 /// link, a submodule and every other entry, which the rule reads by its path alone. It charges
 /// the findings to no room and gives the cause where [`bounded`] gives one: a Rust source whose
@@ -743,7 +957,7 @@ const ALLOCATION: usize = 32;
 /// The copied bytes are the path and, for `Finding::Starts` and `Finding::Launches`, the
 /// matching line.
 /// `bounded` returns [`Spent::Room`] at the first finding whose charge exceeds `room`, and
-/// [`Spent::Scratch`] for a Rust source whose pieces [`launches`] does not hold.
+/// [`Spent::Scratch`] for a Rust source whose pieces [`launches`] or [`invokes`] does not hold.
 /// On failure, `room` retains only the deductions for earlier findings.
 pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<Finding>, Spent> {
     let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok();
@@ -772,8 +986,7 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
     };
     let mut lines = held.split(|&byte| byte == b'\n');
     let first = lines.next().unwrap_or_default();
-    let letters = |piece: &[u8]| piece.eq_ignore_ascii_case(b"python");
-    if script(first) && first.windows(6).any(letters) {
+    if names(first) {
         charged(path.len())?;
         found.push(Finding::Interpreter(path.to_vec()));
     }
@@ -786,9 +999,25 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
         }
     }
     if source(path) {
-        for line in launches(held, SCRATCH).ok_or(Spent::Scratch)? {
+        let launched = launches(held, SCRATCH).ok_or(Spent::Scratch)?;
+        for line in &launched {
             charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
             found.push(Finding::Launches(path.to_vec(), line.to_vec()));
+        }
+        // A line that names an interpreter as a program to start is a finding of that class
+        // alone, so one line gives one fault. Both readings give their lines in the source's
+        // order.
+        let classed = |line: &[u8]| {
+            let place = |taken: &&[u8]| taken.as_ptr();
+            launched.binary_search_by_key(&line.as_ptr(), place).is_ok()
+        };
+        if !OWN.iter().any(|own| path.starts_with(own)) {
+            for line in invokes(held, SCRATCH).ok_or(Spent::Scratch)? {
+                if !classed(line) {
+                    charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
+                    found.push(Finding::Starts(path.to_vec(), line.to_vec()));
+                }
+            }
         }
     }
     if shell(path, first) {
