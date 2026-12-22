@@ -1892,8 +1892,9 @@ sanitizer cannot see is a harness result. Change no code ahead of the
 decision on a stand-in or a named skip beside the filters: decide each
 yourself, as the section "Ownership and autonomy" of `AGENTS.md` gives you
 to, and add the decision and its reason to `docs/DECISIONS.md` in the pull
-request that first rests on it, where the reviewers of "Landing" read it
-before it lands. Every invocation of the step, a refused one included,
+request that first rests on it, where the review that "Landing" has a
+landing wait for reads it before it lands. Every invocation of the step, a
+refused one included,
 first clears `tsan-run/`, `tsan-control/` and the step's record files in its
 evidence directory, so copy a hand run's evidence directory aside before
 running the step again there. Give a hand run its own `EVIDENCE`, as the job
@@ -3643,7 +3644,13 @@ and on a host where `$HOME/.cache` did not exist before that build Cargo
 makes that directory too, with the same mode. So on a host whose lanes run
 under a umask of 002, run
 `chmod go-w "$HOME/.cache" "$HOME/.cache/kestrike-target"` once after that
-build.
+build. The cases of `spdk-sys` that take their directory from `scratch` of
+`crates/spdk-sys/src/generators_tests.rs` judge every directory from `/` down
+to the build's output directory and change no mode, so a host runs the lanes
+that build that crate's tests under a umask that clears 022. The umask governs
+the directories that Cargo makes from then on, so a host that built under a
+umask of 002 removes the lane's target directory once. The hand step above the
+target directory stays as it is.
 
 Apart from the cases of `crates/kestrike-tools/src/plants/child_tests.rs` and
 `crates/kestrike-tools/src/plants/run_tests.rs` that watch for a child's

@@ -572,11 +572,21 @@ thread_local! {
 }
 
 /// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
-/// blocks `SIGXFSZ` on itself: a notice written past the file size limit would end the process and the custody
-/// with it. A thread whose mask call fails skips the notice. A notice standard error
+/// blocks `SIGXFSZ` and `SIGPIPE` on itself, by one mask call: a notice written past the file size limit, or into
+/// a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`, would end the
+/// process and the custody with it. The block stays on the thread, which parks for good, so a signal that a
+/// refused write leaves pending is never delivered. A thread whose mask call fails skips the notice. A notice
+/// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
-    if file_size_signal_blocked() {
+    let mut signals = crate::net::serving::only(libc::SIGXFSZ);
+    // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
+    // `pthread_sigmask` changes the mask of the calling thread alone.
+    let blocked = unsafe {
+        libc::sigaddset(&mut signals, libc::SIGPIPE) == 0
+            && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
+    };
+    if blocked {
         let _ = writeln!(
             std::io::stderr().lock(),
             "kestrike: {why}; custody stays held until the host is contained"
