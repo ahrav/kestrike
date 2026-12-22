@@ -812,31 +812,38 @@ mod tests {
     }
 
     fn reported_onto_a_refusing_stream(scenario: &str) -> ! {
-        use std::os::fd::AsRawFd as _;
+        use std::os::fd::{AsFd as _, AsRawFd as _};
         let (stream, sink) = scenario
             .split_once(" on ")
             .expect("premise: a stream and a sink");
-        let (mut sink, errno) = match sink {
+        let (sink, errno) = match sink {
             "/dev/full" => {
                 let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
                 (full.expect("premise: /dev/full opens"), libc::ENOSPC)
             }
-            _ => {
+            "a closed pipe" => {
                 let (reader, writer) = pipe();
                 drop(reader);
                 (std::fs::File::from(writer), libc::EPIPE)
             }
+            other => panic!("premise: a sink of this case: {other:?}"),
         };
-        let refused = std::io::Write::write(&mut sink, b"x");
-        let refused = refused.expect_err("premise: the sink refuses a write");
-        assert_eq!(refused.raw_os_error(), Some(errno), "premise: {scenario}");
         let (descriptor, result) = match stream {
             "output" => (1, Ok("released".to_owned())),
-            _ => (2, Err("the release refused".to_owned())),
+            "errors" => (2, Err("the release refused".to_owned())),
+            other => panic!("premise: a stream of this case: {other:?}"),
         };
         // SAFETY: `sink` keeps its descriptor open through the `dup2` call.
         let placed = unsafe { libc::dup2(sink.as_raw_fd(), descriptor) };
         assert_eq!(placed, descriptor, "premise: the sink as a standard stream");
+        let standard = match stream {
+            "output" => std::io::stdout().as_fd().try_clone_to_owned(),
+            _ => std::io::stderr().as_fd().try_clone_to_owned(),
+        };
+        let standard = standard.expect("premise: a duplicate of the standard stream");
+        let refused = std::io::Write::write(&mut std::fs::File::from(standard), b"x");
+        let refused = refused.expect_err("premise: the standard stream refuses a write");
+        assert_eq!(refused.raw_os_error(), Some(errno), "premise: {scenario}");
         std::process::exit(i32::from(ended(result, [""; 0], one_pipe)))
     }
 
@@ -846,19 +853,32 @@ mod tests {
             reported_onto_a_refusing_stream(&scenario);
         }
         let id = "tests::a_stream_that_refuses_every_write_leaves_the_exit_status_of_the_bind_or_release";
-        let null = std::process::Stdio::null;
         let seen = [
             "output on /dev/full",
             "output on a closed pipe",
             "errors on /dev/full",
             "errors on a closed pipe",
         ]
-        .map(|scenario| child_onto(id, scenario, null(), null()).0.code());
+        .map(|scenario| {
+            let (reader, writer) = pipe();
+            let (status, _, _) = child_onto(id, scenario, std::process::Stdio::null(), writer);
+            let mut errors = String::new();
+            std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
+            (
+                status.code(),
+                scenario.starts_with("output") && !errors.is_empty(),
+            )
+        });
         assert_eq!(
             seen,
-            [Some(0), Some(0), Some(1), Some(1)],
-            "(a completed release over each refusing standard output, a refused one over each refusing standard \
-             error)"
+            [
+                (Some(0), false),
+                (Some(0), false),
+                (Some(1), false),
+                (Some(1), false)
+            ],
+            "(the status, a line on the standard error of a completed release): a completed release over each \
+             refusing standard output, a refused one over each refusing standard error"
         );
     }
 

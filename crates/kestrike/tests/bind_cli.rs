@@ -355,7 +355,13 @@ fn closed_pipe() -> fs::File {
     fs::File::from(writer)
 }
 
-fn refusing(args: &[&OsStr], output: bool) -> [(&'static str, Output); 2] {
+#[derive(Clone, Copy, Debug)]
+enum Refused {
+    Output,
+    Errors,
+}
+
+fn refusing(args: &[&OsStr], refused: Refused) -> [(&'static str, Output); 2] {
     use std::io::Write;
     let full = fs::OpenOptions::new().write(true).open("/dev/full");
     let sinks = [
@@ -363,12 +369,12 @@ fn refusing(args: &[&OsStr], output: bool) -> [(&'static str, Output); 2] {
         ("a closed pipe", closed_pipe(), libc::EPIPE),
     ];
     sinks.map(|(what, mut sink, errno)| {
-        let refused = sink.write(b"x").unwrap_err();
-        assert_eq!(refused.raw_os_error(), Some(errno), "premise: {what}");
+        let error = sink.write(b"x").unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(errno), "premise: {what}");
         let mut command = command(args);
-        match output {
-            true => command.stdout(sink),
-            false => command.stderr(sink),
+        match refused {
+            Refused::Output => command.stdout(sink),
+            Refused::Errors => command.stderr(sink),
         };
         (what, command.output().unwrap())
     })
@@ -381,7 +387,7 @@ fn help_exits_0_with_its_whole_text_over_a_standard_error_that_refuses_every_wri
         "/help/kestrike-bind.md"
     ))
     .unwrap();
-    for (what, run) in refusing(&["--help".as_ref()], false) {
+    for (what, run) in refusing(&["--help".as_ref()], Refused::Errors) {
         assert_eq!(run.status.code(), Some(0), "{what}: {:?}", run.status);
         assert_eq!(first_difference(&run.stdout, &text), None, "{what}");
     }
@@ -400,24 +406,27 @@ fn a_refusal_exits_1_over_a_stream_that_refuses_every_write() {
         "--volume".as_ref(),
         "vol-0123456789abcdef0".as_ref(),
     ];
-    for output in [true, false] {
-        for (what, run) in refusing(&bind, output) {
-            let stderr = String::from_utf8_lossy(&run.stderr);
+    for refused in [Refused::Output, Refused::Errors] {
+        for (what, run) in refusing(&bind, refused) {
             assert_eq!(
                 run.status.code(),
                 Some(1),
-                "a bind with an absent manifest, {what} as standard output: {output}: {:?}: {stderr}",
+                "a bind that the privilege check or a later check refuses, {refused:?} on {what}: {:?}",
                 run.status
             );
-            assert!(run.stdout.is_empty(), "{what}");
-            assert_eq!(
-                stderr.starts_with("kestrike-bind: ") && stderr.ends_with('\n'),
-                output,
-                "{what} as standard output: {output}: {stderr}"
-            );
+            match refused {
+                Refused::Output => {
+                    let stderr = String::from_utf8_lossy(&run.stderr);
+                    assert!(
+                        stderr.starts_with("kestrike-bind: ") && stderr.ends_with('\n'),
+                        "{what}: standard error takes the refusal's line: {stderr}"
+                    );
+                }
+                Refused::Errors => assert!(run.stdout.is_empty(), "{what}"),
+            }
         }
     }
-    for (what, run) in refusing(&["--help".as_ref()], true) {
+    for (what, run) in refusing(&["--help".as_ref()], Refused::Output) {
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert_eq!(run.status.code(), Some(1), "{what}: {:?}", run.status);
         assert!(
@@ -430,21 +439,26 @@ fn a_refusal_exits_1_over_a_stream_that_refuses_every_write() {
 
 #[test]
 fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
-    for output in [true, false] {
-        for (what, run) in refusing(&["--bogus".as_ref()], output) {
-            let stderr = String::from_utf8_lossy(&run.stderr);
+    for refused in [Refused::Output, Refused::Errors] {
+        for (what, run) in refusing(&["--bogus".as_ref()], refused) {
             assert_eq!(
                 run.status.code(),
                 Some(2),
-                "{what} as standard output: {output}: {:?}: {stderr}",
+                "{refused:?} on {what}: {:?}",
                 run.status
             );
-            assert!(run.stdout.is_empty(), "{what}");
-            assert_eq!(
-                stderr.starts_with("kestrike-bind: unknown argument --bogus; give --wc-manifest"),
-                output,
-                "{what} as standard output: {output}: {stderr}"
-            );
+            match refused {
+                Refused::Output => {
+                    let stderr = String::from_utf8_lossy(&run.stderr);
+                    assert!(
+                        stderr.starts_with(
+                            "kestrike-bind: unknown argument --bogus; give --wc-manifest"
+                        ),
+                        "{what}: standard error takes the usage line: {stderr}"
+                    );
+                }
+                Refused::Errors => assert!(run.stdout.is_empty(), "{what}"),
+            }
         }
     }
 }
