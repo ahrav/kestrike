@@ -6446,6 +6446,7 @@
             "storage::volume::write_join_tests::a_segment_that_would_carry_a_run_below_the_join_past_it_opens_its_own_run",
             "storage::volume::write_join_tests::a_segment_the_table_would_refuse_is_refused_before_its_right_is_installed",
             "storage::volume::write_join_tests::a_segment_under_another_token_opens_its_own_run_and_the_older_run_is_refused_at_the_flush",
+            "storage::volume::write_join_tests::a_serving_clock_that_unwinds_at_a_write_s_own_reading_leaves_the_volume_lost_and_the_fill_s_retry_lost",
             "storage::volume::write_join_tests::a_serving_clock_that_unwinds_in_the_flush_ahead_of_a_longer_segment_leaves_the_volume_lost_and_the_run_unsubmitted",
             "storage::volume::write_join_tests::a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volume_lost_and_the_run_unsubmitted",
             "storage::volume::write_join_tests::a_tick_submits_each_open_run_beside_its_submit_burst_and_counts_both",
