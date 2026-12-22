@@ -1,7 +1,8 @@
 //! The restart's form without hardware: which of the earlier incarnation's writes count as in flight at its
-//! disable, what its record's header states the form does not show, and how a finish at each end of the form
-//! ends where it outlasts its deadline. Each writing case's writer is of the restart's form, whose meeting is
-//! the disable: the writes the stop ended, which have no status, are what that meeting holds.
+//! disable, what its record's header states the form does not show, what the form's last stop leaves at each
+//! end of the form, and how a finish at each end ends where it outlasts its deadline. Each writing case's
+//! writer is of the restart's form, whose meeting is the disable: the writes the stop ended, which have no
+//! status, are what that meeting holds.
 
 use std::time::{Duration, Instant};
 
@@ -15,17 +16,20 @@ use super::super::stamp::Form;
 use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 use crate::host::fencer::Release;
-use crate::native::{Environment, registration_tests};
+use crate::native::{Environment, Watchdog, registration_tests};
 use crate::storage::device::identify_tests::SERIAL;
 use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::device::spdk::attach_tests::{configure, script};
+use crate::storage::device::spdk::disk::address_attached;
 use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted};
 use crate::storage::device::spdk::hardware_tests::{
     AbortOnUnwind, StopFailure, arena_on, census, masks, script_disable, scripted, scripted_table,
     stop_outstanding, witness,
 };
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{Failure, Operation, PoolKind, QuiesceProgress, Quiesced, Terminal};
+use crate::storage::{
+    BufferArena, Failure, Operation, PoolKind, QuiesceProgress, Quiesced, Terminal,
+};
 
 /// The restart's form counts as in flight the writes its disable ended. Of two kept writes, the one whose
 /// terminal came ahead of the disable is a success and the one the proven stop ended was in flight, so the trial
@@ -628,20 +632,56 @@ const FINISHING: &str = "the child enters the finish";
 const EXPIRY: Duration = Duration::from_secs(120);
 /// How long behind the last child's park the finish case reads whether each child still runs.
 const PARKED_FOR: Duration = Duration::from_secs(1);
+/// The life of a child of the finish case that no parent reaps. A parent that a signal ended leaves its parked
+/// children behind, and each then ends by itself.
+const STRAY: Duration = Duration::from_secs(600);
+/// The ends of the restart's form that its last stop takes: a successor's driver, the driver of a restart that
+/// failed, a fencer released unconnected, and no stop.
+const ENDS: [&str; 4] = ["successor", "failed", "unconnected", "none"];
+
+/// Gives the end `end` of [`ENDS`] to the form's last stop, over the scripted driver at `bdf` where the end
+/// holds one and over a registration on `env`, and returns the watchdog the last stop returned.
+fn last_stop_at(
+    end: &str,
+    bdf: &str,
+    env: &Environment,
+    arena: &BufferArena<TestPlatform>,
+) -> Watchdog {
+    let attached = || {
+        let mut registration = registration_tests::ready(env, arena);
+        script(bdf, SERIAL, 9);
+        let disk = configure(bdf, &mut registration).unwrap();
+        (disk, registration)
+    };
+    match end {
+        "successor" => last_stop(Some(attached()), None),
+        "failed" => {
+            let (disk, registration) = attached();
+            last_stop(None, Some((Release::Driver(disk), registration)))
+        }
+        "unconnected" => {
+            let registration = registration_tests::registered(env, arena);
+            last_stop::<Scripted>(None, Some((Release::Unconnected, registration)))
+        }
+        "none" => last_stop::<Scripted>(None, None),
+        other => panic!("no end of the restart's form is named {other}"),
+    }
+}
 
 /// A finish of the restart's form that outlasts its deadline ends parked, at each end of the form: behind a
-/// successor's stop, behind the stop of a restart that failed, behind the unregistration of a fencer
-/// released unconnected, and where no stop stands. A child for each end gives that end to the form's last stop,
-/// over the scripted driver where the end holds one, waits until the watchdog it got back has expired, and
-/// runs the cases' finish under that watchdog, as the form does, over the stand-in environment its
-/// registration stood on. The child's standard error is a pipe from ahead of the last stop, and a thread it
+/// successor's stop, behind the stop of a restart that failed, behind the unregistration of a fencer released
+/// unconnected, and where no stop stands. A child for each end gives that end to the form's last stop, over
+/// the scripted driver where the end holds one, waits until the watchdog it got back has expired, and runs
+/// the cases' finish under that watchdog, as the form does, over the stand-in environment its registration
+/// stood on. The child's standard error is a pipe from ahead of the last stop, and a thread it
 /// starts behind the last stop reports the pipe by the line: the hold's line is reported whenever the
 /// watchdog's supervisor wrote it, and a hold inside the stop, which parks the child ahead of that thread, is
 /// never reported. Each child reports that it enters the finish and the line of the hold, which the
 /// watchdog's supervisor writes as it parks, and still runs a second behind the last of those lines: its
-/// finish waits on the park and does not reach the guard.
-/// A form that dropped its last stop's watchdog and armed one for the finish whose supervisor unwinds would
-/// report no such line at any end and end each child by the guard's abort.
+/// finish waits on the park and does not reach the guard. A `last_stop` that dropped its stop's watchdog and
+/// returned one whose supervisor unwinds would report no hold's line at any end and end each child by the
+/// guard's abort. No child runs the form itself: that `restart` hands the watchdog `last_stop` returned to
+/// its finish is read from the code. A child that no parent reaps ends by itself behind [`STRAY`].
 #[test]
 fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_end() {
     use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
@@ -654,31 +694,18 @@ fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_
         use std::io::BufRead;
         use std::os::fd::AsFd;
         report(&entered(&id));
+        std::thread::spawn(|| {
+            std::thread::sleep(STRAY);
+            std::process::exit(4);
+        });
         let (reader, writer) = std::io::pipe().unwrap();
         let ran = crate::exact_child::on_standard_error(writer.as_fd(), move || {
             let (env, arena) = (
                 Environment::detached(),
                 arena_on(TestPlatform::heap(4096), 16, 5),
             );
-            let attached = || {
-                let mut registration = registration_tests::ready(&env, &arena);
-                script(BDF, SERIAL, 9);
-                let disk = configure(BDF, &mut registration).unwrap();
-                (disk, registration)
-            };
-            let watchdog = match std::env::var(END).as_deref() {
-                Ok("successor") => last_stop(Some(attached()), None),
-                Ok("failed") => {
-                    let (disk, registration) = attached();
-                    last_stop(None, Some((Release::Driver(disk), registration)))
-                }
-                Ok("unconnected") => {
-                    let registration = registration_tests::registered(&env, &arena);
-                    last_stop::<Scripted>(None, Some((Release::Unconnected, registration)))
-                }
-                Ok("none") => last_stop::<Scripted>(None, None),
-                other => panic!("the child names the end it runs: {other:?}"),
-            };
+            let end = std::env::var(END).expect("the child names the end it runs");
+            let watchdog = last_stop_at(&end, BDF, &env, &arena);
             std::thread::spawn(move || {
                 let lines = std::io::BufReader::new(reader).lines();
                 lines.map_while(Result::ok).for_each(|line| report(&line));
@@ -694,9 +721,8 @@ fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_
         }
         return;
     }
-    let ends = ["successor", "failed", "unconnected", "none"];
     let spawned = |end: &str| ExactChild::spawn(&id, &[(END, end)]).expect("the child starts");
-    let mut children = ends.map(spawned);
+    let mut children = ENDS.map(spawned);
     let until = Instant::now() + EXPIRY;
     let parked = children.each_mut().map(|child| {
         let (mut finishing, mut held) = (false, false);
@@ -713,8 +739,35 @@ fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_
     let until = Instant::now() + PARKED_FOR;
     let ended = children.map(|child| child.finish(until));
     let runs = |outcome: &Outcome| matches!(outcome, Outcome::Stalled { .. });
-    let read: Vec<(&str, bool, bool)> = (0..ends.len())
-        .map(|end| (ends[end], parked[end], runs(&ended[end])))
+    let read: Vec<(&str, bool, bool)> = (0..ENDS.len())
+        .map(|end| (ENDS[end], parked[end], runs(&ended[end])))
         .collect();
-    assert_eq!(read, ends.map(|end| (end, true, true)), "{ended:?}");
+    assert_eq!(read, ENDS.map(|end| (end, true, true)), "{ended:?}");
+}
+
+/// The form's last stop ends what its end holds, at each end: behind it no driver of the process holds the
+/// scripted address, and the stand-in environment, which counts its registrations, finishes under the
+/// watchdog returned, whose deadline has time left, with no native finalizer run. An unconnected arm that left
+/// its registration standing, where the form ends it through the connect module's unregistration, would have
+/// that finish refused as registered. The finish case does not tell such an arm: each of its children finishes
+/// under an expired watchdog, whose drop parks ahead of the finish's result.
+#[test]
+fn the_restarts_last_stop_leaves_no_driver_attached_and_no_registration_live_at_each_end() {
+    const BDF: &str = "scripted:restart-last-stop-ends";
+    for end in ENDS {
+        let (env, arena) = (
+            Environment::detached(),
+            arena_on(TestPlatform::heap(4096), 16, 5),
+        );
+        let watchdog = last_stop_at(end, BDF, &env, &arena);
+        assert!(
+            !address_attached(BDF),
+            "{end}: the last stop detached its driver"
+        );
+        let finished = env.finish_with(&watchdog, |_| {});
+        assert!(
+            finished.is_ok(),
+            "{end}: the environment finishes behind the last stop: {finished:?}"
+        );
+    }
 }
