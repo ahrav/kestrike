@@ -425,6 +425,43 @@ fn an_empty_path_value_exits_with_usage_that_names_its_option() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A release of a state directory that does not exist makes no directory. The request passes the argument
+/// check and exits 1 with the directory still absent: for an unprivileged user at the privilege check, for
+/// root outside the host's PID namespace at that check, and for root inside it with a line that names the
+/// directory as it was given. A tool that makes the directory for a release and then reports a record it did
+/// not find fails here where the case runs as root in the host's PID namespace; the other two runs end ahead
+/// of the directory and hold the status and the absent directory alone.
+#[test]
+fn a_release_of_a_state_directory_that_does_not_exist_makes_none_and_names_it() {
+    let dir = scratch("release-absent");
+    let state = dir.join("mistyped").join("kestrike");
+    let output = bind(&[
+        "--release".as_ref(),
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty(), "{stderr}");
+    assert!(
+        !dir.join("mistyped").exists(),
+        "the release made a directory: {stderr}"
+    );
+    let ahead_of_the_directory = stderr == "kestrike-bind: must run as root\n"
+        || stderr == "kestrike-bind: must run in the host's PID namespace\n"
+        || stderr.starts_with("kestrike-bind: cannot identify the PID namespace: ");
+    if !ahead_of_the_directory {
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-bind: the state directory {state:?} does not exist; the requested release was not \
+                 performed\n"
+            )
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_exits_with_usage() {
     let dir = scratch("kind-serial");

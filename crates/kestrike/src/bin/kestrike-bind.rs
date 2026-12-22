@@ -32,6 +32,10 @@
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
 //! The state directory must reside on a local file system type.
+//! A bind makes a state directory that does not exist, with mode 0700, and
+//! each directory above it that does not. A release makes none: where its
+//! state directory does not exist, which is `/run/kestrike` where
+//! `--state-dir` is absent, it prints the directory's path and exits 1.
 //!
 //! For an ENI a bind and a release read the host's links and routes as
 //! `ip` prints them, and refuse the listings they cannot take whole. A
@@ -831,6 +835,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    // A release reads the record of a directory that stands. One that does not exist holds none: the release
+    // names the directory it was given and makes none in its place.
+    if matches!(arguments.action, Action::Release) && absent(&arguments.state_dir) {
+        eprintln!(
+            "kestrike-bind: the state directory {:?} does not exist; the requested release was not performed",
+            arguments.state_dir
+        );
+        return ExitCode::FAILURE;
+    }
     // A directory another user can write, at or above the state directory,
     // could swap in a planted lock or mappings file, or redirect its creation.
     if let Err(error) = prepare_state_dir(&arguments.state_dir, 0) {
@@ -907,6 +920,13 @@ fn main() -> ExitCode {
     };
     let report = located(&kept, &arguments.state_dir);
     ExitCode::from(ended(result, report, one_pipe))
+}
+
+/// Whether no entry stands at `path`: the lookup of its last name, which follows no link there, finds none.
+/// Every other answer, an entry of any kind and a lookup that fails for another cause, is left to the checks
+/// of the state directory.
+fn absent(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn located<'a>(
