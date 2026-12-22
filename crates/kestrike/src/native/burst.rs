@@ -696,23 +696,31 @@ impl<'a, P: Port> Burst<'a, P> {
     }
 
     /// The first half of the reclaim: while the link is up, services the
-    /// device once and runs recovery when a reset is pending or a post was
-    /// uncertain. Returns whether the port stands serviced with no recovery
-    /// run, the state in which the reclaim goes on to its cleanup.
+    /// device once and, when a reset is pending or a post was uncertain, runs
+    /// recovery unless `withheld` answers that its caller holds the recovery
+    /// back, which it is asked there alone. A recovery held back changes
+    /// nothing: the link stays up, a frame set aside stays so, and the port
+    /// was serviced and is otherwise untouched. Returns whether the port
+    /// stands serviced with no recovery due, the state in which the reclaim
+    /// goes on to its cleanup.
     ///
-    /// The reclaim runs this service ahead of the cleanup. The hosted shell
-    /// runs the two halves apart inside one turn, in the other order: the
-    /// cleanup, [`tx_returns`](Self::tx_returns), inside the driver's poll,
-    /// and this service behind the turn's publication. The cleanup's own
+    /// The reclaim runs this service ahead of the cleanup and holds no
+    /// recovery back. The hosted shell runs the two halves apart inside one
+    /// turn, in the other order: the cleanup,
+    /// [`tx_returns`](Self::tx_returns), inside the driver's poll, and this
+    /// service behind the turn's publication, where it holds the recovery
+    /// back once a stop has closed admission. The cleanup's own
     /// tests then read the link and the frame set aside as the last service
     /// left them, so it can reach a port whose pending reset no service has
     /// read yet, as a send of the same poll does.
-    pub(crate) fn service(&mut self) -> bool {
+    pub(crate) fn service(&mut self, withheld: impl FnOnce() -> bool) -> bool {
         if self.link != Link::Up {
             return false;
         }
         if self.port.service() == Health::Reset || self.poisoned() {
-            self.recover();
+            if !withheld() {
+                self.recover();
+            }
             return false;
         }
         true
@@ -1335,7 +1343,7 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
     /// it to return finished transmits within one turn's budget, whose returns
     /// release their tokens through the ops.
     fn reclaim(&mut self) {
-        if self.service() {
+        if self.service(|| false) {
             self.cleanup();
         }
     }

@@ -101,6 +101,10 @@ struct Gate {
     returns: AtomicU64,
     /// Whether the driver's transport has one header buffer: a send takes one frame with it, and takes the next only behind a cleanup, where the device returns the buffer.
     one_header: AtomicBool,
+    /// The frames set aside that a service of the lent transport settled, each as a recovery of the port's burst settles one.
+    settled: AtomicU64,
+    /// What a case armed for the uncertain post: the send that makes it runs this once on the polling thread, inside its turn and ahead of that turn's publication.
+    posted: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// What an armed turn's reclaim runs on the polling thread, ahead of the link's own reclaim, where the port's burst runs its recovery.
@@ -160,17 +164,21 @@ impl<D> Cutting<'_, D> {
         self.spent = false;
     }
 
-    /// The second half of the reclaim, as the burst's service: it runs the armed act where the burst runs its recovery, and settles a frame set aside.
-    fn service<'a>(&mut self)
+    /// The second half of the reclaim, as the burst's service. Where a recovery is due, an armed act or a frame set aside, and `withheld` does not answer that the loan's caller holds it back, it runs the armed act where the burst runs its recovery and settles the frame.
+    fn service<'a>(&mut self, withheld: &dyn Fn() -> bool)
     where
         D: Datagrams<'a>,
     {
         self.gate.reclaims.fetch_add(1, Ordering::SeqCst);
-        if let Some(act) = self.due.take() {
-            act();
+        if (self.due.is_some() || self.poisoned) && !withheld() {
+            if let Some(act) = self.due.take() {
+                act();
+            }
+            // The service behind the turn settles a frame set aside, as the burst's recovery does.
+            let settled = u64::from(self.poisoned);
+            self.gate.settled.fetch_add(settled, Ordering::SeqCst);
+            self.poisoned = false;
         }
-        // The service behind the turn settles a frame set aside, as the burst's recovery does.
-        self.poisoned = false;
         self.end.reclaim();
     }
 }
@@ -219,9 +227,9 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         self.end.rx_ring()
     }
 
-    /// The whole reclaim, as the burst's: the service, then the cleanup. The loan calls the two halves apart and never this.
+    /// The whole reclaim, as the burst's: the service, which holds no recovery back, then the cleanup. The loan calls the two halves apart and never this.
     fn reclaim(&mut self) {
-        self.service();
+        self.service(&|| false);
         self.tx_returns();
     }
 
@@ -257,6 +265,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
             self.gate.invalidates.fetch_add(1, Ordering::SeqCst);
             self.gate.requests.fetch_add(1, Ordering::SeqCst);
             self.poisoned = true;
+            // A case's armed post: the act runs here, inside the turn, with the frame set aside.
+            let armed = self.gate.posted.lock().unwrap().take();
+            if let Some(act) = armed {
+                act();
+            }
             return Ok(0);
         }
         let taken = self.end.send(batch)?;
@@ -3145,6 +3158,50 @@ fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_t
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
+/// NO RECOVERY BEHIND A CLOSED ADMISSION: the transport answers an INVALIDATE with an uncertain post and holds that send, inside its turn, until a stop has closed admission. The turn then publishes, and the service behind it finds a frame set aside and admission closed, so it settles nothing: the transport goes back with its frame set aside, as the port's burst goes back to the one stop of its hand-back. The stop returns its report, and the invalidate, whose one frame the link took, ends `Stopped`.
+///
+/// The case rejects a loop whose service behind such a turn recovers the port: the test transport's service then settles the frame, where the port's burst would run a restart that the stop waits out.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_recovery() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // A session stands once a get of the link's owner has its answer.
+    assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    let (tell, told) = mpsc::channel();
+    let probe = handle.clone();
+    *gate.posted.lock().unwrap() = Some(Box::new(move || {
+        let _ = tell.send(());
+        // The send holds its turn until the stop has closed admission, from where a lend is refused `Stopped`.
+        let began = Instant::now();
+        while !matches!(probe.lend(), Err(refused) if refused.cause == Refusal::Stopped) {
+            assert!(began.elapsed() < PROMPT, "the stop closes admission");
+            thread::sleep(Duration::from_micros(200));
+        }
+    }));
+    gate.uncertain.store(true, Ordering::SeqCst);
+    let submitted = handle.invalidate(KEY, 5, 5, 0, handle.now_us() + FAR_US);
+    let ticket = submitted.expect("the table takes the invalidate").ticket;
+    (told.recv_timeout(PROMPT)).expect("the INVALIDATE met the uncertain post");
+    // The polling thread stands inside the turn that made the post, so this stop closes admission inside that turn.
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    assert_eq!(
+        gate.invalidates.load(Ordering::SeqCst),
+        1,
+        "the link took the one INVALIDATE"
+    );
+    assert_eq!(
+        gate.settled.load(Ordering::SeqCst),
+        0,
+        "the frames set aside that a service settled behind a turn whose admission the stop had closed"
+    );
+    assert_eq!(done(handle.take(ticket)).outcome(), Outcome::Stopped);
+}
+
 /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for the cleanup that a poll's ask still makes: the transport has one header buffer, and a put of twenty-six fragments has a PUT DATA frame ready at each poll, which takes the buffer. An invalidate of another key is offered behind that poll in the same turn. The cleanup that the poll's ask makes returns the buffer between the poll's sends and that offer, so the INVALIDATE leaves inside eight turns of its submit, while the put still has frames to send, and both requests end with the owner's answer.
 ///
 /// The case rejects a loan whose poll leaves the cleanup to the reclaim behind the turn: each poll then takes the buffer that reclaim returned, each offer of the INVALIDATE finds it out, and no INVALIDATE leaves while the put sends.
@@ -3245,16 +3302,18 @@ fn a_loan_makes_one_reclaim_behind_a_turn_whatever_the_count_of_polls_that_asked
     let reclaims = std::cell::Cell::new(0);
     let mut counting = Counting(&reclaims);
     let loan = OnLoan::plain(&mut counting);
-    loan.reclaim_owed();
+    // A loan whose reclaim comes whole asks nothing of admission.
+    let unasked = || -> bool { unreachable!("the loan asked whether admission is closed") };
+    loan.reclaim_owed(unasked);
     assert_eq!(reclaims.get(), 0, "no poll asked");
     let mut polled = &loan;
     for _ in 0..3 {
         Datagrams::reclaim(&mut polled);
     }
     assert_eq!(reclaims.get(), 0, "the polls of a turn make none");
-    loan.reclaim_owed();
+    loan.reclaim_owed(unasked);
     assert_eq!(reclaims.get(), 1, "the body's call behind the turn");
-    loan.reclaim_owed();
+    loan.reclaim_owed(unasked);
     assert_eq!(reclaims.get(), 1, "a second call with none owed");
 }
 

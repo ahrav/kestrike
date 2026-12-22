@@ -444,6 +444,11 @@ impl<T: Timer> Shared<T> {
         drop(table);
     }
 
+    /// Whether admission is closed, read in a section of its own. The polling thread asks it between two turns, where a recovery of its port falls due, and nowhere on a turn that owes none.
+    pub(crate) fn closed(&self) -> bool {
+        self.lock().closed()
+    }
+
     /// Closes admission, as [`Table::close`] does, and wakes the polling thread where it is parked.
     pub(crate) fn close(&self) {
         let mut table = self.lock();

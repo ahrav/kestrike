@@ -2148,6 +2148,63 @@ fn extracting_the_port_settles_the_quarantined_chain_at_a_proven_stop() {
     }
 }
 
+/// The port's loan with its recovery held back, as the hosted loop holds it back once a stop has closed admission. An uncertain post sets a frame aside, the poll's ask makes no cleanup on the poisoned burst, and the service behind the turn, handed the word that admission is closed, makes its one service call and begins no recovery: the port ran no stop and no start, and the frame stays set aside. Handing the port back then stops it once, which settles the frame, and starts it never. With admission open the same history recovers in place, one stop and one start, and the hand-back stops nothing more.
+///
+/// The case rejects a loan or a service that drops the word and recovers, which counts a stop and a start behind a closed admission.
+#[test]
+fn the_port_s_loan_with_admission_closed_leaves_a_frame_set_aside_to_the_one_stop_of_its_hand_back()
+{
+    use crate::native::hosted::runtime::OnLoan;
+    for closed in [true, false] {
+        let mut f = fixture();
+        send_uncertain(&mut f, false, 1);
+        let calls = f.burst.port().calls;
+        {
+            let loan = OnLoan::port(&mut f.burst);
+            let mut polled = &loan;
+            Datagrams::reclaim(&mut polled);
+            loan.reclaim_owed(|| closed);
+        }
+        let recovered = u32::from(!closed);
+        let port = f.burst.port();
+        assert_eq!(
+            (port.stops, port.restarts),
+            (recovered, recovered),
+            "the stops and the starts behind the service, admission closed: {closed}"
+        );
+        if closed {
+            assert_eq!(
+                port.calls,
+                calls + 1,
+                "only the service call that found the frame set aside ran"
+            );
+        }
+        assert_eq!(f.burst.poisoned(), closed);
+        assert_eq!(settled(&f), (1, 0, u64::from(recovered)));
+        let Fixture {
+            arena,
+            burst,
+            header,
+            payload,
+            ..
+        } = f;
+        let port = burst.into_port();
+        assert_eq!(
+            (port.stops, port.restarts),
+            (1, recovered),
+            "the stops and the starts behind the hand-back, admission closed: {closed}"
+        );
+        assert_eq!(held(arena, PoolKind::PacketHeader), 0, "closed: {closed}");
+        assert_eq!(arena.report(PoolKind::ReadResponse).nic_held, 0);
+        assert_eq!(descriptors_of(&payload), 8);
+        assert_eq!(
+            (header.state.report().stray, payload.state.report().stray),
+            (0, 0),
+            "no segment returned twice"
+        );
+    }
+}
+
 /// A restart that fails after a proven stop, whether the device's start fails or the registration fails its
 /// recheck, leaves the quarantined chain reconciled once, the poison cleared and the link down, with no later
 /// recovery reviving it. A failed recheck ends the restart with `ESTALE` before the device's start, whether that
