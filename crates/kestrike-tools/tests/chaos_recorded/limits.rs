@@ -767,15 +767,21 @@ fn limits_ahead(command: &mut Command, step: Step, ceiling: Option<u64>) {
     use std::os::unix::process::CommandExt as _;
 
     let raised = matches!(step, Step::Raised);
-    if let Some(ceiling) = ceiling {
-        under(command, if raised { ceiling / 2 } else { ceiling }, ceiling);
+    if let Some(hard_bytes) = ceiling {
+        let soft_ahead_of_the_raise = hard_bytes / 2;
+        let soft_bytes = if raised {
+            soft_ahead_of_the_raise
+        } else {
+            hard_bytes
+        };
+        under(command, soft_bytes, hard_bytes);
     }
     if !raised {
         return;
     }
-    // SAFETY: the closure runs in the child between fork and exec. It passes an `rlimit64` of
-    // its own frame to `getrlimit64` and `setrlimit64`. If a call fails, the closure reads
-    // `errno` immediately.
+    // SAFETY: the closure runs in the child between fork and exec, where it must take no lock
+    // and allocate nothing. Its calls are `getrlimit64` and `setrlimit64` on an `rlimit64` of its
+    // own frame. The closure reads `errno` immediately after a failed limit call.
     unsafe {
         command.pre_exec(|| {
             let mut limit = libc::rlimit64 {
@@ -813,7 +819,7 @@ fn started_below(
         Step::Raised => None,
     };
     let mut script = match &shell_step {
-        Some((step, _)) => format!("{step} 2>/dev/null || exit {REFUSED}; exec \"$@\""),
+        Some((set, _)) => format!("{set} 2>/dev/null || exit {REFUSED}; exec \"$@\""),
         None => "exec \"$@\"".to_owned(),
     };
     for (number, name) in [(1, "stdout"), (2, "stderr")] {

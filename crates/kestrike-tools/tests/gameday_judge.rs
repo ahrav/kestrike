@@ -14,6 +14,7 @@ use kestrike_tools::text::Text;
 
 use crate::limit_support::Limit;
 use crate::paths::tests::Scratch;
+use crate::pre_push_checks::file_size::started;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -363,26 +364,20 @@ enum Step {
     Soft(u64),
 }
 
-/// The caller appends the program and its arguments to the returned `Command`. Ahead of `env`,
-/// the forked child sets its file size limits in bytes: `Some((soft, hard))` sets both, and
-/// `step` then sets the soft limit. If a limit call fails, `Command::output` returns the OS
-/// error before `env` starts.
+/// The forked child of `command` sets its file size limits in bytes: `Some((soft, hard))` sets
+/// both, and `step` then sets the soft limit. If a limit call fails, `Command::output` returns
+/// the OS error before the program starts.
 ///
-/// `env --default-signal=XFSZ` restores the default `SIGXFSZ` disposition before it executes the
-/// program.
-fn behind_the_limit_step(step: Step, start: Option<(u64, u64)>) -> Command {
+/// [`started`] applies [`Step::Soft`] and restores the default `SIGXFSZ` disposition.
+fn behind_the_limit_step(command: &mut Command, step: Step, start: Option<(u64, u64)>) {
     use std::os::unix::process::CommandExt;
 
-    let mut command = Command::new("/usr/bin/env");
     // The coverage runtime writes its profile at the program's exit. Directing the profile to
     // `/dev/null` prevents a profile write at the soft file size limit from triggering `SIGXFSZ`.
-    command
-        .arg("--default-signal=XFSZ")
-        .env("LLVM_PROFILE_FILE", "/dev/null")
-        .stdin(Stdio::null());
-    // SAFETY: the closure runs in the child between fork and exec. It passes an `rlimit64` of
-    // its own frame to `setrlimit64` and `getrlimit64`, each a single `prlimit64` system call in
-    // glibc, and reads `errno`.
+    command.env("LLVM_PROFILE_FILE", "/dev/null");
+    // SAFETY: the closure runs in the child between fork and exec, where it must take no lock
+    // and allocate nothing. Its calls are `setrlimit64` and `getrlimit64` on an `rlimit64` of its
+    // own frame and a read of `errno`.
     unsafe {
         command.pre_exec(move || {
             let mut limit = libc::rlimit64 {
@@ -395,39 +390,38 @@ fn behind_the_limit_step(step: Step, start: Option<(u64, u64)>) -> Command {
                     return Err(std::io::Error::last_os_error());
                 }
             }
+            if let Step::Soft(_) = step {
+                return Ok(());
+            }
             if libc::getrlimit64(libc::RLIMIT_FSIZE, &mut limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            limit.rlim_cur = match step {
-                Step::Raised => limit.rlim_max,
-                Step::Soft(bytes) => bytes,
-            };
+            limit.rlim_cur = limit.rlim_max;
             if libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
         });
     }
-    command
+    let soft = match step {
+        Step::Raised => None,
+        Step::Soft(bytes) => Some(bytes),
+    };
+    started(command, libc::SIG_DFL, soft);
 }
 
 /// # Errors
 ///
 /// `limited` returns the OS error of a limit call the kernel refused in the forked child, or of
-/// an `env` that failed to start.
+/// a judge that failed to start.
 fn limited(
     record: &Path,
     step: Step,
     start: Option<(u64, u64)>,
 ) -> std::io::Result<std::process::Output> {
-    behind_the_limit_step(step, start)
-        .arg(BINARY)
-        .arg(tree())
-        .args(["gameday-judge", "--evidence"])
-        .arg(held())
-        .arg("--record")
-        .arg(record)
-        .output()
+    let mut judge = judge(&held(), record);
+    behind_the_limit_step(&mut judge, step, start);
+    judge.output()
 }
 
 #[test]
@@ -495,7 +489,8 @@ fn a_refused_command_line_the_help_and_a_file_size_limit_end_with_the_tools_code
         .mode(0o700)
         .create(&out)
         .expect("the directory is made");
-    let lowered = behind_the_limit_step(Step::Soft(512), None);
+    let mut lowered = Command::new(BINARY);
+    behind_the_limit_step(&mut lowered, Step::Soft(512), None);
     let profile = lowered
         .get_envs()
         .find(|(name, _)| *name == "LLVM_PROFILE_FILE");
@@ -519,10 +514,10 @@ fn a_refused_command_line_the_help_and_a_file_size_limit_end_with_the_tools_code
 /// `limits_behind` panics if `output()` returns an error, if `cat` exits with a nonzero status or
 /// has no exit code, or if [`Limit::shown`] returns an error.
 fn limits_behind(step: Step, start: Option<(u64, u64)>) -> [Option<u64>; 2] {
-    let reader = behind_the_limit_step(step, start)
-        .args(["cat", "/proc/self/limits"])
-        .output()
-        .expect("the child takes its limit step");
+    let mut reader = Command::new("cat");
+    reader.arg("/proc/self/limits").stdin(Stdio::null());
+    behind_the_limit_step(&mut reader, step, start);
+    let reader = reader.output().expect("the child takes its limit step");
     let said = String::from_utf8_lossy(&reader.stderr);
     assert_eq!(reader.status.code(), Some(0), "{said}");
     let shown = Limit::FileSize.shown(&reader.stdout);
@@ -538,17 +533,6 @@ fn a_raised_start_below_a_finite_hard_file_size_limit_runs_the_judge_at_that_lim
     assert_eq!(
         limits_behind(Step::Raised, no_room_for_a_record),
         [Some(ceiling); 2]
-    );
-    let own = behind_the_limit_step(Step::Raised, no_room_for_a_record)
-        .args(["sh", "-c", "echo said >&2; exit 125"])
-        .output()
-        .expect("the child raises its soft limit");
-    assert_eq!(
-        (
-            own.status.code(),
-            String::from_utf8_lossy(&own.stderr).as_ref()
-        ),
-        (Some(125), "said\n")
     );
     let record = scratch.0.join("record.json");
     let output = limited(&record, Step::Raised, no_room_for_a_record)

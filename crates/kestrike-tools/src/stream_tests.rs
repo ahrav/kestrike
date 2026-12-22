@@ -685,9 +685,8 @@ fn uncaught_role(tool: &str, arm: &str, limits: Option<Limits>) -> (std::process
             rlim_cur: soft,
             rlim_max: hard,
         };
-        // SAFETY: the closure runs in the child between fork and exec. Its captured `limit` stays
-        // valid throughout the `setrlimit64` call. If the call fails, the closure reads `errno`
-        // immediately.
+        // SAFETY: the closure runs in the child between fork and exec, where it must take no lock
+        // and allocate nothing.
         unsafe {
             command.pre_exec(
                 move || match libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) {
