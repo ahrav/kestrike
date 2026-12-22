@@ -14,6 +14,14 @@
 //! output and exits 0, unprivileged; beside another word it is an unknown
 //! argument.
 //!
+//! A bind that succeeds leaves its record as the file `mappings` in the
+//! state directory, the file a client's start takes as `--mappings`,
+//! prints `bound` and the record's fields on standard output, as one
+//! line, and exits 0. A release that succeeds restores each recorded
+//! device, removes that file, prints `released` and exits 0. A bind or a
+//! release that refuses or fails prints its line on standard error and
+//! exits 1.
+//!
 //! `--kind` states what the volume is, `ebs` when absent, and `--serial` the
 //! controller's serial, which a kind whose serial is no volume ID requires;
 //! the bind refuses a statement the controller's model, PCI pair or serial
@@ -34,8 +42,8 @@
 //! The state directory must reside on a local file system type.
 //! A bind makes a state directory that does not exist, with mode 0700, and
 //! each directory above it that does not. A release makes none: where its
-//! state directory does not exist, which is `/run/kestrike` where
-//! `--state-dir` is absent, it prints the directory's path and exits 1.
+//! state directory, `/run/kestrike` when `--state-dir` is absent, does not
+//! exist, it prints the directory's path and exits 1.
 //!
 //! For an ENI a bind and a release read the host's links and routes as
 //! `ip` prints them, and refuse the listings they cannot take whole. A

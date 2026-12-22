@@ -334,6 +334,8 @@ fn a_help_word_alone_prints_the_head_comment_and_exits_0() {
             "\nkestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>...]\n",
             "\nkestrike-bind --help\n",
             "So a deployment that binds an ENI holds these for the bind tool",
+            "leaves its record as the file `mappings` in the\nstate directory",
+            "prints `released` and exits 0",
         ] {
             assert!(stdout.contains(held), "{word}: {held}");
         }
