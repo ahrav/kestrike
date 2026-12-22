@@ -2372,11 +2372,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     let current = read.value();
                     let latch = hold && !current.released && !current.held;
                     if !latch {
-                        return if current.layout == layout {
-                            Ok(Some(read.clone()))
-                        } else {
-                            Err(ReconcileError::Conflict)
-                        };
+                        if current.layout != layout {
+                            return Err(ReconcileError::Conflict);
+                        }
+                        let created = matches!(current.phase, Phase::Created(_));
+                        if current.held && !current.released && created {
+                            self.hold_barrier(shard)?;
+                        }
+                        return Ok(Some(read.clone()));
                     }
                     Receipt {
                         held: true,
@@ -2610,6 +2613,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Stale);
         }
         if current.held {
+            if !current.released && matches!(current.phase, Phase::Created(_)) {
+                *wrote = true;
+                self.hold_barrier(shard)?;
+            }
             return Err(ReconcileError::Held);
         }
         if others > 0 && !current.released {

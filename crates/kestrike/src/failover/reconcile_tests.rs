@@ -7258,6 +7258,35 @@ fn a_latch_over_a_held_receipt_writes_the_hold_s_shard_barrier_again() {
 }
 
 #[test]
+fn a_retry_over_a_held_receipt_whose_barrier_never_landed_writes_the_barrier() {
+    for through_create in [false, true] {
+        let store = world();
+        bump(&store);
+        receipt_after(&store, 0);
+        create(&store, &mut Provisioner::default()).unwrap();
+        let mut other = client(&store);
+        let read = other.read::<Receipt>(Key::Replacement(sid())).unwrap();
+        let unbarred = Receipt {
+            held: true,
+            ..read.value().clone()
+        };
+        other.replace(&read, unbarred).unwrap();
+        let parked = other.read::<ShardRecord>(Key::Shard(sid())).unwrap();
+        if through_create {
+            let held = create(&store, &mut Provisioner::default()).map(drop);
+            assert_eq!(held, Err(ReconcileError::Held));
+        } else {
+            assert!(receipt_after(&store, 1).value().held);
+        }
+        assert_eq!(
+            other.replace(&parked, *parked.value()).map(drop),
+            Err(StoreError::Refused(Refusal::Condition)),
+            "{through_create}: a shard write parked behind a hold with no barrier commits behind the retry"
+        );
+    }
+}
+
+#[test]
 fn a_latch_whose_shard_write_back_loses_its_condition_counts_the_barrier_in_place() {
     let store = world();
     bump(&store);
