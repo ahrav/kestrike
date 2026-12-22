@@ -259,6 +259,60 @@ fn a_whole_file_and_a_first_line_larger_than_the_bound_have_no_verdict() {
     no_verdict(&repo, &["--staged"], "", &whole);
 }
 
+/// A refusal that names a path of the tree shows it as a fault shows its path: within 4,096
+/// bytes, with the count of the bytes it leaves out behind a cut. Three refusals name one: a
+/// record that repeats a path, a file larger than the bound on one file and a Rust source whose
+/// pieces pass their limit, here 4,000,014 of them. Each meets a path of 4,096 bytes, which its
+/// line holds whole, and one of 5,000, of which its line holds the first 4,096 and counts 904.
+/// Each line is written by hand and is the tool's one line at exit 2. A refusal that writes
+/// its path whole holds all 5,000 bytes and no count.
+#[test]
+fn a_refusal_that_names_a_path_shows_it_within_the_bound_and_counts_the_bytes_it_leaves_out() {
+    let repo = passing("no-python-named-path");
+    repo.git(&["config", "core.bigFileThreshold", "1m"]);
+    let note = repo.git(&["rev-parse", "HEAD:notes.txt"]);
+    let large = filled_to(&repo, b"#!", FILL);
+    let start = "fn run() {\n    Command::new(\"python3\");\n}\n";
+    let wide = repo.blob(format!("{start}{}\n", ";".repeat(4_000_000)).as_bytes());
+    let refused = |run, line: String| assert_eq!(read(run), (Some(2), String::new(), line));
+    for (length, behind) in [(4_096, ""), (5_000, " [904 more bytes]")] {
+        let shown = |path: &str| format!("{}{behind}", &path[..4_096]);
+        let path = "o".repeat(length);
+        let twice = format!("100644 {note} 0\t{path}\0").repeat(2);
+        let listing = listed_with(&repo, twice.as_bytes());
+        let line = format!(
+            "no-python: git --no-literal-pathspecs ls-files --stage -z --full-name -- :/: the \
+             record of the path {} repeats a path or breaks Git's order\n",
+            shown(&path)
+        );
+        refused(
+            answered(&repo, &["--staged"], "ls-files", &listing, 0),
+            line,
+        );
+        let larger = format!(
+            "the whole of the file of {} bytes is larger than the 134217728 bytes the rule holds \
+             of one file",
+            FILL + 2
+        );
+        let pieces = "the pieces of the Rust source and the lists read from them take more than \
+                      the 134217728 bytes the rule holds for one file, or the memory for them is \
+                      refused";
+        for (blob, path, sentence) in [
+            (
+                &large,
+                format!("scripts/{}", "l".repeat(length - 8)),
+                &*larger,
+            ),
+            (&wide, format!("src/{}.rs", "w".repeat(length - 7)), pieces),
+        ] {
+            repo.stage("100644", blob, path.as_bytes());
+            let line = format!("no-python: {}: {sentence}\n", shown(&path));
+            refused(tool(&repo, &["--staged"], ""), line);
+            repo.git(&["update-index", "--force-remove", "--", &path]);
+        }
+    }
+}
+
 /// The range check asks of a first parent that the range does not hold only what it compares:
 /// the port list, and whether each shell file of the commit is one in the parent. The parent
 /// here holds two files whose first line passes the bound on one file, so the tool has no

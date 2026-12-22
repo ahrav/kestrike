@@ -797,18 +797,14 @@ pub fn shells(path: &[u8], first: &[u8], room: &mut u64) -> Result<Vec<Finding>,
     Ok(vec![Finding::Shell(path.to_vec())])
 }
 
-/// `shown` writes `bytes` as one line of UTF-8: each byte sequence outside it as U+FFFD and each
-/// control character as its escape.
-pub fn shown(bytes: &[u8]) -> String {
-    preview(bytes, usize::MAX)
-}
-
-/// The most bytes of a line that a fault shows.
+/// The most bytes of a path and of a line that a fault or a refusal shows.
 pub const SHOWN: usize = 4096;
 
-/// `preview` writes the start of `bytes` as [`shown`] writes the whole: as many characters as
+/// `preview` writes the start of `bytes` as one line of UTF-8, each byte sequence outside it as
+/// U+FFFD and each control character as its escape: as many characters as
 /// keep the text within `most` bytes, and behind a cut the count of the bytes it leaves out. It
-/// holds no copy of `bytes`. A fault writes its path and its line through it.
+/// holds no copy of `bytes`. A fault writes its path and its line through it, and so does a
+/// refusal that names a path of the tree.
 pub fn preview(bytes: &[u8], most: usize) -> String {
     let mut line = String::new();
     let mut read = 0;

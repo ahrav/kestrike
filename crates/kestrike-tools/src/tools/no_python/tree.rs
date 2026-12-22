@@ -19,8 +19,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::rule::{
-    Finding, LISTED, SCRATCH, SHOWN, Spent, bounded, faults_within, kept, listed, scanned, shells,
-    shown, source,
+    Finding, LISTED, SCRATCH, SHOWN, Spent, bounded, faults_within, kept, listed, preview, scanned,
+    shells, source,
 };
 
 /// The port list's path from the top of a tree.
@@ -436,7 +436,7 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
         if !ordered {
             return Err(format!(
                 "the record of the path {} repeats a path or breaks Git's order",
-                shown(path)
+                preview(path, SHOWN)
             ));
         }
         last = stage;
@@ -520,7 +520,7 @@ fn reply(
         format!(
             "{}: {part} of the file of {size} bytes is larger than the {bound} bytes the rule \
              holds of one file",
-            shown(path)
+            preview(path, SHOWN)
         )
     };
     let unfit = || {
@@ -654,7 +654,7 @@ fn replied(
             Spent::Scratch => format!(
                 "{}: the pieces of the Rust source and the lists read from them take more than the \
                  {SCRATCH} bytes the rule holds for one file, or the memory for them is refused",
-                shown(path)
+                preview(path, SHOWN)
             ),
         })?;
         held.found.extend(found);
