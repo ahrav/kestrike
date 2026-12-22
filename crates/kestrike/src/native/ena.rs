@@ -62,7 +62,7 @@
 //!   the port that holds the claim alone starts, stops and reconfigures the
 //!   driver's queues at that address.
 
-use std::cell::OnceCell;
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::fmt;
@@ -308,8 +308,8 @@ pub struct EnaPort<'e> {
     reset: &'static AtomicBool,
     causes: [u64; RESET_CAUSES.len()],
     seen: [u64; RESET_CAUSES.len()],
-    /// The IDs of [`ALLOWANCES`], each looked up by name once, at the first read of the allowances: a name the driver does not list stays absent for the port's life.
-    allowance_ids: OnceCell<[Option<u64>; ALLOWANCES.len()]>,
+    /// What the port keeps of the lookup of each of [`ALLOWANCES`], for one initialization of the driver: a name is looked up at a read of the allowances until one lookup concludes, and a re-initialization of the driver empties every slot, since its IDs are the earlier initialization's.
+    allowance_ids: Cell<[Lookup; ALLOWANCES.len()]>,
     /// Whether a transmit burst or cleanup ran since the last counter read.
     transmitted: bool,
     cadence: Cadence,
@@ -426,6 +426,35 @@ fn xstat_ids<const N: usize>(id: u16, names: [&CStr; N]) -> Option<[u64; N]> {
     Some(ids)
 }
 
+/// What a port keeps of one statistic name's lookup: `None` while no lookup has concluded, `Some(None)` for a name the port does not list, and `Some(Some(id))` for the ID found.
+pub(crate) type Lookup = Option<Option<u64>>;
+
+/// One lookup of the port's extended statistic `name`. The library answers zero with the ID, and `-EINVAL` where it compared `name` against its table of the port's names and found none equal: both conclude. Every other return says that the lookup failed, of the port's ID, of an allocation or of the table's read, and concludes nothing of the name.
+fn xstat_lookup(id: u16, name: &CStr) -> Lookup {
+    let mut found = 0;
+    // SAFETY: `name` is a C string and `found` a valid output.
+    match unsafe { sys::rte_eth_xstats_get_id_by_name(id, name.as_ptr(), &mut found) } {
+        0 => Some(Some(found)),
+        rc if rc == -libc::EINVAL => Some(None),
+        _ => None,
+    }
+}
+
+/// The IDs found for the slots of `cache`, with one lookup made for each slot that holds no concluded one: `lookup` is given the slot's place and answers as [`xstat_lookup`] does. A hit and a name not listed are kept and asked no more; a lookup that failed leaves its slot as it stood, so the next call asks it again, and that slot's ID reads absent meanwhile.
+pub(crate) fn resolved<const N: usize>(
+    cache: &Cell<[Lookup; N]>,
+    mut lookup: impl FnMut(usize) -> Lookup,
+) -> [Option<u64>; N] {
+    let mut slots = cache.get();
+    for (at, slot) in slots.iter_mut().enumerate() {
+        if slot.is_none() {
+            *slot = lookup(at);
+        }
+    }
+    cache.set(slots);
+    slots.map(Option::flatten)
+}
+
 /// The values of the port's extended statistics `ids`; driver statistics
 /// read by ID allocate nothing. Each of `ids` is a statistic of the
 /// driver's own: with a basic statistic among them the library allocates
@@ -458,6 +487,18 @@ pub(crate) fn each_found<const N: usize>(
     };
     let values = read(&ids.map(|id| id.unwrap_or(*first)));
     std::array::from_fn(|at| ids[at].and(values.map(|values| values[at])))
+}
+
+/// The values of the statistics `ids`, all or none: none, with `read` not called, where an ID was not found, since no read can then give them all, and else what `read` gives for the whole set in one call.
+pub(crate) fn all_found<const N: usize>(
+    ids: &[Option<u64>; N],
+    read: impl FnOnce(&[u64; N]) -> Option<[u64; N]>,
+) -> Option<[u64; N]> {
+    let mut found = [0; N];
+    for (slot, id) in found.iter_mut().zip(ids) {
+        *slot = (*id)?;
+    }
+    read(&found)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -554,7 +595,7 @@ impl<'e> EnaPort<'e> {
             reset: Box::leak(Box::new(AtomicBool::new(false))),
             causes: [0; RESET_CAUSES.len()],
             seen: [0; RESET_CAUSES.len()],
-            allowance_ids: OnceCell::new(),
+            allowance_ids: Cell::new([None; ALLOWANCES.len()]),
             transmitted: false,
             cadence: Cadence::START,
             receive: None,
@@ -734,18 +775,23 @@ impl<'e> EnaPort<'e> {
     /// where the driver exposes them; each read uses the admin queue. A
     /// read whose admin command failed gives `None` where the linked
     /// native install was built from the patches of
-    /// `crates/spdk-sys/native/patches/`.
+    /// `crates/spdk-sys/native/patches/`. Where a name's ID is not found
+    /// the read gives `None` with no call of the device, since no fetch
+    /// can then give all five.
     pub fn allowances(&self) -> Option<[u64; ALLOWANCES.len()]> {
-        let counts = self.allowance_counts();
-        (counts.iter().all(Option::is_some)).then(|| counts.map(Option::unwrap_or_default))
+        all_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
 
-    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them. Each name is looked up once in the port's life and read by its ID from then on; one call reads every ID found, which costs the device one admin-queue command whatever their number. Where the device fails that command, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` counts none of them as read, so the read by ID gives none ([`counted`]) and the IDs found read absent together.
+    /// The IDs of [`ALLOWANCES`] in this initialization of the driver, as [`resolved`] keeps them: each name is looked up at a read until one lookup concludes, with its ID or with the library's word that the port lists no such name, and is read by that ID from then on. A lookup that fails concludes nothing and is made again at the next read.
+    fn allowance_ids(&self) -> [Option<u64>; ALLOWANCES.len()] {
+        resolved(&self.allowance_ids, |at| {
+            xstat_lookup(self.id, ALLOWANCES[at])
+        })
+    }
+
+    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number. Where the device fails that command, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` counts none of them as read, so the read by ID gives none ([`counted`]) and the IDs found read absent together.
     fn allowance_counts(&self) -> [Option<u64>; ALLOWANCES.len()] {
-        let ids = self
-            .allowance_ids
-            .get_or_init(|| ALLOWANCES.map(|name| xstat_ids(self.id, [name]).map(|[id]| id)));
-        each_found(ids, |ids| xstats(self.id, ids))
+        each_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
 
     /// The frames the device missed for want of a receive buffer: the device statistics' member `imissed`, which the driver writes from the drop counts of the device's last keep-alive and starts from zero at each start of the port, so a read ahead of the first keep-alive behind a start gives the driver's zero. Absent where the statistics call fails. The call costs the device one admin-queue command.
@@ -1001,6 +1047,8 @@ impl EnaPort<'_> {
         }
         self.leased_ready()?;
         self.state = State::Restarting;
+        // The allowance IDs are one initialization's: they are let go ahead of the reset, so a reset that fails leaves none of them either.
+        self.allowance_ids.set([None; ALLOWANCES.len()]);
         let (rc, log) = match &mut self.driver {
             // SAFETY: the port is stopped and its function was reset, so no stale queue survives re-initialization.
             Driver::Native => capture(|| unsafe { sys::rte_eth_dev_reset(self.id) }),
@@ -1080,7 +1128,7 @@ impl EnaPort<'_> {
             reset: Box::leak(Box::new(AtomicBool::new(false))),
             causes: [0; RESET_CAUSES.len()],
             seen: [0; RESET_CAUSES.len()],
-            allowance_ids: OnceCell::new(),
+            allowance_ids: Cell::new([None; ALLOWANCES.len()]),
             transmitted: false,
             cadence: Cadence::START,
             receive,
@@ -1119,6 +1167,11 @@ impl EnaPort<'_> {
     pub(crate) fn leased(mut self, lease: DeviceLease) -> Self {
         self.lease = Some(lease);
         self
+    }
+
+    /// What the port keeps of its allowance names' lookups, for a case to seed and to read.
+    pub(crate) fn allowance_lookups(&self) -> &Cell<[Lookup; ALLOWANCES.len()]> {
+        &self.allowance_ids
     }
 
     /// Makes the port's driver stop run `stop`, which sees the port's PCI
