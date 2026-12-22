@@ -256,10 +256,21 @@ fn this_process_reaps() {
     assert!(!ignored(libc::SIGCHLD));
 }
 
+/// After spawning a one-case child, a helper of this file waits up to `CHILD_WAIT` for it to exit.
+pub(crate) const CHILD_WAIT: Duration = Duration::from_secs(60);
+
+/// `outlasting` allows a starter `STARTUP` before it spawns its child.
+const STARTUP: Duration = Duration::from_secs(15);
+
+/// `outlasting` budgets time for a starter to spawn its child, wait up to `wait` for it to exit, and still have time to kill it, reap it, and drain its pipes.
+pub(crate) fn outlasting(wait: Duration) -> Duration {
+    STARTUP + wait + kept_threads::child::GRACE + crate::exact_child::DRAINS
+}
+
 /// Runs `body` as case `id` in a one-case child of the test executable, which this process reaps.
 pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
     this_process_reaps();
-    crate::exact_child::run(id, Duration::from_secs(60), body);
+    crate::exact_child::run(id, CHILD_WAIT, body);
 }
 
 /// Runs only case `id` in a child with `env` and returns the lines the case reports.
@@ -270,7 +281,7 @@ pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
 pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> Vec<String> {
     this_process_reaps();
     let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
-    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+    let outcome = child.finish(Instant::now() + CHILD_WAIT);
     let credited = crate::exact_child::credited(id, &outcome);
     assert!(credited, "{id} in a fresh child: {outcome:?}");
     let crate::exact_child::Outcome::Completed { reports } = outcome else {
@@ -297,11 +308,21 @@ pub(crate) fn ran_in_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) 
 }
 
 /// Runs `body` as case `id` in a one-case child with `env`, which this process reaps. `body` returns `false` where `unshare(CLONE_FILES)` is refused, and this process then prints [`NOT_RUN`].
+///
+/// # Panics
+///
+/// Panics before any spawn if the calling thread's name differs from `id`.
 pub(crate) fn on_a_table_of_its_own_in_a_child(
     id: &str,
     env: &[(&str, &str)],
     body: impl FnOnce() -> bool,
 ) {
+    let caller = std::thread::current();
+    assert_eq!(
+        caller.name(),
+        Some(id),
+        "the test on this thread declares another ID"
+    );
     if crate::exact_child::is_child(id) {
         crate::exact_child::report(&crate::exact_child::entered(id));
         return crate::exact_child::report(if body() { BODY_RAN } else { NOT_RUN });
@@ -664,7 +685,7 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
         assert_eq!(children_awaited(), Ok(()));
         let scratch = Scratch::new();
         let said = scratch.path().join("stderr");
-        let limit = Duration::from_secs(super::commands_tests::CHILD_LIMIT_S + 30);
+        let limit = outlasting(CHILD_WAIT);
         let ran = launched_alone_within(OUTLIVED, &said, Some(MARKED), limit);
         let said = error_stream(&said);
         let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
@@ -702,6 +723,85 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
     let ran = other.join().unwrap();
     assert!(!ignored(libc::SIGCHLD));
     assert_eq!(ran.map(|(status, _)| status.code()), Ok(Some(3)));
+}
+
+const STALLS: &str = "KESTRIKE_CELL_CASE_STALLS";
+
+/// The child holds the directory lock throughout its sleep, so reacquiring the lock confirms the child has stopped sleeping. `ran_within` bounds the starter's runtime.
+#[test]
+fn a_starter_whose_one_case_child_stalls_ends_and_reaps_it_inside_a_limit_that_outlasts_its_wait() {
+    const NAME: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "a_starter_whose_one_case_child_stalls_ends_and_reaps_it_inside_a_limit_that_outlasts_its_wait",
+    );
+    const WAIT: Duration = Duration::from_secs(2);
+    let stalls = std::env::var_os(STALLS);
+    if crate::exact_child::is_child(NAME) {
+        let held = stalls.expect("the stalled child's directory");
+        let _lock = OwnerLock::acquire(Path::new(&held)).unwrap();
+        crate::exact_child::report(&crate::exact_child::entered(NAME));
+        return std::thread::sleep(4 * outlasting(WAIT));
+    }
+    if let Some(held) = stalls {
+        this_process_reaps();
+        let env = [(STALLS, held.to_str().unwrap())];
+        let child = crate::exact_child::ExactChild::spawn(NAME, &env).unwrap();
+        let outcome = child.finish(Instant::now() + WAIT);
+        let entry = crate::exact_child::entered(NAME);
+        let stalled = matches!(
+            &outcome,
+            crate::exact_child::Outcome::Stalled { reports, .. } if reports.contains(&entry)
+        );
+        return assert!(stalled, "the stalled child, ended and reaped: {outcome:?}");
+    }
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let said = scratch.path().join("stderr");
+    let mut starter = launcher(NAME, &said);
+    starter.arg("--nocapture").env(STALLS, scratch.path());
+    let ran = super::units_tests::ran_within(NAME, starter, true, outlasting(WAIT));
+    let said = error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(passed, "{status:?}\n{printed}\n{said}");
+    let free = OwnerLock::acquire(scratch.path()).map(drop);
+    let free = free.map_err(|error| error.kind());
+    assert_eq!(free, Ok(()), "the lock the stalled child held");
+}
+
+const MISNAMED: &str = "KESTRIKE_CELL_CASE_MISNAMED_STARTED";
+
+/// The file named by `MISNAMED` marks the child's entry into the test body.
+#[test]
+fn the_table_helper_refuses_an_id_its_calling_thread_does_not_carry_and_starts_no_child() {
+    const NAME: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "the_table_helper_refuses_an_id_its_calling_thread_does_not_carry_and_starts_no_child",
+    );
+    if let Some(started) = std::env::var_os(MISNAMED) {
+        std::fs::write(started, b"started").unwrap();
+        return on_a_table_of_its_own_in_a_child(NAME, &[], || true);
+    }
+    let scratch = Scratch::new();
+    let started = scratch.path().join("started");
+    let env = [(MISNAMED, started.to_str().unwrap())];
+    let ran = std::sync::atomic::AtomicBool::new(false);
+    let body = || {
+        ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        true
+    };
+    let misnamed = std::thread::Builder::new().name("another-case".to_owned());
+    let ended = std::thread::scope(|scope| {
+        let call = || on_a_table_of_its_own_in_a_child(NAME, &env, body);
+        misnamed.spawn_scoped(scope, call).unwrap().join()
+    });
+    let refused = ended.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+    let refused = refused.err().flatten().unwrap_or_default();
+    let another = "the test on this thread declares another ID";
+    assert!(refused.contains(another), "the helper's end: {refused:?}");
+    assert!(!started.exists(), "a child started behind the refusal");
+    let ran = ran.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(!ran, "the body ran behind the refusal");
 }
 
 /// The launcher clears both inherited spellings of the one-case child marker: `EXACT_CHILD` and `KESTRIKE_EXACT_CHILD`.

@@ -6548,8 +6548,8 @@ fn a_store_cleanup_whose_starter_inherits_the_refusal_marker_ends_as_one_whose_s
         let mut starter = super::tools_tests::launcher(case, &said);
         starter.arg("--nocapture");
         starter.envs(marker.map(|mode| (TABLE_REFUSED, mode)));
-        let clock = super::measure::clock_us;
-        let ran = super::commands_tests::ran_as_a_child(case, starter, true, clock);
+        let limit = super::tools_tests::outlasting(super::tools_tests::CHILD_WAIT);
+        let ran = super::units_tests::ran_within(case, starter, true, limit);
         let said = std::fs::read_to_string(&said).unwrap();
         let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
         let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
