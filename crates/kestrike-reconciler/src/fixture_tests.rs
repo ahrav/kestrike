@@ -29,8 +29,10 @@ const COUNTS: u32 = 256;
 struct Planted(Vec<PathBuf>);
 
 impl Planted {
-    /// Makes the directory `path`, mode 0700, and its marker, each by an exclusive create: a taken name fails
-    /// the case and changes nothing.
+    /// Makes the directory `path`, mode 0700, and its marker, each by an exclusive create. A taken name at
+    /// `path` fails the case and changes nothing. The directory enters the guard ahead of the marker's
+    /// create, so it stands in the guard from its creation: where the marker's name is taken, the create
+    /// fails the case, and the guard's drop removes the entry at that name.
     fn plant(&mut self, path: PathBuf) {
         DirBuilder::new().mode(0o700).create(&path).unwrap();
         let marker = path.join(MARKER);
