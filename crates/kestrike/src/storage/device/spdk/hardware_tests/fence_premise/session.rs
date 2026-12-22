@@ -618,7 +618,8 @@ pub(super) fn settle<D: Disk>(
     let (progress, ended) = loop {
         let progress = table.quiesce(&mut out);
         let seen = pace.now();
-        // One call of the quiesce is one poll: a meeting among its terminals counts that poll's events alone.
+        // One call of the quiesce is one poll: a meeting among its terminals counts that poll's endings beside
+        // the fence alone.
         if let Some(writer) = owed.as_mut().and_then(|trial| trial.writes.as_mut()) {
             writer.polled();
         }

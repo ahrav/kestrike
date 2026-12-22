@@ -22,8 +22,7 @@ use crate::text::{Text, text};
 
 const REPORT: &str = "crates/kestrike/src/storage/volume/report.rs";
 const RECORDS_RS: &str = "crates/kestrike/src/failover/records.rs";
-const JUDGE: &str = "scripts/hit-gate.py";
-const PREFIXED: &str = "def judge_runs_of_the_case";
+const PREFIXED: &str = "pub fn judge_runs_of_the_case";
 
 const PLANTED: [(&str, &[u8]); 5] = [
     ("crates/kestrike/tests/bind_cli.rs", b"fn scratch() {}\n"),
@@ -48,7 +47,7 @@ const PLANTED: [(&str, &[u8]); 5] = [
 const REPLIED: [(&str, &str); 3] = [
     (REPORT, "gated\titem\tpub(crate) fn refuse_recovery_io"),
     (RECORDS_RS, "gated\titem\tconst NAMESPACE"),
-    (JUDGE, PREFIXED),
+    (REPORT, "production\titem\tpub fn judge_runs_of_the_case"),
 ];
 
 fn planted() -> Tree {
@@ -438,7 +437,7 @@ fn each_malformed_record_is_refused_by_its_own_rule() {
         let sentence = whole(&mut sources, row, &qualification);
         searched(row, &sentence);
     }
-    let prefixed = producer_at(JUDGE, PREFIXED);
+    let prefixed = producer_at(REPORT, PREFIXED);
     open(
         checked(
             &mut sources,

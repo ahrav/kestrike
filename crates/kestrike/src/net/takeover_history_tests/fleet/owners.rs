@@ -918,7 +918,7 @@ impl Fleet<'_> {
         };
         let mut budget = EngineBudget::new(1 << 26);
         let cell = &mut self.cells[at];
-        let restores = tenure.warm().map(crate::storage::warm_sim::named_by);
+        let restores = tenure.warm().map(crate::storage::WarmSource::named);
         // The owner's boot nonce is the one of the count this tenure takes once it has started.
         let nonce = super::super::boot_nonce(cell.world.served + 1, 1);
         let started = host::serve::start_up_with_nonce(

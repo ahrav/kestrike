@@ -3302,13 +3302,12 @@ struct Dark {
     rounds_behind: Option<u64>,
 }
 
-/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under a client of `request_slots` request slots. The link carries the two STARTs toward the driver in one round; the next round's turn takes them, and the link then drops every frame from the owner, so that turn took the owner's last datagram. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms; both gets are pending when the link goes dark, with no HELLO sent beside the first session's, and each stands behind its START, since the first retry of each in the dark is an ACK; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round. Returns what the scene read of the third get's admission and of the opening, which it awaits for three ladders of rounds behind the two gets' first retry; behind an opening the owner is heard again, the second session opens and the driver drains.
-fn a_get_behind_two_the_owner_left_in_flight(request_slots: u32) -> Dark {
+/// Two gets of a four-fragment object in flight when the owner falls silent, and a third get submitted behind the owner's last datagram, under an owner whose session slot cap is `slots`: the scene gives the client as many request slots. The link carries the two STARTs toward the driver in one round; the next round's turn takes them, and the link then drops every frame from the owner, so that turn took the owner's last datagram. Premises, each asserted here: the fixtures' client runs the shipped ladder of 693 ms; both gets are pending when the link goes dark, with no HELLO sent beside the first session's, and each stands behind its START, since the first retry of each in the dark is an ACK; and the link delivers no datagram toward the driver behind the cut. The two gets heard the owner behind their admission, so their endings show no silence. The third get accepts no datagram, and its ending by its ladder is the first to show silence: the driver opens in that turn, and the HELLO leaves in the next round. Returns what the scene read of the third get's admission and of the opening, which it awaits for three ladders of rounds behind the two gets' first retry; behind an opening the owner is heard again, the second session opens and the driver drains.
+fn a_get_behind_two_the_owner_left_in_flight(slots: u32) -> Dark {
     let stored = payload(4 * FRAGMENT, 62);
-    let sizes = Sizes {
-        request_slots,
-        ..SIZES
-    };
+    let mut owner = SIZES.owner;
+    owner.caps.slots = slots;
+    let sizes = Sizes { owner, ..SIZES };
     let mut read = None;
     scene_sized(
         0x51F4,
@@ -3394,7 +3393,7 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: u32) -> Dark {
 /// With a request slot free when the owner falls silent, the driver opens one fetch ladder behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). Two gets in flight hold two of the client's four request slots, so the turn of the third get's submit admits it, refused neither for a slot nor for receive room. It is admitted behind the owner's last datagram and accepts none, so it ends in silence one ladder behind its admission, and the opening's HELLO leaves at least one ladder and less than two behind the owner's last datagram.
 #[test]
 fn with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram() {
-    let dark = a_get_behind_two_the_owner_left_in_flight(SIZES.request_slots);
+    let dark = a_get_behind_two_the_owner_left_in_flight(SIZES.owner.caps.slots);
     assert_eq!(
         (dark.admitted, dark.refused),
         (true, (0, 0)),

@@ -188,7 +188,7 @@ pub(super) const CHECK_US: u64 = 1_000;
 /// missed lookup ends `Missing`, and `fits` accepts any other field values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FollowConfig {
-    /// Parked GETs the owner holds at once; its request slots bound them too.
+    /// Parked GETs the owner holds at once; its request slots and the read-backed count of its live GET records bound them too.
     pub followers: u32,
     /// Followers one fill admits.
     pub fill_followers: u32,
