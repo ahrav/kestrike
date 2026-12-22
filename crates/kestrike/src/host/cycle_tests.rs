@@ -94,7 +94,7 @@ fn a_committed_an_absent_and_a_refused_request_end_no_cycle() {
 
 /// The rule over each cell of a tally: a count of unknown outcomes or of unavailable reads ends the cycle,
 /// unknown ahead of unavailable where a tally holds both, and every other cell alone ends none. The exit an
-/// end gives a serving turn is a fault that holds the end's words, which does not park.
+/// end gives a serving turn's hook is a fault that holds the end's words, a kind that asks for no park.
 #[test]
 fn each_tallied_outcome_ends_the_cycle_exactly_where_it_is_unknown_or_unavailable() {
     for (at, outcome) in Tallied::ALL.into_iter().enumerate() {

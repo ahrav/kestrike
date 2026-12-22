@@ -52,8 +52,11 @@ impl CycleEnd {
         }
     }
 
-    /// The exit a serving turn's hook returns for this end: a fault that holds the end's words, so the
-    /// tenure ends through its teardown and the caller's stop, and the process does not park.
+    /// The exit a serving turn's hook returns for this end: a fault that holds the end's words, a kind that
+    /// asks for no park ([`Exit::parks`]). It is the turn's exit only where neither the owner's state nor the
+    /// duties name one: each of those outranks the hook's exit, an exit that parks among them. A turn that
+    /// ends with it ends the tenure through its teardown and the caller's stop. A caller that must know of
+    /// the end whatever exit the turn returned keeps the end it read beside that exit.
     pub fn exit(self) -> Exit {
         Exit::Fault(self.to_string())
     }
