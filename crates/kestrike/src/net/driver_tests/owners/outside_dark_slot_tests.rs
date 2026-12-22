@@ -436,15 +436,26 @@ fn under_the_reroute_a_purge_at_the_returned_owner_leaves_the_other_owners_copy_
 
 #[test]
 fn under_the_reroute_a_copy_past_its_lifetime_is_gone_at_the_next_dark_time() {
-    let (read, same) = purged(Purge::AtTheReturnedOwner, Some(1_000));
-    let expected = [
+    let placed = [
         (Outcome::Published, Some(0)),
         (Outcome::Complete, Some(0)),
         (Outcome::Missing, Some(1)),
         (Outcome::Acknowledged, Some(1)),
-        (Outcome::Missing, Some(0)),
     ];
-    assert_eq!((read, same), (expected, false));
+    let (read, same) = purged(Purge::AtTheReturnedOwner, Some(1_000));
+    assert_eq!(read[..4], placed, "the copy put for a second");
+    assert_eq!(
+        (read[4], same),
+        ((Outcome::Missing, Some(0)), false),
+        "a copy an hour past a lifetime of a second"
+    );
+    let (read, same) = purged(Purge::AtTheReturnedOwner, Some(7_200_000));
+    assert_eq!(read[..4], placed, "the copy put for two hours");
+    assert_eq!(
+        (read[4], same),
+        ((Outcome::Complete, Some(0)), true),
+        "a copy an hour into a lifetime of two hours"
+    );
 }
 
 #[test]
@@ -486,5 +497,9 @@ fn outside_probe_a_dark_slot_under_each_router() {
     println!(
         "OUTSIDE_DARK_SLOT purge=AtTheReturnedOwner lifetime_ms=1000 {:?}",
         purged(Purge::AtTheReturnedOwner, Some(1_000))
+    );
+    println!(
+        "OUTSIDE_DARK_SLOT purge=AtTheReturnedOwner lifetime_ms=7200000 {:?}",
+        purged(Purge::AtTheReturnedOwner, Some(7_200_000))
     );
 }
