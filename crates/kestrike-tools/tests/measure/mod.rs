@@ -1264,9 +1264,9 @@ fn defined(
 /// `scan` counts a type parameter as bound from its list to the end of its item, items nested in
 /// that item included, although Rust resolves the parameter's name afresh inside a nested item.
 /// `scan` refuses a bare call of a macro that `above::shadows` returns for the texts above the
-/// file, except `accessors` returned for `src/measure/mod.rs`. `scan` refuses a bare `accessors`
-/// call unless `above::shadows` returns that definition or the file's own copy of `ACCESSORS`
-/// ends ahead of the call.
+/// file, except `accessors` returned for `src/measure/mod.rs`. `scan` admits a bare `accessors`
+/// call only when `defined` accepts that definition and `above::shadows` returns it, or when
+/// `defined` accepts the file's own copy of `ACCESSORS` ahead of the call.
 /// A file of the module can share a tool root's file name, so `scan` classes the sealed file by
 /// its checkout-relative `path`.
 fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Result<(), String> {
