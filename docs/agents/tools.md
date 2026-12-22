@@ -3729,12 +3729,16 @@ The ends:
   the attempt failed or no descriptor stood. The tool clears the group of a child that took that
   `KILL` once the start hands it back, SIGTERM and SIGKILL with no grace and the wait of up to 10
   seconds behind the `KILL`, and reaps it. A read that meets the pipe's end shows that every writer
-  has closed: the child has called `execve` or ended, and it gets no signal until the start hands
-  it back. Any other answer of the read shows neither, and the tool attempts no SIGKILL on it. The
+  has closed: the child has called `execve` or ended, and inside the 10 seconds of the wait it gets
+  no signal until the start hands it back; a start that stays out to the end of those 10 seconds
+  gets the `KILL` stated below. Any other answer of the read shows neither, and the tool attempts
+  no SIGKILL on it. The
   tool stops the group of each child that the start hands back and that took no such `KILL` as it
   stops a running command's: SIGTERM, a wait for the command's end and for the end of the group's
-  other members that ends 30 seconds behind the cut, SIGKILL, the wait of up to 10 seconds behind
-  it, and the reap. A process other than the child that holds a copy
+  other members, SIGKILL, the wait of up to 10 seconds behind it, and the reap. That wait ends at
+  the first reading that finds the command ended and no running member of its group; where no
+  reading finds that, it ends 30 seconds behind the cut, a clock reading the tool takes at the cut
+  ahead of any line it writes about it, so the time the start stayed out counts inside the 30 seconds. A process other than the child that holds a copy
   of the write end, as a child that another thread of the same process forks does until its own
   `execve`, keeps the read at a writer, and the tool reads the command as ahead of its `execve` for
   that long; the tool itself forks from no other thread while the pipe stands. Where the start has
@@ -3752,6 +3756,12 @@ The ends:
   beside a recorded signal, and for a cut that did not complete; a start that has
   not returned 10 seconds behind its stop prints
   `deadline: the start of <command> did not return 10 seconds behind its stop; <command> may run`.
+  Where the thread that starts the command ends with no answer, the tool cannot tell whether a
+  command started. At the reading that finds the thread ended, inside the wait for the start's
+  return or inside the 10 seconds behind a cut, the tool makes the SIGKILL attempts of a start that
+  stays out, prints
+  `deadline: the thread that starts <command> ended with no answer; <command> may run`
+  and exits 125, also beside a recorded signal.
   The thread that forked the command lives until the tool has reaped the command or returns, so a
   parent-death signal the command requests is sent at that point and not at the start's return.
 - Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
@@ -3828,10 +3838,14 @@ name, each field from the state through the thread count and whatever fields the
 behind that count, each of a byte or more. Every other record fails the pass, so a record that
 a read cut short is no answer. A pass that fails counts as
 a member that runs for that pass alone: the wait goes on, and a later pass that finds no running
-member ends it. Where the wait reaches its 30 seconds behind a pass that failed, the tool says
-so. Behind the `KILL` the wait takes its passes the same way for up to 10 seconds, and where it
+member ends it. Where the wait reaches its bound behind a pass that failed, the tool says so, with
+the whole seconds that passed since the `TERM`. The bound stands 30 seconds behind the `TERM`, and
+for a child that a cut launch hands back 30 seconds behind the cut.
+Behind the `KILL` the wait takes its passes the same way for up to 10 seconds, and where it
 reaches that bound behind a pass that failed or found a running member, the tool says so and
-exits 125. Every wait reads the
+exits 125. The 10 seconds count from a clock reading the tool takes directly behind the clearing,
+behind its `KILL` or the attempt that sent none, and ahead of the line it writes about the
+clearing, so the write of that line runs inside them. Every wait reads the
 monotonic clock. The tool writes each line from a thread of its own and goes on after one second where
 standard error takes no byte. It ignores SIGXFSZ from its start, so a line written to a standard error
 at its file size limit fails with `EFBIG` and the stop goes on; the command starts with SIGXFSZ at its
@@ -3874,7 +3888,8 @@ that code. The handler writes the record ahead of its stop of the tool. Each of 
 the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds of the launch, the
 limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
-for each line the tool writes. A stop that arrives inside the launch ends the tool inside two waits
+for each line the tool writes outside those waits; a line written between a `KILL` and the wait
+behind it runs inside that wait's 10 seconds. A stop that arrives inside the launch ends the tool inside two waits
 of 10 seconds, or inside the 30 seconds of grace and the 10 seconds of reap where the command's
 program had started, and with `--end FILE` inside a further wait, for the write and the close of the
 file or for its close alone. The
@@ -3896,7 +3911,8 @@ Limits. A member of the group under another user ID, or one that left the group,
 tool can send. A pass reads a member under another user ID where `/proc` shows its record, so the
 stop or the drain exits 125 while that member runs; a member that left the group stands outside every pass. No case ran
 with a member under another user ID. A `/proc` that refuses a member's record to the tool fails each
-pass, the waits last their 30 and 10 seconds, and the tool exits 125: by the kernel's source a mount
+pass, the waits run to their bounds, 30 seconds behind the `TERM` (behind the cut for a child that
+a cut launch hands back) and 10 seconds behind the `KILL`, and the tool exits 125: by the kernel's source a mount
 with `hidepid=1` refuses the record of a process the tool
 may not trace. A `/proc` that leaves such a member out of its listing, as `hidepid=2` does, hides it
 from the pass. No case ran under either mount. No case holds a member that outlasts a `KILL` the
