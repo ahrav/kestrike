@@ -154,6 +154,8 @@ const RUN_VARIABLES: [&str; 4] = [
 /// finds the `git` executable on `PATH`, and Git reads its user configuration under `HOME`.
 const KEPT: [&str; 2] = ["PATH", "HOME"];
 
+const PROFILE: &str = "LLVM_PROFILE_FILE";
+
 /// Time allowed to run one row or list the cases, including capture of both streams.
 const WITHIN: Duration = Duration::from_secs(1800);
 
@@ -435,7 +437,8 @@ fn row_of(value: &Value, shared: &[String]) -> Result<Row, String> {
     let stdout = held_of(member(row, "stdout", &of)?, shared, &of)?;
     let model = model_of(row, &word, &arguments, &stdout, &of)?;
     let environment = pairs_of(member(row, "environment", &of)?, &of)?;
-    if let Some((name, _)) = environment.iter().find(|(name, _)| name.starts_with(START)) {
+    let own = |name: &str| name.starts_with(START) || name == PROFILE || KEPT.contains(&name);
+    if let Some((name, _)) = environment.iter().find(|(name, _)| own(name)) {
         return Err(format!(
             "{of} sets {name}, a variable of the replay's own start"
         ));
@@ -922,7 +925,7 @@ fn quint_check_command() -> Command {
             KEPT.iter()
                 .filter_map(|name| Some((name, std::env::var_os(name)?))),
         )
-        .env("LLVM_PROFILE_FILE", "/dev/null");
+        .env(PROFILE, "/dev/null");
     command
 }
 
@@ -943,7 +946,7 @@ fn judge_command(directory: Option<&Path>, laid: &Path, arguments: &[String]) ->
             KEPT.iter()
                 .filter_map(|name| Some((name, std::env::var_os(name)?))),
         )
-        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .env(PROFILE, "/dev/null")
         .env(format!("{START}DECLARED"), laid)
         .env(format!("{START}ARGC"), arguments.len().to_string());
     for (at, argument) in arguments.iter().enumerate() {
@@ -1018,7 +1021,7 @@ fn each_replay_command_discards_its_child_coverage_profile() {
     ] {
         let profile = command
             .get_envs()
-            .find(|(name, _)| *name == "LLVM_PROFILE_FILE")
+            .find(|(name, _)| *name == PROFILE)
             .and_then(|(_, value)| value);
         assert_eq!(profile, Some("/dev/null".as_ref()), "{tool}");
     }
@@ -3885,8 +3888,9 @@ fn a_row_that_sets_a_variable_of_the_start_is_refused() {
     let ordinary = "GITHUB_RUN_ID".to_owned();
     let read = with(std::slice::from_ref(&ordinary)).expect("a run's variable reads");
     assert_eq!(read.environment, [(ordinary.clone(), "1".to_owned())]);
-    for part in ["ARGC", "ARG1", "DECLARED", "ROLE"] {
-        let reserved = format!("{START}{part}");
+    let prefixed = ["ARGC", "ARG1", "DECLARED", "ROLE"].map(|part| format!("{START}{part}"));
+    let kept = KEPT.iter().chain([&PROFILE]).map(|name| (*name).to_owned());
+    for reserved in prefixed.into_iter().chain(kept) {
         let refusal = with(&[ordinary.clone(), reserved.clone()])
             .expect_err("a row that sets a variable of the start is refused");
         let sentence = format!("sets {reserved}, a variable of the replay's own start");
