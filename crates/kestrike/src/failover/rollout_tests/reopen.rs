@@ -1453,3 +1453,148 @@ fn a_halted_gate_past_both_bounds_keeps_them_on_a_reopen_and_a_gate_in_a_new_pro
         "a gate in a new process holds no name, takes the removal and then the resume"
     );
 }
+
+/// Host 1's verified restart stands 22 µs back under a spacing of 1,000 µs when the halt latches. Behind a
+/// `Resume` the replaced gate waits out that spacing, and the gate of a reopen under bounds with no spacing
+/// admits host 1's next restart on that tick. A gate of a reopen that keeps the replaced gate's bounds waits as
+/// the replaced gate does.
+#[test]
+fn the_gate_of_a_reopen_reads_its_rows_under_the_bounds_of_the_reopen() {
+    let mut world = solo();
+    let mut replaced = rebuilt(spaced());
+    let canary = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs_of(&canary), [(1, 1)]);
+    world.later(20);
+    world.complete(&canary[0]);
+    alarmed(&mut replaced, &mut world);
+    assert_eq!(world.now_us, canary[0].admitted_us + 22);
+
+    let mut standing = replaced.clone();
+    let held = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
+    assert_eq!(
+        (read(&held), held.admitted.len()),
+        ((State::Verifying, Some(Reason::Spacing)), 0),
+        "the replaced gate waits out its spacing of 1,000 µs"
+    );
+    let mut gate = reopened(&replaced, bounds(), world.now_us);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (read(&resumed), pairs_of(&resumed.admitted)),
+        ((State::Admitting, None), vec![(1, 5)]),
+        "the bounds of the reopen hold no spacing"
+    );
+}
+
+/// Host 4 stands under a move whose last whole reading the replaced gate holds when the halt latches. The gate
+/// of the reopen holds the move under its identity with no time, behind its rebuild and behind its next tick,
+/// and the move's `HostMoved` ends it. A gate of a reopen that keeps the reading shows its time behind the
+/// rebuild.
+#[test]
+fn the_gate_of_a_reopen_holds_a_standing_move_with_no_time() {
+    let id = MoveId::new([4; 16]);
+    let listed = |gate: &Gate| gate.host_moves().collect::<Vec<Moving>>();
+    let mut world = ownerless();
+    let mut replaced = gate_with(2, 2);
+    let wave = Release {
+        colors: vec![B, A],
+        ..release(1, NEW)
+    };
+    let commands = vec![Command::HostMove { host: host(4), id }, start(B, wave)];
+    let recorded = tick(&mut replaced, &mut world, commands);
+    assert_eq!(recorded.decisions[0], Decision::Accepted);
+    world.later(5);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED);
+    world.inputs.store_alarm = false;
+    let read_earlier = Moving {
+        host: host(4),
+        id,
+        read_us: Some(1_000),
+        current: false,
+        refusal: None,
+    };
+    assert_eq!(listed(&replaced), [read_earlier]);
+
+    world.later(5);
+    let mut gate = reopened(&replaced, pair(), world.now_us);
+    let untimed = Moving {
+        read_us: None,
+        ..read_earlier
+    };
+    assert_eq!(listed(&gate), [untimed], "behind the rebuild");
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(listed(&gate), [untimed], "behind the next tick");
+    world.later(1);
+    let ended = tick(
+        &mut gate,
+        &mut world,
+        vec![Command::HostMoved { host: host(4), id }],
+    );
+    assert_eq!(
+        (ended.decisions, listed(&gate)),
+        (vec![Decision::Accepted], Vec::new())
+    );
+}
+
+/// A handoff of shard 1 stands unreleased when the halt latches, and the phase never sent it. The rebuild of the
+/// reopened gate takes the handoff's row from the log and the gate still holds it as unsent: once its target
+/// owns the shard at the next attempt, a `Resume` reads `Takeover`, as on the replaced gate. A rebuild that
+/// counts each logged handoff as sent reads that owner change as the handoff's own and latches nothing.
+#[test]
+fn the_gate_of_a_reopen_holds_an_unsent_handoff_that_its_log_holds_as_unsent() {
+    let mut world = World::new();
+    let mut replaced = gate();
+    let command = handoff(&world, 1, 7);
+    let admitted = replaced.tick(&world.observation(), vec![command]);
+    assert_eq!(admitted_pairs(&admitted), [(1, 1)]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = replaced.tick(&world.observation(), Vec::new());
+    assert_eq!(read(&halted), ALARMED);
+    world.inputs.store_alarm = false;
+    world.later(1);
+    let mut gate = reopened(&replaced, bounds(), world.now_us);
+    assert_eq!(unreleased_rows(&gate), admitted.admitted);
+
+    world.omitted.push(shard(1));
+    for each in [&mut replaced, &mut gate] {
+        each.tick(&world.observation(), Vec::new());
+    }
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts += 1;
+    record.standby = None;
+    world.later(1);
+    world.omitted.clear();
+    for (name, each) in [("replaced", &mut replaced), ("reopened", &mut gate)] {
+        let resumed = each.tick(&world.observation(), vec![Command::Resume]);
+        assert_eq!(
+            (read(&resumed), resumed.decisions),
+            (TAKEOVER, vec![Decision::Accepted]),
+            "{name}: the unsent handoff explains no owner change"
+        );
+    }
+}
+
+/// A rebuild reads its log row by row and stops at the first row it refuses: the log's second row is never
+/// read behind a first row with no admission report. A rebuild that reads the whole log ahead of its checks
+/// reads both rows.
+#[test]
+fn a_rebuild_stops_reading_its_log_at_the_first_row_it_refuses() {
+    let world = solo();
+    let unreported = Action {
+        seen: None,
+        ..logged(&world, 7, 1)
+    };
+    let mut read = 0;
+    let log = [unreported, logged(&world, 8, 5)]
+        .into_iter()
+        .inspect(|_| read += 1);
+    let mut gate = Gate::new(bounds());
+    let refused = gate.rebuild(log, [], [], None, world.now_us);
+    assert_eq!(
+        (refused, read),
+        (Err(RebuildError::Malformed(unreported.id)), 1)
+    );
+}

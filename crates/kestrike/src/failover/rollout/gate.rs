@@ -1710,12 +1710,15 @@ impl Gate {
         now_us: u64,
     ) -> Result<Restored, RebuildError> {
         let mut actions = self.actions.clone();
-        // The log is read up to one row past `MAX_HOSTS`, the row at which the loop below returns `Length`.
-        let log: Vec<Action> = log.into_iter().take(MAX_HOSTS + 1).collect();
+        // The first rebuild behind a reopen reads its log ahead of the checks below, up to one row past
+        // `MAX_HOSTS`, the row at which the loop returns `Length`. Every other rebuild reads its log row by row.
+        let mut log = log.into_iter();
+        let mut ahead = Vec::new();
         if self.unsupplied {
+            ahead.extend(log.by_ref().take(MAX_HOSTS + 1));
             // The log supplies a row by that row's identity, and a retry also by the identity of the row it
             // replaced. A row it leaves out ends ahead of the checks below, which read the rows that stay in flight.
-            let supplied: BTreeSet<[u8; 16]> = (log.iter())
+            let supplied: BTreeSet<[u8; 16]> = (ahead.iter())
                 .flat_map(|action| [action.id, retry_identity(action.id, 1)])
                 .map(|id| id.bytes())
                 .collect();
@@ -1757,7 +1760,7 @@ impl Gate {
                 latched: Latched::Neither,
             });
         }
-        for (row, mut action) in log.into_iter().enumerate() {
+        for (row, mut action) in ahead.into_iter().chain(log).enumerate() {
             if row >= MAX_HOSTS {
                 return Err(RebuildError::Length);
             }
