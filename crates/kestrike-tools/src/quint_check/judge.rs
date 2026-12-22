@@ -118,6 +118,11 @@ fn python_pattern(pattern: &str) -> Regex {
     classes::compiled(&pattern.replace(r"\s", classes::SPACE))
 }
 
+const EDGE_OPENS: &str = r"Back\s+to\s+state(?:\d|[^\w]|\z)";
+const SUMMARY_OPENS: &str = r"(?:[^\s]+\s+)?states\s+generated";
+const DEPTH_OPENS: &str = r"The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search(?:[^\w]|\z)";
+const LABEL_OPENS: &str = r"State ([^\s:]+): ";
+
 macro_rules! patterns {
     ($($name:ident = $text:expr;)*) => {
         $(static $name: LazyLock<Regex> = LazyLock::new(|| python_pattern($text));)*
@@ -132,7 +137,7 @@ patterns! {
     HEADER = r"\AState (\d+): ";
     LAST = r"(?s)session_last = (.*?)(?:\n/\\ |\n\n|\z)";
     BACK = r"\ABack to state (\d+)(?:\.|: .*)?\z";
-    EDGE = r"\A\s*Back\s+to\s+state(?:\d|[^\w]|\z)";
+    EDGE = &format!(r"\A\s*{EDGE_OPENS}");
     PEER = r#"peer \|-> "(\w+)""#;
     ERROR = "(?i)error";
     CORE = r"\Acore replay: traces=(\d+) actions=(\d+) agreement=all\z";
@@ -140,12 +145,12 @@ patterns! {
     LENGTHS = r"\ATrace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"\A(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
     STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\z";
-    SUMMARY = r"\A\s*(?:[^\s]+\s+)?states\s+generated";
+    SUMMARY = &format!(r"\A\s*{SUMMARY_OPENS}");
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
-    SEARCHED = r"\A\s*The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search(?:[^\w]|\z)";
-    TRAILER = r"\A(?:Back\s+to\s+state(?:\d|[^\w]|\z)|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search(?:[^\w]|\z)|(?:[^\s]+\s+)?states\s+generated|State [^\s:]+: )";
-    ENDED = r"\A(?:Finished in |\[(?:ok|violation)\]|Trace exploration spec path:|The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search(?:[^\w]|\z)|(?:[^\s]+\s+)?states\s+generated)";
-    LABEL = r"\AState ([^\s:]+): ";
+    SEARCHED = &format!(r"\A\s*{DEPTH_OPENS}");
+    TRAILER = &format!(r"\A(?:{EDGE_OPENS}|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|{DEPTH_OPENS}|{SUMMARY_OPENS}|{LABEL_OPENS})");
+    ENDED = &format!(r"\A(?:Finished in |\[(?:ok|violation)\]|Trace exploration spec path:|{DEPTH_OPENS}|{SUMMARY_OPENS})");
+    LABEL = &format!(r"\A{LABEL_OPENS}");
     HEADING = r"\A\s*State\s+(?:[^\s:]+\s*:.?|:(?:\s|\z)|\d+(?:[^:]|\z))";
 }
 
