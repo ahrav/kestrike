@@ -349,7 +349,7 @@ fn a_hold_that_would_split_the_largest_record_s_room_returns_its_extent() {
         );
         assert!(
             hold_unit_limit(units as u64) >= 1
-                && units as u64 - 1 >= config.volume.reserve_units + charge as u64,
+                && units as u64 > config.volume.reserve_units + charge as u64,
             "premise: the caps and the free term admit the hold"
         );
         if let Some(fill) = before {
