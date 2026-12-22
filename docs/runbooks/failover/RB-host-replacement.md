@@ -296,29 +296,15 @@ For the shard of each role, the named host:
    was sealed before the host's process withdrew from the tenure it lost. That report reads the host live for
    the fresh window, also where the host stopped while its instance still lists running. While it is the
    host's last accepted report, the planner reserves the shard's census entry for this host on no tick,
-   whether or not the host is the shard's incumbent. Where such an entry leaves the host's reports beside
-   `producer.missing` above zero, the planner holds the host out until an accepted report holds an entry
-   of the shard and volume again or the volume record holds no live attach of the host: the host's agent seals
-   an entry for a fresh status alone and counts the role while its last sync names the host the shard's owner,
-   so that report shows a process that stopped sealing (UNREPORTED-KEPT in `failover/zone_loop/evidence.rs`).
-   The gauge counts every role the host owns, so the missing owner process of another shard on the host starts
-   the hold as well.
-   A report that omits the entry beside a gauge that counts none, a handoff's former owner's, starts no such
-   hold and ends none that an earlier report started.
-   A report whose `producer.missing` reads unavailable leaves that judgment to the next report.
-   A census entry at the shard record's target that already names the host takes no step while the planner
-   holds the host out on either reading (`Zone::enroll`): the plan holds no attach record, attach request or
-   designation of the host, and the shard row reads `Enrolling`, with `NoEligibleHost` where no earlier
-   blocker of the plan stands. Where the volume record closes the host's attach the row reads `Closed` with
-   `AttachClosed`, and on a full volume the capacity end for the host's new attach waits (`Zone::crowded`).
-   Count the host for the shard from its first accepted report that holds an entry for the shard and its
-   active volume which reads `withdrawn`, `closed` or no serving state: the entry of an owner process that
-   withdrew or closed reads `withdrawn` or `closed`, and the entry of a host in its standby wait reads no
-   serving state (`standing` in `host/recover.rs`). Count a host whose last accepted report holds no entry
-   for the shard and volume only where you can show that no such hold started: the reconciler has accepted no
-   report of the host with a standing entry of them since its own last start, or the first accepted report
-   behind the last one with such an entry reads `producer.missing` at zero, any report between the two reading
-   it unavailable. Where you cannot show it, do not count the host: no field of `status.json` shows the hold;
+   whether or not the host is the shard's incumbent. A census entry at the shard record's target that already
+   names the host takes no step while that report stands (`Zone::enroll`): the plan holds no attach record,
+   attach request or designation of the host, and the shard row reads `Enrolling`, with `NoEligibleHost` where
+   no earlier blocker of the plan stands. Where the volume record closes the host's attach the row reads
+   `Closed` with `AttachClosed`, and on a full volume the capacity end for the host's new attach waits
+   (`Zone::crowded`). Count the host for the shard from its first accepted
+   report that holds no such entry: the entry of an owner process that withdrew or closed reads `withdrawn` or
+   `closed`, and the entry of a host in its standby wait reads no serving state (`standing` in
+   `host/recover.rs`);
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
    planner's stuck set once its last attach request is `attach_stuck_us` old (900 s), or once the provider's
    listing has shown its instance for `enroll_stuck_us` (300 s); an entry with no request time counts

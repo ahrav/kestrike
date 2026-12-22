@@ -50,11 +50,6 @@
 //! - DEPOSED-WAITS: `Zone::choose` excludes a host while its last accepted report shows a serving machine that
 //!   stands on the shard's active volume (`Zone::unwithdrawn`). `Zone::unwithdrawn` also applies to hosts named
 //!   by a census entry or the record's standby field.
-//!   `Zone::unwithdrawn` holds as well while the loop keeps a reading of the host for the shard and that volume
-//!   and the host holds a live attach of the volume (`Zone::unreported`; UNREPORTED-KEPT in `zone_loop::evidence`):
-//!   the entry of a standing serving machine left the host's reports beside a missing producer, and the reading
-//!   stands until a report holds an entry of the shard and volume again. A reading starts beside a missing
-//!   producer alone.
 //! - HOST-SHARE: `Zone::admit` takes new starts in queue order and checks each host's limits and attachment
 //!   headroom against the census plus the reservations it admitted before. A host's displaced designations and the
 //!   tick's unread shards count toward its `standbys_per_host_max` for a reservation that raises the sum of its
@@ -545,7 +540,7 @@ fn requests_retirement(entry: &VolumeEntry, reach: Reach) -> bool {
     entry.flip || (foreign && reach == Reach::Shared)
 }
 
-pub(super) fn stands(entry: &VolumeEntry) -> bool {
+fn stands(entry: &VolumeEntry) -> bool {
     entry
         .serving
         .is_some_and(|state| !matches!(state, ServingState::Withdrawn | ServingState::Closed))
@@ -1254,17 +1249,7 @@ impl<'a> Zone<'a> {
         let mut entries = view.report.iter().flat_map(|report| report.entries.iter());
         entries.any(|entry| {
             entry.shard == record.shard && entry.volume == record.active && stands(entry)
-        }) || Self::unreported(view, records)
-    }
-
-    /// DEPOSED-WAITS: whether the loop keeps a reading of `view`'s host for the shard and active volume in
-    /// `records` (UNREPORTED-KEPT in `zone_loop::evidence`) while the host holds a live attach of that volume: the
-    /// entry of a standing serving machine left the host's reports beside a missing producer, and the reading
-    /// stands until a report holds an entry of the shard and volume again.
-    fn unreported(view: &HostView, records: &ShardRecords) -> bool {
-        let record = &records.record;
-        let kept = view.unreported.contains(&(record.shard, record.active));
-        kept && records.active.live(view.entry.host).is_some()
+        })
     }
 
     fn assess(&self, records: &'a ShardRecords, ends: &[Host]) -> (ShardPlan, Work<'a>) {

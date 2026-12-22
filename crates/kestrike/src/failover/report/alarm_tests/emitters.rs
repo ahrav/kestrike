@@ -831,7 +831,6 @@ mod survey {
             verdict,
             answered: true,
             report: report.map(std::sync::Arc::new),
-            unreported: Vec::new(),
             down: verdict == HostEvidence::Lost,
         }
     }

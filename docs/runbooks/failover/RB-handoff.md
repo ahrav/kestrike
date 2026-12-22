@@ -38,14 +38,7 @@
   The planner counts the former owner for that role from its first accepted report whose entry for the volume
   reads no standing serving machine, `entries.serving` `withdrawn` or `closed` or no serving state (DEPOSED-WAITS
   in `failover/zone_loop/plan.rs`). The owner withdraws in the turn of its transfer write, so the report it
-  seals behind that turn reads `withdrawn` or `closed`, or holds no entry of the shard once its process has
-  ended. The planner counts the former owner on the first two. It counts it on the third where that report
-  reads `producer.missing` at zero: its agent has synced the record that names the new owner, so the gauge
-  counts this shard no longer, and the loop keeps no reading of it (UNREPORTED-KEPT in
-  `failover/zone_loop/evidence.rs`). The gauge counts every role the host owns. Where the entry leaves from a
-  report that read it standing and the owner process of another shard on the host is missing, the loop keeps a
-  reading of the former owner for this shard too, and the planner holds it out until a report holds an entry of
-  the shard and volume again, as its standby wait seals. On a tick that still holds an earlier
+  seals behind that turn reads `withdrawn` or `closed`. On a tick that still holds an earlier
   report, the planner reserves another host that passes its filters, and with no other live, active host the
   shard row reads `NoCandidate` with `NoEligibleHost` until the later report arrives; where another host fails
   a later filter the row carries that filter's blocker, `Placement`, `DeviceFailureHold`, `PerHostCap`,

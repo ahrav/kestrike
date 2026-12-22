@@ -243,7 +243,6 @@ impl Scene {
                 verdict: self.verdicts[&entry.host.get()],
                 answered: true,
                 report: self.reports.get(&entry.host.get()).cloned().map(Arc::new),
-                unreported: Vec::new(),
                 // A scene's lost host stands for one whose instance ended.
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
             })
