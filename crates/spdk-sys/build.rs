@@ -816,7 +816,9 @@ fn check_generation_inputs(
     if install.header_digest != header_digest {
         fail(&format!(
             "the installed headers (digest {header_digest}) differ from the ones {} records; \
-             install the pinned release or regenerate the bindings",
+             install the pinned release, or, where this is the pinned release as another host \
+             than the record's configured it, run crates/spdk-sys/regenerate.sh on a host with \
+             this install",
             install.record.display()
         ));
     }
