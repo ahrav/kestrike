@@ -1,9 +1,10 @@
 //! The boundary's calls: over a runtime with no dataplane behind it, whose polling thread a case scripts, and over the hosted client's start that skips the native stages, the bring-up's scripted ones.
 //!
-//! A refusal leaves every byte of its out-parameter as the case stood it; a start refused at its head words reads those two words alone and calls no start; each start error has a number of its own; a stop spends its runtime once and the handle's calls stay behind it; and the counters' record holds each counter in the member of its name. No case writes the value of an enumerator or of a result: each reads it through the boundary's own names.
+//! A refusal leaves every byte of its out-parameter as the case stood it; a start refused at its head words reads those two words alone and calls no start; each start error has a number of its own; a refused stage returns its number but where its release is held in the device's reach, and the start then holds its thread with the client program's notice; a stop spends its runtime once and the handle's calls stay behind it; and the counters' record holds each counter in the member of its name. No case writes the value of an enumerator or of a result: each reads it through the boundary's own names.
 
 use std::convert::Infallible;
 use std::mem::MaybeUninit;
+use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -581,14 +582,209 @@ fn each_start_error_has_a_number_of_its_own() {
     assert_eq!(numbers.len(), 24 + 19 + 5);
 }
 
-/// A start error for a refusal at `stage`, with a cause and a release no number reads.
-fn refused_at(stage: Stage) -> StartError {
-    let cause = Failure::Budget(EngineBudgetExceeded {
+/// A cause no number reads: the boundary gives a refused stage alone.
+fn cause() -> Failure {
+    Failure::Budget(EngineBudgetExceeded {
         limit: 0,
         used: 0,
         requested: 1,
+    })
+}
+
+/// A start error for a refusal at `stage`, with a cause and a release no number reads.
+fn refused_at(stage: Stage) -> StartError {
+    StartError::stage(stage, cause(), Ok(ReleaseReport::default()), Vec::new())
+}
+
+/// The one line a start writes ahead of holding its thread for a release held in the device's reach, as the client program writes it.
+const HELD_NOTICE: &str =
+    "the release of the client's dataplane held with its port's stop unproven";
+
+/// The line of that notice on the error stream, as the C interface's header and guide state it, with its end.
+const HELD_LINE: &str = "kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained\n";
+
+/// What the parking function's hook read on the thread that holds, behind the notice's attempt and ahead of the park: the notice it was given, whether the start's result stood untouched then, and whether `SIGPIPE` stood pending on that thread. The thread blocks the signal ahead of its notice, so a write that a pipe nobody reads refused leaves the signal pending there, and a write that was taken, or none, leaves it clear.
+#[derive(Debug, PartialEq, Eq)]
+struct Holding {
+    notice: String,
+    untouched: bool,
+    pipe_pending: bool,
+}
+
+/// A hold with the client program's notice and the result untouched, whose write left `SIGPIPE` pending or clear.
+fn holding(pipe_pending: bool) -> Holding {
+    Holding {
+        notice: HELD_NOTICE.to_owned(),
+        untouched: true,
+        pipe_pending,
+    }
+}
+
+/// Whether `signal` stands pending on the calling thread.
+fn pending(signal: libc::c_int) -> bool {
+    let mut set = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `sigpending` writes the whole set it is given, and `sigismember` reads the set it wrote.
+    unsafe {
+        assert_eq!(
+            libc::sigpending(set.as_mut_ptr()),
+            0,
+            "the pending set is read"
+        );
+        libc::sigismember(set.as_ptr(), signal) == 1
+    }
+}
+
+/// What a start over a refusal did: the number it returned, or what the parking function's hook read ahead of its hold.
+type Ended = Result<i32, Holding>;
+
+/// Runs the boundary's start, on a thread of its own, over a hosted start that refuses `stage` with `release` behind it and `times` as the stages that completed, and says how it ended. A start that returned has ended its thread, which this joins. A start that holds its thread does not return: the thread stays parked to the end of its process, so each case that reaches a hold runs its body in a process of its own, and the thread's handle is never dropped, so nothing detaches it. The case reads the parking function's own hook for what the hold left.
+fn refused_with(
+    stage: Stage,
+    times: Vec<(bringup::Stage, u64)>,
+    release: Release<Infallible>,
+) -> Ended {
+    let (tell, told) = mpsc::channel::<Ended>();
+    let start = thread::spawn(move || {
+        let valid = stated(&config());
+        let mut result = Untouched::<StartResult>::new();
+        let out = result.out();
+        let held = tell.clone();
+        crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+            let _ = held.send(Err(Holding {
+                notice: why.to_owned(),
+                untouched: result.untouched(),
+                pipe_pending: pending(libc::SIGPIPE),
+            }));
+        })));
+        let refusal = move |_: Config| Err(StartError::stage(stage, cause(), release, times));
+        let _ = tell.send(Ok(start_over(&valid.record, out, refusal)));
     });
-    StartError::stage(stage, cause, Ok(ReleaseReport::default()), Vec::new())
+    let ended = (told.recv_timeout(PROMPT))
+        .expect("the start returns or holds its thread inside the bound");
+    match ended {
+        Ok(_) => start.join().expect("a start that returned ends its thread"),
+        Err(_) => {
+            assert!(!start.is_finished(), "a start that holds keeps its thread");
+            std::mem::forget(start);
+        }
+    }
+    ended
+}
+
+/// The case below by its whole name: it runs in a process of its own.
+const HELD_IN_THE_DEVICE_S_REACH: &str = "native::hosted::boundary::calls_tests::a_refused_start_returns_its_stage_s_number_but_for_a_release_held_in_the_device_s_reach";
+
+/// One acquisition failure, a refused stage, with each kind of release behind it. A release that ran to its end, one held behind the port's proven stop, which its stages show by the registration's undo, and an unproven hold of a start refused ahead of the port's attach each return the stage's number: none is held behind the port's attach with the port's stop unproven. An unproven hold behind the port's attach, by the attach's time among the refusal's or by a refusal at the attach itself, does not return: the start gives the parking function the client program's notice and holds its thread, with its result untouched. A boundary that returned the number there, as it does for the others, would read to a C caller as a release that ran to its end.
+///
+/// The case runs in a process of its own: a hold writes its notice to the process's error stream, past the test harness's capture, and keeps its thread parked to the process's end. Each holding row stands the error stream on a pipe the case reads to its end: the notice is taken, so no signal of a refused write stands on the holding thread, and what the stream took is the one line the header and the guide state, whole.
+#[test]
+fn a_refused_start_returns_its_stage_s_number_but_for_a_release_held_in_the_device_s_reach() {
+    crate::exact_child::run(
+        HELD_IN_THE_DEVICE_S_REACH,
+        PROMPT,
+        held_in_the_device_s_reach,
+    );
+}
+
+/// The body of the case above, in its child.
+fn held_in_the_device_s_reach() {
+    use std::io::Read as _;
+    let attach = bringup::Stage::PortAttach;
+    let attached = vec![(bringup::Stage::Arena, 1), (attach, 2)];
+    let unproven = || {
+        Err(Held {
+            stage: ReleaseStage::PortBack,
+            cause: Cause::Expired,
+            ran: Vec::new(),
+        })
+    };
+    let proven = Err(Held {
+        stage: ReleaseStage::PortClose,
+        cause: Cause::Expired,
+        ran: vec![ReleaseStage::PortStop, ReleaseStage::Undo],
+    });
+    let ahead = Stage::Dataplane(bringup::Stage::Environment);
+    let returning = [
+        (
+            "a release that ran to its end",
+            Stage::Driver,
+            attached.clone(),
+            Ok(ReleaseReport::default()),
+        ),
+        (
+            "a hold behind the port's proven stop",
+            Stage::Driver,
+            attached.clone(),
+            proven,
+        ),
+        (
+            "an unproven hold ahead of the port's attach",
+            ahead,
+            vec![(bringup::Stage::Arena, 1)],
+            unproven(),
+        ),
+    ];
+    for (form, stage, times, release) in returning {
+        let number = abi::start_error(&refused_at(stage));
+        assert_eq!(refused_with(stage, times, release), Ok(number), "{form}");
+    }
+    let parked = [
+        (
+            "an unproven hold behind the port's attach",
+            Stage::Driver,
+            attached,
+        ),
+        (
+            "an unproven hold of a refusal at the port's attach",
+            Stage::Dataplane(attach),
+            vec![(bringup::Stage::Arena, 1)],
+        ),
+    ];
+    for (form, stage, times) in parked {
+        let (mut read, write) = std::io::pipe().expect("a pipe");
+        let held = crate::exact_child::on_standard_error(write.as_fd(), || {
+            refused_with(stage, times, unproven())
+        });
+        drop(write);
+        let mut line = String::new();
+        (read.read_to_string(&mut line)).expect("the error stream's bytes are read");
+        assert_eq!(held.ok(), Some(Err(holding(false))), "{form}");
+        assert_eq!(line, HELD_LINE, "{form}");
+    }
+}
+
+/// The case below by its whole name: it runs in a process of its own.
+const HELD_ON_A_CLOSED_PIPE: &str = "native::hosted::boundary::calls_tests::a_start_that_holds_outlives_its_notice_on_a_pipe_nobody_reads";
+
+/// A start that holds is alive behind its notice's one attempt, also under a C host's signals. Such a host keeps the default action of `SIGPIPE`, which ends the process, where a program Rust starts ignores the signal; so the case runs in a process of its own, sets the signal back to its default action, unblocks it on the thread that launches the start's thread, which takes that thread's mask, and makes its standard error a pipe whose read end is closed. A notice written there raises the signal on the thread that writes. The start is refused behind the port's attach with its release held and unproven, and the parking function's hook answers behind the attempt, with the notice, the result untouched and the signal pending on the holding thread: the write was made and refused, and the process lives. A hold that leaves the signal unblocked dies of it ahead of the hook, which ends the child and fails the case, whatever mask the case's process was started under; a hold that skips its write leaves no signal pending.
+#[test]
+fn a_start_that_holds_outlives_its_notice_on_a_pipe_nobody_reads() {
+    crate::exact_child::run(HELD_ON_A_CLOSED_PIPE, PROMPT, || {
+        let (read, write) = std::io::pipe().expect("a pipe");
+        drop(read);
+        let signal = crate::net::serving::only(libc::SIGPIPE);
+        // SAFETY: the default action is a valid one for `SIGPIPE`, and this process runs this case alone; `signal` is an initialized set, a null old mask is valid, and `pthread_sigmask` changes the mask of the calling thread alone.
+        let (ignored, unblocked) = unsafe {
+            let ignored = libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            let unblocked = libc::pthread_sigmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut());
+            (ignored, unblocked)
+        };
+        assert_ne!(ignored, libc::SIG_ERR, "the signal's action is set");
+        assert_eq!(unblocked, 0, "the signal is unblocked on this thread");
+        let held = crate::exact_child::on_standard_error(write.as_fd(), || {
+            let attached = vec![(bringup::Stage::Arena, 1), (bringup::Stage::PortAttach, 2)];
+            let unproven = Err(Held {
+                stage: ReleaseStage::PortBack,
+                cause: Cause::Expired,
+                ran: Vec::new(),
+            });
+            refused_with(Stage::Driver, attached, unproven)
+        });
+        // SAFETY: `ignored` is the action the process held for the signal before the case set it.
+        unsafe { libc::signal(libc::SIGPIPE, ignored) };
+        let alive = Some(Err(holding(true)));
+        assert_eq!(held.ok(), alive, "the hold answers behind its notice");
+    });
 }
 
 /// Through the hosted client's start over the scripted stages: a record at another size, and one at another version, read as the record's error with no start called, a configuration the handle refuses as its field's number with no stage reached, and the corrected record then starts in the same process; a second start reads the started number; a refused stage reads its stage's number. Each refusal leaves the result as it stood, and the start that came up writes a token its stop then spends. The counters read through the token are the handle's own, ahead of the stop and behind it.
@@ -676,16 +872,19 @@ fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {
     let token = handle_of(runtime);
     assert_eq!(handle_of(runtime), token);
     let direct = tables::resolve(token).expect("the token names the runtime's handle");
-    let waited = Instant::now();
-    let ahead = loop {
-        let now_us = direct.now_us();
-        if now_us > 0 {
-            break now_us;
+    // The handle's own clock, read until it stands above `floor`.
+    let above = |floor: u64, moves: &str| {
+        let waited = Instant::now();
+        loop {
+            let now_us = direct.now_us();
+            if now_us > floor {
+                break now_us;
+            }
+            assert!(waited.elapsed() < PROMPT, "{moves}");
+            std::hint::spin_loop();
         }
-        let late = waited.elapsed() >= PROMPT;
-        assert!(!late, "the handle's clock leaves zero");
-        std::hint::spin_loop();
     };
+    let ahead = above(0, "the handle's clock leaves zero");
     let mut before = 0;
     assert_eq!(now_us(token, &mut before), OK);
     let behind = direct.now_us();
@@ -708,12 +907,21 @@ fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {
     assert_eq!(handle(runtime, asked.out()), REFUSED);
     assert!(asked.untouched());
 
-    let mut after = 0;
-    assert_eq!(now_us(token, &mut after), OK);
-    let latest = direct.now_us();
+    // Behind the stop the clock runs on. The boundary's first reading there is the one a frozen clock would keep, so the handle's own clock is read until it stands above a reading of its own behind that one, and the boundary's second reading stands between two of the handle's.
+    let mut first = 0;
+    assert_eq!(now_us(token, &mut first), OK);
+    let reading = direct.now_us();
+    let floor = above(reading, "the handle's clock runs on behind the stop");
+    let mut second = 0;
+    assert_eq!(now_us(token, &mut second), OK);
+    let ceiling = direct.now_us();
     assert!(
-        before <= after && after <= latest,
-        "the clock behind the stop is the handle's own: {before}, {after}, {latest}"
+        before <= first && first <= reading,
+        "the clock behind the stop is the handle's own: {before}, {first}, {reading}"
+    );
+    assert!(
+        floor <= second && second <= ceiling,
+        "the clock behind the stop runs on: {floor}, {second}, {ceiling}"
     );
     let mut record = sentinel::<CountersRecord>();
     assert_eq!(counters(token, COUNTERS, &mut record), OK);
@@ -922,6 +1130,14 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
     let stopping = thread::spawn(move || stop(runtime, &mut sentinel::<StopReport>()));
     (at_close.recv_timeout(PROMPT)).expect("the stop closed admission and waits on its thread");
 
+    let (refuse, refused) = mpsc::channel();
+    let again = thread::spawn(move || {
+        let mut report = Untouched::<StopReport>::new();
+        let code = stop(runtime, report.out());
+        let _ = refuse.send((code, report.untouched()));
+    });
+    let twice = refused.recv_timeout(PROMPT);
+
     let (answer, answered) = mpsc::channel();
     let reading = thread::spawn(move || {
         let (mut now, mut record) = (0, sentinel::<CountersRecord>());
@@ -933,8 +1149,14 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
     });
     let codes = answered.recv_timeout(PROMPT);
     let _ = release.send(());
+    let nothing = Ok((REFUSED, true));
+    assert_eq!(
+        twice, nothing,
+        "a second stop is refused while the first waits"
+    );
     assert_eq!(codes, Ok((OK, OK)), "both answered while the stop waited");
     assert_eq!(stopping.join().expect("the stopping thread ends"), OK);
+    again.join().expect("the second stop's thread ends");
     reading.join().expect("the reading thread ends");
 }
 

@@ -23,7 +23,7 @@ use super::quint_cases::Runner;
 use super::quint_declaration::QuintDeclaration;
 use super::ratchet::ratchet_judgment;
 use super::records::records_of;
-use super::register::strict_json;
+use super::register::try_strict_json;
 use super::regression::Regressions;
 use super::report::{Output, Refusal};
 use super::rows::Target;
@@ -89,7 +89,8 @@ fn read_text(path: &Path) -> Result<String, Fault> {
 /// # Errors
 ///
 /// `read_strict` returns the crash `unreadable <path>: <reason>` for a read, UTF-8 decoding or
-/// strict JSON parsing error of the file `relative` under `top`.
+/// strict JSON parsing error of the file `relative` under `top`, and for a parse that finds no
+/// room, whose reason is the refused reservation.
 fn read_strict(
     top: &Path,
     relative: &str,
@@ -99,7 +100,10 @@ fn read_strict(
     let unreadable =
         |reason: String| Fault::from(Crash::new(text!("unreadable ", file, ": ", reason)));
     let text = reader(&spelled(&file)).map_err(unreadable)?;
-    strict_json(&text).map_err(unreadable)
+    match try_strict_json(&text) {
+        Ok(read) => read.map_err(unreadable),
+        Err(unfit) => Err(unreadable(unfit.to_string())),
+    }
 }
 
 fn limited(file: &Path) -> Result<String, String> {
@@ -135,7 +139,7 @@ impl<'a> Checkout<'a> {
     /// `read` reads the inventory, the registry and the catalog of the checkout at `top` and
     /// declares the inventory. `fuzz` and `qualified` are the [`qualified_lanes`] of the inventory
     /// that [`read_committed`] checked and [`declare`] reads, so the filter, the declaration and
-    /// each judgment take one list of lanes. `catalog` is the whole catalog as [`strict_json`]
+    /// each judgment take one list of lanes. `catalog` is the whole catalog as [`read_strict`]
     /// read it. The declaration takes the records of that parse that [`check_shape`] admits, so a
     /// record the rule fails stays in `catalog` for the admission to refuse and gives the
     /// declaration no test.
