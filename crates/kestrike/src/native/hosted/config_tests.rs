@@ -453,12 +453,25 @@ fn engine_s_refusal(valid: &Valid) -> Option<PacketPoolError> {
     PacketPool::new(&arena, PoolKind::PacketReceive, dataplane.reserve).err()
 }
 
-/// `row`'s change to a valid configuration is refused with the row's field. A row that passes is followed to the engine, whose own refusal of it is the failure's text.
+/// Asserts that `line`, a printed line of `row`'s refusal, opens with the row's field and a colon, so the field stands in a log that holds the line alone.
+fn opens_with_its_field(row: &Row, line: &str) {
+    let opening = format!("{}: ", row.field);
+    assert!(
+        line.starts_with(&opening),
+        "{}: the line opens with `{opening}`: {line}",
+        row.bound
+    );
+}
+
+/// `row`'s change to a valid configuration is refused with the row's field, and the refusal's printed line opens with that field. A row that passes is followed to the engine, whose own refusal of it is the failure's text.
 fn refused(row: &Row) {
     let mut config = config();
     (row.change)(&mut config);
     match config.validate() {
-        Err(error) => assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound),
+        Err(error) => {
+            assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound);
+            opens_with_its_field(row, &format!("{error:?}"));
+        }
         Ok(valid) => panic!(
             "{}: a refused row reached the engine's own refusal: {:?}",
             row.bound,

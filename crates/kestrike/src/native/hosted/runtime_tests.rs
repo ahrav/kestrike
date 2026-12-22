@@ -3374,6 +3374,64 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
     assert!(!bound.held(), "a whole release gives the lock back");
 }
 
+/// The sentence that says which program writes a mappings file, behind each line of a file the linked start could read no inventory from.
+const BIND_WRITES: &str =
+    "`kestrike-bind` writes this file when it binds this host's network device";
+
+/// A mappings path the linked start refuses reads as a sentence that names the path, in three rows: a directory that does not stand, a directory with no `mappings` file, and a file that holds no line of this build's format, empty or of other text. Each is refused as `Config` naming `mappings`, and its text is what a service's log holds of it.
+///
+/// The case rejects a start that prints the mappings' own error by its `Debug` form behind the path, one whose line of a refused directory names no file system rule, and one that names the path of none of the three.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("refused-path");
+    let scene = Scripted::new();
+    let said = |mappings: &Path| {
+        let mut config = bound.config();
+        config.mappings = mappings.to_owned();
+        match scene.public(config).0.err() {
+            Some(StartError::Config(ConfigError::Mappings(said))) => said,
+            other => panic!("{mappings:?}: refused as the mappings': {other:?}"),
+        }
+    };
+    let absent = bound.root.join("absent");
+    let empty = bound.root.join("empty");
+    std::fs::create_dir(&empty).expect("the case's own directory");
+    let file = empty.join("mappings");
+    // The system's own words for a file that is not there, read by the case's own open of it.
+    let no_file = std::fs::File::open(&file).expect_err("the directory holds no file");
+    let mut read = vec![said(&absent.join("mappings")), said(&file)];
+    for text in ["", "no inventory\n"] {
+        std::fs::write(&file, text).expect("the case's own file");
+        read.push(said(&file));
+    }
+    let other_format = format!(
+        "{file:?}: the file holds no line of the format this build reads and writes; {BIND_WRITES}"
+    );
+    let rows = [
+        format!(
+            "the mappings' directory: {absent:?} is to stand on a local file system type, owned and writable by root and this user alone"
+        ),
+        format!("{file:?}: the file cannot be read: {no_file}; {BIND_WRITES}"),
+        other_format.clone(),
+        other_format,
+    ];
+    assert_eq!(
+        read, rows,
+        "a directory that does not stand, a directory with no file, an empty file, a file of other text"
+    );
+    assert_eq!(
+        scene.reached.load(Ordering::SeqCst),
+        0,
+        "a refused start reaches no stage"
+    );
+}
+
 /// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has.
 fn unwinding(scene: &Scripted, bound: &Bound) -> Runtime {
     let hit = Arc::new(AtomicBool::new(false));

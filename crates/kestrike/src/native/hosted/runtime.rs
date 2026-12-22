@@ -456,6 +456,22 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// # Errors
 ///
 /// `Config` ahead of any native step; `Started` for a second start in the process, also behind a stop; `Stage` for a stage that refused, behind the thread's join and the release.
+///
+/// Each is an error a service hands up: [`StartError`] and a handle's [`Refused`](super::Refused) implement [`std::error::Error`], so a function that returns a boxed error takes a refused start and a refused call with `?`, and each prints as one line.
+///
+/// ```no_run
+/// use kestrike::native::hosted::{Config, start};
+///
+/// fn serve(config: Config, key: [u8; 32]) -> Result<(), Box<dyn std::error::Error>> {
+///     let runtime = start(config)?;
+///     let handle = runtime.handle();
+///     let now_us = handle.now_us();
+///     let submitted = handle.get(key, now_us, now_us + 1_000_000)?;
+///     let _ = handle.wait(submitted.ticket);
+///     let _ = runtime.stop();
+///     Ok(())
+/// }
+/// ```
 pub fn start(config: Config) -> Result<Runtime, StartError> {
     start_over(config, Environment::reserve, native)
 }
