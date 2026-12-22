@@ -939,19 +939,21 @@ and origin load is sealed and measured.
 
 `shard-blocked` (ticket, this slug) through step 3, for an owner entry that reads `entries.metadata` `unloadable`
 with `entries.load_refusal` `unreadable`. The load ends with that refusal for a unit or block that went unread,
-which has three sources (`stage_warm` in `storage/volume/warm.rs`):
+which has four sources (`stage_warm` in `storage/volume/warm.rs`):
 
 - The device failed a read past the volume's `metadata_retries`. The load issued each failed read again within
   that budget, one unit a read behind a failed read of several units, and a unit or block still went unread.
 - A read ended short or with a count above its request, or a stop ended it. The load issues no such read again.
+- Completed reads of one unit or block disagree, and the load's further reads leave it unsettled
+  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) states when).
 - The shard record names a suffix longer than this build's delta region, and the replay lists the region's end
-  unread with no read failed
+  unread, whether or not a device read failed
   ([a volume whose stored format this build refuses](#a-volume-whose-stored-format-this-build-refuses)). The load
   records the cause `Saved`, so where every unit and block inside the region was read the cold fallback drops the
   checkpoint and the next incarnation opens cold
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)).
 
-Step K1 tells the three apart. For the first two the bring-up holds with the checkpoint named, the row
+Step K1 tells the last from the others. For the first three the bring-up holds with the checkpoint named, the row
 `load-refused` fires, and the fallback drops nothing: its verdict reads `Hold(Cause)`, or `Hold(Unread)` beside a
 refusal of cause `Saved` or `Limit` (`decide`, module `host::fallback`). Each next start of the owner or of the
 standby behind a takeover reads the unit again and holds the same way while the device fails the read.
@@ -997,7 +999,8 @@ Which unread unit or block holds, and the one class of block that the replay als
   warm load's read reads `TBD - BLOCKS EXECUTION`: no report field carries it, and `RB-route-device` reads the
   volume's state and the served reads' defects alone. Where a suffix's
   `end - start` is above the delta region's `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`), the
-  refusal is the suffix past its region and no device read failed: follow the Deviation. Otherwise read the
+  suffix past its region gives the refusal, and a unit or block can be unread beside it, so the length does not
+  show that no device read failed: follow the Deviation. Otherwise read the
   owner's next entry within the Timeout: a held entry rises by one `E` each incarnation and reads the same
   refusal while the device fails the read. Escalate to `{escalation_owner}` with the entries, the record item as
   read and the words that name each fact above that is unread.
