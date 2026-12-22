@@ -1820,7 +1820,8 @@ mod environment_name_tests {
             "KESTRIKE_SOAK_SEED",
         ];
         assert_eq!(
-            SOAK_ONLY, soak_only,
+            SOAK_ONLY[..],
+            soak_only[..],
             "the soak run's own inputs: the receipt, the eight bounds, the seconds and the seed"
         );
         for input in soak_only {
