@@ -476,7 +476,11 @@ impl Fleet<'_> {
     /// needs. In a stopped-successor cell the plant commits nothing ([`Fleet::successive_round`]), so the settle
     /// stays open until the host loop's horizon stops the run as stalled.
     pub(super) fn double_win_due(&self) -> bool {
-        self.successive().is_some() && self.config.planted(Plant::DoubleWinner) && !self.planted
+        let waits = self.successive() == Some(Cell::Returning)
+            && self.cells[super::hosts::TAKEN].wait_exits.is_empty();
+        self.successive().is_some()
+            && self.config.planted(Plant::DoubleWinner)
+            && (!self.planted || waits)
     }
 
     /// The `DoubleWinner` plant of a successive cell, once each round. The winning write is the first version of

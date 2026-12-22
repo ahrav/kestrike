@@ -381,10 +381,6 @@ const ZONE_LOST: &[&str] = &[
 /// In the full-census case the standbys' takeover loads, each of which reads the root pair before its slot, run past
 /// three of their hosts' reports while those reports list no entry for the role (`producer-missing`).
 ///
-/// Where a lost host's takeovers or a returning zone's restarts load at once, no shard stays without a live owner and
-/// no returning host lists an owned role with no entry for the rows' windows: the reenroll, partition-repair, racing
-/// and slot-moved cases fire no `shard-silent`, and the zone cases no `producer-missing`.
-///
 /// The scripted handoff ([`Scenario::Handoff`]) to a live, attached standby states no row. Its form whose target's
 /// attach ended ([`Scenario::HandoffEnded`]) parks the
 /// target, which publishes no status while it parks, so its host's reports list no entry for that process
@@ -465,7 +461,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "shard-silent",
             "wave-halted",
         ],
-        PlannedHandoff => &["shard-silent"],
+        PlannedHandoff => &["producer-missing", "shard-silent"],
         HandoffFault(fault) => handoff_fault_rows(fault),
         PlannedHandoffEnded => &[
             "owner-attach-ended",
@@ -563,7 +559,14 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "producer-missing",
             "shard-silent",
         ],
-        ZoneLoss | ZoneDeposed => ZONE_LOST,
+        ZoneLoss => ZONE_LOST,
+        ZoneDeposed => &[
+            "fresh-held-zone-host",
+            "host-silent",
+            "need-fresh",
+            "producer-missing",
+            "shard-silent",
+        ],
         ZoneImpaired => &[
             "fresh-held-zone-host",
             "host-silent",
@@ -594,6 +597,9 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
         fault if fault.before() => &[],
         HandoffFault::TargetDies => &["host-silent", "shard-silent", "wave-halted"],
         HandoffFault::TransferUnknown => &["shard-silent"],
+        HandoffFault::Crash(super::handoff_faults::Boundary::TransferSent) => {
+            &["producer-missing", "shard-silent", "wave-halted"]
+        }
         HandoffFault::UnreadTakeover => {
             &["host-silent", "shard-silent", "store-unread", "wave-halted"]
         }
