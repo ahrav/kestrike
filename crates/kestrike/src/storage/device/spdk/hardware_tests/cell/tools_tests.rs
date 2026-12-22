@@ -111,7 +111,8 @@ fn a_timed_write_ends_at_its_deadline_on_a_full_pipe_and_lands_once_the_pipe_has
     use std::io::Read;
     let case = "a timed write";
     let (mut pipe, out) = io::pipe().unwrap();
-    let fd = out.as_raw_fd();
+    let mut filling = filler_of(&out);
+    let fd = filling.as_raw_fd();
     let unread = written_within(fd, b"line", &mut || None, 1);
     assert_eq!(unread.ok(), Some(4), "a writable pipe needs no reading");
     let mut line = [0; 4];
@@ -121,7 +122,6 @@ fn a_timed_write_ends_at_its_deadline_on_a_full_pipe_and_lands_once_the_pipe_has
     let capped = written_within(fd, &long, &mut || None, 1);
     assert_eq!(capped.ok(), Some(libc::PIPE_BUF));
 
-    let mut filling = filler_of(&out);
     let held = libc::PIPE_BUF + topped_up(case, &mut filling);
     let mut readings = 0_u64;
     let mut stepping = || {
@@ -171,8 +171,8 @@ fn a_timed_write_whose_pipe_takes_bytes_at_or_past_the_deadline_writes_no_byte()
     const OPENED: u64 = 7;
     const DEADLINE: u64 = OPENED + 1_000_000;
     let (mut pipe, out) = io::pipe().unwrap();
-    let fd = out.as_raw_fd();
     let mut filling = filler_of(&out);
+    let fd = filling.as_raw_fd();
     let mut row = |behind_the_writable_poll: Option<u64>| {
         let mut held = vec![0; topped_up("readiness at the deadline", &mut filling)];
         let mut readings = 0_u64;
@@ -184,7 +184,8 @@ fn a_timed_write_whose_pipe_takes_bytes_at_or_past_the_deadline_writes_no_byte()
                     pipe.read_exact(&mut held).unwrap();
                     Some(DEADLINE - 1)
                 }
-                _ => behind_the_writable_poll,
+                3 => behind_the_writable_poll,
+                _ => panic!("reading {readings} follows the one behind the writable poll"),
             }
         };
         let wrote = written_within(fd, b"line", &mut clock, 1);
