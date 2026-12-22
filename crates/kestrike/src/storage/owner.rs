@@ -1052,6 +1052,12 @@ impl Pool {
         hint_read(self.records().as_ptr().wrapping_add(slot).cast());
     }
 
+    #[inline(always)]
+    pub(super) fn prefetch_columns_read(&self, slot: usize) {
+        hint_read(self.generations().as_ptr().wrapping_add(slot).cast());
+        hint_read(self.versions().as_ptr().wrapping_add(slot).cast());
+    }
+
     /// Write hints for the record lines of the placement window
     /// `fingerprint` names, when the pool has one: the lines a claim for the
     /// key writes and a lookup of it validates and retains on. Only

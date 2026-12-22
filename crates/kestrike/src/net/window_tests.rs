@@ -117,7 +117,7 @@ fn inject_gets(scene: &mut Scene<'_, '_>, peer: usize, headers: &[Header], packe
 /// eight, under batches below, equal to and above the index's batch limit
 /// and limits of one and zero, the receiving poll prepares its GETs in
 /// successive windows of at most `min(batch, limit)`, with a lone GET left
-/// to the scalar path, and submits one read command per GET
+/// to its own preparation, and submits one read command per GET
 /// it received while the volume's six read commands last, and the GETs
 /// past the batch submit theirs in the polls that receive them. The seventh and eighth
 /// GETs of a full burst find every read command taken: each is admitted and
@@ -137,7 +137,7 @@ fn every_ready_get_submits_its_first_command_in_the_receiving_poll() {
                 let first = width.min(4).min(share) + width.saturating_sub(4).min(share);
                 // The receive's GETs are contiguous: they form successive
                 // windows of `C = min(batch, limit)`, and a final run of one
-                // takes the scalar path.
+                // is prepared alone.
                 let capacity = (batch as usize).min(batch_max);
                 let (count, gets) = run_windows(first, capacity);
                 let now = scene.owner.windows();
@@ -733,7 +733,7 @@ pub(super) fn derivations() -> usize {
 
 /// A window hashes each of its keys once, ahead of that key's lookup, and
 /// each lookup starts from its prepared route without hashing again; a
-/// lone GET derives its own route. Four hits from one peer form one window of four.
+/// lone GET's key is hashed once as well. Four hits from one peer form one window of four.
 /// The packed arm sends the four hits as one datagram: each frame's key is
 /// hashed as often as the same frame's alone.
 #[test]
@@ -764,6 +764,78 @@ fn window_hashes_each_key_once(packed: bool) {
         assert_eq!(scene.owner.windows(), windows(1, 4));
         assert_eq!(derivations(), 1);
     });
+}
+
+#[derive(Debug, PartialEq)]
+struct Left {
+    report: super::owner::OwnerReport,
+    lookups: u64,
+    live: u32,
+    lookahead_empty: bool,
+    derivations: usize,
+    read_hints: usize,
+}
+
+fn lone_poll(get: bool, forged: bool) -> Left {
+    use crate::storage::prefetch::READ_HINTS;
+    let mut left = None;
+    windowed(8, 8, |mut scene| {
+        let header = if get {
+            scene.get(0, request(0, 1), 1)
+        } else {
+            cancel_frame(&mut scene, 0, request(0, 1))
+        };
+        if forged {
+            inject_forged(&mut scene, 0, &header);
+        } else {
+            scene.inject(0, &header);
+        }
+        let lookups = scene.owner.lookups();
+        derivations();
+        READ_HINTS.with(|count| count.set(0));
+        scene.polls(1);
+        left = Some(Left {
+            report: scene.owner.report(),
+            lookups: scene.owner.lookups() - lookups,
+            live: scene.owner.census().live(),
+            lookahead_empty: scene.owner.preparation_is_empty(),
+            derivations: derivations(),
+            read_hints: READ_HINTS.with(std::cell::Cell::get),
+        });
+    });
+    left.expect("the scene ran")
+}
+
+#[test]
+fn a_lone_get_that_fails_its_tag_leaves_one_hash_pass_three_hints_and_its_drop() {
+    let unauthenticated = super::DropReason::Unauthenticated as usize;
+    let control = lone_poll(false, true);
+    assert_eq!(
+        (
+            control.report.dropped_by[unauthenticated],
+            control.derivations,
+            control.lookups,
+            control.lookahead_empty,
+        ),
+        (1, 0, 0, true),
+        "premise: the forged CANCEL is dropped unauthenticated"
+    );
+    let expected = Left {
+        derivations: 1,
+        read_hints: control.read_hints + 3,
+        ..control
+    };
+    assert_eq!(lone_poll(true, true), expected);
+}
+
+#[test]
+fn a_lone_get_is_hashed_once_and_staged_behind_its_verified_tag() {
+    let (forged, verified) = (lone_poll(true, true), lone_poll(true, false));
+    assert_eq!(verified.derivations, 1);
+    assert_eq!(verified.lookups, 1);
+    assert!(verified.lookahead_empty);
+    assert_eq!(verified.report.get_frames, forged.report.get_frames + 1);
+    assert_eq!(verified.read_hints, forged.read_hints + 2 + 3);
 }
 
 /// An allowance below one lookup's guard bundle and hash charge prepares no
