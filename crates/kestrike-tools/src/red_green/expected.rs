@@ -223,7 +223,7 @@ fn opening(body: &[u8], test: &[u8]) -> Option<usize> {
 }
 
 /// Whether `body` is the header libtest writes ahead of the captured output of the ID `test`.
-fn heads(body: &[u8], test: &[u8]) -> bool {
+pub(crate) fn heads(body: &[u8], test: &[u8]) -> bool {
     let stream = body
         .strip_prefix(b"---- ")
         .and_then(|rest| rest.strip_prefix(test));

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-spare-naming-and-flip-write-only-under-the-shard-the-volume-record-names-witness",
+  "kind": "contract-change",
+  "changed": "The invariant and the transition of spare-naming-and-flip-write-only-under-the-shard-the-volume-record-names. The loss flip's witness, Reconciler::displacement, judges the spare it names by belongs, as the flip judges the spare it activates, where it judged it by nameable: it refuses ReconcileError::ForeignVolume, with no write, for a spare whose record names another shard or none, and for a displaced volume whose record names another shard. The zone loop reads the witness ahead of the fence's graceful detaches of the displaced volume and ahead of every spend of the tick's budget, so a spare whose record names no shard takes no detach of the shard's active volume, and the restarted loop's step raises Alarm(Step(ForeignVolume)) on a tick with no write left as on a tick with one, where it waited Budget behind the flip's spent write. The flip's own refusal and the write it returns stand: a spare whose record loses its shard between the witness's read and the flip's read is refused by the flip, which returns the tick's write, and the retirement behind the step runs on that tick.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "spare-naming-and-flip-write-only-under-the-shard-the-volume-record-names",
+    "reason": "The invariant states the witness's refusal and the two ticks of the restarted loop. failover::zone_loop::tests::unnamed_spare::a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shard asserts that no tick sends a detach of the active volume and that the step raises the refusal at no write left and at one; failover::zone_loop::tests::unnamed_spare::a_refused_flip_leaves_its_write_to_a_later_retirement_and_a_flip_failed_behind_its_fence_keeps_it holds the witness's refusal, the flip's refusal behind a spare record that loses its shard after the witness's read, and the flip that times out behind its fence. With the witness's judgment put back to nameable, the first case fails at `the fence detaches the active volume`; with the write's return taken out of ZoneLoop::promote, the second fails at its row of the flip's refusal."
+  }
+}

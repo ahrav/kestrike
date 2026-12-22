@@ -26,7 +26,7 @@ use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
 use super::tools::sha256_of;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::{CpuSet, IO_UNIT, MAX_READ_AHEAD};
 
 const MERGED: &str = include_str!("fixtures/merged.jsonl");
@@ -92,7 +92,11 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
     let ran = Ran {
         samples: Samples::bounded(0),
         opens: Vec::new(),
+        peaks: Vec::new(),
         drained: Vec::new(),
+        written: Vec::new(),
+        restart_wait_us: None,
+        busy: Vec::new(),
         cut: None,
     };
     let judged = || Ok(Vec::new());
@@ -921,6 +925,13 @@ fn two_gated_units_over_the_simulated_rig_merge_into_one_run_of_their_sums() {
                 .as_u64()
                 .is_some_and(|share| share < BOUND_PPM)
         );
+        assert!(
+            record["restart_wait_us"]
+                .as_u64()
+                .is_some_and(|wait| wait > 0),
+            "unit {}: a gated unit records the restart gate's wait: {record}",
+            k + 1
+        );
     }
     assert_ne!(records[0]["cpus"]["owner"], records[1]["cpus"]["owner"]);
     assert_ne!(dirs[0], dirs[1]);
@@ -1178,7 +1189,7 @@ fn shape(digest: &str, read_ahead: u64) -> Value {
 }
 
 #[test]
-fn units_compare_by_the_six_members_of_their_shape_and_each_keeps_its_file_s_digest() {
+fn units_compare_by_the_members_of_their_shape_and_each_keeps_its_file_s_digest() {
     let mut pair = Pair::golden();
     set(&mut pair, 0, "shape", shape("a", 0));
     set(&mut pair, 1, "shape", shape("b", 0));
@@ -1201,7 +1212,7 @@ fn units_compare_by_the_six_members_of_their_shape_and_each_keeps_its_file_s_dig
 
 #[test]
 fn the_merge_s_entry_turns_the_file_size_signal_into_an_error_ahead_of_the_command() {
-    let entry = "fn merge() {\n    super::said::entered();\n    let ready = \
+    let entry = "fn merge() {\n    run();\n}\n\npub(crate) fn run() -> ! {\n    super::said::entered();\n    let ready = \
                  super::tools::limits_as_errors().and_then(|()| \
                  writable(libc::STDOUT_FILENO));\n    if let Err(why) = ready {\n        \
                  std::process::exit(usage(&why));\n    }\n    std::process::exit(command(";
@@ -1436,6 +1447,32 @@ fn a_run_directory_given_through_a_link_under_another_spelling_is_a_usage_refusa
     let units = [pair.units[0].path(), pair.units[1].path()];
     let (exit, record) = merging(Path::new(&given), &units, None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+}
+
+/// A unit's samples file whose get ended `mismatched` is read with that row among its phase's rows and outside its hit bytes, as the same get written `error` is. A fill that reads `mismatched` is no row of the form.
+#[test]
+fn a_get_that_ended_mismatched_is_a_row_of_a_unit_s_samples_and_a_fill_that_did_is_none() {
+    let golden = parts(SAMPLES, &header()).unwrap();
+    let hit = "[7000000,7000004,7000284,\"get\",0,1048576,\"hit\"]\n";
+    assert_eq!(SAMPLES.matches(hit).count(), 1);
+    let written = |word: &str| SAMPLES.replacen(hit, &hit.replace("\"hit\"", word), 1);
+    let figures = |parts: &[Part]| -> Vec<(u64, u64, u64)> {
+        let figures = parts.iter();
+        figures
+            .map(|part| (part.rows, part.hit_bytes, part.fill_bytes))
+            .collect()
+    };
+    let mut less = figures(&golden);
+    less[1].1 -= 1_048_576;
+    for word in ["\"mismatched\"", "\"error\""] {
+        let read = parts(&written(word), &header()).unwrap();
+        assert_eq!(figures(&read), less, "{word}");
+    }
+    let fill = "[6333333,6333627,6334517,\"fill\",8,1048576,\"acked\"]\n";
+    assert_eq!(SAMPLES.matches(fill).count(), 1);
+    let filled = SAMPLES.replacen(fill, &fill.replace("\"acked\"", "\"mismatched\""), 1);
+    let unread = "the samples file holds no whole steady in its place".to_owned();
+    assert_eq!(parts(&filled, &header()).map(drop), Err(unread));
 }
 
 #[test]
@@ -2714,7 +2751,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 37] = [
+const RECORD_KEYS: [&str; 39] = [
     "form",
     "run",
     "cycle",
@@ -2740,6 +2777,8 @@ const RECORD_KEYS: [&str; 37] = [
     "hugepages",
     "opens",
     "gets_reported_from_draining",
+    "payload_writes",
+    "restart_wait_us",
     "cut",
     "teardown",
     "unstopped",
@@ -2820,16 +2859,18 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         unit_refused(&pair, 1, named);
     }
     let counts = "gets_reported_from_draining";
-    let unwritten: [fn(&mut Value); 4] = [
+    let unwritten: [fn(&mut Value); 6] = [
         |record| record["other"] = 1.into(),
         |record| record["unsynced"] = Value::Null,
         |record| record["gets_reported_from_draining"]["open"] = json!({"hit": 0, "other": 0}),
         |record| record["gets_reported_from_draining"]["load"]["late"] = 0.into(),
+        |record| record["payload_writes"]["open"] = json!({"commands": 0, "members": 0}),
+        |record| record["payload_writes"]["load"]["late"] = 0.into(),
     ];
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 27] = [
+    let typed: [(&str, Value); 32] = [
         ("rustc", 1.into()),
         ("load_source", Value::Null),
         ("load_start", 1.into()),
@@ -2850,8 +2891,13 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         (counts, json!([])),
         (counts, json!({})),
         (counts, json!({"load": {"hit": 0}})),
+        ("payload_writes", json!([])),
+        ("payload_writes", json!({"load": {"commands": 0}})),
+        ("payload_writes", Value::Null),
         ("cut", 1.into()),
         ("limit", json!({})),
+        ("restart_wait_us", "0".into()),
+        ("restart_wait_us", (-1).into()),
         ("warm", Value::Null),
         ("warm", 16.into()),
         ("warm", json!({})),
@@ -3164,6 +3210,89 @@ fn input_refusal_beside(shape: &Value, workload: Option<&str>) -> Option<String>
 }
 
 #[test]
+fn a_nonzero_write_join_is_admitted_by_the_head_form_and_refused_by_the_start_form_at_the_input_check_and_the_merge()
+ {
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let mut joined = shape("a", 0);
+    assert_eq!(
+        joined["buffer_bytes"], 16_384,
+        "premise: the golden shape's buffer"
+    );
+    joined["write_join"] = 16_384.into();
+    let checked = input_refusal(&joined);
+    let planned = "write_join: the start form joins no checkpoint units";
+    let refused_at_plan = checked.as_ref().is_some_and(|why| why.contains(planned));
+    assert_eq!(
+        (checked.is_none(), refused_at_plan),
+        (head, !head),
+        "the input check: {checked:?}"
+    );
+    let mut pair = Pair::golden();
+    set(&mut pair, 0, "shape", joined.clone());
+    set(&mut pair, 1, "shape", joined.clone());
+    let (exit, record) = pair.merged(None);
+    let other = "cell-record is not of the form the measure command writes";
+    match head {
+        true => assert_eq!((exit, &record["shape"]), (0, &joined), "{record}"),
+        false => {
+            let refusal = refused(&pair, None);
+            let named = refusal.starts_with("unit 1 ") && refusal.ends_with(other);
+            assert!(exit != 0 && named, "the merge: {exit} {refusal}");
+        }
+    }
+}
+
+#[test]
+fn a_write_join_the_input_check_refuses_is_refused_by_the_merge_and_one_of_four_units_merges() {
+    super::binding::head_form! {
+        let other = "cell-record is not of the form the measure command writes";
+        let unit = IO_UNIT as u64;
+        let changed = |join: u64, buffer: u64| {
+            let mut shape = shape("a", 0);
+            shape["write_join"] = join.into();
+            shape["buffer_bytes"] = buffer.into();
+            shape
+        };
+        let (small, large) = (4 * unit, 1 << 21);
+        let transfer = u64::from(crate::storage::device::spdk::MAX_COMMAND);
+        for (join, buffer) in [(unit + unit / 2, small), (5 * unit, small), (transfer + unit, large)] {
+            let shape = changed(join, buffer);
+            let checked = input_refusal(&shape);
+            let agreed = checked.as_ref().is_some_and(|why| why.starts_with("shape-record: WriteJoin"));
+            assert!(agreed, "{join}: {checked:?}");
+            let refusal = form_refused("shape", shape);
+            assert!(refusal.ends_with(other), "{join}: {refusal}");
+        }
+        let zero = changed(0, small);
+        assert_eq!(input_refusal(&zero), None);
+        let refusal = form_refused("shape", zero);
+        assert!(refusal.ends_with(other), "a stated zero join: {refusal}");
+        let mut null = changed(0, small);
+        null["write_join"] = Value::Null;
+        let refusal = form_refused("shape", null);
+        assert!(refusal.ends_with(other), "a null join: {refusal}");
+        for (join, buffer) in [(4 * unit, small), (transfer, large)] {
+            let shape = changed(join, buffer);
+            assert_eq!(input_refusal(&shape), None, "{join}");
+            let mut pair = Pair::golden();
+            reshaped(&mut pair, &shape);
+            shape_admitted(&pair, &shape);
+        }
+        let mut pair = Pair::golden();
+        let mut joined = shape("a", 0);
+        joined["write_join"] = 16_384.into();
+        set(&mut pair, 0, "shape", shape("a", 0));
+        set(&mut pair, 1, "shape", joined.clone());
+        let refusal = refused(&pair, None);
+        let named = refusal.starts_with("unit 2 ") && refusal.ends_with("differs from unit 1 in shape");
+        assert!(named, "{refusal}");
+        set(&mut pair, 0, "shape", joined.clone());
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["shape"]), (0, &joined), "{record}");
+    }
+}
+
+#[test]
 fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_admits_at_each_bound_merges()
  {
     let other = "cell-record is not of the form the measure command writes";
@@ -3183,7 +3312,7 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
     let backing = |bytes: u64| {
         format!("the buffer pools take {bytes} bytes, above the input check's 34359738368")
     };
-    let backed = [125_858_480_128, 49_153_048_576, 34_361_835_520].map(backing);
+    let backed = [125_873_160_192, 49_153_048_576, 34_376_515_584].map(backing);
     let bounds = (super::owner::ENGINE_BUDGET, super::shape::DRY_BACKING);
     assert_eq!(bounds, (268_435_456, 34_359_738_368));
     let usage = super::merge::USAGE.replace('\n', " ");
@@ -3233,7 +3362,11 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
         let refusal = form_refused("shape", shape);
         assert!(refusal.ends_with(&stated), "{changes:?}: {refusal}");
     }
-    let commands: [(&str, u64); 2] = [("read_commands", 1), ("metadata_commands", 3)];
+    let commands: [(&str, u64); 3] = [
+        ("read_commands", 1),
+        ("metadata_commands", 18),
+        ("table_depth", 22),
+    ];
     let inside: [&[(&str, u64)]; 8] = [
         &[("table_depth", burst), ("read_commands", 4)],
         &[("table_depth", 16), ("read_commands", 12)],
@@ -3242,7 +3375,7 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
         &[("buffer_bytes", 2 * unit)],
         &[("buffer_bytes", 1 << 21)],
         &[("read_ahead", ahead)],
-        &[("read_ops", 5456), commands[0], commands[1]],
+        &[("read_ops", 5451), commands[0], commands[1], commands[2]],
     ];
     for changes in inside {
         let shape = changed(changes);
@@ -3251,20 +3384,18 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
         reshaped(&mut pair, &shape);
         shape_admitted(&pair, &shape);
     }
-    // The pools of this shape take the backing bound's bytes exactly: 5460 read, 10920 receive and 3 maintenance
-    // buffers of one page each beside the reservation pool's page. The whole input check builds an arena of those
-    // 32 GiB, so this row runs the check's two byte bounds and the merge; the last row above runs the whole check
-    // on the same members at the default buffer length.
+    // One 2 MiB page per buffer plus the reservation pool's page exactly fills the 32 GiB backing bound.
     let most = changed(&[
-        ("read_ops", 5456),
+        ("read_ops", 5451),
         ("buffer_bytes", page),
         commands[0],
         commands[1],
+        commands[2],
     ]);
     let mut members = most.clone();
     members.as_object_mut().unwrap().remove("sha256");
     let stated = super::shape::Record::parse(members.to_string().as_bytes());
-    let pools = stated.unwrap().values().pools().unwrap().unwrap();
+    let pools = stated.unwrap().values().cell_pools().unwrap().unwrap();
     assert_eq!(pools.charges()[0], bounds.1);
     assert_eq!(super::shape::budgeted(&pools), Ok(()));
     let mut pair = Pair::golden();
@@ -3275,7 +3406,7 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
     let mut members = recorded.clone();
     members.as_object_mut().unwrap().remove("sha256");
     let stated = super::shape::Record::parse(members.to_string().as_bytes());
-    let [_, records] = (stated.unwrap().values().pools().unwrap().unwrap()).charges();
+    let [_, records] = (stated.unwrap().values().cell_pools().unwrap().unwrap()).charges();
     assert!(records > bounds.0, "{records}");
     let bound = format!(
         "the buffer pools' records take {records} bytes, above {}",
@@ -3304,7 +3435,7 @@ fn a_shape_whose_pools_do_not_build_is_charged_as_an_error() {
         Ok(1),
         "the shape's arena takes one page of 2 MiB"
     );
-    let unbuilt = charged(&[("metadata_commands", 0)]).unwrap_err();
+    let unbuilt = charged(&[("metadata_commands", 0), ("table_depth", 0)]).unwrap_err();
     let named = unbuilt.starts_with("the buffer pools: arena config: ");
     assert!(named, "{unbuilt}");
     let uncounted = charged(&[("read_ops", (1 << 31) - 4)]);
@@ -3337,7 +3468,7 @@ fn a_shape_whose_read_arrays_alone_pass_the_attach_budget_is_refused_and_one_rea
         let mut members = shape.clone();
         members.as_object_mut().unwrap().remove("sha256");
         let stated = super::shape::Record::parse(members.to_string().as_bytes());
-        super::shape::budgeted(&stated.unwrap().values().pools().unwrap().unwrap())
+        super::shape::budgeted(&stated.unwrap().values().cell_pools().unwrap().unwrap())
     };
     // `summed` uses the record size inferred at 64 slots to check `read_arrays` at other counts. The ready set
     // takes one 64-bit word per group of up to 64 slots; the waiting set takes two.
@@ -5160,7 +5291,7 @@ fn arena_merged(file: &[u8], share: u64) -> (Value, u64) {
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(share), &measured, |_| Some(2 * share));
+    let pages = hugepaged(Some(share), measured.cell_pools(), |_| Some(2 * share));
     let pages = pages.unwrap().unwrap();
     let mut pair = Pair::golden();
     reshaped(&mut pair, &shaped);
@@ -5179,7 +5310,7 @@ fn a_run_s_record_whose_hugepages_state_another_arena_than_its_shape_s_pools_tak
     let small = br#"{"read_ops":2,"read_commands":4,"read_ahead":1,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
     let (large, taken) = arena_merged(large, 64);
     let (small, least) = arena_merged(small, 2);
-    assert_eq!((taken, least), (26, 1), "{large} {small}");
+    assert_eq!((taken, least), (33, 1), "{large} {small}");
     let pages = |share: u64, arena: u64| json!({"share": share, "arena": arena, "free": 2 * share});
     let arenas = |record: &Value, share: u64, first: u64, second: u64| {
         let mut record = record.clone();
@@ -5217,7 +5348,7 @@ fn a_run_s_record_whose_hugepages_state_another_arena_than_its_shape_s_pools_tak
     drop(pair);
     let admitted = [
         (
-            "both units' arenas of 26 under shares of 16384",
+            "both units' arenas of 33 under shares of 16384",
             arenas(&large, 16384, taken, taken),
         ),
         ("both units' arenas of 1", arenas(&small, 2, 1, 1)),
@@ -5340,6 +5471,9 @@ fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
     let samples = String::from_utf8(samples.to_vec()).unwrap();
     let stood = [text, samples.as_str(), "staged", "staged"].map(|text| Some(text.to_owned()));
     assert_eq!(kept, stood, "{name}");
+    for name in &staged {
+        std::fs::remove_file(run.join(name)).unwrap();
+    }
 }
 
 #[test]
@@ -6499,7 +6633,7 @@ fn the_merge_reads_a_shape_and_hugepages_as_the_measure_command_s_writers_write_
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(share), &measured, |_| Some(4 * share));
+    let pages = hugepaged(Some(share), measured.cell_pools(), |_| Some(4 * share));
     let pages = pages.unwrap().unwrap();
     let mut pair = Pair::golden();
     reshaped(&mut pair, &shaped);
@@ -6528,12 +6662,12 @@ fn hugepages_beside_a_stated_shape_merge_at_the_shape_s_arena_alone() {
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(64), &measured, |_| Some(128));
+    let pages = hugepaged(Some(64), measured.cell_pools(), |_| Some(128));
     let pages = pages.unwrap().unwrap();
     let arena = pages["arena"].as_u64().unwrap();
     assert_eq!(
-        arena, 26,
-        "25 buffers of 2 MiB and the reservation pool's two of 4 KiB: {pages}"
+        arena, 33,
+        "32 buffers of 2 MiB and the reservation pool's two of 4 KiB: {pages}"
     );
     let with = |arena: u64| json!({"share": 64, "arena": arena, "free": 128});
     assert_eq!(with(arena), pages);

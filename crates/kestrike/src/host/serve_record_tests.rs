@@ -2130,6 +2130,7 @@ fn first_duty_turn(holder: fn(VolumeId) -> VolumeId, latched: Option<VolumeId>) 
             run: crate::host::link::tests::run(42),
             status_us: crate::host::duties::tests::TEST_VIEW_US,
             recovery: None,
+            ended: None,
         });
         let before = world.timed.reads.borrow().len();
         let exit = duties.turn(&mut owner, world.now());

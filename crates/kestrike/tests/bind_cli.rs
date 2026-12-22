@@ -69,7 +69,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "<devices> is <volume>, <eni>, or <volume> <eni>:\n",
         "--volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]",
         "--eni eni-0123456789abcdef0 --peer <ipv4> [--peer <ipv4>]...",
-        "identity: unverifiable what=processes",
+        "identity: unverifiable what=<label>",
         "identity: unverifiable what=canary",
     ];
     let rules = [

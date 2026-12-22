@@ -347,11 +347,17 @@ fn a_fleet_target_is_refused_before_it_stages_or_launches() {
         if written {
             create(&manifest, document);
         }
-        let lane = case.root.join("lane.py");
-        create(
-            &lane,
-            "import pathlib, sys\npathlib.Path(sys.argv[0]).with_name('launched').write_text('')\n",
-        );
+        let lane = case.root.join("lane.sh");
+        create(&lane, ": > \"${0%/*}/launched\"\n");
+        // The witness is live: started as the supervisor starts a lane,
+        // the text leaves `launched` in the case's root.
+        let started = Command::new("bash")
+            .arg(&lane)
+            .args(["hardware-lane", "fleet"])
+            .status()
+            .unwrap();
+        assert!(started.success(), "{row}");
+        fs::remove_file(case.root.join("launched")).expect("the lane's text leaves its witness");
         let mut command = if alone {
             case.options(&every_option)
         } else {
@@ -666,6 +672,7 @@ fn wall_stop_delivers_one_sigterm_and_holds_live_custody() {
     let row = result(&output, 4);
     assert_eq!(row["class"], "held");
     assert_eq!(row["stopped"], true);
+    wait_for_line(&case.dir(1).join("signals"));
     assert_eq!(
         fs::read_to_string(case.dir(1).join("signals")).unwrap(),
         "15\n"

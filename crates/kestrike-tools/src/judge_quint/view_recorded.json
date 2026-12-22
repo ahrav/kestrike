@@ -19,7 +19,7 @@
       "inputs": [
         [
           "session.qnt",
-          "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+          "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4"
         ],
         [
           "case.qnt",
@@ -74,7 +74,7 @@
       "inputs": [
         [
           "session.qnt",
-          "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+          "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4"
         ],
         [
           "case.qnt",
@@ -328,7 +328,7 @@
       "witnessConfirmRepeat",
       "witnessConfirmStale",
       "witnessReadyRepeat",
-      "witnessReadyStale",
+      "witnessReadyBehindRepeat",
       "witnessClientActivation",
       "witnessReadyMismatch",
       "witnessOwnerData",
@@ -622,7 +622,7 @@
         "safety",
         "spareReadUnheld"
       ],
-      "sha256": "17df4a6c3b0b07a61f49311684d2dee121a7b2df559d242be0ca7279f6acab8a"
+      "sha256": "afa85d76220221784774de3818b78fd7b69b1313ac8acfc3f7520b405952198f"
     },
     "marklog.qnt": {
       "properties": [
@@ -801,7 +801,7 @@
         "safety",
         "staleChangesNothing"
       ],
-      "sha256": "1ac04af01e57fb6335947271d4cc9c3f09a3c35d74a51e08fe09e2359fd0f29e"
+      "sha256": "b0c57e85e9e7022e0502f9cab61b1a2bf72d665ca77af2cb5d03a92664f55ef4"
     },
     "settle.qnt": {
       "properties": [
@@ -861,7 +861,7 @@
         "WorkerOutlivesDisarm",
         "safety"
       ],
-      "sha256": "6c2f611491d4239090bc37c44b19148354c7b03972d6bba52f25463b7e42ee6d"
+      "sha256": "36ad87613d0a7e9ab59d69144598737f692fff1c9fb6e01efec7ac4d3c20b7c8"
     },
     "watermark.qnt": {
       "properties": [
@@ -894,6 +894,7 @@
   "recorded": {
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
+    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed once since as well: quint/watchdog.qnt stands at blob 76873b88e32a582ee74a9b265feea7cbe1fb9e0c. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well.",
     "over": {
       "changed": [
         "quint/watermark.qnt"

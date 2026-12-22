@@ -1,29 +1,122 @@
 //! The capture tests check rows recorded by the script and the trace lengths `KILLS` gives. The document
 //! holds the blob of `quint/capture_check.py`, `0d0722ba4fba35dbe2148fe94f7424e4bdfb6e74`, which the tests compare
-//! with the frozen module's blob.
+//! with the frozen module's blob. The replay case's rows stand behind the script's: the family declares that
+//! case alone, and the tests hold it to the committed traces it binds.
 
-use super::super::forms_tests::{checkout_quint, probe_unbound_argv, probe_unbound_replay};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use super::super::DISPATCH;
+use super::super::forms_tests::{checkout_quint, probe_unbound_argv};
+use super::super::keyops::tests::damage;
 use super::super::recorded_tests::{control, retired};
 use super::*;
+use crate::paths::tests::Scratch;
 
 const DOCUMENT: &str = include_str!("capture_recorded.json");
 
 #[test]
 fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_and_each_changed_row_fails()
  {
-    control(DOCUMENT, FAMILY_NAME, 18);
+    control(DOCUMENT, FAMILY_NAME, 19);
 }
 
 #[test]
 fn the_recording_holds_in_a_tree_without_the_family_module_and_refuses_another_module_blob() {
-    retired(DOCUMENT, FAMILY_NAME, 18);
+    retired(DOCUMENT, FAMILY_NAME, 19);
 }
 
 #[test]
-fn an_ordinary_replay_reads_the_model_and_each_argv_takes_the_given_executable_directory_and_port()
-{
+fn each_argv_takes_the_given_executable_directory_and_port_and_the_replay_s_names_its_test() {
     probe_unbound_argv(DOCUMENT, FAMILY_NAME);
-    probe_unbound_replay(FAMILY_NAME);
+    let replay = replay();
+    let argv = (FAMILY.argv)(&replay, "/opt/q".as_ref(), Path::new("/run/x"), None, None);
+    assert_eq!(argv, Ok(forms::replay_argv(REPLAY_TEST)));
+    assert!(REPLAY_TEST.starts_with("storage::capture_replay_tests::"));
+}
+
+fn replay() -> Case {
+    let replays = cases(None).unwrap().into_iter();
+    let mut replays = replays.filter(|case| case.fields().command == Command::Replay);
+    let replay = replays.next().unwrap();
+    assert_eq!(replay.fields().name, "capture-replay");
+    assert!(replays.next().is_none(), "the family declares one replay");
+    replay
+}
+
+/// The declaration names the four committed traces in the order of `REPLAY_TRACES`, each with its recipe, its
+/// count of steps and the family's model, 43 steps together: the recipes of the three runs and the
+/// schedule of the cursor mutant.
+#[test]
+fn the_replay_declares_each_committed_trace_with_its_recipe_steps_and_model() {
+    let replay = replay();
+    assert_eq!(
+        DISPATCH.replay_steps(&replay).unwrap().unwrap(),
+        [13usize, 9, 10, 11].map(Integer::from)
+    );
+    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+    assert_eq!(
+        (declared.directory(), declared.key()),
+        (FIXTURES, "capture")
+    );
+    assert_eq!(declared.traces().len(), REPLAY_TRACES.len());
+    for (trace, (name, recipe)) in declared.traces().iter().zip(REPLAY_TRACES) {
+        let actions = recipe.iter().map(|&action| Value::String(action.into()));
+        let mut metadata = Object::new();
+        metadata.insert("recipe", Value::Array(actions.collect()));
+        metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
+        assert_eq!((trace.name(), trace.model()), (name, "capture.qnt"));
+        assert_eq!(trace.metadata(), &metadata, "{name}");
+    }
+    let names: Vec<&str> = REPLAY_TRACES.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["reuse", "boundExcluded", "overflow", "visited"]);
+    let cursor = MUTANTS
+        .iter()
+        .find(|(name, ..)| *name == "CaptureConsistent-cursor");
+    let recipes = [RUNS[0].1, RUNS[1].1, RUNS[2].1, cursor.unwrap().1];
+    assert!(REPLAY_TRACES.iter().map(|(_, recipe)| *recipe).eq(recipes));
+}
+
+/// The replay's inputs stand only where the committed directory holds the declared traces and no other,
+/// each with its declared recipe, its steps and the digest of the model beside it.
+#[test]
+fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
+    let replay = replay();
+    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+    let top = checkout_quint().join("..");
+    let names = "capture_replay_fixtures: fixture names differ from the declaration";
+    let drifted = "reuse: fixture model, recipe or bounds drifted";
+    for (defect, refusal) in [
+        ("clean", None),
+        ("missing", Some(names)),
+        ("extra", Some(names)),
+        (
+            "short",
+            Some("reuse: fixture stopped before its final action"),
+        ),
+        ("recipe", Some(drifted)),
+        ("digest", Some(drifted)),
+    ] {
+        let scratch = Scratch::new("capture-traces");
+        let source = scratch.0.join("quint");
+        let directory = scratch.0.join(declared.directory());
+        fs::create_dir(&source).unwrap();
+        fs::create_dir_all(&directory).unwrap();
+        fs::copy(checkout_quint().join(MODEL), source.join(MODEL)).unwrap();
+        for trace in declared.traces() {
+            let leaf = format!("{}.itf.json", trace.name());
+            let candidate = directory.join(&leaf);
+            fs::copy(top.join(declared.directory()).join(leaf), &candidate).unwrap();
+            fs::set_permissions(candidate, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        damage(&directory, ("reuse", FAMILY_NAME), defect);
+        let inputs = DISPATCH.inputs(&replay, &source);
+        match refusal {
+            None => assert_eq!(inputs.unwrap().len(), 2),
+            Some(sentence) => assert_eq!(inputs.unwrap_err().to_string(), sentence, "{defect}"),
+        }
+    }
 }
 
 #[test]

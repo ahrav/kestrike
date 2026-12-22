@@ -294,7 +294,7 @@ pub(super) struct Successor {
 /// client 1 with none. The read-response buffers are counted for a volume
 /// that reads no command ahead ([`read_buffers`]): a successor whose
 /// storage reads ahead fits only while its owner's need,
-/// `BUFFERS_PER_READ + read_ahead` buffers a request slot, stays within
+/// `BUFFERS_PER_READ + read_ahead` buffers a request slot past its PUT cap, stays within
 /// that count, and its owner refuses to start over fewer. A successor's
 /// arenas reach `body` scoped
 /// ([`Scoped`]), as the first scene's do, so each device `body` attaches
@@ -351,7 +351,7 @@ fn scene_incarnations(
     body: impl for<'s, 'm> FnOnce(Scene<'s, 'm>, Vec<super::restart::Fresh<'s, 'm>>),
 ) {
     let later = successors.len();
-    // A successor's owner starts under the first scene's configuration, or under `OWNER` where the restart fixture launches it by itself. Its arena holds the read-response buffers the first scene's configuration needs over a volume that reads no command ahead, whose floor of sixteen serves `OWNER` too, and the four receive-write buffers of `arena` or the count its attach requires where that is more.
+    // A successor's owner starts under the first scene's configuration, or under `OWNER` where the restart fixture launches it by itself. Its arena holds the read-response buffers `read_buffers` gives the first scene's configuration, two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead and whose floor of sixteen serves `OWNER` too, and the four receive-write buffers of `arena` or the count its attach requires where that is more.
     let later_buffers: Vec<_> = successors
         .iter()
         .map(|successor| {
@@ -608,6 +608,17 @@ mod scope {
             self.registered(Device::over(storage, self.arena, media))
         }
 
+        /// [`Device::attached`] over the arena under `authority`, its control
+        /// registered.
+        pub(crate) fn device_attached<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+            media: Media,
+            authority: ServingAuthority,
+        ) -> Device<'s, 'm> {
+            self.registered(Device::attached(storage, self.arena, media, authority))
+        }
+
         /// [`warm_device`] over the arena, its control registered where the
         /// load builds a device.
         pub(crate) fn device_warm<'s>(
@@ -698,7 +709,7 @@ fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
     u32::try_from(records + 1).expect("a fixture storage's fill records fit a buffer count")
 }
 
-/// The read-response buffers an owner under `config` needs over a volume that reads no command ahead: `BUFFERS_PER_READ` a request slot, and at least sixteen. An owner over a volume that reads `read_ahead` commands ahead needs `BUFFERS_PER_READ + read_ahead` a request slot and refuses to start over fewer, so this count serves such a volume only while that need stays within it.
+/// The read-response buffers a scene's owner under `config` takes over a volume that reads no command ahead: `BUFFERS_PER_READ` a request slot, and at least sixteen. An owner over a volume that reads `read_ahead` commands ahead needs `BUFFERS_PER_READ + read_ahead` for each request slot past its PUT cap and refuses to start over fewer, so this count serves such a volume only while that need stays within it.
 fn read_buffers(config: &OwnerConfig) -> u32 {
     (super::BUFFERS_PER_READ * config.request_slots).max(16)
 }
@@ -730,7 +741,7 @@ impl Arenas {
         let staged = u32::try_from(2 * storage.fill_capacity())
             .expect("a fixture storage's fill capacity fits a buffer count");
         Self {
-            // The read-response buffers the owner needs over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
+            // The read-response buffers `read_buffers` gives the owner's configuration: two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
             buffers: crate::storage::volume_fixture::arena_with(
                 read_buffers(config),
                 staged.max(attach_floor(storage)).max(4),
@@ -1266,6 +1277,25 @@ impl<'s, 'm> Scene<'s, 'm> {
             false
         });
         replies
+    }
+
+    /// PUT ACK grants are cumulative: the largest grant for `(request, serial)` authorizes fragment indices below that grant.
+    fn take_put_grant(&mut self, peer: usize, request: u64, serial: u64) -> u32 {
+        let crc = Crc32c::detect();
+        let mut grant = 0;
+        self.nets[peer].borrow_mut().retain(0, |bytes| {
+            if let Ok(frame) = parse(crc, bytes, false) {
+                let header = frame.header();
+                if (header.kind, header.request, header.allocation)
+                    == (Kind::PutAck, request, serial)
+                {
+                    grant = grant.max(header.grant);
+                    return false;
+                }
+            }
+            true
+        });
+        grant
     }
 
     fn send(&mut self, peer: usize, header: &Header) -> Vec<Header> {
@@ -4195,6 +4225,64 @@ fn cancel_after_both_fragments(writes_ended: bool) {
     });
 }
 
+/// When two peers share a write command, `put_peer_commands` counts each peer's in-flight member, and `write_ends` counts completions per member.
+#[test]
+fn a_joined_command_counts_one_command_a_member_on_each_peer_and_ends_once_a_member() {
+    let storage =
+        crate::storage::owner_fixture::storage_joining(2 * crate::storage::IO_UNIT as u32);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let objects = [41, 42].map(|seed| payload(1000, seed));
+        let uploads = [(7, 0), (8, 1)].map(|(name, peer)| {
+            (
+                name,
+                ready_upload_from(&mut scene, peer, at, name, &objects[peer]),
+            )
+        });
+        let (before, ends) = (scene.owner.volume_report(), scene.owner.write_ends());
+        for (peer, (name, serial)) in uploads.into_iter().enumerate() {
+            let (header, body) = scene.fragment_from(peer, at, serial, name, &objects[peer], 0);
+            scene.inject_edited(peer, &header, &body, |_| {});
+        }
+        scene.polls(3);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            (
+                report.writes_submitted - before.writes_submitted,
+                report.write_members - before.write_members
+            ),
+            (1, 2),
+            "the two segments ride one command"
+        );
+        assert_eq!(
+            [0, 1].map(|peer| scene.owner.put_peer_commands(PeerId(peer))),
+            [1, 1],
+            "each peer counts its own member in flight"
+        );
+        assert_eq!(
+            scene.owner.write_ends(),
+            ends,
+            "premise: the command is in flight"
+        );
+        scene.turns(20);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            scene.owner.write_ends() - ends,
+            report.write_members - before.write_members,
+            "one end a member"
+        );
+        assert!(
+            report.writes_submitted - before.writes_submitted
+                < report.write_members - before.write_members,
+            "{report:?}"
+        );
+        assert_eq!(
+            [0, 1].map(|peer| scene.owner.put_peer_commands(PeerId(peer))),
+            [0, 0]
+        );
+    });
+}
+
 /// A peer's upload spends its PUT share while it is active and, once
 /// cancelled, while it drains its writes. With the owner-wide cap free, the
 /// peer's fresh BEGIN is each time refused `RequestPressure`, counted once
@@ -4575,6 +4663,125 @@ fn a_peer_takes_the_write_commands_an_idle_peer_leaves() {
     });
 }
 
+/// `Feeding` tracks one upload's fragments across calls. `grant` starts at `total.min(4)` and grows when an ACK advertises a higher limit.
+struct Feeding<'o> {
+    peer: usize,
+    at: u64,
+    upload: (u64, u8),
+    object: &'o [u8],
+    total: u32,
+    sent: u32,
+    grant: u32,
+}
+
+impl<'o> Feeding<'o> {
+    fn new(peer: usize, at: u64, upload: (u64, u8), object: &'o [u8]) -> Self {
+        let total = FragmentGeometry::fragments(object.len() as u64) as u32;
+        Self {
+            peer,
+            at,
+            upload,
+            object,
+            total,
+            sent: 0,
+            grant: total.min(4),
+        }
+    }
+
+    /// `fill_to` returns if the upload has at least `held` outstanding write commands before a step. Each step sends at most one granted fragment, then calls `scene.polls(1)`. If every pre-step check falls short, `fill_to` panics immediately after step `4 * total + 1`.
+    fn fill_to(&mut self, scene: &mut Scene<'_, '_>, held: usize) {
+        for _ in 0..=4 * self.total {
+            let outstanding = written_by(scene, self.upload.0)
+                .iter()
+                .filter(|command| command.delivered.is_none())
+                .count();
+            if outstanding >= held {
+                return;
+            }
+            self.step(scene);
+        }
+        panic!(
+            "the upload holds fewer than {held} commands after {} fragments",
+            self.sent
+        );
+    }
+
+    fn feed(&mut self, scene: &mut Scene<'_, '_>, steps: u32) {
+        for _ in 0..steps {
+            self.step(scene);
+        }
+    }
+
+    fn step(&mut self, scene: &mut Scene<'_, '_>) {
+        let granted = scene.take_put_grant(self.peer, self.at, self.upload.0);
+        self.grant = self.grant.max(granted);
+        if self.sent < self.grant.min(self.total) {
+            let (serial, name) = self.upload;
+            let (header, body) =
+                scene.fragment_from(self.peer, self.at, serial, name, self.object, self.sent);
+            scene.inject_edited(self.peer, &header, &body, |_| {});
+            self.sent += 1;
+        }
+        scene.polls(1);
+    }
+}
+
+fn lending_storage(read_ops: u32, puts: u32, fills: usize) -> Storage<TestPlatform> {
+    crate::storage::owner_fixture::sequence_storage_for_puts(
+        33 * FRAGMENT_LEN as usize,
+        crate::storage::owner_fixture::Shape {
+            units: 512,
+            slots: 8,
+        },
+        (read_ops, puts, fills),
+    )
+}
+
+/// Fragments of peer 1's upload in the freed-command scene, whose segments outnumber the write commands the idle volume admits.
+const LENDING_FRAGMENTS: usize = 28;
+
+#[test]
+fn a_feeder_takes_the_put_acks_of_its_own_upload_alone() {
+    let config = OwnerConfig {
+        request_slots: 6,
+        peer_requests: 3,
+        serve: ServeConfig {
+            slots: 6,
+            ..OWNER.serve
+        },
+        put: PutConfig {
+            puts: 4,
+            peer_puts: 2,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    let storage = lending_storage(6, 4, 6);
+    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let (at, second) = (request(1, 1), request(2, 1));
+        let objects = [35, 36].map(|seed| payload(8 * FRAGMENT_LEN as usize, seed));
+        let other = ready_upload_from(&mut scene, 0, at, 6, &objects[0]);
+        let fed = ready_upload_from(&mut scene, 0, second, 7, &objects[1]);
+        let (header, body) = scene.fragment_from(0, at, other, 6, &objects[0], 0);
+        scene.inject_edited(0, &header, &body, |_| {});
+        scene.polls(1);
+        let mut feeding = Feeding::new(0, second, (fed, 7), &objects[1]);
+        feeding.step(&mut scene);
+        let left: Vec<_> = (scene.replies(0).iter())
+            .map(|reply| (reply.kind, reply.request, reply.allocation))
+            .collect();
+        assert!(
+            left.contains(&(Kind::PutAck, at, other)),
+            "the other upload's PUT ACK stays queued after the feeder's step: {left:?}"
+        );
+        assert_eq!(
+            (feeding.sent, feeding.grant),
+            (1, 4),
+            "the feeder sent one fragment under its own PUT READY grant"
+        );
+    });
+}
+
 /// What one run of the freed-command scene showed.
 struct FreedCommand {
     /// The PUT core's count of command waits before peer 0's fragments could arrive.
@@ -4585,46 +4792,41 @@ struct FreedCommand {
     next: [Option<u64>; 2],
 }
 
-/// Peer 1's upload holds every write command the volume admits, three times the peer's share of one, with a segment waiting, and the device holds those commands. With `borrower_fed` peer 0's upload then receives its fragments and finds no command; without it the upload is prepared and never fed. One held command is released and three turns pass. Peer 1's upload is admitted first with `lender_first`, and the progress pass visits the upload admitted first before the other, so the two admission orders cover both visit orders in the turn that sees the freed command.
+/// Peer 1 fills the idle volume's write-command capacity, beyond its share, with a segment still waiting, and the device holds those commands. `borrower_fed` selects whether peer 0 also waits for a command or stays prepared. The scene releases one command and runs three turns. The progress pass visits uploads in admission order, so `lender_first` selects which peer gets the first visit after the release.
 fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
     let at = request(1, 1);
-    let commands = |scene: &Scene<'_, '_>, serial: u64| {
-        super::adapters::written_commands(
-            scene.owner.volume_bound(),
-            &scene.control.capture(),
-            serial,
-        )
-    };
     let mut shown = None;
-    // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it, and three fill records give the scene six receive-write buffers, so the uploads wait for commands with buffers to spare.
-    let storage = crate::storage::owner_fixture::storage_filling(6, 3);
+    let storage = lending_storage(4, crate::storage::owner_fixture::PUTS, 5);
     scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
-        let objects = [21, 22].map(|seed| payload(6 * FRAGMENT_LEN as usize, seed));
+        let (room, share) = (
+            scene.owner.volume_write_room(),
+            scene.owner.put_peer_share(),
+        );
+        let lending = payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, 21);
+        let borrowing = payload(6 * FRAGMENT_LEN as usize, 22);
         let (borrower, lender) = if lender_first {
-            let lender = ready_upload_from(&mut scene, 1, at, 5, &objects[0]);
-            (ready_upload_from(&mut scene, 0, at, 6, &objects[1]), lender)
+            let lender = ready_upload_from(&mut scene, 1, at, 5, &lending);
+            (ready_upload_from(&mut scene, 0, at, 6, &borrowing), lender)
         } else {
-            let borrower = ready_upload_from(&mut scene, 0, at, 6, &objects[1]);
-            (
-                borrower,
-                ready_upload_from(&mut scene, 1, at, 5, &objects[0]),
-            )
+            let borrower = ready_upload_from(&mut scene, 0, at, 6, &borrowing);
+            (borrower, ready_upload_from(&mut scene, 1, at, 5, &lending))
         };
-        for batch in [0..2, 2..6] {
-            for index in batch {
-                let (header, body) = scene.fragment_from(1, at, lender, 5, &objects[0], index);
-                scene.inject_edited(1, &header, &body, |_| {});
-            }
-            scene.polls(3);
-        }
-        let held: Vec<_> = commands(&scene, lender)
+        let mut feeding = Feeding::new(1, at, (lender, 5), &lending);
+        feeding.fill_to(&mut scene, room);
+        let waited = scene.owner.put_report().command_waits;
+        feeding.feed(&mut scene, 4);
+        let held: Vec<_> = written_by(&scene, lender)
             .into_iter()
             .filter(|command| command.delivered.is_none())
             .collect();
         assert_eq!(
             held.len(),
-            3,
-            "peer 1 holds the write share and the idle metadata slot, three times its share, with segments waiting"
+            room,
+            "peer 1 holds every write command the idle volume admits, beyond its share of {share}"
+        );
+        assert!(
+            scene.owner.put_report().command_waits > waited,
+            "peer 1's upload has a received fragment waiting for a command"
         );
         for command in &held {
             scene
@@ -4636,8 +4838,7 @@ fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
         for batch in [0..2, 2..6] {
             if borrower_fed {
                 for index in batch {
-                    let (header, body) =
-                        scene.fragment_from(0, at, borrower, 6, &objects[1], index);
+                    let (header, body) = scene.fragment_from(0, at, borrower, 6, &borrowing, index);
                     scene.inject_edited(0, &header, &body, |_| {});
                 }
             }
@@ -4650,7 +4851,7 @@ fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
             }
         }
         assert!(
-            commands(&scene, borrower).is_empty(),
+            written_by(&scene, borrower).is_empty(),
             "peer 0's upload holds no command while peer 1's are held"
         );
         let last = held.iter().map(|command| command.ordinal).max();
@@ -4659,7 +4860,7 @@ fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
             .release(crate::storage::CommandToken::from_raw(held[0].token));
         scene.turns(3);
         let next = [borrower, lender].map(|serial| {
-            commands(&scene, serial)
+            written_by(&scene, serial)
                 .iter()
                 .map(|command| command.ordinal)
                 .filter(|ordinal| Some(*ordinal) > last)
@@ -4670,8 +4871,8 @@ fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
     shown.expect("the scene ran its body")
 }
 
-/// Peer 1's upload holds every write command the volume admits, more than
-/// the peer's share of one, and has a segment waiting when peer 0's upload
+/// Peer 1's upload holds every write command the idle volume admits, beyond its share of two,
+/// and has a segment waiting when peer 0's upload
 /// has writes to submit. The turn after the one in which peer 0's upload
 /// first finds no command lends nothing, and the first command the device
 /// accepts after one of peer 1's ends is peer 0's, whichever upload was
@@ -4680,10 +4881,10 @@ fn freed_command(lender_first: bool, borrower_fed: bool) -> FreedCommand {
 fn a_freed_write_command_goes_to_the_peer_below_its_share() {
     for lender_first in [false, true] {
         let run = freed_command(lender_first, true);
-        let waited = run
-            .polls
-            .iter()
-            .position(|&(waits, _)| waits > run.waits)
+        // Only peer 1 waits in the unfed twin, so the first poll where the fed run gains more waits since baseline than the twin does identifies a wait by peer 0's upload.
+        let twin = freed_command(lender_first, false);
+        let waited = (run.polls.iter().zip(&twin.polls))
+            .position(|(&(fed, _), &(unfed, _))| fed - run.waits > unfed - twin.waits)
             .expect("peer 0's upload waits for a command");
         let &(_, lent) = run
             .polls
@@ -4725,102 +4926,85 @@ fn a_freed_command_goes_to_the_over_share_upload_while_no_peer_below_its_share_w
     );
 }
 
-/// Two uploads, one a peer, hold the three write commands the volume admits,
-/// the older upload two and the younger one, and each has a segment waiting.
-/// The younger upload's command ends. The freed command goes to the upload
+/// Two uploads, one per peer, hold every write command the idle volume admits: the younger upload its peer's share and the older upload the rest. Each has a segment waiting.
+/// One of the younger upload's commands ends. The freed command goes to the upload
 /// whose BEGIN was admitted first, whichever peer began first, with the
 /// terminal seen after zero or one idle turn.
 #[test]
 fn a_freed_write_command_goes_to_the_upload_admitted_first() {
     let at = request(1, 1);
-    let commands = |scene: &Scene<'_, '_>, serial: u64| {
-        super::adapters::written_commands(
-            scene.owner.volume_bound(),
-            &scene.control.capture(),
-            serial,
-        )
-    };
-    let feed = |scene: &mut Scene<'_, '_>,
-                peer: usize,
-                (name, serial): (u8, u64),
-                object: &[u8],
-                fragments: std::ops::Range<u32>| {
-        for index in fragments {
-            let (header, body) = scene.fragment_from(peer, at, serial, name, object, index);
-            scene.inject_edited(peer, &header, &body, |_| {});
-        }
-        scene.polls(3);
-    };
     for (older, younger) in [(0, 1), (1, 0)] {
         for idle in 0..2 {
-            // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
-            let storage = crate::storage::owner_fixture::storage_filling(6, 3);
+            let storage = lending_storage(4, crate::storage::owner_fixture::PUTS, 5);
             scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
-                let objects = [31, 32].map(|seed| payload(6 * FRAGMENT_LEN as usize, seed));
+                let room = scene.owner.volume_write_room();
+                let share = scene.owner.put_peer_share();
+                let objects =
+                    [31, 32].map(|seed| payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, seed));
                 let first = ready_upload_from(&mut scene, older, at, 7, &objects[0]);
                 let second = ready_upload_from(&mut scene, younger, at, 8, &objects[1]);
-                // Four fragments complete one segment of an upload, and the last two complete its other three.
-                feed(&mut scene, older, (7, first), &objects[0], 0..4);
-                feed(&mut scene, younger, (8, second), &objects[1], 0..4);
-                feed(&mut scene, older, (7, first), &objects[0], 4..6);
-                feed(&mut scene, younger, (8, second), &objects[1], 4..6);
-                let held = [first, second].map(|serial| commands(&scene, serial));
+                let mut feeds = [
+                    Feeding::new(older, at, (first, 7), &objects[0]),
+                    Feeding::new(younger, at, (second, 8), &objects[1]),
+                ];
+                feeds[0].fill_to(&mut scene, room - share);
+                feeds[1].fill_to(&mut scene, share);
+                for feed in &mut feeds {
+                    feed.feed(&mut scene, 4);
+                }
+                let held = [first, second].map(|serial| written_by(&scene, serial));
                 assert_eq!(
                     held.each_ref().map(Vec::len),
-                    [2, 1],
-                    "the older upload holds two commands and the younger one, each at least its peer's share, with segments of both waiting"
+                    [room - share, share],
+                    "the older upload holds every write command of the idle volume's room but the younger's share, each at least its peer's share, with segments of both waiting"
                 );
                 scene.polls(idle);
-                for command in &held[0] {
+                for command in held[0].iter().chain(&held[1][1..]) {
                     scene
                         .control
                         .hold(crate::storage::CommandToken::from_raw(command.token));
                 }
                 scene.turns(1);
                 assert_eq!(
-                    [first, second].map(|serial| commands(&scene, serial).len()),
-                    [3, 1],
+                    [first, second].map(|serial| written_by(&scene, serial).len()),
+                    [room - share + 1, share],
                     "older {older}, idle {idle}: the freed command goes to the upload admitted first"
+                );
+                for command in &held[1][1..] {
+                    scene
+                        .control
+                        .release(crate::storage::CommandToken::from_raw(command.token));
+                }
+                scene.turns(1);
+                let after = [first, second].map(|serial| written_by(&scene, serial).len());
+                assert!(
+                    after[0] == room - share + 1 && after[1] > share,
+                    "older {older}, idle {idle}: the younger upload, below its share with a segment waiting, takes the next freed command in a turn that lends nothing: {after:?}"
                 );
             });
         }
     }
 }
 
-/// Peer 1's upload holds four write commands, twice its share, and peer 0's
-/// upload takes the last command the volume admits for its one segment: it
-/// holds fewer commands than its share of two and has nothing left to
-/// submit. That turn and each turn after it lends, because an upload that
-/// waits for its terminals alone asks for no command.
+/// Peer 1 has submitted every unit and holds `room - 1` write commands, exceeding its share. Peer 0 submits its only segment with the remaining command and stays below its two-command share. That turn lends, and lending continues while both uploads await terminals because neither needs another write command.
 #[test]
 fn an_upload_waiting_for_its_terminals_alone_leaves_the_turn_lending() {
     let at = request(1, 1);
-    let commands = |scene: &Scene<'_, '_>, serial: u64| {
-        super::adapters::written_commands(
-            scene.owner.volume_bound(),
-            &scene.control.capture(),
-            serial,
-        )
-    };
-    // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
-    let storage = crate::storage::owner_fixture::storage_filling(4, 3);
+    let storage = lending_storage(4, crate::storage::owner_fixture::PUTS, 5);
     scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let room = scene.owner.volume_write_room();
         let small = payload(FRAGMENT_LEN as usize, 23);
-        let large = payload(6 * FRAGMENT_LEN as usize, 24);
+        // With `2 * (room - 1) - 1` fragments, the borrower's object fills `room - 1` write commands.
+        let large = payload((2 * (room - 1) - 1) * FRAGMENT_LEN as usize, 24);
         let waiter = ready_upload_from(&mut scene, 0, at, 6, &small);
         let borrower = ready_upload_from(&mut scene, 1, at, 5, &large);
         let before = scene.owner.volume_report().writes_submitted;
-        for batch in [0..2, 2..6] {
-            for index in batch {
-                let (header, body) = scene.fragment_from(1, at, borrower, 5, &large, index);
-                scene.inject_edited(1, &header, &body, |_| {});
-            }
-            scene.polls(3);
-        }
+        Feeding::new(1, at, (borrower, 5), &large).fill_to(&mut scene, room - 1);
         assert_eq!(
-            commands(&scene, borrower).len(),
-            4,
-            "peer 1 holds four write commands, twice its share"
+            written_by(&scene, borrower).len(),
+            room - 1,
+            "peer 1 holds every command of the idle room but one, beyond its share of {}",
+            scene.owner.put_peer_share()
         );
         let (header, body) = scene.fragment_from(0, at, waiter, 6, &small, 0);
         scene.inject_edited(0, &header, &body, |_| {});
@@ -4832,13 +5016,16 @@ fn an_upload_waiting_for_its_terminals_alone_leaves_the_turn_lending() {
             );
         }
         assert_eq!(
-            commands(&scene, waiter).len(),
+            written_by(&scene, waiter).len(),
             1,
             "peer 0's one segment is at the device"
         );
         assert_eq!(
-            scene.owner.volume_report().writes_submitted,
-            before + 5,
+            (
+                scene.owner.volume_report().writes_submitted,
+                scene.owner.volume_write_room()
+            ),
+            (before + room as u64, 0),
             "the two uploads hold every write command the volume admits"
         );
     });
@@ -4868,7 +5055,7 @@ fn a_spent_turn_budget_gives_the_next_command_to_the_peer_below_its_share() {
         },
         ..OWNER
     };
-    // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
+    // Four read records leave two write slots per peer, and three fill records provide six receive-write buffers. The turn allows only one command across both peers.
     let storage = crate::storage::owner_fixture::storage_filling(4, 3);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
         let small = payload(FRAGMENT_LEN as usize, 25);
@@ -4939,7 +5126,7 @@ fn the_copy_budget_goes_to_the_upload_admitted_first() {
         ..OWNER
     };
     for (older, younger) in [(1, 0), (0, 1)] {
-        // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
+        // Four read records leave two write slots per peer, and three fill records provide six receive-write buffers.
         let storage = crate::storage::owner_fixture::storage_filling(4, 3);
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
             let large = payload(6 * FRAGMENT_LEN as usize, 27);
@@ -7050,6 +7237,8 @@ struct Bound {
     copy: Option<u64>,
     maintain: Option<u64>,
     wake: Option<u64>,
+    /// The first turn that submitted a payload command's member while its fills were charged no write command. Each member is charged in the turn its fill issues it, so that member joined its run in an earlier turn and this turn's flush submitted the carried run.
+    carried: Option<u64>,
 }
 
 /// One owner turn, then its per-turn spending against `limits`, recording in `bound` the first turn each allowance bound; a failure names the turn.
@@ -7057,6 +7246,7 @@ struct Bound {
 fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound) {
     let writes = scene.owner.put_report().write_commands;
     let submitted = scene.owner.volume_report().writes_submitted;
+    let members = scene.owner.volume_report().write_members;
     let verified = scene.owner.volume_report().validated_bytes;
     let maintain_calls = scene.owner.report().maintained + scene.owner.report().maintenance_refused;
     let parked = scene.owner.parked_count() as usize;
@@ -7064,6 +7254,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     scene.turns(1);
     let commands = (scene.owner.put_report().write_commands - writes) as usize;
     let submits = (scene.owner.volume_report().writes_submitted - submitted) as usize;
+    let members = scene.owner.volume_report().write_members - members;
     let copied = scene.owner.put_turn_copy_bytes();
     let (maintained, stopped) = scene.owner.maintain_spent();
     let calls =
@@ -7091,6 +7282,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     first(&mut bound.maintain, stopped);
     // The wake allowance binds in a turn that began with more GETs parked than it visits.
     first(&mut bound.wake, woke == limits.wake && parked > limits.wake);
+    first(&mut bound.carried, commands == 0 && members > 0);
 }
 
 /// Owner turns over a publication burst: eight objects of six fragments, one per slot, uploaded one after another by injected PUT frames, each window of granted DATA frames arriving in one turn, under one write command and two datagrams of copy per turn and maintenance at its minimum.
@@ -7099,8 +7291,12 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
 /// The verification allowance stays at or below its limit and is slack here, since the burst only writes; the volume tick tests show it and the tick bursts binding.
 /// The loop caps guard against a hang; the bounds are the per-turn assertions.
 /// `lower` maps the configured allowances to the thresholds each turn is checked against; the identity keeps them.
-fn allowances_over_a_burst(lower: impl FnOnce(Allowances) -> Allowances) {
-    let storage = storage(8);
+/// `carried` states whether some turn of the burst flushes a run carried from an earlier turn: the turns at a nonzero `write_join` do, and at `write_join` 0 every member goes out in the turn that charges it.
+fn allowances_over_a_burst(
+    storage: Storage<TestPlatform>,
+    lower: impl FnOnce(Allowances) -> Allowances,
+    carried: bool,
+) {
     let minimum = storage.maintain_minimum();
     let config = OwnerConfig {
         put: PutConfig {
@@ -7247,42 +7443,72 @@ fn allowances_over_a_burst(lower: impl FnOnce(Allowances) -> Allowances) {
                 && bound.wake.is_some(),
             "each of the command, copy, maintenance and wake allowances binds in some turn: {bound:?}"
         );
+        assert_eq!(
+            bound.carried.is_some(),
+            carried,
+            "whether a turn submitted a member that an earlier turn's fill joined to a run: {bound:?}"
+        );
     });
 }
 
 #[test]
 fn owner_turns_stay_within_their_command_copy_verification_maintenance_and_wake_allowances() {
-    allowances_over_a_burst(|configured| configured);
+    allowances_over_a_burst(storage(8), |configured| configured, false);
+}
+
+/// Each object's last segment joins a run at a two-unit `write_join`. The turn whose flush submits that run spends its one write command on it.
+#[test]
+fn owner_turns_stay_within_their_allowances_when_a_later_turn_submits_a_run() {
+    let unit = crate::storage::IO_UNIT as u32;
+    assert_eq!(
+        crate::storage::volume_fixture::BUFFER,
+        4 * unit,
+        "premise: a segment of four units"
+    );
+    let storage = crate::storage::owner_fixture::storage_joining(2 * unit);
+    allowances_over_a_burst(storage, |configured| configured, true);
 }
 
 /// The planted lower threshold: one write command below the configured allowance fails the same check in the first turn whose fill spends the whole budget.
 #[test]
 #[should_panic(expected = "turn 9: 1 write commands above 0")]
 fn negative_control_a_lower_command_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
-        commands: configured.commands - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            commands: configured.commands - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 /// The planted lower threshold for wake visits: one visit below the configured allowance fails the same check in the first turn whose pass makes every visit it may.
 #[test]
 #[should_panic(expected = "turn 8: 1 wake visits above 0")]
 fn negative_control_a_lower_wake_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
-        wake: configured.wake - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            wake: configured.wake - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 /// The planted lower threshold for copy bytes: one byte below the configured allowance fails the same check in the first turn whose copies spend the whole budget.
 #[test]
 #[should_panic(expected = "turn 8: 16768 copy bytes above 16767")]
 fn negative_control_a_lower_copy_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
-        copy_bytes: configured.copy_bytes - 1,
-        ..configured
-    });
+    allowances_over_a_burst(
+        storage(8),
+        |configured| Allowances {
+            copy_bytes: configured.copy_bytes - 1,
+            ..configured
+        },
+        false,
+    );
 }
 
 const RUN_WAIT_SHAPE: crate::storage::owner_fixture::Shape = crate::storage::owner_fixture::Shape {
@@ -11395,7 +11621,7 @@ fn a_spent_command_byte_budget_gives_the_next_command_to_the_peer_below_its_shar
         },
         ..OWNER
     };
-    // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
+    // Four read records leave two write slots per peer, and three fill records provide six receive-write buffers.
     let storage = crate::storage::owner_fixture::storage_filling(4, 3);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
         let small = payload(FRAGMENT_LEN as usize, 25);
@@ -11564,7 +11790,7 @@ fn refused_lending(
         .len()
     };
     let (mut trace, mut ended) = (Vec::new(), 0);
-    // Four read records leave the writes four slots, two a peer, and the metadata share one more while no metadata command claims it; three fill records give the scene six receive-write buffers.
+    // Four read records leave two write slots per peer, and three fill records provide six receive-write buffers.
     let storage = crate::storage::owner_fixture::storage_filling(4, 3);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
         let large = payload(6 * FRAGMENT_LEN as usize, 41);
@@ -11811,13 +12037,13 @@ fn a_receive_that_stops_for_a_buffer_at_the_end_of_a_first_segment_ends_the_lend
 /// The write-command rule of the PUT core's module documentation: a turn in
 /// which a PUT with a write to submit, of a peer holding fewer commands than
 /// its share, finds no command it may take is followed by a turn that lends
-/// nothing. Peer 0 has two uploads and a share of one. Its second upload
-/// holds the peer's one command with every unit submitted, peer 1's upload
-/// holds the other two commands the volume admits with segments waiting,
-/// and peer 0's first upload waits with a write to submit. The second
-/// upload's command ends. In the turn that sees the terminal, peer 1's
+/// nothing. Peer 0 has two uploads and a share of half the write share. Its second upload
+/// holds the peer's share with every unit submitted, peer 1's upload
+/// holds the rest of the idle volume's write room with segments waiting,
+/// and peer 0's first upload waits with a write to submit. One of the second
+/// upload's commands ends. In the turn that sees the terminal, peer 1's
 /// upload, admitted first, takes the freed command, and peer 0's waiting
-/// upload finds none while its peer holds no command. The next turn lends
+/// upload finds none while its peer holds fewer commands than its share. The next turn lends
 /// nothing, and the waiting upload writes before peer 1 takes a further
 /// command, whichever of peer 0's uploads the progress pass visits first.
 #[test]
@@ -11839,50 +12065,48 @@ fn a_command_ended_on_a_peers_other_upload_leaves_the_peer_below_its_share_in_th
     };
     // The progress pass visits uploads in admission order, so the two orders of peer 0's uploads cover the waiting upload visited before and after the upload whose command ended.
     for holder_first in [true, false] {
-        // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it.
-        let storage = crate::storage::owner_fixture::storage_for_puts(6, 4);
+        let storage = lending_storage(6, 4, 6);
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
             let (at, second) = (request(1, 1), request(2, 1));
-            let large = payload(6 * FRAGMENT_LEN as usize, 31);
-            let smalls = [32, 33].map(|seed| payload(FRAGMENT_LEN as usize, seed));
+            let (room, share) = (
+                scene.owner.volume_write_room(),
+                scene.owner.put_peer_share(),
+            );
+            let large = payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, 31);
+            let small = payload(FRAGMENT_LEN as usize, 32);
+            // With `2 * share - 1` fragments, the holder's object fills its peer's share.
+            let shared = payload((2 * share - 1) * FRAGMENT_LEN as usize, 34);
             let lender = ready_upload_from(&mut scene, 1, at, 5, &large);
             let (waiter, holder) = if holder_first {
-                let holder = ready_upload_from(&mut scene, 0, second, 7, &smalls[1]);
-                (ready_upload_from(&mut scene, 0, at, 6, &smalls[0]), holder)
+                let holder = ready_upload_from(&mut scene, 0, second, 7, &shared);
+                (ready_upload_from(&mut scene, 0, at, 6, &small), holder)
             } else {
-                let waiter = ready_upload_from(&mut scene, 0, at, 6, &smalls[0]);
-                (
-                    waiter,
-                    ready_upload_from(&mut scene, 0, second, 7, &smalls[1]),
-                )
+                let waiter = ready_upload_from(&mut scene, 0, at, 6, &small);
+                (waiter, ready_upload_from(&mut scene, 0, second, 7, &shared))
             };
-            let (header, body) = scene.fragment_from(0, second, holder, 7, &smalls[1], 0);
-            scene.inject_edited(0, &header, &body, |_| {});
-            scene.polls(3);
+            Feeding::new(0, second, (holder, 7), &shared).fill_to(&mut scene, share);
             let own = written_by(&scene, holder);
-            assert_eq!(own.len(), 1, "premise: peer 0 holds its share of one");
-            scene
-                .control
-                .hold(crate::storage::CommandToken::from_raw(own[0].token));
-            for batch in [0..2, 2..6] {
-                for index in batch {
-                    let (header, body) = scene.fragment_from(1, at, lender, 5, &large, index);
-                    scene.inject_edited(1, &header, &body, |_| {});
-                }
-                scene.polls(3);
+            assert_eq!(own.len(), share, "premise: peer 0 holds its share");
+            for command in &own {
+                scene
+                    .control
+                    .hold(crate::storage::CommandToken::from_raw(command.token));
             }
+            let mut lending = Feeding::new(1, at, (lender, 5), &large);
+            lending.fill_to(&mut scene, room - share);
+            lending.feed(&mut scene, 4);
             let lent = written_by(&scene, lender);
             assert_eq!(
                 lent.len(),
-                2,
-                "premise: peer 1 holds the rest of the write room, with segments waiting"
+                room - share,
+                "premise: peer 1 holds the rest of the idle volume's write room, with segments waiting"
             );
             for command in &lent {
                 scene
                     .control
                     .hold(crate::storage::CommandToken::from_raw(command.token));
             }
-            let (header, body) = scene.fragment_from(0, at, waiter, 6, &smalls[0], 0);
+            let (header, body) = scene.fragment_from(0, at, waiter, 6, &small, 0);
             scene.inject_edited(0, &header, &body, |_| {});
             scene.polls(2);
             assert_eq!(commands(&scene, waiter), 0, "premise: no command is free");
@@ -11894,9 +12118,10 @@ fn a_command_ended_on_a_peers_other_upload_leaves_the_peer_below_its_share_in_th
                 .control
                 .release(crate::storage::CommandToken::from_raw(own[0].token));
             scene.turns(1);
+            let taken = room - share + 1;
             assert_eq!(
                 (commands(&scene, lender), commands(&scene, waiter)),
-                (3, 0),
+                (taken, 0),
                 "premise: peer 1's upload, admitted first, takes the freed command in a turn that lends"
             );
             let mut trace = Vec::new();
@@ -11913,8 +12138,8 @@ fn a_command_ended_on_a_peers_other_upload_leaves_the_peer_below_its_share_in_th
             }
             assert_eq!(
                 trace,
-                [(3, 1, false)],
-                "holder first {holder_first}: the turn after peer 0's upload found no command lends nothing, and that upload writes before peer 1 takes a fourth command"
+                [(taken, 1, false)],
+                "holder first {holder_first}: the turn after peer 0's upload found no command lends nothing, and that upload writes before peer 1 takes a further command"
             );
         });
     }
@@ -12107,7 +12332,6 @@ fn a_submit_refused_inside_a_receive_after_a_command_ended_on_the_peers_other_up
     };
     // The progress pass visits uploads in admission order, so the two orders of peer 0's uploads cover the upload whose submit is refused visited before and after the upload whose command ended.
     for (holder_first, ended) in [(true, false), (false, false), (true, true), (false, true)] {
-        // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it.
         let storage = crate::storage::owner_fixture::storage_for_puts(6, 4);
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
             let (at, second) = (request(1, 1), request(2, 1));
@@ -12184,11 +12408,11 @@ fn a_submit_refused_inside_a_receive_after_a_command_ended_on_the_peers_other_up
 /// that lends nothing a PUT takes a command while its peer holds fewer than
 /// its share, and such a peer waits for at most the terminals of the commands
 /// held beyond the other peers' shares and for the budget earlier admissions
-/// take. The volume admits three write commands and each peer's share is
-/// one. Peer 0's holder upload, its every unit submitted, holds all three,
+/// take. The idle volume admits `room` write commands and each peer's share is
+/// half the write share. Peer 0's holder upload has submitted every unit and holds all `room` commands,
 /// so peer 1's upload, holding none, finds none and the next turn lends
 /// nothing. The holder's commands end. In the turn that sees the terminals
-/// peer 0 holds no command and three are free, so peer 0's waiting upload
+/// peer 0 holds no command and `room` commands are free, so peer 0's waiting upload
 /// takes one, whichever of peer 0's uploads the progress pass visits first.
 #[test]
 fn a_turn_that_lends_nothing_gives_a_command_to_a_peer_whose_other_uploads_commands_ended() {
@@ -12209,39 +12433,41 @@ fn a_turn_that_lends_nothing_gives_a_command_to_a_peer_whose_other_uploads_comma
     };
     // The progress pass visits uploads in admission order, so the two orders of peer 0's uploads cover the waiting upload visited before and after the upload whose commands ended.
     for holder_first in [true, false] {
-        // Six read records leave the writes two slots, one a peer, and the metadata share one more while no metadata command claims it.
-        let storage = crate::storage::owner_fixture::storage_for_puts(6, 4);
+        let storage = lending_storage(6, 4, 6);
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
             let (at, second) = (request(1, 1), request(2, 1));
-            let large = payload(5 * FRAGMENT_LEN as usize, 41);
-            let smalls = [42, 43].map(|seed| payload(FRAGMENT_LEN as usize, seed));
+            let room = scene.owner.volume_write_room();
+            let share = scene.owner.put_peer_share();
+            // With `2 * room - 1` fragments, the holder occupies every write command the idle volume admits.
+            let large = payload((2 * room - 1) * FRAGMENT_LEN as usize, 41);
+            // With `2 * share + 1` fragments, the waiter has a segment more than its share.
+            let waiting = payload((2 * share + 1) * FRAGMENT_LEN as usize, 42);
+            let small = payload(FRAGMENT_LEN as usize, 43);
             let (waiter, holder) = if holder_first {
                 let holder = ready_upload_from(&mut scene, 0, second, 7, &large);
-                (ready_upload_from(&mut scene, 0, at, 6, &smalls[0]), holder)
+                (ready_upload_from(&mut scene, 0, at, 6, &waiting), holder)
             } else {
-                let waiter = ready_upload_from(&mut scene, 0, at, 6, &smalls[0]);
+                let waiter = ready_upload_from(&mut scene, 0, at, 6, &waiting);
                 (waiter, ready_upload_from(&mut scene, 0, second, 7, &large))
             };
-            let other = ready_upload_from(&mut scene, 1, at, 5, &smalls[1]);
-            for index in 0..5 {
-                let (header, body) = scene.fragment_from(0, second, holder, 7, &large, index);
-                scene.inject_edited(0, &header, &body, |_| {});
-            }
-            scene.polls(3);
+            let other = ready_upload_from(&mut scene, 1, at, 5, &small);
+            Feeding::new(0, second, (holder, 7), &large).fill_to(&mut scene, room);
             let own = written_by(&scene, holder);
             assert_eq!(
                 own.len(),
-                3,
-                "premise: peer 0's holder upload holds every write command the volume admits"
+                room,
+                "premise: peer 0's holder upload holds every write command the idle volume admits"
             );
             for command in &own {
                 scene
                     .control
                     .hold(crate::storage::CommandToken::from_raw(command.token));
             }
-            let (header, body) = scene.fragment_from(0, at, waiter, 6, &smalls[0], 0);
-            scene.inject_edited(0, &header, &body, |_| {});
-            let (header, body) = scene.fragment_from(1, at, other, 5, &smalls[1], 0);
+            for index in 0..2 * share as u32 + 1 {
+                let (header, body) = scene.fragment_from(0, at, waiter, 6, &waiting, index);
+                scene.inject_edited(0, &header, &body, |_| {});
+            }
+            let (header, body) = scene.fragment_from(1, at, other, 5, &small, 0);
             scene.inject_edited(1, &header, &body, |_| {});
             scene.polls(2);
             assert_eq!(
@@ -12261,30 +12487,35 @@ fn a_turn_that_lends_nothing_gives_a_command_to_a_peer_whose_other_uploads_comma
                     commands(&scene, holder),
                     commands(&scene, other)
                 ),
-                (false, 3, 1),
+                (false, room, 1),
                 "premise: the turn that sees the terminals lends nothing, the holder asks for no command, and peer 1 takes its share"
             );
-            let taken = commands(&scene, waiter);
+            let taken = (commands(&scene, waiter), scene.owner.volume_write_room());
             scene.turns(1);
             let after = (commands(&scene, waiter), scene.owner.put_lends());
+            assert!(
+                taken.0 == share && taken.1 > 0,
+                "holder first {holder_first}: peer 0 holds no command in a turn that lends nothing, so its waiting upload takes its share and no more while lent slots stay free: {taken:?}"
+            );
             assert_eq!(
-                taken, 1,
-                "holder first {holder_first}: peer 0 holds no command in a turn that lends nothing and leaves commands free, so its waiting upload takes one; one turn later its commands and whether that turn lent: {after:?}"
+                after,
+                (share + 1, true),
+                "holder first {holder_first}: the next turn lends, and the waiting upload takes its last segment's command"
             );
         });
     }
 }
 
-/// Two peers share four write commands, two each, and the volume admits one
-/// more while no metadata command claims its slot. Peer 1's upload, admitted
+/// Two peers share four write commands, two each, and the idle volume admits
+/// `room` commands in total. Peer 1's upload, admitted
 /// first, holds commands beyond its share on a disk that completes nothing,
 /// and its client keeps two fragments a turn arriving. Peer 0's upload of two
 /// extents holds none and has consumed all but the last fragment of its first
 /// extent.
 ///
-/// In the held arm peer 1 holds all five commands when peer 0's fragment
+/// In the held arm peer 1 holds all `room` commands when peer 0's fragment
 /// arrives, so the fragment stays held and its upload finds no command. In
-/// the staged arm peer 1 holds four, so the fragment is consumed with one
+/// the staged arm peer 1 holds one fewer, so the fragment is consumed with one
 /// command: the extent's last segment is submitted, the submit of its header
 /// segment is refused for the receive's one command and stays staged, and in
 /// the next turn the upload, holding one command of its share of two, finds
@@ -12310,16 +12541,13 @@ fn a_staged_segment_that_finds_no_command_makes_the_next_turn_lend_nothing() {
         (written.len(), outstanding)
     };
     for staged in [false, true] {
-        // Five fill records give the scene ten receive-write buffers, so peer 1's upload holds five commands beside both uploads' staged buffers.
-        let storage = crate::storage::owner_fixture::sequence_storage_filling(
-            33 * FRAGMENT_LEN as usize,
-            crate::storage::owner_fixture::Shape {
-                units: 512,
-                slots: 8,
-            },
-            5,
-        );
+        // The six fill records provide staging buffers for both uploads while peer 1 holds `room` commands in the held arm or `room - 1` in the staged arm.
+        let storage = lending_storage(4, crate::storage::owner_fixture::PUTS, 6);
         scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+            let (room, share) = (
+                scene.owner.volume_write_room(),
+                scene.owner.put_peer_share(),
+            );
             let other = payload(31 * FRAGMENT_LEN as usize, 32);
             let object = payload(33 * FRAGMENT_LEN as usize, 31);
             let earlier = ready_upload_from(&mut scene, 1, at, 5, &other);
@@ -12364,15 +12592,15 @@ fn a_staged_segment_that_finds_no_command_makes_the_next_turn_lend_nothing() {
                     scene.owner.put_lends(),
                 ));
             };
-            let borrowed = if staged { 4 } else { 5 };
+            let borrowed = if staged { room - 1 } else { room };
             for _ in 0..12 {
-                feed(&mut scene, 2 + 2 * borrowed);
+                feed(&mut scene, (2 + 2 * borrowed) as u32);
                 poll(&mut scene);
             }
             assert_eq!(
                 commands(&scene, earlier),
-                (borrowed as usize, borrowed as usize),
-                "premise: peer 1's upload holds {borrowed} commands, beyond its share of two: {trace:?}"
+                (borrowed, borrowed),
+                "premise: peer 1's upload holds {borrowed} commands, beyond its share of {share}: {trace:?}"
             );
             let (header, body) = scene.fragment_from(0, at, serial, 6, &object, 30);
             scene.inject_edited(0, &header, &body, |_| {});
@@ -12388,9 +12616,9 @@ fn a_staged_segment_that_finds_no_command_makes_the_next_turn_lend_nothing() {
             }
             let before = (commands(&scene, serial), commands(&scene, earlier));
             assert_eq!(
-                (before.0.1 < 2, before.0.1 + before.1.1),
-                (true, 5),
-                "premise: peer 0's upload, below its share of two, ended the turn with a segment to submit and no command, because the volume admits none: {trace:?}"
+                (before.0.1 < share, before.0.1 + before.1.1),
+                (true, room),
+                "premise: peer 0's upload, below its share of {share}, ended the turn with a segment to submit and no command, because the volume admits none: {trace:?}"
             );
             scene.control.tick(1);
             feed(&mut scene, 31);
@@ -12887,9 +13115,12 @@ fn successor_beside(
     );
 }
 
-/// A successor's owner starts under the first scene's configuration where
-/// that asks for more read-response buffers than sixteen: nine request
-/// slots need eighteen, and an owner refuses to start over fewer.
+/// A successor's read-response buffers are provisioned for the first
+/// scene's request slots where those ask for more than the floor of
+/// sixteen: nine request slots are given eighteen, two a slot, which the
+/// count below holds. The owner's start needs fourteen of them, two for
+/// each of the seven slots past its PUT cap of two, so it starts over the
+/// eighteen and would start over the floor as well.
 #[test]
 fn a_successor_starts_under_the_first_scenes_request_slots() {
     use crate::storage::owner_fixture::storage_filling;
@@ -12914,11 +13145,12 @@ fn a_successor_starts_under_the_first_scenes_request_slots() {
 }
 
 /// A successor's read-response buffers are counted for a volume that reads
-/// no command ahead, as the doc of [`scene_relaunching`] states. Under
-/// [`OWNER`]'s four request slots the floor of sixteen still serves a
-/// successor whose storage reads two commands ahead, which needs sixteen,
-/// and a successor whose storage reads three ahead needs twenty, which its
-/// owner refuses to start over.
+/// no command ahead, as the doc of [`scene_relaunching`] states. [`OWNER`]'s
+/// four request slots leave two past its PUT cap of two, each of which needs
+/// a read's buffers: the floor of sixteen still serves a successor whose
+/// storage reads six commands ahead, which needs sixteen, and a successor
+/// whose storage reads seven ahead needs eighteen, which its owner refuses
+/// to start over.
 #[test]
 fn a_successor_reading_ahead_starts_only_within_its_read_response_buffers() {
     use crate::storage::owner_fixture::storage_reading_ahead_by;
@@ -12939,12 +13171,13 @@ fn a_successor_reading_ahead_starts_only_within_its_read_response_buffers() {
             });
         })
     };
-    assert_eq!(OWNER.request_slots * (super::BUFFERS_PER_READ + 2), 16);
+    let backed = OWNER.request_slots - OWNER.put.puts;
+    assert_eq!(backed * (super::BUFFERS_PER_READ + 6), 16);
     assert!(
-        starts(2).is_ok(),
+        starts(6).is_ok(),
         "a need of sixteen read-response buffers fits the floor"
     );
-    let refused = starts(3).expect_err("a need of twenty read-response buffers passes the floor");
+    let refused = starts(7).expect_err("a need of eighteen read-response buffers passes the floor");
     assert_eq!(
         refused.downcast_ref::<&str>(),
         Some(&"an incarnation's owner starts"),
@@ -13389,4 +13622,133 @@ fn a_control_kept_past_its_builder_still_scripts_a_driver_call_unwind() {
         }
         assert_eq!(outer.release().map_err(|_| ()), Ok(Released::Complete));
     }
+}
+
+/// At a two-unit join a fully received upload's one segment waits in a run, and the turn's flush ends the run unwritten: refused `Closed` behind a storage withdrawal, or failed by the device loss that the run's refused submit records.
+/// The PUT ERROR names the cause the flush saved, as a refused receive names it: `Closed` for the withdrawal and `OwnerUnavailable` for the loss.
+#[test]
+fn an_upload_whose_run_the_flush_ends_unwritten_answers_the_cause_the_flush_saved() {
+    for lost in [false, true] {
+        let storage =
+            crate::storage::owner_fixture::storage_joining(2 * crate::storage::IO_UNIT as u32);
+        scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+            let at = request(1, 1);
+            let object = payload(1000, 41);
+            let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+            let before = scene.owner.volume_report();
+            if lost {
+                scene.control.refuse_next(SubmitRefusal {
+                    reason: RefusalReason::DeviceGone,
+                    code: None,
+                });
+            } else {
+                let _ = scene.storage.withdraw();
+            }
+            let (header, body) = scene.fragment_from(1, at, serial, 7, &object, 0);
+            scene.inject_edited(1, &header, &body, |_| {});
+            scene.turns(4);
+            let report = scene.owner.volume_report();
+            assert_eq!(
+                (
+                    report.write_members - before.write_members,
+                    report.writes_submitted - before.writes_submitted,
+                    report.writes_refused - before.writes_refused
+                ),
+                (0, 0, u64::from(lost)),
+                "premise: the upload's segment joined a run that the flush ended unwritten, lost {lost}"
+            );
+            let errors: Vec<_> = (scene.replies(1).iter())
+                .filter(|reply| reply.request == at)
+                .filter_map(error)
+                .collect();
+            assert_eq!(
+                errors,
+                [if lost {
+                    Status::OwnerUnavailable
+                } else {
+                    Status::Closed
+                }],
+                "lost {lost}"
+            );
+        });
+    }
+}
+
+/// At `put.commands` 1 and a join of the segment's size, a caller offers a local fill's next segment before every poll, and each segment it stages opens a run that reserves the next turn's one command. A remote PUT whose fragment arrives meanwhile is a peer below its share that finds no command, so the owner refuses the local fill `TableFull` until the PUT took one: the PUT's write command is counted within two turns of its fragment, while the local fill still has segments to stage.
+#[test]
+fn a_remote_put_takes_its_command_within_two_turns_beside_a_local_fill_that_stages_a_run_every_poll()
+ {
+    let unit = crate::storage::IO_UNIT as u32;
+    assert_eq!(
+        crate::storage::volume_fixture::BUFFER,
+        4 * unit,
+        "premise: a segment of four units"
+    );
+    let storage = crate::storage::owner_fixture::storage_joining(4 * unit);
+    let config = OwnerConfig {
+        put: PutConfig {
+            commands: 1,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let object = payload(1000, 41);
+        let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+        let body = payload(44_000, 43);
+        let mut local = crate::storage::owner_fixture::reserve_at(
+            scene.storage,
+            &key(5),
+            crate::storage::CacheVersion(4),
+            0,
+            body.len(),
+        )
+        .unwrap();
+        let (mut taken, mut refused) = (0, 0);
+        // One command a call: each admitted call stages at most one segment, which fills a run of its own.
+        macro_rules! offer {
+            () => {{
+                let mut one = WorkBudget::with_io(0, 1, usize::MAX);
+                match (scene.owner).receive_fill(&mut local, &body[taken..], &mut one) {
+                    Ok(count) => taken += count,
+                    Err(crate::storage::ReceiveError::TableFull) => refused += 1,
+                    Err(crate::storage::ReceiveError::Budget(_)) => {}
+                    Err(error) => panic!("the local fill: {error:?}"),
+                }
+            }};
+        }
+        let before = scene.owner.put_report().write_commands;
+        let (header, fragment) = scene.fragment_from(1, at, serial, 7, &object, 0);
+        scene.inject_edited(1, &header, &fragment, |_| {});
+        let mut served = None;
+        for turn in 1..=6u32 {
+            offer!();
+            scene.turns(1);
+            if served.is_none() && scene.owner.put_report().write_commands > before {
+                served = Some((turn, scene.owner.fill_progress(&local)));
+            }
+        }
+        let (turn, staged) = served.expect("the PUT took its command");
+        assert!(
+            turn <= 2,
+            "the PUT's command is counted in the turn behind the one its fragment arrives in: turn {turn}, the local fill {staged:?}, refused {refused}"
+        );
+        assert!(
+            staged.submitted_units > 0 && staged.submitted_units < staged.len_units,
+            "premise: the local fill staged a run ahead of the PUT and has segments left to stage: {staged:?}"
+        );
+        assert!(
+            refused > 0,
+            "the owner held the local fill back while the PUT waited"
+        );
+        scene.turns(20);
+        let errors: Vec<_> = (scene.replies(1).iter())
+            .filter(|reply| reply.request == at)
+            .filter_map(error)
+            .collect();
+        assert_eq!(errors, [], "the upload meets no error");
+        assert!(scene.visible(7), "the PUT's object publishes");
+        local.abort();
+    });
 }

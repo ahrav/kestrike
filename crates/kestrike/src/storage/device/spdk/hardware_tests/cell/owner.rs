@@ -19,14 +19,14 @@ use crate::failover::records::{
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::Session;
 use crate::storage::recovery::checkpoint::Checkpoint;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
-    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig, UnitDone,
+    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
     ValidatedBufferConfig, WarmSource,
 };
 
@@ -279,8 +279,20 @@ impl Shape {
         roots.ok_or_else(|| "classes: the sequence arena".to_owned())
     }
 
+    #[cfg(test)]
     pub(crate) fn pools(&self) -> Result<ValidatedBufferConfig, String> {
-        self.values().pools().unwrap_or_else(|| {
+        self.pooled(self.values().pools())
+    }
+
+    pub(crate) fn cell_pools(&self) -> Result<ValidatedBufferConfig, String> {
+        self.pooled(self.values().cell_pools())
+    }
+
+    fn pooled(
+        &self,
+        pools: Option<Result<ValidatedBufferConfig, String>>,
+    ) -> Result<ValidatedBufferConfig, String> {
+        pools.unwrap_or_else(|| {
             let source = match self.record {
                 Some(_) => "read_ops, read_ahead",
                 None => "concurrency",
@@ -289,17 +301,30 @@ impl Shape {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn try_arena(
         &self,
         platform: TestPlatform,
     ) -> Result<BufferArena<TestPlatform>, String> {
-        let validated = self.pools()?;
-        BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
-            .map_err(|error| format!("arena: {error:?}"))
+        super::shape::unbudgeted_arena(&self.pools()?, platform)
     }
 
+    pub(crate) fn try_cell_arena(
+        &self,
+        platform: TestPlatform,
+    ) -> Result<BufferArena<TestPlatform>, String> {
+        super::shape::unbudgeted_arena(&self.cell_pools()?, platform)
+    }
+
+    #[cfg(test)]
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
         self.try_arena(platform)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cell_arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
+        self.try_cell_arena(platform)
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
@@ -343,8 +368,10 @@ impl Shape {
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
+        super::binding::joined(&mut volume, values.write_join)?;
         volume.block_roots = self.roots()?;
-        let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
+        const GUARDED: usize = 2;
+        let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
         // A warm load reads windows bounded by both the maintenance buffer size and `checkpoint::READ_LEN`. Attach
         // requires the recovery limits to hold one window's input and output.
@@ -355,8 +382,13 @@ impl Shape {
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);
         if warm {
+            // The plan budgets for `warm_reads` concurrent checkpoint windows and one guard per job above `WINDOWS`.
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
-            recovery.input_bytes = recovery.input_bytes.max(guard);
+            let reads = values.warm_reads() as usize;
+            let guards = GUARDED.saturating_mul(guard);
+            let input = window.saturating_mul(reads).saturating_add(guards);
+            recovery.input_bytes = recovery.input_bytes.max(input);
+            recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
         }
         let config = StorageConfig {
             page_size: 4096,
@@ -422,11 +454,45 @@ pub(crate) trait Attach {
     fn admit(&mut self) -> Result<(), Cut>;
 
     fn observe(&mut self) {}
+
+    /// A warm load's wait calls `turn` before each attempt. The default answer leaves the wait to the rig's patience.
+    fn turn(&mut self) -> Turn {
+        Turn::Patience
+    }
+}
+
+/// `Turn` determines whether a warm wait makes its next attempt. `Over` ends the wait as a spent patience does, and `Cut` ends it and refuses the open with the cut.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Turn {
+    /// `R::PATIENCE` bounds the wait.
+    Patience,
+    /// The caller that answers `Taken` bounds the wait.
+    Taken,
+    Over,
+    Cut(Cut),
 }
 
 impl<F: FnMut() -> Result<(), Cut>> Attach for F {
     fn admit(&mut self) -> Result<(), Cut> {
         self()
+    }
+}
+
+/// `cut` holds the cut that refused the open.
+struct Hooks<'h> {
+    attach: &'h mut dyn Attach,
+    cut: Option<Cut>,
+}
+
+impl Hooks<'_> {
+    fn admit(&mut self) -> Result<(), Refused> {
+        let admitted = self.attach.admit();
+        admitted.map_err(|cut| self.refused("attach", cut))
+    }
+
+    fn refused(&mut self, code: &str, cut: Cut) -> Refused {
+        self.cut = Some(cut);
+        Refused::new(code)
     }
 }
 
@@ -519,6 +585,24 @@ impl OpenRecord {
             "coverage": "harness",
         })
     }
+
+    pub(crate) fn row(&self, peak: Option<u32>) -> serde_json::Value {
+        let mut row = self.json();
+        match (self.open, peak) {
+            (Opened::Warm, None) => {}
+            (Opened::Warm, Some(peak)) => row["warm_reads_peak"] = peak.into(),
+            (Opened::Cold | Opened::Refused, _) => row["warm_reads_peak"] = serde_json::Value::Null,
+        }
+        row
+    }
+}
+
+pub(crate) fn warm_reads_peak<D: crate::storage::Disk>(
+    record: &OpenRecord,
+    tenure: Option<&Tenure<'_, '_, D>>,
+) -> Option<u32> {
+    let warm = tenure.filter(|_| record.open == Opened::Warm)?;
+    super::binding::warm_reads_peak(warm.volume())
 }
 
 /// Each `open` takes fresh `Storages` for its tenure to borrow. It uses `first` for the initial attach and `fallback` so a cold attach after a refused warm load starts with an empty index.
@@ -879,15 +963,28 @@ impl OwnerFile {
     }
 }
 
-fn waited<'a, R: Rig<'a>, T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
+fn waited<'a, R: Rig<'a>, T>(attempt: impl FnMut() -> Option<T>) -> Option<T> {
+    turned::<R, T>(|| Turn::Patience, attempt).unwrap_or(None)
+}
+
+/// `turned` calls `turn` before every attempt, including the first. `Turn::Patience` checks `R::PATIENCE` against elapsed time since entry and all prior attempts, including those authorized by `Turn::Taken`.
+fn turned<'a, R: Rig<'a>, T>(
+    mut turn: impl FnMut() -> Turn,
+    mut attempt: impl FnMut() -> Option<T>,
+) -> Result<Option<T>, Cut> {
     let (started, mut polls) = (Instant::now(), 0);
-    while R::PATIENCE.allows(polls, started.elapsed()) {
+    loop {
+        match turn() {
+            Turn::Taken => {}
+            Turn::Patience if R::PATIENCE.allows(polls, started.elapsed()) => {}
+            Turn::Patience | Turn::Over => return Ok(None),
+            Turn::Cut(cut) => return Err(cut),
+        }
         if let Some(done) = attempt() {
-            return Some(done);
+            return Ok(Some(done));
         }
         polls += 1;
     }
-    None
 }
 
 fn label(outcome: &MetadataOutcome) -> String {
@@ -1040,11 +1137,13 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 }
 
 /// On a refused load, `warm` returns the load's label in the inner `Err` once `shut` succeeds; a failed `shut` is the outer `Refused`.
+/// The wait asks `hooks.attach.turn()` before each attempt. On `Turn::Cut`, `warm` records the cut in `hooks.cut`, calls `shut`, and returns the `warm-wait` refusal in the outer `Err`.
 fn warm<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
     entries: usize,
+    hooks: &mut Hooks<'_>,
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
@@ -1061,7 +1160,8 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             None
         }
     };
-    let opened = waited::<R, _>(|| {
+    let turn = || hooks.attach.turn();
+    let waited = turned::<R, _>(turn, || {
         if let Some(failure) = rig.read_failure() {
             return Some(Replayed::Terminal(failure));
         }
@@ -1077,6 +1177,10 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             None => replayed(rig, &mut volume, &mut out, polled),
         }
     });
+    let opened = match waited {
+        Ok(opened) => opened,
+        Err(cut) => return Err(hooks.refused("warm-wait", cut).behind(shut(rig, volume))),
+    };
     if let Some(failure) = rig.read_failure() {
         return Err(Refused::new(failure).behind(shut(rig, volume)));
     }
@@ -1129,7 +1233,7 @@ pub(super) fn sourced(
         checkpoint: Some(file.captured.named),
         cut: 0,
         ancestry: Ancestry::default(),
-        ..crate::storage::store_tests::record()
+        ..super::binding::planned_record()
     };
     WarmSource::new(&record, layout, authority.session(), &fenced(&[])).ok_or("Unnamed")
 }
@@ -1224,7 +1328,7 @@ pub(super) fn authorize(device: &Path, serial: &str, line: &[u8]) -> Result<(), 
     state::publish(device, &entry(serial), record.as_bytes()).map_err(failed)
 }
 
-/// `open` goes directly to a cold open if the owner file is absent, is noncanonical, or names another serial. For a canonical owner file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves both the owner file and the scope line. If `placed` or `sourced` refuses the scoped file, `open` goes directly to a cold open. If all three checks accept the file, `open` attempts a warm load. If the load is refused and the refused warm volume shuts, `open` attempts a cold open under the next session. Before attaching cold, `open` removes the owner file if present and syncs the directory even if the file was absent.
+/// `open` selects a cold open when the owner file is absent, empty, noncanonical, or names another serial. For a canonical file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. A `placed` or `sourced` refusal selects a cold open. After a warm load yields a refusal code, `open` attempts a cold open under the next session if the warm volume shuts down. In the warm attempt, a refused attach, terminal replay, replay wait ending without a refusal code, or failed volume shutdown preserves the owner file and scope line. Before a cold attach, `open` removes the owner file if present and syncs the directory regardless of file presence.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -1232,13 +1336,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     storages: &'s Storages,
     attach: &mut dyn Attach,
 ) -> (OpenRecord, Option<Tenure<'s, 'a, R::Disk>>) {
-    let mut stopped = None;
-    let mut admit = |attach: &mut dyn Attach| {
-        attach.admit().map_err(|cut| {
-            stopped = Some(cut);
-            Refused::new("attach")
-        })
-    };
+    let mut hooks = Hooks { attach, cut: None };
     let mut record = OpenRecord {
         open: Opened::Refused,
         reason_code: String::new(),
@@ -1296,14 +1394,14 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         let mut drawn = None;
         if let Some(file) = placing {
             let storage = storages.slot(&storages.first, (shape, true))?;
-            admit(attach)?;
+            hooks.admit()?;
             let authority = rig.authority()?;
             note(&mut record, &authority);
             match sourced(layout, file, &authority) {
                 Ok(source) => {
                     let loading = warmed(authority, source);
-                    attach.observe();
-                    match warm(rig, storage, loading, file.captured.entries)? {
+                    hooks.attach.observe();
+                    match warm(rig, storage, loading, file.captured.entries, &mut hooks)? {
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
@@ -1335,7 +1433,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         let authority = match drawn {
             Some(authority) => authority,
             None => {
-                admit(attach)?;
+                hooks.admit()?;
                 let authority = rig.authority()?;
                 note(&mut record, &authority);
                 authority
@@ -1346,8 +1444,13 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             reason: Some(format!("{kind:?}")),
             ..Refused::new("owner-file")
         })?;
-        attach.observe();
-        let volume = cold(rig, storage, authority)?;
+        hooks.attach.observe();
+        // The cold tenure writes its checkpoint under the shape's layout, which its attach binds.
+        let volume = cold(
+            rig,
+            storage,
+            super::binding::cold_authority(authority, layout),
+        )?;
         record.open = Opened::Cold;
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);
@@ -1367,8 +1470,9 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             record.fallback = false;
             record.reason_code = refused.code;
             record.reason = refused.reason;
-            record.unproven = refused.unproven || stopped.as_ref().is_some_and(|cut| cut.unproven);
-            record.cut = stopped;
+            record.unproven =
+                refused.unproven || hooks.cut.as_ref().is_some_and(|cut| cut.unproven);
+            record.cut = hooks.cut;
             (record, None)
         }
     }
@@ -1404,15 +1508,14 @@ pub(super) fn clean_stop_by<'a, R: CellRig<'a>>(
 }
 
 fn later(session: u64) -> Option<Session> {
-    use crate::storage::recovery::session_at;
     let (generation, attempt) = (session >> 32, (session as u32) / 2);
     let last = u64::from(u32::MAX) - 1;
     if (1..=last).contains(&generation) && attempt < crate::failover::records::ATTEMPTS_MAX {
-        return Some(session_at(generation, attempt));
+        return Some(super::binding::session_at(generation, attempt));
     }
     (1..last)
         .contains(&generation)
-        .then(|| session_at(generation + 1, 0))
+        .then(|| super::binding::session_at(generation + 1, 0))
 }
 
 pub(super) fn enveloped<'a, R: CellRig<'a>>(
@@ -1430,7 +1533,7 @@ pub(super) fn enveloped<'a, R: CellRig<'a>>(
     (planned(rig, disk, (shape, layout), file, session).map(Some)).map_err(refused)
 }
 
-fn bound<'a, R: CellRig<'a>>(rig: &R, dir: &Path, (bytes, line): (u64, &str)) -> Result<(), Cut> {
+fn bound<'a, R: CellRig<'a>>(rig: &R, (bytes, line): (u64, &str)) -> Result<String, Cut> {
     let (run, cycle) = rig.scope();
     let scope = OwnerScope {
         run: run.to_owned(),
@@ -1442,8 +1545,7 @@ fn bound<'a, R: CellRig<'a>>(rig: &R, dir: &Path, (bytes, line): (u64, &str)) ->
     if scope.len() > state::SCOPE_LIMIT {
         return Err(Cut::new(format!("owner-scope {} bytes", scope.len())));
     }
-    state::publish(dir, state::SCOPE, scope.as_bytes())
-        .map_err(|error| Cut::new(format!("owner-scope {:?}", error.kind())))
+    Ok(scope)
 }
 
 fn checkpoint<'a, R: CellRig<'a>>(
@@ -1478,7 +1580,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         seal,
         &mut possible,
         (checkpoint, &entries),
-        &EngineBudget::unlimited(),
+        &EngineBudget::new(usize::MAX),
     )
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
     let nonce = crate::entropy::nonce_from(draw)
@@ -1495,13 +1597,21 @@ fn checkpoint<'a, R: CellRig<'a>>(
     // A charge refusal returns before owner-file retirement and checkpoint-unit writes.
     enveloped(rig, &Dry::attached(volume), (shape, layout), &file)?;
     let device = rig.device_dir().map_err(Cut::from)?.to_owned();
+    // If the owner line exceeds `state::OWNER_LIMIT` or the scope line exceeds `state::SCOPE_LIMIT`, the function returns a `Cut` before retiring the owner file or writing checkpoint units.
+    let line = file.line();
+    if line.len() > state::OWNER_LIMIT {
+        return Err(Cut::new(format!("owner-file {} bytes", line.len())));
+    }
+    let scope = bound(rig, (shape.bytes, &line))?;
     retire_owner((&device, rig.serial()), dir).map_err(failed)?;
     let mut out = Vec::with_capacity(EVENTS);
-    for unit in 0..stage.units().len() as u32 {
+    let units = stage.units().len() as u32;
+    let mut unit = 0;
+    while unit < units {
         // A refusal ends the unit writes.
         admit()?;
-        volume
-            .stage_unit_write(&possible, &mut stage, unit)
+        let count = super::binding::checkpoint_run(volume).min(units - unit);
+        super::binding::stage_run(volume, &possible, &mut stage, (unit, count))
             .map_err(|error| Cut::new(format!("checkpoint-unit {error:?}")))?;
         let done = waited::<R, _>(|| {
             if rig.read_failure().is_some() {
@@ -1523,22 +1633,17 @@ fn checkpoint<'a, R: CellRig<'a>>(
             return Err(Cut::new(format!("read-step {failure}")));
         }
         let done = done.transpose()?.flatten();
-        let written = UnitDone::Written {
-            slot: stage.slot(),
-            unit,
-        };
+        let written = super::binding::run_written(stage.slot(), unit, count);
         if done != Some(written) {
             return Err(Cut::new(format!("checkpoint-unit {done:?}")));
         }
+        unit += count;
     }
     (storage.cut_intact((shard, session), counter))
         .map_err(|error| Cut::new(format!("capture {error:?}")))?;
-    let line = file.line();
-    if line.len() > state::OWNER_LIMIT {
-        return Err(Cut::new(format!("owner-file {} bytes", line.len())));
-    }
     authorize(&device, rig.serial(), line.as_bytes())?;
-    bound(rig, dir, (shape.bytes, &line))?;
+    state::publish(dir, state::SCOPE, scope.as_bytes())
+        .map_err(|error| Cut::new(format!("owner-scope {:?}", error.kind())))?;
     state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
     Ok(file)
 }
@@ -1571,6 +1676,7 @@ pub(crate) fn zero_held<'a, R: CellRig<'a>>(
     zero_by(rig, held, shape, state_private, admit)
 }
 
+/// `zero_by` is the one helper of [`zero`] and [`zero_held`]. Ahead of its first gate reading, and so ahead of the owner file's retirement, the driver's start and the first write, it runs [`removal_admitted`] on the state directory as it stands. A refusal there is the one the cleanup behind the writes would return, in that cleanup's words, and it returns with no gate reading and no driver: the owner file, both stores' entries, the markers and the device's bytes stand unchanged. The cleanup behind the writes and the driver's stop, [`remove_store_owned`], runs the same admissions again, since the directory can change meanwhile.
 fn zero_by<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -1591,7 +1697,7 @@ fn zero_by<'a, R: CellRig<'a>>(
     if cap != shape.bytes {
         return Err(Cut::new(format!("capacity {cap}")));
     }
-    store_admitted(dir, crate::soak::STORE_DIR, &mount_root, owner(dir)?)?;
+    removal_admitted(dir, &mount_root, owner(dir)?)?;
     // A refusal returns with the owner file, the soak store and the medium unchanged.
     admit()?;
     retire_owner((&device, rig.serial()), dir)
@@ -1837,15 +1943,18 @@ pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {
 
 type Mounted<'m> = &'m dyn Fn(&File) -> std::io::Result<bool>;
 
+#[cfg(test)]
 pub(crate) fn remove_store(dir: &Path) -> Result<(), Cut> {
     remove_store_with(dir, &mount_root)
 }
 
 /// `remove_kept_store` retires the store at the kept name that [`kept_admitted`] admits, then removes the keep marker.
+#[cfg(test)]
 pub(crate) fn remove_kept_store(dir: &Path) -> Result<(), Cut> {
     remove_kept_store_with(dir, &mount_root)
 }
 
+#[cfg(test)]
 pub(super) fn remove_kept_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let owner = state_owner(dir)?;
     let (_, live, _) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
@@ -1854,6 +1963,7 @@ pub(super) fn remove_kept_store_with(dir: &Path, mounted: Mounted<'_>) -> Result
     unmarked(dir, KEEPING)
 }
 
+#[cfg(test)]
 pub(crate) fn admit_store(dir: &Path) -> Result<(), Cut> {
     let owner = state_owner(dir)?;
     store_admitted(dir, crate::soak::STORE_DIR, &mount_root, owner).map(drop)
@@ -1904,6 +2014,7 @@ fn private_to(meta: &std::fs::Metadata, user: u32) -> Result<(), Cut> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     remove_store_owned(dir, mounted, state_owner(dir)?)
 }
@@ -1968,19 +2079,34 @@ fn staging_admitted(dir: &Path, name: &str, what: &str) -> Result<(), Cut> {
     }
 }
 
-pub(super) fn remove_store_owned(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
+/// `removal_admitted` runs the admissions of the live store's removal on the state directory as it stands and changes no entry: [`store_admitted`] at the kept name, then at the live name, and [`other_unmarked`] over the two. It returns the live name's admission and the kept store. [`remove_store_owned`] runs it ahead of its first change, and [`zero_by`] ahead of its first gate reading, so a zeroing refuses, with the owner file, both stores, the markers and the device unchanged, what these admissions of the cleanup behind its writes would refuse. A kept store that no keep marker names passes, as it passes that cleanup. Behind these admissions the cleanup can still fail at a step of its own, such as an entry that cannot be unlinked or renamed; in a zeroing that failure comes behind the owner file's retirement and the device's writes, which it does not undo.
+fn removal_admitted(
+    dir: &Path,
+    mounted: Mounted<'_>,
+    owner: u32,
+) -> Result<(Admitted, Option<Store>), Cut> {
     let (_, kept, _) = store_admitted(dir, KEPT, mounted, owner)?;
     let found = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
+    other_unmarked(dir, crate::soak::STORE_DIR, &found, kept.as_ref())?;
+    Ok((found, kept))
+}
+
+/// `remove_store_owned` retires the live store behind [`removal_admitted`]. [`retired`] holds the marker's check for its callers that retire the kept store, so a removal that reaches [`retired`] runs [`other_unmarked`] twice.
+pub(super) fn remove_store_owned(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
+    let (found, kept) = removal_admitted(dir, mounted, owner)?;
     retired(dir, crate::soak::STORE_DIR, found, kept.as_ref(), mounted)
 }
 
-/// The live and kept stores share one retirement marker. When `staged` is `None`, `live` is `Some`, and the marker matches the `line` of `other`, the store the caller admitted at the other name, `retired` returns `Err(Cut)` before changing any entry. Publishing the marker for `name` would overwrite the other store's retirement record.
-fn retired(
+/// The live and kept stores share one retirement marker. Where the admission `found` of the store at `name` holds no staged store and a live one, and the marker matches the `line` of `other`, the store the caller admitted at the other name, `other_unmarked` returns `Err(Cut)` and changes no entry. Publishing the marker for `name` would overwrite the other store's retirement record.
+///
+/// # Errors
+///
+/// That refusal, and the error of [`retirement`] for a marker that does not read.
+fn other_unmarked(
     dir: &Path,
     name: &str,
-    (staged, live, marker): Admitted,
+    (staged, live, _): &Admitted,
     other: Option<&Store>,
-    mounted: Mounted<'_>,
 ) -> Result<(), Cut> {
     let refused = match name == crate::soak::STORE_DIR {
         true => {
@@ -1990,11 +2116,24 @@ fn retired(
             "the retirement marker names the soak-store, and the kept soak-store stands until that removal ends"
         }
     };
-    if let (None, Some(_), Some(other)) = (&staged, &live, other)
+    if let (None, Some(_), Some(other)) = (staged, live, other)
         && retirement(dir)?.as_deref() == Some(other.line.as_str())
     {
         return Err(Cut::new(refused));
     }
+    Ok(())
+}
+
+/// `retired` ends the staged retirement of the admission it is handed and retires the live store of that admission at `name`. The live and the kept store share the staging name and the marker, so the staged retirement it ends can be one that a removal at the other name began. It returns the refusal of [`other_unmarked`] before changing any entry.
+fn retired(
+    dir: &Path,
+    name: &str,
+    found: Admitted,
+    other: Option<&Store>,
+    mounted: Mounted<'_>,
+) -> Result<(), Cut> {
+    other_unmarked(dir, name, &found, other)?;
+    let (staged, live, marker) = found;
     resumed(dir, staged, marker, mounted)?;
     match live {
         Some(live) => {
@@ -2156,10 +2295,12 @@ fn present(path: &Path) -> Result<bool, Cut> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn keep_store(dir: &Path) -> Result<(), Cut> {
     keep_store_with(dir, &mount_root)
 }
 
+#[cfg(test)]
 pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
@@ -2229,6 +2370,7 @@ pub(crate) fn redrawn<T>(
 }
 
 /// `condemned` is a read-only check. It returns `Ok(true)` when the retirement marker in `dir` holds the identity of the directory at the live store's name: a removal that published its marker and ended ahead of the store's rename leaves that state. Before creating a store, admission calls [`condemned_at_draw`], which also removes a marker that names no directory.
+#[cfg(test)]
 pub(super) fn condemned(dir: &Path) -> Result<bool, Cut> {
     retirement_names(dir, crate::soak::STORE_DIR, &mount_root)
 }
@@ -2392,6 +2534,7 @@ pub(crate) fn store_absent(dir: &Path) -> Result<bool, Cut> {
     present(&dir.join(crate::soak::STORE_DIR)).map(|standing| !standing)
 }
 
+#[cfg(test)]
 pub(crate) fn settle_store(dir: &Path, aside_now: bool) -> Result<(), Cut> {
     match aside_now && present(&dir.join(KEPT))? {
         true => remove_kept_store(dir),

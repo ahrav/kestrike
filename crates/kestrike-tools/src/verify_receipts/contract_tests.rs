@@ -14,8 +14,10 @@ use super::contract::{
 use super::register::Files;
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
+use super::test_support::{BUFFER_NO_ROOM, ROOM, no_room, padded, wide};
 use crate::environ::{Environ, get, set};
 use crate::fixtures::tests::script;
+use crate::heap::{limited, refusals};
 use crate::json::{self, Object, Text, Value};
 use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::{commit, environ, git, repository, starts};
@@ -687,8 +689,15 @@ fn the_base_is_read_from_the_checkout_s_own_repository() {
     }
 }
 
+/// The base is read by its stored objects, whatever the caller's replacement references say: a
+/// `refs/replace` entry of the caller's repository stands in for no commit of the base. The
+/// base's catalog and register are read as the repository stores them, and the history that
+/// `HEAD` shares with a base is the stored one, whatever the caller's environment holds under
+/// the variable that turns replacement off. Read through the entry, the base would hold the
+/// stand-in's invariant and row, and a commit behind the base would share no history with
+/// `HEAD`.
 #[test]
-fn the_base_is_read_with_the_caller_s_replace_refs() {
+fn the_base_is_read_as_the_repository_stores_it_whatever_replace_ref_it_holds() {
     let scratch = repository(
         "contract-replace",
         &[(CATALOG, catalog(&[("a", "one")]).as_bytes())],
@@ -704,27 +713,123 @@ fn the_base_is_read_with_the_caller_s_replace_refs() {
     let stand_in = commit(top, "stand-in");
     git(top, &["checkout", "--quiet", "--detach", &head]);
     git(top, &["replace", &base, &stand_in]);
-    let assert_base = |environ: &Environ, invariant: &str, rows: &[&str]| {
-        let read = base_contract(top, OsStr::new(&base), environ).unwrap();
-        assert_eq!(read.commit, Text::from(base.as_str()));
+    let replaced = git(top, &["show", "--no-patch", "--format=%s", &base]).stdout;
+    let read_through = replaced.trim_ascii() == b"stand-in";
+    assert!(read_through, "the repository reads the entry");
+    for value in [None, Some("1"), Some("0")] {
+        let mut environ = environ();
+        if let Some(value) = value {
+            set(&mut environ, "GIT_NO_REPLACE_OBJECTS", value.into());
+        }
+        let read = base_contract(top, OsStr::new(&base), &environ).unwrap();
+        assert_eq!(read.commit, Text::from(base.as_str()), "{value:?}");
         assert_eq!(
             read.invariants.get(&Text::from("a")),
-            Some(&Value::String(invariant.into()))
+            Some(&Value::String("one".into())),
+            "{value:?}"
         );
-        let rows: HashSet<Text> = rows.iter().map(|row| Text::from(*row)).collect();
-        assert_eq!(read.rows, rows);
-    };
-    let mut unreplaced = environ();
-    set(&mut unreplaced, "GIT_NO_REPLACE_OBJECTS", "1".into());
-    assert_base(&environ(), "replacement", &["row"]);
-    assert_base(&unreplaced, "one", &[]);
-    // The stand-in is a root commit, so with replace refs the ancestry of `HEAD` ends at `base`.
-    assert_eq!(
-        crash(base_contract(top, OsStr::new(&root), &environ())),
-        format!("Crash: --base '{root}' shares no history with HEAD")
+        assert_eq!(read.rows, HashSet::new(), "{value:?}");
+        // Through the entry the ancestry of `HEAD` would end at the stand-in, a root commit.
+        let read = base_contract(top, OsStr::new(&root), &environ).unwrap();
+        assert_eq!(read.commit, Text::from(root.as_str()), "{value:?}");
+    }
+}
+
+/// The history that `HEAD` shares with a base is the one that the commits store, whatever graft
+/// file the caller's repository holds or the caller's environment names. The graft gives the
+/// head the root as its parent in the place of the base, so a Git that reads the file takes
+/// the root as the merge base, and the base's catalog, with the invariant the head changed,
+/// would be compared with nothing.
+#[test]
+fn the_merge_base_follows_each_commit_s_stored_parents_whatever_graft_file_the_caller_holds() {
+    let scratch = repository(
+        "contract-graft",
+        &[(CATALOG, catalog(&[("a", "one")]).as_bytes())],
     );
-    let read = base_contract(top, OsStr::new(&root), &unreplaced).unwrap();
-    assert_eq!(read.commit, Text::from(root.as_str()));
+    let top = &scratch.0;
+    let root = commit(top, "root");
+    write(top, CATALOG, &catalog(&[("a", "two")]));
+    let base = commit(top, "base");
+    let head = commit(top, "head");
+    let graft = format!("{head} {root}\n");
+    let parent_of_head = |environ: &Environ| {
+        let asked = ["rev-parse", "--verify", "--quiet", "HEAD^"];
+        let printed = super::contract::git_read(top, environ, &asked.map(OsStr::new));
+        String::from_utf8(printed.unwrap().unwrap()).unwrap()
+    };
+    // The file of the repository's own, and a file that the caller's environment names.
+    let named = top.join("grafts-of-the-caller");
+    let mut pointed = environ();
+    set(&mut pointed, "GIT_GRAFT_FILE", named.clone().into());
+    for (file, environ) in [(top.join(".git/info/grafts"), environ()), (named, pointed)] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, &graft).unwrap();
+        let mut given = vec!["-C", top.to_str().unwrap()];
+        given.extend(["rev-parse", "--verify", "--quiet", "HEAD^"]);
+        let read_through = starts_git(&environ, &given);
+        assert_eq!(read_through.trim(), root, "the repository reads the file");
+        assert_eq!(parent_of_head(&environ).trim(), base, "{}", file.display());
+        let read = base_contract(top, OsStr::new(&base), &environ).unwrap();
+        assert_eq!(read.commit, Text::from(base.as_str()), "{}", file.display());
+        assert_eq!(
+            read.invariants.get(&Text::from("a")),
+            Some(&Value::String("two".into())),
+            "{}",
+            file.display()
+        );
+        fs::remove_file(&file).unwrap();
+    }
+}
+
+/// A Git child of the shared start writes no trace to a target that the caller's Git
+/// configuration names: with no variable of the second tracing in the environment, and with
+/// one that is set and empty, under which Git keeps the configuration's target, the child
+/// leaves no file there. A target that the caller's environment names stays the caller's: the
+/// child writes its events to that file. A Git started outside the shared start writes the
+/// configured target's file, so the configuration is one that Git reads.
+#[test]
+fn a_trace_target_of_the_caller_s_configuration_writes_no_trace_of_a_git_child() {
+    let scratch = repository("contract-trace", &[(CATALOG, catalog(&[]).as_bytes())]);
+    let top = &scratch.0;
+    commit(top, "root");
+    let (configured, named) = (top.join("configured.json"), top.join("named.json"));
+    let global = top.join("global-configuration");
+    let target = format!("[trace2]\n\teventTarget = {}\n", configured.display());
+    fs::write(&global, target).unwrap();
+    let mut plain = environ();
+    set(&mut plain, "GIT_CONFIG_GLOBAL", global.into());
+    let asked = ["rev-parse", "--verify", "--quiet", "HEAD"];
+    let mut given = vec!["-C", top.to_str().unwrap()];
+    given.extend(asked);
+    starts_git(&plain, &given);
+    assert!(configured.is_file(), "Git reads the configured target");
+    fs::remove_file(&configured).unwrap();
+    let mut empty = plain.clone();
+    set(&mut empty, "GIT_TRACE2_EVENT", "".into());
+    for (environ, case) in [(&plain, "no variable"), (&empty, "an empty variable")] {
+        let read = super::contract::git_read(top, environ, &asked.map(OsStr::new));
+        assert!(read.unwrap().is_some(), "{case}");
+        assert!(!configured.exists(), "{case}");
+    }
+    let mut pointed = plain.clone();
+    set(&mut pointed, "GIT_TRACE2_EVENT", named.clone().into());
+    let read = super::contract::git_read(top, &pointed, &asked.map(OsStr::new));
+    assert!(read.unwrap().is_some());
+    assert!(
+        named.is_file(),
+        "a target of the caller's environment is the caller's"
+    );
+    assert!(!configured.exists());
+}
+
+/// `starts_git` is the standard output of `git <words>` in `environ` as Git itself runs,
+/// outside the verifier's shared start.
+fn starts_git(environ: &Environ, words: &[&str]) -> String {
+    let mut git = std::process::Command::new("git");
+    git.args(words).env_clear();
+    git.envs(environ.iter().map(|(name, value)| (name, value)));
+    let ran = git.output().expect("git starts");
+    String::from_utf8(ran.stdout).expect("git prints UTF-8")
 }
 
 /// `base_contract` rejects symlinks at `INVENTORY` or `CATALOG` even when their target text is
@@ -962,4 +1067,96 @@ fn a_failed_read_of_the_base_s_inventory_is_a_crash_where_an_absent_inventory_re
     );
     assert!(starts(&log).contains(&format!("cat-file blob {inventory}")));
     assert_eq!(read(&absent, &failing).unwrap().invariants.len(), 1);
+}
+
+/// A valid catalog of the base whose parse finds no room is a crash that names the file, the
+/// base's commit and the reservation: under the thread's limit the reader is refused the one
+/// reservation of the catalog's wide array, and with the limit lifted the same base is read.
+/// The control is a base catalog that is no JSON ahead of its wide array, which is the crash
+/// of its own fault under the limit, on no refused request, and without it. The base's crash
+/// names the file, the commit and the parser's reservation, so that part rejects a split form
+/// that words a refused reservation as a file that is no document, or that leaves the
+/// reservation out of its sentence. The command passes
+/// the register's fault on as well: a valid row of the working tree whose parse finds no room
+/// ends the comparison as the crash of that entry, where the command's sink drops a refusal,
+/// and with the limit lifted the same tree is compared and refused for nothing.
+#[test]
+fn a_base_catalog_or_a_register_row_whose_parse_finds_no_room_is_a_crash_of_the_command() {
+    let widened = |first: &str| {
+        format!(
+            r#"{{"records": [{}], "samples": {}}}"#,
+            record("kept", "one"),
+            wide(first, "0")
+        )
+    };
+    let scratch = repository("contract-no-room", &[(CATALOG, widened("0").as_bytes())]);
+    let top = &scratch.0;
+    let held = commit(top, "held");
+    write(top, CATALOG, &widened("NaN"));
+    let no_json = commit(top, "no json");
+    let read = |base: &str| {
+        let base = base_contract(top, OsStr::new(base), &environ());
+        base.map(|base| base.invariants.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let fault = format!(
+        "Crash: unreadable {CATALOG} at {held}: {}",
+        no_room(&widened("0"))
+    );
+    assert_eq!(refusals(|| limited(ROOM, || read(&held))), (Err(fault), 1));
+    assert_eq!(read(&held), Ok(1));
+    let blamed = Err(format!(
+        "Crash: unreadable {CATALOG} at {no_json}: holds NaN, which is no JSON value"
+    ));
+    let under = refusals(|| limited(ROOM, || read(&no_json)));
+    assert_eq!(under, (blamed.clone(), 0));
+    assert_eq!(read(&no_json), blamed);
+
+    let narrow = catalog(&[("kept", "one")]);
+    write(top, CATALOG, &narrow);
+    let base = commit(top, "narrow");
+    let row = format!(
+        r#"{{"id": "wide", "kind": "contract-change", "changed": "kept", "samples": {}}}"#,
+        wide("0", "0")
+    );
+    write(top, "verification/intake/wide.json", &row);
+    let head = json::parse(&narrow).unwrap();
+    let compare = || {
+        let compared = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]);
+        compared
+            .map(|compared| compared.refusals.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let fault = format!(
+        "Crash: unreadable register entry wide.json: {}",
+        no_room(&row)
+    );
+    assert_eq!(refusals(|| limited(ROOM, compare)), (Err(fault), 1));
+    assert_eq!(compare(), Ok(0));
+}
+
+/// The comparison passes on the fault of a register row that the read buffer finds no room
+/// for, also where no invariant changed, so that no row is asked for: the row is valid and
+/// stands padded to twice the thread's limit, and the buffer is refused the one reservation
+/// past that limit. The command's sink drops a refusal, so a scan that words the refused
+/// reservation as the row's own fault ends this comparison with no refusal and no fault. With
+/// the limit lifted the same tree is compared and refused for nothing.
+#[test]
+fn a_register_row_the_read_buffer_finds_no_room_for_is_a_crash_where_no_invariant_changed() {
+    let narrow = catalog(&[("kept", "one")]);
+    let scratch = repository("contract-buffer-no-room", &[(CATALOG, narrow.as_bytes())]);
+    let top = &scratch.0;
+    let base = commit(top, "narrow");
+    let row = padded(r#"{"id": "wide", "kind": "contract-change", "changed": "kept"}"#);
+    write(top, "verification/intake/wide.json", &row);
+    let head = json::parse(&narrow).unwrap();
+    let compare = || {
+        let compared = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]);
+        compared
+            .map(|compared| compared.refusals.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let fault = format!("Crash: unreadable register entry wide.json: {BUFFER_NO_ROOM}");
+    assert_eq!(refusals(|| limited(ROOM, compare)), (Err(fault), 1));
+    assert_eq!(compare(), Ok(0));
 }

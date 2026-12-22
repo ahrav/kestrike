@@ -958,6 +958,10 @@ fn only_the_state_module_of_the_cell_names_write_kept_or_write_bytes() {
     }
 }
 
+fn outside_the_start_form(path: &str) -> bool {
+    matches!(path, "binding.rs" | "owner_tests/reach.rs") || path.starts_with("binding/")
+}
+
 #[test]
 fn only_the_binding_files_and_the_head_form_s_bodies_name_an_item_of_the_bind_module() {
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -966,12 +970,7 @@ fn only_the_binding_files_and_the_head_form_s_bodies_name_an_item_of_the_bind_mo
     crate::oracle::guard_tests::sources(&cell, &cell, &mut sources);
     let needles = [concat!("crate::", "bind::"), concat!("crate::", "bind;")];
     let names = |text: &str| needles.iter().any(|needle| text.contains(needle));
-    let head_only = |path: &str| {
-        matches!(
-            path,
-            "binding.rs" | "binding_start.rs" | "owner_tests/reach.rs"
-        ) || path.starts_with("binding/")
-    };
+    let head_only = |path: &str| path == "binding_start.rs" || outside_the_start_form(path);
     let naming: Vec<&str> = (sources.iter())
         .filter(|(path, text)| !head_only(path) && names(text))
         .map(|(path, _)| path.as_str())
@@ -989,6 +988,65 @@ fn only_the_binding_files_and_the_head_form_s_bodies_name_an_item_of_the_bind_mo
         held.contains(&"binding.rs"),
         "the scan finds the name where it stands: {held:?}"
     );
+}
+
+/// An empty entry marks a match of the scratch module's path that lacks a direct item name.
+fn scratch_items(text: &str) -> Vec<&str> {
+    let module = concat!("crate::", "scratch");
+    let named = |(at, _): (usize, &str)| {
+        let item = text[at + module.len()..].strip_prefix("::").unwrap_or("");
+        let word = |c: char| c == '_' || c.is_ascii_alphanumeric();
+        &item[..item.find(|c| !word(c)).unwrap_or(item.len())]
+    };
+    text.match_indices(module).map(named).collect()
+}
+
+/// The start commit's scratch module supplies `own_dir` as its only item available to cell files.
+#[test]
+fn a_file_the_start_form_compiles_names_own_dir_alone_of_the_scratch_module() {
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut sources = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut sources);
+    let compiled = || (sources.iter()).filter(|(path, _)| !outside_the_start_form(path));
+    let named: Vec<(&str, &str)> = compiled()
+        .flat_map(|(path, text)| {
+            let items = scratch_items(text).into_iter();
+            items.map(move |item| (path.as_str(), item))
+        })
+        .collect();
+    let lacked: Vec<&(&str, &str)> = (named.iter())
+        .filter(|(_, item)| *item != "own_dir")
+        .collect();
+    assert_eq!(
+        lacked,
+        Vec::<&(&str, &str)>::new(),
+        "a file the start form compiles names an item the start commit's scratch module lacks"
+    );
+    assert!(
+        named.contains(&("device_tests.rs", "own_dir")),
+        "the scan finds the name where it stands: {named:?}"
+    );
+    let module = concat!("crate::", "scratch");
+    for (text, items) in [
+        (
+            format!("let dir = {module}::own_dir(base, \"cell\", 0o700);"),
+            vec!["own_dir"],
+        ),
+        (
+            format!("let base = {module}::select(temp, home, owner);"),
+            vec!["select"],
+        ),
+        (format!("use {module}::{{own_dir, select}};"), vec![""]),
+        (format!("use {module};"), vec![""]),
+        (format!("{module}_tests::base()"), vec![""]),
+        (
+            format!("{module}::own_dir(a); {module}::temp_base(b)"),
+            vec!["own_dir", "temp_base"],
+        ),
+    ] {
+        assert_eq!(scratch_items(&text), items, "{text}");
+    }
 }
 
 #[test]
@@ -1020,6 +1078,41 @@ fn a_removal_whose_directory_sync_reports_not_found_returns_that_error_with_no_s
         super::owner_tests::scripted(vec![], Box::new(|_| {}), || remove(dir, "record"));
     assert_eq!(absent.map_err(|error| error.kind()), Ok(()));
     assert_eq!(reached.len(), 3, "{reached:?}");
+
+    let other = Scratch::new();
+    for (synced, kind) in [(dir, Err(Some(libc::EIO))), (other.path(), Ok(()))] {
+        publish(dir, "record", b"one\n").unwrap();
+        let failed = (RecordStep::DirectorySync, super::binding::eio_on(synced));
+        let (removed, reached) =
+            super::owner_tests::scripted(vec![failed], Box::new(|_| {}), || remove(dir, "record"));
+        let sync = "the removal syncs the directory that held the record";
+        assert_eq!(
+            removed.map_err(|error| error.raw_os_error()),
+            kind,
+            "{sync}"
+        );
+        assert_eq!(reached.len(), 3, "{reached:?}");
+        assert!(!dir.join("record").exists());
+        assert!(other.path().read_dir().unwrap().next().is_none());
+    }
+
+    publish(dir, "record", b"one\n").unwrap();
+    let unopened = (RecordStep::DirectoryOpen, Scripted::Errno(libc::ENOENT));
+    let (removed, reached) =
+        super::owner_tests::scripted(vec![unopened], Box::new(|_| {}), || remove(dir, "record"));
+    assert_eq!(
+        removed.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound),
+        "a directory open that reports NotFound"
+    );
+    assert_eq!(
+        reached,
+        [
+            (RecordStep::Unlink, None),
+            (RecordStep::DirectoryOpen, Some(unopened.1)),
+        ]
+    );
+    assert!(!dir.join("record").exists());
 }
 
 #[test]

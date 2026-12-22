@@ -140,7 +140,12 @@ fn checked_under(root: &Path) -> i32 {
     match host.check_unused("nvme1n1").map(drop) {
         Err(IdentityError::Unverifiable("configfs")) => PIN_REFUSED,
         Err(IdentityError::Unverifiable("targets")) => LISTING_READ,
-        Err(IdentityError::Unverifiable("processes")) => WALK_REACHED,
+        // Each label of a refused reading of the processes.
+        Err(IdentityError::Unverifiable(label))
+            if label.starts_with("processes-") || label.starts_with("rings-") =>
+        {
+            WALK_REACHED
+        }
         _ => ANSWERED,
     }
 }
@@ -943,7 +948,7 @@ fn a_cover_of_a_judged_listing_in_the_second_table_alone_refuses_with_its_label(
         ("/sys/class/rnbd-server", "rnbd"),
         ("/sys/bus/xen-backend", "xen-backends"),
         ("/proc/kallsyms", "layouts"),
-        ("/proc/1234", "processes"),
+        ("/proc/1234", "processes-covered"),
     ];
     for (cover, label) in rows {
         let covered = format!("{TABLE}tmpfs {cover} tmpfs rw 0 0\n");

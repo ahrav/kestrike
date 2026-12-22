@@ -2,8 +2,8 @@
 
 use super::owner::{Marks, Tenure};
 use crate::index::ShardIndex;
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
     BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, Grant, InvalidateError,
@@ -22,6 +22,7 @@ pub(crate) enum Op {
     Invalidate,
 }
 
+/// `Mismatched` ends a get whose read handed off a chunk that differs from the pattern or more bytes than its class holds, or completed with another key, version, split or length. `Error` ends any other operation that did not complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Hit,
@@ -29,6 +30,7 @@ pub(crate) enum Outcome {
     Acked,
     Refused,
     Error,
+    Mismatched,
 }
 
 impl Op {
@@ -49,6 +51,7 @@ impl Outcome {
             Self::Acked => "acked",
             Self::Refused => "refused",
             Self::Error => "error",
+            Self::Mismatched => "mismatched",
         }
     }
 }
@@ -68,6 +71,13 @@ impl Drained {
         };
         *counted = counted.saturating_add(1);
     }
+}
+
+/// `Written` counts payload write commands the volume submitted and members those commands carried.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub(crate) commands: u64,
+    pub(crate) members: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,12 +115,18 @@ pub(crate) trait Ops {
 
     fn poll(&mut self) {}
 
+    /// The timed loop calls `found` between `poll` and `settle` and counts the turn as busy where `found` returns `true`.
+    fn found(&self) -> bool {
+        false
+    }
+
     fn failed(&self) -> Option<String> {
         None
     }
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>);
 
+    #[cfg(test)]
     fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.poll();
         self.settle(ended);
@@ -125,6 +141,7 @@ pub(crate) fn key_bytes(key: u64) -> [u8; 32] {
 }
 
 /// The pattern's bytes: a function of the seed, the key, the version and the length alone, drawn from SplitMix64.
+#[cfg(test)]
 pub(crate) fn content(seed: u64, key: u64, version: u64, len: usize) -> Vec<u8> {
     let bytes = Vec::with_capacity(len.next_multiple_of(8));
     filled(bytes, Pattern::new(seed, key, version), len)
@@ -147,6 +164,7 @@ fn filled(mut bytes: Vec<u8>, pattern: Pattern, len: usize) -> Vec<u8> {
 
 pub(crate) struct Pattern {
     stream: SplitMix64,
+    /// `word[used..]` holds the unread pattern bytes of a word already drawn from `stream`. At `used == 8`, `stream` supplies the next word.
     word: [u8; 8],
     used: usize,
 }
@@ -162,18 +180,23 @@ impl Pattern {
         }
     }
 
-    pub(crate) fn matches(&mut self, mut bytes: &[u8]) -> bool {
-        let mut equal = true;
-        while !bytes.is_empty() {
-            if self.used == self.word.len() {
-                self.word = self.stream.next_u64().to_le_bytes();
-                self.used = 0;
-            }
-            let take = (self.word.len() - self.used).min(bytes.len());
-            let (head, rest) = bytes.split_at(take);
-            equal &= head == &self.word[self.used..self.used + take];
-            self.used += take;
-            bytes = rest;
+    /// `matches` compares `bytes` with the pattern's next bytes without allocating and consumes exactly `bytes.len()` pattern bytes even on a mismatch. For any split, the whole object's result equals the logical AND of the successive pieces' results.
+    pub(crate) fn matches(&mut self, bytes: &[u8]) -> bool {
+        let take = (self.word.len() - self.used).min(bytes.len());
+        let (head, rest) = bytes.split_at(take);
+        let mut equal = head == &self.word[self.used..self.used + take];
+        self.used += take;
+        debug_assert!(rest.is_empty() || self.used == self.word.len());
+        let (words, tail) = rest.as_chunks::<8>();
+        let mut different = 0;
+        for word in words {
+            different |= u64::from_le_bytes(*word) ^ self.stream.next_u64();
+        }
+        equal &= different == 0;
+        if !tail.is_empty() {
+            self.word = self.stream.next_u64().to_le_bytes();
+            self.used = tail.len();
+            equal &= tail == &self.word[..self.used];
         }
         equal
     }
@@ -254,7 +277,7 @@ impl Reading {
     }
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. A `Done` of any status behind a chunk that differs from the pattern, or behind more bytes than the requested class holds, reads `Mismatched`, as does a `Done { Complete }` with another key, version, split or length. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -268,6 +291,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     /// `draining` holds the id, the read and the judged outcome of each get whose `Done` arrived while `Volume::read_drained` returned false for its read. `deliver` moves a get from `draining` to `ended` when `Volume::read_drained` returns true for its read.
     draining: Vec<(u64, ReadOp, Outcome)>,
     drained: Drained,
+    begun: Written,
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
     departed: bool,
@@ -304,6 +328,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         classes.iter().all(fits).then_some(())?;
         let reader = storage.register().ok()?;
         let (volume, marks) = tenure.parts();
+        let (commands, members) = super::binding::payload_written(&volume.report());
+        let begun = Written { commands, members };
         Some(Self {
             rig,
             storage,
@@ -316,6 +342,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             reads: Vec::new(),
             draining: Vec::new(),
             drained: Drained::default(),
+            begun,
             settling: Vec::new(),
             events: Vec::with_capacity(16),
             departed: true,
@@ -361,6 +388,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     pub(crate) fn drained(&self) -> Drained {
         self.drained
+    }
+
+    pub(crate) fn written(&self) -> Written {
+        let (commands, members) = super::binding::payload_written(&self.volume.report());
+        Written {
+            commands: commands.saturating_sub(self.begun.commands),
+            members: members.saturating_sub(self.begun.members),
+        }
     }
 
     fn retire(&mut self) -> bool {
@@ -486,6 +521,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
+    /// `advance` stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let mut at = 0;
         while at < self.fills.len() {
@@ -496,7 +532,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             }
             let Filling {
                 id, fill, bytes, ..
-            } = self.fills.swap_remove(at);
+            } = self.fills.remove(at);
             self.staged -= bytes.len();
             drop(bytes);
             self.departed = true;
@@ -599,25 +635,29 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
+/// `judge` returns `Mismatched` for a chunk mismatch or a byte count above `metadata + body`, even on a failed read. When `reading.pattern` is `Some`, a `Hit` also requires its version to match `identity.version`.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
+    let Class { metadata, body } = reading.class;
+    if !reading.matched || reading.seen > metadata + body {
+        return Outcome::Mismatched;
+    }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
         return Outcome::Error;
     };
     let identity = info.identity();
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
-    let Class { metadata, body } = reading.class;
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
-    let whole = reading.matched && split && reading.seen == metadata + body;
+    let whole = split && reading.seen == metadata + body;
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {
-        Outcome::Error
+        Outcome::Mismatched
     }
 }
 
 fn journaled(storage: &Storage<TestPlatform>) -> Option<bool> {
-    let capture = storage.pool().capture_membership_lock().ok()?;
+    let capture = super::binding::membership(storage).ok()?;
     Some(capture.suffix.is_open())
 }
 
@@ -687,6 +727,10 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
 
     fn poll(&mut self) {
         self.rig.step(self.volume, &mut self.events);
+    }
+
+    fn found(&self) -> bool {
+        !self.events.is_empty()
     }
 
     fn failed(&self) -> Option<String> {

@@ -5,10 +5,15 @@
 //! SELF-READABLE: every [`FormatSet`] reads each version it writes, family by family, so [`compatible`] admits a
 //! build beside itself. [`FormatSet::new`] refuses a row that writes outside its own reads, and each row of
 //! [`FormatSet::current`] reads at least the range it writes.
+//!
+//! FLEET-READ: each [`Family`] is a format that one build of the fleet, a host's processes or the zone's reconciler,
+//! reads from another build: a record in the store, a structure on a cache volume or on the host, or a message
+//! between two builds. The reconciler seals one status record per pass for operators and an external alarm
+//! evaluator. The status record is operator telemetry (`report::status`).
 
 use crate::failover::{assignment, detect, loss, planned, record, records, report, standbys};
 
-/// One persisted or exchanged format.
+/// One persisted or exchanged format that a build of the fleet reads from another build (FLEET-READ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Family {
     /// The shard record in the store.
@@ -29,6 +34,8 @@ pub enum Family {
     RecordHeader,
     /// A recovery metadata block on a cache volume.
     RecoveryBlock,
+    /// A checkpoint unit of a slot on a cache volume.
+    CheckpointUnit,
     /// The store client's watermark log on the host.
     Watermark,
     /// The signed attachment assignment.
@@ -43,8 +50,6 @@ pub enum Family {
     Link,
     /// The sealed host report.
     Report,
-    /// The reconciler's sealed status record.
-    Status,
     /// The sealed planned request the deploy phase sends an owner host.
     Request,
     /// The detector's heartbeat between hosts.
@@ -55,6 +60,16 @@ pub enum Family {
     /// from its floor up, so a later era is compatible and a raised floor is a format change.
     AttachmentEra,
 }
+
+const CHECKPOINT_READS: (u32, u32) = (
+    crate::storage::CHECKPOINT_LEAST_READ_FORM,
+    crate::storage::CHECKPOINT_READ_FORM,
+);
+const CHECKPOINT_WRITES: u32 = crate::storage::CHECKPOINT_WRITTEN_FORM;
+const _: () = assert!(
+    crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
+    "a build that writes checkpoint form 1 declares a family version above the reads of a build that loads it within the row charge"
+);
 
 impl Family {
     pub const COUNT: usize = 21;
@@ -70,6 +85,7 @@ impl Family {
         Self::Activation,
         Self::RecordHeader,
         Self::RecoveryBlock,
+        Self::CheckpointUnit,
         Self::Watermark,
         Self::Assignment,
         Self::Frame,
@@ -77,7 +93,6 @@ impl Family {
         Self::Mappings,
         Self::Link,
         Self::Report,
-        Self::Status,
         Self::Request,
         Self::Heartbeat,
         Self::Probe,
@@ -99,6 +114,7 @@ impl Family {
             activation,
             record_header,
             recovery_block,
+            checkpoint_unit,
             watermark,
             assignment,
             frame,
@@ -106,7 +122,6 @@ impl Family {
             mappings,
             link,
             report,
-            status,
             request,
             heartbeat,
             probe,
@@ -122,6 +137,7 @@ impl Family {
             Self::Activation => activation,
             Self::RecordHeader => record_header,
             Self::RecoveryBlock => recovery_block,
+            Self::CheckpointUnit => checkpoint_unit,
             Self::Watermark => watermark,
             Self::Assignment => assignment,
             Self::Frame => frame,
@@ -129,7 +145,6 @@ impl Family {
             Self::Mappings => mappings,
             Self::Link => link,
             Self::Report => report,
-            Self::Status => status,
             Self::Request => request,
             Self::Heartbeat => heartbeat,
             Self::Probe => probe,
@@ -212,7 +227,10 @@ impl FormatSet {
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
     /// length check, whichever builds a later comparison holds. Every row passes the rule of [`FormatSet::new`]:
-    /// Each family reads every version it writes. The recovery block also reads a version above its write range.
+    /// Each family reads every version it writes. The recovery block and the checkpoint unit also read a version above
+    /// their write ranges, and so does the watermark log: this build writes format 2 and reads formats 2 to 3, so
+    /// [`compatible`] admits it beside a build that reads and writes format 2 alone and beside one that reads both and
+    /// writes format 3.
     ///
     /// The shard record's write range holds every version this build's writers give a record. A create introduces
     /// formats 2 and 3 alone (CREATE-WITHIN-WRITES in `records`). A successor write keeps format 4 on a stored
@@ -250,7 +268,18 @@ impl FormatSet {
                     writes: (atomic, atomic),
                 }
             }
-            Family::Watermark => Versions::one(version(crate::storage::store::WATERMARK_FORMAT)),
+            Family::CheckpointUnit => Versions {
+                reads: CHECKPOINT_READS,
+                writes: (CHECKPOINT_WRITES, CHECKPOINT_WRITES),
+            },
+            Family::Watermark => {
+                let (low, high) = crate::storage::store::WATERMARK_READS;
+                let written = version(crate::storage::store::WATERMARK_FORMAT);
+                Versions {
+                    reads: (version(low), version(high)),
+                    writes: (written, written),
+                }
+            }
             Family::Assignment => Versions::one(assignment::VERSION),
             Family::Frame => Versions::one(version(crate::net::VERSION)),
             Family::ClockContract => {
@@ -259,7 +288,6 @@ impl FormatSet {
             Family::Mappings => Versions::one(crate::bind::MAPPINGS_VERSION),
             Family::Link => Versions::one(version(crate::host::link::VERSION)),
             Family::Report => Versions::one(version(report::SCHEMA)),
-            Family::Status => Versions::one(version(report::status::SCHEMA)),
             Family::Request => Versions::one(version(planned::SCHEMA)),
             Family::Heartbeat => Versions::one(version(detect::beat::VERSION)),
             Family::Probe => Versions::one(version(detect::probe::VERSION)),

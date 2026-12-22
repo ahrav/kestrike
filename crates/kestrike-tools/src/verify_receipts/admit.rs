@@ -21,7 +21,7 @@ use super::models::Models;
 use super::quint_cases::Runner;
 use super::ratchet::ratchet_judgment;
 use super::records::records_of;
-use super::register::strict_json;
+use super::register::try_strict_json;
 use super::regression::Regressions;
 use super::report::{Output, Refusal};
 use super::rows::Target;
@@ -48,7 +48,7 @@ const SAVED_JOIN_ONLY: &str = "saved-join-only";
 
 static QUINT_UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|\n((?:[ ]+\$\{{\{{[^\n]*\n)+)"
+        r"evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|((?:\n[ ]+\$\{{\{{[^\n]*)+)"
     ))
 });
 
@@ -86,7 +86,8 @@ fn read_text(path: &Path) -> Result<String, Fault> {
 /// # Errors
 ///
 /// `read_strict` returns the crash `unreadable <path>: <reason>` for a read, UTF-8 decoding or
-/// strict JSON parsing error of the file `relative` under `top`.
+/// strict JSON parsing error of the file `relative` under `top`, and for a parse that finds no
+/// room, whose reason is the refused reservation.
 fn read_strict(
     top: &Path,
     relative: &str,
@@ -96,7 +97,10 @@ fn read_strict(
     let unreadable =
         |reason: String| Fault::from(Crash::new(text!("unreadable ", file, ": ", reason)));
     let text = reader(&spelled(&file)).map_err(unreadable)?;
-    strict_json(&text).map_err(unreadable)
+    match try_strict_json(&text) {
+        Ok(read) => read.map_err(unreadable),
+        Err(unfit) => Err(unreadable(unfit.to_string())),
+    }
 }
 
 fn limited(file: &Path) -> Result<String, String> {
@@ -132,7 +136,7 @@ impl<'a> Checkout<'a> {
     /// `read` reads the inventory, the registry and the catalog of the checkout at `top` and
     /// declares the inventory. `fuzz` and `qualified` are the [`qualified_lanes`] of the inventory
     /// that [`read_committed`] checked and [`declare`] reads, so the filter, the declaration and
-    /// each judgment take one list of lanes. `catalog` is the whole catalog as [`strict_json`]
+    /// each judgment take one list of lanes. `catalog` is the whole catalog as [`read_strict`]
     /// read it. The declaration takes the records of that parse that [`check_shape`] admits, so a
     /// record the rule fails stays in `catalog` for the admission to refuse and gives the
     /// declaration no test.
@@ -201,17 +205,18 @@ impl<'a> Checkout<'a> {
     }
 
     /// `admission` returns the catalog's refusals against the workflow's jobs, then the census's,
-    /// and the needs-kernel obligations the census reports.
+    /// and the needs-kernel obligations the census reports. The census stages its two input
+    /// files in a directory of its own under `root`.
     ///
     /// # Errors
     ///
     /// `admission` propagates the faults of the workflow's read, the catalog's judgment and the
     /// census.
-    pub(super) fn admission(&self) -> Result<(Vec<Refusal>, Value), Fault> {
+    pub(super) fn admission(&self, root: &Path) -> Result<(Vec<Refusal>, Value), Fault> {
         let jobs = self.jobs()?;
         let mut refusals = self.catalog().refusals(&self.catalog, &jobs)?;
         let (census, reported) =
-            census_judgment(self.top, &self.catalog, &self.inventory, &self.fuzz)?;
+            census_judgment(self.top, root, &self.catalog, &self.inventory, &self.fuzz)?;
         refusals.extend(census);
         Ok((refusals, reported))
     }
@@ -267,10 +272,13 @@ impl Lookups for Sources<'_> {
 ///
 /// # Errors
 ///
-/// `quint_gates` returns the fault of [`crate::judge_quint::blocked_cases`]: a `Crash` fault for
-/// a `blocked` mapping that names an undeclared case or an empty gate, and, where `blocked`
-/// holds a name, a `KeyError` fault for a declaration without `tests` and a `TypeError` fault
-/// for `tests` that list no names; and an `AttributeError` fault for a declaration that is no
+/// `quint_gates` returns the fault of [`crate::judge_quint::blocked_cases`]. It is a `Crash`
+/// fault for a `blocked` member that is no object, for a mapping that names a case the
+/// declaration's `tests` do not hold, which is every case where `tests` hold none, and for a
+/// gate that is not a nonempty text. `tests` are read only where `blocked` holds a name:
+/// there it is a `KeyError` fault for a declaration without `tests`, and a `TypeError` fault
+/// for `tests` that are neither a list nor an object and for a list that holds a value that
+/// is no name. `quint_gates` returns an `AttributeError` fault for a declaration that is no
 /// object.
 pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
     crate::judge_quint::blocked_cases(members(declared)?).map_err(|error| {
@@ -289,8 +297,10 @@ pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
 /// # Errors
 ///
 /// `quint_blocks` returns the crash of an unreadable declaration and the fault of
-/// [`quint_gates`]. It returns
-/// a `KeyError` fault for a catalog or a record that lacks a member it reads.
+/// [`quint_gates`]. It returns a `KeyError` fault for a catalog, a record or a control of a
+/// Quint record that lacks a member it reads, and a `TypeError` fault for one that is no
+/// object, and for `records`, or the `tests` or `controls` of a Quint record, that are
+/// neither a list, an empty object nor the empty text.
 pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
     let declared = read_json(&path(top, QUINT))?;
     let blocked = quint_gates(&declared)?;
@@ -322,8 +332,29 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
     Ok(result)
 }
 
-/// `quint_shards_uploaded` returns whether the workflow's `evidence-quint` upload lists a path
-/// that holds `/shards`.
+/// `quint_shards_uploaded` returns whether the workflow's `evidence-quint` upload lists the
+/// directory of the join's raw shard runs: a name of [`Names`], the text behind the leading
+/// `${{ ... }}` expression of a listed line, that is `shards` behind one separator or more,
+/// once the blanks and the separators behind the name are dropped. The upload action drops
+/// those from a listed line and reads a run of separators as one, and [`action_trims`] says
+/// which characters it drops as blanks. Every other name answers false: a file below the
+/// directory, a name that only opens or only ends with `shards`, the name behind no
+/// separator, a directory `shards` under another parent written behind the expression, and a
+/// glob. A listed line whose leading expression does not end in the list gives no name.
+///
+/// The answer is of the list's text and not of the artifact. It reads the leading run of lines
+/// that open with `${{`, the last of which may end the file with no newline, as far as
+/// [`block`] keeps it, and no line behind the first that opens otherwise, a blank or a
+/// comment among them, it expands no glob, and it leaves unread which directory the leading
+/// expression names. False therefore means that those lines name no such directory, and an
+/// upload whose list a glob or a later line completes can still carry the shard runs: an
+/// expression that runs on to a line that opens otherwise ends on no line this reads. True
+/// means that a name of the text is the directory: where a leading expression runs over a
+/// line end and its value keeps the string that holds that line end, the action reads two
+/// lines there, which need not name the directory. A line ends at a line feed, which the read
+/// also gives for a carriage return, and at no other character, so a name with U+0085 behind
+/// it answers false, as the action's trim leaves it, also where a YAML reader ends the line
+/// at that character.
 ///
 /// # Errors
 ///
@@ -331,28 +362,118 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
 /// it reads, and the fault of the workflow's read.
 fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
     let workflow = read_text(&path(top, WORKFLOW))?;
-    let found = QUINT_UPLOAD.captures(&workflow).ok_or_else(|| {
-        Fault::new(
-            "Crash",
-            "the committed workflow holds no evidence-quint upload step of the shape this checkout reads",
-        )
-    })?;
-    Ok(found[1].contains("/shards"))
+    let found = QUINT_UPLOAD.captures(&workflow);
+    let list = found
+        .and_then(|found| found.get(1))
+        .and_then(|list| block(&workflow[..list.start()], list.as_str()))
+        .ok_or_else(|| {
+            Fault::new(
+                "Crash",
+                "the committed workflow holds no evidence-quint upload step of the shape this checkout reads",
+            )
+        })?;
+    Ok(Names(list).any(|name| {
+        let name = name.trim_end_matches(action_trims).trim_end_matches('/');
+        name.starts_with('/') && name.trim_start_matches('/') == "shards"
+    }))
+}
+
+/// `block` is the part of the captured `list` that the YAML block of the path list holds:
+/// its lines up to the first that stands shallower than its first line, where the block ends
+/// whatever that line opens with. It is `None` where the first line stands no deeper than
+/// the `path` key, which is the last line of `ahead`: the key's block then holds no line, and
+/// the captured lines stand behind it. `list` is what [`QUINT_UPLOAD`] captures, a line feed
+/// ahead of each line, and `ahead` is the workflow's text up to it.
+fn block<'a>(ahead: &str, list: &'a str) -> Option<&'a str> {
+    let depth = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let first = depth(&list[1..]);
+    let key = ahead.rsplit_once('\n').map_or(ahead, |(_, key)| key);
+    if first <= depth(key) {
+        return None;
+    }
+    let shallower = |&(at, _): &(usize, &str)| depth(&list[at + 1..]) < first;
+    let end = list.match_indices('\n').find(shallower);
+    Some(end.map_or(list, |(at, _)| &list[..at]))
+}
+
+/// `Names` yields the texts of a path list that stand behind the leading expression of a
+/// listed line, each from the expression's end to the end of that end's line. Its text is
+/// where the walk seeks the next expression: at first what [`block`] keeps of the capture, a
+/// line feed ahead of each line, and then the text behind the end of the last expression
+/// read, which opens with the name just yielded. The walk reads the list as the workflow
+/// runner reads a text: each `${{` outside an expression opens one, [`behind_expression`]
+/// gives its end, and the next is sought behind that end. An expression leads a listed line
+/// where a line ends between the text the walk has read and its `${{`, so a line that stands
+/// inside an expression, the leading one or one behind a name, opens no listed line. The
+/// walk reads no entry behind the name it yields, and it ends at an expression with no end
+/// in the list.
+struct Names<'a>(&'a str);
+
+impl<'a> Iterator for Names<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        loop {
+            let (ahead, opened) = self.0.split_once("${{")?;
+            self.0 = behind_expression(opened)?;
+            if ahead.contains('\n') {
+                return Some(self.0.split_once('\n').map_or(self.0, |(name, _)| name));
+            }
+        }
+    }
+}
+
+/// `behind_expression` is the text behind the end of an expression, where `opened` is the
+/// text behind the expression's `${{`, and `None` where `opened` holds no end. The expression
+/// ends at the first `}}` outside a single-quoted string, as the workflow runner ends one:
+/// each quote opens or closes a string, so the doubled quote that stands for a quote inside a
+/// string closes it and opens it again. A string runs on over the ends of lines, so the end
+/// may stand on a later line than the `${{`.
+fn behind_expression(opened: &str) -> Option<&str> {
+    let mut quoted = false;
+    let mut ahead = ' ';
+    for (at, here) in opened.char_indices() {
+        if here == '\'' {
+            quoted = !quoted;
+        } else if !quoted && here == '}' && ahead == '}' {
+            return Some(&opened[at + 1..]);
+        }
+        ahead = here;
+    }
+    None
+}
+
+/// `action_trims` is whether the upload action drops `here` from the ends of a listed line.
+/// The action trims each line with JavaScript's `trim`, whose blanks are U+FEFF and the
+/// `White_Space` characters of Unicode but U+0085.
+fn action_trims(here: char) -> bool {
+    here == '\u{feff}' || (here.is_whitespace() && here != '\u{85}')
 }
 
 /// `saved_join_only` returns, sorted, the ids of the shape-valid Quint records that no external
-/// gate withholds while the workflow's `evidence-quint` upload lists no path containing
-/// `/shards`, and no id once it lists one.
+/// gate withholds while [`quint_shards_uploaded`] answers false for the workflow's
+/// `evidence-quint` upload, and no id once it answers true. Under either answer it holds the
+/// `blocked` mapping of the Quint declaration to [`quint_gates`]: through [`quint_blocks`]
+/// where the upload answers false, and over a declaration the checkout holds where it answers
+/// true, so a checkout with no declaration names no id under an upload that lists the
+/// directory.
 ///
 /// # Errors
 ///
-/// `saved_join_only` propagates the faults of [`quint_shards_uploaded`] and [`quint_blocks`].
+/// `saved_join_only` propagates the fault of [`quint_shards_uploaded`]. Where the upload
+/// answers true, it returns the fault of the declaration's status, the crash of a declaration
+/// that stands and cannot be read, and the fault of [`quint_gates`]. Where the upload answers
+/// false, it propagates the faults of [`records_of`] and [`quint_blocks`].
 pub(super) fn saved_join_only(
     top: &Path,
     catalog: &Value,
     fuzz: &[Text],
 ) -> Result<Vec<Text>, Fault> {
     if quint_shards_uploaded(top)? {
+        let declared = path(top, QUINT);
+        if crate::ownership::status(&declared)?.is_some() {
+            quint_gates(&read_json(&declared)?)?;
+        }
         return Ok(Vec::new());
     }
     let records: Vec<Value> = records_of(catalog)?
@@ -394,7 +515,7 @@ fn judged(
     notices: &mut String,
 ) -> Result<Output, Fault> {
     let checkout = Checkout::read(top)?;
-    let (mut refusals, reported) = checkout.admission()?;
+    let (mut refusals, reported) = checkout.admission(&std::env::temp_dir())?;
     let mut sources = Sources {
         top,
         rules: None,
@@ -420,7 +541,8 @@ fn judged(
         Some(Value::String(base)) => base.to_str(),
         _ => None,
     };
-    let pointed = super::pointer::judgment(top, environ, catalog, &checkout.quint, ledgers, base)?;
+    let (inventory, quint) = (&checkout.inventory, &checkout.quint);
+    let pointed = super::pointer::judgment(top, environ, catalog, inventory, quint, ledgers, base)?;
     for notice in &pointed.notices {
         notices.push_str(notice);
         notices.push('\n');
@@ -479,3 +601,38 @@ pub(super) fn admit(
 #[cfg(test)]
 #[path = "admit_tests.rs"]
 mod tests;
+
+/// The cases of [`Names`] and of [`action_trims`]. The cases' file reads the path list
+/// through [`quint_shards_uploaded`] alone.
+#[cfg(test)]
+mod walk_tests {
+    use super::{Names, action_trims};
+
+    /// The walk of a path list seeks its next expression behind the end of the last one it
+    /// read: behind the first name its text opens at the end of that name's expression, with
+    /// the name and every later entry in it.
+    #[test]
+    fn the_walk_of_a_path_list_seeks_its_next_expression_behind_the_end_of_the_last_one_read() {
+        let mut walk = Names("\n  ${{ a }}/shards\n  ${{ b }}/receipt.json");
+        assert_eq!(walk.next(), Some("/shards"));
+        assert_eq!(walk.0, "/shards\n  ${{ b }}/receipt.json");
+        assert_eq!(walk.next(), Some("/receipt.json"));
+        assert_eq!(walk.next(), None);
+    }
+
+    /// `action_trims` holds for the 25 code points that JavaScript's `trim` drops, the
+    /// language's white space and line terminators, and for no other character.
+    #[test]
+    fn the_action_s_trim_drops_the_white_space_and_the_line_terminators_of_javascript() {
+        let dropped: Vec<u32> = ('\0'..=char::MAX)
+            .filter(|here| action_trims(*here))
+            .map(u32::from)
+            .collect();
+        let listed: Vec<u32> = (0x9..=0xd)
+            .chain([0x20, 0xa0, 0x1680])
+            .chain(0x2000..=0x200a)
+            .chain([0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff])
+            .collect();
+        assert_eq!(dropped, listed);
+    }
+}

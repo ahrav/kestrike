@@ -51,12 +51,13 @@
 {"family":"loss","args":["--timeout","wrong","--timeout","0"],"exit":2,"stdout":"","stderr":"argument --timeout: invalid int value: 'wrong'"}
  ],
  "binaries": [
-{"given":"q","search":"two:one","found":"two/q"},
-{"given":"q","search":"absent:one","found":"one/q"},
-{"given":"q","search":"","refusal":"q: no executable of that name on PATH"},
-{"given":"q","search":"one/../two","found":"two/q"},
+{"given":"q","search":"two:one","started":"two/q","file":"one"},
+{"given":"q","search":"absent:one","started":"one/q","file":"one"},
+{"given":"q","search":"","error":"ENOENT"},
+{"given":"q","search":"one/../two","started":"one/../two/q","file":"one"},
+{"given":"q","search":"link/..","started":"link/../q","file":"parent"},
 {"given":"two/q","search":"","found":"one/q"},
 {"given":"missing/./q","search":"","found":"missing/q"},
-{"given":"directory","search":"two","refusal":"directory: no executable of that name on PATH"},
-{"given":"denied","search":"two","refusal":"denied: no executable of that name on PATH"}
+{"given":"directory","search":"two","error":"EACCES"},
+{"given":"denied","search":"two","error":"EACCES"}
  ]}
