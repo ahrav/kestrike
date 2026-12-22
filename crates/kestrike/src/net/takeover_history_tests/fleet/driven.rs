@@ -1603,18 +1603,19 @@ fn a_takeover_from_a_published_cut_that_holds_no_key_of_a_group_passes_retention
     );
 }
 
+fn invalidate_every_object(fleet: &mut Fleet<'_>) {
+    let fill = fleet.config.shape.objects + 1;
+    fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
+}
+
 /// The taker loads a published checkpoint that contains no entry.
 pub(super) fn taken_over_from_no_entry() -> &'static (Report, Loaded) {
     static RUN: std::sync::OnceLock<(Report, Loaded)> = std::sync::OnceLock::new();
     refuse_armed_controls();
     RUN.get_or_init(|| {
-        lost_after_a_capture_of_the_invalidated_set(
-            |fleet| {
-                let fill = fleet.config.shape.objects + 1;
-                fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
-            },
-            |world| Loaded::of(world),
-        )
+        lost_after_a_capture_of_the_invalidated_set(invalidate_every_object, |world| {
+            Loaded::of(world)
+        })
     })
 }
 
@@ -1676,11 +1677,10 @@ fn control_a_takeover_from_a_published_cut_the_history_does_not_record_fails_ret
         let other = |n: &u8| *n != BOOT_INVALIDATE;
         fleet.also_invalidated = boot_group(fleet).into_iter().filter(other).collect();
     };
-    let every_object: fn(&mut Fleet<'_>) = |fleet| {
-        let fill = fleet.config.shape.objects + 1;
-        fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
-    };
-    for (case, prepare) in [("a group", a_group), ("every object", every_object)] {
+    for (case, prepare) in [
+        ("a group", a_group),
+        ("every object", invalidate_every_object),
+    ] {
         let (report, records) = lost_after_a_capture_of_the_invalidated_set(prepare, |world| {
             let activated = Loaded::of(world).cut.filter(|cut| *cut != CUT);
             let before = world.events.len();
