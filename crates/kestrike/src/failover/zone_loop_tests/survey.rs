@@ -4426,6 +4426,21 @@ fn a_census_slot_whose_host_shows_a_standing_machine_leaves_its_inflight_unit_to
     assert_eq!(again.shards[0].unit, Unit::Held);
     assert_eq!(again.steps, [record]);
     assert!(reserved(&again).is_empty());
+    scene.census = census_of(&[(scene.shards[0].record, 12), (scene.shards[1].record, 13)]);
+    let units = [(shard(2), host(13), Target::of(&scene.shards[1].record))];
+    let behind = scene.plan_holding(&bounds, &units);
+    assert_eq!(
+        (behind.shards[0].unit, behind.shards[1].unit),
+        (Unit::Waiting, Unit::Held),
+        "{:?}",
+        behind.shards
+    );
+    let other = Step::RecordAttach {
+        shard: shard(2),
+        host: host(13),
+        target: Target::of(&scene.shards[1].record),
+    };
+    assert_eq!(behind.steps, [other]);
 }
 
 /// DEPOSED-WAITS: the scene's survey opens each shard's exposure clock at `START`. A census entry whose host holds
@@ -4465,6 +4480,17 @@ fn a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_infli
     };
     let held = (enrolling, Some(Blocker::NoEligibleHost));
     assert_eq!(state_of(&plan, 1), held);
+    scene.advanced.insert(12, None);
+    scene.verdicts.insert(12, HostEvidence::Unknown);
+    let plan = scene.plan_under(&bounds);
+    assert_eq!(
+        plan.shards[0].unit,
+        Unit::Held,
+        "an entry whose host has no advance keeps its unit"
+    );
+    assert_eq!(plan.steps, [], "the host's verdict holds its step");
+    let unconfirmed = (ShardState::NoCandidate, Some(Blocker::LossUnconfirmed));
+    assert_eq!(state_of(&plan, 1), unconfirmed);
 }
 
 #[test]

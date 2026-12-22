@@ -348,25 +348,49 @@ fn a_deposed_owner_is_named_standby_again_only_once_its_report_shows_its_tenure_
 /// takeover and names it on the second, for each of the four shapes.
 #[test]
 fn a_deposed_owner_whose_last_report_is_older_than_the_takeover_is_not_named_standby() {
-    for shape in 0..4 {
-        let (mut cell, deposed, _) = deposed_behind(6, shape);
+    let cells = [6, 2]
+        .into_iter()
+        .flat_map(|hosts| (0..4).map(move |shape| (hosts, shape)));
+    for (hosts, shape) in cells {
+        let (mut cell, deposed, _) = deposed_behind(hosts, shape);
         cell.silent.push(deposed.get());
         for tick in 1..=7 {
             let survey = round(&mut cell, &[]);
             if tick <= 2 {
-                assert_eq!(verdict(&survey, deposed), HostEvidence::Live, "{shape}");
+                assert_eq!(
+                    verdict(&survey, deposed),
+                    HostEvidence::Live,
+                    "{hosts} hosts, {shape}"
+                );
             }
-            let steps = &survey.plan().steps;
+            let plan = survey.plan();
             assert!(
-                !steps.iter().any(|step| names(step, deposed)),
-                "shape {shape}, tick {tick}: {steps:?}"
+                !plan.steps.iter().any(|step| names(step, deposed)),
+                "{hosts} hosts, shape {shape}, tick {tick}: {:?}",
+                plan.steps
             );
-            assert_ne!(cell.shard(1).standby, Some(deposed), "{shape}, tick {tick}");
+            assert_ne!(
+                cell.shard(1).standby,
+                Some(deposed),
+                "{hosts} hosts, {shape}, tick {tick}"
+            );
+            if hosts == 2 {
+                let held = plan.shards[0];
+                assert_eq!(
+                    (held.state, held.blocker),
+                    (ShardState::NoCandidate, Some(Blocker::NoEligibleHost)),
+                    "shape {shape}, tick {tick}"
+                );
+            }
             if cell.shard(1).standby.is_some() {
                 break;
             }
         }
-        assert!(cell.shard(1).standby.is_some(), "shape {shape}");
+        assert_eq!(
+            cell.shard(1).standby.is_some(),
+            hosts == 6,
+            "{hosts} hosts, shape {shape}"
+        );
         cell.clean();
     }
 }
