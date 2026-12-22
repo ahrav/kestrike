@@ -157,6 +157,8 @@ struct Standby<'t> {
     found: crate::failover::report::RecoveryStatus,
     /// The attach error the fencer's connect returns in place of the driver.
     refused: Option<crate::storage::SpdkAttachError>,
+    /// Each read of the wait's clock advances `now` by `step_us` microseconds.
+    step_us: u64,
 }
 
 /// What a fencer holds before the arm's first view period.
@@ -193,6 +195,7 @@ fn standby<'t>(
         behind: None,
         found: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         refused: None,
+        step_us: 0,
     }
 }
 
@@ -296,7 +299,11 @@ fn stood(
                 }
                 taken
             },
-            now: || run.now.get(),
+            now: || {
+                let at = run.now.get();
+                run.now.set(at + run.step_us);
+                at
+            },
             status: &link.status,
             run: crate::host::link::tests::run(7),
             window_us: run.window_us,
@@ -2356,6 +2363,59 @@ fn a_witness_of_a_window_shorter_than_the_status_period_starts_its_takeover_whil
     assert_eq!(stood.exit, None, "the takeover returned a tenure");
     assert_eq!(stood.tenure.map(|t| t.owner), Some(c_host()));
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+/// Each clock read advances `now` by `STEP_US`. For each intermediate slice, `on_wait` records `now.get() + bound` as
+/// the expected republication time.
+#[test]
+fn a_role_read_samples_its_clock_once_for_the_attempt_s_age_and_its_publication() {
+    use super::duties::STATUS_US;
+    use crate::failover::report::RecoveryStatus;
+    const STEP_US: u64 = 1;
+    const SLICES: u32 = 2;
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let link = super::Link::default();
+    let now = Cell::new(1_000);
+    let mut found = RecoveryStatus::NO_ATTEMPT;
+    found.start_takeover(Target::of(&shard_record()), 0);
+    let calls = Cell::new(0u32);
+    let before = Cell::new(None);
+    let seen = RefCell::new(Vec::new());
+    let on_wait = |bound: u64| {
+        let call = calls.get();
+        calls.set(call + 1);
+        let status = link.status.take();
+        if let (Some(status), Some(at)) = (status, before.get()) {
+            let age = status.entry.and_then(|entry| entry.recovery.age_us);
+            seen.borrow_mut().push((at, age));
+        }
+        let passes = call % (SLICES + 1) == SLICES;
+        before.set((!passes).then(|| now.get() + bound));
+    };
+    let stood = stood(
+        &store,
+        &Standby {
+            link: Some(&link),
+            slices: SLICES,
+            on_wait: Some(&on_wait),
+            found,
+            step_us: STEP_US,
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, stop| {
+            stop.store(period == 3, Ordering::Release);
+            None
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    let seen = seen.into_inner();
+    assert!(!seen.is_empty(), "no republication");
+    assert!(seen.iter().any(|(at, _)| *at >= STATUS_US), "{seen:?}");
+    for (at, age) in seen {
+        assert_eq!(age, Some(at), "the status republished at {at}");
+    }
 }
 
 /// A detector window below two status periods bounds each call of the period signal by half the window, and the
