@@ -23,7 +23,7 @@ LfNoStaleLanding == [][\A l \in Loops : ~(Land(l) /\ ~pkCur[l])]_vars
 \* A listing of a bound instance behind a hold that latched after the
 \* witness: the shard write-back commits, the receipt's refuses, and no
 \* detach goes out.
-LfNoHeldRefusal == [][\A l \in Loops : ~(Detach(l) /\ rheld /\ cur[l])]_vars
+LfNoHeldRefusal == [][\A l \in Loops : ~(Detach(l) /\ rheld /\ seen' # seen)]_vars
 \* A Wait behind a loop's restart raises Fence; `wait-without-restage`
 \* shows the restage it rests on.
 LfNoRestartedAlarm ==

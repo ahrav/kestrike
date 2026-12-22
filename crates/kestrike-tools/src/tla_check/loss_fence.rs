@@ -74,7 +74,7 @@ pub(super) fn cases() -> Vec<Case> {
         ("binder-without-write-back", "FlipUnreachable", &["BLand", "Land"], write_back),
         ("binder-commits-beside-flip", "BinderOrFlip", &["Land"], write_back),
         ("detach-without-barrier", "FlipUnreachable", &["Land"],
-         ("    /\\ Barred(l) /\\ Shown(l)\n", "    /\\ UNCHANGED << cur, pkCur, bcur, rcur >> /\\ Shown(l)\n")),
+         ("    /\\ \\/ /\\ Barred(l) /\\ Shown(l)\n", "    /\\ \\/ /\\ Unbarred /\\ Shown(l)\n")),
         ("origin-ignores-moved-version", "FlipBehindDetaches", &["Land"],
          ("IF moved THEN Max(origin[l], now + Floor) ELSE origin[l]]", "origin[l]]")),
         ("bar-hides-the-moved-version", "FlipBehindDetaches", &["Land"],
