@@ -445,8 +445,8 @@ fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
 }
 
-/// The end of the delta region of `layout` for `suffix`: its start plus the region's `J` blocks, the first LSN a
-/// replay of the suffix leaves unread. A suffix that ends above it is overlong.
+/// The end of the delta region of `layout` for `suffix`: its start plus the region's `J` blocks. A replay reads the
+/// suffix's blocks below it, and a suffix that ends above it is overlong.
 pub fn region_end(suffix: &Suffix, layout: &Layout) -> u64 {
     suffix.start.saturating_add(blocks(layout))
 }

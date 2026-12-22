@@ -1342,10 +1342,10 @@ fn fault_schedules(writes: Writes) {
                                 Ok(Ok(())) if lends => {
                                     let token = last_submitted(&control);
                                     lent_writes += u32::from(lent);
-                                    // A write in a slot of its shares meets a fault on one draw of four and
-                                    // is held on the device otherwise, so the writes behind it find the shares
-                                    // full; a write in a lent slot meets a fault on seven draws of eight and is
-                                    // held on the eighth.
+                                    // A write in a lent slot takes the drawn fault, and is held on the device
+                                    // where the draw names none. A write in a slot of its shares takes the
+                                    // drawn fault on one further draw of four and is held otherwise, so the
+                                    // writes behind it find the shares full.
                                     let fault = FAULTS.get(rng.below(8) as usize);
                                     match fault.filter(|_| lent || rng.below(4) == 0) {
                                         Some(fault) => {
