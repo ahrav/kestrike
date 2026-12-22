@@ -1334,6 +1334,10 @@ pub struct Gate {
     /// [`Gate::succeeding`] sets it, and the next successful rebuild clears it and abandons each unverified row
     /// that its log leaves out ([`Gate::staged`]).
     unsupplied: bool,
+    /// A fitting tick read the owner of a listed shard changed, with no transfer that explains it
+    /// ([`Gate::taken`]), while the engaged gate held a halt of another reason than `Takeover`. The latch behind the
+    /// `Resume` that ends that halt latches `Takeover` for it and clears it, and an install clears it.
+    changed: bool,
 }
 
 /// What [`Gate::start_head`] reads of a `Start` or a `Rollback`: the decision of a command that installs nothing,
@@ -1475,6 +1479,7 @@ impl Gate {
             superseded: BTreeSet::new(),
             unkept: false,
             unsupplied: false,
+            changed: false,
         }
     }
 
@@ -1986,6 +1991,7 @@ impl Gate {
         if let Some(shard) = raised {
             self.consume(shard);
         }
+        self.note(observation);
         self.remember(observation);
         let hold_alarm = self.alarm(state, observation.now_us);
         TickOutcome {
@@ -2425,7 +2431,9 @@ impl Gate {
     /// consumed prefix, `latch` removes shards from `kept` only when they have
     /// a record, and writes the record's `(owner, generation, attempts)` into `owners`. When
     /// `reason == Some(Reason::Takeover)` and `compared > 0`, the consumed prefix has `compared - 1` entries.
-    /// `latch` returns the shard at that index if present.
+    /// `latch` returns the shard at that index if present. A latch that finds no halt, or `Takeover`, also takes
+    /// a noted owner change ([`Gate::note`]) as `Takeover` and clears the note, so every change noted under an
+    /// earlier halt latches once, ahead of the tick's admission.
     fn latch(&mut self, observation: &Observation<'_>) -> Option<Shard> {
         if self.halt.is_some() || !self.seeded {
             return None;
@@ -2437,7 +2445,9 @@ impl Gate {
             },
             false => self.returned(observation),
         };
-        self.halt = reason;
+        let told = reason.is_none_or(|reason| reason == Reason::Takeover);
+        let noted = told && std::mem::take(&mut self.changed);
+        self.halt = reason.or(noted.then_some(Reason::Takeover));
         let taken = compared > 0 && reason == Some(Reason::Takeover);
         let consumed = compared.saturating_sub(usize::from(taken));
         for fact in &observation.shards[..consumed] {
@@ -2454,6 +2464,16 @@ impl Gate {
 
     fn consume(&mut self, shard: Shard) -> bool {
         self.kept.remove(&shard)
+    }
+
+    /// Notes an owner change that this tick's latch compared with no baseline: [`Gate::latch`] compares no owner
+    /// while a halt stands and stops at the halt it latches, and [`Gate::remember`] records the listed owner. A
+    /// kept baseline stands until a latch compares it, and a `Takeover` halt already states that owners changed,
+    /// so neither is noted.
+    fn note(&mut self, observation: &Observation<'_>) {
+        let under = (self.halt).is_some_and(|reason| reason != Reason::Takeover) && self.engaged();
+        let moved = |fact: &ShardFact<'_>| !self.kept.contains(&fact.shard) && self.taken(fact);
+        self.changed |= under && observation.shards.iter().any(moved);
     }
 
     fn returned(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {
@@ -3152,6 +3172,7 @@ impl Gate {
         if rollback {
             self.halt = None;
         }
+        self.changed = false;
         if let Some(owed) = self.recovered.as_mut() {
             owed.colors
                 .retain(|(color, _)| *color != wave.color && !done.contains(color));
