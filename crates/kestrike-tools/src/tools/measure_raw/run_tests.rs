@@ -415,6 +415,66 @@ fn the_reserve_is_the_sum_of_its_parts_and_the_usage_text_states_it() {
          4 seconds"
     ));
     assert!(USAGE.contains("So an exit 0 means that\nno process of the run lives."));
+    let order = [
+        "takes an exclusive lock on it, which a second\nrun meets as a refusal ahead of the \
+         device's open and of every start of fio",
+        "opens the device for reading and writing",
+        "with the one word --version, the null device as standard input and the state\n\
+         directory it holds as the working directory",
+        "requires the state directory empty once more, creates the file cell-probe there",
+    ];
+    let places = order.map(|words| USAGE.find(words));
+    assert!(places.iter().all(Option::is_some), "{places:?}");
+    assert!(places.is_sorted(), "the admission's order: {places:?}");
+}
+
+#[test]
+fn a_step_is_granted_the_seconds_left_at_its_floor_and_refused_one_nanosecond_below_it() {
+    let need = Need {
+        prefill_s: 2,
+        timed_s: 4,
+    };
+    let floor = Duration::from_secs(OVERHEAD_S + need.total_s());
+    let fio = |left: Duration| granted("fio-run", left, u64::MAX, Some(need));
+    assert_eq!(fio(floor), Ok(6), "the seconds left equal the floor");
+    assert_eq!(
+        fio(floor - Duration::from_nanos(1)),
+        Err(
+            "fio-run is not started: 5 s of the limit are left for it at its start, below the \
+             2 s of the prefill and the 4 s of the workload's timed sections together"
+                .to_owned()
+        )
+    );
+    assert_eq!(fio(floor + Duration::from_secs(1)), Ok(7));
+    assert_eq!(fio(Duration::MAX), Ok(u64::MAX - OVERHEAD_S));
+    let none = "is not started: no second of the limit is left for it at its start";
+    let second = Duration::from_secs(OVERHEAD_S + 1);
+    let judge = |left: Duration| granted("the judge", left, JUDGE_S, None);
+    assert_eq!(
+        judge(second),
+        Ok(1),
+        "a step with no floor takes one second"
+    );
+    assert_eq!(
+        judge(second - Duration::from_nanos(1)),
+        Err(format!("the judge {none}"))
+    );
+    assert_eq!(judge(Duration::ZERO), Err(format!("the judge {none}")));
+    assert_eq!(judge(Duration::MAX), Ok(JUDGE_S), "the cap holds");
+    assert_eq!(
+        fio(second - Duration::from_nanos(1)),
+        Err(format!("fio-run {none}")),
+        "no second left is named ahead of the floor"
+    );
+    let free = Need {
+        prefill_s: 0,
+        timed_s: 0,
+    };
+    assert_eq!(
+        granted("fio-run", Duration::ZERO, u64::MAX, Some(free)),
+        Err(format!("fio-run {none}")),
+        "a floor of no second starts no step with no second"
+    );
 }
 
 #[test]
@@ -515,14 +575,19 @@ fn a_shut_asking_admits_no_start_of_fio_and_a_live_one_is_not_shut() {
     assert!(!asking.begun(), "a shut asking admits no start");
     let scratch = Scratch::new("measure-raw-run-shut");
     let (program, mark) = (scratch.0.join("fio"), scratch.0.join("started"));
-    let body = format!("#!/bin/sh\n: > {:?}\necho fio-3.32\n", mark);
+    let home = scratch.0.join("home");
+    fs::create_dir(&home).expect("the working directory is made");
+    let body = format!(
+        "#!/bin/sh\nreadlink /proc/self/cwd > {:?}\necho fio-3.32\n",
+        mark
+    );
     crate::stand_in::executable(&program, &body);
     let fio = program.to_str().expect("UTF-8").to_owned();
     let far = Instant::now() + Duration::from_secs(600);
     let ask = |asking: Arc<Asking>| {
-        let fio = fio.clone();
+        let (fio, home) = (fio.clone(), home.to_str().expect("UTF-8").to_owned());
         within(far, &|| false, None, move |watch| {
-            super::released(&fio, watch, &asking)
+            super::released(&fio, &home, watch, &asking)
         })
         .expect("the call returns")
     };
@@ -536,7 +601,12 @@ fn a_shut_asking_admits_no_start_of_fio_and_a_live_one_is_not_shut() {
     assert!(!mark.exists(), "a shut asking started the program");
     let open = Arc::new(Asking::default());
     assert_eq!(ask(Arc::clone(&open)), Ok(()));
-    assert!(mark.exists(), "the program ran for an open asking");
+    let ran = fs::read_to_string(&mark).expect("the program ran for an open asking");
+    assert_eq!(
+        Path::new(ran.trim_end()),
+        fs::canonicalize(&home).expect("the working directory resolves"),
+        "the fio that states its release runs in the directory it is given"
+    );
     assert!(
         open.shut_unless_live(),
         "the start is ended behind its answer"
@@ -803,15 +873,16 @@ fn a_step_with_no_second_or_too_few_left_at_its_start_is_refused_with_no_start()
     let ahead = Instant::now() + Duration::from_secs(OVERHEAD_S + 6);
     let need = Need {
         prefill_s: 2,
-        timed_s: 4,
+        timed_s: 600,
     };
-    assert_eq!(
-        step(ahead, Some(need)),
-        Err(
-            "fio-run is not started: 5 s of the limit are left for it at its start, below the \
-             2 s of the prefill and the 4 s of the workload's timed sections together"
-                .to_owned()
-        )
+    let reason = step(ahead, Some(need)).expect_err("a bound below the step's floor");
+    assert!(
+        reason.starts_with("fio-run is not started: ")
+            && reason.ends_with(
+                " s of the limit are left for it at its start, below the 2 s of the prefill \
+                 and the 600 s of the workload's timed sections together"
+            ),
+        "{reason}"
     );
     let names = fs::read_dir(scratch.0.join("state")).expect("the state directory lists");
     assert_eq!(names.count(), 0, "a refused step leaves no file");

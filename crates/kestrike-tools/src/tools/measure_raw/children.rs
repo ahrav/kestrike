@@ -607,6 +607,7 @@ fn finished(
 pub(super) fn asked(
     program: &str,
     word: &str,
+    home: &str,
     name: &str,
     (bound, interrupt): (Instant, &Interrupt),
     patience: &Patience,
@@ -615,6 +616,7 @@ pub(super) fn asked(
     let child = crate::git::spawned(&environ, program, |command| {
         command
             .arg(word)
+            .current_dir(home)
             .stdin(Stdio::null())
             .stdout(Stdio::piped());
         Ok(())

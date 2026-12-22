@@ -18,7 +18,7 @@ use super::children::{self, Output, Patience, Starts, Step};
 use super::image::{Image, Taken};
 use super::inputs::Inputs;
 use super::record::{self, Collected, Facts, Held, Outcome};
-use super::state::{self, JOB, RECEIPT, RECORD, SAMPLES, State, TARGETS, WORKLOAD};
+use super::state::{self, JOB, Locked, RECEIPT, RECORD, SAMPLES, State, TARGETS, WORKLOAD};
 use crate::measure::fio;
 use crate::measure::input;
 use crate::measure::sha256;
@@ -120,16 +120,19 @@ than the span; refuses a limit that is not above 365 plus the prefill's seconds,
 4 GiB of the span, rounded up, plus the workload's timed sections, three of durations.steady_s
 and two of durations.saturation_s, and names both figures; requires the fio
 program and the device to stand; reads the targets file where one is given and refuses one that
-names no raw target, ahead of every file and of fio; opens the device for reading and writing,
+names no raw target, ahead of every file and of fio; opens the state
+directory with no link followed at its last name, takes an exclusive lock on it, which a second
+run meets as a refusal ahead of the device's open and of every start of fio, and requires it
+empty; opens the device for reading and writing,
 the access fio's prefill takes, with no byte written, requires the opened file to be a block
 device or a regular file, closes it, and refuses a device that does not open so, with the
 device's name, that access and the error of the open; starts the
-fio program with the one word --version and the null device as standard input, waits up to 10
+fio program with the one word --version, the null device as standard input and the state
+directory it holds as the working directory, waits up to 10
 seconds for its exit 0, and refuses a program whose standard output is anything but the one
 line fio-3.32, with that release and what the program wrote, its first 64 bytes where it wrote
-more; opens the state
-directory with no link followed at its last name, takes an exclusive lock on it, which a second
-run meets as a refusal, and requires it empty; creates the file cell-probe there, moves it to
+more; requires the state directory empty once more, creates the file cell-probe there, moves
+it to
 cell-probe.moved with the rename that each removal below starts with (renameat2 with
 RENAME_NOREPLACE) and unlinks it, and refuses a directory that refuses that rename, with the
 probe unlinked under the name it then holds, where that name still reads as the probe (that
@@ -148,7 +151,8 @@ behind the bytes the prefill wrote. The second above the three figures is the ad
 limit at the least value the bound admits runs fio where the command takes a second or less
 ahead of fio-run's start.
 The fio that states its release is a child of the command, which the admission's thread starts
-in the command's working directory, where fio-run's fio runs in the state directory, and waits
+in the state directory it holds, under the name of that descriptor (/proc/self/fd/<n>), as it
+starts each step's supervisor, and waits
 for. That thread starts it behind no recorded signal it reads.
 At its 10 seconds, at the admission's bound or at a recorded signal that thread sends it
 SIGTERM through a process descriptor, SIGKILL 2 seconds later to a child that still runs, waits
@@ -518,6 +522,29 @@ pub(super) fn allowed(left: Duration, cap: u64) -> u64 {
     left.as_secs().saturating_sub(OVERHEAD_S).min(cap)
 }
 
+/// `left` is the time remaining until the bound of the step `name`.
+pub(super) fn granted(
+    name: &str,
+    left: Duration,
+    cap: u64,
+    need: Option<Need>,
+) -> Result<u64, String> {
+    let seconds = allowed(left, cap);
+    if seconds == 0 {
+        return Err(format!(
+            "{name} is not started: no second of the limit is left for it at its start"
+        ));
+    }
+    match need.filter(|need| seconds < need.total_s()) {
+        None => Ok(seconds),
+        Some(need) => Err(format!(
+            "{name} is not started: {seconds} s of the limit are left for it at its start, \
+             below {} together",
+            need.stated()
+        )),
+    }
+}
+
 fn written(out: &mut File, bytes: &[u8], watch: &Watch) -> io::Result<()> {
     let mut rest = bytes;
     while !rest.is_empty() {
@@ -730,7 +757,12 @@ impl Asking {
     }
 }
 
-pub(super) fn released(fio: &str, watch: &Watch, asking: &Asking) -> Result<(), String> {
+pub(super) fn released(
+    fio: &str,
+    home: &str,
+    watch: &Watch,
+    asking: &Asking,
+) -> Result<(), String> {
     let name = "the fio that states its release";
     let named = |reason: String| format!("KESTRIKE_CELL_FIO {fio:?}: {reason}");
     if !asking.begun() {
@@ -750,7 +782,7 @@ pub(super) fn released(fio: &str, watch: &Watch, asking: &Asking) -> Result<(), 
         let cutoff = watch.cutoff();
         let own = Instant::now().checked_add(Duration::from_secs(RELEASE_S));
         let bound = own.map_or(cutoff, |own| own.min(cutoff));
-        children::asked(fio, "--version", name, (bound, &INTERRUPT), &ASKED)
+        children::asked(fio, "--version", home, name, (bound, &INTERRUPT), &ASKED)
     };
     let answered = asked();
     asking.ended();
@@ -873,11 +905,12 @@ fn surveyed(
         }
         None => (None, fio::MEASURES.to_vec()),
     };
+    let locked = Locked::of(Path::new(inputs.state()))?;
     writable(inputs.device())?;
-    released(inputs.fio(), watch, asking)?;
+    released(inputs.fio(), &locked.home(), watch, asking)?;
     let top = std::path::absolute(top)
         .map_err(|error| format!("the top {top:?} gives no absolute path: {error}"))?;
-    let state = State::admitted(Path::new(inputs.state()), &|| watch.open())?;
+    let state = locked.probed(&|| watch.open())?;
     let image = Image::of(Path::new(inputs.tools()))?;
     let budget = budget(inputs.limit_s(), begun.elapsed(), need)?;
     let bounds = bounds(begun, &budget)
@@ -1050,19 +1083,8 @@ impl Admitted {
                 "signal {signal} arrived ahead of the start of {name}"
             ));
         }
-        let seconds = allowed(bound.saturating_duration_since(Instant::now()), cap);
-        if seconds == 0 {
-            return Err(format!(
-                "{name} is not started: no second of the limit is left for it at its start"
-            ));
-        }
-        if let Some(need) = need.filter(|need| seconds < need.total_s()) {
-            return Err(format!(
-                "{name} is not started: {seconds} s of the limit are left for it at its start, \
-                 below {} together",
-                need.stated()
-            ));
-        }
+        let left = bound.saturating_duration_since(Instant::now());
+        let seconds = granted(name, left, cap, need)?;
         let step = Step {
             name,
             seconds,

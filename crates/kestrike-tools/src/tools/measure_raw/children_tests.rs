@@ -412,9 +412,21 @@ fn answering(scratch: &Scratch, body: &str) -> String {
 fn an_asked_program_s_standard_output_comes_back_behind_its_exit_0_alone() {
     let scratch = Scratch::new("measure-raw-children-asked");
     let quiet = Interrupt::new();
-    let ask = |program: &str| asked(program, "--word", "own", (later(), &quiet), &PATIENT);
-    let said = answering(&scratch, "echo \"$# $1\"; readlink /proc/self/fd/0");
-    assert_eq!(ask(&said), Ok(b"1 --word\n/dev/null\n".to_vec()));
+    let home = scratch.0.join("home");
+    fs::create_dir(&home).expect("the working directory is made");
+    let held = File::open(&home).expect("the working directory opens");
+    let name = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&held));
+    let ask = |program: &str| asked(program, "--word", &name, "own", (later(), &quiet), &PATIENT);
+    let said = answering(
+        &scratch,
+        "echo \"$# $1\"; readlink /proc/self/fd/0; readlink /proc/self/cwd",
+    );
+    let resolved = fs::canonicalize(&home).expect("the working directory resolves");
+    assert_eq!(
+        ask(&said).map(String::from_utf8),
+        Ok(Ok(format!("1 --word\n/dev/null\n{}\n", resolved.display()))),
+        "the program runs in the directory the held descriptor names"
+    );
     let failed = answering(&scratch, "echo line; exit 3");
     assert_eq!(
         ask(&failed),
@@ -426,6 +438,11 @@ fn an_asked_program_s_standard_output_comes_back_behind_its_exit_0_alone() {
     let absent = scratch.0.join("absent");
     let reason = ask(absent.to_str().expect("UTF-8")).expect_err("no program");
     assert!(reason.starts_with("own does not start: "), "{reason}");
+    let nowhere = scratch.0.join("nowhere");
+    let nowhere = nowhere.to_str().expect("UTF-8");
+    let reason = asked(&said, "--word", nowhere, "own", (later(), &quiet), &PATIENT);
+    let reason = reason.expect_err("no working directory");
+    assert!(reason.starts_with("own does not start: "), "{reason}");
 }
 
 #[test]
@@ -433,14 +450,14 @@ fn an_asked_program_that_runs_at_its_bound_or_at_a_signal_is_stopped_and_refused
     let scratch = Scratch::new("measure-raw-children-asked-late");
     let stalled = answering(&scratch, "echo line; exec sleep 600");
     let quiet = Interrupt::new();
-    let reason = asked(&stalled, "--word", "own", (soon(), &quiet), &PATIENT);
+    let reason = asked(&stalled, "--word", ".", "own", (soon(), &quiet), &PATIENT);
     assert_eq!(
         reason,
         Err("own passed the bound the command holds it to; it ended behind SIGTERM".to_owned())
     );
     let heard = Interrupt::new();
     heard.record(libc::SIGTERM);
-    let reason = asked(&stalled, "--word", "own", (later(), &heard), &PATIENT);
+    let reason = asked(&stalled, "--word", ".", "own", (later(), &heard), &PATIENT);
     assert_eq!(
         reason,
         Err("signal 15 arrived while own ran; it ended behind SIGTERM".to_owned())
@@ -451,7 +468,7 @@ fn an_asked_program_that_runs_at_its_bound_or_at_a_signal_is_stopped_and_refused
         ..PATIENT
     };
     let trapped = Instant::now() + Duration::from_secs(5);
-    let reason = asked(&deaf, "--word", "own", (trapped, &quiet), &brief);
+    let reason = asked(&deaf, "--word", ".", "own", (trapped, &quiet), &brief);
     assert_eq!(
         reason,
         Err(

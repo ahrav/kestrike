@@ -42,6 +42,14 @@ fn kept_at(aside: &str, held: &File, name: &str) -> io::Result<()> {
 }
 
 impl State {
+    pub(in super::super) fn admitted(path: &Path, go: Go<'_>) -> Result<State, String> {
+        Locked::of(path)?.probed(go)
+    }
+
+    fn admitted_by(path: &Path, go: Go<'_>, rename: Rename<'_>) -> Result<State, String> {
+        Locked::of(path)?.probed_by(go, rename)
+    }
+
     /// `publish` is `published` with the kernel's sync of the directory.
     fn publish(&self, name: &str, bytes: &[u8], go: Go<'_>) -> Result<(), String> {
         self.published(name, bytes, &File::sync_all, go)
@@ -154,6 +162,79 @@ fn a_second_admission_of_one_directory_is_refused_while_the_first_stands() {
         Ok(()),
         "the lock ends with its holder"
     );
+}
+
+#[test]
+fn a_locked_directory_refuses_a_second_lock_and_holds_no_entry_until_its_probe() {
+    let scratch = Scratch::new("measure-raw-state-locked");
+    let path = directory(&scratch, "state", 0o700);
+    let locked = Locked::of(&path).expect("the directory is locked");
+    assert!(names(&path).is_empty(), "{:?}", names(&path));
+    let second = Locked::of(&path).err().expect("a second lock is refused");
+    assert_eq!(
+        second,
+        format!("the state directory {path:?} {LOCKED}"),
+        "the lock stands ahead of the probe"
+    );
+    assert_eq!(
+        fs::canonicalize(locked.home()).expect("the held directory's name resolves"),
+        fs::canonicalize(&path).expect("the path resolves"),
+        "the name a child takes as its working directory is the held directory's"
+    );
+    assert_eq!(held_beneath(&path), 1);
+    drop(locked);
+    assert_eq!(held_beneath(&path), 0, "a dropped lock holds no descriptor");
+    let again = unlocked(|| Locked::of(&path)).expect("a dropped lock frees the directory");
+    let state = again
+        .probed(&free)
+        .expect("the locked directory takes its probe");
+    assert!(names(&path).is_empty(), "{:?}", names(&path));
+    let held = refused(&path);
+    assert!(
+        held.ends_with(LOCKED),
+        "the probed state keeps the lock: {held}"
+    );
+    drop(state);
+}
+
+#[test]
+fn an_entry_or_another_directory_met_at_the_probe_refuses_it_with_no_probe_file_made() {
+    let scratch = Scratch::new("measure-raw-state-probe-late");
+    let path = directory(&scratch, "state", 0o700);
+    let renames = std::cell::Cell::new(0_u32);
+    let counted = |held: &File, from: &str, to: &str| {
+        renames.set(renames.get() + 1);
+        renamed(held, from, to)
+    };
+    let locked = Locked::of(&path).expect("the directory is locked");
+    fs::write(path.join("left"), b"a child's\n").expect("the entry is made");
+    let reason = locked.probed_by(&free, &counted).err().expect("a refusal");
+    assert_eq!(
+        reason,
+        format!(
+            "the state directory {path:?} holds \"left\": a raw measure starts in an empty \
+             state directory"
+        )
+    );
+    assert_eq!(names(&path), ["left"], "the probe made a file");
+    assert_eq!(
+        fs::read(path.join("left")).expect("the entry reads"),
+        b"a child's\n"
+    );
+    assert_eq!(held_beneath(&path), 0, "the refused probe holds the lock");
+    fs::remove_file(path.join("left")).expect("the entry is removed");
+
+    let locked = unlocked(|| Locked::of(&path)).expect("the directory is locked");
+    let aside = scratch.0.join("aside");
+    fs::rename(&path, &aside).expect("the held directory is moved");
+    let other = directory(&scratch, "state", 0o700);
+    let reason = locked.probed_by(&free, &counted).err().expect("a refusal");
+    assert_eq!(
+        reason,
+        format!("the state directory {path:?} names another directory than the one admitted")
+    );
+    assert!(names(&aside).is_empty() && names(&other).is_empty());
+    assert_eq!(renames.get(), 0, "a refused probe started its rename");
 }
 
 #[test]
