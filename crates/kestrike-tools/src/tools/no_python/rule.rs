@@ -360,6 +360,64 @@ pub fn matched(
     Some(ends)
 }
 
+/// `spread` puts behind `names`, which hold names under which a start names the interpreter,
+/// each name that a rename of `renamed` brings one of them under, a name that it puts there
+/// among them. A rename holds the name that a `use` brings and the name it brings it under. A
+/// rename that brings a name spelled with a byte above 127 brings any name, since the compiler
+/// may compose that spelling to another, so `spread` takes it wherever `names` holds a name.
+///
+/// Each rename is taken once. `spread` sorts `renamed` by the name brought, a name spelled
+/// above 127 ahead of every other, and searches the sorted renames for each entry of `names`
+/// in turn, the entries it adds among them. A rename that it takes loses the name it brought
+/// the other under, an empty name in its place, which no word is: a name that is reached
+/// again finds its renames taken. `names` gains one entry for each rename taken, so a name
+/// can stand in it more than once. The entries are charged to `room` through [`kept`], and a
+/// spent room or a refused reserve gives `None`.
+///
+/// The count returned is how many times `spread` read a rename behind the sort, to test it
+/// or to take it: one read of the first rename that brings no name spelled above 127 and of
+/// each ahead of it and, for each entry of `names`, the reads of one binary search, one read
+/// of each rename it takes and one of the rename behind them.
+pub fn spread<'a>(
+    names: &mut Vec<&'a [u8]>,
+    renamed: &mut [(&'a [u8], &'a [u8])],
+    room: &mut usize,
+) -> Option<usize> {
+    if names.is_empty() {
+        return Some(0);
+    }
+    renamed.sort_unstable_by_key(|(from, _)| (from.is_ascii(), *from));
+    let (mut read, mut wide) = (0, 0);
+    while let Some((from, to)) = renamed.get_mut(wide) {
+        read += 1;
+        if from.is_ascii() {
+            break;
+        }
+        kept(names, *to, room)?;
+        *to = b"";
+        wide += 1;
+    }
+    let mut next = 0;
+    while let Some(&name) = names.get(next) {
+        next += 1;
+        let before = renamed[wide..].partition_point(|(from, _)| {
+            read += 1;
+            *from < name
+        });
+        let mut at = wide + before;
+        while let Some((from, to)) = renamed.get_mut(at) {
+            read += 1;
+            if *from != name || to.is_empty() {
+                break;
+            }
+            kept(names, *to, room)?;
+            *to = b"";
+            at += 1;
+        }
+    }
+    Some(read)
+}
+
 /// `spelled` returns the bytes a string literal holds: `text` itself where the literal is raw,
 /// and otherwise a copy of `text` with `\n`, `\r`, `\t`, `\0`, `\\`, `\'` and `\"` read as the
 /// bytes they spell and a backslash at a line's end read as nothing, with the white space behind
@@ -694,20 +752,9 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     for (name, _) in declared.iter().filter(|(_, python)| *python) {
         kept(&mut names, *name, &mut room)?;
     }
-    loop {
-        names.sort_unstable();
-        names.dedup();
-        let known = names.len();
-        for (from, to) in &renamed {
-            let held = |name: &&[u8]| names[..known].binary_search(name).is_ok();
-            if known > 0 && (held(from) || !from.is_ascii()) && !held(to) {
-                kept(&mut names, to, &mut room)?;
-            }
-        }
-        if names.len() == known {
-            break;
-        }
-    }
+    spread(&mut names, &mut renamed, &mut room)?;
+    names.sort_unstable();
+    names.dedup();
     // Whether a start that names a constant by `name` names the interpreter, whatever path
     // leads to `name`: `name` is one of the names, or a byte above 127 in it or in one of them
     // leaves open whether it is.

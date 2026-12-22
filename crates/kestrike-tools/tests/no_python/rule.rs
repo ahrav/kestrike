@@ -2,7 +2,7 @@
 
 use kestrike_tools::tools::no_python::{
     self, Finding, Held, LEFT, LEFT_PATH, Spent, faults, faults_within, launches, matched, scanned,
-    starts,
+    spread, starts,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -1401,6 +1401,30 @@ fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
     }
 }
 
+/// A chain of renames brings the interpreter's constant under a new name at each link, and a
+/// start by the chain's last name draws its line whatever order the links stand in: here in
+/// the chain's order and in the reverse. A start by a name that no link brings draws none,
+/// and neither start draws one where the chain's constant names `git`. Each line is written by
+/// hand. A reader that follows a rename only where the `use` of the name it brings stands
+/// ahead of it passes the start of the reverse order.
+#[test]
+fn a_start_by_the_last_name_of_a_chain_of_renames_draws_its_line_in_either_order() {
+    let links: Vec<String> = (1..=8)
+        .map(|link| format!("use A{} as A{link};\n", link - 1))
+        .collect();
+    let reverse: String = links.iter().rev().map(String::as_str).collect();
+    for links in [links.concat(), reverse] {
+        let source = |program: &str| {
+            format!(
+                "const A0: &str = \"{program}\";\nconst NOTE: &str = \"python3 -V\";\n{links}\nfn run() \
+                 {{\n    Command::new(A8);\n    Command::new(A9);\n}}\n"
+            )
+        };
+        assert_eq!(launched(&source("python3")), ["    Command::new(A8);"]);
+        assert_eq!(launched(&source("git")), [] as [&str; 0]);
+    }
+}
+
 /// A generic list behind `new` runs to the `>` that closes it: the `>` of an arrow and a `>`
 /// inside braces close nothing. Each of the three lists holds such a `>` ahead of its end, the
 /// third behind an alias that uses its parameter, and the start behind each draws its line,
@@ -1811,6 +1835,62 @@ fn a_source_whose_matching_passes_the_limit_has_no_list_of_lines() {
     let lists = 32 * (2 + 1 + 2) * size_of::<usize>();
     assert_eq!(launches(source, first + lists), Some(vec![line]));
     assert_eq!(launches(source, first + lists - 1), None);
+}
+
+/// `spread` takes each rename once, whatever order the renames stand in. The chain here is
+/// 32 renames, each of which brings the name that the one ahead of it brought another under,
+/// given in the chain's order and in the reverse, and `spread` reaches all 33 names from the
+/// first. Its count of reads is bounded by hand: one read of the first rename, which brings
+/// no name spelled above 127; for each of the 33 names one binary search of 32 sorted renames,
+/// six reads at the most, and one read of the rename behind those it takes; and one read of
+/// each of the 32 renames it takes. That is 1 + 33 * 7 + 32 = 264 reads. A reader that
+/// searches only the names known at the start of a pass reaches one name a pass and reads
+/// every rename in each of its 33 passes, 1,056 reads.
+///
+/// A ring of two renames brings each of two names under the other. `spread` takes each of
+/// them once and ends: the name it reaches a second time finds its rename taken. The room
+/// holds the list's first request of 32 names, so a reader that takes a rename as often as
+/// its name is reached spends it and gives no list.
+#[test]
+fn the_names_spread_along_a_chain_of_renames_with_a_bounded_number_of_reads() {
+    let names: Vec<String> = (0..=32).map(|link| format!("A{link:02}")).collect();
+    let names: Vec<&[u8]> = names.iter().map(String::as_bytes).collect();
+    let links: Vec<(&[u8], &[u8])> = names.windows(2).map(|pair| (pair[0], pair[1])).collect();
+    let reverse: Vec<_> = links.iter().rev().copied().collect();
+    for mut renamed in [links, reverse] {
+        let mut reached = vec![names[0]];
+        let read = spread(&mut reached, &mut renamed, &mut { usize::MAX });
+        let read = read.expect("the room holds the names");
+        reached.sort_unstable();
+        assert_eq!(reached, names);
+        assert!(read <= 264, "{read} reads of 32 renames");
+    }
+    let (first, second) = (b"A".as_slice(), b"B".as_slice());
+    let mut ring = [(first, second), (second, first)];
+    let mut reached = vec![first];
+    let mut room = 32 * 2 * size_of::<usize>();
+    assert!(spread(&mut reached, &mut ring, &mut room).is_some());
+    assert_eq!(reached, [first, second, first]);
+}
+
+/// The list of names holds one entry for each rename taken and is charged to the room of the
+/// source's lists. This source brings its one constant under one new name 32 times. Its 182
+/// pieces, 8 of the constant, 5 of each `use` and 14 of the function, take the reader's
+/// fourth request for pieces, 246 slots of four words. The constant takes 32 slots of three
+/// words, the 32 renames 32 pairs of four, and the finding 32 offsets of one word and 32
+/// lines of two. The names are the constant's and 32 entries of the new name, 33 in all, which
+/// pass the 32 slots of two words of the first request and take as many again. The limit
+/// holds the requests to the byte: a reader that holds each name once gives the line with
+/// the room of the second request less.
+#[test]
+fn a_source_whose_names_pass_the_limit_has_no_list_of_lines() {
+    let renames = "use P as T;\n".repeat(32);
+    let source =
+        format!("const P: &str = \"python3\";\n{renames}fn run() {{\n    Command::new(T);\n}}\n");
+    let line: &[u8] = b"    Command::new(T);";
+    let all = (246 * 4 + 32 * (3 + 4 + 1 + 2) + 64 * 2) * size_of::<usize>();
+    assert_eq!(launches(source.as_bytes(), all), Some(vec![line]));
+    assert_eq!(launches(source.as_bytes(), all - 1), None);
 }
 
 /// A dense source: one `use` that renames a name 300,000 times, 2,300,000 semicolons and one
