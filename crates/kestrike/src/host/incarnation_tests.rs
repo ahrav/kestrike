@@ -3641,6 +3641,21 @@ fn uncaptured() -> Serving {
     }
 }
 
+/// `q_cap = 4095` puts the capture side list below the admission threshold, so the duties refuse the policy.
+fn undersized() -> Serving {
+    let capture = capturing().capture;
+    Serving {
+        capture: capture.map(|(config, headroom)| {
+            let config = CaptureConfig {
+                q_cap: 4095,
+                ..config
+            };
+            (config, headroom)
+        }),
+        ..linked()
+    }
+}
+
 /// A `Live` owner whose duties are not built is a refused open the caller learns of exactly once, ahead of its
 /// stop: a lane that fails to start, duties that refuse their capture policy, a lane whose start unwinds, and
 /// a start whose error unwinds as it drops, with the client left in its place or already taken, which ends as
@@ -3689,6 +3704,13 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             fault("capture Budget"),
             started,
             "Exit::Fault capture Budget",
+        ),
+        (
+            Start::Starts,
+            undersized(),
+            fault("capture SideList"),
+            started,
+            "Exit::Fault capture SideList",
         ),
         (Start::Unwinds, linked(), unwound.clone(), unstarted, rerun),
         (Start::Loses, linked(), unwound.clone(), unstarted, rerun),

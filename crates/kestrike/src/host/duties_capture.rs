@@ -28,6 +28,10 @@
 //!   hold them with its stage.
 //!   A walk waits for the helpers to finish freeing released buffers before it reserves a chunk against the
 //!   released bytes.
+//! - `SideListCoversSnapshot`: [`Duties::capturing`] admits a policy whose side list holds at least
+//!   `min(n_max, slot_bound)` entries, the most members of one pass's snapshot. An owner removes up to
+//!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits [`UNIT_ENTRIES`] slots
+//!   a turn, so removals ahead of the cursor can reach every member of the snapshot.
 //! - The epoch the owner thread reads before the submit is the one [`checkpoint::publish`] requires its caller to
 //!   read at the call. A pass starts only once the open reached `Opened`, which follows `Live`; a storage attaches
 //!   once, and its attach, every restored install and its load commit run before `Live`. So no replacement of the
@@ -42,7 +46,7 @@ use super::{Duties, Open, Set, Unsettled, closed_to_writes};
 use crate::failover::planned::Published;
 use crate::failover::records::{ShardRecord, UNIT_ENTRIES};
 use crate::failover::report::{Captures, Gauge, Pressure};
-use crate::net::{Datagrams, Owner};
+use crate::net::{Datagrams, INVALIDATIONS, Owner};
 use crate::storage::checkpoint::{
     self, Checkpoint, Cut, PER_UNIT, PossiblyNamed, ReserveRefusal, StageRefusal, StagedCheckpoint,
     Units, WriteRefused,
@@ -57,6 +61,10 @@ use crate::storage::{
 /// starts again at each unit that read back equal, so isolated transient faults across a large stage do not add up,
 /// and a unit that keeps failing ends the pass.
 const UNIT_RETRIES: u32 = 3;
+
+/// An owner's held INVALIDATE pairs number at least the slots the walk visits in a turn, the order
+/// `SideListCoversSnapshot` rests on.
+const _: () = assert!(INVALIDATIONS >= UNIT_ENTRIES as usize);
 
 /// A tenure's capture policy and pass, the budget the walk's copy of a cut and each encode's input and units are
 /// checked against, and the counts [`Duties::captures`] reports.
@@ -155,6 +163,8 @@ thread_local! {
     pub(super) static STALE_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// [`Duties::capturing`] admits a storage with a sequence arena.
     pub(super) static ADMIT_ARENA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Setting `ADMIT_SIDE_LIST` to `true` bypasses the `SideList` refusal in tests.
+    pub(super) static ADMIT_SIDE_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Why [`Duties::capturing`] refuses a capture policy.
@@ -168,6 +178,10 @@ pub enum CaptureRefusal {
     /// entries, run over an older checkpoint, could restore an entry whose units a later fill reused.
     /// [`Duties::capturing`] returns `SequenceArena` at the start of the tenure, before the tenure serves.
     SequenceArena,
+    /// The policy's side list holds fewer than `min(n_max, slot_bound)` entries (`SideListCoversSnapshot`).
+    /// INVALIDATEs ahead of the cursor can overflow an undersized side list. On overflow, the walk abandons the
+    /// pass before publishing a checkpoint.
+    SideList,
     /// The capture budget falls below [`Cut::turn_reserve`] for an empty copy. That reserve covers the first chunk
     /// and chunk list needed to copy one member. Below it, every walk that visits a member abandons its pass.
     Budget,
@@ -209,7 +223,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// [`CaptureRefusal::SequenceArena`] when the lane's storage carries a sequence arena, checked at the first
     /// call: the duties come back with no policy, and the caller ends the tenure before it serves. So a tenure that
     /// publishes checkpoints caches no object past one extent's payload: its FILLs of such an object refuse
-    /// `Layout(MultipleExtents)`. `capturing` returns [`CaptureRefusal::Budget`] if the initial reservation for
+    /// `Layout(MultipleExtents)`. `capturing` returns [`CaptureRefusal::SideList`] when the policy's side list holds
+    /// fewer than `min(n_max, slot_bound)` entries, and [`CaptureRefusal::Budget`] if the initial reservation for
     /// the walk's copy exceeds `budget`.
     pub fn capturing(
         mut self,
@@ -242,11 +257,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let admit_arena = false;
+        #[cfg(test)]
+        let admit_side_list = ADMIT_SIDE_LIST.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let admit_side_list = false;
+        let snapshot = policy.n_max().min(policy.slot_bound());
         let mut scratch = budget;
         let refusal = match self.capture {
             Some(_) => None,
             None if self.lane.storage().has_sequence_arena() && !admit_arena => {
                 Some(CaptureRefusal::SequenceArena)
+            }
+            None if policy.side_cap().entries < snapshot && !admit_side_list => {
+                Some(CaptureRefusal::SideList)
             }
             None if scratch.charge(Cut::new().turn_reserve()).is_err() => {
                 Some(CaptureRefusal::Budget)
