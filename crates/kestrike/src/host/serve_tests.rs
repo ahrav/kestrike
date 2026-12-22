@@ -187,8 +187,13 @@ pub(crate) struct Wire {
 
 impl Wire {
     pub(crate) fn new() -> Self {
+        Self::holding(32)
+    }
+
+    /// A wire whose arena holds `packets` packets, of which [`pool`](Self::pool) keeps eight from data use.
+    pub(crate) fn holding(packets: u32) -> Self {
         Self {
-            packets: packet_arena(32, 16384),
+            packets: packet_arena(packets, 16384),
             entries: entries(),
         }
     }

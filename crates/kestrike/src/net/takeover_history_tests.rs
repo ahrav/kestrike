@@ -218,9 +218,10 @@ enum Answer {
     Hit(Label, Vec<u8>),
     /// The owner found the label's record and its header failed the read's checks; no byte was surfaced.
     Unreadable(Label),
-    /// The client surfaced these bytes, a prefix of the label's content, and the read then ended without its
-    /// completion.
+    /// When an interruption ends a GET, `Cut` pairs the bytes the client surfaced with the label the recorder
+    /// matched them to.
     Cut(Label, Vec<u8>),
+    Failed(Label, Vec<u8>),
     Missing,
     /// Any other outcome, with no byte surfaced.
     Refused,
@@ -266,8 +267,8 @@ enum Event {
         tenure: Tenure,
         cut: CutId,
     },
-    /// A client GET a tenure answered, with the route's high-water when the GET ended and whether the client
-    /// admitted the response: false when its shard route refused a response frame during the GET.
+    /// A client GET a tenure answered, with the route's high-water and whether the client admitted the response:
+    /// false when its shard route refused a response frame during the GET.
     Read {
         n: u8,
         tenure: Tenure,
@@ -281,7 +282,46 @@ enum Event {
     /// the first one's `Publish`. The test records it from the reading it queued for that tenure; no report,
     /// counter or stored pair of the product feeds it.
     Untrusted { n: u8 },
+    /// [`Surfaced::reserve`] appends this placeholder at a GET's first surfaced byte. [`Surfaced::take`] replaces
+    /// it with the read of a GET that ends `Incomplete`, and it stays in place for every other outcome.
+    Surfaced,
 }
+
+/// `Surfaced` captures `high_water` and `accepted` at a GET's first surfaced byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Surfaced {
+    high_water: Option<Tenure>,
+    accepted: bool,
+    place: usize,
+}
+
+impl Surfaced {
+    fn reserve(events: &mut Vec<Event>, high_water: Option<Tenure>, accepted: bool) -> Self {
+        let place = events.len();
+        events.push(Event::Surfaced);
+        Self {
+            high_water,
+            accepted,
+            place,
+        }
+    }
+
+    fn take(self, events: &mut [Event], read: Event) {
+        let reserved = events.get_mut(self.place);
+        let Some(row @ Event::Surfaced) = reserved else {
+            panic!("row {} of the history is no reserved row", self.place);
+        };
+        *row = read;
+    }
+}
+
+const CUT_ENDS: [Status; 5] = [
+    Status::OwnerUnavailable,
+    Status::TimedOut,
+    Status::Cancelled,
+    Status::Closed,
+    Status::SessionMismatch,
+];
 
 impl Event {
     /// The object the event is about; `None` for an event every group's history holds.
@@ -299,7 +339,8 @@ impl Event {
             | Self::Damaged { .. }
             | Self::VolumeLost
             | Self::Activate { .. }
-            | Self::Dropped { .. } => None,
+            | Self::Dropped { .. }
+            | Self::Surfaced => None,
         }
     }
 
@@ -362,33 +403,38 @@ impl Event {
                     accepted: *accepted,
                 });
                 let (key, lengths) = (KeyId(*n), (METADATA, BODY));
-                match answer {
-                    Answer::Hit(label, bytes) => {
-                        let op = script.lookup(key, Outcome::Hit, Some(*label));
-                        let (complete, bytes) = (Outcome::Complete, bytes.clone());
-                        script.deliver_sized(op, key, *label, lengths, complete, bytes);
-                    }
+                let lost = Outcome::Damaged(Failure::Lost);
+                let delivered: Option<(Label, Outcome, &[u8])> = match answer {
+                    Answer::Hit(label, bytes) => Some((*label, Outcome::Complete, bytes)),
                     Answer::Unreadable(label) => {
-                        let op = script.lookup(key, Outcome::Hit, Some(*label));
-                        let damaged = Outcome::Damaged(Failure::HeaderMismatch);
-                        script.deliver_sized(op, key, *label, lengths, damaged, Vec::new());
+                        Some((*label, Outcome::Damaged(Failure::HeaderMismatch), &[]))
                     }
                     Answer::Cut(label, bytes) => {
-                        let op = script.lookup(key, Outcome::Hit, Some(*label));
-                        let lost = Outcome::Damaged(Failure::Lost);
-                        script.deliver_sized(op, key, *label, lengths, lost, bytes.clone());
+                        let whole = bytes.len() as u64 == u64::from(METADATA) + BODY;
+                        Some((*label, if whole { Outcome::Complete } else { lost }, bytes))
                     }
+                    Answer::Failed(label, bytes) => Some((*label, lost, bytes)),
                     Answer::Missing => {
                         script.lookup(key, Outcome::Missing, None);
+                        None
                     }
                     Answer::Refused => {
                         let refused = Outcome::NoInformation(NoInformation::Refused);
                         script.lookup(key, refused, None);
+                        None
                     }
+                };
+                if let Some((label, outcome, bytes)) = delivered {
+                    let op = script.lookup(key, Outcome::Hit, Some(label));
+                    if !accepted {
+                        script.reject_next();
+                    }
+                    script.deliver_sized(op, key, label, lengths, outcome, bytes.to_vec());
                 }
                 script.by_client(None);
             }
             Self::Untrusted { n } => script.untrusted_next(KeyId(*n)),
+            Self::Surfaced => {}
         }
         script.in_tenure(None);
     }
@@ -1516,12 +1562,15 @@ impl World {
                 Event::Evict { n, .. } => (*n, "an eviction"),
                 Event::Restore { n, .. } => (*n, "a restore"),
                 Event::Read { n, answer, .. } => match answer {
-                    Answer::Hit(_, bytes) | Answer::Cut(_, bytes) if !bytes.is_empty() => {
+                    Answer::Hit(_, bytes) | Answer::Cut(_, bytes) | Answer::Failed(_, bytes)
+                        if !bytes.is_empty() =>
+                    {
                         (*n, "a read that was served bytes")
                     }
-                    Answer::Hit(..) | Answer::Unreadable(_) | Answer::Cut(..) => {
-                        (*n, "a hit that was served no byte")
-                    }
+                    Answer::Hit(..)
+                    | Answer::Unreadable(_)
+                    | Answer::Cut(..)
+                    | Answer::Failed(..) => (*n, "a hit that was served no byte"),
                     Answer::Missing | Answer::Refused => continue,
                 },
                 // A witness names the object of its next `Publish`, and that row is refused above where the
@@ -1531,7 +1580,8 @@ impl World {
                 | Event::Damaged { .. }
                 | Event::VolumeLost
                 | Event::Activate { .. }
-                | Event::Dropped { .. } => continue,
+                | Event::Dropped { .. }
+                | Event::Surfaced => continue,
             };
             if listed(n) {
                 continue;
@@ -2610,36 +2660,63 @@ impl<'w> Serving<'w> {
     /// Records the outcome of a GET of object `n`, with the route's high-water now and whether the client admitted
     /// the response: a complete read as a hit of the label of `labels` whose bytes it returned, or of the first when
     /// it returned none of them; a failed header check as an unreadable hit of the first label; a miss; any other
-    /// outcome as a refusal. Only a complete read may have surfaced bytes. Returns whether the read completed.
+    /// outcome as a refusal. `record` classifies an `Incomplete` read whose client surfaced bytes as [`Answer::Cut`]
+    /// when `CUT_ENDS` holds its status and as [`Answer::Failed`] otherwise,
+    /// under the label in `labels` whose content begins with the surfaced bytes, or the first when none does.
+    /// Given `surfaced`, such a read takes the row `surfaced` reserved, with the high-water and the admission
+    /// `surfaced` holds. Returns whether the read completed.
     fn record(
         &self,
         world: &mut World,
         n: u8,
         labels: &[Label],
         got: (Fetched, Vec<u8>, bool),
+        surfaced: Option<Surfaced>,
     ) -> bool {
         let (outcome, bytes, accepted) = got;
         let complete = outcome == Fetched::Complete;
+        let incomplete = matches!(outcome, Fetched::Incomplete(_));
         assert!(
-            complete || bytes.is_empty(),
+            complete || incomplete || bytes.is_empty(),
             "object {n}: {outcome:?} surfaced bytes"
         );
+        assert!(
+            !incomplete || !bytes.is_empty(),
+            "object {n}: {outcome:?} surfaced no byte"
+        );
+        let begun = |bytes: &[u8]| {
+            let begun = (labels.iter()).find(|&&label| content(n, label).starts_with(bytes));
+            *begun.unwrap_or(&labels[0])
+        };
         let answer = match outcome {
             Fetched::Complete => {
                 let returned = labels.iter().find(|&&label| content(n, label) == bytes);
                 Answer::Hit(*returned.unwrap_or(&labels[0]), bytes)
             }
+            Fetched::Incomplete(status) if CUT_ENDS.contains(&status) => {
+                Answer::Cut(begun(&bytes), bytes)
+            }
+            Fetched::Incomplete(_) => Answer::Failed(begun(&bytes), bytes),
             Fetched::Failed(Status::IntegrityError) => Answer::Unreadable(labels[0]),
             Fetched::Missing => Answer::Missing,
             _ => Answer::Refused,
         };
-        world.events.push(Event::Read {
+        let reserved = surfaced.filter(|_| incomplete);
+        let (high_water, accepted) = match reserved {
+            Some(first) => (first.high_water, first.accepted),
+            None => (world.high_water(), accepted),
+        };
+        let read = Event::Read {
             n,
             tenure: self.tenure,
-            high_water: world.high_water(),
+            high_water,
             accepted,
             answer,
-        });
+        };
+        match reserved {
+            Some(first) => first.take(&mut world.events, read),
+            None => world.events.push(read),
+        }
         complete
     }
 
@@ -2647,7 +2724,7 @@ impl<'w> Serving<'w> {
     fn read(&mut self, world: &mut World, n: u8, labels: &[Label]) -> bool {
         let id = self.send(object_key(n));
         let got = self.finish(id);
-        self.record(world, n, labels, got)
+        self.record(world, n, labels, got, None)
     }
 
     /// Reads every object the history knows; returns the objects that completed, ascending.
@@ -3134,7 +3211,7 @@ fn open<'w>(
         strategy: world.strategy,
         now: Rc::clone(&now),
     };
-    let restores = taken.warm().map(crate::storage::warm_sim::named_by);
+    let restores = taken.warm().map(crate::storage::WarmSource::named);
     let (mut authority, fencing) =
         ServingAuthority::restarted(world.bounds, Box::new(clock), taken);
     if source == Source::Cold {
@@ -4048,6 +4125,328 @@ fn a_stale_designation_an_unnamed_host_and_an_unknown_takeover_write_mint_no_ses
     assert_eq!(world.evidence(), before);
 }
 
+/// A read cut short is held to one version of its object. C serves the cut, and a GET of object 1 is recorded as
+/// ended `Incomplete(OwnerUnavailable)` behind bytes its client surfaced. The first label's whole record passes the
+/// history. Bytes that begin as the first label's content and go on as the object's content under a second label
+/// fail it: at the record's length as a complete delivery of other bytes, and short of it as a failed read outside
+/// the verified prefix.
+#[test]
+fn a_read_cut_short_over_bytes_that_splice_two_versions_fails_the_history() {
+    let (whole, other) = (content(1, first(1)), content(1, Label(101)));
+    let (at, short) = (whole.len() / 2, whole.len() - 4);
+    let splice = |len: usize| [&whole[..at], &other[at..len]].concat();
+    let bytes_rule = "a complete read returned bytes other than the label's content";
+    let prefix_rule = "a failed read exposed bytes outside the verified prefix";
+    let boundary_rule = "a failed read exposed bytes past a verified chunk boundary";
+    let (one, two) = (vec![first(1)], vec![Label(101), first(1)]);
+    let arms = [
+        (whole.clone(), &two, None),
+        (
+            splice(whole.len()),
+            &one,
+            Some((Obligation::Bytes, bytes_rule)),
+        ),
+        (
+            splice(short),
+            &one,
+            Some((Obligation::Contain, prefix_rule)),
+        ),
+        (
+            whole[..short].to_vec(),
+            &two,
+            Some((Obligation::Contain, boundary_rule)),
+        ),
+    ];
+    for (bytes, labels, rule) in arms {
+        let spliced = labels.len() == 1;
+        assert_eq!(
+            whole.starts_with(&bytes),
+            !spliced,
+            "premise: the two versions differ behind the splice"
+        );
+        assert!(
+            !other.starts_with(&bytes),
+            "premise: the bytes begin the first label's content alone"
+        );
+        let mut world = World::new(4, false);
+        serve_taken(&mut world, c_host(), |world, c, _| {
+            for n in 2..=4 {
+                assert!(c.read(world, n, &[first(n)]), "object {n}");
+            }
+            let events = world.events.len();
+            let got = (
+                Fetched::Incomplete(Status::OwnerUnavailable),
+                bytes.clone(),
+                true,
+            );
+            let complete = c.record(world, 1, labels, got, None);
+            assert!(!complete, "a read cut short is no complete read");
+            let [
+                Event::Read {
+                    answer: Answer::Cut(label, surfaced),
+                    ..
+                },
+            ] = &world.events[events..]
+            else {
+                panic!("the GET added no single read cut short");
+            };
+            assert!(
+                *label == first(1),
+                "the label whose content the bytes begin"
+            );
+            assert_eq!(surfaced, &bytes);
+        });
+        match rule {
+            Some(rule) => assert_eq!(violated(world.judged()), rule),
+            None => {
+                let account = account(world.judged());
+                assert_eq!(
+                    (account.members, account.served),
+                    (4, 4),
+                    "the cut alone serves object 1's retained member"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_whole_record_behind_an_owner_s_read_failure_fails_the_history_and_behind_a_cut_passes() {
+    let whole = content(1, first(1));
+    let boundary_rule = "a failed read exposed bytes past a verified chunk boundary";
+    let failed = [Status::IntegrityError, Status::DeviceError, Status::Short];
+    let arms = (CUT_ENDS.map(|status| (status, true)).into_iter())
+        .chain(failed.map(|status| (status, false)));
+    for (status, cut) in arms {
+        let mut world = World::new(4, false);
+        serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            let got = (Fetched::Incomplete(status), whole.clone(), true);
+            let complete = c.record(world, 1, &[first(1)], got, None);
+            assert!(!complete, "{status:?}: the GET did not complete");
+            let Some(Event::Read { answer, .. }) = world.events.last() else {
+                panic!("{status:?}: the GET added no read to the history");
+            };
+            let recorded = match answer {
+                Answer::Cut(label, bytes) => Some((true, *label == first(1), bytes)),
+                Answer::Failed(label, bytes) => Some((false, *label == first(1), bytes)),
+                _ => None,
+            };
+            assert_eq!(recorded, Some((cut, true, &whole)), "{status:?}");
+        });
+        match cut {
+            true => drop(account(world.judged())),
+            false => assert_eq!(
+                violated(world.judged()),
+                (Obligation::Contain, boundary_rule),
+                "{status:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_read_the_client_rejected_states_the_rejection_on_its_lookup_and_on_its_delivery() {
+    let whole = content(1, first(1));
+    let below = "a client accepted a response tagged below its high-water";
+    let answers: [fn(Vec<u8>) -> Answer; 4] = [
+        |bytes| Answer::Hit(first(1), bytes),
+        |_| Answer::Unreadable(first(1)),
+        |bytes| Answer::Cut(first(1), bytes),
+        |bytes| Answer::Failed(first(1), bytes),
+    ];
+    for (kind, answer) in answers.into_iter().enumerate() {
+        for accepted in [false, true] {
+            let mut world = World::new(4, false);
+            let older = serve_taken(&mut world, c_host(), |world, c, _| {
+                assert_eq!(c.read_all(world).len(), 4);
+                c.tenure
+            });
+            let newer = Tenure {
+                g: older.g,
+                a: older.a + 2,
+            };
+            world.events.push(Event::Activate {
+                tenure: newer,
+                cut: None,
+            });
+            world.events.push(Event::Read {
+                n: 1,
+                tenure: older,
+                high_water: Some(newer),
+                accepted,
+                answer: answer(whole.clone()),
+            });
+            let history = world.history(None);
+            let decided = history.rows().iter().filter_map(|row| row.acceptance);
+            let decided: Vec<Acceptance> = decided.collect();
+            let observed = Acceptance {
+                high_water: Some(newer),
+                accepted,
+            };
+            let response = &decided[decided.len() - 2..];
+            assert_eq!(response, [observed, observed], "answer {kind}");
+            let judged = check_clients(&history);
+            match accepted {
+                false => judged.unwrap_or_else(|verdict| panic!("answer {kind}: {verdict:?}")),
+                true => assert_eq!(violated(judged), (Obligation::History, below)),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
+    let covered = "a hit of a version an acknowledged invalidation covered";
+    let fell = "a client's recorded high-water fell";
+    for (invalidated, reserved) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut world = World::new(4, false);
+        serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            let high_water = world.high_water();
+            let first_byte =
+                reserved.then(|| Surfaced::reserve(&mut world.events, high_water, true));
+            let place = world.events.len() - usize::from(reserved);
+            let later = Tenure {
+                g: c.tenure.g,
+                a: c.tenure.a + 2,
+            };
+            let between = match invalidated {
+                true => vec![Event::Invalidate {
+                    n: 1,
+                    tenure: Some(c.tenure),
+                }],
+                false => vec![
+                    Event::Activate {
+                        tenure: later,
+                        cut: None,
+                    },
+                    Event::Read {
+                        n: 2,
+                        tenure: later,
+                        high_water: Some(later),
+                        accepted: true,
+                        answer: Answer::Missing,
+                    },
+                ],
+            };
+            let behind = between.len();
+            world.events.extend(between);
+            let whole = content(1, first(1));
+            let got = (Fetched::Incomplete(Status::OwnerUnavailable), whole, true);
+            c.record(world, 1, &[first(1)], got, first_byte);
+            let cut = |event: &Event| {
+                matches!(
+                    event,
+                    Event::Read {
+                        answer: Answer::Cut(..),
+                        ..
+                    }
+                )
+            };
+            let at = world.events.iter().position(cut);
+            let row = if reserved { place } else { place + behind };
+            assert_eq!(at, Some(row), "reserved {reserved}");
+        });
+        let judged = match invalidated {
+            true => world.judged_history().map(drop),
+            false => check_clients(&world.history(None)),
+        };
+        match (reserved, invalidated) {
+            (true, _) => judged.unwrap_or_else(|verdict| panic!("{verdict:?}")),
+            (false, true) => assert_eq!(violated(judged).1, covered),
+            (false, false) => assert_eq!(violated(judged), (Obligation::History, fell)),
+        }
+    }
+}
+
+#[test]
+fn a_get_outcome_that_contradicts_its_surfaced_bytes_fails_the_recorder() {
+    let byte = vec![content(1, first(1))[0]];
+    let arms = [
+        (
+            Fetched::Missing,
+            byte.clone(),
+            "object 1: Missing surfaced bytes",
+        ),
+        (
+            Fetched::Pressure(Status::StoragePressure),
+            byte.clone(),
+            "object 1: Pressure(StoragePressure) surfaced bytes",
+        ),
+        (
+            Fetched::Failed(Status::IntegrityError),
+            byte,
+            "object 1: Failed(IntegrityError) surfaced bytes",
+        ),
+        (
+            Fetched::Incomplete(Status::OwnerUnavailable),
+            Vec::new(),
+            "object 1: Incomplete(OwnerUnavailable) surfaced no byte",
+        ),
+    ];
+    for (outcome, bytes, message) in arms {
+        let mut world = World::new(4, false);
+        serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            let events = world.events.len();
+            let recorded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                c.record(world, 1, &[first(1)], (outcome, bytes, true), None)
+            }));
+            let refused = recorded.expect_err("the recorder took the contradiction");
+            let said = refused.downcast_ref::<String>().map(String::as_str);
+            assert_eq!(said, Some(message));
+            assert_eq!(world.events.len(), events, "{outcome:?}: no read joined");
+        });
+    }
+}
+
+#[test]
+fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_reading_of_the_call() {
+    let mut world = World::new(4, false);
+    serve_taken(&mut world, c_host(), |world, c, _| {
+        assert_eq!(c.read_all(world).len(), 4);
+        let (at_call, at_cut) = ((Some(c.tenure), true), (None, false));
+        assert_eq!(
+            world.high_water(),
+            at_call.0,
+            "premise: the route binds C's tenure"
+        );
+        let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
+        let arms = [
+            (cut_short, true, at_cut),
+            (cut_short, false, at_call),
+            (Fetched::Complete, true, at_call),
+        ];
+        for (outcome, reserved, reading) in arms {
+            let (high_water, accepted) = at_cut;
+            let surfaced =
+                reserved.then(|| Surfaced::reserve(&mut world.events, high_water, accepted));
+            let got = (outcome, content(1, first(1)), at_call.1);
+            c.record(world, 1, &[first(1)], got, surfaced);
+            let Some(Event::Read {
+                high_water,
+                accepted,
+                answer,
+                ..
+            }) = world.events.last()
+            else {
+                panic!("{outcome:?}: the GET added no read to the history");
+            };
+            assert_eq!(
+                (*high_water, *accepted),
+                reading,
+                "{outcome:?} under {surfaced:?}"
+            );
+            assert_eq!(
+                matches!(answer, Answer::Cut(..)),
+                outcome == cut_short,
+                "{outcome:?}"
+            );
+        }
+    });
+}
+
 /// What the client's route does with a reply of a deposed tenure, and the control "omit session check", under each
 /// owner clock strategy. C takes the volume over and serves. A GET's reply is read from the device and waits on the
 /// link while C stops answering its peers; the reconciler designates D, D takes the volume over and preempts C, and
@@ -4117,21 +4516,11 @@ fn control_a_client_that_checks_no_route_accepts_a_deposed_tenures_reply_and_fai
             );
             if planted {
                 assert_eq!(got.1, content(1, first(1)), "the reply's bytes surfaced");
+                let ended = complete || matches!(got.0, Fetched::Incomplete(_));
+                assert!(ended, "{strategy:?}: {:?}", got.0);
             }
-            if complete || !planted {
-                let surfaced = c.record(world, 1, &[first(1)], got);
-                assert_eq!(surfaced, planted, "the deposed reply is surfaced");
-            } else {
-                // The client surfaced the reply's bytes and the read ended incomplete.
-                assert!(matches!(got.0, Fetched::Incomplete(_)), "{:?}", got.0);
-                world.events.push(Event::Read {
-                    n: 1,
-                    tenure: c.tenure,
-                    high_water: world.high_water(),
-                    accepted: true,
-                    answer: Answer::Cut(first(1), got.1),
-                });
-            }
+            let completed = c.record(world, 1, &[first(1)], got, None);
+            assert_eq!(completed, complete, "{strategy:?}");
         });
         if planted {
             let rule = "a client accepted a response tagged below its high-water";
