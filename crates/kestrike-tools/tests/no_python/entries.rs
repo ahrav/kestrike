@@ -1210,6 +1210,26 @@ fn a_range_the_tool_cannot_read_has_no_verdict() {
     );
 }
 
+/// The tool's run in a clone of the scratch repository, made in a directory of its own. `tip`
+/// and `base` are the words that `git clone` and the fetch of the branch `base` take ahead of
+/// the source, a depth among them.
+fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -> Run {
+    let clone = repo.temp.join(name);
+    let path = clone.to_str().expect("the scratch path is UTF-8");
+    let source = format!("file://{}", repo.repo.display());
+    let first: &[&str] = &["clone", "-q"];
+    repo.git(&[first, tip, &[source.as_str(), path]].concat());
+    let second: &[&str] = &["-C", path, "fetch", "-q"];
+    repo.git(&[second, base, &["origin", "base:base"]].concat());
+    let mut command = repo.command(BINARY);
+    command
+        .current_dir(&clone)
+        .arg(&repo.temp)
+        .arg(NAME)
+        .args(args);
+    finished(spawn_with_input(&mut command, ""))
+}
+
 /// A shallow history leaves out the parents of its boundary commits, and Git then gives such a
 /// commit no parent, as it gives a root. The tip here adds a shell file against its parent:
 /// with the whole history the range draws that fault. A shallow clone of depth one holds the
@@ -1227,34 +1247,67 @@ fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
         read(tool(&repo, &range, "")),
         (Some(1), String::new(), fault)
     );
-    let shallow = repo.temp.join("shallow");
-    let source = format!("file://{}", repo.repo.display());
-    let shallow_path = shallow.to_str().expect("the scratch path is UTF-8");
-    repo.git(&["clone", "-q", "--depth", "1", &source, shallow_path]);
-    repo.git(&[
-        "-C",
-        shallow_path,
-        "fetch",
-        "-q",
-        "--depth",
-        "1",
-        "origin",
-        "base:base",
-    ]);
-    let mut command = repo.command(BINARY);
-    command
-        .current_dir(&shallow)
-        .arg(&repo.temp)
-        .arg(NAME)
-        .args(range);
     let refusal = format!(
         "{NAME}: the commit {tip} has a parent that this repository's history leaves out, so the \
          range has no verdict\n"
     );
+    let depth = ["--depth", "1"];
     assert_eq!(
-        read(finished(spawn_with_input(&mut command, ""))),
+        read(cloned(&repo, "shallow", &depth, &depth, &range)),
         (Some(2), String::new(), refusal)
     );
+}
+
+/// A shallow history may be cut on the base's side. Here a commit holds the file `old.py`;
+/// the tip, one child of it, removes the file, and the base, another child, changes a note.
+/// With both histories whole the range of the tip since the base holds the tip alone, which
+/// passes. A clone that holds the tip's history whole and fetches the base at depth one
+/// leaves the base's parent out of what the base reaches, so Git lists that parent and all
+/// below it in the range. The tool gives the range no verdict in one line that names the
+/// base and the oldest commit listed, the scratch repository's first, and asks for the
+/// base's history. A range that judges what Git lists goes on below the base, through the
+/// commit that holds `old.py`, and ends at the first commit with another line.
+#[test]
+fn a_range_whose_base_is_cut_from_its_history_has_no_verdict() {
+    let repo = passing("no-python-range-base-cut");
+    repo.commit(&[("old.py", "x = 1\n")]);
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    let base = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "-"]);
+    repo.git(&["rm", "-q", "old.py"]);
+    let tip = repo.commit(NOTHING);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    assert_eq!(read(tool(&repo, &range, "")), passed(&tip));
+    let refusal = format!(
+        "{NAME}: the history of the base {base} is cut in this repository, and the commit {} \
+         may stand below the cut, so the range has no verdict: fetch the base's history and \
+         run again\n",
+        repo.base
+    );
+    assert_eq!(
+        read(cloned(&repo, "cut", &[], &["--depth", "1"], &range)),
+        (Some(2), String::new(), refusal)
+    );
+}
+
+/// A shallow history that is cut below the place where the range leaves its base keeps its
+/// verdict. The clone here holds the tip and the base at depth two, so both are cut at their
+/// common parent. The tip descends from that boundary commit and cannot stand below it, and
+/// the range gives the tip's fault at exit 1, as the whole history does. A reader that
+/// refuses every base whose history is cut gives this range no verdict.
+#[test]
+fn a_range_above_the_cut_of_a_shallow_base_keeps_its_verdict() {
+    let repo = passing("no-python-range-base-above");
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "-"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    let judged = (Some(1), String::new(), fault);
+    assert_eq!(read(tool(&repo, &range, "")), judged);
+    let depth = ["--depth", "2"];
+    assert_eq!(read(cloned(&repo, "above", &depth, &depth, &range)), judged);
 }
 
 #[test]

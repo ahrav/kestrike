@@ -37,11 +37,19 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 /// leaves the parents of its boundary commits out, and a range that holds such a commit, or a
 /// commit stored with no whole header, has no verdict.
 ///
+/// On the base's side `chain` reads, in a shallow repository, each commit of the base's
+/// history that Git gives no parent. Where the stored header of one names a parent, the
+/// history is cut there, and what the whole history holds below the cut is not left out of
+/// the range. The range then has a verdict only where its oldest commit descends from each
+/// such commit, so that none of its commits can stand below a cut. `chain` fetches nothing
+/// and shortens no range.
+///
 /// # Errors
 ///
 /// `chain` returns the errors of [`output`], an error for a reply line that is not a
-/// commit id followed by parent ids, and an error for a commit whose stored header names a
-/// parent that the reply leaves out or is not whole.
+/// commit id followed by parent ids, an error for a commit whose stored header names a
+/// parent that the reply leaves out or is not whole, and an error for a base whose history
+/// is cut where a commit of the range may stand below the cut.
 pub fn chain(
     start: Start<'_>,
     head: &str,
@@ -89,6 +97,46 @@ pub fn chain(
             commit.to_owned(),
             parents.first().map(|id| (*id).to_owned()),
         ));
+    }
+    // A shallow history may be cut on the base's side as well. What stands below a boundary
+    // commit of the base's history is then no part of what the range leaves out, so a commit
+    // that the whole history holds below the base is listed here. A listed commit that
+    // descends from each such boundary commit cannot stand below one, and each listed commit
+    // descends from the oldest.
+    if let Some((oldest, _)) = commits.first() {
+        let shallow = output(start, &["rev-parse", "--is-shallow-repository"])?;
+        let mut cut = Vec::new();
+        let ends = match shallow.trim_ascii() {
+            b"true" => output(start, &["rev-list", "--max-parents=0", base])?,
+            _ => Vec::new(),
+        };
+        let form = || "git rev-list --max-parents=0: a line has another form".to_owned();
+        for end in std::str::from_utf8(&ends).map_err(|_| form())?.lines() {
+            if !is_object_id(end.as_bytes()) {
+                return Err(form());
+            }
+            match rooted(&output(start, &["cat-file", "commit", end])?) {
+                Some(true) => {}
+                Some(false) => cut.push(end),
+                None => {
+                    return Err(format!(
+                        "the commit {end} is stored with no whole header, which shows no \
+                         parent and no root, so the range has no verdict"
+                    ));
+                }
+            }
+        }
+        let above = format!("^{oldest}");
+        let mut args = vec!["rev-list", "--max-count=1"];
+        args.extend(cut.iter().copied());
+        args.push(&above);
+        if !cut.is_empty() && !output(start, &args)?.is_empty() {
+            return Err(format!(
+                "the history of the base {base} is cut in this repository, and the commit \
+                 {oldest} may stand below the cut, so the range has no verdict: fetch the \
+                 base's history and run again"
+            ));
+        }
     }
     Ok(commits)
 }
