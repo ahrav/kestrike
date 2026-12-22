@@ -2516,3 +2516,24 @@ fn a_tlc_case_and_a_simulation_take_one_verdict_line_of_the_wrapper() {
         );
     }
 }
+
+#[test]
+fn a_back_edge_of_a_case_that_declares_no_lasso_names_a_state_of_its_trace() {
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let closed = |to: &str| {
+        let states = format!("{FIRST}{second}Back to state {to}: <step>\n{COUNTS}");
+        traced(&stray(false), &states)
+    };
+    for to in ["1", "2", "02"] {
+        assert_eq!(closed(to), length(2), "{to}");
+    }
+    for (to, state) in [("99", 99), ("3", 3), ("0", 0), ("099", 99)] {
+        let refused = format!(
+            "stray: the violation's trace ends in a back edge to state {state}, and the trace holds no \
+             state {state}"
+        );
+        assert_eq!(closed(to), Err(Refused::Mismatch(refused)), "{to}");
+    }
+    let long = "9".repeat(crate::json::MAX_INTEGER_DIGITS + 1);
+    assert!(matches!(closed(&long), Err(Refused::Value(_))));
+}

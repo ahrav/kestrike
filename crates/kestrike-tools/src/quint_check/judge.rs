@@ -777,6 +777,16 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             return Err(Refused::Mismatch(NO_LASSO.into()));
         };
         facts.insert("lasso", lasso(&lines, &trace)?);
+    } else if let Some(Trace {
+        states,
+        ending: Ending::Back { to, .. },
+        ..
+    }) = &trace
+    {
+        let to = number(to)?;
+        if !states.contains_key(&to) {
+            refuse! { Mismatch, name, "the violation's trace ends in a back edge to state {to}, and the trace holds no state {to}" }
+        }
     }
     Ok(facts)
 }
