@@ -10,6 +10,7 @@ use crate::measurement_frame::test_support::members;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::sizing_worksheet::WORKSHEET;
+use crate::sizing_worksheet::spans;
 
 const WORKSHEET_TEXT: &str = "{\n \"inputs\": {\n  \"shards_per_host\": {\"kind\": \"owner\", \"value\": null},\n  \"mutation_rate\": {\"kind\": \"owner\", \"value\": null}\n }\n}\n";
 
@@ -207,6 +208,39 @@ fn a_record_whose_value_finds_no_room_is_refused_as_unfit() {
         let passed = read().expect(name);
         assert_eq!(passed.len(), 1, "{name}, the limit lifted");
     }
+}
+
+#[test]
+fn an_owner_object_whose_pairs_find_no_room_is_refused_as_unfit_behind_a_top_walk_that_fits() {
+    const LIMIT: usize = 128 << 10;
+    let held = acceptance(&sha(WORKSHEET_TEXT));
+    let opening = "\"records\": {";
+    assert_eq!(held.matches(opening).count(), 1);
+    let repeated = held.replacen(
+        opening,
+        &format!("{opening}{}", "\"other\": 0, ".repeat(3_000)),
+        1,
+    );
+    let top = limited(LIMIT, || spans::members(&repeated, 0));
+    assert!(
+        matches!(top, Ok(Some(_))),
+        "the top object's walk fits under the limit: {top:?}"
+    );
+    let tree = pinned();
+    written(&tree.0, ACCEPTANCE, repeated.as_bytes());
+    let read = || moved(&tree.0, &sha(WORKSHEET_TEXT));
+    let refusal = limited(LIMIT, read).expect_err("the owner object's pairs find no room");
+    assert!(refusal.is_unfit(), "{refusal}");
+    let passed: Vec<_> = read().expect("the limit lifted").iter().map(pin).collect();
+    assert_eq!(
+        passed,
+        [(
+            READINESS.to_owned(),
+            "pins.acceptance_sha256".to_owned(),
+            sha(&repeated)
+        )],
+        "the sizing pin is found once and stands"
+    );
 }
 
 #[test]

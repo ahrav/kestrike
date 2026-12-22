@@ -1,6 +1,8 @@
 use super::{Lines, input_lines};
 use crate::heap::limited;
+use crate::hit_gate::Refusal;
 use crate::hit_gate::test_support::{UNFIT_LIMIT, padded};
+use crate::sizing_worksheet::spans::members;
 use crate::text::Text;
 
 fn lines(pairs: &[(&str, u64)]) -> Lines {
@@ -68,8 +70,35 @@ fn a_member_whose_value_finds_no_room_is_returned_as_unfit() {
         ),
     ] {
         let refused = limited(UNFIT_LIMIT, || input_lines(text.as_bytes()));
-        assert!(refused.is_err(), "{name}: {refused:?}");
+        assert!(
+            refused.as_ref().is_err_and(Refusal::is_unfit),
+            "{name}: {refused:?}"
+        );
         let read = placed(text.as_bytes());
         assert_eq!(read.get(&Text::from("a")), Some(&1), "{name}");
     }
+}
+
+#[test]
+fn an_inputs_object_whose_pairs_find_no_room_is_returned_as_unfit_behind_a_top_walk_that_fits() {
+    const LIMIT: usize = 64 << 10;
+    let repeated = "\"a\": 1,\n".repeat(1_500);
+    let inner = format!("{{{repeated}\"b\": 2}}");
+    let text = format!("{{\"inputs\": {inner}}}");
+    let top = limited(LIMIT, || members(&text, 0));
+    assert_eq!(
+        top.map(|spans| spans.map(|spans| spans.len())),
+        Ok(Some(1)),
+        "the top object's walk fits under the limit"
+    );
+    let refused = limited(LIMIT, || input_lines(text.as_bytes()));
+    assert!(
+        refused.as_ref().is_err_and(Refusal::is_unfit),
+        "{refused:?}"
+    );
+    assert_eq!(
+        placed(text.as_bytes()),
+        lines(&[("a", 1_500), ("b", 1_501)]),
+        "the last entry of a repeated name gives its line"
+    );
 }

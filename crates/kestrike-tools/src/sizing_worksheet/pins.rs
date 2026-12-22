@@ -6,8 +6,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::WORKSHEET;
+use super::spans::members;
 use crate::hit_gate::{Form, Refusal, read_open};
-use crate::json::{self, Object, Unfit, Value};
+use crate::json::{Object, Value};
 use crate::plants::files::strerror;
 use crate::python::hexdigest;
 use crate::text::{Text, text};
@@ -93,7 +94,7 @@ fn once(members: &[(Text, Range<usize>)], key: &str) -> Option<Range<usize>> {
     }
 }
 
-fn span(text: &str, owner: &str, pin: &str) -> Result<Option<Range<usize>>, Unfit> {
+fn span(text: &str, owner: &str, pin: &str) -> Result<Option<Range<usize>>, Refusal> {
     let skipped = if text.starts_with(MARK) {
         MARK.len()
     } else {
@@ -102,20 +103,18 @@ fn span(text: &str, owner: &str, pin: &str) -> Result<Option<Range<usize>>, Unfi
     let Some(top) = text.as_bytes()[skipped..]
         .iter()
         .position(|byte| !b" \t\n\r".contains(byte))
-        .and_then(|at| at.checked_add(skipped))
+        .map(|at| at + skipped)
     else {
         return Ok(None);
     };
-    let Ok(members) = json::try_member_spans(text, top)? else {
+    let Some(outer) = members(text, top)? else {
         return Ok(None);
     };
-    let Some(owners) = once(&members, owner) else {
+    let Some(owners) = once(&outer, owner) else {
         return Ok(None);
     };
-    drop(members);
-    Ok(json::try_member_spans(text, owners.start)?
-        .ok()
-        .and_then(|members| once(&members, pin)))
+    drop(outer);
+    Ok(members(text, owners.start)?.and_then(|inner| once(&inner, pin)))
 }
 
 fn quoted(digest: &str) -> String {

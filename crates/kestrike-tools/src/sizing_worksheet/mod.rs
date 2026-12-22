@@ -197,6 +197,7 @@ mod journal_tests;
 mod lines;
 mod pins;
 mod receipt;
+mod spans;
 
 pub use admit::{Admitted, Context, MAX_AT_INPUTS, admit};
 pub use check::{LEVELS, PINNED, STORE, WORKSHEET, check, load};
