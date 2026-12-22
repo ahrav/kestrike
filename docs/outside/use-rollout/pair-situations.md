@@ -26,6 +26,20 @@ ground is the reason's own text in `crates/kestrike/src/failover/rollout/gate.rs
 | 14 | Held/Busy | the other action on the host has not resumed: wait, its progress bound ends the hold | both resumed in place: neither retry is admitted; escalate | the action list with each action's host and whether it resumed | none | case for situation 2, text for 1 (`RB-wave.md:1216-1225`) |
 | 15 | Held/Inventory | a refused candidate, by one of four causes: its report lists a volume of an omitted shard; a named volume stands attached to it; an unreleased action stands on an omitted shard with its volume unnamed; the gate's names passed their bound | no candidate is refused: the directory omits a member of a color whose listed shards are done (COMPLETE), or the tick is refused whole at the bound of the kept owners (KEPT) | see below | none | case for the first cause, text for the others (`RB-wave.md:1053-1105`, `:1243-1258`) |
 
+## `Held/Rebuilding` also stands over a latched halt
+
+Added at 18:08Z, behind the walk and the readers. Row 11 has a third situation. A gate that has not rebuilt
+publishes `Held/Rebuilding` on every tick that forms a view, also while it holds a halt: one it inherited from the
+gate it replaced (`Gate::succeeding`), or one it latched in its rebuild wait. The halt shows again as `Halted` on
+the first tick behind the rebuild. So during the wait the `wave-halted` row has nothing to fire on, and the pair
+tells the operator to wait or to call the controller's owner.
+
+- The reading that decides: the latched halt, `Gate::halt`, a public read that no document prints. It is a fifth
+  reading beside the four below.
+- Ground: case `a_gate_ahead_of_its_rebuild_hides_its_halt_takes_a_resume_and_calls_a_logged_action_unknown` in
+  `rollout_tests/key.rs`, and the repository's own case
+  `a_seeded_gate_in_its_rebuild_wait_latches_a_fault_of_a_watched_row` in `rollout_tests/wait.rs`.
+
 ## `Held/Inventory` needs more than the four readings
 
 None of the four readings named below tells its six causes apart. What would:

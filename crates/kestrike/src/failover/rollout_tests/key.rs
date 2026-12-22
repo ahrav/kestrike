@@ -820,3 +820,50 @@ fn one_published_pair_answers_one_command_two_ways() {
         assert_eq!(taken, accepted, "{accepting}");
     }
 }
+
+fn rebuild_from(gate: &mut Gate, earlier: &Gate, now_us: u64) {
+    let log = earlier.unreleased().copied();
+    gate.rebuild(log, [], earlier.kept(), earlier.members(), now_us)
+        .unwrap();
+}
+
+#[test]
+fn a_gate_ahead_of_its_rebuild_hides_its_halt_takes_a_resume_and_calls_a_logged_action_unknown() {
+    let earlier = case("another shard changed owner with no transfer of the gate");
+    let canary = earlier.gate.unreleased().next().unwrap().id;
+    let waiting = (State::Held, Some(Reason::Rebuilding));
+
+    let mut kept = Gate::succeeding(bounds(), &earlier.gate);
+    let mut world = earlier.world.clone();
+    let hidden = tick(&mut kept, &mut world, Vec::new());
+    assert_eq!((hidden.state, hidden.reason), waiting);
+    assert_eq!(kept.halt(), Some(Reason::Takeover));
+    rebuild_from(&mut kept, &earlier.gate, world.now_us);
+    world.later(1);
+    let shown = tick(&mut kept, &mut world, Vec::new());
+    assert_eq!((shown.state, shown.reason), earlier.pair);
+
+    let mut resumed = Gate::succeeding(bounds(), &earlier.gate);
+    let mut world = earlier.world.clone();
+    let queued = vec![
+        Command::Abandon { id: canary },
+        Command::Resume,
+        installed(),
+    ];
+    let taken = tick(&mut resumed, &mut world, queued);
+    let decisions = [
+        Decision::Refused(Reason::Unknown),
+        Decision::Accepted,
+        Decision::Refused(Reason::Rebuilding),
+    ];
+    assert_eq!(taken.decisions, decisions);
+    assert_eq!((taken.state, taken.reason), waiting);
+    assert_eq!(resumed.halt(), None);
+    rebuild_from(&mut resumed, &earlier.gate, world.now_us);
+    let restored: Vec<_> = resumed.unreleased().map(|action| action.id).collect();
+    assert_eq!(restored, [canary]);
+    world.later(1);
+    let after = tick(&mut resumed, &mut world, Vec::new());
+    assert_ne!(after.state, State::Halted);
+    println!("AFTER|{}", read(&after));
+}
