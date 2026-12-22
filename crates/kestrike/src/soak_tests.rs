@@ -892,6 +892,50 @@ fn an_interrupted_soak_fails_as_interrupted_and_says_so_in_its_receipt() {
 }
 
 #[test]
+fn a_soak_s_receipt_opens_with_its_first_line_and_one_that_takes_no_byte_ends_the_run_with_its_failure()
+ {
+    let state = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "soak-receipt", 0o700);
+    let path = state.join("receipt");
+    for (receipt, failure) in [
+        (path.as_path(), None),
+        (
+            std::path::Path::new("/dev/full"),
+            Some(SoakFailure::Receipt),
+        ),
+    ] {
+        std::fs::write(&path, b"an earlier receipt").unwrap();
+        let (storage, arena) = fixture();
+        let Device { volume, control } = Device::new(&storage, &arena);
+        let reader = storage.register().unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(receipt)
+            .unwrap();
+        let file =
+            crate::soak::Receipt::over(file, "{\"first\": true}\n".to_owned(), CONFIG.patience);
+        let mut soak = Soak::new(&storage, volume, reader, CONFIG, file);
+        soak.device = Some(control);
+        assert_eq!(std::fs::read(&path).unwrap(), b"an earlier receipt");
+        for _ in 0..100 {
+            let _ = soak.step();
+        }
+        let ended = soak.close();
+        assert_eq!(ended.failure, failure, "{}", receipt.display());
+        if failure.is_none() {
+            let written = std::fs::read(&path).unwrap();
+            let behind = written.strip_prefix(b"{\"first\": true}\n").unwrap();
+            let lines = lines(behind);
+            assert!(
+                lines.len() > 1 && lines[0].contains("\"cut\": 0"),
+                "{lines:?}"
+            );
+            assert!(lines.last().unwrap().contains("\"lifecycle\""), "{lines:?}");
+        }
+    }
+    std::fs::remove_dir_all(&state).unwrap();
+}
+
+#[test]
 fn an_inconclusive_step_records_the_failure_before_the_lifecycle_line() {
     let (storage, arena) = fixture();
     let config = SoakConfig {

@@ -63,9 +63,9 @@ pub(super) fn removed_as_read(
     state::remove_read(dir, name, limit, own)
 }
 
-/// The base of the cases' own directories, which this file holds beside the cell's calls since the two trees differ in it as well: the crate's selection for the scratch trees of the cell's fixtures, which is the canonical temporary directory where only root and this user can rename an entry on the way to it and its file system is neither tmpfs nor ramfs, and a directory under the home directory that meets both where not. The start commit's tree holds no such selection, and its form takes the temporary directory where that form's own `scratch_checked` takes it and ends the case where not.
+/// The base of the cases' own directories, which this file holds beside the cell's calls since the two trees differ in it as well: the crate's selection for the scratch trees of its tests, which is the temporary directory in its canonical form where [`scratch_checked`] takes it and a checked directory under the home directory where not. The start commit's tree holds no such selection, and its form takes the temporary directory where that form's own `scratch_checked` takes it and ends the case where not.
 pub(super) fn scratch_base() -> std::path::PathBuf {
-    crate::bind::fixture::disk_base(crate::bind::fixture::temp_base())
+    crate::bind::fixture::temp_base()
 }
 
 /// The canonical form of `base` as the crate's `scratch::checked` returns it for the calling thread's effective user, which this form hands that rule. The rule's clauses are the crate's, and its doc states them. Where the rule refuses, the error is the path `checked` returns: the file of the kernel's overflow user, `/proc/sys/kernel/overflowuid`, where the rule refuses that user by its read of that file; `base` as it was handed, where it has no canonical form; and otherwise the first level, from the root of the file system down to the canonical form, that the rule does not admit. The start commit's crate holds no such rule, and its form makes its reads itself: the overflow user's file, and the owner and the mode of each level. That form reads no file system type.

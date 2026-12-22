@@ -99,7 +99,7 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
             "KESTRIKE_N_REG",
             "32767",
             format!(
-                "{reservation} KESTRIKE_N_REG: a count of 1 to 32766 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits one 2 MiB page, and at least 8 for a conclusive Report"
+                "{reservation} KESTRIKE_N_REG: a count of 1 to 32766 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits one 2 MiB page, and at least 8 for a conclusive Report; the attach of an ebs volume also refuses a Report above the device's largest transfer, which is at most 262144 bytes, or 4094 registrants"
             ),
         ),
         (
@@ -110,36 +110,61 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
         (
             "KESTRIKE_T_REPORT",
             "0",
-            format!("{reservation} KESTRIKE_T_REPORT: at least 1 microsecond of the boot clock"),
+            format!(
+                "{reservation} KESTRIKE_T_REPORT: 1 to 18446744073709551615 microseconds of the boot clock"
+            ),
         ),
         (
             "KESTRIKE_T_PA",
             "0",
-            format!("{reservation} KESTRIKE_T_PA: at least 1 microsecond of the boot clock"),
+            format!(
+                "{reservation} KESTRIKE_T_PA: 1 to 18446744073709551615 microseconds of the boot clock"
+            ),
         ),
         (
             "KESTRIKE_N_RETRY",
             "0",
-            format!("{serving} KESTRIKE_N_RETRY: a count of at least 1"),
+            format!("{serving} KESTRIKE_N_RETRY: a count of 1 to 4294967295"),
+        ),
+        (
+            "KESTRIKE_N_RETRY",
+            "4294967296",
+            format!("{serving} KESTRIKE_N_RETRY: a count of 1 to 4294967295"),
+        ),
+        (
+            "KESTRIKE_T_PA",
+            "18446744073709551616",
+            format!(
+                "{reservation} KESTRIKE_T_PA: 1 to 18446744073709551615 microseconds of the boot clock"
+            ),
+        ),
+        (
+            "KESTRIKE_REPORT_PERIOD_US",
+            "18446744073709551615",
+            format!(
+                "{serving} KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US: their sum stays below 18446744073709551615 microseconds, so that a KESTRIKE_SERVING_WINDOW_US above it exists"
+            ),
         ),
         (
             "KESTRIKE_SERVING_WINDOW_US",
             "110",
             format!(
-                "{serving} KESTRIKE_SERVING_WINDOW_US: microseconds of the boot clock above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US"
+                "{serving} KESTRIKE_SERVING_WINDOW_US: microseconds of the boot clock above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US, up to 18446744073709551615"
             ),
         ),
         (
             "KESTRIKE_REPORT_PERIOD_US",
             "0",
             format!(
-                "{serving} KESTRIKE_REPORT_PERIOD_US: at least 1 microsecond of the boot clock"
+                "{serving} KESTRIKE_REPORT_PERIOD_US: 1 to 18446744073709551615 microseconds of the boot clock"
             ),
         ),
         (
             "KESTRIKE_CLOCK_ERROR_US",
             "-1",
-            format!("{serving} KESTRIKE_CLOCK_ERROR_US: 0 or more microseconds of the boot clock"),
+            format!(
+                "{serving} KESTRIKE_CLOCK_ERROR_US: 0 to 18446744073709551615 microseconds of the boot clock"
+            ),
         ),
     ];
     for (name, value, line) in rows {
@@ -161,6 +186,46 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
             entries(&dir)
         );
     }
+    let output = soak_command(&mappings, &dir.join("receipt"), "1")
+        .env("KESTRIKE_CLOCK_ERROR_US", "7")
+        .env("KESTRIKE_SERVING_WINDOW_US", "117")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.starts_with(&format!("{serving} KESTRIKE_SERVING_WINDOW_US: ")),
+        "a window at the sum of its three terms: {stderr}"
+    );
+    use std::os::unix::ffi::OsStrExt;
+    for (name, line) in [
+        (
+            "KESTRIKE_T_PA",
+            format!(
+                "{reservation} KESTRIKE_T_PA: 1 to 18446744073709551615 microseconds of the boot clock\n"
+            ),
+        ),
+        (
+            "KESTRIKE_CLOCK_ERROR_US",
+            format!(
+                "{serving} KESTRIKE_CLOCK_ERROR_US: 0 to 18446744073709551615 microseconds of the boot clock\n"
+            ),
+        ),
+    ] {
+        let output = soak_command(&mappings, &dir.join("receipt"), "1")
+            .env(name, std::ffi::OsStr::from_bytes(b"7\xff"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+            (Some(2), line.into()),
+            "{name} given bytes that are not UTF-8"
+        );
+    }
+    assert!(entries(&dir).is_empty(), "{:?}", entries(&dir));
 }
 
 #[test]
@@ -493,6 +558,15 @@ fn an_unreadable_store_entry_refuses_the_receipt_before_truncation() {
 
 const IN_FORCE: &str = "kestrike-soak: inputs in force: mode soak; ";
 
+#[track_caller]
+fn after_inputs(stderr: &str) -> &str {
+    stderr
+        .split_once('\n')
+        .filter(|(first, _)| first.starts_with(IN_FORCE))
+        .map(|(_, rest)| rest)
+        .unwrap_or_else(|| panic!("the soak run's inputs line comes first: {stderr}"))
+}
+
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file\n";
 
 fn acceptance_command(selector: &str, mappings: Option<&Path>) -> Command {
@@ -567,13 +641,9 @@ fn a_final_line_past_the_file_size_limit_of_standard_error_leaves_each_run_its_e
         "the premise: under the cap, a write to a regular file ends a process that keeps the default action: {premise}"
     );
     let absent = dir.join("absent/mappings");
-    let mut usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
-    usage.env_clear();
-    let rows = [
-        ("acceptance-selector", acceptance_command("2", None)),
+    let rows = usage_rows().into_iter().chain([
         ("acceptance-usage", acceptance_command("1", None)),
         ("acceptance-error", acceptance_command("1", Some(&absent))),
-        ("soak-usage", usage),
         (
             "soak-mappings",
             soak_command(Path::new("notes"), Path::new("receipt"), "1"),
@@ -582,7 +652,7 @@ fn a_final_line_past_the_file_size_limit_of_standard_error_leaves_each_run_its_e
             "soak-error",
             soak_command(&absent, &dir.join("receipt"), "1"),
         ),
-    ];
+    ]);
     for (row, mut command) in rows {
         command.current_dir("/");
         let written = command.output().unwrap();
@@ -632,13 +702,18 @@ fn stalled() -> (std::io::PipeReader, std::io::PipeWriter) {
     (reader, writer)
 }
 
-/// Both commands exercise the usage-line exit path.
-fn usage_rows() -> [(&'static str, Command); 2] {
+fn usage_rows() -> [(&'static str, Command); 4] {
     let mut soak = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     soak.env_clear();
+    let mut misspelled = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    misspelled.env_clear().env("KESTRIKE_SOAK_SECOND", "1");
+    let mut beside = acceptance_command("1", None);
+    beside.env("KESTRIKE_SOAK_SEED", "1");
     [
         ("acceptance", acceptance_command("2", None)),
         ("soak", soak),
+        ("misspelled", misspelled),
+        ("beside", beside),
     ]
 }
 
@@ -762,8 +837,7 @@ fn each_run_ignores_sigxfsz_ahead_of_its_final_line() {
 #[test]
 fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_error_refuses_writes() {
     use std::io::Write;
-    let mut usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
-    usage.env_clear();
+    let [_, (_, usage), (_, misspelled), (_, beside)] = usage_rows();
     let mappings = soak_command(Path::new("notes"), Path::new("receipt"), "1");
     let mut error = soak_command(Path::new("mappings"), Path::new("receipt"), "1");
     error.env_remove("KESTRIKE_N_REG");
@@ -772,8 +846,8 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
             usage,
             concat!(
                 "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> ",
-                "KESTRIKE_N_REG=<registrants, 1 to 32766> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> ",
-                "KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 or more> ",
+                "KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for an ebs volume> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> ",
+                "KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> ",
                 "KESTRIKE_SERVING_WINDOW_US=<microseconds above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + ",
                 "KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> ",
                 "KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] ",
@@ -789,6 +863,14 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
         (
             error,
             "kestrike-soak: reservation inputs: missing KESTRIKE_N_REG\n",
+        ),
+        (
+            misspelled,
+            "kestrike-soak: KESTRIKE_SOAK_SECOND is set and is no input of this command; the nearest input by spelling is KESTRIKE_SOAK_SECONDS\n",
+        ),
+        (
+            beside,
+            "kestrike-soak: KESTRIKE_DEVICE_ACCEPTANCE is set beside KESTRIKE_SOAK_SEED, an input of the soak run; the device acceptance mode takes KESTRIKE_MAPPINGS and KESTRIKE_ALLOW_NO_IOMMU alone, so unset KESTRIKE_DEVICE_ACCEPTANCE for a soak run or the soak run's inputs for the device acceptance mode\n",
         ),
     ];
     let expected = lines
@@ -927,11 +1009,7 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
         assert!(stderr.starts_with(expected), "{case}: {stderr}");
         let soak_stderr = String::from_utf8_lossy(&soak.stderr);
         let refusal = match case {
-            "no-record" => soak_stderr
-                .split_once('\n')
-                .filter(|(first, _)| first.starts_with(IN_FORCE))
-                .map(|(_, rest)| rest)
-                .unwrap_or_else(|| panic!("{case}: the soak run's inputs line: {soak_stderr}")),
+            "no-record" => after_inputs(&soak_stderr),
             _ => &soak_stderr,
         };
         assert_eq!(stderr, refusal, "{case}");
@@ -960,10 +1038,7 @@ fn a_bare_mappings_name_locks_the_working_directory_in_both_runs() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{mode}: {stderr}");
         let refusal = match mode {
-            "soak" => stderr
-                .split_once('\n')
-                .filter(|(first, _)| first.starts_with(IN_FORCE))
-                .map_or("", |(_, rest)| rest),
+            "soak" => after_inputs(&stderr),
             _ => &stderr,
         };
         assert!(
@@ -1328,6 +1403,7 @@ fn a_misspelled_input_name_is_a_usage_error_that_names_both_names_and_touches_no
     for (given, input) in [
         ("KESTRIKE_SOAK_SECOND", "KESTRIKE_SOAK_SECONDS"),
         ("KESTRIKE_SOAK_SEDE", "KESTRIKE_SOAK_SEED"),
+        ("KESTRIKE_SOAK_SEDXE", "KESTRIKE_SOAK_SEED"),
         ("kestrike_allow_no_iommu", "KESTRIKE_ALLOW_NO_IOMMU"),
         ("KESTRIKE_DEVICE_ACCEPTENCE", "KESTRIKE_DEVICE_ACCEPTANCE"),
     ] {
@@ -1358,14 +1434,11 @@ fn a_misspelled_input_name_is_a_usage_error_that_names_both_names_and_touches_no
 }
 
 #[test]
-fn a_misspelled_selector_is_refused_in_the_acceptance_mode_s_place() {
+fn a_misspelled_no_iommu_switch_is_refused_beside_the_acceptance_selector() {
     let dir = scratch("selector");
     let record = dir.join("mappings");
     fs::write(&record, b"the binding record").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
-        .env_clear()
-        .env("KESTRIKE_DEVICE_ACCEPTANCE", "1")
-        .env("KESTRIKE_MAPPINGS", &record)
+    let output = acceptance_command("1", Some(&record))
         .env("KESTRIKE_ALLOW_NO_IOMU", "1")
         .output()
         .unwrap();
@@ -1379,6 +1452,47 @@ fn a_misspelled_selector_is_refused_in_the_acceptance_mode_s_place() {
         !dir.join("bind.lock").exists(),
         "no owner lock for a refused run"
     );
+}
+
+#[test]
+fn a_near_name_of_bytes_that_are_not_ascii_or_not_utf_8_is_a_usage_error_that_touches_no_file() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = scratch("near-bytes");
+    let record = dir.join("mappings");
+    fs::write(&record, b"the binding record").unwrap();
+    for (name, given, input) in [
+        (
+            &b"KESTRIKE_SOAK_SECOND\xff"[..],
+            r"KESTRIKE_SOAK_SECOND\xff, a name that is not UTF-8,",
+            "KESTRIKE_SOAK_SECONDS",
+        ),
+        (
+            "KESTRIKE_DEVICE_ACCEPTANCÉ".as_bytes(),
+            r"KESTRIKE_DEVICE_ACCEPTANC\xc3\x89",
+            "KESTRIKE_DEVICE_ACCEPTANCE",
+        ),
+        (
+            b"KESTRIKE_SOAK_SEED\n",
+            r"KESTRIKE_SOAK_SEED\n",
+            "KESTRIKE_SOAK_SEED",
+        ),
+    ] {
+        let output = soak_command(&record, &dir.join("receipt"), "1")
+            .env(std::ffi::OsStr::from_bytes(name), "1")
+            .output()
+            .unwrap();
+        assert_eq!(
+            (output.status.code(), String::from_utf8_lossy(&output.stderr)),
+            (
+                Some(2),
+                format!(
+                    "kestrike-soak: {given} is set and is no input of this command; the nearest input by spelling is {input}\n"
+                )
+                .into()
+            )
+        );
+        assert_eq!(entries(&dir), ["mappings"], "{given}");
+    }
 }
 
 #[test]
@@ -1407,37 +1521,99 @@ fn the_acceptance_selector_beside_an_input_of_the_soak_run_is_a_usage_error_that
 }
 
 #[test]
-fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_writes_them_as_the_receipt_s_first_line()
- {
+fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_an_earlier_receipt()
+{
+    use std::os::unix::ffi::OsStrExt;
     let dir = scratch("in-force");
     let record = dir.join("mappings");
-    fs::write(&record, b"not a mappings record").unwrap();
     let receipt = dir.join("receipt");
-    let output = soak_command(&record, &receipt, "1")
-        .env_remove("KESTRIKE_SOAK_SECONDS")
-        .env("KESTRIKE_SOAK_SEED", "9")
-        .output()
+    let earlier = b"{\"line\": \"an earlier run's receipt\"}\n";
+    fs::write(&receipt, earlier).unwrap();
+    for text in [None, Some("not a mappings record")] {
+        if let Some(text) = text {
+            fs::write(&record, text).unwrap();
+        }
+        let output = soak_command(&record, &receipt, "1")
+            .env_remove("KESTRIKE_SOAK_SECONDS")
+            .env("KESTRIKE_SOAK_SEED", "9")
+            .env(
+                "KESTRIKE_ALLOW_NO_IOMMU",
+                std::ffi::OsStr::from_bytes(b"1\xff"),
+            )
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert_eq!(
+            stderr.lines().next().unwrap_or_default(),
+            "kestrike-soak: inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=60 (default); KESTRIKE_SOAK_SEED=9 (given); \
+             KESTRIKE_ALLOW_NO_IOMMU=off (given); KESTRIKE_N_REG=3 (given); KESTRIKE_N_RESV=2 (given); \
+             KESTRIKE_T_REPORT=10 (given); KESTRIKE_T_PA=20 (given); KESTRIKE_N_RETRY=1 (given); \
+             KESTRIKE_SERVING_WINDOW_US=1000 (given); KESTRIKE_REPORT_PERIOD_US=100 (given); \
+             KESTRIKE_CLOCK_ERROR_US=0 (given)"
+        );
+        let refusal = after_inputs(&stderr);
+        assert!(
+            refusal.starts_with("kestrike-soak: mappings: "),
+            "{refusal}"
+        );
+        assert_eq!(fs::read(&receipt).unwrap(), earlier, "{refusal}");
+    }
+}
+
+#[test]
+fn a_receipt_that_takes_no_byte_leaves_a_refused_run_its_refusal_with_no_wait() {
+    let dir = scratch("receipt-takes-nothing");
+    let record = dir.join("mappings");
+    fs::write(&record, b"not a mappings record").unwrap();
+    let (_reader, writer) = stalled();
+    use std::os::fd::AsRawFd;
+    let full = PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        writer.as_raw_fd()
+    ));
+    for receipt in [full.as_path(), Path::new("/dev/full")] {
+        let started = std::time::Instant::now();
+        let output = soak(&record, receipt, "1");
+        let waited = started.elapsed();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(
+            after_inputs(&stderr).starts_with("kestrike-soak: mappings: "),
+            "{}: {stderr}",
+            receipt.display()
+        );
+        assert!(
+            waited < kestrike::soak::SMOKE.patience / 2,
+            "{}: the refused run waited {waited:?}",
+            receipt.display()
+        );
+        let lock = fs::File::open(dir.join("bind.lock")).unwrap();
+        lock.try_lock()
+            .expect("the refused run left the owner lock");
+    }
+}
+
+#[test]
+fn a_stalled_standard_error_holds_a_refused_run_for_its_notice_s_second_and_its_final_line_s_bound()
+{
+    let dir = scratch("stalled-notice");
+    let record = dir.join("mappings");
+    fs::write(&record, b"not a mappings record").unwrap();
+    let (_reader, writer) = stalled();
+    let started = std::time::Instant::now();
+    let status = soak_command(&record, &dir.join("receipt"), "1")
+        .stderr(writer)
+        .status()
         .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    let first = stderr.lines().next().unwrap_or_default();
-    assert_eq!(
-        first,
-        "kestrike-soak: inputs in force: mode soak; KESTRIKE_SOAK_SECONDS=60 (default); KESTRIKE_SOAK_SEED=9 (given); \
-         KESTRIKE_ALLOW_NO_IOMMU=off (default); KESTRIKE_N_REG=3 (given); KESTRIKE_N_RESV=2 (given); \
-         KESTRIKE_T_REPORT=10 (given); KESTRIKE_T_PA=20 (given); KESTRIKE_N_RETRY=1 (given); \
-         KESTRIKE_SERVING_WINDOW_US=1000 (given); KESTRIKE_REPORT_PERIOD_US=100 (given); \
-         KESTRIKE_CLOCK_ERROR_US=0 (given)"
-    );
-    assert!(stderr.contains("mappings:"), "{stderr}");
-    let written = fs::read_to_string(&receipt).unwrap();
+    let waited = started.elapsed();
+    assert_eq!(status.code(), Some(2), "{status}");
+    let bound = kestrike::soak::SMOKE.patience;
+    let notice = std::time::Duration::from_secs(1);
+    let margin = std::time::Duration::from_secs(15);
     assert!(
-        written.starts_with(
-            "{\"envelope\": {\"version\": 1, \"section\": \"inputs\"}, \"inputs\": {\"mode\": \"soak\", \
-             \"KESTRIKE_SOAK_SECONDS\": {\"value\": 60, \"given\": false}, \
-             \"KESTRIKE_SOAK_SEED\": {\"value\": 9, \"given\": true}, "
-        ),
-        "{written}"
+        waited >= bound + notice && waited < bound + notice + margin,
+        "{waited:?}"
     );
-    assert_eq!(written.lines().count(), 1, "{written}");
 }

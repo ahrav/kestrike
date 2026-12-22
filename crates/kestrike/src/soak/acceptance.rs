@@ -12,8 +12,10 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, torn_down,
+    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, startup_notice,
+    torn_down,
 };
+use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
@@ -154,6 +156,7 @@ pub(super) fn output() -> Result<Threaded, Unjudged> {
 
 pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
     host: &Host,
+    allow_no_iommu: Given<bool>,
     locked: impl FnOnce() -> Result<L, String>,
     open: impl FnOnce(&OwnerLock, Provenance<'_>, Named<'_>, &mut dyn Sink) -> Result<Judged, Unjudged>,
 ) -> Result<Judged, Unjudged> {
@@ -171,19 +174,22 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         boot: &boot,
     };
     let _serving = Serving::try_installed().map_err(|error| format!("SIGTERM: {error}"))?;
+    let taken = InForce::acceptance(allow_no_iommu);
+    startup_notice(format_args!("kestrike-soak: {taken}"));
     open(lock, provenance, device, &mut out)
 }
 
-pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged, Unjudged> {
+pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result<Judged, Unjudged> {
     if !file_size_signal_blocked() {
         return Err(UNBLOCKED.into());
     }
     let host = Host::system();
     ordered(
         &host,
+        allow_no_iommu,
         || owner_lock(mappings),
         |lock, provenance, device, out| {
-            opened(&host, lock, provenance, device, allow_no_iommu, out)
+            opened(&host, lock, provenance, device, allow_no_iommu.value, out)
         },
     )
 }
@@ -217,8 +223,6 @@ pub(super) fn opened(
     allow_no_iommu: bool,
     out: &mut dyn Sink,
 ) -> Result<Judged, Unjudged> {
-    let taken = super::bound::InForce::acceptance(|name| std::env::var(name).ok());
-    super::bound::complain(format_args!("kestrike-soak: {taken}"));
     let claim = match claimed(host, provenance, device, out) {
         Ok(claim) => claim,
         Err(ended) => return ended,
