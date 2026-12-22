@@ -784,16 +784,33 @@ fn a_push_source_may_hold_spaces_and_a_remote_ref_name_holds_no_control_byte() {
     }
 }
 
+const PACE: Duration = Duration::from_millis(300);
+
 #[test]
 fn each_reply_of_a_batch_restarts_the_limit() {
     let repo = passing("no-python-paced");
+    let more: Vec<(String, String)> = (0..8)
+        .map(|at| (format!("paced/{at}.txt"), format!("{at}\n")))
+        .collect();
+    repo.commit(&more);
     let started = Cell::new(0);
-    let paced = r#"case "$1" in
-        cat-file) while read -r id; do printf '%s\n' "$id" | git cat-file --batch; sleep 0.3; done;;
+    let paced = format!(
+        r#"case "$1" in
+        cat-file) while read -r id; do printf '%s\n' "$id" | git cat-file --batch; sleep {}; done;;
         *) exec git "$@";;
-    esac"#;
-    let (limit, began) = (Duration::from_secs(2), Instant::now());
-    let start = scripted(&repo, paced, &started);
+    esac"#,
+        PACE.as_secs_f64()
+    );
+    let limit = Duration::from_secs(2);
+    let staged = repo.git(&["ls-files", "--stage"]);
+    let files = staged.lines().filter(|entry| entry.starts_with("100"));
+    let replies = u32::try_from(files.count()).expect("a count of files fits 32 bits");
+    assert!(
+        PACE * replies > limit + Duration::from_secs(1),
+        "premise: {replies} paced replies outlast one limit by a second or more"
+    );
+    let began = Instant::now();
+    let start = scripted(&repo, &paced, &started);
     let held = read_within(&start, Tree::Staged, limit).expect("the paced batch is read");
     assert!(began.elapsed() > limit, "{:?}", began.elapsed());
     let start = scripted(&repo, r#"exec git "$@""#, &started);
