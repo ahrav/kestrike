@@ -413,6 +413,99 @@ fn side_list_overflow_abandons() {
     assert_eq!(c.finish(), vec![entry(1, 1, 1)]);
     assert_eq!(c.submission_allowed(), Err(CaptureError::Idle));
 }
+/// `side_overflowed` distinguishes overflow from explicit abandonment. A removal that would exceed either side-list bound sets the flag until `finish`. If `abandon` runs first, later removals preserve the saved entries and the clear flag.
+#[test]
+fn the_side_list_mark_is_set_at_the_overflow_alone() {
+    let start = |c: &mut Capture, cap: SideCap| {
+        c.start((3, CaptureEpoch::default()), 4, 3, 4, true, cap)
+            .unwrap();
+    };
+    let mut c = Capture::default();
+    assert_eq!(c.side_overflowed(), Err(CaptureError::Idle));
+    start(&mut c, side(1));
+    c.removed(2, entry(1, 1, 1));
+    assert_eq!((c.side_len(), c.side_overflowed()), (Ok(1), Ok(false)));
+    c.removed(3, entry(2, 1, 2));
+    assert_eq!(
+        (c.side_len(), c.side_overflowed()),
+        (Err(CaptureError::Abandoned), Ok(true)),
+        "the second removal finds the side list at its one entry"
+    );
+    assert_eq!(c.finish(), vec![entry(1, 1, 1)]);
+    assert_eq!(c.side_overflowed(), Err(CaptureError::Idle));
+    let words = SideCap {
+        entries: 4,
+        words: 1,
+    };
+    start(&mut c, words);
+    c.removed(2, entry(1, 1, 1));
+    assert_eq!((c.side_len(), c.side_overflowed()), (Ok(1), Ok(false)));
+    c.removed(3, entry(2, 1, 2));
+    assert_eq!(
+        (c.side_len(), c.side_overflowed()),
+        (Err(CaptureError::Abandoned), Ok(true)),
+        "the second removal's one extent word passes the word bound of one"
+    );
+    let _ = c.finish();
+    start(&mut c, side(1));
+    c.abandon();
+    assert_eq!(
+        (c.side_len(), c.side_overflowed()),
+        (Err(CaptureError::Abandoned), Ok(false)),
+        "a pass abandoned for another cause"
+    );
+    c.removed(2, entry(1, 1, 1));
+    c.removed(3, entry(2, 1, 2));
+    assert_eq!(c.side_overflowed(), Ok(false));
+    assert_eq!(c.finish(), Vec::new());
+}
+/// `capture_side_overflowed` returns `Ok(true)` when a removal abandons the named pass by exceeding either side-list bound. It returns `Ok(false)` while the pass accepts removals or if `submit_capture_unit` panics and abandons the pass. A mismatched counter yields `Superseded`; a matching counter yields `Idle` after `finish`.
+#[test]
+fn the_storage_reads_the_side_list_mark_of_the_pass_its_caller_names() {
+    let mut s = storage(4, &index_config(&[4], (1, 1), 2));
+    let ids: Vec<_> = (0..3)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    assert_eq!(s.capture_side_overflowed(1), Err(CaptureError::Superseded));
+    let counter = s.start_capture(4, true, 1).unwrap();
+    s.remove(&key(1), ids[1], TRIES, &mut budget()).unwrap();
+    assert_eq!(
+        (
+            s.capture_side_len(counter),
+            s.capture_side_overflowed(counter)
+        ),
+        (Ok(1), Ok(false))
+    );
+    s.remove(&key(2), ids[2], TRIES, &mut budget()).unwrap();
+    assert_eq!(
+        (
+            s.capture_side_len(counter),
+            s.capture_side_overflowed(counter)
+        ),
+        (Err(CaptureError::Abandoned), Ok(true))
+    );
+    assert_eq!(
+        s.capture_side_overflowed(counter + 1),
+        Err(CaptureError::Superseded)
+    );
+    finish(&s, counter).unwrap();
+    assert_eq!(s.capture_side_overflowed(counter), Err(CaptureError::Idle));
+    let counter = s.start_capture(4, true, 1).unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        s.submit_capture_unit(counter, || panic!("submission cut"))
+            .unwrap();
+    }));
+    assert!(result.is_err());
+    assert_eq!(
+        (
+            s.capture_side_len(counter),
+            s.capture_side_overflowed(counter)
+        ),
+        (Err(CaptureError::Abandoned), Ok(false))
+    );
+    finish(&s, counter).unwrap();
+    super::super::test_platform::finalize(&mut s).unwrap();
+}
 /// A saved removal whose extent words would exceed `extent_words` abandons the pass while the entry count is still under `q_cap`.
 #[test]
 fn a_removal_past_the_side_list_word_capacity_abandons_the_pass() {

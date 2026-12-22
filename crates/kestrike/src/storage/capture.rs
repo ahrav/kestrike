@@ -508,6 +508,12 @@ impl<P: Platform> Storage<P> {
         capture.check_counter(counter)?;
         capture.side_len()
     }
+    pub fn capture_side_overflowed(&self, counter: u32) -> Result<bool, CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        let capture = pool.capture_lock()?;
+        capture.check_counter(counter)?;
+        capture.side_overflowed()
+    }
     /// `capture_saved` takes the side list: members at `t0` removed before the cursor reached them. A second call returns an empty list.
     ///
     /// # Errors
