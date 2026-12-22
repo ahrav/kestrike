@@ -46,6 +46,12 @@ const CRC_AT: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormatId(pub(crate) [u8; 16]);
 
+impl FormatId {
+    pub const fn bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
 /// The metadata prefix's recorded layout: blocks of `unit` bytes tiling `metadata_units` units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Layout {
