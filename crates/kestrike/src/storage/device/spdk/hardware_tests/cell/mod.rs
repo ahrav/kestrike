@@ -65,6 +65,7 @@ pub(super) mod sim;
 pub(super) mod state;
 #[cfg(test)]
 mod state_tests;
+pub(super) mod stream;
 pub(super) mod subcommands;
 #[cfg(test)]
 mod subcommands_tests;

@@ -1,6 +1,7 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
 use super::owner::{Marks, Tenure};
+use super::stream::Stream;
 use crate::index::ShardIndex;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::test_platform::TestPlatform;
@@ -133,65 +134,42 @@ pub(crate) fn key_bytes(key: u64) -> [u8; 32] {
     bytes
 }
 
-/// The pattern's bytes: a function of the seed, the key, the version and the length alone, drawn from SplitMix64.
+/// The pattern's bytes: a function of the seed, the key, the version and the length alone, the first `len` bytes of the pattern's [`Stream`].
 #[cfg(test)]
 pub(crate) fn content(seed: u64, key: u64, version: u64, len: usize) -> Vec<u8> {
-    let bytes = Vec::with_capacity(len.next_multiple_of(8));
+    let bytes = Vec::with_capacity(len);
     filled(bytes, Pattern::new(seed, key, version), len)
 }
 
 pub(super) fn try_content(seed: u64, key: u64, version: u64, len: usize) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
-    (bytes.try_reserve_exact(len.checked_next_multiple_of(8)?)).ok()?;
+    bytes.try_reserve_exact(len).ok()?;
     Some(filled(bytes, Pattern::new(seed, key, version), len))
 }
 
-fn filled(mut bytes: Vec<u8>, pattern: Pattern, len: usize) -> Vec<u8> {
-    let mut stream = pattern.stream;
-    while bytes.len() < len {
-        bytes.extend_from_slice(&stream.next_u64().to_le_bytes());
-    }
-    bytes.truncate(len);
+fn filled(mut bytes: Vec<u8>, mut pattern: Pattern, len: usize) -> Vec<u8> {
+    bytes.resize(len, 0);
+    pattern.stream.make(&mut bytes);
     bytes
 }
 
 pub(crate) struct Pattern {
-    stream: SplitMix64,
-    /// `word[used..]` holds the unread pattern bytes of a word already drawn from `stream`. At `used == 8`, `stream` supplies the next word.
-    word: [u8; 8],
-    used: usize,
+    stream: Stream,
 }
 
 impl Pattern {
     pub(crate) fn new(seed: u64, key: u64, version: u64) -> Self {
         let first = SplitMix64::new(seed).next_u64();
         let second = SplitMix64::new(first ^ key).next_u64();
+        let draw = SplitMix64::new(second ^ version).next_u64();
         Self {
-            stream: SplitMix64::new(SplitMix64::new(second ^ version).next_u64()),
-            word: [0; 8],
-            used: 8,
+            stream: Stream::new(draw),
         }
     }
 
     /// `matches` compares `bytes` with the pattern's next bytes without allocating and consumes exactly `bytes.len()` pattern bytes even on a mismatch. For any split, the whole object's result equals the logical AND of the successive pieces' results.
     pub(crate) fn matches(&mut self, bytes: &[u8]) -> bool {
-        let take = (self.word.len() - self.used).min(bytes.len());
-        let (head, rest) = bytes.split_at(take);
-        let mut equal = head == &self.word[self.used..self.used + take];
-        self.used += take;
-        debug_assert!(rest.is_empty() || self.used == self.word.len());
-        let (words, tail) = rest.as_chunks::<8>();
-        let mut different = 0;
-        for word in words {
-            different |= u64::from_le_bytes(*word) ^ self.stream.next_u64();
-        }
-        equal &= different == 0;
-        if !tail.is_empty() {
-            self.word = self.stream.next_u64().to_le_bytes();
-            self.used = tail.len();
-            equal &= tail == &self.word[..self.used];
-        }
-        equal
+        self.stream.matches(bytes)
     }
 }
 

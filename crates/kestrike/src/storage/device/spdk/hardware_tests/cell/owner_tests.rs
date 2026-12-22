@@ -1314,6 +1314,76 @@ fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
     assert!(!Pattern::new(6, 3, 2).matches(bytes));
 }
 
+/// The product of `a` and `b` in GF(2^64) modulo `x^64 + x^4 + x^3 + x + 1`: the exclusive or of `a` shifted to each set bit of `b`, and then, from the top bit down, less the modulus shifted to each bit above bit 63.
+fn product(a: u64, b: u64) -> u64 {
+    let mut wide = 0_u128;
+    for bit in 0..64 {
+        if b >> bit & 1 == 1 {
+            wide ^= u128::from(a) << bit;
+        }
+    }
+    for bit in (64..128).rev() {
+        if wide >> bit & 1 == 1 {
+            wide ^= 0x1_0000_0000_0000_001b_u128 << (bit - 64);
+        }
+    }
+    wide as u64
+}
+
+/// The pattern's bytes by its rule alone: the draw for the seed, the key and the version; thirty-one seed words, word `k` the draw times `x^k`; and behind them each word the complement of the exclusive or of the words 31 and 28 places ahead of it. The bytes are the words behind the thirty-one, little-endian.
+fn ruled(seed: u64, key: u64, version: u64, len: usize) -> Vec<u8> {
+    use crate::storage::seeded::SplitMix64;
+    let first = SplitMix64::new(seed).next_u64();
+    let second = SplitMix64::new(first ^ key).next_u64();
+    let draw = SplitMix64::new(second ^ version).next_u64();
+    let mut words: Vec<u64> = (0..31).map(|k| product(draw, 1 << k)).collect();
+    for at in 31..31 + len.div_ceil(8) {
+        words.push(!(words[at - 31] ^ words[at - 28]));
+    }
+    let mut bytes: Vec<u8> = (words[31..].iter())
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    bytes.truncate(len);
+    bytes
+}
+
+/// The lengths stand at and beside the rule's two distances in bytes, 224 and 248, their sum and twice the farther.
+#[test]
+fn the_pattern_s_bytes_are_the_words_its_rule_gives_behind_the_seed_s_thirty_one() {
+    for len in [
+        0, 1, 7, 8, 9, 223, 224, 225, 247, 248, 249, 471, 472, 473, 495, 496, 497, 4096,
+    ] {
+        assert_eq!(content(6, 3, 1, len), ruled(6, 3, 1, len), "{len}");
+    }
+}
+
+/// Each piece of an object with one changed byte matches exactly where it holds the pattern's own bytes, whatever piece ahead of it held the changed byte, and the pattern's next bytes match behind the object. The cuts stand at and beside 24, 224, 248, 496 and 992 bytes, and the changed byte at and beside 224 and 248.
+#[test]
+fn a_piece_behind_a_refused_piece_is_held_to_the_pattern_s_own_bytes() {
+    let longer = ruled(6, 3, 1, 1600);
+    let (bytes, behind) = longer.split_at(1300);
+    let cuts = [
+        1, 23, 24, 25, 223, 224, 225, 247, 248, 249, 495, 496, 497, 991, 992, 993, 1240,
+    ];
+    for changed in [0, 1, 223, 224, 247, 248, 249, 600, 1299] {
+        let mut object = bytes.to_vec();
+        object[changed] ^= 0x10;
+        for (nth, &first) in cuts.iter().enumerate() {
+            for &second in &cuts[nth..] {
+                let mut pattern = Pattern::new(6, 3, 1);
+                let mut start = 0;
+                for end in [first, second, bytes.len()] {
+                    let matched = pattern.matches(&object[start..end]);
+                    let equal = object[start..end] == bytes[start..end];
+                    assert_eq!(matched, equal, "byte {changed} piece {start}..{end}");
+                    start = end;
+                }
+                assert!(pattern.matches(behind), "byte {changed} {first} {second}");
+            }
+        }
+    }
+}
+
 /// The closed-load case uses `Counted::poll` calls as clock ticks.
 struct Counted<'c, O> {
     ops: O,

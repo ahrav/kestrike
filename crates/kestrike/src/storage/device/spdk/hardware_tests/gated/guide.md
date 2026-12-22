@@ -570,7 +570,7 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   behind the layout's units. A zeroing of bytes 0 to 36,863 reaches none of them, so their old image is what
   an earlier cycle left there. A record's payload is the pattern's bytes, a function of the seed, the key,
   the version and the length alone (`content` in `cell/ops.rs`, which the gated fill calls in
-  `gated/ops.rs`): a SplitMix64 stream, of which every eight-byte word is another under another seed. A
+  `gated/ops.rs`): a shift register stream (`cell/stream.rs`), of which every eight-byte word is another under another seed. A
   later segment of a record holds payload bytes. The header segment opens with the record's fixed fields,
   108 bytes: the key, the allocation, the session, the version and the lengths, which do not follow the
   seed for a key of one class, and two checksums; then one crc32c for each chunk of the payload, and then the payload, which do
