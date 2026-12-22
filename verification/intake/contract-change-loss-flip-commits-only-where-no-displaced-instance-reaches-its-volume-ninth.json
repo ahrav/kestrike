@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume-ninth",
+  "kind": "contract-change",
+  "changed": "The LIMITS of loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume state that to tick 3 a flip follows only a fence made at tick 0, so loss-fence and loss-fence-turning reach no flip behind a detach sent at tick 1 or later.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume",
+    "reason": "The words state a bound of the two cases and change no rule of the model. A fence made at tick t takes tick t + 1 or later as its origin, its first clean listing a settle period of one tick behind that and its second a tick behind the first, so a flip follows at tick t + 3 or later and the clock ends at tick 3; so what the record states of a flip behind a detach is checked for a detach of tick 0 alone."
+  }
+}
