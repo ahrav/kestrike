@@ -1535,6 +1535,8 @@ impl<'a> Zone<'a> {
             .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
             .filter(|view| !self.moving.holds(view.entry.host))
             .filter(|view| !self.stuck(records, view.entry.host));
+        #[cfg(test)]
+        let eligible = eligible.filter(|view| !cures::left_out(shard, view.entry.host));
         let mut hosts: Vec<&HostView> = presized(bound, eligible);
         if hosts.is_empty() {
             return Err(none(Blocker::NoEligibleHost));
@@ -3271,7 +3273,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 }
 
-/// Two test-only rules for a census slot that takes no step, each behind a switch of its own thread.
+/// These switches control how tests handle a census slot that takes no step.
 #[cfg(test)]
 pub(crate) mod cures {
     use std::cell::{Cell, RefCell};
@@ -3285,6 +3287,8 @@ pub(crate) mod cures {
         pub(crate) static FOLLOWS: Cell<bool> = const { Cell::new(false) };
         /// A slot that has taken no step for `attach_stuck_us` counts as failed for its host.
         pub(crate) static IDLE_FAILS: Cell<bool> = const { Cell::new(false) };
+        /// When `LEAVES_OUT` is true, `Zone::choose` skips hosts for which `failed(shard, host)` returns true.
+        pub(crate) static LEAVES_OUT: Cell<bool> = const { Cell::new(false) };
         static REQUESTED: RefCell<BTreeSet<(VolumeId, u32)>> = const { RefCell::new(BTreeSet::new()) };
         static SINCE: RefCell<BTreeMap<(Shard, Host), u64>> = const { RefCell::new(BTreeMap::new()) };
         static FAILED: RefCell<BTreeSet<(Shard, Host)>> = const { RefCell::new(BTreeSet::new()) };
@@ -3302,6 +3306,10 @@ pub(crate) mod cures {
 
     pub(crate) fn failed(shard: Shard, host: Host) -> bool {
         IDLE_FAILS.get() && FAILED.with_borrow(|failed| failed.contains(&(shard, host)))
+    }
+
+    pub(super) fn left_out(shard: Shard, host: Host) -> bool {
+        LEAVES_OUT.get() && failed(shard, host)
     }
 
     pub(super) fn judge(
