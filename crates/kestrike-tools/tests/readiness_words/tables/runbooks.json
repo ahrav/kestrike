@@ -2110,5 +2110,16 @@
   {"case": "the_committed_store_reads_give_each_outcome_an_act_and_a_token_s_shard_its_key",
    "document": "crates/kestrike/src/failover/loss.rs",
    "region": [],
-   "count": {"        hex(&mut token, &request.namespace.bytes());\n        let generation = request.generation.get() as u32;\n        for field in [request.shard.get(), generation, self.attempt] {\n            token.push(b'-');\n            hex(&mut token, &field.to_be_bytes());\n        }": 1}}
+   "count": {"        hex(&mut token, &request.namespace.bytes());\n        let generation = request.generation.get() as u32;\n        for field in [request.shard.get(), generation, self.attempt] {\n            token.push(b'-');\n            hex(&mut token, &field.to_be_bytes());\n        }": 1}},
+  {"case": "the_committed_readme_stops_a_step_at_a_shared_read_that_carries_the_mark",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "## Rules every runbook follows"}],
+   "in": ["**A blocked shared read blocks the step.** A step whose target proof or action needs a read that a section of [the shared observations](#shared-observations) marks `TBD - BLOCKS EXECUTION` stops at that read, as a step that carries the mark itself does, and escalates the same way.",
+          "On this tree one shared read carries the mark: the tool that shows a host report ([reading a host report](#reading-a-host-report))."],
+   "order": ["**An unknown fact blocks.**", "**A blocked shared read blocks the step.**", "**An unknown ownership write is read, never retried.**"]},
+  {"case": "the_committed_readme_stops_a_step_at_a_shared_read_that_carries_the_mark",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "## Shared observations"}],
+   "count": {"`TBD - BLOCKS EXECUTION`": 1},
+   "in": ["The tool that shows an operator a host report: `TBD - BLOCKS EXECUTION` (`{report_viewer}`)."]}
 ]}
