@@ -1268,7 +1268,7 @@ fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
                 )));
             }
             Ok(_) => {}
-            Err(error) => return Err(Unopened::unread("soak watermark", &error)),
+            Err(error) => return Err(unopened(error)),
         }
     }
     Ok((log, first))
