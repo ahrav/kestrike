@@ -116,7 +116,9 @@
   the unit's running invocation, which each run prints once, ahead of the status line of the first tick whose
   sealed status it published
   (`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`),
-  and `systemctl show -p ActiveEnterTimestamp kestrike-reconciler`. Each start of the unit is one invocation, so
+  and `systemctl show -p ActiveEnterTimestamp --timestamp=unix kestrike-reconciler`, which prints that start as
+  `ActiveEnterTimestamp=@<seconds>`, a count of seconds since the Unix epoch. Each start of the unit is one
+  invocation, so
   the match leaves out a line that an earlier run printed, a run of another build among them. Where the match
   prints no line, the run has published no sealed status, the running build prints none or the journal has
   dropped it: record the schema as unread.
@@ -125,10 +127,13 @@
   `Schema { found: <n> }`, while the unit, the line and `status.json` read as on any other day, and from that
   start `status-absent` is the one row of the status that fires
   ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). Record the line,
-  the start's time and whether the start followed a change of the binary; the service runs as built, so
+  the start's count with its time in UTC, which `date -u -d @<seconds>` prints, and whether the start
+  followed a change of the binary, with the time of that change held to the start as a count of the same
+  epoch; the service runs as built, so
   leave the unit running. The reads of `status.sealed`, of its
   collection and of the evaluator's acceptance are `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}`
-  with the journal and, where read, the `status_schema=` line and the start's time, for the evaluator's reader
+  with the journal and, where read, the `status_schema=` line and the start's time in UTC, for the evaluator's
+  reader
   to take the schema the service seals.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
@@ -181,7 +186,10 @@
   `{escalation_security}` by a protected channel or withhold it if none is available. The capture is the
   operator's own shell's and changes no `sudo` rule: make the file first (`mktemp` gives its owner alone
   access) and name it behind `2>` at the end of the command line, so that no run's standard error reaches the
-  terminal. The command builds the volume listing with the service's constructor, from
+  terminal. Ahead of every run, the one permitted retry included, read `date -u +%s` on `{reconciler_host}`
+  and record the count it prints: the Deviation's test of whether `{config}` changed after a run holds the
+  change times of `{config}` to that reading. The command builds the volume listing with the service's
+  constructor, from
   `{config}` as the file stands at the run: at most `pages` pages of each describe action and the listing's one
   deadline for both. It calls the listing once and prints the result on standard output, the first line and
   the volume lines this step reads (`fn report` in `crates/kestrike-reconciler/src/verdict.rs`; `fn verdict`
@@ -417,7 +425,8 @@
   configuration refusal, an unclassified diagnostic or an abnormal termination, the status, standard output
   with no line of it read as a first line or a verdict, and for standard error only its fixed label, or
   "diagnostic withheld", and its disposition, a further run that classifies itself being recorded as its own
-  branch records it; with these, the readings of the change times of `{config}` and the reply of
+  branch records it; with these, the reading of `date -u +%s` ahead of each run, or that none was taken, the
+  readings of the change times of `{config}` and the reply of
   `systemctl show` at each boundary (`ActiveState`, `InvocationID` and `ExecMainStartTimestamp`),
   each as read; for a
   `sudo` that started no run, its line; for a run that exits 2 over `{config}`, the directory file or the
