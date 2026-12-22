@@ -5834,6 +5834,7 @@
             "storage::volume::authority_tests::a_lost_volume_outside_the_window_refuses_publication_as_lost",
             "storage::volume::authority_tests::a_post_status_report_without_an_observation_keeps_the_rejudge",
             "storage::volume::authority_tests::a_read_terminal_after_a_withdrawal_delivers_no_chunk",
+            "storage::volume::authority_tests::a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_tenure_s_rejudge",
             "storage::volume::authority_tests::a_recovering_volume_submits_no_report_while_one_is_pending",
             "storage::volume::authority_tests::a_registrant_recorded_for_an_ended_attach_reads_ended",
             "storage::volume::authority_tests::a_registrant_under_an_ended_key_is_deferred_then_admitted_by_the_owner_poll",

@@ -5780,6 +5780,237 @@ fn a_clock_fault_behind_a_report_basis_expiry_stamped_ahead_records_the_last_sam
     }
 }
 
+/// A recorded close holds back each Report that could open a window, and no other. A Report-basis `Event::Expire` stamped ahead of the own sample, at the reading the next Report is due or at `u64::MAX`, stays the machine's recorded close across a withdrawal. In `Serving`, where a judged Report renews the window, the due Report waits at a reading at or below the stamp. Behind a deposing status on a pending command the tenure stands `Withdrawn`, where no Report renews a window, and the Report due at the same reading is submitted and judged: an unrecorded holder requests the flip once, a recorded holder holds with no request, and the window stays closed behind either judgment.
+#[test]
+fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_tenure_s_rejudge() {
+    use super::HoldState;
+    use super::bootstrap_tests::submitted;
+    use super::gate_fixture::{arena, attach_reserving, foreign, ticks};
+    use crate::failover::evidence::{NotSole, PREEMPT_ABORTED, Registrant};
+    use crate::failover::serving::{Denial, Deposing, MetadataKind, Readiness, ReportTrigger};
+    use crate::storage::device::sim::Fault;
+    use crate::storage::device::{DeviceStatus, Operation};
+    // The reading at which the Report behind the recorded close is due.
+    const DUE: u64 = 200;
+    // `None` keeps the tenure serving; `Some(recorded)` deposes it by a status, with the later holder inside the recorded pairs or outside them.
+    let tenures = [None, Some(true), Some(false)];
+    for (stamp, deposed) in [u64::MAX, DUE]
+        .map(|stamp| tenures.map(|deposed| (stamp, deposed)))
+        .as_flattened()
+    {
+        let (stamp, deposed) = (*stamp, *deposed);
+        let arm = format!("stamp {stamp}, deposed {deposed:?}");
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let mut authority = super::ServingAuthority::fixture();
+        authority.recorded = Some(if deposed == Some(true) {
+            Box::new([foreign()]) as Box<[_]>
+        } else {
+            Box::new([])
+        });
+        let target = authority.session().target();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        control.set_halted(true);
+        let mut out = Vec::with_capacity(16);
+        let mut rounds = 0;
+        while submitted(&control, Operation::Read).is_empty() {
+            volume.poll_storage(0, &mut out);
+            rounds += 1;
+            assert!(
+                rounds < 64,
+                "{arm}: the gate passes and the bootstrap submits a read"
+            );
+        }
+        let token = volume.serving_token().expect("a serving token");
+        for ready in [
+            Readiness::ReadReady { token },
+            Readiness::AllocationReady { token },
+        ] {
+            volume.authority.machine.step(Event::Readiness(ready));
+        }
+        volume.authority_effects();
+        let own = volume.authority.now;
+        let open = volume.serving_window();
+        let (Some(start), Some(end), None) = open else {
+            panic!("{arm}: premise: an open window with no close recorded: {open:?}");
+        };
+        assert!(
+            start <= own && own < DUE && DUE < end && volume.authority.next_report <= DUE,
+            "{arm}: premise: the own sample {own} and the due reading {DUE} lie inside the window {open:?}, and the \
+             next Report is due by that reading"
+        );
+        assert_eq!(
+            (
+                volume.authority_state(),
+                volume.window_basis(),
+                volume.authority.report
+            ),
+            (State::Serving, Some(crate::storage::Basis::Report), None),
+            "{arm}: premise: a serving volume on the Report basis with no Report outstanding"
+        );
+        volume.authority_event(Event::Expire { now: stamp });
+        let closed = (Some(start), Some(own), Some(stamp));
+        assert_eq!(
+            (volume.serving_window(), volume.authority.faulted_at),
+            (closed, None),
+            "{arm}: premise: the expiry ended the window at the own sample and kept its stamp as the close, with no \
+             clock fault"
+        );
+        let operations = [
+            crate::failover::serving::Operation::Read,
+            crate::failover::serving::Operation::Get,
+            crate::failover::serving::Operation::Fill,
+            crate::failover::serving::Operation::Reply {
+                lineage: token.lineage,
+            },
+        ];
+        let gates = |volume: &super::Volume<'_, '_, _, _>| {
+            let fresh = operations.map(|operation| volume.admit_authority(operation, Some(token)));
+            let metadata = (
+                volume.metadata_staging_admitted(),
+                volume.metadata_authorized(MetadataKind::CheckpointRoot),
+            );
+            (fresh, metadata)
+        };
+        if deposed.is_some() {
+            let read = submitted(&control, Operation::Read)[0].0;
+            control.fault(
+                read,
+                Fault::Status(DeviceStatus::Nvme(PREEMPT_ABORTED << 1)),
+            );
+        }
+        control.set_halted(false);
+        ticks(&mut volume, &control, 2);
+        let status = Some(Cause::Status(Deposing::PreemptAborted));
+        let withdrawn = (None, None, Some(stamp));
+        if deposed.is_some() {
+            // The preempt's effect on the reservation: another pair holds it.
+            let mut registry = registry.borrow_mut();
+            for entry in &mut registry.entries {
+                entry.holder = false;
+            }
+            registry.entries.push(Registrant {
+                cntlid: 20,
+                holder: true,
+                pair: foreign(),
+            });
+            drop(registry);
+            let report = volume.authority_report();
+            assert_eq!(
+                (
+                    report.state,
+                    report.withdrawal,
+                    report.flip,
+                    report.hold,
+                    volume.serving_window(),
+                    volume.authority.report
+                ),
+                (
+                    State::Withdrawn,
+                    status,
+                    None,
+                    HoldState::Pending,
+                    withdrawn,
+                    None
+                ),
+                "{arm}: premise: the status withdrew the tenure with no flip request, the withdrawal kept the \
+                 recorded close, and the rejudge awaits a Report"
+            );
+        }
+        let reports = registry.borrow().reports();
+        time.set(DUE);
+        volume.authority_deadlines();
+        assert!(
+            volume.authority_report_due() && volume.authority.now == DUE,
+            "{arm}: premise: a Report is due at the sample {DUE}, at or below the close's stamp"
+        );
+        ticks(&mut volume, &control, 4);
+        let Some(recorded) = deposed else {
+            assert_eq!(
+                (
+                    registry.borrow().reports() - reports,
+                    volume.serving_window(),
+                    volume.authority_state()
+                ),
+                (0, closed, State::Serving),
+                "{arm}: a serving tenure's due Report waits at the reading {DUE}, at or below the close's stamp"
+            );
+            assert_eq!(
+                gates(&volume),
+                ([Err(Denial::WindowExpired); 4], (false, false)),
+                "{arm}: the window stays closed at the reading {DUE}"
+            );
+            if let Some(above) = stamp.checked_add(1) {
+                time.set(above);
+                ticks(&mut volume, &control, 4);
+                let (renewed, _, last) = volume.serving_window();
+                assert!(
+                    registry.borrow().reports() == reports + 1
+                        && renewed == Some(above)
+                        && last == Some(stamp),
+                    "{arm}: the Report the close held back goes out at the first reading above the stamp and \
+                     renews the window from it: {:?}",
+                    volume.serving_window()
+                );
+            }
+            continue;
+        };
+        let expected = if recorded {
+            (status, None, HoldState::Held)
+        } else {
+            (
+                ReportTrigger::new(NotSole::ForeignHolder).map(Cause::Report),
+                Some(target),
+                HoldState::Clear,
+            )
+        };
+        let report = volume.authority_report();
+        assert_eq!(
+            (
+                registry.borrow().reports() - reports,
+                volume.authority.report,
+                volume
+                    .poll_report()
+                    .map(|polled| polled.report().submitted_at),
+            ),
+            (1, None, Ok(DUE)),
+            "{arm}: a withdrawn tenure's rejudge Report is submitted at the reading {DUE}, at or below the close's \
+             stamp, and its terminal is judged"
+        );
+        assert_eq!(
+            (report.state, report.withdrawal, report.flip, report.hold),
+            (State::Withdrawn, expected.0, expected.1, expected.2),
+            "{arm}: the Report rejudged the status: a recorded holder holds with no request, and an unrecorded \
+             holder requests the flip once"
+        );
+        assert_eq!(
+            (volume.serving_window(), gates(&volume)),
+            (
+                withdrawn,
+                (
+                    [Err(Denial::NotServing(State::Withdrawn)); 4],
+                    (false, false)
+                )
+            ),
+            "{arm}: the window stays closed behind the judged Report and the recorded close keeps its stamp"
+        );
+        for _ in 0..2 {
+            time.set(time.get() + DUE);
+            ticks(&mut volume, &control, 4);
+        }
+        assert_eq!(
+            (
+                registry.borrow().reports() - reports,
+                volume.serving_window()
+            ),
+            (1, withdrawn),
+            "{arm}: no Report follows the judgment and no window opens"
+        );
+    }
+}
+
 #[test]
 fn a_root_read_stamped_inside_the_window_is_refused_once_the_own_sample_stands_at_its_natural_end()
 {
