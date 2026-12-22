@@ -475,12 +475,21 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
 - Expected result: the next document reads the new `directory_version`. A file
   the loop refuses leaves the shards `Unobserved` with source `Succession` (a
   succession refusal) or `Directory` (a failed check), and the journal names the
-  check. Hold the whole seconds of the document that shows a refusal against
-  both counts of `stat` first, as the target proof takes them: a document that
-  is not later than both says nothing of the file on disk, so change nothing and
-  read the proof again on the next document. Only a refusal on a document later
-  than both counts is a refusal of this file: restore the previous content at a
-  version above both and stop.
+  check. With `{directory_lock}` held, and behind the rename where this edit
+  made one, read `date -u +%s` on `{reconciler_host}`. A refusal is one of this
+  file only on a document whose whole seconds read above that reading and above
+  both counts of `stat`, as the target proof takes them: no rename follows the
+  reading under the lock, and the loop takes a tick's time ahead of its read of
+  the file. Every other refusal changes nothing: read the next tick's document.
+  The wait for such a document ends with the timeout of the step that called
+  for this proof, or behind two ticks where that step gives no time of its own:
+  then release `{directory_lock}`, change nothing, and escalate to the contact
+  that the runbook's Escalation row names, with the counts and the last
+  document. The document reads the same for a file that the loop could not
+  read, and the journal's line for that tick names the cause: where it names a
+  failed read, or cannot be read, keep the file as it is and escalate the same
+  way. Only where the journal names a check that this file failed, restore the
+  previous content at a version above both and stop.
 
 ## Production reach on this tree
 

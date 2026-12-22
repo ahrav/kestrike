@@ -316,8 +316,9 @@
   fifth, for the closing document, wait inside this step's timeout for the unit's next document and compare
   with that one, or escalate
   on the unit's documents and record the run apart; take step 1's directory branch on no document older
-  than the start. The document read before the run has no such wait behind the run, since the next
-  document's tick begins behind the run and shows nothing of a read ahead of it: hold that document to the
+  than the start. The document read before the run has no such wait behind the run, since a document that
+  is published behind the run can be of a tick that began on either side of it and so cannot stand for the
+  reading ahead of the run: hold that document to the
   start ahead of the run and, where it does not count, make no run yet and read the unit's next document in
   its place. Where a finished run has no document read before it that counts, record the run with no
   comparison. In the sixth this step's Precondition no longer holds: the comparison counts for nothing,
@@ -391,8 +392,12 @@
   at the run: its directory file is the file that `directory` of `{config}` names, and its status key file
   the one that `status_key` names (`fn load` in `crates/kestrike-reconciler/src/config.rs`). Read the
   value that names the line's file from `{config}` ahead of the `stat`, and read the owner, group, mode, type
-  and size of the file at that path with the same `stat`, which shows no content; read, print or copy no part
-  of the file. Where the path that `directory` names differs from `{directory_file}`, say so in the evidence
+  and size of the file at that path with `sudo stat -L -c '%U %G %a %F %s'` on that path, which shows no
+  content; read, print or copy no part
+  of the file. The `-L` reads the file that the run opened: the loader opens the file through a final link,
+  and a `stat` that does not follow one reads the link's own mode, 777, as a key file that others can read.
+  Where that reading fails, record the metadata as not read. Where the path that `directory` names differs
+  from `{directory_file}`, say so in the evidence
   and attach no reading of `{directory_file}` to the run's line. Read the two change times of `{config}`
   last, behind the value and the file's metadata, with the two `stat` commands of the comparison with the
   start, and take no earlier reading of them for this check: a change of `{config}` between an earlier

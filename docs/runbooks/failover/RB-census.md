@@ -360,14 +360,24 @@
 - **Timeout:** two ticks after the restart.
 - **Deviation:** the unit is inactive or failed before the restart: do not restart it here; a `restart` starts a
   stopped unit, and [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it may start.
-  The directory proof fails: stop. Hold the document's whole seconds against the two counts that the target
-  proof takes from `stat` first. Where the document is not shown later than the file's last modification, its
-  whole seconds at or below one of the two counts, it says nothing of the file on disk, whatever its
+  The directory proof fails: stop. Every stop of this step ahead of the restart resumes the deploy dispatch
+  from the stop that this step set. With `{directory_lock}` held, and behind a rename of the file where the
+  operator made one, read `date -u +%s` on `{reconciler_host}` first, and hold the document's whole seconds
+  against that reading and against the two counts that the target proof takes from `stat`. Where the
+  document's whole seconds read at or below one of the three, it says nothing of the file on disk, whatever its
   `directory_version` and its shard rows read: change nothing, and read the proof again on the next tick's
-  document. Only a document later than both counts that reads `directory_version` null, or a shard
-  `Unobserved` with source `Succession` or `Directory`, shows a tick that refused this file: follow the rule of
-  [editing the directory file](README.md#editing-the-directory-file) for a refused file. Where a document
-  later than both counts reads another `directory_version` than the file's `version`, the
+  document. A refusal is one of this file only on a document whose whole seconds read above that reading and
+  above both counts, since no rename follows the reading under the lock and the loop takes a tick's time ahead
+  of its read of the file. Where such a document reads `directory_version` null, or a shard
+  `Unobserved` with source `Succession` or `Directory`, read the journal's line for that tick, which names
+  the cause, since the document reads the same for a file that the loop could not read: where the line names
+  a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`, and follow
+  the rule of
+  [editing the directory file](README.md#editing-the-directory-file) for a refused file only where it names a
+  check that this file failed. The wait for a later document ends behind two ticks: then release
+  `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the counts and the last
+  document. Where a document
+  later than the reading and both counts reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
   value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and

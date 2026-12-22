@@ -497,8 +497,9 @@ For the shard of each role, the named host:
    that file has not changed
    since the unit's start, by the comparison that
    [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-   makes. Behind a restart read it again. Where the value cannot be shown, take no timed hold: count each
-   replacement volume of the shard against each host this proof covers, as this item states above. The hold's
+   makes. Behind a restart read it again. Where the value cannot be shown, stop the capacity proof and
+   escalate to `{escalation_owner}`: the count of each replacement that this item states above takes the same
+   value. The hold's
    deadline is
    `debt_max_us` above that document's `observed_us`, and it stands unless a restart behind the hold's beginning
    is shown. One thing shows a restart: the unit's `InvocationID` reads another value than the recorded one.
