@@ -7,7 +7,12 @@
 //!     [--eni eni-0123456789abcdef0 --peer <ipv4>...] [--allow-no-iommu] [--state-dir /run/kestrike]
 //!     [--other-state-dir <dir>...]
 //! kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>...]
+//! kestrike-bind --help
 //! ```
+//!
+//! `--help`, or `-h`, as the only argument prints this text on standard
+//! output and exits 0, unprivileged; beside another word it is an unknown
+//! argument.
 //!
 //! `--kind` states what the volume is, `ebs` when absent, and `--serial` the
 //! controller's serial, which a kind whose serial is no volume ID requires;
@@ -458,9 +463,54 @@ impl Arguments {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>..."
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; kestrike-bind --help prints the help"
     );
     ExitCode::from(2)
+}
+
+/// This file as the build reads it, which [`HELP`] alone takes from.
+const SOURCE: &[u8] = include_bytes!("kestrike-bind.rs");
+
+/// The head comment's bytes: the leading lines of this file that `//!` opens. `--help` prints them, so the help
+/// is the comment the build read, and the tool holds no second text of what it takes, checks and refuses.
+static HELP: [u8; head(SOURCE)] = {
+    let mut help = [0; head(SOURCE)];
+    let mut at = 0;
+    while at < help.len() {
+        help[at] = SOURCE[at];
+        at += 1;
+    }
+    help
+};
+
+/// The length of the leading lines of `source` that `//!` opens.
+const fn head(source: &[u8]) -> usize {
+    let mut at = 0;
+    while at + 3 <= source.len()
+        && source[at] == b'/'
+        && source[at + 1] == b'/'
+        && source[at + 2] == b'!'
+    {
+        while at < source.len() && source[at] != b'\n' {
+            at += 1;
+        }
+        if at < source.len() {
+            at += 1;
+        }
+    }
+    at
+}
+
+/// The head comment as `--help` prints it: each line without its `//!` and the one space behind it, and without
+/// the lines that open and close a code block.
+fn help() -> String {
+    String::from_utf8_lossy(&HELP)
+        .lines()
+        .map(|line| line.strip_prefix("//!").unwrap_or(line))
+        .map(|line| line.strip_prefix(' ').unwrap_or(line))
+        .filter(|line| !line.starts_with("```"))
+        .flat_map(|line| [line, "\n"])
+        .collect()
 }
 
 /// `result` alone determines the exit status: 0 for `Ok`, 1 for `Err`.
@@ -737,7 +787,14 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
 }
 
 fn main() -> ExitCode {
-    let arguments = match arguments(std::env::args_os().skip(1)) {
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let [word] = words.as_slice()
+        && (word == "--help" || word == "-h")
+    {
+        written(std::io::stdout(), &help());
+        return ExitCode::SUCCESS;
+    }
+    let arguments = match arguments(words.into_iter()) {
         Ok(arguments) => arguments,
         Err(code) => return code,
     };

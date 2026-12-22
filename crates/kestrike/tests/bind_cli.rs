@@ -303,6 +303,78 @@ fn a_request_whose_words_do_not_go_together_names_the_word_at_fault() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `--help` and `-h`, each as the only argument, print the head comment of the tool's source file on standard
+/// output and exit 0 with nothing on standard error, unprivileged: each line of the comment in its order,
+/// without its `//!` and without the lines that open and close a code block, and no line of the source behind
+/// the comment. A tool that refuses the word, prints its usage line alone, prints on standard error, or prints
+/// another text than the comment the source file holds fails here.
+#[test]
+fn a_help_word_alone_prints_the_head_comment_and_exits_0() {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/bin/kestrike-bind.rs");
+    let source = fs::read_to_string(source).unwrap();
+    let comment: String = source
+        .lines()
+        .take_while(|line| line.starts_with("//!"))
+        .map(|line| &line["//!".len()..])
+        .filter(|line| !line.starts_with(" ```"))
+        .map(|line| format!("{}\n", line.strip_prefix(' ').unwrap_or(line)))
+        .collect();
+    for word in ["--help", "-h"] {
+        let output = bind(&[word.as_ref()]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{word}: {stderr}");
+        assert_eq!(stderr, "", "{word}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout, comment, "{word}");
+        assert!(
+            stdout.starts_with("Binds the configured EBS volume's NVMe controller"),
+            "{word}: {stdout}"
+        );
+        for held in [
+            "\nkestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>...]\n",
+            "\nkestrike-bind --help\n",
+            "So a deployment that binds an ENI holds these for the bind tool",
+        ] {
+            assert!(stdout.contains(held), "{word}: {held}");
+        }
+        for marker in ["//!", "```", "fn main"] {
+            assert!(!stdout.contains(marker), "{word}: {marker}");
+        }
+    }
+}
+
+/// A help word beside another word is an unknown argument: the request exits 2 with the usage line, which
+/// names the help, and prints no help. A tool that prints its help for a request that also names an action, or
+/// runs that action, fails here.
+#[test]
+fn a_help_word_beside_another_word_exits_with_usage() {
+    let dir = scratch("help");
+    let state = dir.join("state");
+    for (case, word) in [
+        (&["--release", "--help"][..], "--help"),
+        (&["--help", "--release"], "--help"),
+        (&["-h", "--release"], "-h"),
+        (&["--help", "--help"], "--help"),
+    ] {
+        let args: Vec<&OsStr> = [OsStr::new("--state-dir"), state.as_os_str()]
+            .into_iter()
+            .chain(case.iter().map(OsStr::new))
+            .collect();
+        let output = bind(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{case:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{case:?}");
+        assert!(
+            stderr.starts_with(&format!(
+                "kestrike-bind: unknown argument {word}; give --wc-manifest"
+            )) && stderr.ends_with("; kestrike-bind --help prints the help\n"),
+            "{case:?}: {stderr}"
+        );
+        assert!(!state.exists(), "{case:?} created the state directory");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_exits_with_usage() {
     let dir = scratch("kind-serial");
