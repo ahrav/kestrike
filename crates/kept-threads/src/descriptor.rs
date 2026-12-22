@@ -733,6 +733,8 @@ pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// Where `fstat` returns 0 and leaves the zeroed `stat` unwritten, `kind`
+/// returns type 0, so `regular` returns an `InvalidData` error.
 pub(crate) fn kind(fd: RawFd) -> io::Result<(libc::mode_t, u64)> {
     let found = status(fd)?;
     Ok((found.st_mode & libc::S_IFMT, found.st_dev))
@@ -752,6 +754,8 @@ fn status(fd: RawFd) -> io::Result<libc::stat> {
     Ok(found)
 }
 
+/// `regular` returns the device ID of the regular file at `fd`, which `record`
+/// stores as `Record::device`, and `InvalidData` for any other file type.
 pub(crate) fn regular(fd: RawFd) -> io::Result<u64> {
     let (kind, device) = kind(fd)?;
     if kind != libc::S_IFREG {
