@@ -389,7 +389,7 @@ A ticket is valid with the runtime that issued it alone, and the runtime does no
 | --- | --- | --- | --- | --- |
 | 1 | `Complete` | get | Every fragment arrived whole | The bytes, both lengths, and the allocation where the driver observed it |
 | 2 | `Missing` | get | The owner's reply returned no live object for the key: its lookup missed, or it withheld the hit | No object was returned, which proves neither absence nor deletion ([`Missing`](#missing)). A miss elects no reader of the origin |
-| 3 | `Published` | put | The owner published this attempt | Published |
+| 3 | `Published` | put | The owner published this attempt | Published, in the replying owner's current run ([What `Published` confirms](#what-published-confirms)) |
 | 4 | `Acknowledged` | invalidate | The INVALIDATED that names the request, its key and its interval, under its session | Applied at the cache |
 | 5 | `NotStarted` | put | No send call was offered a frame of it | Not published |
 | 6 | `Failed` | all | Get: the engine's failure with its status, any copied prefix discarded. Put: the owner settled that this attempt did not publish. Invalidate: sent and still pending in the turn in which the driver sees a later session become active | Get: no byte. Put: not published. Invalidate: it may have applied |
@@ -591,6 +591,28 @@ The owner keeps no clock on a put's client frames. A put whose client has gone, 
 ### What `Published` confirms
 
 "`Published` confirms visibility in the replying owner's current run, not durability or continued residency. After a crash and restart or host loss and takeover, a get can miss. Without a later write, `Complete` may give the replacement or an earlier publication of that key that recovery retained: unexpired, not live-only and outside fenced coverage. Other endings keep their own meanings. Exact bytes do not identify the last put. Carry your own version in metadata; a get returns no cache version."
+
+That paragraph is the service's side, and its words stand in these places:
+
+- **The owner's side** is [the record of durability and failure guarantees](../durability-guarantees.md), which states, with the place of each statement, what the owner's storage keeps across a crash, a host loss and a planned handoff. Its rows speak of a device write, of a membership record that the owner's suffix log admitted, of an invalidation and of a checkpoint. A put's outcome is none of the four. `Published` rests on the first: every write of the put's record reached a successful device terminal (PUBLISH-COMPLETE in `crates/kestrike/src/storage/mod.rs`), which says that the bytes are on the volume and not that a later run serves them. Whether the second holds for the put, no completion shows: the record's section on the limit of a tenure's captures says "A client can receive PUT RESULT for a later unrecorded fill".
+- **Recovery** is the next run's warm load, behind a restart and behind a takeover alike. One rule judges each entry the load reads, RETAINED-OR-REFUSED in `crates/kestrike/src/storage/volume/warm.rs`: the entry is restored or omitted, or the load refuses and installs nothing. Where the shard record names no checkpoint there is no load: the run starts cold and restores no put.
+- **Unexpired, not live-only and outside fenced coverage** name that rule's three omissions. The load leaves out an entry whose stored expiry every later load judges passed as well, an entry published live-only, and an entry whose key and version the new run's fenced coverage covers; it leaves out an object put at version 0 where that coverage touches its key.
+- **Live-only** is an object published with no expiry that a later run can read (`PortableExpiry::ABSENT` in `crates/kestrike/src/storage/portable/pair.rs`). The owner stores such an expiry only from a reading that its host's clock provider reports trusted and that `portable` in `crates/kestrike/src/storage/portable/expiry.rs` accepts. A publication under any other reading serves and expires in its own run as every other does, and no later load restores it. No completion says which of the two its put was: the owner counts its live-only publications in its own clock report (`ClockReport`, in the same file).
+- **An owner on AArch64 publishes every object live-only** at this revision, where it reads its clock through the shipped reader. That reader trusts no reading there (`crates/kestrike/src/storage/portable/segment_v2.rs`: "so on AArch64 the reader marks every reading that passes the other checks untrusted as `UnorderedWriter`"). So no later run restores a put of such an owner, and a warm load on such a host is refused for the clock: a restart over a record that names a checkpoint can end held, with admission closed. The row CLOCK-PROVIDER of [the storage assumptions](../storage-assumptions.md) and the AArch64 item of step 12 of [the runbook of activation](../runbooks/failover/RB-activation.md) state that end.
+- **Fenced coverage** is the coverage of invalidated intervals that the new run reads and fences before it serves. Every invalidate that an earlier run acknowledged is in it (CARRY-FORWARD in `crates/kestrike/src/storage/cache/coverage.rs`), and one that ended with no `Acknowledged` may be ([Receipts](#receipts)).
+- **A planned handoff** ends the replying owner's run as a crash and a host loss do, and the paragraph has no word of its own for it. The record's column of a planned handoff and its section "The membership that was eligible at the withdrawal" state what the target loads: the membership at the withdrawal less the same three omissions, where the target's load meets no failed unit and no damage.
+
+Four cases of the cache crate show these ends over simulated devices, on a host with no device, and one command runs them:
+
+```sh
+cargo test -p kestrike --test net_unit -- \
+  net::restart_tests::a_cold_relaunch_misses_old_bytes_and_rejects_old_traffic \
+  net::takeover_history_tests::a_warm_takeover_serves_the_retained_set_to_a_client_at_the_successors_tenure \
+  net::takeover_history_tests::live_only::a_takeover_omits_a_live_only_member_and_serves_the_trusted_publications_exactly \
+  net::takeover_history_tests::fleet::planned_handoff_tests::a_planned_handoff_to_a_target_the_directory_lists_draining_is_admitted_and_the_target_serves_exactly_the_acknowledged_membership
+```
+
+In order: behind a crash and a cold restart the old object misses; behind a host loss the standby's warm load serves each retained object its exact bytes, and the object invalidated before the loss misses; a takeover omits the one live-only object and serves the others; and the target of a planned handoff serves the seeded objects less the one an acknowledged invalidate covers, with the one an acknowledged fill added. The AArch64 item rests on three further cases: `storage::portable::segment_v2_tests::the_production_reader_withholds_trust_from_a_fresh_segment_on_aarch64` of the library's own target, compiled on AArch64 alone, `storage::volume::clock_tests::an_untrusted_publication_lives_as_before_and_counts_its_absent_pair` of `storage_unit`, and `host::fallback::tests::under_an_untrusted_recovery_clock_an_intact_warm_load_refuses_for_the_clock_and_holds` of `failover_unit`.
 
 ### A new submit is a new write
 
