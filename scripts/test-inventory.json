@@ -3535,6 +3535,7 @@
             "net::put_tests::a_failed_final_header_write_ends_the_upload_unpublished",
             "net::put_tests::a_failed_upload_records_its_cause_for_its_followers",
             "net::put_tests::a_joined_command_counts_one_command_a_member_on_each_peer_and_ends_once_a_member",
+            "net::put_tests::a_loss_read_by_the_flush_behind_put_progress_answers_the_upload_in_that_poll",
             "net::put_tests::a_lost_authority_or_ready_replays_the_same_attempt",
             "net::put_tests::a_multi_extent_prepare_places_over_turns_within_the_reservation_work",
             "net::put_tests::a_placement_completed_before_a_withdrawal_is_refused_closed_by_its_shard_hold",
