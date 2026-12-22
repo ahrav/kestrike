@@ -512,8 +512,8 @@ fn the_python_stand_in_logs_its_start() {
     let root = tree(&scratch, &[]);
     let tools = stand_ins(&scratch.0);
     let sources = built(&root, &tools);
-    assert_eq!(sources.python(), tools.python.as_os_str());
-    let status = Command::new(sources.python())
+    assert_eq!(sources.python(), Some(tools.python.as_os_str()));
+    let status = Command::new(sources.python().expect("the sources name a stand-in"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -536,7 +536,7 @@ fn stand_ins_under_a_name_with_an_apostrophe_and_a_space_start_and_log() {
     let placed = production(&Text::from("crates/x/src/placed.rs"), &mut sources)
         .map_err(|refusal| (refusal.kind(), refusal.sentence().to_string()));
     assert_eq!(placed, Ok(true));
-    let status = Command::new(sources.python())
+    let status = Command::new(sources.python().expect("the sources name a stand-in"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -607,7 +607,7 @@ impl DeviceAcceptance {
         let refusal = derived.err();
         let shared_namespace = shared_namespace(facts.identify.raw().namespace());
         let verdict = |supply: Supply| {
-            let unjudged = unjudged(kind) && supply != Supply::Ownership;
+            let assumed_supply = unjudged(kind) && supply != Supply::Ownership;
             let mechanism = row[supply.index()].map(|mechanism| match (mechanism, small) {
                 (Mechanism::IdentifyAtomicUnit, Some(sealed)) => sealed,
                 (mechanism, _) => mechanism,
@@ -617,7 +617,7 @@ impl DeviceAcceptance {
                 Some(Mechanism::SingleReach) if shared_namespace => {
                     SupplyVerdict::Refused(SupplyRefusal::SharedNamespace)
                 }
-                Some(mechanism) if unjudged => SupplyVerdict::Accepted(mechanism),
+                Some(mechanism) if assumed_supply => SupplyVerdict::Accepted(mechanism),
                 Some(mechanism) => mechanism.judge(refusal),
             }
         };
