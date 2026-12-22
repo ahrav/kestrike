@@ -1764,21 +1764,42 @@ fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
         end: 17,
     };
     let rows = [(8, false), (7, true), (6, true)];
-    for ((floor, opens), required) in rows.into_iter().flat_map(|row| [(row, false), (row, true)]) {
-        let case = format!("floor {floor}, required {required}");
+    for ((floor, opens), (required, held)) in rows.into_iter().flat_map(|row| {
+        [
+            (row, (false, false)),
+            (row, (true, false)),
+            (row, (false, true)),
+        ]
+    }) {
+        let case = format!("floor {floor}, required {required}, held {held}");
         let mut log = SuffixLog::default();
         if required {
             log.require();
         }
+        if held {
+            log.hold(true);
+        }
         let opened = log.open(crc, (LIMITS, &layout(10)), own, floor);
         assert_eq!((opened, log.is_open()), (opens, opens), "{case}");
-        assert_eq!(log.required(), opens || required, "{case}");
+        assert_eq!(log.required(), opens || required || held, "{case}");
+        log.hold(false);
+        assert_eq!(log.required(), opens || required, "{case}: after release");
         let appended = log.append(0, &insert(0, 0));
         if opens {
             assert!(appended.is_ok(), "{case}: {appended:?}");
         } else {
             assert_eq!(appended, Err(SuffixRefusal::Closed), "{case}");
             assert_eq!((log.head(), log.durable()), (7, 7), "{case}");
+            let at_floor = Suffix {
+                start: floor,
+                certified: floor,
+                ..own
+            };
+            assert!(
+                log.open(crc, (LIMITS, &layout(10)), at_floor, floor),
+                "{case}: retry"
+            );
+            assert!(log.is_open(), "{case}: retry");
         }
     }
 }

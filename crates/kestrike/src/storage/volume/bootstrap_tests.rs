@@ -207,24 +207,23 @@ pub(super) fn read_starts(control: &SimControl) -> Vec<u64> {
 }
 
 pub(super) fn submitted(control: &SimControl, op: Operation) -> Vec<(CommandToken, u64)> {
-    submitted_in(&control.capture(), op)
+    submitted_in(&control.capture(), op).collect()
 }
 
 /// The token and the device start of every `op` command `capture` holds, in acceptance order.
-pub(super) fn submitted_in(capture: &Capture, op: Operation) -> Vec<(CommandToken, u64)> {
-    capture
-        .events
-        .iter()
-        .filter_map(|event| match *event {
-            Captured::Submitted {
-                token,
-                operation,
-                device,
-                ..
-            } if operation == op => Some((token, device.start())),
-            _ => None,
-        })
-        .collect()
+pub(super) fn submitted_in(
+    capture: &Capture,
+    op: Operation,
+) -> impl Iterator<Item = (CommandToken, u64)> {
+    capture.events.iter().filter_map(move |event| match *event {
+        Captured::Submitted {
+            token,
+            operation,
+            device,
+            ..
+        } if operation == op => Some((token, device.start())),
+        _ => None,
+    })
 }
 
 /// The capture position of `token`'s submission and of its delivery.

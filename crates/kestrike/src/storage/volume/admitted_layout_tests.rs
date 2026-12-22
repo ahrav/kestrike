@@ -24,7 +24,7 @@ use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, UNI
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, WriteRefused, open_suffix,
 };
-use crate::storage::device::sim::{Media, media};
+use crate::storage::device::sim::{Capture, Media, media};
 use crate::storage::device::{BufferArena, Operation};
 use crate::storage::ledger::EngineBudget;
 use crate::storage::record::Crc32c;
@@ -186,22 +186,15 @@ fn history<'s, 'a>(
     }
 }
 
-/// `prefix_units` returns the prefix unit indices of the commands the device accepted since the last capture
-/// clear, in `(writes, reads)` order, from one copy of the capture.
-fn prefix_units(dev: &Device<'_, '_>) -> (Vec<u64>, Vec<u64>) {
-    let capture = dev.control.capture();
+fn prefix_units(capture: &Capture, operation: Operation) -> Vec<u64> {
     assert!(
         !capture.overflow,
         "premise: the capture holds every device event"
     );
     let unit = IO_UNIT as u64;
-    let units = |operation| {
-        submitted_in(&capture, operation)
-            .into_iter()
-            .filter_map(|(_, start)| (start < PREFIX * unit).then_some(start / unit))
-            .collect()
-    };
-    (units(Operation::Write), units(Operation::Read))
+    submitted_in(capture, operation)
+        .filter_map(|(_, start)| (start < PREFIX * unit).then_some(start / unit))
+        .collect()
 }
 
 fn prefix_bytes(medium: &Media, units: std::ops::Range<u64>) -> Vec<u8> {
@@ -267,7 +260,11 @@ fn unit_command_on(
         tick(&mut dev.volume, &dev.control);
         dev.volume.take_unit()
     });
-    let accepted = prefix_units(dev);
+    let capture = dev.control.capture();
+    let accepted = (
+        prefix_units(&capture, Operation::Write),
+        prefix_units(&capture, Operation::Read),
+    );
     stage.abandon(&mut possible);
     Staged {
         staged,
@@ -432,7 +429,7 @@ fn drained_on(
     }
     Drained {
         outcome: dev.volume.metadata_outcome(),
-        written: prefix_units(dev).0,
+        written: prefix_units(&dev.control.capture(), Operation::Write),
         pending: storage.with_suffix(|log| log.pending()) == Ok(true),
         slots_kept: prefix_bytes(medium, slots) == before,
         prefix_kept: prefix(dev) == durable,

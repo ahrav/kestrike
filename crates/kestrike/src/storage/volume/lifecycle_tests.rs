@@ -12,8 +12,8 @@ use super::super::device::sim::{
     Fault, QuiesceMode, ScriptReason, ScriptRefusal, SimControl, Unwind,
 };
 use super::super::device::{
-    Admission, BufferArena, DeviceStatus, PoolKind, QuiesceProgress, Quiesced, Refusal,
-    RefusalReason, Released, SubmitRefusal,
+    Admission, BufferArena, CommandToken, DeviceStatus, PoolKind, QuiesceProgress, Quiesced,
+    Refusal, RefusalReason, Released, SubmitRefusal,
 };
 use super::super::fill::FillSerial;
 use super::super::grace_tests::refs;
@@ -21,8 +21,9 @@ use super::super::record::HeaderMismatch;
 use super::super::seeded::SplitMix64;
 use super::super::test_platform::TestPlatform;
 use super::volume_tests::{
-    CHUNK, DEPTH, Ends, Followed, Record, SESSION, TICK, TestVolume, arena, arena_with, attach,
-    last_submitted, place, record, settle, storage, write, write_set,
+    CHUNK, DEPTH, Ends, Followed, Record, SEEDED_READ_SLOTS, SEEDED_WRITE_METADATA_SLOTS, SESSION,
+    TICK, TestVolume, arena, arena_with, attach, last_submitted, one_unit_writes, place, record,
+    settle, storage, storage_shared, write, write_set,
 };
 use super::{ReadEvent, ReadOp, ReadRefusal, ReadStatus, TickConfig, TickReport, attach::Owner};
 use crate::sim::round::turn_until;
@@ -99,6 +100,39 @@ fn scripted(result: Result<(), ScriptRefusal>) -> bool {
         }) => false,
         Err(refusal) => panic!("{refusal:?}"),
     }
+}
+
+fn script_read_fault(control: &SimControl, own: Option<CommandToken>, fault: Fault) -> bool {
+    let target = last_submitted(control);
+    scripted(control.try_fault(target, fault)) && own == Some(target)
+}
+
+#[test]
+fn a_waiting_read_cannot_credit_a_fault_scripted_on_a_write() {
+    let storage = storage_shared(2, 1);
+    let arena = arena_with(2, 1);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let record = record(0, 0, CHUNK, SESSION, 32);
+    place(&storage, &control, &record);
+    volume.read_raw(&record.read, 100).unwrap();
+    let writes = one_unit_writes(&storage, &mut volume, &arena, &control, 1);
+    let token = writes.tokens[0];
+    control.hold(token);
+    assert_eq!(arena.report(PoolKind::ReadResponse).free, 1);
+    let waiting = volume.read_raw(&record.read, 100).unwrap();
+    let own = volume
+        .reads
+        .get(waiting.slot, waiting.generation)
+        .unwrap()
+        .token;
+    assert_eq!(own, None);
+    assert_eq!(last_submitted(&control), token);
+    let fault = Fault::DropCompletion;
+    assert!(!script_read_fault(&control, own, fault));
+    assert_eq!(
+        control.try_fault(token, fault).unwrap_err().reason,
+        ScriptReason::Faulted(token)
+    );
 }
 
 /// `s4n-timeout-cancels-and-holds`, `s4n-done-once`: a tick at the read's
@@ -1138,7 +1172,7 @@ enum Loss {
 /// The writes draw from four receive-write buffers, the write share, so every write runs in a slot of that share.
 #[test]
 fn seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_command() {
-    fault_schedules(Writes::Shared);
+    fault_schedules(false);
 }
 
 /// The schedules of the seeded fault harness with writes in read slots the idle read share lends (WRITE-ROOM). The
@@ -1151,21 +1185,10 @@ fn seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_comm
 /// slot.
 #[test]
 fn seeded_fault_schedules_hold_writes_in_lent_read_slots_to_the_same_conservation() {
-    fault_schedules(Writes::Lent);
+    fault_schedules(true);
 }
 
-/// The slots the writes of the seeded fault harness reach.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Writes {
-    /// Slots of the write share alone.
-    Shared,
-    /// Also the unclaimed metadata slot and the read slots the idle read share lends.
-    Lent,
-}
-
-/// The body of the seeded fault harness, over the slots `writes` names.
-fn fault_schedules(writes: Writes) {
-    let lends = writes == Writes::Lent;
+fn fault_schedules(lends: bool) {
     const FAULTS: [Fault; 7] = [
         Fault::Status(DeviceStatus::Kernel(-5)),
         Fault::Short { units: 1 },
@@ -1184,7 +1207,7 @@ fn fault_schedules(writes: Writes) {
     let (mut lent_writes, mut lent_faults, mut lent_beside_reads) = (0u32, [false; 7], 0u32);
     let mut ends = Ends::default();
     for seed in (0..30).chain([1190]) {
-        let storage = storage(3);
+        let storage = storage(SEEDED_READ_SLOTS);
         // Four receive-write buffers, the write share beside three read
         // commands and one metadata command, so writes can hold every one.
         // The lending arm has seven: the write share, the metadata slot and
@@ -1196,6 +1219,10 @@ fn fault_schedules(writes: Writes) {
             validate_bytes: 6000,
         };
         let (mut volume, control) = attach(&storage, &arena, tick);
+        assert_eq!(
+            volume.write_and_metadata_shares(),
+            SEEDED_WRITE_METADATA_SLOTS
+        );
         let payload_bytes = super::volume_tests::default_units() * crate::storage::IO_UNIT;
         assert_eq!(
             storage.pool_report().unwrap().ledger.unwrap().raw,
@@ -1272,14 +1299,13 @@ fn fault_schedules(writes: Writes) {
                         Ok(Ok(op)) => {
                             live.push((op, index));
                             if rng.below(2) == 0 {
-                                let fault = rng.below(9) as usize;
-                                if let Some(fault) = FAULTS.get(fault) {
-                                    // The read may wait unsubmitted, so the last submitted command can be one that already finished or moved its bytes, which no fault reaches.
-                                    if scripted(control.try_fault(last_submitted(&control), *fault))
-                                    {
-                                        seen[FAULTS.iter().position(|f| f == fault).unwrap()] =
-                                            true;
-                                    }
+                                let i = rng.below(9) as usize;
+                                if let Some(&fault) = FAULTS.get(i) {
+                                    // A waiting read leaves the last submission unchanged. Only its own token
+                                    // earns coverage; the script still targets the last submission.
+                                    let own =
+                                        volume.reads.get(op.slot, op.generation).unwrap().token;
+                                    seen[i] |= script_read_fault(&control, own, fault);
                                 } else {
                                     let token = last_submitted(&control);
                                     scripted(control.try_hold(token));
@@ -1328,8 +1354,7 @@ fn fault_schedules(writes: Writes) {
                             let written =
                                 catch_unwind(AssertUnwindSafe(|| volume.write_at(set, buffer, 0)));
                             control.unwind_next(None);
-                            // The submit took a lent read slot when it left the writes above their shares.
-                            let lent = volume.write_held > volume.write_and_metadata_shares();
+                            let lent = volume.write_held > SEEDED_WRITE_METADATA_SLOTS;
                             match written {
                                 Err(_) => {
                                     assert!(volume.is_lost(), "{at}");
@@ -1554,25 +1579,26 @@ fn fault_schedules(writes: Writes) {
                 census.outstanding_writes,
                 "{at}: the write share holds the commands the sets have in flight"
             );
-            // The read slots the writes hold, from the census: the sets' outstanding commands above the write and
-            // metadata shares. The volume counts the same, and the reads' mapped commands fit beside them in the
-            // read share.
-            let shares = u64::from(volume.write_and_metadata_shares());
-            let borrowed = census.outstanding_writes.saturating_sub(shares);
+            let borrowed = census
+                .outstanding_writes
+                .saturating_sub(u64::from(SEEDED_WRITE_METADATA_SLOTS));
             assert_eq!(u64::from(volume.borrowed_read_slots()), borrowed, "{at}");
             assert_eq!(
                 u64::from(volume.read_free) + census.mapped_reads,
-                u64::from(volume.read_commands),
+                u64::from(SEEDED_READ_SLOTS),
                 "{at}: the read share's free slots and the reads' mapped commands"
             );
             assert!(
-                census.mapped_reads + borrowed <= u64::from(volume.read_commands),
+                census.mapped_reads + borrowed <= u64::from(SEEDED_READ_SLOTS),
                 "{at}: {borrowed} lent slots beside {} read commands",
                 census.mapped_reads
             );
-            assert!(lends || borrowed == 0, "{at}: a write past the write share");
+            assert!(
+                lends || borrowed == 0,
+                "{at}: shared buffer cap keeps writes within the write and metadata shares"
+            );
             lent_beside_reads += u32::from(borrowed > 0 && census.mapped_reads > 0);
-            settle(&mut volume, &control, &mut filling, &mut ends, &at);
+            settle(&mut volume, &control, &mut filling, &mut ends, false, &at);
             retired_under_writes += u32::from(retired > 0 && census.outstanding_writes > 0);
             let report = volume.report();
             assert_eq!(
@@ -1632,6 +1658,7 @@ fn fault_schedules(writes: Writes) {
             &control,
             &mut filling,
             &mut ends,
+            false,
             &format!("seed {seed}"),
         );
         assert!(
@@ -1659,7 +1686,10 @@ fn fault_schedules(writes: Writes) {
         drop((out, tiny));
         assert!(arena.release().is_ok(), "seed {seed}");
     }
-    assert!(seen.iter().all(|seen| *seen), "every fault ran: {seen:?}");
+    assert!(
+        seen.iter().all(|seen| *seen),
+        "every fault was scripted on a read's first command: {seen:?}"
+    );
     for kind in [
         Loss::TickSubmit,
         Loss::TickPick,
@@ -1691,10 +1721,10 @@ fn fault_schedules(writes: Writes) {
             "a read's command ran beside a write in a lent slot"
         );
         assert!(
-            ends.lent_written > 0 && ends.lent_failed > 0,
-            "lent writes ended written and failed: {} and {}",
+            ends.lent_written > 0 && ends.lent_delivery_failures > 0,
+            "lent writes ended written and behind failed deliveries: {} and {}",
             ends.lent_written,
-            ends.lent_failed
+            ends.lent_delivery_failures
         );
     }
 }
