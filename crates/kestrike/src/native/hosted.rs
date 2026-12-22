@@ -222,7 +222,8 @@
 //! the start's supervisor parks the asking thread, the polling thread,
 //! with the process's memory held, and the starter waits on it for good;
 //! a start whose release held from the port's attach on with the port's stop
-//! unproven parks its starter the same way, behind its end record.
+//! unproven parks its starter the same way, behind its attempt at its end
+//! record, whether or not that attempt published the record.
 //! The cases run the same steps over scripted stages, built on the polling
 //! thread, and a scripted count reader.
 
@@ -1437,9 +1438,10 @@ fn failed_at(refused: &StartError) -> String {
 /// A start whose release held from the port's attach on with the port's
 /// stop unproven does not return, whether the release is its stop's or a
 /// refused start's: the device may still reach the memory the release
-/// kept. The end record is published, with the stage that held, and the
-/// calling thread then parks for good, as the supervisor parks a thread
-/// asked to contain, so the process keeps that memory and its locks. The
+/// kept. The attempt at the end record, with the stage that held, comes
+/// first, and the calling thread then parks for good whether or not that
+/// attempt published the record, as the supervisor parks a thread asked
+/// to contain, so the process keeps that memory and its locks. The
 /// reading of an unproven stop is the runtime's own, the one that leaves
 /// a stop's outcome absent. A start refused ahead of the port's attach
 /// returns with its held stage as before.
@@ -1539,12 +1541,13 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&times);
     let published = record.publish(state, END);
-    // RECORDS: the end record stands first, so the exercise reads which stage held. Where the release held from the port's attach on with the port's stop unproven, by the runtime's own reading, the process then stays alive behind the record, as under containment: the device may still reach memory that release kept, and an exit would hand that memory back. The attach leases the device from the registration, whose undo asks for the device's stop proof from then on, so the park stands from the attach and not from the port's start. The attach counts as attempted where its stage completed and where it is the stage that refused.
-    let attach = bringup::Stage::PortAttach;
-    let refused_there = matches!(&refused, Some(StartError::Stage(refusal)) if refusal.stage == Stage::Dataplane(attach));
-    let attempted = refused_there || times.iter().any(|(stage, _)| *stage == attach);
-    if attempted && release.is_err() && !runtime::proven(&release) {
-        hold("the release of the client's dataplane held with its port's stop unproven");
+    // RECORDS: the attempt at the end record comes first, so the exercise reads which stage held where that attempt published the record. Where the release held from the port's attach on with the port's stop unproven, by the runtime's own reading, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory that release kept, and an exit would hand that memory back.
+    let refused_at = match &refused {
+        Some(StartError::Stage(refusal)) => Some(refusal.stage),
+        Some(StartError::Config(_) | StartError::Started) | None => None,
+    };
+    if runtime::held_in_reach(refused_at, &times, &release) {
+        hold(runtime::HELD_IN_REACH);
     }
     let mut unsaid: Vec<String> = unready.into_iter().collect();
     unsaid.extend(published.as_ref().err().cloned());
@@ -1843,7 +1846,7 @@ pub(crate) fn admitted_on(
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
     let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
-        let kept = crate::bind::KeptStaging::joined(&kept);
+        let kept = crate::bind::KeptStaging::joined(&kept, &words.state, crate::bind::KEPT_ACT);
         return Err(format!("the state directory: {kept}"));
     }
     // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended.
