@@ -874,14 +874,14 @@ fn a_refused_zone_check_states_the_values_it_compared_under_the_file_s_names() {
             "replacement.units",
             json!(17),
             "Layout(BelowFloor { units: 17, floor: 18 }): replacement.units 17 is below 18, 9 + replacement.slots \
-             × replacement.slot_units"
+             * replacement.slot_units"
                 .into(),
             None,
         ),
         (
             "replacement.units",
             json!(18),
-            "Layout(NoDeltaBlock { units: 18 }): replacement.units 18 is 9 + replacement.slots × \
+            "Layout(NoDeltaBlock { units: 18 }): replacement.units 18 is 9 + replacement.slots * \
              replacement.slot_units, which leaves no unit behind the checkpoint slots"
                 .into(),
             Some(json!(19)),
@@ -930,7 +930,7 @@ fn a_refused_zone_check_states_the_values_it_compared_under_the_file_s_names() {
             "absent_ticks",
             json!(61),
             format!(
-                "Dwell(AbsentTicks): (absent_ticks 61 - 1) × tick_us 10000000 {unstated} is 600000000, which is not \
+                "Dwell(AbsentTicks): (absent_ticks 61 - 1) * tick_us 10000000 {unstated} is 600000000, which is not \
                  below {target}"
             ),
             Some(json!(60)),
@@ -939,7 +939,7 @@ fn a_refused_zone_check_states_the_values_it_compared_under_the_file_s_names() {
             "loss_ticks",
             json!(61),
             format!(
-                "Dwell(LossTicks): (loss_ticks 61 - 1) × tick_us 10000000 {unstated} is 600000000, which is not \
+                "Dwell(LossTicks): (loss_ticks 61 - 1) * tick_us 10000000 {unstated} is 600000000, which is not \
                  below {target}"
             ),
             Some(json!(60)),
@@ -965,7 +965,7 @@ fn a_refused_zone_check_states_the_values_it_compared_under_the_file_s_names() {
         (
             "detach_settle_us",
             json!(6_148_914_691_236_517_206_u64),
-            "FenceBound: detach_settle_us 6148914691236517206 × 3 is above 18446744073709551615".into(),
+            "FenceBound: detach_settle_us 6148914691236517206 * 3 is above 18446744073709551615".into(),
             Some(json!(6_148_914_691_236_517_205_u64)),
         ),
         (
@@ -1009,7 +1009,7 @@ fn a_refused_zone_check_states_the_values_it_compared_under_the_file_s_names() {
             "report_period_us",
             json!(1_u64 << 62),
             format!(
-                "Overflow: report_period_us 4611686018427387904 × silent_periods 6 {unstated} is above \
+                "Overflow: report_period_us 4611686018427387904 * silent_periods 6 {unstated} is above \
                  18446744073709551615"
             ),
             None,
@@ -1018,7 +1018,7 @@ fn a_refused_zone_check_states_the_values_it_compared_under_the_file_s_names() {
             "report_period_us",
             json!(1_u64 << 63),
             format!(
-                "Overflow: report_period_us 9223372036854775808 × fresh_periods 3 {unstated} is above \
+                "Overflow: report_period_us 9223372036854775808 * fresh_periods 3 {unstated} is above \
                  18446744073709551615"
             ),
             None,
@@ -1027,7 +1027,7 @@ fn a_refused_zone_check_states_the_values_it_compared_under_the_file_s_names() {
             "report_period_us",
             json!(100_000_000),
             format!(
-                "Silence: report_period_us 100000000 × silent_periods 6 {unstated} is 600000000, which is not below \
+                "Silence: report_period_us 100000000 * silent_periods 6 {unstated} is 600000000, which is not below \
                  {target}"
             ),
             Some(json!(99_999_999)),

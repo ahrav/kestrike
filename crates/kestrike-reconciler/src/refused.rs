@@ -77,10 +77,10 @@ fn layout(refusal: &LayoutRefusal, of: &str) -> String {
             "{of}slot_units {recorded} is not {required}, which is 1 + {of}entries / {UNIT_ENTRIES}, rounded up"
         ),
         LayoutRefusal::BelowFloor { units, floor } => format!(
-            "{of}units {units} is below {floor}, {FIRST_SLOT_UNIT} + {of}slots × {of}slot_units"
+            "{of}units {units} is below {floor}, {FIRST_SLOT_UNIT} + {of}slots * {of}slot_units"
         ),
         LayoutRefusal::NoDeltaBlock { units } => format!(
-            "{of}units {units} is {FIRST_SLOT_UNIT} + {of}slots × {of}slot_units, which leaves no unit behind the \
+            "{of}units {units} is {FIRST_SLOT_UNIT} + {of}slots * {of}slot_units, which leaves no unit behind the \
              checkpoint slots"
         ),
         LayoutRefusal::TooWide { units, max } => format!("{of}units {units} is above {max}"),
@@ -165,7 +165,7 @@ pub(crate) fn zone(refusal: ConfigRefusal, config: &ZoneConfig, defaulted: &[&st
                 _ => config.loss_ticks,
             };
             format!(
-                "({} - 1) × {} is {}, which is not below {}",
+                "({} - 1) * {} is {}, which is not below {}",
                 value(spelled(field), &ticks),
                 value("tick_us", &config.tick_us),
                 u64::from(ticks.saturating_sub(1)).saturating_mul(config.tick_us),
@@ -183,7 +183,7 @@ pub(crate) fn zone(refusal: ConfigRefusal, config: &ZoneConfig, defaulted: &[&st
             value("detach_settle_us", &config.detach_settle_us)
         ),
         ConfigRefusal::FenceBound => format!(
-            "{} × {FENCE_PERIODS} is above {}",
+            "{} * {FENCE_PERIODS} is above {}",
             value("detach_settle_us", &config.detach_settle_us),
             u64::MAX
         ),
@@ -221,10 +221,10 @@ pub(crate) fn zone(refusal: ConfigRefusal, config: &ZoneConfig, defaulted: &[&st
                 None => value("fresh_periods", &config.fresh_periods),
                 Some(_) => value("silent_periods", &config.silent_periods),
             };
-            format!("report_period_us {} × {periods} is above {}", config.report_period_us, u64::MAX)
+            format!("report_period_us {} * {periods} is above {}", config.report_period_us, u64::MAX)
         }
         ConfigRefusal::Silence => format!(
-            "report_period_us {} × {} is {}, which is not below {}",
+            "report_period_us {} * {} is {}, which is not below {}",
             config.report_period_us,
             value("silent_periods", &config.silent_periods),
             config.report_period_us.saturating_mul(config.silent_periods.into()),
