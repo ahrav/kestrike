@@ -205,13 +205,18 @@ fn compiled_build_script() -> PathBuf {
 /// `script` run as cargo runs it for a bindings-only build of `record` in the crate directory
 /// `krate`, for an x86-64 target on an aarch64 host.
 fn bindings_only_run(script: &Path, record: &str, krate: &Path) -> std::process::Output {
-    Command::new(script)
+    let out = crate::generators_tests::scratch("bindings-only-out");
+    let run = Command::new(script)
         .current_dir(krate)
+        .env("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR"))
+        .env("OUT_DIR", &out)
         .env("SPDK_SYS_BINDINGS_ONLY", record)
         .env("TARGET", X86)
         .env("HOST", "aarch64-unknown-linux-gnu")
         .output()
-        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(&out).unwrap();
+    run
 }
 
 /// The lines `script` hands cargo under a bindings-only build of `record`,
@@ -5815,6 +5820,96 @@ fn a_fifo_among_the_install_records_stops_the_build_s_read_and_the_sweep_without
         lock_file(&tree_of).try_lock().is_ok(),
         "the sweep left the lock held"
     );
+}
+
+#[test]
+fn the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_script() {
+    let tree = Tree::new("build-copy");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    std::fs::create_dir(krate.join("native/patches")).unwrap();
+    regenerated(&own, &stub, &[]);
+    let (records, outputs) = generated(&krate);
+    assert!(records.len() == 1 && outputs.len() == 1, "{records:?}");
+    let (record, first) = (records.keys().next().unwrap(), outputs.first().unwrap());
+    let selected = krate.join("src/generated").join(OUTPUTS).join(first);
+    let bindings = std::fs::read(selected.join("bindings.rs")).unwrap();
+    let out = root.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let target = std::format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    let script = || {
+        let run = Command::new(build_script())
+            .current_dir(&krate)
+            .env("CARGO_MANIFEST_DIR", &krate)
+            .env("OUT_DIR", &out)
+            .env("SPDK_SYS_BINDINGS_ONLY", record)
+            .env("TARGET", &target)
+            .env("HOST", "elsewhere")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+        let stdout = String::from_utf8(run.stdout).unwrap();
+        let handed = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("cargo::rustc-env=SPDK_SYS_GENERATED="))
+            .map(PathBuf::from);
+        (run.status.success(), stdout, stderr, handed)
+    };
+    let (layout, aside) = (selected.join("layout.inc"), root.join("layout.inc"));
+    std::fs::rename(&layout, &aside).unwrap();
+    let (passed, _, stderr, handed) = script();
+    let named = std::format!("copying {}", layout.display());
+    assert!(
+        !passed && handed.is_none() && stderr.contains(&named),
+        "an output short of a file: {handed:?} {stderr}"
+    );
+    std::fs::rename(&aside, &layout).unwrap();
+    let (passed, stdout, stderr, handed) = script();
+    assert!(passed, "{stderr}");
+    let handed = handed.unwrap();
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "cargo::rerun-if-changed=src/generated"),
+        "the script names the generated tree as a rerun input: {stdout}"
+    );
+    std::fs::write(krate.join("native/bindings.h"), "int changed;\n").unwrap();
+    regenerated(&own, &stub, &[]);
+    assert!(!selected.exists(), "the sweep keeps the first output");
+    let source = root.join("reads.rs");
+    let text = "include!(concat!(env!(\"SPDK_SYS_GENERATED\"), \"/bindings.rs\"));\n";
+    std::fs::write(&source, text).unwrap();
+    let compiled = Command::new(env!("SPDK_SYS_RUSTC"))
+        .args([
+            "--edition",
+            "2024",
+            "--crate-type",
+            "lib",
+            "--emit",
+            "metadata",
+        ])
+        .arg("--out-dir")
+        .arg(&out)
+        .arg(&source)
+        .env("SPDK_SYS_GENERATED", &handed)
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "the compile reads {}: {}",
+        handed.display(),
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    assert_eq!(
+        std::fs::read(handed.join("bindings.rs")).unwrap(),
+        bindings,
+        "the copy holds the selected output's bindings"
+    );
+    for name in ["layout.inc", "layout_table.rs"] {
+        assert!(handed.join(name).is_file(), "the copy holds no {name}");
+    }
 }
 
 #[test]
