@@ -109,6 +109,43 @@ fn unhexed(text: &[u8]) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// The remedy of a value that reached standard input as hexadecimal text, whole or as a run inside other text.
+const UNDUMPED: &str = "give standard input the bytes that base64 -d writes from the item's val, with no hexadecimal \
+                        dump between them and the command, as the example of kestrike-record --help does";
+
+/// The remedy of a value that reached standard input as a run of base64 text inside other text.
+const ALONE: &str = "give standard input the item's val alone, passed whole through base64 -d, with no other part of \
+                     the read's reply beside it, as the example of kestrike-record --help does";
+
+/// `run` reads `text` as the reply of a store read or as a dump in lines, and returns the cause and the remedy of
+/// the first run of base64 symbols in it whose bytes, spelled in hexadecimal or in base64, `opens` names. `run`
+/// returns `None` for a `text` that holds a byte other than printable ASCII, a tab, a line feed and a carriage
+/// return. A record of a format below 256 holds a zero byte in its format field, so `run` reads no run out of
+/// such a record's own bytes.
+fn run(text: &[u8], opens: impl Fn(&[u8]) -> Option<&'static str>) -> Option<[String; 2]> {
+    type Spelling = (&'static str, fn(&[u8]) -> Option<Vec<u8>>, &'static str);
+    const SPELLINGS: [Spelling; 2] = [
+        ("hexadecimal", unhexed, UNDUMPED),
+        ("base64", unbased, ALONE),
+    ];
+    let plain = |byte: &u8| matches!(byte, b'\t' | b'\n' | b'\r' | b' '..=b'~');
+    if !text.iter().all(plain) {
+        return None;
+    }
+    let symbol = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=');
+    text.split(|byte| !symbol(byte)).find_map(|run| {
+        SPELLINGS.iter().find_map(|(word, read, remedy)| {
+            let spelled = opens(&read(run)?)?;
+            let cause = format!(
+                "standard input holds text, in which a run of {} {word} characters spells bytes that open with \
+                 the magic of {spelled}",
+                run.len()
+            );
+            Some([cause, (*remedy).to_owned()])
+        })
+    })
+}
+
 /// `slip` tests `value` against each condition in source order and returns the cause and remedy of the first
 /// condition that holds. `slip` returns `None` when none holds.
 fn slip(key: &Key, value: &[u8], error: CodecError) -> Option<[String; 2]> {
@@ -136,11 +173,14 @@ fn slip(key: &Key, value: &[u8], error: CodecError) -> Option<[String; 2]> {
     }
     if let Some(spelled) = unhexed(value).and_then(|bytes| opens(&bytes)) {
         return Some([
-            format!("standard input holds hexadecimal text, whose bytes open with the magic of {spelled}"),
-            "give standard input the bytes that base64 -d writes from the item's val, with no hexadecimal dump \
-             between them and the command, as the example of kestrike-record --help does"
-                .to_owned(),
+            format!(
+                "standard input holds hexadecimal text, whose bytes open with the magic of {spelled}"
+            ),
+            UNDUMPED.to_owned(),
         ]);
+    }
+    if let Some(lines) = run(value, opens) {
+        return Some(lines);
     }
     if let Some((other, held, held_form)) =
         (KINDS.iter()).find(|(other, _, _)| *other != magic && value.starts_with(*other))
