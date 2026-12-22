@@ -93,13 +93,9 @@ Beside the section, three rules hold:
   under `host/` runs `--test failover_unit`, since the library's target builds no test of `host`; an edit of
   `host/gate.rs` or `host/mod.rs` adds `--lib -- gates_closed_tests::`; both commands hold their cases on
   64-bit Linux alone, so a writer on another host runs them on a Linux host on the same tree; an edit under
-  `host/` that changes text a case of another target asserts runs that case too, as
-  `gates_closed_tests` reads each source of the crate for a gate's construction and the lab cfg's name, the
-  owner cases of the gated hardware tests, which build in `cell_unit`, include `host/incarnation.rs`, a case of
-  `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
-  `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
-  attempt, of which its table of declined attempts names one in `host/link.rs` and one in
-  `host/lane.rs`; and a change under the trees `batch`, `cell` or `gated` of
+  `host/` that changes text a case of another target asserts runs that case too,
+  so read [Cases that read the host sources](docs/agents/ci.md#cases-that-read-the-host-sources) before an edit under `host/`;
+  and a change under the trees `batch`, `cell` or `gated` of
   `storage/device/spdk/hardware_tests/` runs `--test cell_unit` beside `--lib`), and add the tests of any module whose
   callers the change reaches. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module

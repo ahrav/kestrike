@@ -3334,6 +3334,21 @@ processors that build took 53.1 s, 54.7 s and 55.1 s at two Cargo jobs and 37.0 
 at four; a hosted runner's own time is read once the workflow is enabled. A built tool's `check` over
 the committed census takes about 5 s.
 
+## Cases that read the host sources
+
+Read this section before an edit under `crates/kestrike/src/host/`. The rule
+stands in `AGENTS.md`, in the item that opens "After Rust changes", with the
+commands for a change under `host/`. It says that an edit under `host/` that
+changes text a case of another target asserts runs that case too,
+as `gates_closed_tests` reads each source of the crate for a gate's construction and the lab cfg's name, the
+owner cases of the gated hardware tests, which build in `cell_unit`, include `host/incarnation.rs`, a case of
+`bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
+`sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
+attempt, of which its table of declined attempts names one in `host/link.rs` and one in
+`host/lane.rs`;
+each path here that opens with `host/` stands under `crates/kestrike/src/`,
+and the crate is `kestrike`.
+
 ## The test inventory and the obligation catalog
 
 Read this section before you edit or repair the obligation catalog, and when
