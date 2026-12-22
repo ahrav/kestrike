@@ -8,6 +8,7 @@
 //! that stand as they are, and hand the read each end of a failed walk.
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
@@ -152,7 +153,9 @@ fn a_link_at_a_component_is_unreadable_and_an_entry_that_is_absent_is_absent() {
     assert_eq!(read(&scratch.0), first);
     assert_eq!(opens(&mut behind), 0, "the declaration behind the links");
     let scratch = checkout();
-    fs::write(folder(&scratch), "a file\n").expect("a file at the directory");
+    fs::File::create_new(folder(&scratch))
+        .and_then(|mut file| file.write_all(b"a file\n"))
+        .expect("a file at the directory");
     let through = unreadable("[Errno 20] Not a directory: '<path>'");
     assert_eq!(read(&scratch.0), through);
     let scratch = checkout();
