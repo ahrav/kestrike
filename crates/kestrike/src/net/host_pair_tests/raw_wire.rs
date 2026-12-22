@@ -215,10 +215,11 @@
 //!   no snapshot behind it. A snapshot holds, for each port, the five counts the port's read gives, in the port's
 //!   order, or none where the read gave none. It holds the values the read returned and vouches for no more:
 //!   not for a delay with which the device publishes a count. A read whose statistics command failed gives
-//!   none, and so does every read of an end whose executable linked an ENA driver without the statistics
-//!   mark of the native install's patch set: the port reads no allowance counter over such a driver, which
-//!   answers a failed command with values the device did not send. A snapshot that holds counts was
-//!   therefore read over a driver that returns the error of a failed command. The
+//!   none over an ENA driver that defines the statistics mark of the native install's patch set, and the
+//!   port reads no allowance counter at all over a driver without the mark, which may be one that answers a
+//!   failed command with values the device did not send. Both hold for an end whose executable holds this
+//!   rule of the port. The two patch sets of the header line's `facts` state the build of the pinger's
+//!   executable, and nothing states that of the responder's. The
 //!   pinger reads its own port by the function its caller gives
 //!   the run, as it reads the clock by its caller's. The responder's port it asks for by one exchange of two
 //!   headers. The ask is a header alone under slot 0 and the pinger's word and names, where a request holds

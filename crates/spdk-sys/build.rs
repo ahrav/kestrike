@@ -598,7 +598,7 @@ fn bindings_only(name: &str, target: &str) {
 
 /// Hands the crate the name of the ENA driver's statistics mark and whether the linked driver's
 /// archive defines it: the name once more for an archive that does, and no bytes for one that
-/// does not, as for an install whose patch set the build cannot state.
+/// does not.
 fn emit_ena_statistics(marked: bool) {
     let mark = metadata::ENA_STATISTICS_MARK;
     println!("cargo::rustc-env=SPDK_SYS_ENA_STATISTICS_MARK={mark}");

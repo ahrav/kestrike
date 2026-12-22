@@ -64,9 +64,9 @@
 //! - An allowance counter the port reads is a number the device sent, or
 //!   none. The port reads a customer metric only over a linked driver that
 //!   defines the statistics mark of the native install's patch set
-//!   ([`metrics`]): a driver without it answers a failed statistics command
-//!   with a count and values the device did not send, which the port cannot
-//!   tell from a reading.
+//!   ([`metrics`]): a driver without it may be one of an earlier patch set
+//!   that answers a failed statistics command with a count and values the
+//!   device did not send, and the port cannot tell which driver it is.
 
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_int, c_void};
@@ -451,7 +451,7 @@ pub(crate) fn counted<const N: usize>(
     (usize::try_from(n) == Ok(N)).then_some(values)
 }
 
-/// A read of the port's customer metrics: what `read` gives over a linked ENA driver that defines the statistics mark of the native install's patch set (`marked`), and `None`, with `read` never started, over one that does not. Such a driver answers a failed statistics command with a full count and values the device did not send, so over it the port reads no metric and the driver runs no admin command for one.
+/// A read of the port's customer metrics: what `read` gives over a linked ENA driver that defines the statistics mark of the native install's patch set (`marked`), and `None`, with `read` never started, over one that does not. A driver without the mark may be one of an earlier patch set that answers a failed statistics command with a full count and values the device did not send; the port cannot tell which driver it is, so over it the port reads no metric and the driver runs no admin command for one.
 pub(crate) fn metrics<T>(marked: bool, read: impl FnOnce() -> Option<T>) -> Option<T> {
     if marked { read() } else { None }
 }

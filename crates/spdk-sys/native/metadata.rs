@@ -457,12 +457,13 @@ pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
 pub const ENA_ARCHIVE: &str = "rte_net_ena";
 
 /// The symbol a patch of `native/patches` defines in the ENA driver's object beside the driver's
-/// two reads of extended statistics, `ena_xstats_get` and `ena_xstats_get_by_id`. An object that
-/// defines it returns the error of a failed admin command from both reads and reads no value the
-/// command did not write. The reads are static functions that keep their names, so the mark is
-/// what tells the driver of this patch set from an earlier one in an archive's symbol table. A
-/// later change of the patched reads, or of the two copies they call, renames the mark, in the
-/// patch and here: an install built from the earlier text then reads as unmarked.
+/// two reads of extended statistics, `ena_xstats_get` and `ena_xstats_get_by_id`. An object built
+/// from that patch returns the error of a failed admin command from both reads and reads no value
+/// the command did not write. The reads are static functions that keep their names, so the mark
+/// is what tells the driver of this patch set from an earlier one in an archive's symbol table.
+/// It is a convention of the patch set and vouches for no object that defines the name by other
+/// means. A later change of the patched reads, or of the two copies they call, renames the mark,
+/// in the patch and here: an install built from the earlier text then reads as unmarked.
 pub const ENA_STATISTICS_MARK: &str = "ena_xstats_return_failed_command";
 
 /// Whether `symbols`, the `nm --format=posix` listing of the install's `librte_net_ena.a`, holds

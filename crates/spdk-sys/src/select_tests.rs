@@ -1089,7 +1089,7 @@ fn the_library_s_ena_statistics_mark_is_the_one_the_build_handed_it() {
 /// second variable once, whatever the host's driver holds. With the copy's driver archive
 /// replaced by one whose object defines the mark, under a changed measure of the archives, the
 /// build passes and the second variable holds the name. With it replaced by an archive whose
-/// object defines another symbol alone, as the driver of an earlier patch set defines no mark,
+/// object defines another symbol alone, a stand-in for a driver that defines no mark,
 /// the build passes all the same, the second variable holds no bytes, and the library of that
 /// build holds `ENA_STATISTICS_MARKED` as false: the case of the two constants passes inside it,
 /// and the nested run is held to that case's own passing line. A build script that refused the
@@ -3947,9 +3947,10 @@ fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_
 }
 
 /// A patch of the checkout defines the mark the build reads the ENA driver's archive for: over
-/// every patch of `native/patches`, one added line defines a constant of the mark's name, in a
-/// hunk of the driver's file. A name in the build that no patch defines would read every install
-/// as one without the mark, an install built from this tree among them.
+/// every patch of `native/patches`, one added line opens with the definition of a constant of
+/// the mark's name, behind the header of the driver's file. The case reads the patches' text: it
+/// compiles no C and applies no hunk. A name in the build that no patch defines would read every
+/// install as one without the mark, an install built from this tree among them.
 #[test]
 fn one_patch_of_the_checkout_defines_the_statistics_mark_in_the_ena_driver_s_file() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/patches");

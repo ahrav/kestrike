@@ -254,8 +254,10 @@ pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
 
 /// The symbol that a patch of `native/patches` defines in the ENA driver's
 /// object beside the driver's two reads of extended statistics. A driver
-/// that defines it returns the error of a failed admin command from both
-/// reads and reads no value the command did not write. A later change of the
+/// built from that patch returns the error of a failed admin command from
+/// both reads and reads no value the command did not write. The mark is a
+/// convention of the patch set, read in the driver's archive: it vouches for
+/// no object that defines the name by other means. A later change of the
 /// patched reads renames the mark, so that an install built from the earlier
 /// text reads as unmarked.
 pub const ENA_STATISTICS_MARK: &str = env!("SPDK_SYS_ENA_STATISTICS_MARK");
@@ -265,9 +267,12 @@ pub const ENA_STATISTICS_MARK: &str = env!("SPDK_SYS_ENA_STATISTICS_MARK");
 /// `false` for an install built from a patch set that lacks the mark, for an
 /// install whose link plan names no ENA driver archive, and for a
 /// bindings-only build, which reads no install. The build refuses no install
-/// for it. Over a driver without the mark a caller cannot tell a statistic
-/// the device sent from what a failed admin command left, so the caller
-/// reads no customer metric of the device there.
+/// for it. A driver without the mark may be one of an earlier patch set
+/// whose reads answer a failed admin command with values the device did not
+/// send, and a caller cannot tell which it is, so the caller reads no
+/// customer metric of the device there. A later change of the patched reads
+/// renames the mark, in the patch and in the build, so `true` is read
+/// against the patch set that defines the name this build looked for.
 pub const ENA_STATISTICS_MARKED: bool = !env!("SPDK_SYS_ENA_STATISTICS_MARKED").is_empty();
 
 #[cfg(test)]
