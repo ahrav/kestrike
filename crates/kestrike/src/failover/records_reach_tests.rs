@@ -78,6 +78,11 @@ fn expected(record: &ShardRecord) -> Vec<u8> {
 }
 
 #[test]
+fn each_reach_has_its_own_word() {
+    assert_eq!(REACHES.map(Reach::word), ["shared", "instance", "attached"]);
+}
+
+#[test]
 fn a_single_reach_record_encodes_format_4_and_round_trips_for_both_reach_values() {
     for reach in SINGLE {
         for label in labels() {

@@ -429,6 +429,16 @@ pub enum Reach {
     Attached,
 }
 
+impl Reach {
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Instance => "instance",
+            Self::Attached => "attached",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LabelState {
     Pending,
