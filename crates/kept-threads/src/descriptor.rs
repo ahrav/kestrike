@@ -86,6 +86,7 @@ use std::path::Path;
 /// - The `pidfd_open` error unchanged, including `ESRCH` when no process
 ///   holds process ID `child`. No other error of this call carries an OS
 ///   error code.
+/// - When `pidfd_open` returns a value below `-1`, or returns `-1` with `errno` outside `1..=MAX_ERRNO`, `of_child` returns an `InvalidData` error whose `raw_os_error()` is `None`.
 /// - `InvalidData` for 0 from `pidfd_open`, `InvalidInput` for an ID of 0
 ///   or above `pid_t`'s range, for which `pidfd_open` is not called, and
 ///   each failed check's error, which leaves the value open and unowned.
@@ -249,8 +250,8 @@ pub(crate) fn failed(call: &str, result: libc::c_long) -> io::Error {
 /// A seccomp filter's `SECCOMP_RET_ERRNO` answer can return 0 for a call
 /// that returns a descriptor number, and descriptor 0 can be one the
 /// process already holds, so `returned` rejects 0.
-/// A negative `result` takes its error from `errno`, so callers must pass
-/// `result` before any other call sets `errno`.
+/// For a negative `result`, `returned` produces an error whose OS code is the calling thread's `errno` only when `result == -1` and `errno` lies in `1..=MAX_ERRNO`.
+/// Callers must pass `result` before any other call sets `errno`.
 pub(crate) fn returned(call: &str, result: libc::c_long) -> io::Result<RawFd> {
     if result < 0 {
         return Err(failed(call, result));
@@ -288,6 +289,7 @@ fn numbered_proc() -> io::Result<Proc> {
 ///   `pid_t`'s range, which names no one process.
 /// - The `pidfd_open` error, including `ESRCH` when no process holds
 ///   process ID `process`.
+/// - When `pidfd_open` returns a value below `-1`, or returns `-1` with `errno` outside `1..=MAX_ERRNO`, [`failed`] returns an `InvalidData` error whose `raw_os_error()` is `None`.
 /// - `returned` rejects descriptor 0 from `pidfd_open`.
 /// - If the check fails, `named` returns its error and leaves the value
 ///   open and unowned in the caller.
@@ -749,9 +751,6 @@ pub(crate) fn opened(root: &File, name: &CStr) -> io::Result<File> {
     unsafe { adopted("openat2", fd) }
 }
 
-/// `in_proc` returns `InvalidData` unless `fstatfs` reports
-/// `PROC_SUPER_MAGIC` as the file-system type of the file at `fd`. If
-/// `fstatfs` fails, `in_proc` returns `io::Error::last_os_error()`.
 pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
     // SAFETY: `statfs` holds integers alone, so all-zero bytes are a value
     // of it.
