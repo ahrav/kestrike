@@ -7,7 +7,7 @@
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
 use super::evict::{Commit, EvictReport, SELECT_MIN};
-use super::lookup_tests::{key, lookup, publish};
+use super::lookup_tests::{key, lookup, publish, remove};
 use super::owner::Storage;
 use super::placement::PlacementConfig;
 use super::publish_tests::{PAGE, RETRIES, index_config, storage_config};
@@ -27,6 +27,15 @@ fn generous() -> WorkBudget {
 
 /// A storage of [`UNITS`] units whose largest admitted object's first extent spans four units, short of placeable units below `low_units`, holding one-unit objects at every piece outside `holes` and free units at the pieces in `holes`; the identities are indexed by piece.
 fn laid_out(holes: &[u8], low_units: u64) -> (Storage<TestPlatform>, Vec<Option<AllocationId>>) {
+    laid_out_within(holes, low_units, u64::MAX)
+}
+
+/// [`laid_out`] with a retired allowance of `retired_units` units.
+fn laid_out_within(
+    holes: &[u8],
+    low_units: u64,
+    retired_units: u64,
+) -> (Storage<TestPlatform>, Vec<Option<AllocationId>>) {
     let limits = [SLOTS];
     let fills = [2usize];
     let index = IndexConfig {
@@ -37,7 +46,7 @@ fn laid_out(holes: &[u8], low_units: u64) -> (Storage<TestPlatform>, Vec<Option<
     volume.maintenance = Some(VolumeWatermarks {
         low_units,
         min_free_slots: 1,
-        retired_units: u64::MAX,
+        retired_units,
     });
     let config = StorageConfig {
         lease_limit: 64,
@@ -214,4 +223,41 @@ fn the_headroom_step_behind_a_passed_candidate_takes_the_hand_s() {
     // the objects at units 1 and 6 rank (0, 4), above the hand's (0, 0).
     assert_eq!(removed(&storage), ids[0].unwrap());
     assert_eq!(storage.adjoined_victims(), 1);
+}
+
+/// The headroom stage's visits of one funded call.
+fn headroom_visits(storage: &Storage<TestPlatform>) -> usize {
+    match storage.maintain(&mut generous()) {
+        Ok(Maintained::Open(report)) => {
+            assert_eq!(report.evicted, 0, "premise: no victim fits the allowance");
+            report.headroom.visited
+        }
+        other => panic!("expected an open report, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_passed_candidate_is_the_next_step_s_also_where_the_choice_passed_the_retired_allowance() {
+    let (storage, ids) = laid_out_within(&[3, 4, 5], 8, 4);
+    // Four leased objects are removed and stay retired behind their leases,
+    // which fills the retired allowance of four units: no victim's unit fits
+    // beside them, and no step commits.
+    let mut reader = storage.register().unwrap();
+    let mut leases = Vec::new();
+    for piece in 14..PIECES {
+        leases.push(lookup(&mut reader, &key(piece), RETRIES).unwrap());
+        remove(&storage, &key(piece), ids[usize::from(piece)].unwrap());
+    }
+    assert_eq!(
+        storage.domain_report().unwrap().retired_units,
+        4,
+        "premise: the removed objects' units are retired"
+    );
+    storage.set_headroom_window(8);
+    // The first step reads the hand's candidate and the eight members past
+    // it and chooses the object at unit 2; the second reads the hand's alone.
+    assert_eq!(headroom_visits(&storage), 9);
+    assert_eq!(headroom_visits(&storage), 1);
+    assert_eq!(storage.adjoined_victims(), 0);
+    drop(leases);
 }

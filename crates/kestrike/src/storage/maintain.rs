@@ -256,8 +256,8 @@ struct Adjoining {
     /// to take in place of the hand's, zero for none. The owner sets it
     /// through [`Storage::set_headroom_window`]; a step loads it once.
     window: AtomicUsize,
-    /// Whether the last headroom step that committed a victim passed the
-    /// hand's candidate over; the step after it gets no window.
+    /// Whether the last headroom step that chose a victim passed the hand's
+    /// candidate over; the step after it gets no window.
     passed: std::sync::atomic::AtomicBool,
     /// Victims the headroom stage evicted in place of the hand's candidate,
     /// saturating; it decides nothing.
@@ -1087,8 +1087,10 @@ impl<P: Platform> Storage<P> {
             );
         }
         // A step that chose a victim settles whether the next one gets a
-        // window: none behind a choice that passed the hand's candidate over.
-        if evicted.commit.is_some() {
+        // window: none behind a choice that passed the hand's candidate
+        // over, also where that choice's charge passed the retired allowance
+        // and nothing was committed.
+        if evicted.commit.is_some() || evicted.adjoined {
             self.maintain
                 .adjoining
                 .passed
