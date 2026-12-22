@@ -16,7 +16,7 @@
 | Verification | `holds.operator` in `status.json` reads the value set or, for a run stopped at step 1 on a failed read-back of its claim, true at the `directory_version` the run found. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold. |
-| Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold and the run's end (step 1), in `{evidence_store}`. A run that relies on an inherited hold records its claim there by `zone` and directory `version` at its read, naming its execution. For the claim, its read-back and the search ahead of a clear, each run uses the directory file's `zone` number, read with `version` under the lock. |
+| Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold and the run's end (step 1), in `{evidence_store}`. A run that relies on an inherited hold records its claim there by `zone` and directory `version` at its read, naming its execution. For the claim, its read-back, the run's end, the abandonment record and the search ahead of a clear, each run uses the directory file's `zone` number, read with `version` under the lock. |
 
 ## What the code does
 
@@ -54,8 +54,9 @@ hold.
   `failover/zone_loop/directory.rs`; [the reconciler guide](../../agents/reconciler.md#directory-file) lists the
   file's fields), so the reason of a hold stands in the Evidence of the run that set the hold: read the reason
   there, and where no evidence names one, record that. A run is one execution of this runbook by itself, or of
-  the runbook that sets or clears the hold through this step. For a hold read under the lock, use the admitted
-  set from `false`. If the runs' Evidence links that admitted set to the run that made it and to this file
+  the runbook that sets or clears the hold through this step. For a hold read under the lock, look for the
+  latest admitted set from `false` that meets the following rule for naming the setter. If the runs' Evidence
+  links that admitted set to the run that made it and to this file
   without a later admitted clear and records no flag change above this `version`, name that run as setter,
   with its reason; otherwise name no setter and record the reason as unknown. Where a restore kept the hold
   set over an attempted set of unknown admission, name a run as setter, with its reason, if the Evidence
@@ -77,7 +78,8 @@ hold.
   `version`; only the one among the returned claims at that `zone` and `version` that names this execution
   counts as its read-back. If it cannot read back that claim through that search, it leaves the hold set,
   releases the lock and stops. The same run records its
-  end there only at its completion or its rollback, not when step 1 ends and the run continues.
+  end there only at its completion or its rollback, not when step 1 ends and the run continues; the
+  completion or rollback names the same execution as the claim.
   A run leaves an
   inherited hold set, at its rollback and at its completion, unless the hold's original reason is accounted for
   and the two persons of this step agree to clear it. The reason is accounted for where the evidence of the run
@@ -86,7 +88,9 @@ hold.
   under step 2's reviews.
   Ahead of any clear, of a run's own hold or of an inherited one, and under the same lock, the two persons of
   this step search `{evidence_store}` by `zone` starting at the directory `version` of the change that set
-  the hold (inclusive), and read the Evidence of every other run that recorded this hold as relied on.
+  the hold (inclusive), and read the Evidence of every other run that recorded this hold as relied on; if
+  the Evidence does not rule out a directory admitted since that change at a `version` below the start, the
+  hold stays set unless the search and read cover all lower versions as well.
   That search must return each claim recorded under the lock to every later holder of the lock searching the
   claim's `zone` from its `version` or below. Where the store does not give that search or the operator file
   does not state that property, the search cannot be completed and the hold stays set.
@@ -144,7 +148,8 @@ hold.
   clear as well, and the same read comes first, starting at the attempted set's `version` (inclusive) or the
   lower start the Action keeps: while it finds such a run, or cannot show that there is none,
   instead write the previous content with `zone_hold` `true` at a version above both and stop.
-  A run that relies on an inherited hold records its rollback as its end, in its Evidence under this step.
+  A run that relies on an inherited hold records its rollback as its end in its Evidence under this step,
+  naming the same execution as the claim.
 - **Evidence:** both versions, and the three things the Action records. For each write through this step, including
   a rollback, keep the compared versions and what the comparison showed, without key material. Record the document
   showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an unproved outcome
@@ -156,7 +161,8 @@ hold.
   own reason here, where a later run reads it as the hold's reason. A run that clears an inherited hold records
   what showed that the reason's event had ended.
   A run that relies on an inherited hold records here that it relies on the hold from its read on, with its
-  execution and the `zone` and `version` it read, and later its end: its completion or its rollback. Before it
+  execution and the `zone` and `version` it read, and later its end: its completion or its rollback, naming
+  the same execution. Before it
   releases the lock, that run uses the Action's search in `{evidence_store}` to read back only the claim for
   that `zone` and directory `version` that names this execution; without that read-back it leaves the hold
   set, releases the lock and stops. An abandonment of that run is recorded
