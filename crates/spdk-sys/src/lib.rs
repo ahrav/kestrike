@@ -300,3 +300,6 @@ mod select_tests;
 
 #[cfg(test)]
 mod shim_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod sigbus_tests;

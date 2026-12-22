@@ -1,0 +1,405 @@
+//! For a fault outside every mapped BAR, SPDK's SIGBUS handler invokes the SIGBUS action in
+//! effect before SPDK's constructor ran.
+//!
+//! The crate links SPDK's `sigbus_handler.o` whole, so the constructor of that object installs
+//! SPDK's SIGBUS handler in every process that links the crate. Each case runs this test binary
+//! as a child that takes a SIGBUS outside every mapped BAR: a read of a mapped page behind its
+//! file's end, or a signal that the child sends itself. The child must end by SIGBUS under
+//! the default action, and in the program's own handler where the program set one ahead of the
+//! constructor. A child still running at [`BOUND`] fails its case.
+
+use std::ffi::{CStr, OsStr, c_char, c_int, c_ulong, c_void};
+use std::fs::File;
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Command, ExitStatus, Stdio};
+use std::string::String;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use std::vec::Vec;
+
+const SIGBUS: c_int = 7;
+const SA_SIGINFO: c_int = 4;
+const PROT_READ: c_int = 1;
+const MAP_SHARED: c_int = 1;
+const MAP_PRIVATE_FIXED_ANONYMOUS: c_int = 0x32;
+const PR_SET_DUMPABLE: c_int = 4;
+const STANDARD_ERROR: c_int = 2;
+const PAGE: usize = 4096;
+
+/// The layout of glibc's `struct sigaction` on 64-bit Linux.
+#[repr(C)]
+struct Action {
+    handler: extern "C" fn(c_int, *const usize, *const c_void),
+    mask: [u64; 16],
+    flags: c_int,
+    restorer: usize,
+}
+
+type MapBar = extern "C" fn(*mut c_void, u32, *mut *mut c_void, *mut u64, *mut u64) -> c_int;
+type UnmapBar = extern "C" fn(*mut c_void, u32, *mut c_void) -> c_int;
+
+unsafe extern "C" {
+    fn mmap(
+        address: *mut c_void,
+        length: usize,
+        protection: c_int,
+        flags: c_int,
+        descriptor: c_int,
+        offset: i64,
+    ) -> *mut c_void;
+    fn signal(number: c_int, handler: extern "C" fn(c_int)) -> *mut c_void;
+    fn sigaction(number: c_int, action: *const Action, old: *mut Action) -> c_int;
+    fn getenv(name: *const c_char) -> *const c_char;
+    fn write(descriptor: c_int, bytes: *const c_void, count: usize) -> isize;
+    fn prctl(option: c_int, ...) -> c_int;
+    fn raise(number: c_int) -> c_int;
+    fn _exit(status: c_int) -> !;
+    fn spdk_pci_device_map_bar(
+        device: *mut c_void,
+        bar: u32,
+        mapped: *mut *mut c_void,
+        physical: *mut u64,
+        size: *mut u64,
+    ) -> c_int;
+    fn spdk_pci_device_unmap_bar(device: *mut c_void, bar: u32, address: *mut c_void) -> c_int;
+    fn spdk_pci_register_error_handler(
+        handler: extern "C" fn(*const c_void, *mut c_void),
+        context: *mut c_void,
+    ) -> c_int;
+}
+
+const CHILD: &str = "sigbus_tests::a_sigbus_child_reads_a_mapped_page_behind_its_file_s_end";
+const BAR_CHILD: &str = "sigbus_tests::a_sigbus_child_faults_outside_and_then_inside_a_mapped_bar";
+const SENT_CHILD: &str = "sigbus_tests::a_sigbus_child_sends_itself_the_signal";
+/// `MAPPED` names the environment variable whose value supplies the child's empty-file path.
+const MAPPED: &str = "SPDK_SYS_SIGBUS_MAPPED";
+/// Setting `EARLY` makes `early` install a SIGBUS handler before SPDK's constructor runs.
+const EARLY: &CStr = c"SPDK_SYS_SIGBUS_EARLY";
+const TAKEN: &str = "the program's SIGBUS handler took the fault\n";
+const TAKEN_STATUS: c_int = 86;
+const BOUND: Duration = Duration::from_secs(10);
+
+static OUTSIDE: AtomicUsize = AtomicUsize::new(0);
+static INSIDE: AtomicUsize = AtomicUsize::new(0);
+static REPAIRED: AtomicUsize = AtomicUsize::new(0);
+static REMOVED: AtomicUsize = AtomicUsize::new(0);
+
+/// The section priority makes `early` run before SPDK's default-priority `device_set_signal`
+/// constructor.
+#[used]
+#[unsafe(link_section = ".init_array.00101")]
+static AHEAD_OF_THE_CONSTRUCTORS: extern "C" fn() = early;
+
+extern "C" fn early() {
+    // SAFETY: `EARLY` is a NUL-terminated string, and this binary changes its environment in
+    // no thread.
+    let value = unsafe { getenv(EARLY.as_ptr()) };
+    if value.is_null() {
+        return;
+    }
+    // SAFETY: `getenv` returned a NUL-terminated string of the environment.
+    if unsafe { CStr::from_ptr(value) }.to_bytes() == b"repair" {
+        let action = Action {
+            handler: repaired,
+            mask: [0; 16],
+            flags: SA_SIGINFO,
+            restorer: 0,
+        };
+        // SAFETY: `action` matches the layout `sigaction` expects, and `repaired` has the
+        // three-argument signature required by `SA_SIGINFO`.
+        unsafe { sigaction(SIGBUS, &raw const action, std::ptr::null_mut()) };
+    } else {
+        // SAFETY: `taken` has the handler signature `signal` expects and calls async-signal-safe
+        // functions alone.
+        unsafe { signal(SIGBUS, taken) };
+    }
+}
+
+extern "C" fn taken(_signal: c_int) {
+    // SAFETY: `write` reads the bytes of a static string, and `write` and `_exit` are
+    // async-signal-safe.
+    unsafe {
+        write(STANDARD_ERROR, TAKEN.as_ptr().cast(), TAKEN.len());
+        _exit(TAKEN_STATUS)
+    }
+}
+
+fn repair(page: usize) {
+    // SAFETY: `page` is the address of a page that this test mapped, and the fixed mapping
+    // replaces that page alone.
+    unsafe {
+        mmap(
+            page as *mut c_void,
+            PAGE,
+            PROT_READ,
+            MAP_PRIVATE_FIXED_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+}
+
+extern "C" fn repaired(_signal: c_int, information: *const usize, _context: *const c_void) {
+    // SAFETY: on 64-bit Linux the third word of the kernel's `siginfo_t` holds the address of
+    // a fault.
+    let address = unsafe { information.add(2).read() };
+    if address == OUTSIDE.load(Ordering::Relaxed) {
+        REPAIRED.fetch_add(1, Ordering::Relaxed);
+        repair(address);
+    } else if address == INSIDE.load(Ordering::Relaxed) {
+        repair(address);
+    }
+}
+
+extern "C" fn removed(address: *const c_void, _context: *mut c_void) {
+    if address as usize == INSIDE.load(Ordering::Relaxed) {
+        REMOVED.fetch_add(1, Ordering::Relaxed);
+        repair(address as usize);
+    }
+}
+
+extern "C" fn map_bar(
+    _device: *mut c_void,
+    _bar: u32,
+    mapped: *mut *mut c_void,
+    physical: *mut u64,
+    size: *mut u64,
+) -> c_int {
+    // SAFETY: The `spdk_pci_device_map_bar` caller supplies writable output slots for
+    // `mapped`, `physical`, and `size`.
+    unsafe {
+        mapped.write(INSIDE.load(Ordering::Relaxed) as *mut c_void);
+        physical.write(0);
+        size.write(PAGE as u64);
+    }
+    0
+}
+
+extern "C" fn unmap_bar(_device: *mut c_void, _bar: u32, _address: *mut c_void) -> c_int {
+    0
+}
+
+/// The SIGBUS tests skip their faulting reads when `MAPPED` is unset.
+fn mapped_file() -> Option<File> {
+    let file = File::open(std::env::var_os(MAPPED)?).unwrap();
+    assert_eq!(
+        file.metadata().unwrap().len(),
+        0,
+        "the mapped file is empty"
+    );
+    // SAFETY: `PR_SET_DUMPABLE` expects an integer argument; `0` disables core dumps for the
+    // child.
+    assert_eq!(unsafe { prctl(PR_SET_DUMPABLE, c_ulong::from(0u8)) }, 0);
+    Some(file)
+}
+
+fn page_behind_the_end(file: &File) -> usize {
+    // SAFETY: the kernel chooses the address of the shared read-only mapping, so it overlaps
+    // no mapping of the process.
+    let page = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            PAGE,
+            PROT_READ,
+            MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    assert_ne!(
+        page as isize,
+        -1,
+        "mapping the file: {}",
+        std::io::Error::last_os_error()
+    );
+    page as usize
+}
+
+fn read(page: usize) -> u8 {
+    // SAFETY: The read targets a readable mapped page beyond the empty file's end, so the
+    // kernel raises SIGBUS.
+    unsafe { (page as *const u8).read_volatile() }
+}
+
+#[test]
+fn a_sigbus_child_reads_a_mapped_page_behind_its_file_s_end() {
+    let Some(file) = mapped_file() else {
+        return;
+    };
+    let byte = read(page_behind_the_end(&file));
+    std::println!("the read behind the file's end returned {byte}");
+}
+
+#[test]
+fn a_sigbus_child_faults_outside_and_then_inside_a_mapped_bar() {
+    let Some(file) = mapped_file() else {
+        return;
+    };
+    let (outside, inside) = (page_behind_the_end(&file), page_behind_the_end(&file));
+    OUTSIDE.store(outside, Ordering::Relaxed);
+    INSIDE.store(inside, Ordering::Relaxed);
+    let first = read(outside);
+    // The test models the 64-bit Linux `spdk_pci_device` layout with `map_bar` at word offset 6
+    // and `unmap_bar` at word offset 7.
+    let mut device = [0usize; 15];
+    device[6] = map_bar as MapBar as usize;
+    device[7] = unmap_bar as UnmapBar as usize;
+    let device = device.as_mut_ptr().cast::<c_void>();
+    let (mut mapped, mut physical, mut size) = (std::ptr::null_mut(), 0u64, 0u64);
+    // SAFETY: `device` supplies the `map_bar` callback. `mapped`, `physical`, and `size` remain
+    // writable throughout the call.
+    let rc = unsafe {
+        spdk_pci_device_map_bar(device, 0, &raw mut mapped, &raw mut physical, &raw mut size)
+    };
+    assert_eq!((rc, mapped as usize, size), (0, inside, PAGE as u64));
+    // SAFETY: `removed` matches the PCI error handler signature and accepts a null context
+    // pointer.
+    let registered = unsafe { spdk_pci_register_error_handler(removed, std::ptr::null_mut()) };
+    assert_eq!(registered, 0);
+    let second = read(inside);
+    // SAFETY: `device` supplies the `unmap_bar` callback, and `mapped` is the address that
+    // `spdk_pci_device_map_bar` returned for it.
+    assert_eq!(unsafe { spdk_pci_device_unmap_bar(device, 0, mapped) }, 0);
+    std::println!(
+        "read {first} and {second}: the program's handler repaired {} and the error handler {}",
+        REPAIRED.load(Ordering::Relaxed),
+        REMOVED.load(Ordering::Relaxed)
+    );
+}
+
+#[test]
+fn a_sigbus_child_sends_itself_the_signal() {
+    if mapped_file().is_none() {
+        return;
+    }
+    // SAFETY: `raise` sends the calling thread one signal.
+    let rc = unsafe { raise(SIGBUS) };
+    std::println!("raise returned {rc}");
+}
+
+struct Ended {
+    status: ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+
+fn drained<R: Read + Send + 'static>(mut stream: R) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stream.read_to_end(&mut text);
+        text
+    })
+}
+
+fn faulted(case: &str, child: &str, early: Option<&str>) -> Ended {
+    let dir = crate::generators_tests::scratch(case);
+    let mapped = dir.join("mapped");
+    File::create_new(&mapped).unwrap();
+    let name = OsStr::new(EARLY.to_str().unwrap());
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", child, "--test-threads=1", "--nocapture"])
+        .env(MAPPED, &mapped)
+        .env_remove(name)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(early) = early {
+        command.env(name, early);
+    }
+    let mut child = command.spawn().unwrap();
+    let out = drained(child.stdout.take().unwrap());
+    let err = drained(child.stderr.take().unwrap());
+    let began = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if began.elapsed() >= BOUND {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = String::from_utf8_lossy(&out.join().unwrap()).into_owned();
+    let stderr = String::from_utf8_lossy(&err.join().unwrap()).into_owned();
+    std::fs::remove_file(&mapped).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    let Some(status) = status else {
+        std::panic!(
+            "{case}: the child still ran at {BOUND:?}, so a SIGBUS handler returned to a \
+             faulting read:\n{stdout}\n{stderr}"
+        );
+    };
+    Ended {
+        status,
+        stdout,
+        stderr,
+    }
+}
+
+#[test]
+fn a_read_behind_a_mapped_file_s_end_ends_the_process_by_sigbus() {
+    let ended = faulted("sigbus-default", CHILD, None);
+    assert_eq!(
+        (ended.status.signal(), ended.status.code()),
+        (Some(SIGBUS), None),
+        "the child ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+}
+
+#[test]
+fn a_sigbus_that_the_process_sends_itself_ends_it_by_sigbus() {
+    let ended = faulted("sigbus-sent", SENT_CHILD, None);
+    assert_eq!(
+        (ended.status.signal(), ended.status.code()),
+        (Some(SIGBUS), None),
+        "the child ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+}
+
+#[test]
+fn a_handler_the_program_set_ahead_of_the_constructor_takes_the_fault() {
+    let ended = faulted("sigbus-early", CHILD, Some("exit"));
+    assert_eq!(
+        ended.status.code(),
+        Some(TAKEN_STATUS),
+        "the child ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+    assert!(
+        ended.stderr.contains(TAKEN),
+        "the program's handler wrote its line:\n{}",
+        ended.stderr
+    );
+}
+
+#[test]
+fn a_program_handler_that_returns_leaves_a_fault_inside_a_mapped_bar_to_spdk_s_handlers() {
+    let ended = faulted("sigbus-bar", BAR_CHILD, Some("repair"));
+    assert!(
+        ended.status.success(),
+        "the child ended {:?}:\n{}\n{}",
+        ended.status,
+        ended.stdout,
+        ended.stderr
+    );
+    let counted = "read 0 and 0: the program's handler repaired 1 and the error handler 1\n";
+    assert!(
+        ended.stdout.contains(counted),
+        "each handler took its own fault once:\n{}\n{}",
+        ended.stdout,
+        ended.stderr
+    );
+}
