@@ -2010,5 +2010,12 @@
           "The check is the default of every such start: it covers a zone whose running schema is unread, a zone with no running service, a stopped unit among them, and a zone's first reconciler start.",
           "It is waived only where both schemas are read and equal: the schema read from that executable and the schema the running service seals, read from the running invocation's line as the paragraph above states.",
           "The `schema` of a checkout's `status_contract.json` is no read of the schema an executable seals."],
-   "out": ["read the schema from `status.sealed`", "compare the `schema` of that build's contract", "Where they differ, or where the running schema is unread"]}
+   "out": ["read the schema from `status.sealed`", "compare the `schema` of that build's contract", "Where they differ, or where the running schema is unread"]},
+  {"case": "the_committed_readme_orders_a_comparison_with_the_rehearsed_commit_ahead_of_a_recorded_digest",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "### Recording a rehearsal"}],
+   "in": ["Ahead of that edit the recorder compares the tree the entry is recorded in with the commit the rehearsal ran against, the entry's `verified_revision`",
+          "read as they read at that commit, but for the runbook's `Status` and `Revision` rows, which the recorder sets now",
+          "A step, a linked section or an action's source that changed since goes back to rehearsal, or the entry records it as a limitation.",
+          "This comparison is the recorder's and the reviewer's: `check` and `judge` hold the recorded digests to the tree they run in, and neither shows that those bytes are the ones the executor met."]}
 ]}

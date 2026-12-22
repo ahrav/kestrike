@@ -116,8 +116,11 @@ NUL byte after the path, each anchor and each symbol, and then by the 32-byte
 SHA-256 of the file. The entry so records those files and the declaration each linked section
 names in them as its own rehearsal met them, and reads `STALE` when one of
 them changes afterwards or moves to another section. `bash scripts/tool.sh readiness digest docs/runbooks/failover/<file>`
-prints the digest of a runbook as it stands; a rehearsal record takes its
-`verified_sha256` from that command. A pass of `check` does not show that a procedure
+prints the digest of a runbook as it stands. An entry takes its
+`verified_sha256` from that command when the rehearsal is recorded, behind
+the comparison with the rehearsed commit and the header rows that
+[Recording a rehearsal](#recording-a-rehearsal) orders, so the digest is of
+the tree the entry is recorded in. A pass of `check` does not show that a procedure
 works; only a non-author rehearsal does, for the paths it lists.
 
 A runbook with an IRREVERSIBLE or HIGH-BLAST-RADIUS step, and every runbook a
@@ -186,7 +189,19 @@ only on the form it can read in full, and every other form is held:
 
 ### Recording a rehearsal
 
-A rehearsal enters `index.json` as an edit of its runbook's entry:
+A rehearsal enters `index.json` as an edit of its runbook's entry. Ahead of
+that edit the recorder compares the tree the entry is recorded in with the
+commit the rehearsal ran against, the entry's `verified_revision`: the
+runbook, each section of this README it links (the whole README where it
+links none by name) with each source those sections cite, and each action's
+source read as they read at that commit, but for the runbook's `Status` and
+`Revision` rows, which the recorder sets now. `git diff <verified_revision>`
+over those files shows it. A step, a linked section or an action's source
+that changed since goes back to rehearsal, or the entry records it as a
+limitation. This comparison is the recorder's and the reviewer's: `check` and
+`judge` hold the recorded digests to the tree they run in, and neither shows
+that those bytes are the ones the executor met. The entry then takes these
+members:
 
 - `status` reads `VERIFIED`, or `VERIFIED WITH LIMITATIONS` with each limit as
   a text of `limitations`. `VERIFIED` keeps `limitations` empty. A rehearsal

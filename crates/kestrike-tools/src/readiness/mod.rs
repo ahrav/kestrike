@@ -135,7 +135,9 @@
 //!
 //! `paths` lists the file's anchors the rehearsal exercised, each a heading slug or an explicit
 //! anchor of the file ([`anchors`]). A PARTIAL, NOT_MET or INVALID rehearsal stays on a DRAFT
-//! entry. `check` validates only the commit format of `verified_revision`. One file may serve
+//! entry. `check` validates only the commit format of `verified_revision`: that the recorded
+//! digests' bytes are the ones the rehearsal met at that commit is the recorder's comparison, which
+//! the README orders ahead of the entry's edit and neither `check` nor `judge` proves. One file may serve
 //! several slugs, one entry each, and entries that share a file carry equal [`SHARED`] fields: one
 //! list of actions, one verification and one rehearsal.
 //!
