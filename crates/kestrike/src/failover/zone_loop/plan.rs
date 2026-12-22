@@ -666,11 +666,8 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
 
 fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64, elapsed_us: u64) -> bool {
     let attempt = &entry.recovery;
-    let current = match attempt.outcome {
-        Some(RecoveryOutcome::Running) => true,
-        Some(RecoveryOutcome::Refused) => attempt.check == Some(RecoveryCheck::Unfenced),
-        _ => false,
-    };
+    let current = attempt.outcome == Some(RecoveryOutcome::Refused)
+        && attempt.check == Some(RecoveryCheck::Unfenced);
     let aged = |age_us: u64| age_us.checked_add(elapsed_us);
     entry.shard == record.shard
         && entry.volume == record.active

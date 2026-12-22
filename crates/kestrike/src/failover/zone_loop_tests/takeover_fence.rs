@@ -70,7 +70,8 @@ fn nominating_at(
         phase: Some(OwnerPhase::Standby),
         recovery: Recovery {
             kind: Some(RecoveryKind::Takeover),
-            outcome: Some(RecoveryOutcome::Running),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(crate::failover::report::RecoveryCheck::Unfenced),
             attempts: Some(1),
             age_us,
             ..Recovery::UNAVAILABLE
@@ -933,12 +934,14 @@ fn a_refused_restart_in_the_standbys_report_starts_no_fence() {
 
 #[test]
 fn a_completed_takeover_in_the_standbys_report_starts_no_fence() {
-    no_fence_on(|entry| entry.recovery.outcome = Some(RecoveryOutcome::Completed));
+    no_fence_on(|entry| {
+        (entry.recovery.outcome, entry.recovery.check) = (Some(RecoveryOutcome::Completed), None);
+    });
 }
 
 #[test]
 fn an_attempt_of_unknown_outcome_in_the_standbys_report_starts_no_fence() {
-    no_fence_on(|entry| entry.recovery.outcome = None);
+    no_fence_on(|entry| (entry.recovery.outcome, entry.recovery.check) = (None, None));
 }
 
 #[test]
@@ -1773,7 +1776,7 @@ fn an_owner_instance_a_paired_bystander_holds_through_the_directory_behind_its_m
 }
 
 #[test]
-fn a_refused_takeover_attempt_starts_no_fence_and_a_running_one_does() {
+fn only_a_takeover_attempt_refused_unfenced_starts_the_fence() {
     use crate::failover::report::RecoveryCheck;
     let attempts = [
         (RecoveryOutcome::Refused, Some(RecoveryCheck::Local), false),
@@ -1783,7 +1786,7 @@ fn a_refused_takeover_attempt_starts_no_fence_and_a_running_one_does() {
             Some(RecoveryCheck::Unfenced),
             true,
         ),
-        (RecoveryOutcome::Running, None, true),
+        (RecoveryOutcome::Running, None, false),
     ];
     for (outcome, check, fences) in attempts {
         let (mut cell, owner) = fenced_cell();
@@ -1828,7 +1831,7 @@ fn the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal() {
         (None, false),
         (Some(Some(refused(Check::Stale))), false),
         (Some(Some(refused(Check::Unfenced))), true),
-        (Some(None), true),
+        (Some(None), false),
     ];
     for (attempt, fences) in states {
         let (mut cell, owner) = fenced_cell();
