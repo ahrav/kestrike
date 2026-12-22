@@ -4660,6 +4660,48 @@ fn a_batch_read_that_unwinds_after_a_raise_withdraws_the_client() {
     }
 }
 
+/// The step as the batch read above (WATERMARK): its first read raised a mark in memory and the caller it shows that
+/// result to unwinds, ahead of the log write, so once the unwind is caught the client is withdrawn and no later call
+/// returns the key's value. The sibling is shown the same results with no unwind: the log holds the raised marks and
+/// the later read returns the value.
+#[test]
+fn a_read_step_whose_caller_unwinds_after_a_raise_withdraws_the_client() {
+    for unwinds in [false, true] {
+        let store = Shared::new();
+        let keys = paged(&store, 2);
+        let log = MemLog::default();
+        let mut reader = Client::open(store.clone(), log.clone()).unwrap();
+        let held = log.held();
+        let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let shown = |read: Result<&CoveragePage, StoreError>| {
+                assert!(read.is_ok() && !unwinds, "the caller unwinds");
+                false
+            };
+            reader.read_until(&keys, shown).len()
+        }));
+        let later = reader.read::<CoveragePage>(keys[0]).map(drop);
+        if !unwinds {
+            assert_eq!(step.ok(), Some(2), "the step returned");
+            assert_ne!(log.held(), held, "the log holds the raised marks");
+            assert_eq!(later, Ok(()));
+            assert_eq!(reader.alarm(), super::store::Alarm::Clear);
+            continue;
+        }
+        assert!(step.is_err(), "the caller unwound on the first result");
+        assert_eq!(log.held(), held, "the unwound step recorded nothing");
+        assert_eq!(
+            reader.alarm(),
+            super::store::Alarm::Log,
+            "the unwound step withdraws the client"
+        );
+        assert_eq!(
+            later,
+            Err(StoreError::Withdrawn),
+            "the log does not hold the mark the unwound step raised"
+        );
+    }
+}
+
 /// The batch write as the batch read above (WATERMARK): the first acknowledged write raised its mark in memory and
 /// the second write unwinds before the log write, so the client is withdrawn once the caller catches the unwind.
 /// The sibling writes the same batch with no unwind and the log holds both raised marks.
