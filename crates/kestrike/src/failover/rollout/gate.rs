@@ -1596,9 +1596,24 @@ impl Gate {
                 }
                 self.actions = actions;
                 if std::mem::take(&mut self.unsupplied) {
+                    let mut ended = BTreeSet::new();
                     self.actions.retain(|admitted| {
-                        admitted.progress != Progress::Unverified
-                            || logged.contains(&admitted.action.id.bytes())
+                        let kept = admitted.progress != Progress::Unverified
+                            || logged.contains(&admitted.action.id.bytes());
+                        if !kept {
+                            ended.insert(admitted.action.id.bytes());
+                        }
+                        kept
+                    });
+                    // A replaced row whose retry the rebuild ended follows the log: a logged row stands
+                    // unverified again, and any other row ends with its retry.
+                    self.actions.retain_mut(|admitted| {
+                        let retry = retry_identity(admitted.action.id, 1).bytes();
+                        if admitted.progress != Progress::Replaced || !ended.contains(&retry) {
+                            return true;
+                        }
+                        admitted.progress = Progress::Unverified;
+                        logged.contains(&admitted.action.id.bytes())
                     });
                     let held: BTreeSet<[u8; 16]> = (self.actions.iter())
                         .map(|admitted| admitted.action.id.bytes())

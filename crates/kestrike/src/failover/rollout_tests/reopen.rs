@@ -1234,3 +1234,46 @@ fn the_gate_of_a_reopen_answers_each_command_as_the_gate_it_replaces() {
         }
     }
 }
+
+#[test]
+fn the_rebuild_of_a_reopen_ends_or_restores_a_replaced_restart_with_the_retry_its_log_leaves_out() {
+    let mut world = solo();
+    let mut replaced = gate();
+    let first = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs_of(&first), [(1, 1)]);
+    world.later(1);
+    world.entry(1).exit = exit(first[0].id, resumed());
+    tick(&mut replaced, &mut world, Vec::new());
+    world.later(100);
+    let retry = tick(&mut replaced, &mut world, Vec::new()).admitted;
+    assert_eq!(unreleased_rows(&replaced), retry);
+    alarmed(&mut replaced, &mut world);
+
+    let mut ended = Gate::succeeding(bounds(), &replaced);
+    assert_eq!(ended.rebuild([], [], [], None, world.now_us), Ok(()));
+    assert_eq!(unreleased_rows(&ended), []);
+    let mut view = world.clone();
+    view.later(1);
+    let resumed = tick(&mut ended, &mut view, vec![Command::Resume]);
+    assert_eq!(
+        (
+            read(&resumed),
+            pairs_of(&resumed.admitted),
+            resumed.decisions
+        ),
+        (
+            (State::Admitting, None),
+            vec![(1, 1)],
+            vec![Decision::Accepted]
+        ),
+        "a log that leaves out the retry and its replaced restart ends both, and the wave restarts the shard"
+    );
+
+    let mut restored = Gate::succeeding(bounds(), &replaced);
+    let taken = restored.rebuild([first[0]], [], [], None, world.now_us);
+    assert_eq!(
+        (taken, unreleased_rows(&restored)),
+        (Ok(()), first),
+        "a log that holds the replaced restart and leaves out its retry restores the restart unreleased"
+    );
+}
