@@ -106,7 +106,7 @@ fn a_fixture_takes_no_path_an_entry_holds_and_leaves_each_such_entry() {
         planted.plant(std::env::temp_dir().join(format!("{prefix}{}-{count}", std::process::id())));
     }
     assert_eq!(
-        mode(&planted.0[0]),
+        mode(&planted.0[0]) & 0o777,
         0o700,
         "the mode of the planted directory {}",
         planted.0[0].display()
