@@ -700,8 +700,8 @@ fn a_review_names_the_steps_the_aborted_run_printed_whatever_the_catalog_holds_a
     let seen = case.output().len();
     case.assert_restore_refused(
         None,
-        "with its reviewer and its time filled in and its steps copied from the line the aborted \
-         run printed, since the catalog holds other steps now, {",
+        "with its reviewer and its time filled in and its steps copied whole, line breaks \
+         included, from the text the aborted run printed, since the catalog holds other steps now, {",
     );
     let output = case.output();
     let form = form_of(&output[seen..]).to_owned();

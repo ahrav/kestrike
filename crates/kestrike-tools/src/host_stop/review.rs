@@ -202,8 +202,8 @@ fn unreviewed(abort_path: &Path, steps: &str, now: Number, stop: &Request, limit
         ("", line(&Value::String(Text::from(steps))))
     } else {
         (
-            " and its steps copied from the line the aborted run printed, since the catalog \
-             holds other steps now",
+            " and its steps copied whole, line breaks included, from the text the aborted run \
+             printed, since the catalog holds other steps now",
             format!("<the text that run printed behind \"{STEPS_LINE}\", as a JSON string>"),
         )
     };

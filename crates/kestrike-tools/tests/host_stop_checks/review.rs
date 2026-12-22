@@ -410,8 +410,8 @@ fn under_other_steps_in_the_catalog_the_form_asks_for_the_text_the_run_printed()
         sentence,
         format!(
             "{NEEDS}: a file kept outside the evidence directory that holds, with its reviewer and \
-             its time filled in and its steps copied from the line the aborted run printed, since \
-             the catalog holds other steps now, {{\"abort_sha256\": \"{digest}\", \"steps\": <the \
+             its time filled in and its steps copied whole, line breaks included, from the text the \
+             aborted run printed, since the catalog holds other steps now, {{\"abort_sha256\": \"{digest}\", \"steps\": <the \
              text that run printed behind \"GD-2's restoration steps: \", as a JSON string>, \
              \"reviewer\": \"<the reviewer's name>\", \"time\": <a POSIX second from the abort's \
              time 110.25 to this restore's start 200.0>}}"
