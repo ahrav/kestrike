@@ -2003,8 +2003,9 @@ fn long_lines(text: &str, limit: usize) -> Vec<(usize, usize)> {
 #[test]
 fn the_agent_rules_fit_the_32_kib_a_loader_reads() {
     let planted =
-        "# T\n\n- a\n- bb\n- ccc two\n  three\n\tfour\n- dddd\n- eeeee\n- ffffff\n\ntail\n";
+        "# T\n\n- a\n- bb\n- ccc two\n  caf\u{e9}\n\tfour\n- dddd\n- eeeee\n- ffffff\n\ntail\n";
     assert_eq!(planted.len(), 68);
+    assert_eq!(planted.chars().count(), 67);
     assert_eq!(oversize(planted, 68), None);
     assert_eq!(
         oversize(planted, 67).as_deref(),
@@ -2027,7 +2028,7 @@ fn each_line_of_the_agent_rules_fits_the_2000_characters_a_loader_keeps() {
     let kept = format!("first\n{at_bound}\r\n{at_bound}\n{at_bound}");
     assert_eq!(long_lines(&kept, AGENTS_LINE_LIMIT), []);
     let cut = format!(
-        "first\n{at_bound}x\n{at_bound}\n\u{1F600}{}\n",
+        "first\n{at_bound}x\n{at_bound}\n\u{1F600}{}",
         &at_bound[2..]
     );
     assert_eq!(
