@@ -256,6 +256,9 @@ fn quoted(path: &Path) -> Option<String> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+:@%=,".contains(&byte))
     };
     let text = path.to_str()?;
+    if text.chars().any(char::is_control) {
+        return None;
+    }
     Some(match plain(text) {
         true => text.to_owned(),
         false => format!("'{}'", text.replace('\'', r"'\''")),
@@ -264,7 +267,13 @@ fn quoted(path: &Path) -> Option<String> {
 
 const FRESH: &str = "name a --state-dir that root alone owns and can write, such as a new directory under /run, which the tool creates with mode 0700";
 
-fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
+const HELD: &str = "give --state-dir the directory that holds this binding's record, where that is another one; where it is this one, escalate with this output to the owner of the host's bindings, and change no entry on the way to it";
+
+fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<Slip> {
+    let named = match release {
+        true => HELD,
+        false => FRESH,
+    };
     let refusal = StateDirRefusal::of(error)?;
     let (path, dir) = (refusal.path().display(), state_dir.display());
     let (at, above) = match refusal.path() == state_dir {
@@ -279,7 +288,7 @@ fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
     };
     let planted = |by: &str| {
         format!(
-            "{FRESH}; {path} can hold entries {by} placed, which a bind or a release there would read"
+            "{named}; {path} can hold entries {by} placed, which a bind or a release there would read"
         )
     };
     match refusal.fault() {
@@ -293,7 +302,7 @@ fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
                  for an owner outside this user namespace's mapping and for an account that holds \
                  that ID"
             ),
-            format!("run kestrike-bind as root of the host's own user namespace, or {FRESH}"),
+            format!("run kestrike-bind as root of the host's own user namespace, or {named}"),
         ),
         StateDirFault::Untrusted(PathFault::Writable(mode)) => Slip::of(
             format!("{at} grants its group or other users write permission (mode {mode:04o})"),
@@ -304,11 +313,11 @@ fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
                 "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, \
                  ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone"
             ),
-            FRESH,
+            named,
         ),
         StateDirFault::Untrusted(PathFault::Unread) => Slip::of(
             format!("{at} could not be opened, or its file system type or metadata read"),
-            FRESH,
+            named,
         ),
         StateDirFault::Untrusted(PathFault::Unresolved) => Slip::of(
             format!(
@@ -319,10 +328,10 @@ fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
             "name the --state-dir by an absolute path whose links all resolve",
         ),
         StateDirFault::Create(made) if made.kind() == io::ErrorKind::AlreadyExists => {
-            Slip::of(format!("{at} exists and is no directory"), FRESH)
+            Slip::of(format!("{at} exists and is no directory"), named)
         }
         StateDirFault::Create(made) if made.kind() == io::ErrorKind::NotADirectory => {
-            Slip::of(format!("an entry above {above} is no directory"), FRESH)
+            Slip::of(format!("an entry above {above} is no directory"), named)
         }
         StateDirFault::Untrusted(PathFault::Proc) | StateDirFault::Create(_) => None,
     }
@@ -550,8 +559,9 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
                     "give the --volume, and for an instance storage disk the --serial, of a \
                      volume attached to this instance; or, where a bind under another state \
                      directory holds the volume, that bind stands, and kestrike-bind --release \
-                     --state-dir <that directory>, once its dataplane has stopped, returns the \
-                     controller to nvme{others}"
+                     --state-dir <that directory>, with --other-state-dir for each other owner's \
+                     state directory, once its owner confirms the binding and its dataplane has \
+                     stopped, returns the controller to nvme{others}"
                 ),
             )
         }
@@ -668,12 +678,15 @@ fn bind_slip(
                  its devices; the bind reads neither its contents nor its boot"
             ),
             format!(
-                "where it records this boot's binding of the device meant and that binding's \
-                 dataplane has stopped, release it with {}; where this bind belongs to another \
-                 directory, give that one as --state-dir; where that release refuses it as \
-                 Mappings(Boot), a record of an earlier boot, or where the binding or its stop \
-                 cannot be confirmed, escalate with this output to the owner of the host's \
-                 bindings, and leave the file in place",
+                "a release restores every device the record names, so compare the record with \
+                 the devices this bind meant as RB-bind-volume step 3 states, and keep every \
+                 other bind, release and client start off the directory from that compare until \
+                 the release takes its lock; where the record names those devices and no other \
+                 and their dataplane has stopped, release it with {}; where this bind belongs to \
+                 another directory, give that one as --state-dir; where that release refuses the \
+                 record, or where the record, the binding or its stop cannot be confirmed, \
+                 escalate with this output to the owner of the host's bindings, and leave the \
+                 file in place",
                 arguments.release_command()
             ),
         ),
@@ -756,13 +769,18 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
          otherwise escalate with this output to the owner of the host's bindings, and leave the \
          record {record} in place"
     );
+    let unconfirmed = "where what wrote a record, its binding or its dataplane's stop cannot be \
+                       confirmed, escalate with this output to the owner of the host's bindings";
+    let others_too = "--other-state-dir for each other owner's state directory";
     match error {
         MappingsError::Version => match (release, arguments.others.is_empty()) {
             (true, true) => Slip::of(
                 format!("the record {record} {format}"),
                 format!(
-                    "run the release with the kestrike-bind build that made the binding, which \
-                     reads its record, as that build's {}; leave the record {record} in place",
+                    "leave the record {record} in place and have the binding's owner state \
+                     what wrote it; a binding that another kestrike-bind build made is released \
+                     with that build, once its dataplane has stopped, as that build's {} and \
+                     {others_too}; {unconfirmed}",
                     arguments.release_command()
                 ),
             ),
@@ -771,31 +789,39 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
                     "the record {record}, or the mappings record of an --other-state-dir \
                      ({others}), {format}"
                 ),
-                "release each such binding with the kestrike-bind build that made it, as that \
-                 build's kestrike-bind --release --state-dir with the binding's directory; leave \
-                 each record in place",
+                format!(
+                    "leave each record in place and have each binding's owner state what wrote \
+                     it; a binding that another kestrike-bind build made is released with that \
+                     build, once its dataplane has stopped, as that build's kestrike-bind \
+                     --release --state-dir for the binding's directory and {others_too}; \
+                     {unconfirmed}"
+                ),
             ),
             (false, false) => Slip::of(
                 format!("the mappings record of an --other-state-dir {format}: {others}"),
-                "release that directory's binding with the kestrike-bind build that made it, as \
-                 that build's kestrike-bind --release --state-dir <that directory>, and run the \
-                 bind again; leave the record in place",
+                format!(
+                    "leave the record in place and have the owner of that --other-state-dir \
+                     state what wrote it; a binding that another kestrike-bind build made is \
+                     that owner's to release with that build, once its dataplane has stopped, as \
+                     that build's kestrike-bind --release --state-dir <that directory> and \
+                     {others_too}, and this bind is run again behind it; {unconfirmed}"
+                ),
             ),
             (false, true) => None,
         },
         MappingsError::Instance if release => Slip::of(
             format!(
                 "the record {record} holds another instance ID than \
-                 /sys/devices/virtual/dmi/id/board_asset_tag reads on this host: a bind on \
-                 another instance wrote it"
+                 /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record \
+                 written on another instance does"
             ),
             kept,
         ),
         MappingsError::Boot if release => Slip::of(
             format!(
                 "the record {record} holds another boot ID than \
-                 /proc/sys/kernel/random/boot_id reads: a bind of an earlier boot of this \
-                 instance wrote it, and the state directory kept it through the reboot"
+                 /proc/sys/kernel/random/boot_id reads, as a record that a bind of an earlier \
+                 boot wrote and the state directory kept does"
             ),
             kept,
         ),
@@ -837,12 +863,16 @@ fn posture_slip(arguments: &Arguments) -> Option<Slip> {
              --allow-no-iommu; the host has a guest IOMMU and the parameter reads Y; the vfio-pci \
              driver is not loaded. The command {carried} --allow-no-iommu"
         ),
-        "load vfio-pci; on a host with a guest IOMMU, set \
-         /sys/module/vfio/parameters/enable_unsafe_noiommu_mode to N; on a host without \
-         one, set it to Y and give --allow-no-iommu only where the host stands on the no-IOMMU \
-         allowlist, and bind nothing on any other such host",
+        format!(
+            "{RELEASED}, load vfio-pci; on a host with a guest IOMMU, set \
+             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode to N; on a host without \
+             one, set it to Y and give --allow-no-iommu only where the host stands on the \
+             no-IOMMU allowlist, and bind nothing on any other such host"
+        ),
     )
 }
+
+const RELEASED: &str = "once every binding of this host is released";
 
 fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
     let whose = arguments.whose();
@@ -872,8 +902,8 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                      bindings, and leave the record {record} in place"
                 ),
                 false => format!(
-                    "boot the kernel {approved}, or give --wc-manifest the manifest the approving \
-                     deployment wrote for {running}"
+                    "give --wc-manifest the manifest the approving deployment wrote for \
+                     {running}, or, {RELEASED}, boot the kernel {approved}"
                 ),
             },
         ),
@@ -899,9 +929,11 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                      under, {again}; where it cannot be restored, escalate with this output to \
                      the owner of the host's bindings, and leave the record {record} in place"
                 ),
-                false => "give --wc-manifest the manifest the approving deployment wrote for this \
-                          configuration, or boot a kernel built with the approved configuration"
-                    .to_owned(),
+                false => format!(
+                    "give --wc-manifest the manifest the approving deployment wrote for this \
+                     configuration, or, {RELEASED}, boot a kernel built with the approved \
+                     configuration"
+                ),
             },
         ),
     }
@@ -922,8 +954,8 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
                         line.srcversion
                     ),
                     format!(
-                        "load the approved {name} module from the approving deployment's file, \
-                         whose SHA-256 and srcversion match the line for {}",
+                        "{RELEASED}, load the approved {name} module from the approving \
+                         deployment's file, whose SHA-256 and srcversion match the line for {}",
                         line.file.display()
                     ),
                 );
@@ -945,7 +977,7 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
                     ),
                     format!(
                         "{approving} for the loaded modules, which holds a module={name}: line, \
-                         or unload {name}"
+                         or, {RELEASED}, unload {name}"
                     ),
                 );
             }
@@ -955,14 +987,18 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
     let whose = arguments.whose();
     let remedy = match arguments.manifest() {
         Some(_) => format!(
-            "load the approved {name} module from the approving deployment's file, whose SHA-256 \
-             and srcversion match its line, unload a VFIO module the manifest approves on no line, \
-             or {approving} for the loaded modules"
+            "{approving} for the loaded modules, or, {RELEASED}, load the approved {name} module \
+             from the approving deployment's file, whose SHA-256 and srcversion match its line, \
+             or unload a VFIO module the manifest approves on no line"
         ),
-        None => "load the modules that manifest approves from the approving deployment's files, \
-                 whose SHA-256 and srcversion match their lines, unload every other of vfio, \
-                 vfio_pci_core and vfio_pci, and run the release again"
-            .to_owned(),
+        None => format!(
+            "load the modules that manifest approves from the approving deployment's files, \
+             whose SHA-256 and srcversion match their lines, unload every other of vfio, \
+             vfio_pci_core and vfio_pci, and run the release again; where the modules cannot be \
+             returned to the ones that manifest approves, escalate with this output to the \
+             owner of the host's bindings, and leave the record {} in place",
+            arguments.record()
+        ),
     };
     Slip::of(
         format!(
@@ -1261,7 +1297,8 @@ fn main() -> ExitCode {
     // could swap in a planted lock or mappings file, or redirect its creation.
     if let Err(error) = prepare_state_dir(&arguments.state_dir, 0) {
         eprintln!("kestrike-bind: {error}");
-        explain(state_dir_slip(&arguments.state_dir, &error));
+        let release = matches!(arguments.action, Action::Release);
+        explain(state_dir_slip(&arguments.state_dir, release, &error));
         return ExitCode::FAILURE;
     }
     let binder = Binder {
@@ -1336,15 +1373,24 @@ fn main() -> ExitCode {
             (bound.map(|mappings| format!("bound {mappings:?}")), kept)
         }
     };
+    let report = located(&kept, &arguments.state_dir);
+    ExitCode::from(reported(result, report, &arguments, approved.as_ref()))
+}
+
+fn reported(
+    result: Result<String, BindError>,
+    kept: impl IntoIterator<Item = impl std::fmt::Display>,
+    arguments: &Arguments,
+    approved: Option<&WcManifest>,
+) -> u8 {
     let outcome = match result {
         Ok(verdict) => Ok(verdict),
         Err(ref error) => Err(Refusal {
             error,
-            slip: bind_slip(error, &arguments, approved.as_ref()),
+            slip: bind_slip(error, arguments, approved),
         }),
     };
-    let report = located(&kept, &arguments.state_dir);
-    ExitCode::from(ended(outcome, report, one_pipe))
+    ended(outcome, kept, one_pipe)
 }
 
 fn located<'a>(
@@ -1577,7 +1623,7 @@ mod tests {
             let error = refused_at("/run", StateDirFault::Untrusted(fault));
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
             let first = format!("kestrike-bind: {error}");
-            printed(first, state_dir_slip(Path::new(STATE), &error))
+            printed(first, state_dir_slip(Path::new(STATE), false, &error))
         };
         let fresh = "name a --state-dir that root alone owns and can write";
         let cases: [(PathFault, &[&str], &[&str]); 6] = [
@@ -1631,7 +1677,7 @@ mod tests {
         let own = refused_at(STATE, StateDirFault::Untrusted(PathFault::Owner(7)));
         let lines = printed(
             format!("kestrike-bind: {own}"),
-            state_dir_slip(Path::new(STATE), &own),
+            state_dir_slip(Path::new(STATE), false, &own),
         );
         assert!(
             lines[1].contains("the state directory /run/kb is owned by user 7"),
@@ -1643,7 +1689,7 @@ mod tests {
             let error = refused_at(path, made);
             printed(
                 format!("kestrike-bind: {error}"),
-                state_dir_slip(Path::new(STATE), &error),
+                state_dir_slip(Path::new(STATE), false, &error),
             )
         };
         assert_slip(
@@ -1672,9 +1718,54 @@ mod tests {
             ["kestrike-bind: No space left on device (os error 28)"]
         );
         let proc = refused_at("/proc/1", StateDirFault::Untrusted(PathFault::Proc));
-        assert_eq!(state_dir_slip(Path::new(STATE), &proc), None);
+        assert_eq!(state_dir_slip(Path::new(STATE), false, &proc), None);
         let unread = io::Error::from(io::ErrorKind::NotFound);
-        assert_eq!(state_dir_slip(Path::new(STATE), &unread), None);
+        assert_eq!(state_dir_slip(Path::new(STATE), false, &unread), None);
+    }
+
+    #[test]
+    fn a_refused_state_directory_of_a_release_names_the_binding_s_directory_and_no_new_one() {
+        let held = "give --state-dir the directory that holds this binding's record";
+        let rows = [
+            (
+                PathFault::Owner(1000),
+                "/run can hold entries user 1000 placed",
+            ),
+            (
+                PathFault::Overflow(65534),
+                "run kestrike-bind as root of the host's own user namespace",
+            ),
+            (
+                PathFault::Writable(0o1777),
+                "/run can hold entries another user placed",
+            ),
+            (PathFault::FileSystem(0x6969), held),
+            (PathFault::Unread, held),
+        ];
+        for (fault, kept) in rows {
+            let error = refused_at("/run", StateDirFault::Untrusted(fault));
+            let released = state_dir_slip(Path::new(STATE), true, &error);
+            let released = released.expect("premise: a slip at a release");
+            for word in [held, kept, "escalate with this output"] {
+                assert!(
+                    released.remedy.contains(word),
+                    "{fault:?}: {word}: {released:?}"
+                );
+            }
+            for word in ["new directory under /run", "creates"] {
+                assert!(
+                    !released.remedy.contains(word),
+                    "{fault:?}: {word}: {released:?}"
+                );
+            }
+            let bound = state_dir_slip(Path::new(STATE), false, &error);
+            let bound = bound.expect("premise: a slip at a bind");
+            assert!(
+                bound.remedy.contains("such as a new directory under /run"),
+                "{fault:?}: {bound:?}"
+            );
+            assert_eq!(bound.cause, released.cause, "{fault:?}");
+        }
     }
 
     fn manifest_lines(error: &WcError) -> Vec<String> {
@@ -1941,7 +2032,7 @@ mod tests {
                     "release 6.12.0-other differs from kernel=6.1.0-wc of the manifest /etc/kestrike/wc.manifest",
                 ],
                 &[
-                    "boot the kernel 6.1.0-wc",
+                    "or, once every binding of this host is released, boot the kernel 6.1.0-wc",
                     "the manifest the approving deployment wrote for 6.12.0-other",
                 ],
             ),
@@ -1972,7 +2063,7 @@ mod tests {
                 &["SHA-256 of /boot/config-6.1.0-wc is ab12", "is cd34"],
                 &[
                     "the manifest the approving deployment wrote for this configuration",
-                    "boot a kernel built with the approved configuration",
+                    "or, once every binding of this host is released, boot a kernel built with the approved configuration",
                 ],
             ),
             (
@@ -2077,7 +2168,7 @@ mod tests {
                     "is read beside an unreadable mount table) or another",
                 ],
                 &[&format!(
-                    "load the approved {name} module from the approving deployment's file, whose \
+                    "once every binding of this host is released, load the approved {name} module from the approving deployment's file, whose \
                      SHA-256 and srcversion match the line for {file}"
                 )],
             );
@@ -2094,7 +2185,9 @@ mod tests {
                 )],
                 &[
                     "the manifest the approving deployment wrote",
-                    &format!("module={name}: line, or unload {name}"),
+                    &format!(
+                        "module={name}: line, or, once every binding of this host is released, unload {name}"
+                    ),
                 ],
             );
             assert!(!unlisted[1].contains("is not loaded"), "{unlisted:#?}");
@@ -2120,6 +2213,7 @@ mod tests {
             &[
                 "load the modules that manifest approves",
                 "run the release again",
+                "leave the record /run/kb/mappings in place",
             ],
         );
     }
@@ -2163,7 +2257,7 @@ mod tests {
                 "kestrike-bind: Posture",
                 &set,
                 &[
-                    "load vfio-pci",
+                    "once every binding of this host is released, load vfio-pci",
                     "set /sys/module/vfio/parameters/enable_unsafe_noiommu_mode to N",
                     "only where the host stands on the no-IOMMU allowlist",
                 ],
@@ -2200,9 +2294,11 @@ mod tests {
                 "neither its contents nor its boot",
             ],
             &[
-                "where it records this boot's binding of the device meant and that binding's dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b;",
+                "a release restores every device the record names, so compare the record with the devices this bind meant as RB-bind-volume step 3 states",
+                "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
+                "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b;",
                 "where this bind belongs to another directory, give that one as --state-dir",
-                "refuses it as Mappings(Boot), a record of an earlier boot, or where the binding or its stop cannot be confirmed, escalate",
+                "where that release refuses the record, or where the record, the binding or its stop cannot be confirmed, escalate",
             ],
         );
         for word in ["remove", "delete", "rm ", "unlink"] {
@@ -2224,6 +2320,43 @@ mod tests {
                 .contains(r"--release --state-dir '/run/k b' --other-state-dir '/run/it'\''s';"),
             "{lines:#?}"
         );
+    }
+
+    #[test]
+    fn a_directory_with_a_control_character_prints_no_release_command() {
+        let reuse = "kestrike-bind --release and the same --state-dir and --other-state-dir \
+                     arguments this command gave";
+        let paths = [
+            ("/run/a\tb", "/run/b"),
+            ("/run/kb", "/run/b\rc"),
+            ("/run/k\u{7f}b", "/run/b"),
+            ("/run/kb", "/run/b\u{85}c"),
+        ];
+        for (state, other) in paths {
+            let arguments = request(&[
+                "--wc-manifest",
+                MANIFEST,
+                "--volume",
+                VOLUME,
+                "--state-dir",
+                state,
+                "--other-state-dir",
+                other,
+            ]);
+            let lines = bind_lines(&already_bound(&arguments), &arguments, None);
+            assert_eq!(lines.len(), 3, "{state:?} {other:?}: {lines:#?}");
+            assert!(lines[2].contains(reuse), "{state:?} {other:?}: {lines:#?}");
+            assert!(
+                !lines[2].contains("--release --state-dir"),
+                "{state:?} {other:?}: {lines:#?}"
+            );
+        }
+        let release = request(&["--release", "--state-dir", "/run/a\nb"]);
+        let version = BindError::Mappings(MappingsError::Version);
+        let lines = bind_lines(&version, &release, None);
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert!(lines[2].contains(reuse), "{lines:#?}");
+        assert!(!lines[2].contains("--release --state-dir"), "{lines:#?}");
     }
 
     #[test]
@@ -2281,9 +2414,9 @@ mod tests {
             first,
             &["the record /run/kb/mappings holds no format= line of the format this build writes"],
             &[
-                "run the release with the kestrike-bind build that made the binding",
-                "--release --state-dir /run/kb",
-                "leave the record /run/kb/mappings in place",
+                "leave the record /run/kb/mappings in place and have the binding's owner state what wrote it",
+                "a binding that another kestrike-bind build made is released with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir /run/kb and --other-state-dir for each other owner's state directory",
+                "cannot be confirmed, escalate with this output to the owner of the host's bindings",
             ],
         );
         let either = bind_lines(&version(), &release_request(&others), None);
@@ -2295,9 +2428,9 @@ mod tests {
                  (/run/b, /run/c), holds no format= line of the format this build writes",
             ],
             &[
-                "the kestrike-bind build that made it",
-                "--release --state-dir",
-                "leave each record in place",
+                "leave each record in place and have each binding's owner state what wrote it",
+                "as that build's kestrike-bind --release --state-dir for the binding's directory and --other-state-dir for each other owner's state directory",
+                "cannot be confirmed, escalate with this output to the owner of the host's bindings",
             ],
         );
         let bound = bind_lines(&version(), &bind_request(&others), None);
@@ -2309,9 +2442,9 @@ mod tests {
                  this build writes: /run/b, /run/c",
             ],
             &[
-                "the kestrike-bind build that made it",
-                "--release --state-dir <that directory>",
-                "leave the record in place",
+                "leave the record in place and have the owner of that --other-state-dir state what wrote it",
+                "is that owner's to release with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir <that directory> and --other-state-dir for each other owner's state directory",
+                "cannot be confirmed, escalate with this output to the owner of the host's bindings",
             ],
         );
         assert!(!bound[1].contains("/run/kb/mappings"), "{bound:#?}");
@@ -2323,8 +2456,8 @@ mod tests {
             "kestrike-bind: Mappings(Instance)",
             &[
                 "the record /run/kb/mappings holds another instance ID than \
-                 /sys/devices/virtual/dmi/id/board_asset_tag reads",
-                "a bind on another instance wrote it",
+                 /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record \
+                 written on another instance does",
             ],
             &[
                 "where the binding meant belongs to another directory, give that one as --state-dir",
@@ -2337,11 +2470,9 @@ mod tests {
         assert_slip(
             &boot,
             "kestrike-bind: Mappings(Boot)",
-            &[
-                "the record /run/kb/mappings holds another boot ID than \
-                 /proc/sys/kernel/random/boot_id reads",
-                "a bind of an earlier boot of this instance wrote it",
-            ],
+            &["the record /run/kb/mappings holds another boot ID than \
+                 /proc/sys/kernel/random/boot_id reads, as a record that a bind of an earlier \
+                 boot wrote and the state directory kept does"],
             &[
                 "where the binding meant belongs to another directory, give that one as --state-dir",
                 "escalate with this output to the owner of the host's bindings",
@@ -2368,8 +2499,10 @@ mod tests {
             &'a [&'a str],
         );
         let nvme = "no controller on the kernel's nvme driver, which /sys/class/nvme lists, carries the serial";
-        let release = "that bind stands, and kestrike-bind --release --state-dir <that directory>, once its \
-                       dataplane has stopped, returns the controller to nvme";
+        let release = "that bind stands, and kestrike-bind --release --state-dir <that directory>, with \
+                       --other-state-dir for each other owner's state directory, once its owner \
+                       confirms the binding and its dataplane has stopped, returns the controller \
+                       to nvme";
         let cases: [Case<'_>; 8] = [
             (
                 IdentityError::NotFound,
@@ -3260,13 +3393,27 @@ mod tests {
     }
 
     fn refused_in_the_child() -> ! {
-        let arguments = release_request(&[]);
-        let error = BindError::Mappings(MappingsError::Boot);
-        let refusal = Refusal {
-            error: &error,
-            slip: bind_slip(&error, &arguments, None),
+        let status = match std::env::var(REPORT_CHILD).as_deref() {
+            Ok("a release over a record of another boot") => {
+                let error = BindError::Mappings(MappingsError::Boot);
+                reported(Err(error), KEPT, &release_request(&[]), None)
+            }
+            Ok("a bind whose module file differs from its line") => {
+                let manifest = approving("module=vfio_pci:/m/vfio_pci.ko:ab12:CD34\n");
+                let error = BindError::Wc(WcError::Module("vfio_pci".into()));
+                reported(Err(error), [""; 0], &bind_request(&[]), Some(&manifest))
+            }
+            other => panic!("premise: a scenario of this case: {other:?}"),
         };
-        std::process::exit(i32::from(ended(Err::<String, _>(refusal), KEPT, one_pipe)))
+        std::process::exit(i32::from(status))
+    }
+
+    fn refused(id: &str, scenario: &str) -> (Option<i32>, String, String) {
+        let (reader, writer) = pipe();
+        let (status, stdout) = child(id, scenario, writer);
+        let mut printed = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut printed).unwrap();
+        (status.code(), stdout, printed)
     }
 
     #[test]
@@ -3275,12 +3422,9 @@ mod tests {
             refused_in_the_child();
         }
         let id = "tests::a_refused_release_prints_its_first_line_its_cause_and_its_remedy_behind_the_kept_lines";
-        let (reader, writer) = pipe();
-        let (status, stdout) = child(id, "slip", writer);
-        let mut printed = String::new();
-        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut printed).unwrap();
+        let (status, stdout, printed) = refused(id, "a release over a record of another boot");
         let lines: Vec<&str> = printed.lines().collect();
-        assert_eq!(status.code(), Some(1), "{status}: {printed}");
+        assert_eq!(status, Some(1), "{printed}");
         assert!(!stdout.contains("released"), "{stdout}");
         assert_eq!(lines.len(), 5, "{printed}");
         assert_eq!(
@@ -3296,6 +3440,36 @@ mod tests {
         );
         assert!(
             lines[4].starts_with("kestrike-bind: remedy: ") && printed.ends_with("in place\n"),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn a_refused_bind_prints_the_cause_that_the_line_of_its_manifest_gives() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            refused_in_the_child();
+        }
+        let id = "tests::a_refused_bind_prints_the_cause_that_the_line_of_its_manifest_gives";
+        let scenario = "a bind whose module file differs from its line";
+        let (status, stdout, printed) = refused(id, scenario);
+        let lines: Vec<&str> = printed.lines().collect();
+        assert_eq!(status, Some(1), "{printed}");
+        assert!(!stdout.contains("bound"), "{stdout}");
+        assert_eq!(
+            lines.first().copied(),
+            Some("kestrike-bind: Wc(Module(\"vfio_pci\"))"),
+            "{printed}"
+        );
+        assert_eq!(lines.len(), 3, "{printed}");
+        assert!(
+            lines[1].starts_with(
+                "kestrike-bind: cause: the file /m/vfio_pci.ko of the module=vfio_pci: line of \
+                 /etc/kestrike/wc.manifest could not be read, its SHA-256 is not ab12"
+            ),
+            "{printed}"
+        );
+        assert!(
+            lines[2].starts_with("kestrike-bind: remedy: install the approving deployment's file"),
             "{printed}"
         );
     }
@@ -3370,31 +3544,38 @@ mod tests {
     }
 
     fn reported_onto_a_refusing_stream(scenario: &str) -> ! {
-        use std::os::fd::AsRawFd as _;
+        use std::os::fd::{AsFd as _, AsRawFd as _};
         let (stream, sink) = scenario
             .split_once(" on ")
             .expect("premise: a stream and a sink");
-        let (mut sink, errno) = match sink {
+        let (sink, errno) = match sink {
             "/dev/full" => {
                 let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
                 (full.expect("premise: /dev/full opens"), libc::ENOSPC)
             }
-            _ => {
+            "a closed pipe" => {
                 let (reader, writer) = pipe();
                 drop(reader);
                 (std::fs::File::from(writer), libc::EPIPE)
             }
+            other => panic!("premise: a sink of this case: {other:?}"),
         };
-        let refused = std::io::Write::write(&mut sink, b"x");
-        let refused = refused.expect_err("premise: the sink refuses a write");
-        assert_eq!(refused.raw_os_error(), Some(errno), "premise: {scenario}");
         let (descriptor, result) = match stream {
             "output" => (1, Ok("released".to_owned())),
-            _ => (2, Err("the release refused".to_owned())),
+            "errors" => (2, Err("the release refused".to_owned())),
+            other => panic!("premise: a stream of this case: {other:?}"),
         };
         // SAFETY: `sink` keeps its descriptor open through the `dup2` call.
         let placed = unsafe { libc::dup2(sink.as_raw_fd(), descriptor) };
         assert_eq!(placed, descriptor, "premise: the sink as a standard stream");
+        let standard = match stream {
+            "output" => std::io::stdout().as_fd().try_clone_to_owned(),
+            _ => std::io::stderr().as_fd().try_clone_to_owned(),
+        };
+        let standard = standard.expect("premise: a duplicate of the standard stream");
+        let refused = std::io::Write::write(&mut std::fs::File::from(standard), b"x");
+        let refused = refused.expect_err("premise: the standard stream refuses a write");
+        assert_eq!(refused.raw_os_error(), Some(errno), "premise: {scenario}");
         std::process::exit(i32::from(ended(result, [""; 0], one_pipe)))
     }
 
@@ -3404,19 +3585,32 @@ mod tests {
             reported_onto_a_refusing_stream(&scenario);
         }
         let id = "tests::a_stream_that_refuses_every_write_leaves_the_exit_status_of_the_bind_or_release";
-        let null = std::process::Stdio::null;
         let seen = [
             "output on /dev/full",
             "output on a closed pipe",
             "errors on /dev/full",
             "errors on a closed pipe",
         ]
-        .map(|scenario| child_onto(id, scenario, null(), null()).0.code());
+        .map(|scenario| {
+            let (reader, writer) = pipe();
+            let (status, _, _) = child_onto(id, scenario, std::process::Stdio::null(), writer);
+            let mut errors = String::new();
+            std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
+            (
+                status.code(),
+                scenario.starts_with("output") && !errors.is_empty(),
+            )
+        });
         assert_eq!(
             seen,
-            [Some(0), Some(0), Some(1), Some(1)],
-            "(a completed release over each refusing standard output, a refused one over each refusing standard \
-             error)"
+            [
+                (Some(0), false),
+                (Some(0), false),
+                (Some(1), false),
+                (Some(1), false)
+            ],
+            "(the status, a line on the standard error of a completed release): a completed release over each \
+             refusing standard output, a refused one over each refusing standard error"
         );
     }
 
