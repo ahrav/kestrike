@@ -34,9 +34,11 @@ the text, the tool exits 1, and writes `kestrike-bind: the help text:
 the controller's serial. The bind finds the controller by the stated
 serial, or by the `vol` form of the volume ID where none is stated, among
 the controllers on the kernel's `nvme` driver, and refuses with
-`identity: not-found` where none of them reports it: the volume is not
-attached, or its controller is bound to another driver, as a bind under
-another state directory leaves it on `vfio-pci`. Of a
+`identity: not-found` where none of them reports it, as where the volume
+is not attached, where the `--volume` or the `--serial` is another than
+the one its controller reports, or where its controller is bound to
+another driver, as a bind under another state directory leaves it on
+`vfio-pci`. Of a
 controller it found whose model and PCI pair match a row of the kind, a
 controller of an EBS volume (kind `ebs`, or
 `hdd` on an EBS volume) reports the volume ID as its serial, and the bind
@@ -564,9 +566,11 @@ an entry on the way to it,
 that another user owns or can write, whose owner reads as the overflow user
 ID, that stands on a file system type outside the tool's list or cannot be
 opened, whose path does not resolve, or that is no directory; a manifest
-that is absent, a symbolic link, a directory, refused its open or read, not
+that is absent, a symbolic link, a directory, below an entry that is no
+directory, denied permission at its open, `fstat` or read, not
 UTF-8, owned by another user than root or writable by others, or whose line
-the parser refuses; a module file that is absent or unreadable, owned by
+the parser refuses, while another error of its open, `fstat` or read
+prints `Manifest("file")` alone; a module file that is absent or unreadable, owned by
 another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`; `Request` for more
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
@@ -590,8 +594,11 @@ that leaves the record in place. A remedy that names a release names
 binding's own `--state-dir`: a release reads another owner's records
 only in the directories its command names.
 
-Each line on standard error opens with `kestrike-bind: `. Ahead of a bind
-or a release the tool prints these lines:
+Each line the tool starts on standard error opens with `kestrike-bind: `.
+A first line prints a path, an argument or another program's error text
+as it stands, so a text that holds a line feed runs onto a further line
+with no such start. Ahead of a bind or a release the tool prints these
+lines:
 
 - `<slip>; give --wc-manifest <file> ...`, the usage line, with exit 2.
   `<slip>` is `unknown argument <text>`, `<option> needs a value`,
@@ -622,35 +629,43 @@ or a release the tool prints these lines:
   root, or grants its group or other users write permission.
 - `instance metadata: <error>`: a bind of an ENI could not open its
   session with the instance metadata service.
-- `owner lock: <report>`, once for each staging entry the state
-  directory's lock kept, as
-  `kept the staging entry "<name>" in <state-dir>: <cause>; see RB-bind-volume step 3`,
-  and for a failure of its sweep. The lines stand ahead of a refusal's
-  line, and RB-bind-volume step 3 routes them.
+
+Behind a bind or a release that took the state directory's lock, the tool
+prints `owner lock: <report>` on standard error, once for each staging
+entry the lock kept, as
+`kept the staging entry "<name>" in <state-dir>: <cause>; see RB-bind-volume step 3`,
+and for a failure of its sweep. The lines stand ahead of a refusal's line
+and also beside a `bound` or `released` line, the exit status is the
+bind's or the release's with them or without, and RB-bind-volume step 3
+routes them.
 
 The first line of a bind or a release that refused or failed names one of
 these codes:
 
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
   taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
-  that holds it; another error stands for a lock file or a lock directory
-  that failed its owner or mode check.
+  that holds it. Any other error names the check or the read that failed
+  in its own text, as a lock file or a lock directory that fails its
+  owner or mode check does.
 - `OtherOwner { bdf: .., state_dir: .. }`: the mappings file of that
   `--other-state-dir` records the device at that address.
 - `RecordChanged { state_dir: .. }`: a lookup of that
   `--other-state-dir`'s record found an entry, and its read found none.
-- `AlreadyBound: a mappings record exists in <state-dir>; the requested bind of volume <volume> was not performed`,
-  with no volume where the bind names an ENI alone.
-- `Request`: the bind names no device, or an ENI with no peer or with
-  more than 65,535.
+- `AlreadyBound: a mappings record exists in "<state-dir>"; the requested bind of volume "<volume>" was not performed`,
+  with no words on a volume where the bind names an ENI alone.
+- `Request`: an ENI bind names more than 65,535 peers. A bind that names
+  no device, or an ENI with no peer, is refused first, by the usage line
+  `choose one action`.
 - `Wc(Kernel)`, `Wc(Interface("<symbol>"))`, `Wc(Module("<name>"))` and
   `Wc(Loaded("<name>"))`: a check of the kernel, its configuration or the
   approved modules, as stated above.
-- `identity: <code>`, with what the check read. `not-found`, `duplicate`,
+- `identity: <code>`, with what the check read. `not-found`,
   `kind-model`, `kind-pci`, `serial-stated` and `serial-missing` are
-  stated above. `namespaces count=<n>`: the controller holds no namespace
+  stated above. `duplicate`: more than one controller reports the serial
+  looked up. `namespaces count=<n>`: the controller holds no namespace
   or more than one. `attribute name=<name>`: the controller's `device`,
-  `namespace`, `nsid`, `serial` or `size` is missing or malformed.
+  `namespace`, `nsid`, `queue/logical_block_size`, `serial` or `size` is
+  missing or malformed.
   `in-use device=<name>`: the namespace or a partition of it is mounted,
   swapped on, held or open. `unverifiable what=<label>`: a check of the
   volume's identity or use had no answer, and `<label>` names the
@@ -658,11 +673,16 @@ these codes:
   the bind's claim opened is another than the namespace's sysfs entry
   names. A kernel count of an open file prints
   `Identity(OpenFile("<namespace>"))` with its words.
-- `Eni(<code>)`. `NotFound`, `Primary`, `Management` and `NextHop(<ip>)`
-  are stated above. `Metadata("<path>")`: the instance metadata service
+- `Eni(<code>)`. `Management` is stated above. `NotFound`: the instance
+  metadata lists no interface of that ID, or no network device of this
+  host carries its MAC. `Primary`: the ENI is the instance's primary
+  interface. `NextHop(<ip>)`: that next hop toward a peer stayed
+  unresolved through the bind's rounds of solicitation.
+  `Metadata("<path>")`: the instance metadata service
   gave no answer for that path. `Duplicate`: more than one interface of
   the metadata, or more than one network device, matches the ENI.
-  `Attribute("<name>")`: an attribute of the metadata or of the device is
+  `Attribute("<name>")`: the metadata's `mac`, or the device's
+  `addr_assign_type`, `device` or `driver_override`, is
   missing or malformed, or the device's MAC is not its permanent one.
   `NotEna`: the device is off the `ena` driver, or its PCI ID is none the
   driver supports. `Unverifiable("<what>")`: the ENI's network state
@@ -697,7 +717,9 @@ these codes:
   could not be verified, at its `group`, `node` or `status` step.
 - `<step> failed: <error>; device now <device>` and
   `<step> did not take effect; device now <device>`: a driver or record
-  step failed, of `override`, `unbind`, `bind`, `mappings` and `network`.
+  step failed, of `override`, `unbind`, `bind`, `restore`, `mappings` and
+  `network`; `restore` is the read of the driver and override behind a
+  device's return to its recorded driver.
   `<device>` is the device's address, driver and override as the tool
   read them behind the step.
 
