@@ -2521,10 +2521,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.poisoned || self.armed
     }
 
-    /// Whether this attach lost its device ([`Volume::is_lost`]): the command table lost its admission, on a submit
-    /// the driver refused `DeviceGone`, as it does after a controller event, or on a submit that unwound; or a
-    /// volume tick or close unwound. Admission ends for the rest of the attach, and the call that first observes
-    /// the loss withdraws the storage's readiness attempt.
+    /// Whether this attach lost its device ([`Volume::is_lost`]).
     pub fn lost(&self) -> bool {
         self.volume.is_lost()
     }
