@@ -265,7 +265,8 @@
     On a survey that reads the volume's record retired and paired with the shard (the shard record names the
     volume spare, or the volume's record names the shard), a loop that keeps an entry with no witness settles the
     shard record, takes the witness and moves the receipt, whichever writer retired the volume and whatever the
-    volume then reads. An entry ends when the receipt's write returns committed, with a retirement call of the loop that
+    volume then reads. An entry ends when the receipt's write returns committed, when the abandon reads the receipt
+    already open at the next attempt of its request and sends no write, with a retirement call of the loop that
     failed over a record short of retired, ahead of its retired-state write or on an error of that write that
     shows it did not commit, and at the loop's actuation of a survey it admits (`ZoneLoop::actuate`) whose
     records hold no pending receipt that fits the entry (another receipt, or the same receipt once the shard
