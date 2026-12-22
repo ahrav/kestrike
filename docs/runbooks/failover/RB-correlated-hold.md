@@ -135,8 +135,10 @@ pending receipt step 2 admits, does not wait for it.
   row: the device guide's table and step A1 send a row that reads `ReplacementHeld` back to step 1. A read of the
   receipt or of the shard record that ends otherwise than with the item's fields, `no item:` for the shard
   record among them, leaves the step without its two readings, and nothing is released. `key refused` or
-  `no decoder`: read the key again from the row's `shard` and read once more. Where that outcome stands, and for
-  `read failed`, `item unreadable` and a `ver:` line with a `val:` line and no field (the decoder refused the
+  `no decoder`: read the key again from the row's `shard` and read once more. `read failed` whose message on
+  standard error names a fault of the operator's side: correct it and read once more, as the store read's
+  section states. Where the outcome stands, and for a `read failed` that names the store or the read's deadline,
+  `item unreadable` and a `ver:` line with a `val:` line and no field (the decoder refused the
   value or ended on another status or a signal, and its message, where it printed one, says why): open the
   provider's case as for no item where step 1's list holds an impaired or lost volume, escalate to
   `{escalation_owner}` with the rows, the listing and the output, and stop. Steps 3 to 5 wait for the decoded

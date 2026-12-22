@@ -206,7 +206,9 @@
     receipt of the token's shard: the tests of the Expected invariant cannot be made, so stop and escalate to
     `{escalation_owner}` with the tag value and the read. `key refused` or `no decoder`: read the key again from
     its source, the listing's volume id or the token's digits converted as the Target proof states, and read
-    once more; where the outcome stands, stop and escalate with the printed lines. `read failed` or
+    once more; where the outcome stands, stop and escalate with the printed lines. `read failed` whose message on
+    standard error names a fault of the operator's side: correct it and read once more, as the store read's
+    section states. A `read failed` that stands or that names the store or the read's deadline, or
     `item unreadable`: stop and escalate with the output. A `ver:` line with a `val:` line and no field: the
     decoder refused the value or ended on another status or a signal, and its message, where it printed one,
     says why; stop and escalate with the output.
