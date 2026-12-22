@@ -4,7 +4,10 @@ super::super::binding::head_form! {
 use super::*;
 use crate::storage::device::sim::{Captured, UNWRITABLE};
 use crate::storage::seeded::SplitMix64;
-use crate::storage::{IO_UNIT, Maintained, WorkBudget};
+use crate::storage::word::{self, ABANDONED, RESERVED, STATE, VISITED};
+use crate::storage::{AllocationId, IO_UNIT, Maintained, SlotIndex, SlotState, WorkBudget};
+use std::sync::atomic::Ordering;
+use super::super::ops::{TRIES, budget};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -43,6 +46,8 @@ struct Window {
     failed_longest: u64,
     failed_most: u64,
     failed_turns: u64,
+    widened: u64,
+    widened_units: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,6 +75,7 @@ struct Probe {
     batch: usize,
     slot_units: u64,
     every: u64,
+    widen: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +144,56 @@ fn drained(
             window.failed_commands += 1;
             window.failed_units += len / UNIT;
             window.failed_longest = window.failed_longest.max(len / UNIT);
+        }
+    }
+}
+
+fn widened(
+    storage: &Storage<TestPlatform>,
+    victims: &[AllocationId],
+    goal: u64,
+    window: &mut Window,
+) {
+    let records = storage.pool().records();
+    let idle = |current: u64| {
+        current & (ABANDONED | VISITED | RESERVED | STATE) == SlotState::Resident.bits()
+            && word::refs(current) == 1
+    };
+    let (mut starts, mut ends) = (HashMap::new(), HashMap::new());
+    for (slot, record) in records.iter().enumerate() {
+        if idle(record.ident.load(Ordering::Relaxed)) {
+            let locator = record.locator();
+            starts.insert(locator.start_unit(), slot);
+            ends.insert(locator.start_unit() + u64::from(locator.len_units()), slot);
+        }
+    }
+    for victim in victims {
+        let locator = records[victim.slot().0].locator();
+        let mut low = locator.start_unit();
+        let mut high = low + u64::from(locator.len_units());
+        while high - low < goal {
+            let Some(&slot) = starts.get(&high).or_else(|| ends.get(&low)) else {
+                break;
+            };
+            let record = &records[slot];
+            let current = record.ident.load(Ordering::Relaxed);
+            let locator = record.locator();
+            let (start, len) = (locator.start_unit(), u64::from(locator.len_units()));
+            starts.remove(&start);
+            ends.remove(&(start + len));
+            if !idle(current) {
+                continue;
+            }
+            let id = AllocationId::new(SlotIndex(slot), word::incarnation(current));
+            let removed =
+                storage.remove_exact(record.fingerprint(), id, true, TRIES, &mut budget());
+            let Ok(retirement) = removed else {
+                continue;
+            };
+            retirement.record();
+            (low, high) = (low.min(start), high.max(start + len));
+            window.widened += 1;
+            window.widened_units += len;
         }
     }
 }
@@ -245,7 +301,15 @@ fn run(probe: &Probe, phases: &[Phase]) -> Ran {
             }
             if probe.headroom {
                 match storage.maintain(&mut WorkBudget::new(1 << 20)) {
-                    Ok(Maintained::Open(report)) => window.evicted += report.evicted as u64,
+                    Ok(Maintained::Open(report)) => {
+                        window.evicted += report.evicted as u64;
+                        if probe.widen > 0 {
+                            let victims: Vec<AllocationId> = (report.removed.iter().flatten())
+                                .map(|member| member.allocation)
+                                .collect();
+                            widened(storage, &victims, probe.widen, &mut window);
+                        }
+                    }
                     Ok(Maintained::Closed(_)) => panic!("the storage closed"),
                     Err(_) => {}
                 }
@@ -405,6 +469,7 @@ fn a_closed_load_joins_adjacent_fills_into_fewer_commands_and_every_key_reads_ba
             batch: 1,
             slot_units: 6,
             every: 1,
+            widen: 0,
         };
         let phase = Phase {
             name: "load",
@@ -458,6 +523,7 @@ fn outside_probe_prints_the_payload_commands_of_a_load_and_of_a_full_pool() {
         batch: setting("OUTSIDE_JOIN_BATCH", 1),
         slot_units: setting("OUTSIDE_JOIN_SLOT_UNITS", 6),
         every: setting("OUTSIDE_JOIN_POLL_EVERY", 1),
+        widen: setting("OUTSIDE_JOIN_WIDEN", 0),
     };
     let charge = |class: &Class| ((class.metadata + class.body + 600) as u64).div_ceil(UNIT);
     let mean = probe.classes.iter().map(charge).sum::<u64>() * UNIT / probe.classes.len() as u64;
