@@ -66,15 +66,20 @@
 //! and the wire's medians give only where the line counts one record size: the large object's line is its reads'
 //! p99 plus the median of its hits, the two figures under `large`, which take the rows of every class of the
 //! large object's body size together. No line's `low` and `high` stand in the record as such: the sums at the
-//! two ranks of the 95 percent interval stand on the printed lines alone, and so do the least and the greatest
-//! of the ten tenth rates of a volume's part. A throughput line prints no figure above its row's cap, and the record
+//! two ranks of the 95 percent interval stand on the printed lines alone. The printed `low` and `high` of a
+//! throughput line are the least and the greatest tenth rate of the slower file's part, each held to the
+//! row's cap: where a figure is capped, the figures ahead of the cap stand in the note on standard error
+//! alone, a volume's part's among them. The record
 //! holds the rate of each part as the rows give it, uncapped.
 //!
 //! The record states what an order passed `lines` for the kind's value rules and what the tool computed from
-//! it, under `allowance`: the rule's name, the client class's sustained and peak rates in bits a second and
-//! the share as its two whole numbers, each as given, and for `hit` and for `fill` the cap, the peak's term
-//! and the threshold in body bytes a second, each rounded down, as `allowance::Mix` derives them from the two
-//! rates and the workload's sizes and weights. The rounded figures are for reading: the tests of the regime
+//! it, under `allowance`: the rule's name under `rule`, the client class's sustained and peak rates in bits a
+//! second under `sustained_bits_per_s` and `peak_bits_per_s` and the share under `share` as its two whole
+//! numbers, each as given, and under `hit` and under `fill` the cap as `cap_bytes_per_s`, the peak's term as
+//! `peak_bytes_per_s` and the threshold as `threshold_bytes_per_s`, in body bytes a second, each rounded
+//! down, as `allowance::Mix` derives them from the two
+//! rates and the workload's sizes and weights: `peak_bytes_per_s` is the body bytes a second that the peak
+//! rate carries, and not that rate over 8. The rounded figures are for reading: the tests of the regime
 //! take the unrounded terms.
 //!
 //! Each rate part of the wire also holds the readings the regime's rule reads, the two controls as the two
@@ -82,7 +87,8 @@
 //! `begin` from the part's opening line and `end` from its closing line, each port's five counts in the order
 //! of `raw::COUNTER_NAMES` or `null`, and under `differences` each count's rise between the two, `null` for a
 //! count where either snapshot holds none of the port or the count stands lower at the end than at the begin:
-//! a count that is missing or was reset is written as missing and never as zero. `tenths_bytes_per_s` holds
+//! the rise of a count that is missing or was reset is written as missing and never as zero, and each snapshot
+//! states its counts as the file holds them. `tenths_bytes_per_s` holds
 //! the ten tenth rates of the part's first `saturation_s` in the window's order, as `derive::tenths` gives
 //! them, or `null` where no counting row ends in that span; their least and greatest are the line's `low` and
 //! `high` ahead of the cap where the wire's part gives the line. `cap_bytes_per_s` is the cap of the part's
@@ -209,7 +215,8 @@ fn listed<T: ToString>(numbers: &[T]) -> String {
 
 /// The members that the wire's rate `part` holds for the regime's rule, as the module's text states them:
 /// `counters`, `tenths_bytes_per_s`, `cap_bytes_per_s`, `regime` and `reasons`. `above` names the part's
-/// operation and `control` the part at depth 1 of it.
+/// operation, and `control` is set for the first rate part of that operation in the file's order, `hit-1` or
+/// `fill-1`, whatever the workload's concurrency.
 ///
 /// # Panics
 ///

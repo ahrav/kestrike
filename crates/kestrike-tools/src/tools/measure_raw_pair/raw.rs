@@ -12,9 +12,12 @@
 //! above, as the raw cases write them. A rate part of the wire's file holds one member more behind the stamp of
 //! each of its two lines, `"counters":{"client":C,"owner":C}`: the allowance counters of both hosts' dataplane
 //! ports as the raw wire case read them ahead of the part's begin and behind its end, each port's
-//! [`COUNTERS`] counts as an array in the order of [`COUNTER_NAMES`], or `null` where the port's read gave
-//! none or the responder's answer did not arrive. The reader refuses a wire's rate part whose line lacks the
-//! member, and takes the member on no other line.
+//! [`COUNTERS`] counts as an array in the order of [`COUNTER_NAMES`], or `null`. The client's member is
+//! `null` where its port's read gave none. The owner's member on an opening line is `null` where the
+//! responder answered that its read gave none: an opening ask with no answer within the pinger's wait of a
+//! second ends the run ahead of the part, so no line of the part stands. The owner's member on a closing
+//! line is `null` where the read gave none or no answer of the responder was taken within that wait. The
+//! reader refuses a wire's rate part whose line lacks the member, and takes the member on no other line.
 //!
 //! What an accepted file holds:
 //!
@@ -329,8 +332,8 @@ pub const COUNTER_NAMES: [&str; COUNTERS] = [
 ];
 
 /// One port's allowance counters at one bound of a wire's rate part, in the order of [`COUNTER_NAMES`], or
-/// `None` where the file holds `null` for the port: its read gave none, or it is the responder's and its
-/// answer did not arrive.
+/// `None` where the file holds `null` for the port: its read gave none, or it is the responder's on a
+/// part's closing line and no answer of the responder was taken within the pinger's wait of a second.
 pub type Counts = Option<[u64; COUNTERS]>;
 
 /// Both ports' allowance counters at one bound of a wire's rate part: the pinger's own port's, on the client
@@ -651,8 +654,9 @@ type Lined<'v, const N: usize> = ([&'v Value; N], Option<Snapshot>);
 ///
 /// # Errors
 ///
-/// For a counted part, a line of `keys` alone that names the part and a line that names it whose `counters`
-/// is no snapshot.
+/// For a counted part, a line of `keys` alone that names the part, and a line that names it and holds
+/// exactly `keys` with `counters` behind them where `counters` is no snapshot. A line that names the part in
+/// any other layout is `Ok(None)`, no line of the part, and takes the caller's words.
 fn bounded<'v, const N: usize>(
     value: &'v Value,
     name: &str,

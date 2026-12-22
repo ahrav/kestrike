@@ -245,24 +245,35 @@ behind its stamp: counters, an object of client and owner, the allowance counter
 the responder's as the raw wire case read them ahead of the part's begin and behind its end, outside the
 part's clocks. Each port's member is its five counts in the port's order, bw_in_allowance_exceeded,
 bw_out_allowance_exceeded, pps_allowance_exceeded, conntrack_allowance_exceeded and
-linklocal_allowance_exceeded, or null where the port's read gave none or the responder's answer did not
-arrive within a second. lines refuses a wire's file whose rate part lacks the member on either line, with
-exit 1. The open part's lines
+linklocal_allowance_exceeded, or null. The client's member is null where its port's read gave none. The
+owner's member on an opening line is null where the responder answered that its read gave none: an opening
+ask with no answer within the pinger's wait of a second ends the run ahead of the part, so no line of the
+part stands. The owner's member on a closing line is null where the read gave none or no answer of the
+responder was taken within that wait. lines refuses a wire's file whose rate part lacks the member on
+either line, or
+holds it there in another form, with exit 1. A wire's file that a raw wire case wrote ahead of the member
+is refused so, as a file whose rate part lacks it. The open part's lines
 and the volume's hold no such member, and a file that holds one there is refused as well.
 --sustained-bits-per-s N, --peak-bits-per-s N, --share N/D and --rule NAME are the four values an order
 passes for the kind's value rules, each required: the client class's sustained rate and its peak rate in
-bits a second, each a whole number of 1 or more; the share by which a part's tenths may differ, as two
-whole numbers with D of 1 or more; and the rule's name, a text of one byte or more, which the record
-states and the tool does not read. A number is written in digits alone, with no sign and no leading zero,
+bits a second, each a whole number of 1 or more, the peak rate no lower than the sustained rate; the share
+by which a part's tenths may differ, as two
+whole numbers with D of 1 or more; and the rule's name, a text of one byte or more that does not begin with
+two hyphens, which the record
+states and the tool does not read. A number is at most 18446744073709551615 and is written in digits alone,
+with no sign and no leading zero,
 so the record states it as it was given. An order takes the four from the revision of the kind's value
 rules that it names by its SHA-256; that file is no input of lines, and the tool holds no literal of a
-value or of a term derived from one. A call that lacks one of the four, or gives one in another form, is a
+value or of a term derived from one. A call that lacks one of the four, gives one in another form or gives
+a peak rate under the sustained rate is a
 usage fault. From the two rates and the workload's sizes and weights lines computes, for hits and for
 fills, the cap, the peak's term and the threshold, in body bytes a second. One exchange of each class, each
 class at its weight, carries the mix's body bytes; on the wire a hit costs, toward the client, its body and
 metadata bytes and 234 bytes for each of its DATA datagrams, 192 of the datagram's header and 42 of the
 Ethernet, IPv4 and UDP headers, with no frame check, preamble or gap, and a fill costs, toward the owner,
-the same and 234 bytes more for its request. A rate of N bits a second carries N times the mix's body bytes
+the same and 234 bytes more for its request. A DATA datagram carries at most 8192 bytes of an object, so an
+object takes its body and metadata bytes over 8192, rounded up, DATA datagrams, counted for each class
+ahead of its weight. A rate of N bits a second carries N times the mix's body bytes
 over 8 times its bytes on the wire: at the sustained rate that quotient is the cap, at the peak rate the
 peak's term, and half the peak's term is the threshold.
 --record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other
@@ -286,22 +297,30 @@ queue length and no age of a page. For each rate part of the wire the record hol
 regime's rule reads, the
 parts hit-1 and fill-1 as hit and fill: under counters the two snapshots as the file holds them, begin and
 end, and under differences each count's rise between them, null for a count where either snapshot holds
-none of the port or the count stands lower at the end than at the begin, so a count that is missing or was
+none of the port or the count stands lower at the end than at the begin, so the rise of a count that is
+missing or was
 reset is written as missing and never as zero; under tenths_bytes_per_s the ten tenth rates of the part's
 first saturation_s in the window's order, or null where no counting row ends there; under cap_bytes_per_s
 the cap of the part's direction; under regime the part's word, baseline or peak, or null; and under reasons,
 in words, each reason for which the part names none. The rate of a part stands in the record as its rows
-give it, with no cap. Under allowance the record states the four values as given, the name under rule and
-the share as its two numbers, and for hit and for fill the cap, the peak's term and the threshold, each
+give it, with no cap. Under allowance the record states the four values as given, the name under rule, the
+two rates under sustained_bits_per_s and peak_bits_per_s and the share under share as its two numbers, and
+under hit and under fill the cap as cap_bytes_per_s, the peak's term as peak_bytes_per_s, which is the body
+bytes a second that the peak rate carries and not that rate over 8, and the threshold as
+threshold_bytes_per_s, each
 rounded down to a whole byte a second: figures to read, which no test of the regime takes.
 The regime's word of hit and of fill is named from the part's own readings and never from its rate against
 the cap. D is the rise of the client port's bandwidth counter of the part's direction between its two
 snapshots, bw_in_allowance_exceeded for hit and bw_out_allowance_exceeded for fill, and R is the part's
-rate. The part names no regime where it has no rate, where either reading of that counter is missing or
+rate. The part names no regime where the peak rate is at or under twice the sustained rate, since the
+threshold then does not stand above the cap and the rule tells no regime apart, where it has no rate, where
+either reading of that counter is missing or
 the later stands lower than the earlier, where D is 0, where the greatest and the least tenth differ by
 more than the share of R, or where the least tenth stands under the threshold and the greatest at or above
 it. Otherwise it names baseline where the greatest tenth stands under the threshold and peak where the
-least stands at or above it. No term is rounded ahead of a test: a tenth t stands at or above the threshold
+least stands at or above it. The tenths t and the rate R are the derivation's whole bytes a second, each
+rounded down. Of the threshold and of the share no term is rounded ahead of a test: a tenth t stands at or
+above the threshold
 where 16 times the mix's bytes on the wire times t is at least the peak rate times the mix's body bytes,
 and the tenths differ by more than the share N/D where D times their difference is more than N times R, so
 tenths that differ by the share itself take a word. hit-1 and fill-1 are controls and take no word: with
@@ -397,9 +416,11 @@ fn written(text: &str) -> Option<u64> {
 ///
 /// # Errors
 ///
-/// A flag that is missing, a rate that is no whole number of 1 or more, a share that is not two whole numbers
-/// around one `/` with the second of 1 or more, a number in another form than its digits, and a name of no
-/// byte or of bytes that are no UTF-8 text, each as its sentence.
+/// A flag that is missing, a rate that is no whole number of 1 or more, a peak rate under the sustained rate,
+/// a share that is not two whole numbers around one `/` with the second of 1 or more, a number in another
+/// form than its digits or above `u64::MAX`, and a name of no byte or of bytes that are no UTF-8 text, each
+/// as its sentence. A value that begins with two hyphens reaches no sentence of these: the flags' reader
+/// refuses it ahead of this function, as a flag that takes a value, and so a rule's name begins with none.
 fn given([sustained, peak, share, rule]: [Option<&OsString>; 4]) -> Result<Given, String> {
     fn text<'a>(value: Option<&'a OsString>, flag: &str) -> Result<&'a str, String> {
         let value = value.ok_or(format!("{flag} is missing"))?;
@@ -417,6 +438,13 @@ fn given([sustained, peak, share, rule]: [Option<&OsString>; 4]) -> Result<Given
         rate(sustained, "--sustained-bits-per-s")?,
         rate(peak, "--peak-bits-per-s")?,
     );
+    // A swapped pair is refused here, ahead of a cap computed from the wrong rate; an equal pair is taken.
+    if peak_bits < sustained_bits {
+        return Err(format!(
+            "--peak-bits-per-s takes a rate no lower than the sustained rate, and {peak_bits} stands under \
+             {sustained_bits}"
+        ));
+    }
     let parts = text(share, "--share")?.split_once('/');
     let parts = parts.and_then(|(share, of)| written(share).zip(written(of)));
     let share = parts.filter(|(_, of)| *of > 0).ok_or(

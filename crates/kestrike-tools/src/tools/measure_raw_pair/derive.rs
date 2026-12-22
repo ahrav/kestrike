@@ -169,9 +169,9 @@ pub fn quantile<T: Copy>(sorted: &[T], q: Quantile) -> Option<[T; 3]> {
 }
 
 /// The body bytes of the counting rows of `part` that end inside its first `window_us` microseconds, the span in
-/// which the turns begin on which the raw cases start a rate part's rows, at its depth or, in a part of hits of
-/// the wire, at its depth
-/// at most, and with them the rate of each of ten equal parts of
+/// which the turns begin on which the raw cases start a rate part's rows, at its depth on the volume and, on
+/// the wire, toward a depth that is a target and an upper bound in a part of fills and in a part of hits, as
+/// the module's text states it, and with them the rate of each of ten equal parts of
 /// that window in the window's order, in body bytes a second, each row counted in the tenth its end falls in.
 /// A row that ends at or behind the window's end belongs to the part's drain and counts for no rate. `None`
 /// where the window has no length or no counting row ends in it.
@@ -197,6 +197,11 @@ pub fn tenths(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u12
 }
 
 /// `total` body bytes counted over `window_us` microseconds, in whole bytes a second, rounded down.
+///
+/// # Panics
+///
+/// If `window_us` is 0. Each caller reaches this behind [`tenths`], which gives none for a window of no
+/// length.
 pub fn per_second(total: u128, window_us: u64) -> u128 {
     total * MICROS / u128::from(window_us)
 }

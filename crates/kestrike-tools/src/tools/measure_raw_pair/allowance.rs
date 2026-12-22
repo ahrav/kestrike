@@ -29,20 +29,24 @@
 //! rise of the client port's bandwidth counter of the part's direction between the snapshots at the part's
 //! two bounds, inbound for a hit and outbound for a fill. R is the part's uncapped rate and its tenths are
 //! its own ten, also where the volume's part is the slower and gives the line. The record names no regime,
-//! and gives in words each reason that holds, where the part has no rate, where either reading of that
+//! and gives in words each reason that holds, where the peak rate is at or under twice the sustained rate, so
+//! that the threshold does not stand above the cap and the rule tells no regime apart, where the part has no
+//! rate, where either reading of that
 //! counter is missing or the later stands lower than the earlier, where D is 0, where the tenths differ by
 //! more than the share of R, or where the least tenth stands under the threshold and the greatest at or above
 //! it. Otherwise it names `baseline` where the greatest tenth stands under the threshold and `peak` where the
-//! least stands at or above it. No term is rounded ahead of a test: a tenth `t` stands at or above the
-//! threshold where `16 * wire * t >= peak * body`, and with the share `num/den` the tenths differ by more
-//! than the share where `den * (greatest - least) > num * R`, so tenths that differ by the share itself take
-//! a word. The controls `hit-1` and `fill-1` are no throughput parts and take no word: with one exchange in
-//! flight a control's depth, and not the allowance, can hold its rate. A control's record holds every
-//! reading a throughput part's holds, and says in words where its rate stands above the cap, which refutes
-//! nothing.
+//! least stands at or above it. The tenths `t` and the rate R are the derivation's whole bytes a second, each
+//! rounded down. Of the threshold and of the share no term is rounded ahead of a test: a tenth `t` stands at
+//! or above the threshold where `16 * wire * t >= peak * body`, and with the share `num/den` the tenths
+//! differ by more than the share where `den * (greatest - least) > num * R`, so tenths that differ by the
+//! share itself take a word. The controls `hit-1` and `fill-1` are no throughput parts and take no word: with
+//! one exchange in flight a control's depth, and not the allowance, can hold its rate. A control's record
+//! holds every reading a throughput part's holds, and says in words where its rate stands above the cap,
+//! which refutes nothing.
 //!
-//! A count that is missing or was reset is missing in every figure: [`risen`] gives no difference for it,
-//! and no text of the record writes it as zero.
+//! A count that is missing, or that stands lower behind a part than ahead of it, has no difference: [`risen`]
+//! gives none for it, and no text of the record writes that difference as zero. The snapshots stand as the
+//! file holds them, each count as the port's read gave it.
 
 use super::raw::{COUNTER_NAMES, COUNTERS, Counts, DATA_BYTES, Snapshot};
 use crate::measure::workload::Workload;
@@ -67,7 +71,8 @@ pub struct Given {
 }
 
 /// The body bytes and the bytes on the wire of one exchange of each class of a workload, each class at its
-/// weight, in the direction of one operation: the two sums a limit is the quotient of.
+/// weight, in the direction of one operation: the two sums whose ratio [`Mix::carried`] applies to a rate on
+/// the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mix {
     body: u128,
@@ -146,9 +151,10 @@ pub fn risen(ahead: Counts, behind: Counts) -> [Option<u64>; COUNTERS] {
     std::array::from_fn(|at| behind?[at].checked_sub(ahead?[at]))
 }
 
-/// The reasons for which a control names no regime: the part `name` at depth 1 of its operation, whose `rate`
-/// is its uncapped rate, or `None` where no counting row ends inside its span, and `cap` its direction's
-/// cap. The first is the control's own, and the second says where its rate stands above the cap.
+/// The reasons for which a control names no regime: the part `name`, the first rate part of its operation,
+/// which the raw cases run with one exchange in flight, whose `rate` is its uncapped rate, or `None` where no
+/// counting row ends inside its span, and `cap` its direction's cap. The first is the control's own, and the
+/// second says where its rate stands above the cap.
 pub fn control(name: &str, rate: Option<u128>, cap: u128) -> Vec<String> {
     let mut reasons = vec![format!(
         "the part {name} is a control: with one exchange in flight its depth, and not the allowance, can \
@@ -180,6 +186,15 @@ pub fn named(
     mix: &Mix,
 ) -> Named {
     let mut reasons = Vec::new();
+    // Half the peak's term stands above the cap only where the peak rate is more than twice the sustained
+    // rate: at or under it the two regimes are not told apart. Twice a rate of 64 bits stands in 128.
+    if u128::from(given.peak_bits) <= 2 * u128::from(given.sustained_bits) {
+        reasons.push(format!(
+            "the peak rate of {} bits a second is not more than twice the sustained rate of {}, so the \
+             threshold does not stand above the cap and the rule tells no regime apart",
+            given.peak_bits, given.sustained_bits
+        ));
+    }
     // The client port's bandwidth counter of the part's direction: inbound for a hit, outbound for a fill.
     let at = usize::from(above);
     let counter = COUNTER_NAMES[at];
