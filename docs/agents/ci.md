@@ -2436,7 +2436,8 @@ keeps other writers off that path for the run. `judge` grades every item
 VERIFIED, FAILED, STALE, MISSING, UNVERIFIED or NOT APPLICABLE and writes a
 receipt with each
 grade, the unresolved items per domain, each class's cells by evidence kind,
-the open gates, the exception register, `recommended_verdict` and `ready`. On
+each open gate with its owner, its lifting condition and its reasons, the
+exception register, `recommended_verdict` and `ready`. On
 the committed record with no evidence every applicable item reads MISSING and
 the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no

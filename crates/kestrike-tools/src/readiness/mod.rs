@@ -604,7 +604,8 @@
 //! - per class row its cells by kind (the worst of its citations by [`ORDER`], EXCLUDED, or
 //!   MISSING with the citations that grade nothing, and the cited items marked `unjudged`) and, for
 //!   a row delegated to the acceptance record, its class verdict.
-//! - the open gates with their reasons, and the lifted gates the evidence contradicts: a lifted
+//! - each open gate as `{owner, lifts_when, reasons}`, the record's two members for the gate and
+//!   the reasons `check` reports for it, and the lifted gates the evidence contradicts: a lifted
 //!   `monitors`, `runbooks`, `gamedays` or `real-path` gate whose `LIFT_EVIDENCE` items are
 //!   unresolved, and the acceptance gate without an accepted receipt at the revision;
 //! - the exception register ([`register`]) with each exception's declared fields and state and its
