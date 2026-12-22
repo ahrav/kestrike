@@ -1179,25 +1179,38 @@ fn an_instance_storage_entry_whose_capacity_the_namespace_lacks_refuses_before_a
     assert!(!attached().contains(bdf));
 }
 
-/// `relocked` takes `bdf`'s device lock under `setup`'s host root again and returns the error kind of a refusal.
-fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
-    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
-    DeviceLock::acquire(&locks, bdf)
+fn lock_try(locks: &std::path::Path, bdf: &str) -> Result<(), std::io::ErrorKind> {
+    DeviceLock::acquire(locks, bdf)
         .map(drop)
         .map_err(|error| error.kind())
 }
 
-type Probe = std::rc::Rc<std::cell::Cell<Option<Result<(), std::io::ErrorKind>>>>;
+/// `relocked` takes `bdf`'s device lock under `setup`'s host root again and returns the error kind of a refusal.
+fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    lock_try(&locks, bdf)
+}
+
+type Seen<T> = std::rc::Rc<std::cell::Cell<Option<T>>>;
+
+type Probe = Seen<Result<(), std::io::ErrorKind>>;
+
+fn at_the_next_detach<T: 'static>(
+    setup: &Setup,
+    bdf: &str,
+    read: impl FnOnce(Result<(), std::io::ErrorKind>) -> T + 'static,
+) -> Seen<T> {
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let (bdf, kept) = (bdf.to_owned(), Seen::<T>::default());
+    let seen = std::rc::Rc::clone(&kept);
+    super::attach_tests::on_detach(Box::new(move || {
+        seen.set(Some(read(lock_try(&locks, &bdf))));
+    }));
+    kept
+}
 
 fn probe_at_the_next_detach(setup: &Setup, bdf: &str) -> Probe {
-    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
-    let (bdf, probe) = (bdf.to_owned(), Probe::default());
-    let seen = std::rc::Rc::clone(&probe);
-    super::attach_tests::on_detach(Box::new(move || {
-        let tried = DeviceLock::acquire(&locks, &bdf).map(drop);
-        seen.set(Some(tried.map_err(|error| error.kind())));
-    }));
-    probe
+    at_the_next_detach(setup, bdf, |tried| tried)
 }
 
 #[test]
@@ -1310,7 +1323,7 @@ fn relock(bdf: &str, step_b: StepB) {
     use crate::storage::volume::RawRead;
     use crate::storage::volume_fixture::{ServingTime, TICK, facts_for, open_polled};
     use crate::storage::{
-        EngineBudget, ExtentLocator, QuiesceProgress, Quiesced, ReadRefusal, Readiness,
+        Admission, EngineBudget, ExtentLocator, QuiesceProgress, Quiesced, ReadRefusal, Readiness,
         ServingAuthority, Volume, gate_fixture,
     };
     let blocked = Err(std::io::ErrorKind::WouldBlock);
@@ -1365,19 +1378,12 @@ fn relock(bdf: &str, step_b: StepB) {
         "the naming read at 10 opens the record-basis window"
     );
     let sight_at_the_next_detach = || {
-        let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
-        let (bdf, storage, now) = (bdf.to_owned(), Rc::clone(&storage), Rc::clone(&now));
-        let sighting = Rc::new(Cell::new(None::<Sighting>));
-        let seen = Rc::clone(&sighting);
-        super::attach_tests::on_detach(Box::new(move || {
-            let relock = DeviceLock::acquire(&locks, &bdf).map(drop);
-            seen.set(Some(Sighting {
-                relock: relock.map_err(|error| error.kind()),
-                readiness: storage.readiness.state(),
-                now: now.get(),
-            }));
-        }));
-        sighting
+        let (storage, now) = (Rc::clone(&storage), Rc::clone(&now));
+        at_the_next_detach(&setup, bdf, move |relock| Sighting {
+            relock,
+            readiness: storage.readiness.state(),
+            now: now.get(),
+        })
     };
 
     now.set(20);
@@ -1388,7 +1394,16 @@ fn relock(bdf: &str, step_b: StepB) {
         session: volume.session(),
         version: 0,
     };
-    let idle = volume.table_report().pending;
+    let ahead = volume.table_report();
+    assert_eq!(
+        (ahead.admission, ahead.pending, ahead.abandoned),
+        (Admission::Open, 0, 0),
+        "step a: ahead of the read the open table holds no command"
+    );
+    assert!(
+        volume.disk_mut().is_none(),
+        "step a: ahead of the read the open volume lends no driver"
+    );
     SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(0, 8)));
     volume
         .read_raw(&request, u64::MAX)
@@ -1397,7 +1412,7 @@ fn relock(bdf: &str, step_b: StepB) {
     out.clear();
     assert_eq!(
         volume.table_report().pending,
-        idle + 1,
+        1,
         "step a: the read's command stays outstanding across the table's poll"
     );
     assert!(
@@ -1415,8 +1430,7 @@ fn relock(bdf: &str, step_b: StepB) {
             panic!("step b: a release whose stop is unproven returns the volume")
         };
         let (kept, progress) = *returned;
-        let outstanding = idle + 1;
-        assert_eq!(progress, QuiesceProgress::Draining { outstanding });
+        assert_eq!(progress, QuiesceProgress::Draining { outstanding: 1 });
         volume = kept;
     }
     now.set(30);
@@ -1435,17 +1449,34 @@ fn relock(bdf: &str, step_b: StepB) {
         "step b: behind the first release the volume refuses a read as closed"
     );
     let operation = crate::failover::serving::Operation::Read;
-    let admitted = volume.admit_authority(operation, volume.serving_token());
+    let granted = volume.admit_authority(operation, volume.serving_token());
     assert!(
-        admitted.is_ok(),
-        "step b: the serving authority admits a read at 30, so the close refused it: {admitted:?}"
+        granted.is_ok(),
+        "step b: the serving authority admits a read at 30, so the close refused it: {granted:?}"
     );
     crate::host::renewal::read_naming(&mut volume);
+    let (start, end) = (30, 30 + WINDOW);
+    assert_eq!(
+        volume.serving_window(),
+        (Some(start), Some(end), None),
+        "step b: the further naming read at 30 renews the window"
+    );
+    let renewed = volume.admit_authority(operation, volume.serving_token());
+    assert!(
+        renewed.is_ok(),
+        "step b: the serving authority admits a read behind the further naming read: {renewed:?}"
+    );
     let behind_renewal = volume.read_raw(&request, u64::MAX).map(drop);
     assert_eq!(
         behind_renewal,
         Err(ReadRefusal::Closed),
         "step b: a further naming read reopens no admission"
+    );
+    let behind = volume.table_report();
+    assert_eq!(
+        (behind.admission, behind.pending, behind.abandoned),
+        (Admission::Closed, 1, 0),
+        "step b: behind the second refused read the closed table holds the command of step a alone"
     );
     assert_eq!(
         volume.readiness(),
@@ -1461,35 +1492,31 @@ fn relock(bdf: &str, step_b: StepB) {
         volume.disk_mut().is_none(),
         "step b: the closed volume lends no driver while its command is outstanding"
     );
-    let (Some(start), Some(end), _) = volume.serving_window() else {
-        panic!("step b: the window stands behind the further naming read")
-    };
     let inside = |at: u64| (start..end).contains(&at);
 
     SCRIPT.with_borrow_mut(|script| {
         script.registers.clear();
         script.registers.push_back(ready_masks());
     });
-    let mut refusals = 0;
-    let (proof, mut disk) = loop {
-        match volume.release_driver() {
-            Ok(released) => break released,
-            Err(returned) => {
-                let (kept, progress) = *returned;
-                refusals += 1;
-                assert!(
-                    refusals < 4,
-                    "step c: the stop stays unproven: {progress:?}"
-                );
-                volume = kept;
-                let _ = volume.poll_storage(0, &mut out);
-                out.clear();
-            }
-        }
+    let Err(returned) = volume.release_driver() else {
+        panic!("step c: a release ahead of the proven stop returns the volume")
+    };
+    let (kept, progress) = *returned;
+    assert_eq!(
+        progress,
+        QuiesceProgress::Draining { outstanding: 1 },
+        "step c: the release ahead of the table's poll finds the command of step a outstanding"
+    );
+    volume = kept;
+    let _ = volume.poll_storage(0, &mut out);
+    out.clear();
+    let (proof, mut disk) = match volume.release_driver() {
+        Ok(handed) => handed,
+        Err(returned) => panic!("step c: the stop stays unproven: {:?}", returned.1),
     };
     assert_eq!(
-        (proof, refusals),
-        (Quiesced::DeviceStopped, 1),
+        proof,
+        Quiesced::DeviceStopped,
         "step c: the release after the proven stop hands the driver back"
     );
     assert_eq!(
@@ -1507,22 +1534,25 @@ fn relock(bdf: &str, step_b: StepB) {
     let disk = disk
         .detach(&undone)
         .expect_err("step d: the scripted detach is refused");
-    let closed_at = |now| {
-        Some(Sighting {
+    let closed_inside = |during: &Seen<Sighting>, at: u64, detach: &str| {
+        let Some(sighting) = during.take() else {
+            panic!("step d: the {detach} ran no hook")
+        };
+        let closed = Sighting {
             relock: blocked,
             readiness: Readiness::Closed,
-            now,
-        })
+            now: at,
+        };
+        assert_eq!(
+            sighting, closed,
+            "step d: inside the {detach} the lock refuses and the readiness reads closed"
+        );
+        assert!(
+            inside(sighting.now),
+            "step d: the {detach} runs inside the window"
+        );
     };
-    assert_eq!(
-        during.take(),
-        closed_at(40),
-        "step d: inside the refused native detach the lock refuses and the readiness reads closed"
-    );
-    assert!(
-        inside(40),
-        "step d: the refused detach runs inside the window"
-    );
+    closed_inside(&during, 40, "refused native detach");
     assert_eq!(
         (relocked(&setup, bdf), attached().contains(bdf)),
         (blocked, true),
@@ -1535,12 +1565,7 @@ fn relock(bdf: &str, step_b: StepB) {
         disk.detach(&undone).is_ok(),
         "step d: the second detach succeeds"
     );
-    assert_eq!(
-        during.take(),
-        closed_at(50),
-        "step d: inside the native detach the lock refuses and the readiness reads closed"
-    );
-    assert!(inside(50), "step d: the detach runs inside the window");
+    closed_inside(&during, 50, "native detach");
     assert_eq!(
         (super::disk::FREED.get(), attached().contains(bdf)),
         (freed + 1, false),

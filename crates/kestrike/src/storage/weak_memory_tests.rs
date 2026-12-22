@@ -165,8 +165,8 @@ fn miri_weak_memory_attachment_verdict_carries_the_pair() {
     thread::scope(|scope| {
         scope.spawn(|| {
             start.wait();
-            words.set_attached(pair);
-            words.set_block_write(BlockWrite::Sealed);
+            let publication = words.claim().expect("the words' first claim");
+            publication.publish(pair, None, BlockWrite::Sealed);
         });
         start.wait();
         if let Some(found) = words.attachment() {
