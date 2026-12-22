@@ -135,16 +135,47 @@ pub fn limits_as_errors() -> std::io::Result<()> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Selected<T> {
+    Ran(T),
+    /// `Help` requires `words` to contain exactly `--help` or `-h` as its sole element.
+    Help,
+    /// `Refused` stores a lossy string conversion of the second word if the first is `--help` or `-h`, and of the
+    /// first word otherwise.
+    Refused(String),
+}
+
+/// `selected` calls `limits_as_errors` before it reads `words`, and calls `soak` or `acceptance` only when `words`
+/// is empty.
 pub fn selected<T>(
+    words: impl IntoIterator<Item = std::ffi::OsString>,
     selector: Option<&std::ffi::OsStr>,
     soak: impl FnOnce() -> T,
     acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
-) -> std::io::Result<T> {
+) -> std::io::Result<Selected<T>> {
     limits_as_errors()?;
-    Ok(match selector {
-        None => soak(),
-        Some(selector) => acceptance(selector),
+    let mut words = words.into_iter();
+    let Some(first) = words.next() else {
+        return Ok(Selected::Ran(match selector {
+            None => soak(),
+            Some(selector) => acceptance(selector),
+        }));
+    };
+    let help = first == "--help" || first == "-h";
+    Ok(match words.next() {
+        None if help => Selected::Help,
+        Some(second) if help => Selected::Refused(second.to_string_lossy().into_owned()),
+        _ => Selected::Refused(first.to_string_lossy().into_owned()),
     })
+}
+
+/// `helped` returns `(0, None)` when `output` and `printed` both succeed, and [`exit_status`] of their error
+/// otherwise.
+pub fn helped(text: &str) -> (u8, Option<String>) {
+    match output().and_then(|mut out| printed(&mut out, &text)) {
+        Ok(()) => (0, None),
+        Err(undelivered) => exit_status(Err(undelivered)),
+    }
 }
 
 pub(super) fn output() -> Result<Threaded, Unjudged> {
