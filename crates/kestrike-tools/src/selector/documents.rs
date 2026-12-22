@@ -215,6 +215,7 @@ fn judged(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Writ
 /// may lend the text, so callers can supply text from bytes they already hold. It reads the
 /// committed inventory, registry and catalog under `top` with the selector's own `read`, and the
 /// clock for a default `--today`.
+/// For a qualified lane, [`super::judge_rows`] reads the manifest of the lane's crate under `top`.
 ///
 /// `judged_through` writes one document of `report` and `summaries` on `out` and returns 0 for
 /// every delivered report, a refusal's included. Help returns the parser's code with its text on
