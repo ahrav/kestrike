@@ -551,10 +551,8 @@ fn the_rows_hold_the_recording_to_its_own_head() {
     for path in ["quint/loss.qnt", "verification/quint/expected.json"] {
         let listed = blobs.iter().find(|(name, _)| name == path);
         let (_, blob) = listed.expect("a path the note names");
-        assert!(
-            note.contains(path) && note.contains(blob.as_str()),
-            "{path}"
-        );
+        let stated = format!("{path} stands at blob {blob}");
+        assert!(note.contains(&stated), "{stated}");
     }
 }
 
