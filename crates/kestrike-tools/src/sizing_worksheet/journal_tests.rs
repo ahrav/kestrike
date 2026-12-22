@@ -18,9 +18,10 @@ const STEP: u64 = 64;
 const MARGIN: u64 = 32;
 const PER_MUTATION: f64 = 0.68;
 
-const NULL_OWNER_INPUTS: [(&str, &str); 6] = [
+const NULL_OWNER_INPUTS: [(&str, &str); 7] = [
     ("delta_blocks", "fleet owners"),
     ("mutation_rate", "fleet owners"),
+    ("lsns_per_mutation", "composition owner"),
     ("suffix_step", "composition owner"),
     ("suffix_margin", "composition owner"),
     ("tenure_changes", "fleet owners"),
