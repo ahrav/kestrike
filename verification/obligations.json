@@ -6632,6 +6632,7 @@
         "failover::rollout::tests::gate::an_action_carries_the_active_volume_of_its_shard_s_record_at_admission",
         "failover::rollout::tests::gate::an_old_report_names_no_pair_that_a_fresh_report_read_deleted_once_the_fresh_entry_leaves",
         "failover::rollout::tests::gate::a_superseded_pair_ends_when_the_view_lists_its_shard_and_a_fresh_entry_names_it_meanwhile",
+        "failover::rollout::tests::gate::a_superseded_volume_of_an_omitted_shard_leaves_the_shard_s_other_volume_named",
         "failover::rollout::tests::gate::an_old_report_that_leaves_the_view_for_a_tick_names_no_superseded_pair_on_its_return",
         "failover::rollout::tests::gate::a_fresh_ended_reading_taken_while_the_old_report_is_out_of_the_view_stays_in_force",
         "failover::rollout::tests::gate::a_fresh_entry_beside_the_ended_reading_leaves_no_kept_name_once_it_ends",

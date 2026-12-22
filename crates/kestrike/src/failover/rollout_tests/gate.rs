@@ -2276,6 +2276,29 @@ fn a_fresh_ended_reading_taken_while_the_old_report_is_out_of_the_view_stays_in_
     }
 }
 
+/// The fresh reading supersedes one volume named by host 2's stale report for shard 6.
+/// Host 2's report keeps `SIXTH_SPARE` named. The gate refuses shard 3's transfer with `Reason::Inventory` when
+/// the listing omits `SIXTH_SPARE` and admits the transfer when the listing shows `SIXTH_SPARE` as detached.
+#[test]
+fn a_superseded_volume_of_an_omitted_shard_leaves_the_shard_s_other_volume_named() {
+    use crate::failover::records::VolumeState::Fresh;
+    let (gate, mut world) = superseded_by_a_fresh_reading(false);
+    let mut spare = standby_entry(&world.records[&shard(6)]);
+    (spare.volume, spare.volume_state) = (volume(SIXTH_SPARE), Some(Fresh));
+    world.departed.push((host(2), spare));
+    for reading in ["held", "left"] {
+        world.later(1);
+        world.relist = rowless;
+        let unlisted = transfer_of_the_third(&gate, &mut world);
+        let refused = [Decision::Refused(Reason::Inventory)];
+        assert_eq!(unlisted.decisions, refused, "the fresh reading {reading}");
+        world.relist = |rows| rowless(rows).and_then(spare_detached);
+        let detached = transfer_of_the_third(&gate, &mut world);
+        assert_eq!(admitted_pairs(&detached), [(3, 3)], "{reading}");
+        world.departed.retain(|(at, _)| *at == host(2));
+    }
+}
+
 #[test]
 fn a_gate_built_anew_keeps_the_name_an_old_report_gives_of_a_volume_the_earlier_gate_read_deleted()
 {

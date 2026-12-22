@@ -23,7 +23,7 @@
 A rollback is a forward wave whose target is a retained earlier artifact (`Command::Rollback` in
 `failover/rollout/gate.rs`). It clears a latched halt when the gate installs it (`Gate::start`). Two rollbacks read
 `Accepted` and change nothing, a latched halt included: a repeat of the installed release under the installed
-authorization, and a rollback of an earlier color of the installed release. The gate installs a rollback only when
+authorization, and a rollback of an earlier color of the installed release. The send table (`TABLE` in `failover/rollout_tests/send.rs`) holds, for each state of the gate and for a gate ahead of its rebuild, the one entry that answers each `Start` and `Rollback` it lists, and its walk sends each to the gate itself. The gate installs a rollback only when
 each build reads every format version the other writes over each build's `FormatSet` (`rollout::compatible` in
 `failover/rollout/formats.rs`), checked against the target and every digest a fresh zone host reports. An
 incompatible set is refused before any restart toward it is admitted: the command's decision reads
@@ -236,6 +236,9 @@ generations only rise across it. A shard record that names no checkpoint where t
   A color whose wave stands `Held` on a host that owns a shard of `Instance` or `Attached` reach does not read
   done, so the rollback ends there in part: the hosts the wave restarted run the earlier artifact, that host runs
   its own build, and a send for a later color is refused `order` (step 2's deviation).
+  Whenever the gate evaluates the candidate of a host that owns a shard of `Instance` or `Attached` reach, it
+  refuses it `no-standby`, and no input of the wave clears that refusal ([RB-wave](RB-wave.md) step 1's
+  Deviation): record the host and the shard row and escalate to `{escalation_owner}` before the send.
   An earlier artifact that reads volume format 4 and names no shard clears only the first list's volume-format
   stop. The second list's stop and the comparison in both directions still apply. Where a shard's row of
   `status.json` reads `Replacing` with `phase` `Issued`, record the row: a create of the present build can have

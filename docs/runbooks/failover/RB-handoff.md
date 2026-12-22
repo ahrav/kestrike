@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 41 |
+| Revision | 42 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -197,7 +197,7 @@
   retired or deleted, or that step's two reads show the end of the
   attachment of the owner host and of the target, start again at step 1, under a fresh lock and read, while the
   escalation stands as that step states. An entry that only leaves the reports ends no naming, and the gate
-  refuses the handoff again. The admitted target reads `draining`
+  refuses the handoff again. The retired or deleted reading has one exception: where the gate holds an unreleased action bound to that volume on the omitted shard, the reading ends the name and starts the third cause's refusal of every handoff and restart of the zone ([RB-wave](RB-wave.md) step 4), so start again only once that cause has ended. The admitted target reads `draining`
   in `{directory_file}`, read under the same lock: the handoff gives a drained host a new role. Its action stands in
   the gate, and only an approved `Abandon` releases it, whose target proof for a live host reads
   `TBD - BLOCKS EXECUTION` ([RB-wave](RB-wave.md) step 7): escalate to `{escalation_owner}`, and move the shard off

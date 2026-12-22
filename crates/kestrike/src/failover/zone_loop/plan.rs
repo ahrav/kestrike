@@ -257,6 +257,7 @@
 //!   `Zone::headroom` counts every debt of a host. For the volume being placed, `Zone::replacement_host` counts
 //!   only the other volumes' debts on each host (`Zone::owing_beside`): the placed volume's own debt already
 //!   accounts for its attachment on the charged host.
+//!   `Zone::owing_beside` counts debts marked `Debt::retried`.
 //!   `Census::pending` excludes one shard's census entry when its caller
 //!   names that shard. Only standby admission requests this exclusion (`Zone::headroom`, `Population::admit`): the
 //!   census entry reserves the attachment being admitted. `Zone::attachable` counts every entry: the replacement
@@ -902,6 +903,7 @@ impl<'a> Zone<'a> {
 
     /// `owing_beside` counts the slots other volumes' debts charge `host`, or every slot while the restart read
     /// is owed. `placed`'s own debt already accounts for its attachment on the host `Debts::retry` names.
+    /// `placed`'s debt marked `retried` counts with the other volumes' debts.
     fn owing_beside(&self, host: Host, placed: Option<VolumeId>) -> u64 {
         let max_us = self.bounds.config().debt_max_us;
         let retry = |volume| self.debts.retry(volume, self.now_us, max_us);
@@ -1886,6 +1888,7 @@ impl<'a> Zone<'a> {
     /// attachment and no role of the host from a later shard of this plan.
     /// A host's attachment headroom counts the debts of the other volumes alone (`Zone::owing_beside`): the
     /// debt of the replacement's own attach record write counts the attachment the plan places.
+    /// `Zone::owing_beside` counts debts marked `Debt::retried`.
     /// A retired replacement record makes the chosen host `inert`.
     fn replacement_host(
         &self,
