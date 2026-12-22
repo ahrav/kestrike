@@ -1416,6 +1416,8 @@
           "stop soaking this volume, keep the line and escalate",
           "`host.key` (the key that verifies the assignment), `assignment` (signed by that key for this instance, volume and attachment) or `authority` (this attachment's local record)",
           "session tokens (IMDSv2) and a response hop limit that reaches its process",
+          "Beside a gate's refusal `ForeignRegistrant` or `CommandFailed(Acquire)`, a run prints one line on standard error for each other registrant that the serving authority's last Report lists",
+          "No such line shows no absence: a Report that did not parse, or that had not come back by the run's end, prints none",
           "carries no act: change no mode and restore nothing on it alone",
           "copy `soak-store` with `cp -a` behind each run, and restore only the last copy",
           "or the restored store refuses again, restore no older copy",
