@@ -259,12 +259,11 @@ fn this_process_reaps() {
 /// After spawning a one-case child, a helper of this file waits up to `CHILD_WAIT` for it to exit.
 pub(crate) const CHILD_WAIT: Duration = Duration::from_secs(60);
 
-/// `outlasting` allows a starter `STARTUP` before it spawns its child.
-const STARTUP: Duration = Duration::from_secs(15);
+const ROOM: Duration = Duration::from_secs(30);
 
 /// `outlasting` budgets time for a starter to spawn its child, wait up to `wait` for it to exit, and still have time to kill it, reap it, and drain its pipes.
 pub(crate) fn outlasting(wait: Duration) -> Duration {
-    STARTUP + wait + kept_threads::child::GRACE + crate::exact_child::DRAINS
+    wait + ROOM
 }
 
 /// Runs `body` as case `id` in a one-case child of the test executable, which this process reaps.
@@ -745,14 +744,12 @@ fn a_starter_whose_one_case_child_stalls_ends_and_reaps_it_inside_a_limit_that_o
     if let Some(held) = stalls {
         this_process_reaps();
         let env = [(STALLS, held.to_str().unwrap())];
-        let child = crate::exact_child::ExactChild::spawn(NAME, &env).unwrap();
-        let outcome = child.finish(Instant::now() + WAIT);
+        let ended = ended_by(NAME, &env, WAIT);
         let entry = crate::exact_child::entered(NAME);
-        let stalled = matches!(
-            &outcome,
-            crate::exact_child::Outcome::Stalled { reports, .. } if reports.contains(&entry)
-        );
-        return assert!(stalled, "the stalled child, ended and reaped: {outcome:?}");
+        let stalled =
+            |outcome: &String| outcome.starts_with("stalled\n") && outcome.contains(&entry);
+        let stalled = ended.as_ref().is_err_and(stalled);
+        return assert!(stalled, "the stalled child, ended and reaped: {ended:?}");
     }
     assert_eq!(children_awaited(), Ok(()));
     let scratch = Scratch::new();
