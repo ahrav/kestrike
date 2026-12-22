@@ -42,11 +42,36 @@ fn refused(refusal: UniqueError) -> String {
     }
 }
 
-/// A read that gave no declaration: the crash that says why, and whether the walk found no
-/// entry at the file or at a directory above it.
+/// A read that gave no declaration: the crash that says why, and whether the declaration is
+/// absent by the rule of [`unwalked`].
 struct Unparsed {
     crash: Crash,
     absent: bool,
+}
+
+/// `unwalked` is the read that a failed walk to the declaration at `path` gives. The walk's own
+/// lookup that ends in `ENOENT` is the one absent declaration: no entry at the file, at a
+/// directory above it or at the checkout's top. Every other end is a declaration that stands
+/// and cannot be read: a link at a component, a name the walk refuses, another error of the
+/// lookup, and a failed status call or reopen of an entry the walk had found, also where that
+/// error is `ENOENT`.
+fn unwalked(path: &Path, failed: Unopened) -> Unparsed {
+    let stands = |crash| Unparsed {
+        crash,
+        absent: false,
+    };
+    match failed {
+        Unopened::Linked(link) => {
+            let link = Text::from_os(link.as_os_str()).repr();
+            stands(unreadable(path, &format!("{link} is a symbolic link")))
+        }
+        Unopened::Unnamed => stands(unreadable(path, "it names no file")),
+        Unopened::System(error) => Unparsed {
+            crash: unopened(path, &error),
+            absent: error.raw_os_error() == Some(libc::ENOENT),
+        },
+        Unopened::Status(error) | Unopened::Reopened(error) => stands(unopened(path, &error)),
+    }
 }
 
 /// The Quint declaration of the checkout at `top`, read at most once.
@@ -67,10 +92,11 @@ impl<'a> QuintDeclaration<'a> {
     /// below the checkout's top through [`walk::open`], which follows no link there, reads the
     /// regular file it reaches under the limits of [`super::shared::read_json`] and parses it
     /// with [`json::try_parse_unique`], the parser the Quint judge reads the declaration with,
-    /// whose refusal [`refused`] writes. A walk that finds no entry, at the file or at a
-    /// directory above it, is an absent declaration. Every other failure is a declaration that
-    /// stands and cannot be read, among them a link at a component, whether or not it resolves,
-    /// a file where a directory stands, and an entry at the path that is no regular file.
+    /// whose refusal [`refused`] writes. A walk that fails gives the read of [`unwalked`]: a
+    /// lookup that finds no entry is an absent declaration, and every other failure is a
+    /// declaration that stands and cannot be read, among them a link at a component, whether
+    /// or not it resolves, and a file where a directory stands. So is an entry at the path
+    /// that is no regular file.
     fn read(&self) -> &Result<Value, Unparsed> {
         self.read.get_or_init(|| {
             let path = spelled(&self.top.join(QUINT_DECLARATION));
@@ -80,20 +106,7 @@ impl<'a> QuintDeclaration<'a> {
             };
             let name = Path::new(QUINT_DECLARATION);
             let opened = walk::open(&spelled(self.top), name, false, &mut |_| {});
-            let file = opened.map_err(|failed| match failed {
-                Unopened::Linked(link) => {
-                    let link = Text::from_os(link.as_os_str()).repr();
-                    stands(unreadable(&path, &format!("{link} is a symbolic link")))
-                }
-                Unopened::Unnamed => stands(unreadable(&path, "it names no file")),
-                Unopened::System(error) => Unparsed {
-                    crash: unopened(&path, &error),
-                    absent: error.raw_os_error() == Some(libc::ENOENT),
-                },
-                Unopened::Status(error) | Unopened::Reopened(error) => {
-                    stands(unopened(&path, &error))
-                }
-            })?;
+            let file = opened.map_err(|failed| unwalked(&path, failed))?;
             let found = file
                 .metadata()
                 .map_err(|error| stands(unopened(&path, &error)))?;
@@ -115,7 +128,11 @@ impl<'a> QuintDeclaration<'a> {
     /// gives `repeated member <name>`, the name written as [`refused`] writes it. For a
     /// link at a component below the checkout's top the reason is `<repr of the link's path
     /// below the top> is a symbolic link`, and for an entry at the path that is no regular
-    /// file, a directory among them, `it is no regular file`.
+    /// file, a directory among them, `it is no regular file`. A status call on an entry the
+    /// walk reached, or the reopen for data of the regular file it holds, that fails gives its
+    /// error in the form of a failed open; on Linux the reopen goes through the thread's
+    /// descriptor directory under `/proc`, and where it refuses that directory the refusal's
+    /// words stand in the place of the system's error.
     pub(super) fn value(&self) -> Result<&Value, Fault> {
         let read = self.read().as_ref();
         read.map_err(|unparsed| unparsed.crash.clone().into())
@@ -125,8 +142,8 @@ impl<'a> QuintDeclaration<'a> {
     ///
     /// # Errors
     ///
-    /// `standing` returns the crash of [`Self::value`] for every failed read but a walk that
-    /// finds no entry at the file or at a directory above it.
+    /// `standing` returns the crash of [`Self::value`] for every failed read but the absent
+    /// declaration of [`unwalked`].
     pub(super) fn standing(&self) -> Result<Option<&Value>, Fault> {
         match self.read() {
             Ok(value) => Ok(Some(value)),
