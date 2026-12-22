@@ -6394,6 +6394,7 @@
         "kestrike",
         "kestrike_bind",
         "kestrike_client",
+        "kestrike_end_to_end",
         "kestrike_inspect",
         "kestrike_record",
         "kestrike_soak",

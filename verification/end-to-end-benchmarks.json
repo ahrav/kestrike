@@ -1,5 +1,6 @@
 {
   "admitted": [
-    {"path": "campaign-perf/bench/", "reason": "The benchmark driver of the performance contract campaign-perf, with the contract's correctness check under campaign-perf/bench/check/ and its unit's workload and shape record: std-only Rust packages and inputs that the campaign binary reads at campaign-perf/bench/ alone and that wrap the measurement cell's committed measure command, as the entry of 2026-12-15 under What is committed in docs/DECISIONS.md states."}
+    {"path": "campaign-perf/bench/", "reason": "The benchmark driver of the performance contract campaign-perf, with the contract's correctness check under campaign-perf/bench/check/ and its unit's workload and shape record: std-only Rust packages and inputs that the campaign binary reads at campaign-perf/bench/ alone and that wrap the measurement cell's committed measure command, as the entry of 2026-12-15 under What is committed in docs/DECISIONS.md states."},
+    {"path": "crates/kestrike/benches/end_to_end/", "reason": "The files of the program kestrike-end-to-end, the harness of the end-to-end benchmark of the device kind io2 beside the measuring driver and measure-pair: the adapter that runs the measuring driver over the hosted client, the settings reader, the program's words and run, and their cases with the cases' fixture, behind the root crates/kestrike/src/bin/kestrike-end-to-end.rs, as the entry of 2026-12-22 under What is committed in docs/DECISIONS.md states."}
   ]
 }

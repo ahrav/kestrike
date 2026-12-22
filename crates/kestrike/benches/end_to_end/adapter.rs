@@ -1,0 +1,452 @@
+//! The adapter: the measuring driver's client interface over the hosted client's handle.
+//!
+//! The adapter holds each request the driver's call left with it in a slot, under the request's
+//! first deadline: the clock at the driver's call plus the wait of its kind. It owns no thread.
+//! The driver's thread calls its turn, which takes each open ticket once, without waiting, then
+//! submits again each held request whose time has come, and returns.
+//!
+//! Invariants owned by this module:
+//!
+//! - DECIDED ONCE: every request the adapter admitted is handed to the driver once. A slot's
+//!   request ends at the latest at the turn behind its first deadline: a take at or behind a
+//!   deadline answers with a terminal, and a held request is refused there. So the driver hears
+//!   `Busy` only while every slot holds a request with a deadline, which is room that returns.
+//! - NO REPLAY: a request is submitted again only where it is known unsent: the table refused
+//!   the submit for want of an entry, or the request ended `OwnerUnavailable`, or as a put
+//!   `NotStarted`. A put that ended `Unknown` or `Expired` is handed over as failed and never
+//!   submitted again, and so is every request a submit of which was refused `Stopped`.
+//! - TIMELY HIT: a hit is the bytes of a completion taken ahead of the request's first
+//!   deadline, by a reading of the clock behind the take. A completion taken at or behind that
+//!   deadline is no hit, whatever its own instants read. The adapter keeps no stamp and no
+//!   figure of a request.
+//! - COPIES: a hit costs one copy, from the completion into the driver's decision, beside the
+//!   runtime's own into the entry. A put costs one copy into its slot, at the driver's call,
+//!   which a second submit of a put known unsent needs, and the loan's write at each submit.
+//! - NEVER A STALE COUNT: at a phase's bound the port's six counts are handed over only from a
+//!   snapshot whose read of the port stands at or behind the bound's own reading of the clock,
+//!   and each count is missing otherwise.
+
+use std::collections::BTreeMap;
+use std::mem;
+
+use kestrike::native::hosted::{Outcome, Refusal, Ticket};
+
+use super::client::{Admission, Bound, Client, Counters, Decided, Decision, Poll, Port};
+use super::samples::Phase;
+
+/// The cache version every put carries.
+const VERSION: u64 = 1;
+
+/// The wire statuses of a failed put that the adapter hands over as refused; a failed put with
+/// another status, or with none, is handed over as failed. The list is the adapter's own
+/// reading of the wire's list and no claim of a cause.
+const PUT_REFUSED: std::ops::RangeInclusive<u16> = 3..=10;
+
+/// The header's statement of [`PUT_REFUSED`]: the sum of two to the power of each such status,
+/// which is 2,040.
+pub(crate) const PUT_REFUSED_STATUSES: u64 = (1 << 11) - (1 << 3);
+
+/// The header's statement of the copies of a put's content into the adapter's slot: one, at
+/// the driver's call, beside the loan's write at each submit.
+const PUT_STAGING_COPIES: u64 = 1;
+
+/// What a take of a ticket found, as the handle's take answers.
+pub(crate) enum Taken<D> {
+    Pending,
+    Done(D),
+    Gone,
+}
+
+/// The calls of the hosted client's handle that the adapter makes, each as the handle answers
+/// it: the clock, a get, a loan with its write and its put, a take, and the counters. The
+/// handle and the cases' double implement it. The seam holds no wait, no cancel and no
+/// invalidate.
+pub(crate) trait Hosted {
+    type Loan: Loan;
+    type Done: Done;
+
+    /// The runtime's monotonic clock, in microseconds.
+    fn now_us(&self) -> u64;
+
+    /// The wall clock, in microseconds since the Unix epoch.
+    fn unix_us(&self) -> u64;
+
+    fn get(&self, key: [u8; 32], intended_us: u64, deadline_us: u64) -> Result<Ticket, Refusal>;
+
+    fn lend(&self) -> Result<Self::Loan, Refusal>;
+
+    fn take(&self, ticket: Ticket) -> Taken<Self::Done>;
+
+    /// Whether a peer row of the counters shows an active session, and `None` where the
+    /// counters hold no peer row.
+    fn active(&self) -> Option<bool>;
+
+    fn snapshot(&self) -> Snapshot;
+}
+
+/// One entry's buffer on loan, written through a call that copies.
+pub(crate) trait Loan {
+    /// Copies `bytes` behind what the loan holds, and returns false, with nothing copied,
+    /// where they pass the room left.
+    fn write(&mut self, bytes: &[u8]) -> bool;
+
+    /// Submits the bytes written as the object of `key`: `lengths` are the metadata's and the
+    /// body's.
+    fn put(
+        self,
+        key: [u8; 32],
+        version: u64,
+        lengths: (u32, u32),
+        ttl_ms: u32,
+        intended_us: u64,
+        deadline_us: u64,
+    ) -> Result<Ticket, Refusal>;
+}
+
+/// One request's completion.
+pub(crate) trait Done {
+    fn outcome(&self) -> Outcome;
+
+    /// The owner's wire status, where the completion carries one.
+    fn status(&self) -> Option<u16>;
+
+    /// The index of the endpoint whose reply decided the request.
+    fn endpoint(&self) -> Option<u32>;
+
+    /// The instant at which the client's engine admitted the request.
+    fn admitted_us(&self) -> Option<u64>;
+
+    fn metadata_len(&self) -> u32;
+
+    /// A complete get's bytes, metadata then body.
+    fn bytes(&self) -> &[u8];
+}
+
+/// One read of the handle's counters.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Snapshot {
+    /// The handle's counters, each under its field path. A counter the handle does not have
+    /// is absent.
+    pub(crate) counters: BTreeMap<String, u64>,
+    /// The six counts of the port as its last read left them.
+    pub(crate) port: Port,
+    /// The instant of that read on the runtime's clock, and `None` where no read of the port
+    /// stands: none was made yet, or the port's counts are withdrawn for the runtime's life.
+    pub(crate) port_read_us: Option<u64>,
+    /// The cumulative count of the polling thread's turns.
+    pub(crate) turns: Option<u64>,
+}
+
+/// The adapter's settings, each a value of the settings file.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tuning {
+    /// The most requests the adapter holds at once.
+    pub(crate) slots: usize,
+    /// The wait of a get and of a put, from the driver's call to the request's first deadline.
+    pub(crate) get_wait_us: u64,
+    pub(crate) put_wait_us: u64,
+    /// The life of a put's object.
+    pub(crate) put_ttl_ms: u32,
+    /// The time a request known unsent waits ahead of its next submit.
+    pub(crate) pause_us: u64,
+    /// The longest the adapter waits at a phase's bound for a read of the port that reaches
+    /// the bound.
+    pub(crate) port_wait_us: u64,
+}
+
+#[derive(Clone, Copy)]
+enum State {
+    /// The handle holds the request under this ticket.
+    Open(Ticket),
+    /// The request is known unsent, and is submitted again once the clock reads the instant.
+    Held(u64),
+}
+
+/// One request the adapter holds.
+struct Slot {
+    token: u64,
+    key: [u8; 32],
+    /// A put's content, metadata then body, with the metadata's length; `None` for a get.
+    put: Option<(Vec<u8>, usize)>,
+    /// The request's first deadline, which every submit of it carries.
+    deadline_us: u64,
+    state: State,
+}
+
+/// What a submit or a taken completion leaves of a request: the slot's next state, or the
+/// request's end as the driver hears it, with the owner's index and the instant of the engine's
+/// admission where a completion gave them.
+enum Left {
+    Kept(State),
+    Ended(Decision, Option<u64>, Option<u64>),
+}
+
+/// The counts of the failed puts of one phase, by wire status, `None` for a put with none.
+pub(crate) type Statuses = BTreeMap<Option<u16>, u64>;
+
+/// The measuring driver's client over `H`.
+pub(crate) struct Adapter<H> {
+    hosted: H,
+    tuning: Tuning,
+    members: BTreeMap<String, u64>,
+    slots: Vec<Slot>,
+    /// The requests that ended at the driver's call, for the next turn to hand over.
+    ended: Vec<Decided>,
+    /// Each measured phase the driver named at its begin, in order, with its failed puts.
+    statuses: Vec<(Phase, Statuses)>,
+}
+
+/// Applies `left` to `slot`: keeps the slot in its next state and returns true, or appends the
+/// request's end to `decided` and returns false.
+fn settle(slot: &mut Slot, left: Left, decided: &mut Vec<Decided>) -> bool {
+    match left {
+        Left::Kept(state) => {
+            slot.state = state;
+            true
+        }
+        Left::Ended(decision, owner, engine_us) => {
+            decided.push(Decided {
+                token: slot.token,
+                decision,
+                owner,
+                engine_us,
+            });
+            false
+        }
+    }
+}
+
+impl<H: Hosted> Adapter<H> {
+    /// An adapter over `hosted` that holds no request. `members` are the whole numbers of the
+    /// settings file under their names, which the header states beside the adapter's own two:
+    /// `put_refused_statuses` and `put_staging_copies`.
+    pub(crate) fn new(hosted: H, tuning: Tuning, mut members: BTreeMap<String, u64>) -> Self {
+        members.insert("put_refused_statuses".to_owned(), PUT_REFUSED_STATUSES);
+        members.insert("put_staging_copies".to_owned(), PUT_STAGING_COPIES);
+        Adapter {
+            hosted,
+            tuning,
+            members,
+            slots: Vec::new(),
+            ended: Vec::new(),
+            statuses: Vec::new(),
+        }
+    }
+
+    /// Each measured phase the driver named at its begin, in the run's order, with the count
+    /// of its failed puts under each wire status, counted ahead of the word the adapter gives
+    /// the put. A phase with no entry was not reached, which is no count of zero.
+    pub(crate) fn statuses(&self) -> &[(Phase, Statuses)] {
+        &self.statuses
+    }
+
+    /// Counts a failed put under the phase the driver named last.
+    fn count(&mut self, status: Option<u16>) {
+        if let Some((_, counts)) = self.statuses.last_mut() {
+            *counts.entry(status).or_default() += 1;
+        }
+    }
+
+    /// Submits `slot`'s request under its first deadline, at the clock's reading `now_us`.
+    fn submit(&mut self, slot: &Slot, now_us: u64) -> Left {
+        let submitted = match &slot.put {
+            None => self.hosted.get(slot.key, now_us, slot.deadline_us),
+            Some((content, metadata)) => self.hosted.lend().and_then(|mut loan| {
+                let body = u32::try_from(content.len() - metadata).ok();
+                match u32::try_from(*metadata).ok().zip(body) {
+                    Some(lengths) if loan.write(content) => {
+                        let (ttl_ms, deadline_us) = (self.tuning.put_ttl_ms, slot.deadline_us);
+                        loan.put(slot.key, VERSION, lengths, ttl_ms, now_us, deadline_us)
+                    }
+                    // Bytes past the entry's room are no request the handle takes.
+                    _ => Err(Refusal::Invalid),
+                }
+            }),
+        };
+        match submitted {
+            Ok(ticket) => Left::Kept(State::Open(ticket)),
+            // The table holds no free entry: the request is kept for the next turn's submit.
+            Err(Refusal::Busy) => Left::Kept(State::Held(now_us)),
+            Err(Refusal::Invalid) => Left::Ended(Decision::Failed, None, None),
+            // Admission is closed for good, so no later submit can serve the request.
+            Err(Refusal::Stopped) => {
+                if slot.put.is_some() {
+                    self.count(None);
+                }
+                Left::Ended(Decision::Failed, None, None)
+            }
+        }
+    }
+
+    /// What the completion `done` leaves of `slot`'s request, by the row of its outcome.
+    fn read(&mut self, slot: &Slot, done: &H::Done) -> Left {
+        let (owner, engine_us) = (done.endpoint().map(u64::from), done.admitted_us());
+        let ended = |decision| Left::Ended(decision, owner, engine_us);
+        match (done.outcome(), slot.put.is_some()) {
+            (Outcome::Complete, false) => {
+                // The clock is read behind the take: a completion taken late is no hit.
+                let timely = self.hosted.now_us() < slot.deadline_us;
+                let parts = (done.bytes()).split_at_checked(done.metadata_len() as usize);
+                match parts.filter(|_| timely) {
+                    Some((metadata, body)) => ended(Decision::Hit {
+                        metadata: metadata.to_vec(),
+                        body: body.to_vec(),
+                    }),
+                    None => ended(Decision::Failed),
+                }
+            }
+            (Outcome::Missing, false) => ended(Decision::Miss),
+            (Outcome::Pressure, false) => ended(Decision::Refused),
+            (Outcome::Published, true) => ended(Decision::Published),
+            (Outcome::Failed, true) => {
+                let status = done.status();
+                self.count(status);
+                match status.is_some_and(|status| PUT_REFUSED.contains(&status)) {
+                    true => ended(Decision::Refused),
+                    false => ended(Decision::Failed),
+                }
+            }
+            // Nothing of the request was sent: it keeps its slot inside its first deadline.
+            (Outcome::OwnerUnavailable, _) | (Outcome::NotStarted, true) => {
+                let now_us = self.hosted.now_us();
+                match now_us < slot.deadline_us {
+                    true => Left::Kept(State::Held(now_us.saturating_add(self.tuning.pause_us))),
+                    false => Left::Ended(Decision::Refused, None, None),
+                }
+            }
+            (Outcome::Failed, false)
+            | (Outcome::Unknown | Outcome::Expired | Outcome::Cancelled | Outcome::Stopped, _) => {
+                ended(Decision::Failed)
+            }
+            // An outcome of another operation than the request's.
+            (Outcome::Complete | Outcome::Missing | Outcome::Pressure, true)
+            | (Outcome::Published | Outcome::NotStarted, false)
+            | (Outcome::Acknowledged, _) => ended(Decision::Failed),
+        }
+    }
+
+    /// What a turn leaves of `slot`'s request: an open ticket is taken once, without waiting,
+    /// and a held request is refused at its first deadline or submitted again once its time
+    /// has come.
+    fn turn(&mut self, slot: &Slot) -> Left {
+        match slot.state {
+            State::Open(ticket) => match self.hosted.take(ticket) {
+                Taken::Pending => Left::Kept(State::Open(ticket)),
+                Taken::Done(done) => self.read(slot, &done),
+                // The adapter takes a ticket once to its completion and cancels none.
+                Taken::Gone => Left::Ended(Decision::Failed, None, None),
+            },
+            State::Held(again_us) => match self.hosted.now_us() {
+                now_us if now_us >= slot.deadline_us => Left::Ended(Decision::Refused, None, None),
+                now_us if now_us >= again_us => self.submit(slot, now_us),
+                _ => Left::Kept(State::Held(again_us)),
+            },
+        }
+    }
+
+    /// Whether every slot holds a request, each of which ends by its first deadline.
+    fn full(&self) -> bool {
+        self.slots.len() >= self.tuning.slots
+    }
+
+    /// Takes the driver's call into a slot, with its first deadline `wait_us` behind the clock's
+    /// reading, and submits it. `put` is a put's content with its metadata's length. A request
+    /// that ends at this submit is handed over by the next turn and holds no slot.
+    fn admit(
+        &mut self,
+        token: u64,
+        key: u64,
+        put: Option<(Vec<u8>, usize)>,
+        wait_us: u64,
+    ) -> Admission {
+        let now_us = self.hosted.now_us();
+        // A key is the tape's number in the first eight bytes, least first, then zeros.
+        let mut named = [0; 32];
+        named[..8].copy_from_slice(&key.to_le_bytes());
+        let mut slot = Slot {
+            token,
+            key: named,
+            put,
+            deadline_us: now_us.saturating_add(wait_us),
+            state: State::Held(now_us),
+        };
+        let left = self.submit(&slot, now_us);
+        if settle(&mut slot, left, &mut self.ended) {
+            self.slots.push(slot);
+        }
+        Admission::Admitted
+    }
+}
+
+impl<H: Hosted> Client for Adapter<H> {
+    fn get(&mut self, token: u64, key: u64) -> Admission {
+        match self.full() {
+            true => Admission::Busy,
+            false => self.admit(token, key, None, self.tuning.get_wait_us),
+        }
+    }
+
+    fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
+        if self.full() {
+            return Admission::Busy;
+        }
+        let content = [metadata, body].concat();
+        let put = Some((content, metadata.len()));
+        self.admit(token, key, put, self.tuning.put_wait_us)
+    }
+
+    fn poll(&mut self, decided: &mut Vec<Decided>) {
+        decided.append(&mut self.ended);
+        // Every open ticket is taken ahead of a held request's submit, which can then have the
+        // entry that a taken completion returned.
+        for held in [false, true] {
+            let mut slots = mem::take(&mut self.slots);
+            slots.retain_mut(|slot| {
+                if matches!(slot.state, State::Held(_)) != held {
+                    return true;
+                }
+                let left = self.turn(slot);
+                settle(slot, left, decided)
+            });
+            self.slots = slots;
+        }
+    }
+
+    fn members(&self) -> BTreeMap<String, u64> {
+        self.members.clone()
+    }
+
+    fn now_us(&self) -> u64 {
+        self.hosted.now_us()
+    }
+
+    fn unix_us(&self) -> u64 {
+        self.hosted.unix_us()
+    }
+
+    /// Answers a phase's bound with the handle's counters by name, its runtime's thread as the
+    /// one that turns the poll with the runtime's count of that thread's turns, and the port's
+    /// six counts as NEVER A STALE COUNT holds them: the clock is read, then snapshots are
+    /// taken with no turn between them until one holds a read of the port at or behind that
+    /// reading or `port_wait_us` has passed. A snapshot that holds no read of the port ends the
+    /// wait at once.
+    fn bound(&mut self, phase: Phase, bound: Bound) -> Counters {
+        if bound == Bound::Begin && phase != Phase::ReadBack {
+            self.statuses.push((phase, Statuses::new()));
+        }
+        let at_us = self.hosted.now_us();
+        let stale = |snapshot: &Snapshot| snapshot.port_read_us.is_some_and(|read| read < at_us);
+        let mut snapshot = self.hosted.snapshot();
+        while stale(&snapshot)
+            && self.hosted.now_us().saturating_sub(at_us) < self.tuning.port_wait_us
+        {
+            snapshot = self.hosted.snapshot();
+        }
+        let read = snapshot.port_read_us.is_some() && !stale(&snapshot);
+        Counters {
+            port: if read { snapshot.port } else { Port::default() },
+            handle: snapshot.counters,
+            poll: Poll::Runtime(snapshot.turns),
+        }
+    }
+}

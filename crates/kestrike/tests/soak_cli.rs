@@ -1027,6 +1027,7 @@ mod chaos {
         let scanned = [
             env!("CARGO_BIN_EXE_kestrike-bind"),
             env!("CARGO_BIN_EXE_kestrike-client"),
+            env!("CARGO_BIN_EXE_kestrike-end-to-end"),
             env!("CARGO_BIN_EXE_kestrike-inspect"),
             env!("CARGO_BIN_EXE_kestrike-record"),
             env!("CARGO_BIN_EXE_kestrike-soak"),

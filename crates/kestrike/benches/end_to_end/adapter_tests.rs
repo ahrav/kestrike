@@ -1,0 +1,538 @@
+//! The adapter's cases on the double: what the driver hears of each request, when a request is
+//! submitted again, and what a phase's bound answers. Each case steps the double's clock by
+//! hand.
+
+use std::collections::BTreeMap;
+
+use kestrike::native::hosted::{Outcome, Refusal};
+
+use super::adapter::{Adapter, Snapshot, Tuning};
+use super::client::{Admission, Bound, Client, Decided, Decision, Poll, Port};
+use super::double_tests::{Call, Double, Ending, Step};
+use super::samples::Phase;
+
+/// Two slots, a get's wait of 100 microseconds and a put's of 200, a pause of 20.
+const TUNING: Tuning = Tuning {
+    slots: 2,
+    get_wait_us: 100,
+    put_wait_us: 200,
+    put_ttl_ms: 86_400_000,
+    pause_us: 20,
+    port_wait_us: 50,
+};
+
+/// An adapter of `slots` slots over a double of `entries` entries, each of 64 bytes.
+fn rig(slots: usize, entries: usize) -> (Adapter<Double>, Double) {
+    let double = Double::default();
+    {
+        let mut table = double.0.borrow_mut();
+        (table.entries, table.room) = (entries, 64);
+    }
+    let tuning = Tuning { slots, ..TUNING };
+    (
+        Adapter::new(double.clone(), tuning, BTreeMap::new()),
+        double,
+    )
+}
+
+/// Sets the double's clock.
+fn at(double: &Double, now_us: u64) {
+    double.0.borrow_mut().now_us = now_us;
+}
+
+/// Scripts the next submits of `key`.
+fn script(double: &Double, key: u64, steps: &[Step]) {
+    let steps = steps.iter().copied().collect();
+    double.0.borrow_mut().script.insert(key, steps);
+}
+
+/// What one turn of the adapter hands over.
+fn turn(adapter: &mut Adapter<Double>) -> Vec<Decided> {
+    let mut decided = Vec::new();
+    adapter.poll(&mut decided);
+    decided
+}
+
+/// A request that the adapter decided itself: no owner and no instant of an engine's admission.
+fn own(token: u64, decision: Decision) -> Decided {
+    Decided {
+        token,
+        decision,
+        owner: None,
+        engine_us: None,
+    }
+}
+
+/// The calls of the seam so far that submit a request or ask for a loan.
+fn submits(double: &Double) -> Vec<Call> {
+    let submit = |call: &&Call| matches!(call, Call::Get(_) | Call::Lend | Call::Put(_));
+    double
+        .0
+        .borrow()
+        .calls
+        .iter()
+        .filter(submit)
+        .copied()
+        .collect()
+}
+
+/// DECIDED ONCE, the room: with every slot held the driver hears `Busy`, for a get and for a
+/// put, and the call leaves nothing with the handle; a slot whose request ended is room again.
+/// A request that ends at the driver's call holds no slot. An adapter that counted no slot, or
+/// one that counted a request already ended, answers otherwise.
+#[test]
+fn the_driver_hears_busy_only_while_every_slot_holds_a_request() {
+    let (mut adapter, double) = rig(2, 8);
+    script(&double, 1, &[Step::Pend(Outcome::Expired)]);
+    script(&double, 2, &[Step::Pend(Outcome::Expired)]);
+    assert_eq!(adapter.get(0, 1), Admission::Admitted);
+    assert_eq!(adapter.put(1, 2, b"m", b"body"), Admission::Admitted);
+    let calls = double.0.borrow().calls.len();
+    assert_eq!(adapter.get(2, 3), Admission::Busy);
+    assert_eq!(adapter.put(2, 3, b"m", b"body"), Admission::Busy);
+    assert_eq!(double.0.borrow().calls.len(), calls);
+    assert_eq!(turn(&mut adapter), []);
+    // The get's first deadline is 100: the take there reads its terminal, and the room returns.
+    at(&double, 100);
+    let expired = Decided {
+        token: 0,
+        decision: Decision::Failed,
+        owner: None,
+        engine_us: None,
+    };
+    assert_eq!(turn(&mut adapter), [expired]);
+    for token in 2..5 {
+        script(&double, 9, &[Step::Refuse(Refusal::Invalid)]);
+        assert_eq!(adapter.get(token, 9), Admission::Admitted);
+    }
+    assert_eq!(adapter.get(5, 3), Admission::Admitted);
+    assert_eq!(adapter.get(6, 4), Admission::Busy);
+}
+
+/// A call that the handle refuses as `Invalid`, and a put whose bytes pass the entry's room, is
+/// admitted and handed over as failed at the next turn, once, with no owner: it gets an error
+/// row and no wait for a deadline, and nothing of it is submitted again. An adapter that
+/// answered `Busy`, kept the request for another submit or put bytes it had not written fails.
+#[test]
+fn a_call_the_handle_refuses_as_invalid_is_admitted_and_handed_over_as_failed_once() {
+    let (mut adapter, double) = rig(4, 8);
+    script(&double, 1, &[Step::Refuse(Refusal::Invalid)]);
+    script(&double, 2, &[Step::Refuse(Refusal::Invalid)]);
+    assert_eq!(adapter.get(0, 1), Admission::Admitted);
+    assert_eq!(adapter.put(1, 2, b"m", b"body"), Admission::Admitted);
+    // 65 bytes pass an entry's 64: the loan's write refuses them, and no put is called.
+    assert_eq!(adapter.put(2, 3, &[7; 5], &[7; 60]), Admission::Admitted);
+    let failed = [0, 1, 2].map(|token| own(token, Decision::Failed));
+    assert_eq!(turn(&mut adapter), failed);
+    at(&double, 1_000);
+    assert_eq!(turn(&mut adapter), []);
+    let calls = [Call::Get(1), Call::Lend, Call::Put(2), Call::Lend];
+    assert_eq!(double.0.borrow().calls, calls);
+    assert!(double.0.borrow().requests.is_empty());
+}
+
+/// A submit that finds no free entry in the table is kept and submitted again at each turn
+/// under its first deadline, the clock at the driver's call plus the wait of its kind, and a
+/// request the table never takes is refused at that deadline. An adapter that failed the
+/// request at the refusal, or that gave a later submit a deadline of its own, fails.
+#[test]
+fn a_submit_that_finds_the_table_full_is_kept_under_its_first_deadline() {
+    let (mut adapter, double) = rig(2, 0);
+    assert_eq!(adapter.get(0, 7), Admission::Admitted);
+    assert_eq!(adapter.put(1, 8, b"me", b"body"), Admission::Admitted);
+    at(&double, 30);
+    assert_eq!(turn(&mut adapter), []);
+    let again = [Call::Get(7), Call::Lend, Call::Get(7), Call::Lend];
+    assert_eq!(submits(&double), again);
+    double.0.borrow_mut().entries = 2;
+    at(&double, 60);
+    assert_eq!(turn(&mut adapter), []);
+    let deadlines = |double: &Double| -> Vec<u64> {
+        let table = double.0.borrow();
+        table
+            .requests
+            .iter()
+            .map(|request| request.deadline_us)
+            .collect()
+    };
+    assert_eq!(deadlines(&double), [100, 200]);
+    at(&double, 70);
+    let ended = |token, decision| Decided {
+        token,
+        decision,
+        owner: Some(0),
+        engine_us: Some(70),
+    };
+    let ends = [ended(0, Decision::Miss), ended(1, Decision::Published)];
+    assert_eq!(turn(&mut adapter), ends);
+
+    let (mut adapter, double) = rig(2, 0);
+    assert_eq!(adapter.get(0, 7), Admission::Admitted);
+    at(&double, 99);
+    assert_eq!(turn(&mut adapter), []);
+    at(&double, 100);
+    assert_eq!(turn(&mut adapter), [own(0, Decision::Refused)]);
+    at(&double, 500);
+    assert_eq!(turn(&mut adapter), []);
+    assert_eq!(submits(&double), [Call::Get(7), Call::Get(7)]);
+}
+
+/// NO REPLAY, the one case of a second submit: a request that ended `OwnerUnavailable`, or a
+/// put that ended `NotStarted`, keeps its slot, is submitted again once its pause of 20 has
+/// passed, with the put's bytes written again from the slot, and is refused at its first
+/// deadline. An adapter that failed it at once, submitted it again at every turn or let it
+/// run past its deadline fails.
+#[test]
+fn a_request_known_unsent_waits_its_pause_and_is_refused_at_its_first_deadline() {
+    let (mut adapter, double) = rig(2, 8);
+    let unsent = |outcome| Step::End((outcome, None, None, None));
+    script(&double, 1, &[unsent(Outcome::OwnerUnavailable); 4]);
+    script(&double, 2, &[unsent(Outcome::NotStarted); 4]);
+    assert_eq!(adapter.get(0, 1), Admission::Admitted);
+    assert_eq!(adapter.put(1, 2, b"me", b"body"), Admission::Admitted);
+    let first = [Call::Get(1), Call::Lend, Call::Put(2)];
+    // The turn at 10 reads both as unsent, and neither is submitted ahead of 30.
+    for now_us in [10, 29] {
+        at(&double, now_us);
+        assert_eq!(turn(&mut adapter), []);
+        assert_eq!(submits(&double), first);
+    }
+    at(&double, 30);
+    assert_eq!(turn(&mut adapter), []);
+    let second = [first, first].concat();
+    assert_eq!(submits(&double), second);
+    let written = |double: &Double| -> Vec<(Vec<u8>, (u32, u32))> {
+        let puts = double.0.borrow();
+        let puts = puts
+            .requests
+            .iter()
+            .filter_map(|request| request.put.clone());
+        puts.map(|(bytes, lengths, ..)| (bytes, lengths)).collect()
+    };
+    assert_eq!(written(&double), vec![(b"mebody".to_vec(), (2, 4)); 2]);
+    // The turn at 31 reads both as unsent again. At 100 the get stands at its first deadline
+    // and the put, whose deadline is 200, is submitted a third time.
+    at(&double, 31);
+    assert_eq!(turn(&mut adapter), []);
+    at(&double, 100);
+    assert_eq!(turn(&mut adapter), [own(0, Decision::Refused)]);
+    assert_eq!(
+        submits(&double),
+        [&second[..], &[Call::Lend, Call::Put(2)][..]].concat()
+    );
+    at(&double, 200);
+    assert_eq!(turn(&mut adapter), [own(1, Decision::Refused)]);
+    at(&double, 900);
+    assert_eq!(turn(&mut adapter), []);
+    assert_eq!(submits(&double).len(), 8);
+}
+
+/// The mapping's rows that end a request at its completion, each handed over once with the
+/// completion's endpoint as the owner and its instant of the engine's admission, and none
+/// submitted again: NO REPLAY for a put that ended `Unknown` or `Expired` among them. A failed
+/// put is the next case's. An adapter that sent an `Unknown` or an `Expired` put again, or
+/// that handed a get's failure over as a miss, fails its row.
+#[test]
+fn each_outcome_ends_its_request_as_its_row_states_and_is_never_submitted_again() {
+    use Decision::{Failed, Miss, Published, Refused};
+    let rows: [(bool, Outcome, Option<u16>, Decision); 19] = [
+        (false, Outcome::Missing, None, Miss),
+        (false, Outcome::Pressure, Some(7), Refused),
+        (false, Outcome::Failed, Some(19), Failed),
+        (false, Outcome::Expired, None, Failed),
+        (false, Outcome::Cancelled, None, Failed),
+        (false, Outcome::Stopped, None, Failed),
+        (false, Outcome::Unknown, None, Failed),
+        (false, Outcome::Published, None, Failed),
+        (false, Outcome::NotStarted, None, Failed),
+        (false, Outcome::Acknowledged, None, Failed),
+        (true, Outcome::Published, None, Published),
+        (true, Outcome::Unknown, None, Failed),
+        (true, Outcome::Expired, None, Failed),
+        (true, Outcome::Cancelled, None, Failed),
+        (true, Outcome::Stopped, None, Failed),
+        (true, Outcome::Complete, None, Failed),
+        (true, Outcome::Missing, None, Failed),
+        (true, Outcome::Pressure, Some(7), Failed),
+        (true, Outcome::Acknowledged, None, Failed),
+    ];
+    let (mut adapter, double) = rig(rows.len(), 64);
+    for (key, (put, outcome, status, _)) in (0..).zip(&rows) {
+        let ending: Ending = (*outcome, *status, Some(3), Some(5));
+        script(&double, key, &[Step::End(ending)]);
+        let admitted = match put {
+            true => adapter.put(key, key, b"m", b"body"),
+            false => adapter.get(key, key),
+        };
+        assert_eq!(admitted, Admission::Admitted);
+    }
+    let submitted = submits(&double);
+    at(&double, 50);
+    let ends = (0..).zip(&rows).map(|(token, (.., decision))| Decided {
+        token,
+        decision: decision.clone(),
+        owner: Some(3),
+        engine_us: Some(5),
+    });
+    assert_eq!(turn(&mut adapter), ends.collect::<Vec<Decided>>());
+    for now_us in [60, 100, 200, 10_000] {
+        at(&double, now_us);
+        assert_eq!(turn(&mut adapter), []);
+    }
+    assert_eq!(submits(&double), submitted);
+
+    // A put that stays with the handle past its deadline reads `Expired` at the take there.
+    let (mut adapter, double) = rig(2, 8);
+    script(&double, 4, &[Step::Pend(Outcome::Expired)]);
+    assert_eq!(adapter.put(0, 4, b"m", b"body"), Admission::Admitted);
+    at(&double, 200);
+    assert_eq!(turn(&mut adapter), [own(0, Failed)]);
+    at(&double, 10_000);
+    assert_eq!(turn(&mut adapter), []);
+    assert_eq!(submits(&double), [Call::Lend, Call::Put(4)]);
+}
+
+/// A submit refused `Stopped` finds admission closed for good: the call is admitted and
+/// handed over as failed once, a held request ends so at the submit that reads it, ahead of
+/// its deadline, and a put that ends so counts under its phase as a put with no status. An
+/// adapter that kept such a request for a later submit, or left it to its deadline, fails.
+#[test]
+fn a_submit_refused_stopped_fails_once_and_counts_a_put_with_no_status() {
+    let (mut adapter, double) = rig(4, 0);
+    let _ = adapter.bound(Phase::Load, Bound::Begin);
+    assert_eq!(adapter.get(0, 1), Admission::Admitted);
+    assert_eq!(adapter.put(1, 2, b"m", b"body"), Admission::Admitted);
+    double.0.borrow_mut().stopped = true;
+    assert_eq!(adapter.get(2, 3), Admission::Admitted);
+    assert_eq!(adapter.put(3, 4, b"m", b"body"), Admission::Admitted);
+    // The two calls behind the stop end at the call, and the two held ones at the turn at 10,
+    // far ahead of their deadlines of 100 and 200.
+    at(&double, 10);
+    let failed = [2, 3, 0, 1].map(|token| own(token, Decision::Failed));
+    assert_eq!(turn(&mut adapter), failed);
+    at(&double, 300);
+    assert_eq!(turn(&mut adapter), []);
+    let stopped = [(Phase::Load, BTreeMap::from([(None, 2)]))];
+    assert_eq!(adapter.statuses(), stopped);
+    let calls = [
+        Call::Get(1),
+        Call::Lend,
+        Call::Get(3),
+        Call::Lend,
+        Call::Get(1),
+        Call::Lend,
+    ];
+    assert_eq!(submits(&double), calls);
+}
+
+/// A failed put takes its word from its wire status: refused with a status from 3 to 10,
+/// failed with every other status and with none. Each is counted first, under the measured
+/// phase whose begin the driver named last; the read-back opens no phase, so it takes no
+/// entry, and a phase the driver never named has none, which is no count of zero. The header
+/// states the list of the refused statuses as 2,040, which is 8 + 16 + 32 + 64 + 128 + 256 +
+/// 512 + 1,024. An adapter that counted the word in the status's place, or all phases
+/// together, fails.
+#[test]
+fn a_failed_put_takes_its_status_s_word_and_is_counted_under_its_phase() {
+    use Decision::{Failed, Refused};
+    let (mut adapter, double) = rig(8, 16);
+    let words = [
+        (Some(2), Failed),
+        (Some(3), Refused),
+        (Some(5), Refused),
+        (Some(10), Refused),
+        (Some(11), Failed),
+        (Some(26), Failed),
+        (None, Failed),
+        (Some(3), Refused),
+    ];
+    let mut tokens = 0..;
+    let mut puts = |adapter: &mut Adapter<Double>, statuses: &[(Option<u16>, Decision)]| {
+        let mut ends = Vec::new();
+        for ((status, decision), token) in statuses.iter().zip(&mut tokens) {
+            let ending: Ending = (Outcome::Failed, *status, Some(0), Some(1));
+            script(&double, token, &[Step::End(ending)]);
+            assert_eq!(
+                adapter.put(token, token, b"m", b"body"),
+                Admission::Admitted
+            );
+            ends.push(decision.clone());
+        }
+        let decided = turn(adapter).into_iter().map(|one| one.decision);
+        assert_eq!(decided.collect::<Vec<Decision>>(), ends);
+    };
+    let _ = adapter.bound(Phase::Load, Bound::Begin);
+    puts(&mut adapter, &words[..3]);
+    let _ = adapter.bound(Phase::Load, Bound::End);
+    let _ = adapter.bound(Phase::Steady, Bound::Begin);
+    puts(&mut adapter, &words[3..]);
+    let _ = adapter.bound(Phase::Steady, Bound::End);
+    let _ = adapter.bound(Phase::ReadBack, Bound::Begin);
+    let _ = adapter.bound(Phase::ReadBack, Bound::End);
+    let counted = [
+        (
+            Phase::Load,
+            BTreeMap::from([(Some(2), 1), (Some(3), 1), (Some(5), 1)]),
+        ),
+        (
+            Phase::Steady,
+            BTreeMap::from([
+                (None, 1),
+                (Some(3), 1),
+                (Some(10), 1),
+                (Some(11), 1),
+                (Some(26), 1),
+            ]),
+        ),
+    ];
+    assert_eq!(adapter.statuses(), counted);
+    assert_eq!(adapter.members().get("put_refused_statuses"), Some(&2_040));
+}
+
+/// TIMELY HIT: a complete get is a hit of its exact bytes, cut at the metadata's length, only
+/// where the clock behind its take reads ahead of its first deadline of 100; taken at that
+/// deadline it is failed, whatever its own instants read. A complete get with no byte is a hit
+/// of an empty object. An adapter that judged a completion by its stamps fails.
+#[test]
+fn a_completion_taken_at_or_behind_its_first_deadline_is_no_hit() {
+    let complete = Step::End((Outcome::Complete, None, Some(1), Some(4)));
+    let taken_at = |now_us: u64, object: &[u8]| {
+        let (mut adapter, double) = rig(2, 8);
+        if !object.is_empty() {
+            double.0.borrow_mut().store.insert(6, (object.to_vec(), 2));
+        }
+        script(&double, 6, &[complete]);
+        assert_eq!(adapter.get(0, 6), Admission::Admitted);
+        at(&double, now_us);
+        let mut decided = turn(&mut adapter);
+        assert_eq!(decided.len(), 1);
+        decided.remove(0)
+    };
+    let ended = |decision| Decided {
+        token: 0,
+        decision,
+        owner: Some(1),
+        engine_us: Some(4),
+    };
+    let hit = Decision::Hit {
+        metadata: b"me".to_vec(),
+        body: b"body".to_vec(),
+    };
+    assert_eq!(taken_at(99, b"mebody"), ended(hit));
+    assert_eq!(taken_at(100, b"mebody"), ended(Decision::Failed));
+    assert_eq!(taken_at(4_000, b"mebody"), ended(Decision::Failed));
+    let empty = Decision::Hit {
+        metadata: Vec::new(),
+        body: Vec::new(),
+    };
+    assert_eq!(taken_at(99, b""), ended(empty));
+}
+
+/// A request names its key as the tape's number in the first eight bytes, least first, then
+/// zeros, which the double's reading of a key holds; a put carries version 1, the stated life
+/// and its two lengths; and one turn takes each open ticket once, ahead of the submit of a
+/// held request. An adapter that took a ticket twice a turn, or submitted ahead of its takes,
+/// fails the order.
+#[test]
+fn one_turn_takes_each_open_ticket_once_and_then_submits_the_held() {
+    let (mut adapter, double) = rig(4, 2);
+    script(
+        &double,
+        0x0807_0605_0403_0201,
+        &[Step::Pend(Outcome::Expired)],
+    );
+    assert_eq!(adapter.get(0, 0x0807_0605_0403_0201), Admission::Admitted);
+    assert_eq!(adapter.put(1, 2, b"me", b"body"), Admission::Admitted);
+    // The table's two entries are held, so the third request waits in its slot.
+    assert_eq!(adapter.get(2, 3), Admission::Admitted);
+    let before = double.0.borrow().calls.len();
+    at(&double, 10);
+    let published = Decided {
+        token: 1,
+        decision: Decision::Published,
+        owner: Some(0),
+        engine_us: Some(10),
+    };
+    assert_eq!(turn(&mut adapter), [published]);
+    let calls = double.0.borrow().calls[before..].to_vec();
+    assert_eq!(calls, [Call::Take(0), Call::Take(1), Call::Get(3)]);
+    let table = double.0.borrow();
+    // The number 0x0807060504030201 is the bytes 1 to 8 in that order, least first.
+    let named: [u8; 32] = std::array::from_fn(|at| if at < 8 { at as u8 + 1 } else { 0 });
+    assert_eq!(table.requests[0].name, named);
+    let put = table.requests[1]
+        .put
+        .as_ref()
+        .expect("the second request is the put");
+    assert_eq!(put, &(b"mebody".to_vec(), (2, 4), 1, 86_400_000));
+    assert_eq!(table.requests[2].deadline_us, 100);
+}
+
+/// NEVER A STALE COUNT: at a bound the port's six counts are handed over only from a snapshot
+/// whose read of the port stands at or behind the bound's own reading of the clock. The
+/// double's clock steps 10 at each reading and the wait is 50. A read that reaches the bound
+/// at the third snapshot gives that snapshot's counts; reads that never reach it give six
+/// missing counts once the wait has passed; and a snapshot with no read of the port gives
+/// them at once, with one snapshot taken. An adapter that handed over the last counts it saw
+/// fails the second row, and one that waited without a read fails the third.
+#[test]
+fn the_port_s_counts_are_handed_over_only_from_a_read_that_reached_the_bound() {
+    let counts = |count: u64| Port {
+        bw_in_allowance_exceeded: Some(count),
+        rx_missed_frames: Some(0),
+        ..Port::default()
+    };
+    let read = |count: u64, read_us: Option<u64>| Snapshot {
+        port: counts(count),
+        port_read_us: read_us,
+        ..Snapshot::default()
+    };
+    let bound = |snapshots: &[Snapshot]| {
+        let (mut adapter, double) = rig(2, 8);
+        {
+            let mut table = double.0.borrow_mut();
+            (table.now_us, table.tick_us) = (1_000, 10);
+            table.snapshots = snapshots.iter().cloned().collect();
+        }
+        let answered = adapter.bound(Phase::Steady, Bound::End);
+        let taken = |call: &&Call| **call == Call::Snapshot;
+        let taken = double.0.borrow().calls.iter().filter(taken).count();
+        (answered.port, taken)
+    };
+    // The bound reads the clock as 1,010.
+    let reached = [
+        read(1, Some(900)),
+        read(2, Some(1_009)),
+        read(3, Some(1_010)),
+    ];
+    assert_eq!(bound(&reached), (counts(3), 3));
+    assert_eq!(bound(&[read(1, Some(900))]).0, Port::default());
+    assert_eq!(bound(&[read(1, None)]), (Port::default(), 1));
+}
+
+/// At a bound the adapter states the handle's counters under the names the snapshot gives
+/// them, and its runtime's thread as the one that turns the poll, with the runtime's count of
+/// that thread's turns or none: never the driver's thread, whose count of its own calls would
+/// say nothing of the runtime's.
+#[test]
+fn a_bound_states_the_handle_s_counters_and_the_runtime_s_thread() {
+    let (mut adapter, double) = rig(2, 8);
+    let counters = BTreeMap::from([("fetch.get_retries".to_owned(), 4), ("busy".to_owned(), 0)]);
+    let snapshot = Snapshot {
+        counters: counters.clone(),
+        turns: Some(77),
+        ..Snapshot::default()
+    };
+    double.0.borrow_mut().snapshots = [snapshot].into();
+    let answered = adapter.bound(Phase::Load, Bound::Begin);
+    assert_eq!(
+        (answered.handle, answered.poll),
+        (counters, Poll::Runtime(Some(77)))
+    );
+    double.0.borrow_mut().snapshots = [Snapshot::default()].into();
+    let answered = adapter.bound(Phase::Load, Bound::End);
+    assert_eq!(
+        (answered.handle, answered.poll),
+        (BTreeMap::new(), Poll::Runtime(None))
+    );
+}

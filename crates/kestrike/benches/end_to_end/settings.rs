@@ -1,0 +1,244 @@
+//! The settings file of a run: one line for each setting, a name, a space and its value, with no
+//! default. It states the three paths of the run, every value of the hosted client's
+//! configuration under the path of its field, the adapter's settings, and the owner's
+//! composition as the run's order states it, which the program reads for the header alone.
+//!
+//! Invariant owned by this module:
+//!
+//! - STATED SETTINGS: every whole number the file holds is a member of the samples header under
+//!   its name, and the file holds each name of this reader once and no other, so no judged
+//!   reading rests on a setting its file does not state. A name that is missing, a name the
+//!   reader does not know and a name that stands twice are each refused.
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use kestrike::native::DmaPolicy;
+use kestrike::native::hosted::{Config, Dataplane, PrincipalKey, Slot};
+use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
+use kestrike::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
+
+use super::adapter::Tuning;
+
+/// The arena's pools that a hosted client reads, by the names the settings file gives them.
+const POOLS: [(&str, PoolKind); 3] = [
+    ("packet_receive", PoolKind::PacketReceive),
+    ("packet_header", PoolKind::PacketHeader),
+    ("read_response", PoolKind::ReadResponse),
+];
+
+/// The owner's composition as the run's order states it: its request slots, its share for one
+/// peer, its two caps, its read size and its read buffer. The program starts no owner and
+/// reads these for the header alone.
+const OWNER: [&str; 6] = [
+    "owner.request_slots",
+    "owner.peer_share",
+    "owner.metadata_cap",
+    "owner.body_cap",
+    "owner.read_bytes",
+    "owner.read_buffer_bytes",
+];
+
+/// What a run reads of its settings file.
+pub(crate) struct Settings {
+    pub(crate) plan: PathBuf,
+    pub(crate) tape: PathBuf,
+    pub(crate) samples: PathBuf,
+    pub(crate) tuning: Tuning,
+    /// The longest the program waits for the first active session, in microseconds.
+    pub(crate) start_wait_us: u64,
+    pub(crate) config: Config,
+    /// Every whole number of the file under its name.
+    pub(crate) members: BTreeMap<String, u64>,
+}
+
+/// The lines of a settings file that no read has taken yet, by name, and the whole numbers
+/// read so far.
+struct Lines<'t> {
+    values: BTreeMap<&'t str, &'t str>,
+    members: BTreeMap<String, u64>,
+}
+
+impl<'t> Lines<'t> {
+    /// Takes the value of `name`.
+    fn text(&mut self, name: &str) -> Result<&'t str, String> {
+        let value = self.values.remove(name);
+        value.ok_or_else(|| format!("the settings file names no {name}"))
+    }
+
+    /// Takes the value of `name` as a whole number in its own digits, at the width of `T`, and
+    /// keeps it as a member.
+    fn number<T: TryFrom<u64>>(&mut self, name: &str) -> Result<T, String> {
+        let text = self.text(name)?;
+        let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        let whole = digits.then(|| text.parse::<u64>().ok()).flatten();
+        let whole = whole.ok_or_else(|| format!("{name} holds {text:?}, no whole number"))?;
+        self.members.insert(name.to_owned(), whole);
+        T::try_from(whole).map_err(|_| format!("{name} holds {whole}, outside its width"))
+    }
+
+    /// Takes the value of `name` as `read` gives it.
+    fn read<T>(&mut self, name: &str, read: impl Fn(&str) -> Option<T>) -> Result<T, String> {
+        let text = self.text(name)?;
+        read(text).ok_or_else(|| format!("{name} does not take {text:?}"))
+    }
+}
+
+/// A credential as 64 lowercase hexadecimal digits.
+fn key(text: &str) -> Option<PrincipalKey> {
+    let digit = |byte: u8| {
+        char::from(byte)
+            .to_digit(16)
+            .filter(|_| !byte.is_ascii_uppercase())
+    };
+    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+    let mut bytes = [0; 32];
+    if pairs.len() != bytes.len() || !rest.is_empty() {
+        return None;
+    }
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        *byte = u8::try_from(digit(*high)? * 16 + digit(*low)?).ok()?;
+    }
+    Some(PrincipalKey::from_bytes(bytes))
+}
+
+/// A peer as `<IPv4>:<port>`.
+fn peer(text: &str) -> Option<(Ipv4Addr, u16)> {
+    let (address, port) = text.split_once(':')?;
+    Some((address.parse().ok()?, port.parse().ok()?))
+}
+
+/// A set of memory nodes as their numbers with a comma between two.
+fn nodes(text: &str) -> Option<NodeMask> {
+    let nodes: Option<Vec<usize>> = text.split(',').map(|node| node.parse().ok()).collect();
+    NodeMask::from_nodes(&nodes?)
+}
+
+impl Settings {
+    /// Reads the text of a settings file.
+    ///
+    /// # Errors
+    ///
+    /// A sentence that names the first line that is no name, a space and a value, a name that
+    /// stands twice, the first name of this reader's order that the file lacks or whose value
+    /// is out of its form, or a name the reader does not know.
+    pub(crate) fn read(text: &str) -> Result<Settings, String> {
+        let mut values = BTreeMap::new();
+        for line in text.lines() {
+            let pair = line.split_once(' ');
+            let (name, value) = pair.ok_or_else(|| format!("the line {line:?} holds no value"))?;
+            if values.insert(name, value).is_some() {
+                return Err(format!("{name} stands twice"));
+            }
+        }
+        let members = BTreeMap::new();
+        let mut lines = Lines { values, members };
+        let (plan, tape, samples) = (
+            PathBuf::from(lines.text("plan")?),
+            PathBuf::from(lines.text("tape")?),
+            PathBuf::from(lines.text("samples")?),
+        );
+        let tuning = Tuning {
+            slots: lines.number("adapter_slots")?,
+            get_wait_us: lines.number("get_wait_us")?,
+            put_wait_us: lines.number("put_wait_us")?,
+            put_ttl_ms: lines.number("put_ttl_ms")?,
+            pause_us: lines.number("pause_us")?,
+            port_wait_us: lines.number("port_wait_us")?,
+        };
+        let start_wait_us = lines.number("start_wait_us")?;
+        let mut pools = Vec::new();
+        for (name, kind) in POOLS {
+            pools.push(PoolSpec {
+                kind,
+                count: lines.number(&format!("dataplane.pools.{name}.count"))?,
+                buffer_len: lines.number(&format!("dataplane.pools.{name}.bytes"))?,
+            });
+        }
+        let page: usize = lines.number("dataplane.page_bytes")?;
+        let sizes = [HugepageSize::TwoMiB, HugepageSize::OneGiB];
+        let page = sizes.into_iter().find(|size| size.bytes() == page);
+        let iommu: u8 = lines.number("dataplane.dma.allow_no_iommu")?;
+        let dataplane = Dataplane {
+            pools,
+            page: page.ok_or("dataplane.page_bytes is no hugepage size")?,
+            nodes: lines.read("dataplane.nodes", nodes)?,
+            reserve: lines.number("dataplane.reserve")?,
+            descriptors: lines.number("dataplane.descriptors")?,
+            batch: lines.number("dataplane.batch")?,
+            port: lines.number("dataplane.port")?,
+            hugepage_dir: PathBuf::from(lines.text("dataplane.hugepage_dir")?),
+            dma: DmaPolicy {
+                allow_no_iommu: match iommu {
+                    0 => false,
+                    1 => true,
+                    _ => return Err("dataplane.dma.allow_no_iommu is neither 0 nor 1".to_owned()),
+                },
+            },
+            recovery: Duration::from_millis(lines.number("dataplane.recovery_ms")?),
+            teardown: Duration::from_millis(lines.number("dataplane.teardown_ms")?),
+            peers: vec![lines.read("dataplane.peers", peer)?],
+            engine_bytes: lines.number("dataplane.engine_bytes")?,
+        };
+        let principal = lines.number("principal")?;
+        let client = ClientConfig {
+            endpoint: lines.number("clients.endpoint")?,
+            principal,
+            caps: Caps {
+                slots: lines.number("clients.caps.slots")?,
+                window: lines.number("clients.caps.window")?,
+            },
+            fetch: FetchConfig {
+                retry_us: lines.number("clients.fetch.retry_us")?,
+                attempts: lines.number("clients.fetch.attempts")?,
+                window: lines.number("clients.fetch.window")?,
+                boxes: lines.number("clients.fetch.boxes")?,
+            },
+            upload: UploadConfig {
+                retry_us: lines.number("clients.upload.retry_us")?,
+                attempts: lines.number("clients.upload.attempts")?,
+            },
+            bootstrap_retry_us: lines.number("clients.bootstrap_retry_us")?,
+            bootstrap_attempts: lines.number("clients.bootstrap_attempts")?,
+            batch: lines.number("clients.batch")?,
+        };
+        // The runtime serves one owner endpoint: one peer, one client, and one slot that holds
+        // endpoint 0 alone, whose shard the file declares.
+        let slot = Slot {
+            shard: lines.number("slots.shard")?,
+            endpoints: vec![0],
+        };
+        let config = Config {
+            dataplane,
+            mappings: PathBuf::from(lines.text("mappings")?),
+            principal,
+            key: lines.read("key", key)?,
+            key_epoch: lines.number("key_epoch")?,
+            clients: vec![client],
+            slots: vec![slot],
+            entries: lines.number("entries")?,
+            metadata_cap: lines.number("metadata_cap")?,
+            body_cap: lines.number("body_cap")?,
+            idle_sleep_us: lines.number("idle_sleep_us")?,
+            backoff_ceiling_us: lines.number("backoff_ceiling_us")?,
+            silence_floor_us: lines.number("silence_floor_us")?,
+        };
+        for name in OWNER {
+            lines.number::<u64>(name)?;
+        }
+        match lines.values.keys().next() {
+            Some(name) => Err(format!("{name} is no setting")),
+            None => Ok(Settings {
+                plan,
+                tape,
+                samples,
+                tuning,
+                start_wait_us,
+                config,
+                members: lines.members,
+            }),
+        }
+    }
+}

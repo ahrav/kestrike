@@ -1,0 +1,264 @@
+//! The settings reader's cases: each value reaches its field and each whole number the members,
+//! and a file that lacks a name, holds another or holds a value out of its form is refused.
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::path::Path;
+
+use kestrike::storage::{HugepageSize, NodeMask, PoolKind};
+
+use super::settings::Settings;
+
+/// The lines of a settings file, each number another than every other's, so that two values
+/// read in each other's place show.
+pub(super) const LINES: [(&str, &str); 57] = [
+    ("plan", "/run/plan"),
+    ("tape", "/run/tape"),
+    ("samples", "/run/samples"),
+    ("adapter_slots", "4"),
+    ("get_wait_us", "1000001"),
+    ("put_wait_us", "1000002"),
+    ("put_ttl_ms", "86400000"),
+    ("pause_us", "1003"),
+    ("port_wait_us", "1004"),
+    ("start_wait_us", "1005"),
+    ("dataplane.pools.packet_receive.count", "1024"),
+    ("dataplane.pools.packet_receive.bytes", "16384"),
+    ("dataplane.pools.packet_header.count", "508"),
+    ("dataplane.pools.packet_header.bytes", "4096"),
+    ("dataplane.pools.read_response.count", "2"),
+    ("dataplane.pools.read_response.bytes", "8192"),
+    ("dataplane.page_bytes", "2097152"),
+    ("dataplane.dma.allow_no_iommu", "1"),
+    ("dataplane.nodes", "0,3"),
+    ("dataplane.reserve", "64"),
+    ("dataplane.descriptors", "1025"),
+    ("dataplane.batch", "32"),
+    ("dataplane.port", "9000"),
+    ("dataplane.hugepage_dir", "/dev/hugepages"),
+    ("dataplane.recovery_ms", "1006"),
+    ("dataplane.teardown_ms", "5007"),
+    ("dataplane.peers", "10.0.0.2:9001"),
+    ("dataplane.engine_bytes", "1073741824"),
+    ("principal", "7"),
+    ("clients.endpoint", "8"),
+    ("clients.caps.slots", "65"),
+    ("clients.caps.window", "66"),
+    ("clients.fetch.retry_us", "3000"),
+    ("clients.fetch.attempts", "30"),
+    ("clients.fetch.window", "67"),
+    ("clients.fetch.boxes", "4097"),
+    ("clients.upload.retry_us", "3001"),
+    ("clients.upload.attempts", "31"),
+    ("clients.bootstrap_retry_us", "100000"),
+    ("clients.bootstrap_attempts", "5"),
+    ("clients.batch", "33"),
+    ("slots.shard", "9"),
+    ("mappings", "/var/lib/kestrike/bind/mappings"),
+    (
+        "key",
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    ),
+    ("key_epoch", "10"),
+    ("entries", "68"),
+    ("metadata_cap", "1026"),
+    ("body_cap", "4194304"),
+    ("idle_sleep_us", "0"),
+    ("backoff_ceiling_us", "1000008"),
+    ("silence_floor_us", "100009"),
+    ("owner.request_slots", "69"),
+    ("owner.peer_share", "70"),
+    ("owner.metadata_cap", "1027"),
+    ("owner.body_cap", "4194305"),
+    ("owner.read_bytes", "262144"),
+    ("owner.read_buffer_bytes", "262145"),
+];
+
+/// The text of a settings file of `lines`.
+pub(super) fn text(lines: &[(&str, &str)]) -> String {
+    let lines = lines
+        .iter()
+        .map(|(name, value)| format!("{name} {value}\n"));
+    lines.collect()
+}
+
+/// STATED SETTINGS: each value of the file reaches the field its name states, and the members
+/// are the file's whole numbers, each under its name: every line of [`LINES`] whose value is
+/// digits alone, which leaves out the five paths, the nodes, the peer and the key. A reader
+/// that read two numbers in each other's place, or that kept a number out of the members,
+/// fails.
+#[test]
+fn the_reader_gives_each_value_its_field_and_each_whole_number_its_member() {
+    let settings = Settings::read(&text(&LINES)).expect("the lines are a settings file");
+    let paths = [&settings.plan, &settings.tape, &settings.samples];
+    let named = ["/run/plan", "/run/tape", "/run/samples"];
+    assert_eq!(paths.map(|path| path.as_path()), named.map(Path::new));
+    let tuning = settings.tuning;
+    let waits = (tuning.get_wait_us, tuning.put_wait_us, tuning.pause_us);
+    assert_eq!((tuning.slots, waits), (4, (1_000_001, 1_000_002, 1_003)));
+    let stated = (
+        tuning.put_ttl_ms,
+        tuning.port_wait_us,
+        settings.start_wait_us,
+    );
+    assert_eq!(stated, (86_400_000, 1_004, 1_005));
+    let (config, plane) = (&settings.config, &settings.config.dataplane);
+    let pools = plane.pools.iter();
+    let pools: Vec<_> = pools
+        .map(|pool| (pool.kind, pool.count, pool.buffer_len))
+        .collect();
+    let kinds = [
+        (PoolKind::PacketReceive, 1_024, 16_384),
+        (PoolKind::PacketHeader, 508, 4_096),
+        (PoolKind::ReadResponse, 2, 8_192),
+    ];
+    assert_eq!(pools, kinds);
+    assert_eq!(plane.page, HugepageSize::TwoMiB);
+    assert_eq!(Some(plane.nodes), NodeMask::from_nodes(&[0, 3]));
+    assert!(plane.dma.allow_no_iommu);
+    let counts = (plane.reserve, plane.descriptors, plane.batch, plane.port);
+    assert_eq!(counts, (64, 1_025, 32, 9_000));
+    assert_eq!(plane.hugepage_dir, Path::new("/dev/hugepages"));
+    let deadlines = [plane.recovery, plane.teardown].map(|deadline| deadline.as_millis());
+    assert_eq!(deadlines, [1_006, 5_007]);
+    assert_eq!(plane.peers, [(Ipv4Addr::new(10, 0, 0, 2), 9_001)]);
+    assert_eq!(plane.engine_bytes, 1 << 30);
+    assert_eq!(
+        config.mappings,
+        Path::new("/var/lib/kestrike/bind/mappings")
+    );
+    assert_eq!((config.principal, config.key_epoch), (7, 10));
+    let [client] = config.clients.as_slice() else {
+        panic!("the runtime takes one client");
+    };
+    let caps = (client.caps.slots, client.caps.window);
+    assert_eq!((client.endpoint, client.principal, caps), (8, 7, (65, 66)));
+    let fetch = client.fetch;
+    let fetched = (fetch.retry_us, fetch.attempts, fetch.window, fetch.boxes);
+    assert_eq!(fetched, (3_000, 30, 67, 4_097));
+    assert_eq!(
+        (client.upload.retry_us, client.upload.attempts),
+        (3_001, 31)
+    );
+    let opening = (
+        client.bootstrap_retry_us,
+        client.bootstrap_attempts,
+        client.batch,
+    );
+    assert_eq!(opening, (100_000, 5, 33));
+    let slots: Vec<_> = config
+        .slots
+        .iter()
+        .map(|slot| (slot.shard, &slot.endpoints[..]))
+        .collect();
+    assert_eq!(slots, [(9, &[0][..])]);
+    let table = (config.entries, config.metadata_cap, config.body_cap);
+    assert_eq!(table, (68, 1_026, 4_194_304));
+    let policy = (
+        config.idle_sleep_us,
+        config.backoff_ceiling_us,
+        config.silence_floor_us,
+    );
+    assert_eq!(policy, (0, 1_000_008, 100_009));
+    // The credential prints no byte, so its place in the configuration is its only reading:
+    // a file that lacks it is refused in the case below.
+    let digits = |(_, value): &&(&str, &str)| value.bytes().all(|byte| byte.is_ascii_digit());
+    let whole = LINES.iter().filter(digits);
+    let members: BTreeMap<String, u64> = whole
+        .map(|(name, value)| ((*name).to_owned(), value.parse().expect("digits")))
+        .collect();
+    assert_eq!(members.len(), 49);
+    assert_eq!(settings.members, members);
+}
+
+/// A file that lacks one name of the reader, holds a name the reader does not know, holds a
+/// name twice or holds a line with no value is refused, and the refusal names the name: with
+/// no default, a run reads no setting its file does not state. A reader that filled in a
+/// missing name, or passed one it does not know, fails.
+#[test]
+fn a_missing_an_unknown_and_a_repeated_name_are_each_refused() {
+    for (at, (name, _)) in LINES.iter().enumerate() {
+        let mut lines = LINES.to_vec();
+        lines.remove(at);
+        let refused = Settings::read(&text(&lines)).err();
+        assert_eq!(refused, Some(format!("the settings file names no {name}")));
+        let twice = format!("{}{name} 1\n", text(&LINES));
+        assert_eq!(
+            Settings::read(&twice).err(),
+            Some(format!("{name} stands twice"))
+        );
+    }
+    let unknown = format!("{}clients.fetch.gap_us 1\n", text(&LINES));
+    let refused = Settings::read(&unknown).err();
+    assert_eq!(
+        refused,
+        Some("clients.fetch.gap_us is no setting".to_owned())
+    );
+    let bare = format!("{}entries\n", text(&LINES[..56]));
+    let refused = Settings::read(&bare).err();
+    assert_eq!(
+        refused,
+        Some("the line \"entries\" holds no value".to_owned())
+    );
+}
+
+/// A value out of its form is refused under its name: a number that is not its own digits or
+/// passes its field's width, a page size that is no hugepage size, a switch that is neither 0
+/// nor 1, and a credential, a peer and a node set out of their forms.
+#[test]
+fn a_value_out_of_its_form_is_refused_under_its_name() {
+    let key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    for (name, value, refusal) in [
+        ("entries", "-1", "entries holds \"-1\", no whole number"),
+        ("entries", "+1", "entries holds \"+1\", no whole number"),
+        ("entries", "1.5", "entries holds \"1.5\", no whole number"),
+        ("entries", " 1", "entries holds \" 1\", no whole number"),
+        (
+            "dataplane.port",
+            "65536",
+            "dataplane.port holds 65536, outside its width",
+        ),
+        (
+            "dataplane.page_bytes",
+            "4096",
+            "dataplane.page_bytes is no hugepage size",
+        ),
+        (
+            "dataplane.dma.allow_no_iommu",
+            "2",
+            "dataplane.dma.allow_no_iommu is neither 0 nor 1",
+        ),
+        (
+            "key",
+            &key[1..],
+            &format!("key does not take {:?}", &key[1..]),
+        ),
+        (
+            "key",
+            &key.to_uppercase(),
+            &format!("key does not take {:?}", key.to_uppercase()),
+        ),
+        (
+            "dataplane.peers",
+            "owner:9001",
+            "dataplane.peers does not take \"owner:9001\"",
+        ),
+        (
+            "dataplane.peers",
+            "10.0.0.2",
+            "dataplane.peers does not take \"10.0.0.2\"",
+        ),
+        (
+            "dataplane.nodes",
+            "0,",
+            "dataplane.nodes does not take \"0,\"",
+        ),
+    ] {
+        let lines = LINES.map(|(line, held)| (line, if line == name { value } else { held }));
+        assert_eq!(
+            Settings::read(&text(&lines)).err().as_deref(),
+            Some(refusal),
+            "{name}"
+        );
+    }
+}
