@@ -21,17 +21,19 @@ use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::EnvError;
 use super::super::hosted_tests::private_scratch;
 use super::super::mempool::mbuf_room;
-use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
+use super::config::{
+    Charged, Config, ConfigError, MappingsKind, MappingsRefusal, PrincipalKey, Slot,
+};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
     StartError, StopReport, Wire, native, placed, returned, serve, source_slots, spawn,
 };
-use super::trust::client_inventory;
+use super::trust::{client_inventory, outside_proc, private, trust};
 use super::worded::Worded;
 use crate::bind::fixture::Live;
-use crate::bind::{Mappings, OwnerLock};
+use crate::bind::{Host, Mappings, OwnerLock};
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
 use crate::net::rules::Message;
@@ -3398,17 +3400,28 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
 const BIND_WRITES: &str =
     "`kestrike-bind` writes this file when it binds this host's network device";
 
-/// The printed line of a start refused as the configuration's own under the kind of its mappings: what a service's log holds of the refusal.
-fn mappings_line(started: Result<Runtime, StartError>) -> String {
-    match started.err() {
-        Some(refused @ StartError::Config(ConfigError::Mappings(_))) => refused.to_string(),
-        other => panic!("refused as the mappings': {other:?}"),
+/// The printed line of a start refused as the configuration's own under its mappings, by the kind `kind`: the value a caller matches for the refusal's state, and what a service's log holds of the refusal. The refusal prints as its sentence, and the line holds that sentence behind the field.
+fn mappings_line(kind: MappingsKind, started: Result<Runtime, StartError>) -> String {
+    let refused = started.err();
+    let line = refused.as_ref().map(ToString::to_string);
+    match (refused, line) {
+        (Some(StartError::Config(ConfigError::Mappings(refusal))), Some(line)) => {
+            assert!(
+                refusal.kind == kind,
+                "the refusal names the kind {:?}, and its state's kind is {kind:?}: {line}",
+                refusal.kind
+            );
+            assert_eq!(refusal.to_string(), refusal.sentence);
+            assert_eq!(line, format!("mappings: {}", refusal.sentence));
+            line
+        }
+        (other, _) => panic!("refused as the mappings': {other:?}"),
     }
 }
 
-/// A mappings path the linked start refuses reads as a sentence that names the path, in three rows: a directory that does not stand, a directory with no `mappings` file, and a file that holds no line of this build's format, empty or of other text. Each is refused as `Config` naming `mappings`, and its text is what a service's log holds of it.
+/// A mappings path the linked start refuses reads as a sentence that names the path, in three rows: a directory that does not stand, a directory with no `mappings` file, and a file that holds no line of this build's format, empty or of other text. Each is refused as `Config` naming `mappings`, its text is what a service's log holds of it, and each state names a kind of its own, which a caller matches: the directory's, the kind of a file that cannot be read, and the kind of a file of another format.
 ///
-/// The case rejects a start that prints the mappings' own error by its `Debug` form behind the path, one whose line of a refused directory names no file system rule, and one that names the path of none of the three.
+/// The case rejects a start that prints the mappings' own error by its `Debug` form behind the path, one whose line of a refused directory names no file system rule, one that names the path of none of the three, one whose read of the file names one kind for a file that is not there and a file of other text, and one that gives a kind another kind's sentence.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3419,10 +3432,10 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
     let _live = Live::enter();
     let bound = Bound::new("refused-path");
     let scene = Scripted::new();
-    let said = |mappings: &Path| {
+    let said = |kind: MappingsKind, mappings: &Path| {
         let mut config = bound.config();
         config.mappings = mappings.to_owned();
-        mappings_line(scene.public(config).0)
+        mappings_line(kind, scene.public(config).0)
     };
     let absent = bound.root.join("absent");
     let empty = bound.root.join("empty");
@@ -3430,10 +3443,13 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
     let file = empty.join("mappings");
     // The system's own words for a file that is not there, read by the case's own open of it.
     let no_file = std::fs::File::open(&file).expect_err("the directory holds no file");
-    let mut read = vec![said(&absent.join("mappings")), said(&file)];
+    let mut read = vec![
+        said(MappingsKind::Directory, &absent.join("mappings")),
+        said(MappingsKind::Unread, &file),
+    ];
     for text in ["", "no inventory\n"] {
         std::fs::write(&file, text).expect("the case's own file");
-        read.push(said(&file));
+        read.push(said(MappingsKind::Format, &file));
     }
     let other_format = format!(
         "mappings: {file:?}: the file holds no line of the format this build reads and writes; {BIND_WRITES}"
@@ -3457,9 +3473,132 @@ fn a_refused_mappings_path_reads_as_a_sentence_that_names_the_path() {
     );
 }
 
-/// The bring-up's refusal of an inventory reads as a sentence behind the file's path, in each of its three states: a file written on another instance, one written during another boot, and a running host whose own boot ID cannot be read. Each is refused as `Config` naming `mappings`, behind the lock and the read of the file and ahead of every stage.
+/// The control of `b-mappings-refusal-names-its-kind`: the refusal of a file that cannot be read, formed here under the kind of a file of another format, as a producer that names another state's kind forms it, is read as the row of its own state reads it, and the read fails at the kind.
+#[test]
+#[should_panic(expected = "the refusal names the kind Format, and its state's kind is Unread")]
+fn negative_control_a_producer_that_names_another_state_s_kind_fails_the_read_of_its_kind() {
+    let planted = MappingsRefusal {
+        kind: MappingsKind::Format,
+        sentence: format!(
+            "\"/var/lib/kestrike/bind/mappings\": the file cannot be read: entity not found; {BIND_WRITES}"
+        ),
+    };
+    let refused = StartError::Config(ConfigError::Mappings(planted));
+    mappings_line(MappingsKind::Unread, Err(refused));
+}
+
+/// A lock of the mappings' directory that another holder has, and a mappings file that its group can write, each refuse the linked start by a kind of its own beside its sentence: the lock's with the system's own words for a lock that is held, and the file's with the rule the file is held to. Each is refused as `Config` naming `mappings`, with no stage reached.
 ///
-/// The case rejects a start that prints the bring-up's error by its `Debug` form, one that reads an unreadable host as a file of another boot, and one that names the file in none of the three.
+/// The case rejects a start that names one kind for the two states, one that names the directory's kind for a file that fails the rule of owner, and one that gives either kind the other's sentence.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_held_lock_and_a_file_another_user_can_write_each_refuse_the_start_by_a_kind_of_their_own() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("lock-and-file");
+    let scene = Scripted::new();
+    let file = bound.root.join("mappings");
+    let holder = OwnerLock::acquire(&bound.root).expect("the case's own directory");
+    // The system's own words for a lock another holder has, read by the case's own try of it.
+    let busy = OwnerLock::acquire(&bound.root).map(drop);
+    let busy = busy.expect_err("another holder has the lock");
+    let locked = mappings_line(MappingsKind::Lock, scene.public(bound.config()).0);
+    drop(holder);
+    let writable = Permissions::from_mode(0o664);
+    std::fs::set_permissions(&file, writable).expect("the case's own entry");
+    let unruled = mappings_line(MappingsKind::File, scene.public(bound.config()).0);
+    let rows = [
+        format!("mappings: the lock of {:?}: {busy}", bound.root),
+        format!(
+            "mappings: {file:?} is to be a regular file that root or this user owns and no other user can write"
+        ),
+    ];
+    assert_eq!(
+        [locked, unruled],
+        rows,
+        "a lock another holder has, a file its group can write"
+    );
+    assert_eq!(
+        scene.reached.load(Ordering::SeqCst),
+        0,
+        "a refused start reaches no stage"
+    );
+}
+
+/// The two functions of the rule of owner that take a host each name the kind of the state they refuse a path in, beside its sentence, over a host whose mount table the case gives. A directory that the table names as a proc mount point, and a mappings entry that it names so, each read as the kind of a path of a proc file system; under a host with no mount table to read, the same directory and entry each read as the kind of a host that cannot be read; and under a table that names neither, both are admitted, so each refusal is the table's alone.
+///
+/// The case rejects a function that names the directory's kind for a path of a proc file system, one that names the proc kind where the table cannot be read, and one that gives a kind another kind's sentence.
+#[test]
+fn a_path_of_a_proc_file_system_and_an_unread_mount_table_each_name_a_kind_of_their_own() {
+    let root = private_scratch("proc-kinds");
+    let (bound, entry) = (root.join("bind"), root.join("bind/mappings"));
+    let mut private_directory = std::fs::DirBuilder::new();
+    private_directory.mode(0o700);
+    (private_directory.create(&bound)).expect("the case's own directory");
+    let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
+    let host = |name: &str, table: Option<String>| {
+        let proc = root.join(name);
+        std::fs::create_dir_all(proc.join("thread-self")).expect("the case's own directory");
+        if let Some(table) = table {
+            let written = std::fs::write(proc.join("thread-self/mountinfo"), table);
+            written.expect("the case's own mount table");
+        }
+        Host {
+            proc,
+            ..Host::system()
+        }
+    };
+    let mounted = |at: &Path| {
+        let at = at.to_str().expect("a scratch path of plain text");
+        assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
+        Some(format!(
+            "{own}26 25 0:25 / {at} rw,relatime - proc proc rw\n"
+        ))
+    };
+    let trusted = trust().expect("this thread's user and the overflow user ID read");
+    let plain = host("plain", Some(own.to_owned()));
+    let admitted = private(&plain, &bound, trusted).map(drop);
+    assert_eq!(admitted, Ok(()), "the control: the directory unmarked");
+    assert_eq!(outside_proc(&plain, &entry), Ok(()), "the entry unmarked");
+    let (at_directory, at_entry) = (
+        host("directory", mounted(&bound)),
+        host("entry", mounted(&entry)),
+    );
+    let unread = host("unread", None);
+    let refused = [
+        private(&at_directory, &bound, trusted).map(drop),
+        outside_proc(&at_entry, &entry),
+        private(&unread, &bound, trusted).map(drop),
+        outside_proc(&unread, &entry),
+    ];
+    let proc = "is an entry of a proc file system, which";
+    let no_table = "the mount table: the mount table is unreadable";
+    let rows = [
+        (
+            MappingsKind::Proc,
+            format!("{bound:?} {proc} names another directory to another process"),
+        ),
+        (
+            MappingsKind::Proc,
+            format!("{entry:?} {proc} reads as another file to another process"),
+        ),
+        (MappingsKind::Host, no_table.to_owned()),
+        (MappingsKind::Host, no_table.to_owned()),
+    ];
+    let rows = rows.map(|(kind, sentence)| Err(MappingsRefusal { kind, sentence }));
+    assert_eq!(
+        refused, rows,
+        "a directory at a proc mount, an entry at one, and each with no table to read"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The bring-up's refusal of an inventory reads as a sentence behind the file's path, in each of its three states: a file written on another instance, one written during another boot, and a running host whose own boot ID cannot be read. Each is refused as `Config` naming `mappings`, behind the lock and the read of the file and ahead of every stage. The two files name the kind of an inventory that is not this host's from this boot, and the unread host a kind of its own, which asks for no new bind.
+///
+/// The case rejects a start that prints the bring-up's error by its `Debug` form, one that reads an unreadable host as a file of another boot, by its line or by its kind, and one that names the file in none of the three.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3484,7 +3623,7 @@ fn an_inventory_of_another_host_or_boot_and_an_unread_host_each_read_as_a_senten
         let written = inventory.write(&file);
         written.expect("the case writes its own inventory");
         assert_eq!(
-            mappings_line(scene.public(bound.config()).0),
+            mappings_line(MappingsKind::Stale, scene.public(bound.config()).0),
             format!("mappings: {file:?}: {sentence}; {BIND_WRITES}")
         );
     }
@@ -3495,7 +3634,7 @@ fn an_inventory_of_another_host_or_boot_and_an_unread_host_each_read_as_a_senten
         Box::new(|_| {})
     });
     assert_eq!(
-        mappings_line(unread),
+        mappings_line(MappingsKind::Identity, unread),
         format!(
             "mappings: {file:?}: the running host's own instance ID or boot ID cannot be read, so the file cannot be held to this host and this boot"
         ),
@@ -3855,9 +3994,9 @@ fn the_public_start_refuses_an_inventory_another_user_can_write_or_replace() {
     assert_eq!(release.stages, RELEASE);
 }
 
-/// A client's inventory records its network interface and no storage controller, and the public start holds the inventory it decoded to that rule ahead of every stage. An owner's inventory, a controller beside the interface, is refused as `Config` naming `mappings` by the controller's line, and a controller's alone by that line and the interface's. A file that records neither device is no mappings to the reader, whose own line refuses it ahead of the rule; the rule's own answer for such a value is the interface's line alone. No refused start reaches a stage, each gives the directory's lock back and leaves the process's one start unspent, so the client's own inventory, written at the same entry, starts in the same process.
+/// A client's inventory records its network interface and no storage controller, and the public start holds the inventory it decoded to that rule ahead of every stage. An owner's inventory, a controller beside the interface, is refused as `Config` naming `mappings` by the controller's line, and a controller's alone by that line and the interface's. A file that records neither device is no mappings to the reader, whose own line refuses it ahead of the rule; the rule's own answer for such a value is the interface's line alone. Both forms of an inventory that is no client's name one kind, the role's, and the file that records neither device names the kind of a file of another format, as the reader's every refusal of a file it read does. No refused start reaches a stage, each gives the directory's lock back and leaves the process's one start unspent, so the client's own inventory, written at the same entry, starts in the same process.
 ///
-/// The case rejects a rule that stands in the client program alone, one placed behind the bring-up's stages, which the count of the starts that reached them shows, one that reads the controller alone, and one that refuses every inventory.
+/// The case rejects a rule that stands in the client program alone, one placed behind the bring-up's stages, which the count of the starts that reached them shows, one that reads the controller alone, one that refuses every inventory, and one that names the role's kind for a file the reader refuses.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3880,18 +4019,28 @@ fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_s
         ..alone.clone()
     };
     assert_eq!(client_inventory(&neither), Err(interface.to_owned()));
-    let refused = |what: &str, line: &str| match scene.public(bound.config()).0.err() {
-        Some(StartError::Config(ConfigError::Mappings(cause))) => {
-            assert_eq!(cause, format!("{entry:?}: {line}"), "{what}");
-        }
-        other => panic!("{what}: refused as the configuration's: {other:?}"),
-    };
+    let refused =
+        |what: &str, kind: MappingsKind, line: &str| match scene.public(bound.config()).0.err() {
+            Some(StartError::Config(ConfigError::Mappings(refusal))) => {
+                let sentence = format!("{entry:?}: {line}");
+                assert_eq!(refusal, MappingsRefusal { kind, sentence }, "{what}");
+            }
+            other => panic!("{what}: refused as the configuration's: {other:?}"),
+        };
     let written = mappings(true).write(&entry);
     written.expect("the case writes an owner's inventory");
-    refused("a controller beside the interface", controller);
+    refused(
+        "a controller beside the interface",
+        MappingsKind::Role,
+        controller,
+    );
     let written = alone.write(&entry);
     written.expect("the case writes a controller's inventory");
-    refused("a controller alone", &format!("{controller}; {interface}"));
+    refused(
+        "a controller alone",
+        MappingsKind::Role,
+        &format!("{controller}; {interface}"),
+    );
     let client = mappings(false);
     client.write(&entry).expect("the case's own inventory");
     let text = std::fs::read_to_string(&entry).expect("the case's own inventory");
@@ -3900,6 +4049,7 @@ fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_s
     std::fs::write(&entry, bytes).expect("the case's own entry");
     refused(
         "neither device",
+        MappingsKind::Format,
         &format!("the file's `device` is missing, repeated, unknown or malformed; {BIND_WRITES}"),
     );
     assert_eq!(
