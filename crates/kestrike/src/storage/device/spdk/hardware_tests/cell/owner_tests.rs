@@ -58,6 +58,15 @@ impl Scratch {
         self.0.renewed(path, made)
     }
 
+    pub(crate) fn renewed_keeping(
+        &self,
+        path: &std::path::Path,
+        made: bool,
+        kept: &std::fs::File,
+    ) -> Vec<String> {
+        self.0.renewed_keeping(path, made, kept)
+    }
+
     pub(crate) fn with_state<T>(
         &self,
         write: impl FnOnce(&std::path::Path) -> T,
@@ -8348,7 +8357,11 @@ fn a_keep_marker_that_is_not_one_identity_line_or_two_is_a_cut_for_each_of_its_r
     let kept_stands = |stores: &[String]| stores.iter().any(|name| name == owner::KEPT);
     let stores = named(&scratch.anchored());
     assert!(kept_stands(&stores), "premise: the kept store: {stores:?}");
+    let live = held_at(&scratch.anchored(), crate::soak::STORE_DIR);
+    assert!(live.is_some(), "premise: the live store ahead of the reset");
     renew(&scratch, &kept, false);
+    let behind = held_at(&scratch.anchored(), crate::soak::STORE_DIR);
+    assert_eq!(behind, live, "the live store's watermark and identity");
     let stores = named(&scratch.anchored());
     assert!(
         !kept_stands(&stores),

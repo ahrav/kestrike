@@ -13808,7 +13808,7 @@ fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_
 /// `SOCKET_CASES` lists cases whose socket path or abstract socket name derives from a scratch root: a case binds or
 /// dials a socket below the root, reads a state path below it through `Exercise::read`, or derives an abstract
 /// socket name from it.
-const SOCKET_CASES: [&str; 75] = [
+const SOCKET_CASES: [&str; 76] = [
     "channel_tests::a_client_of_another_session_starts_no_operation",
     "channel_tests::a_client_thread_fills_reads_and_invalidates_over_the_socket",
     "channel_tests::a_connect_dials_a_missing_or_stale_socket_again_until_its_limit",
@@ -13879,6 +13879,7 @@ const SOCKET_CASES: [&str; 75] = [
     "extend_tests::a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks",
     "extend_tests::a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stream",
     "extend_tests::a_first_ask_that_fails_is_counted_and_the_asks_go_on",
+    "extend_tests::a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped",
     "extend_tests::a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner",
     "extend_tests::an_ask_reaches_an_abstract_socket_named_behind_an_at_sign",
     "extend_tests::an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",

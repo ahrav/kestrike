@@ -10169,16 +10169,14 @@ impl Bound {
 
     /// # Panics
     ///
-    /// `renew` panics before any removal if `dir` names the directory held by `state_dir`.
+    /// `renew` panics if the reset reports any lines. When the reset encounters the directory held by `state_dir`, it preserves the directory and reports `<path>: the walk keeps this directory`.
     pub(crate) fn renew(&self, dir: &std::path::Path, made: bool) {
-        let named = self.scratch.held_at(dir);
-        let held = super::state::installed(&named, &self.state_dir).is_ok();
+        let left = (self.scratch).renewed_keeping(dir, made, &self.state_dir);
         assert!(
-            !held,
-            "the reset of {}: the path names the state directory this fixture holds",
+            left.is_empty(),
+            "the reset of {} left {left:?}",
             dir.display()
         );
-        renew(&self.scratch, dir, made);
     }
 
     pub(crate) fn overrides(&self) -> (String, String) {
@@ -10200,8 +10198,7 @@ pub(crate) fn standing_record(state: &std::path::Path) -> Option<Vec<u8>> {
 }
 
 #[test]
-fn a_bound_fixture_s_reset_refuses_the_state_directory_it_holds_and_removes_a_stand_in_at_its_name()
-{
+fn a_bound_fixture_s_reset_keeps_the_state_directory_it_holds_at_its_name_and_below_a_stand_in() {
     let bound = Bound::on("nvme");
     let state = bound.state.clone();
     let before = listing(&bound.held());
@@ -10209,23 +10206,24 @@ fn a_bound_fixture_s_reset_refuses_the_state_directory_it_holds_and_removes_a_st
         !before.is_empty(),
         "premise: the held state directory's records"
     );
-    let reset = std::panic::AssertUnwindSafe(|| bound.renew(&state, false));
-    let told = std::panic::catch_unwind(reset);
-    let told = told.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
-    let refused = format!(
-        "the reset of {}: the path names the state directory this fixture holds",
-        state.display()
-    );
-    assert_eq!(
-        told,
-        Err(Some(refused)),
-        "a reset of the held state directory"
-    );
-    assert_eq!(listing(&bound.held()), before, "the held state directory");
+    let keeps = "the walk keeps this directory";
+    let refused = |held_at: &std::path::Path| {
+        let reset = std::panic::AssertUnwindSafe(|| bound.renew(&state, false));
+        let told = std::panic::catch_unwind(reset);
+        let told = told.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+        let line = format!("{}: {keeps}", held_at.display());
+        let left = format!("the reset of {} left {:?}", state.display(), [line]);
+        assert_eq!(told, Err(Some(left)), "the held directory at {held_at:?}");
+        assert_eq!(listing(&bound.held()), before, "the held state directory");
+    };
+    refused(&state);
     super::state::installed(&state, &bound.state_dir).expect("the held directory at its name");
     let aside = state.with_extension("aside");
     std::fs::rename(&state, &aside).unwrap();
     super::owner_tests::private(&state);
+    std::fs::rename(&aside, state.join("inner")).unwrap();
+    refused(&state.join("inner"));
+    std::fs::rename(state.join("inner"), &aside).unwrap();
     std::fs::write(state.join("stand-in"), b"made").unwrap();
     bound.renew(&state, false);
     let gone = std::fs::symlink_metadata(&state).map(drop);

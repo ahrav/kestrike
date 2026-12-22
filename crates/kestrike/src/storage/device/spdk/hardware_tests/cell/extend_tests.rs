@@ -208,8 +208,8 @@ struct Owner(Child);
 
 impl Owner {
     fn ended(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = super::tools::stopped(String::new(), &mut self.0);
+        drop(self.0.stdin.take());
     }
 }
 
@@ -433,8 +433,14 @@ fn owner_held(root: &Path) {
     assert!(custody_held(&state, boot), "the hold ends behind the mark");
 }
 
-fn told_held(said: &[u8]) -> bool {
-    said.windows(HELD.len()).any(|line| line == HELD.as_bytes())
+/// `probed` returns the `waitid` result for `owner`, with the OS error on `-1` and `None` otherwise. The probe returns immediately and leaves an exited child waitable. `__WNOTHREAD` restricts the probe to children of the calling thread.
+fn probed(owner: u32) -> (libc::c_int, Option<i32>) {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | libc::__WNOTHREAD;
+    // SAFETY: `info` provides writable storage for one `siginfo_t`. `WNOHANG` makes `waitid` return immediately if the owner is still running; `WNOWAIT` leaves an exited owner waitable.
+    let waited = unsafe { libc::waitid(libc::P_PID, owner, info.as_mut_ptr(), options) };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    (waited, error.filter(|_| waited == -1))
 }
 
 /// `owner_told` parses the process ID between `HELD` and the next line feed, and returns `None` until that line feed is read.
@@ -508,7 +514,7 @@ fn held_through_a_stop_of_its_unit(by: By) {
     let root = state.parent().unwrap();
     let launched = Manager::launched(unit, &words, root, &mut read_over);
     let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
-    let held = |manager: &mut Manager| told_held(&manager.said.text);
+    let held = |manager: &mut Manager| owner_told(&manager.said.text).is_some();
     manager.awaited(held, "the owner reaches its hand-back");
     let custody = (Some(boot), false);
     let dir = std::fs::File::open(state).unwrap();
@@ -685,13 +691,8 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
     };
     assert_eq!(readers, 2, "the second reader is refused");
     assert_eq!(refused, "the owner's reader: OutOfMemory");
-    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    // SAFETY: `info` provides writable storage for one `siginfo_t`. `WNOHANG` makes `waitid` return immediately if the owner is still running; `WNOWAIT` leaves an exited owner waitable.
-    let waited = unsafe { libc::waitid(libc::P_PID, owner.id(), info.as_mut_ptr(), options) };
-    let error = std::io::Error::last_os_error().raw_os_error();
     assert_eq!(
-        (waited, error),
+        probed(owner.id()),
         (-1, Some(libc::ECHILD)),
         "the owner is reaped"
     );
@@ -731,13 +732,8 @@ fn a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped() {
     let failed = Err(Some(FAILED_PREMISE.to_owned()));
     assert_eq!(line, failed, "the reader's panic leaves the launch");
     let owner = told.get().expect("the owner tells its process ID");
-    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    // SAFETY: `info` provides writable storage for one `siginfo_t`. `WNOHANG` makes `waitid` return immediately if the owner is still running; `WNOWAIT` leaves an exited owner waitable.
-    let waited = unsafe { libc::waitid(libc::P_PID, owner, info.as_mut_ptr(), options) };
-    let error = std::io::Error::last_os_error().raw_os_error();
     assert_eq!(
-        (waited, error),
+        probed(owner),
         (-1, Some(libc::ECHILD)),
         "the owner is reaped"
     );

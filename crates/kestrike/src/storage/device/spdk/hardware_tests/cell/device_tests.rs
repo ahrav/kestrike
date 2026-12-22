@@ -222,6 +222,32 @@ impl BuildScratch {
     }
 
     fn renewed_under(&self, path: &Path, made: bool, mounted: Mounted<'_>) -> Vec<String> {
+        self.reset(path, made, mounted, None)
+    }
+
+    /// `renewed_keeping` resets `path` as `renewed` does. When an opened directory matches `kept` by device and inode, the walk reports the match and preserves the directory's entries.
+    pub(crate) fn renewed_keeping(
+        &self,
+        path: &Path,
+        made: bool,
+        kept: &std::fs::File,
+    ) -> Vec<String> {
+        match Self::identity(kept) {
+            Ok(kept) => self.reset(path, made, &super::owner::mount_root, Some(kept)),
+            Err(why) => vec![format!(
+                "{}: the kept directory is unread: {why}",
+                path.display()
+            )],
+        }
+    }
+
+    fn reset(
+        &self,
+        path: &Path,
+        made: bool,
+        mounted: Mounted<'_>,
+        kept: Option<(u64, u64)>,
+    ) -> Vec<String> {
         let deepest = Walk::LEVELS + usize::from(!made);
         if self.below(path).iter().count() > deepest {
             let deep = "below the cleanup's greatest depth";
@@ -232,7 +258,10 @@ impl BuildScratch {
             Err(why) => return vec![why],
         };
         let (held, at) = (within(chain.last()).join(&rest), path);
-        let mut walk = Walk::new();
+        let mut walk = Walk {
+            kept,
+            ..Walk::new()
+        };
         let removed = match rest.iter().nth(1) {
             Some(_) => Ok(()),
             None => match std::fs::symlink_metadata(&held) {
@@ -484,6 +513,7 @@ struct Walk {
     levels: usize,
     spent: bool,
     left: Vec<String>,
+    kept: Option<(u64, u64)>,
 }
 
 impl Walk {
@@ -498,6 +528,7 @@ impl Walk {
             levels: Self::LEVELS,
             spent: false,
             left: Vec::new(),
+            kept: None,
         }
     }
 
@@ -556,6 +587,9 @@ impl Walk {
         };
         let held = within(chain.last()).join(name);
         let dir = BuildScratch::directory(&held).map_err(|error| error.to_string())?;
+        if self.kept.is_some() && self.kept == Some(BuildScratch::identity(&dir)?) {
+            return Err("the walk keeps this directory".to_owned());
+        }
         chain.entered(name, dir)?;
         let before = self.left.len();
         self.emptied(chain, at, levels);
@@ -6632,7 +6666,7 @@ fn a_removal_only_reset_takes_a_path_one_name_below_the_cleanup_s_greatest_depth
     assert_eq!(
         (reads.get(), opened.taken()),
         (0, 0),
-        "the mount reads and the opens of a removal refused for its depth"
+        "the mount reads and the directory opens of a removal refused for its depth"
     );
     let kept = std::fs::read_to_string(scratch.held_at(&deeper).join("kept"));
     assert_eq!(
@@ -6748,6 +6782,44 @@ fn a_reset_whose_walked_descriptor_names_another_directory_is_refused_and_remove
     let fresh = listed(&scratch.anchored().join("fresh"));
     let nothing = Vec::<std::ffi::OsString>::new();
     assert_eq!(fresh, nothing, "the directory made ahead of its refusal");
+}
+
+#[test]
+fn a_reset_that_keeps_a_directory_refuses_it_at_its_target_s_name_and_below_its_target() {
+    let scratch = BuildScratch::new();
+    let (root, held) = (scratch.path().to_owned(), scratch.anchored());
+    for dir in ["kept", "state"] {
+        std::fs::create_dir(held.join(dir)).unwrap();
+        put(&held.join(dir).join("record"), b"made").unwrap();
+    }
+    let kept = BuildScratch::directory(&held.join("kept")).unwrap();
+    let identity = BuildScratch::identity(&kept).unwrap();
+    let records = || listed(&within(&kept));
+    let calls = Cell::new(0);
+    let swapping_in = |dir: &std::fs::File| {
+        let mounted = super::owner::mount_root(dir)?;
+        if calls.replace(calls.get() + 1) == 0 {
+            state::aside(&held.join("state"), &held.join("aside"))?;
+            state::aside(&held.join("kept"), &held.join("state"))?;
+        }
+        Ok(mounted)
+    };
+    let left = scratch.reset(&root.join("state"), false, &swapping_in, Some(identity));
+    let keeps = "the walk keeps this directory";
+    let line = format!("{}: {keeps}", root.join("state").display());
+    assert_eq!(left, [line], "the kept directory at the target's name");
+    assert_eq!(records(), ["record"], "the kept directory's entries");
+    state::aside(&held.join("state"), &held.join("aside/inner")).unwrap();
+    let real: Mounted<'_> = &super::owner::mount_root;
+    let left = scratch.reset(&root.join("aside"), false, real, Some(identity));
+    let line = format!("{}: {keeps}", root.join("aside/inner").display());
+    assert_eq!(left, [line], "the kept directory below the target");
+    assert_eq!(records(), ["record"], "the kept directory's entries");
+    let left = scratch.reset(&root.join("aside"), false, real, None);
+    let none = Vec::<String>::new();
+    assert_eq!(left, none, "the same reset with no kept directory");
+    let gone = absent(&root.join("aside"));
+    assert!(gone, "premise: the reset reaches the directory");
 }
 
 /// On drop, including during unwinding, `Rebound` attempts to restore `number` from `own`.
@@ -7537,7 +7609,7 @@ fn a_walk_s_removal_and_its_admission_take_one_plain_name_and_refuse_a_path_with
         assert_eq!(
             touched.taken(),
             0,
-            "the opens and the removals of a removal of {name:?}"
+            "the directory opens and the removals of a removal of {name:?}"
         );
         assert_eq!(removed, one, "a removal of {name:?}");
         let lines = Vec::<String>::new();
@@ -7546,7 +7618,11 @@ fn a_walk_s_removal_and_its_admission_take_one_plain_name_and_refuse_a_path_with
         let named = named.or_else(|_| scratch.root.try_clone()).unwrap();
         touched.taken();
         assert_eq!(chain.entered(name, named), one, "an admission of {name:?}");
-        assert_eq!(touched.taken(), 0, "the opens of an admission of {name:?}");
+        assert_eq!(
+            touched.taken(),
+            0,
+            "the directory opens of an admission of {name:?}"
+        );
         let stands = (chain.below.len(), chain.moved, calls.get());
         assert_eq!(stands, (0, false, 1), "the chain and its reads, {name:?}");
         assert_eq!(trees(), whole, "both trees behind {name:?}");
@@ -7570,7 +7646,7 @@ fn a_walk_s_removal_and_its_admission_take_one_plain_name_and_refuse_a_path_with
     assert_ne!(
         touched.taken(),
         0,
-        "premise: the watch sees the opens and the removals of a plain name's removal"
+        "premise: the watch sees the directory opens and the removals of a plain name's removal"
     );
     assert_eq!((removed, walk.left), (Ok(()), Vec::new()), "a plain name");
     let nothing = Vec::<std::ffi::OsString>::new();
