@@ -83,6 +83,11 @@ fn only_one_parent_line_of_the_caller_passes() {
     }
 }
 
+/// The case traces a process that its control child spawned, so `waits`
+/// finds that process through a descriptor the case opened for it.
+/// `open_descriptor` returns `InvalidData` for that process: the error names
+/// its `PPid:` line and the descriptor `pidfd_open` returned, which stays open.
+/// Where `PTRACE_SEIZE` fails with `EPERM`, the case prints `not run:` and checks the control child alone.
 #[test]
 fn a_process_the_caller_traces_and_did_not_spawn_is_refused() {
     let id = "child::tests::descriptor::a_process_the_caller_traces_and_did_not_spawn_is_refused";
