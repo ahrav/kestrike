@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -28,6 +28,8 @@ type Reader = JoinHandle<io::Result<Vec<u8>>>;
 
 /// What `stopped` returns for a child that ended behind its SIGTERM.
 const TERMED: &str = "it ended behind SIGTERM";
+const KILLED: &str = "its supervisor ended behind the command's SIGKILL, so the supervisor's own \
+                      stop of the step may be unfinished and the step may still run";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Output {
@@ -49,6 +51,7 @@ pub(super) struct Started {
     reader: Option<io::Result<Reader>>,
     /// The thread that forked `child` lives until this sender drops.
     alive: Option<Sender<()>>,
+    killed: &'static str,
 }
 
 type Open<'o> = &'o dyn Fn(u32) -> io::Result<OwnedFd>;
@@ -88,6 +91,7 @@ impl Started {
             handle,
             reader,
             alive: None,
+            killed: KILLED,
         })
     }
 }
@@ -358,10 +362,7 @@ fn stopped(
     }
     kill().map_err(|error| format!("SIGKILL is not sent to {name}: {error}; it may still run"))?;
     match process::exited_within(child, patience.kill, None).map_err(unread)? {
-        Some(_) => Ok(
-            "its supervisor ended behind the command's SIGKILL, so the supervisor's own stop of \
-             the step may be unfinished and the step may still run",
-        ),
+        Some(_) => Ok(KILLED),
         None => Err(format!(
             "{name} still runs {} s behind its SIGKILL",
             patience.kill.as_secs()
@@ -558,11 +559,25 @@ fn drained(reader: io::Result<Reader>, patience: Duration, name: &str) -> Result
 }
 
 pub(super) fn ended(
-    mut started: Started,
+    started: Started,
     bound: Instant,
     interrupt: &Interrupt,
     patience: &Patience,
 ) -> Result<(u8, Vec<u8>), String> {
+    let name = started.name.clone();
+    let (status, output) = finished(started, bound, interrupt, patience)?;
+    match status.code().and_then(|code| u8::try_from(code).ok()) {
+        Some(code) => Ok((code, output)),
+        None => Err(format!("the supervisor of {name} ended with {status}")),
+    }
+}
+
+fn finished(
+    mut started: Started,
+    bound: Instant,
+    interrupt: &Interrupt,
+    patience: &Patience,
+) -> Result<(ExitStatus, Vec<u8>), String> {
     let name = started.name.clone();
     let recorded = || interrupt.recorded().is_some();
     let waited = until(bound, &recorded, || started.child.try_wait())
@@ -576,15 +591,42 @@ pub(super) fn ended(
         let (term, kill) = (|| termed(handle), || process::killed_through(handle));
         let end = stopped(&mut started.child, &name, patience, &term, &kill)
             .map_err(|left| format!("{cause}; {left}"))?;
+        let end = match end == KILLED {
+            true => started.killed,
+            false => end,
+        };
         return Err(format!("{cause}; {end}"));
     };
     let output = match started.reader.take() {
         Some(reader) => drained(reader, patience.drain, &name)?,
         None => Vec::new(),
     };
-    match status.code().and_then(|code| u8::try_from(code).ok()) {
-        Some(code) => Ok((code, output)),
-        None => Err(format!("the supervisor of {name} ended with {status}")),
+    Ok((status, output))
+}
+
+pub(super) fn asked(
+    program: &str,
+    word: &str,
+    home: &str,
+    name: &str,
+    (bound, interrupt): (Instant, &Interrupt),
+    patience: &Patience,
+) -> Result<Vec<u8>, String> {
+    let environ: Environ = std::env::vars_os().collect();
+    let child = crate::git::spawned(&environ, program, |command| {
+        command
+            .arg(word)
+            .current_dir(home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        Ok(())
+    });
+    let child = child.map_err(|error| format!("{name} does not start: {error}"))?;
+    let mut started = Started::of(child, name, patience)?;
+    started.killed = "it ended behind the command's SIGKILL";
+    match finished(started, bound, interrupt, patience)? {
+        (status, output) if status.success() => Ok(output),
+        (status, _) => Err(format!("{name} ended with {status}")),
     }
 }
 
