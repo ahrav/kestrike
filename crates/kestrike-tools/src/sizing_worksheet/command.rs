@@ -101,7 +101,7 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// line to standard error and returns 2 where that write succeeds.
 ///
 /// The caller trusts the checkout at `top`: the checks build the lister from it with Cargo and start
-/// the lister, the Python command and Git's listing of the tracked files there, each child under the
+/// the lister and Git's listing of the tracked files there, each child under the
 /// limit of the `Sources`. The caller also trusts the parent directory of `evaluate`'s `--output` path
 /// and each directory above it, since [`hit_gate::write_receipt`] resolves that path by name at each
 /// step. While the call runs, the caller keeps the conditions of [`check`]: the call is each child's
@@ -132,7 +132,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// `out` otherwise.
 /// `command` returns 0 behind help or the command's text, 2 behind a usage text or the refusal line on
 /// `err`, and 120 where a write or a flush of `out` or `err` fails. The checks can start Cargo, the
-/// lister, the Python command and Git's listing of the tracked files, each under the limit of
+/// lister and Git's listing of the tracked files, each under the limit of
 /// `sources`.
 fn command(
     top: &Path,
