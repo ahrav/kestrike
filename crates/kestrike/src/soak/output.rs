@@ -108,6 +108,14 @@ impl Descriptor {
         }
     }
 
+    #[cfg(test)]
+    fn reached(&mut self, attempt: Attempt) -> std::io::Result<()> {
+        match &mut self.ahead {
+            Some(ahead) => ahead(attempt),
+            None => Ok(()),
+        }
+    }
+
     fn polled(&self, wait: libc::c_int) -> std::io::Result<bool> {
         let mut descriptor = libc::pollfd {
             fd: self.file.as_raw_fd(),
@@ -136,25 +144,23 @@ impl Write for Descriptor {
 impl Output for Descriptor {
     fn attempt(&mut self, part: &[u8]) -> std::io::Result<usize> {
         use std::os::unix::fs::FileTypeExt;
-        #[cfg(test)]
-        if let Some(ahead) = &mut self.ahead {
-            ahead(match (self.nowait, self.empties) {
-                (None, _) => Attempt::Kind,
-                (Some(_), true) => Attempt::Emptying,
-                (Some(_), false) => Attempt::Part,
-            })?;
-        }
         let Some(nowait) = self.nowait else {
+            #[cfg(test)]
+            self.reached(Attempt::Kind)?;
             let kind = self.file.metadata()?.file_type();
             self.nowait = Some(kind.is_fifo());
             self.empties &= kind.is_file();
             return Err(std::io::ErrorKind::Interrupted.into());
         };
         if self.empties {
+            #[cfg(test)]
+            self.reached(Attempt::Emptying)?;
             self.file.set_len(0)?;
             self.empties = false;
             return Err(std::io::ErrorKind::Interrupted.into());
         }
+        #[cfg(test)]
+        self.reached(Attempt::Part)?;
         if nowait {
             let vector = libc::iovec {
                 iov_base: part.as_ptr().cast_mut().cast(),

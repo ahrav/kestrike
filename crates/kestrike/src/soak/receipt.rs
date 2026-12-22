@@ -35,7 +35,7 @@ use crate::bind::{
 
 impl Locked<'_> {
     /// `open_receipt` resolves every state-record lookup through the directory the owner lock holds. After those lookups and
-    /// before it creates or truncates the receipt, it verifies that the state directory's path still names the held
+    /// before it creates the receipt, it verifies that the state directory's path still names the held
     /// directory. Its first open of an existing entry follows FIRST-OPEN-NONBLOCKING.
     ///
     /// # Errors
