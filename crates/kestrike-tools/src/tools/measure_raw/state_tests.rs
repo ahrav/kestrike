@@ -397,7 +397,10 @@ fn an_input_path_opens_with_o_path_at_the_entry_its_last_name_holds() {
     fs::write(&path, b"0123456789").expect("the file is written");
     let flags = |file: &File, command: libc::c_int| {
         // SAFETY: `file` keeps the descriptor valid throughout `fcntl`.
-        unsafe { libc::fcntl(file.as_raw_fd(), command) }
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), command) };
+        let failed = io::Error::last_os_error();
+        assert!(flags >= 0, "fcntl reads the flags: {failed}");
+        flags
     };
     let opened = pinned(&path).expect("the path opens");
     let status = flags(&opened, libc::F_GETFL);
@@ -1221,6 +1224,10 @@ fn a_withdrawal_that_unlinks_the_record_is_synced_where_the_staged_file_s_remova
         };
         let seen = std::cell::RefCell::new(Vec::new());
         let counted = |held: &File| {
+            assert!(
+                std::ptr::eq(held, &state.held),
+                "{case}: the sync takes the admitted directory's descriptor"
+            );
             seen.borrow_mut().push(names(&path));
             match case == "unsynced" {
                 true => Err(io::Error::from_raw_os_error(libc::EIO)),
