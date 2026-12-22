@@ -30,19 +30,13 @@
 //!   A contradiction between decoded units, or a refusal of the guard, counts as the slot's
 //!   damage when every unit that opened did so on its first read. Otherwise each unit that opened on its second read
 //!   alone counts as unread, and the load ends `Unreadable`.
-//!   A row or an insert with a malformed expiry pair is the content of one image that passed its checks. It
-//!   contradicts no other unit, so it keeps its class whichever read opened it.
 //!   The replay requests the containing read again for each suffix's first hole and for each block that verifies
 //!   under the other block-write encoding, and it runs over each read's latest bytes.
 //!   A read opens a block when the block passes its header and chunk checks and its parts decode.
-//!   The device is taken to hold one image of a block, and a read that passes both of the block's checksums is taken
-//!   to have returned it. Two such reads with different bytes contradict that, and the block counts as unread.
 //!   A block that any issue of its read left without bytes is unread for this load.
 //!   The bytes of a block that was never written fail the magic check.
 //!   A failure of a suffix's records counts as damage when each block that the failed check read has returned its
 //!   latest bytes twice, and so has each other block of that suffix that was read more than once.
-//!   For a record check, the range starts at the block containing the record's first part. For a sequence break, it
-//!   starts at the block immediately preceding the break. Both ranges include the block where the check fails.
 //!   If a record remains open at the suffix's end, the record check fails at the suffix's last block.
 //!   Replay requests a third read for each block that still requires confirmation. A block that the third read
 //!   leaves unsettled counts as unread.

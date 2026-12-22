@@ -801,23 +801,25 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   count as the slot's damage only where no unit of the slot needed its second read to open; where one did, each
   unit that opened on its second read alone counts as unread, and the load holds with the refusal `Unreadable`
   and no cause. A row or an insert with a malformed expiry pair is the content of one image that passed its
-  checks. It contradicts no other unit, so it keeps its class whichever read opened it. For a suffix, these reads
+  checks, and it keeps its class whichever read opened it. For a suffix, these reads
   are asked for again: the read that held a first hole, each read that held a later block of a suffix whose first
   hole is the tail, each read that held a block that verifies under the other block-write encoding, and the read
   of each block that the failed check of the first hole's records read. Each block of such a read is judged by all
-  its issues. A block in a read that is not asked for again is read once. The device is taken to hold one image of a block, and a read that passes both of the
-  block's checksums is taken to have returned it. Two such reads with different bytes contradict that, and the
+  its issues. A block in a read that is not asked for again is read once. The device is taken to hold one image of a block, and a read that passes the
+  block's identity check, its checksums and, on a sealed area, its sector stamps is taken to have returned it.
+  Two such reads with different bytes contradict that, and the
   block counts as unread and holds; the checksums count under either block-write encoding. A block that any issue
   of its read left without bytes is unread for this load. A read opens a block where the block's header, its
   chunk and the decoding of its parts pass, and a block whose latest read opens it loads. The latest read's image
-  has its class where another read returned the same bytes; where an earlier read passed both
-  checksums with other bytes, the block counts as unread and holds. A block that was read again stays unread
+  has its class where another read returned the same bytes; where an earlier read passed those checks with other
+  bytes, the block takes no class, and it counts as unread and holds unless a further read opens it. A block that was read again stays unread
   where the check of its suffix's records, or the entries that its suffix's replay withholds, need its latest
   bytes a second time and do not get them: a failure
   of a suffix's records counts as damage when each block that the failed check read has returned its latest bytes
   twice, and so has each other block of that suffix that was read more than once. The failed check read the
-  blocks from the one that holds the open record's first part, or from the one ahead where no record is open, up
-  to the block where it fails.
+  blocks up to the one where it fails. A record that fails its check starts at the block that holds its first
+  part. A block that does not continue the block ahead starts at the block that holds the open record's first
+  part, or at the block ahead where no record is open.
   A record still open at the suffix's end is such a failure, up to the last block. In every other case the
   block's read is issued a third time, and a block that is then still not settled counts as unread and holds, as
   does a block that needs a further read where no round of `CONFIRM_ROUNDS` is left; a first hole in a read
