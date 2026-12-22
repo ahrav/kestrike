@@ -144,7 +144,7 @@
     },
     {
       "item": "d-standing-extent-placement-model",
-      "why": "Held by the repository's quint lane, class bounded check, quint/extent.qnt at BOUND = 15: eight units, an index of two runs, with each directed run at its recipe's length; the check holds for the model alone: the model is written by hand, and the workspace lane's replay of its committed traces, 10 traces of 178 steps and one further case of 14 steps, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records extent-placement-model and extent-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's quint lane, class bounded check, quint/extent.qnt at BOUND = 15: eight units, an index of two runs, with each directed run at its recipe's length; the check holds for the model alone: the model is written by hand, and the workspace lane's replay of its 10 committed traces, 178 steps in all, links it to the code on those traces and on no other schedule; the replay's one further case of 14 steps is the committed trace fullIndexDrop with four states appended in the test, which no run of the model wrote. A second check by the formal binary is out of scope. Records extent-placement-model and extent-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
       "item": "d-standing-extent-plan-decisions-and-owner-map-verified",
@@ -152,7 +152,7 @@
     },
     {
       "item": "d-standing-grace-reader-protection-model",
-      "why": "Held by the repository's quint lane, class bounded check, quint/grace.qnt at BOUND = 10: two readers, two records, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside a call are outside it: the model is written by hand, and the workspace lane's replay of its committed traces, 13 traces of 165 steps, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records grace-reader-protection-model and grace-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's quint lane, class bounded check, quint/grace.qnt at BOUND = 10: two readers, two records, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside a call are outside it: the model is written by hand, and the workspace lane's replay of its 13 committed traces, 165 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records grace-reader-protection-model and grace-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
       "item": "d-standing-grace-sc-points-protect-pinned-reader",
@@ -168,7 +168,7 @@
     },
     {
       "item": "d-standing-pool-custody-model",
-      "why": "Held by the repository's quint lane, class bounded check, quint/pool.qnt at BOUND = 11: two buffers, incarnations 0 to 3, two device references a buffer, with each directed run at its recipe's length; the check holds for the model alone: the model is written by hand, and the workspace lane's replay of its committed traces, 12 traces of 147 steps, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records pool-custody-model and pool-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's quint lane, class bounded check, quint/pool.qnt at BOUND = 11: two buffers, incarnations 0 to 3, two device references a buffer, with each directed run at its recipe's length; the check holds for the model alone: the model is written by hand, and the workspace lane's replay of its 12 committed traces, 147 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records pool-custody-model and pool-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
       "item": "d-standing-preserve-barrier-gated-reuse-model",
@@ -176,7 +176,7 @@
     },
     {
       "item": "d-standing-reclaim-slot-reuse-model",
-      "why": "Held by the repository's quint lane, class bounded check, quint/reclaim.qnt at BOUND = 11: two readers, two lease rights, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside an operation are outside it: the model is written by hand, and the workspace lane's replay of its committed traces, 11 traces of 156 steps, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records reclaim-slot-reuse-model and reclaim-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's quint lane, class bounded check, quint/reclaim.qnt at BOUND = 11: two readers, two lease rights, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside an operation are outside it: the model is written by hand, and the workspace lane's replay of its 11 committed traces, 156 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records reclaim-slot-reuse-model and reclaim-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
       "item": "d-standing-reuse-needs-no-refs-and-a-durable-retire-verified",
