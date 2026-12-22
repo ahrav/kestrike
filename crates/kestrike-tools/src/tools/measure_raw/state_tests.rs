@@ -238,6 +238,32 @@ fn an_entry_or_another_directory_met_at_the_probe_refuses_it_with_no_probe_file_
 }
 
 #[test]
+fn a_mode_changed_behind_the_lock_refuses_the_probe_with_no_probe_file_made() {
+    let scratch = Scratch::new("measure-raw-state-probe-mode");
+    for mode in [0o750, 0o701, 0o777, 0o1700] {
+        let path = directory(&scratch, &format!("state-{mode:o}"), 0o700);
+        let user = fs::metadata(&path).expect("the status reads").uid();
+        let renames = std::cell::Cell::new(0_u32);
+        let counted = |held: &File, from: &str, to: &str| {
+            renames.set(renames.get() + 1);
+            renamed(held, from, to)
+        };
+        let locked = Locked::of(&path).expect("the directory is locked");
+        fs::set_permissions(&path, Permissions::from_mode(mode)).expect("the mode is set");
+        let reason = locked.probed_by(&free, &counted).err().expect("a refusal");
+        assert_eq!(
+            reason,
+            format!(
+                "the state directory {path:?} is owned by user {user} with mode {mode:o}: it \
+                 must be a directory of user {user} with mode 700"
+            )
+        );
+        assert!(names(&path).is_empty(), "{:?}", names(&path));
+        assert_eq!(renames.get(), 0, "a refused probe started its rename");
+    }
+}
+
+#[test]
 fn a_copy_is_a_new_file_of_mode_0400_whose_bytes_read_back_under_their_digest() {
     let scratch = Scratch::new("measure-raw-state-copy");
     let path = directory(&scratch, "state", 0o700);

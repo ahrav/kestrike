@@ -71,6 +71,9 @@ if [ "$1" = --version ]; then
   echo asked >> "$dir/asked"
   readlink /proc/self/cwd > "$dir/asked.cwd"
   if flock -x -n . true 2> /dev/null; then echo free; else echo held; fi > "$dir/asked.lock"
+  if [ -f "$dir/leave" ]; then
+    cat "$dir/leave" > left || exit 1
+  fi
   if [ -f "$dir/litter" ]; then
     (
       cd "$dir" || exit 1
@@ -1503,6 +1506,32 @@ fn a_refused_device_leaves_the_state_directory_the_command_took_empty_and_unlock
         b"an earlier run's\n"
     );
     assert_eq!(cell.version_starts(), 0, "fio stated its release");
+}
+
+#[test]
+fn an_entry_the_fio_that_states_its_release_leaves_refuses_the_run_at_the_probe_and_stays() {
+    let cell = Cell::new();
+    fs::write(cell.at("leave"), "a child's\n").expect("the entry's bytes are written");
+    let before = cell.device_length_blocks_and_last_write();
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(
+        stderr(&run),
+        format!(
+            "measure-raw: the state directory {:?} holds \"left\": a raw measure starts in an \
+             empty state directory\n",
+            cell.path("state")
+        ),
+        "the probe reads the state directory behind the fio that states its release"
+    );
+    assert!(run.stdout.is_empty() && !cell.started_fio());
+    assert_eq!(cell.state(), ["left"]);
+    assert_eq!(
+        fs::read(cell.at("state/left")).expect("the entry reads"),
+        b"a child's\n"
+    );
+    assert_eq!(cell.version_starts(), 1);
+    assert_eq!(cell.device_length_blocks_and_last_write(), before);
 }
 
 #[test]

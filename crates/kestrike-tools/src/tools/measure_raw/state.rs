@@ -4,8 +4,8 @@
 //! Admission requires a directory of mode 0700 owned by the effective user.
 //! Admission locks the directory exclusively before checking that it is empty.
 //! `Locked` holds the directory from that check until `Locked::probed` returns the `State`.
-//! If an entry appears after the first check and remains at the second, `Locked::probed`
-//! returns an error before creating the probe.
+//! `Locked::probed` repeats the owner, mode and emptiness checks and returns an error before
+//! creating the probe if one fails.
 //! Admission then makes one probe file, moves it with the rename that each removal starts with,
 //! and unlinks it: a directory whose file system refuses that rename is refused ahead of fio.
 //! `State` creates each file with `O_EXCL` and `O_NOFOLLOW`.
@@ -257,19 +257,14 @@ impl Locked {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .map_err(named)?;
-        let meta = held.metadata().map_err(named)?;
-        // SAFETY: `geteuid` takes no argument and always succeeds.
-        let user = unsafe { libc::geteuid() };
-        if meta.uid() != user || meta.mode() & 0o7777 != STATE_MODE {
-            return Err(format!(
-                "the state directory {path:?} is owned by user {} with mode {:o}: it must be a \
-                 directory of user {user} with mode {STATE_MODE:o}",
-                meta.uid(),
-                meta.mode() & 0o7777
-            ));
-        }
-        // SAFETY: `held` keeps the directory descriptor valid throughout `flock`.
-        if unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let state = State {
+            path: path.to_owned(),
+            held,
+            unlink: removed,
+        };
+        state.private()?;
+        // SAFETY: `state` keeps the directory descriptor valid throughout `flock`.
+        if unsafe { libc::flock(state.held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             let error = io::Error::last_os_error();
             return Err(match error.kind() {
                 io::ErrorKind::WouldBlock => format!(
@@ -278,11 +273,6 @@ impl Locked {
                 _ => named(error),
             });
         }
-        let state = State {
-            path: path.to_owned(),
-            held,
-            unlink: removed,
-        };
         state.empty()?;
         state.stands()?;
         Ok(Locked(state))
@@ -298,6 +288,7 @@ impl Locked {
 
     fn probed_by(self, go: Go<'_>, rename: Rename<'_>) -> Result<State, String> {
         let state = self.0;
+        state.private()?;
         state.empty()?;
         state.stands()?;
         state.probed(go, rename)?;
@@ -306,6 +297,23 @@ impl Locked {
 }
 
 impl State {
+    fn private(&self) -> Result<(), String> {
+        let path = &self.path;
+        let named = |error: io::Error| format!("the state directory {path:?}: {error}");
+        let meta = self.held.metadata().map_err(named)?;
+        // SAFETY: `geteuid` takes no argument and always succeeds.
+        let user = unsafe { libc::geteuid() };
+        match meta.uid() == user && meta.mode() & 0o7777 == STATE_MODE {
+            true => Ok(()),
+            false => Err(format!(
+                "the state directory {path:?} is owned by user {} with mode {:o}: it must be a \
+                 directory of user {user} with mode {STATE_MODE:o}",
+                meta.uid(),
+                meta.mode() & 0o7777
+            )),
+        }
+    }
+
     fn empty(&self) -> Result<(), String> {
         let path = &self.path;
         let named = |error: io::Error| format!("the state directory {path:?}: {error}");
