@@ -6170,6 +6170,56 @@ fn the_build_refuses_a_copy_whose_digest_is_not_the_name_of_its_output() {
     assert_eq!(files_of(&handed), chosen);
 }
 
+#[test]
+fn a_second_build_into_one_out_dir_replaces_the_copy_and_what_an_ended_run_staged() {
+    let tree = Tree::new("build-second");
+    let root = &tree.0;
+    let (stub, build, first) = regenerated_for_a_build(root);
+    let (passed, stderr, handed) = build.run();
+    assert!(passed, "{stderr}");
+    let handed = handed.unwrap();
+    assert_eq!(files_of(&handed), files_of(&first));
+    let staged = build.out.join("generated.staged");
+    std::fs::create_dir(&staged).unwrap();
+    std::fs::write(staged.join("bindings.rs"), "a run that ended here\n").unwrap();
+    std::fs::write(handed.join("stray"), "").unwrap();
+    std::fs::write(build.krate.join("native/bindings.h"), "int changed;\n").unwrap();
+    regenerated(&root.join("own"), &stub, &[]);
+    let outputs = output_names(&build.krate);
+    assert_eq!(outputs.len(), 1, "{outputs:?}");
+    let second = first.with_file_name(outputs.first().unwrap());
+    assert_ne!(
+        second, first,
+        "the second regeneration names another output"
+    );
+    let chosen = files_of(&second);
+    let (passed, stderr, again) = build.run();
+    assert!(
+        passed && again.as_ref() == Some(&handed),
+        "the second build into {}: {again:?} {stderr}",
+        build.out.display()
+    );
+    assert_eq!(
+        files_of(&handed),
+        chosen,
+        "the copy holds the second output"
+    );
+    let held: BTreeSet<String> = std::fs::read_dir(&handed)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        held,
+        OUTPUT_FILES.map(String::from).into(),
+        "the copy holds the three files alone"
+    );
+    assert!(
+        !staged.exists(),
+        "the second build left {}",
+        staged.display()
+    );
+}
+
 fn copied_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -6591,6 +6641,88 @@ fn built_tools(scratch: &Path) -> PathBuf {
         PathBuf::from(String::from_utf8(answered.stdout).unwrap().trim_end())
     });
     built.clone()
+}
+
+fn observed_tools(top: &Path, root: &Path, body: &str) {
+    let real = built_tools(root);
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    executable(
+        root,
+        "tools",
+        &std::format!("{body}\nexec {real:?} \"$@\"\n"),
+    );
+    std::fs::remove_file(top.join("scripts/tool.sh")).unwrap();
+    let answers = std::format!(
+        "case \"${{2-}}\" in\n  image) echo {:?} ;;\n  *) exec bash {launcher:?} \"$@\" ;;\nesac\n",
+        root.join("tools")
+    );
+    executable(&top.join("scripts"), "tool.sh", &answers);
+}
+
+const LOCK_OBSERVER: &str = "if [[ ${3-} == unnamed-outputs ]]; then\n  \
+    for fd in /proc/self/fd/*; do\n    \
+    [[ ! $fd -ef $4/lock ]] || echo \"$fd\" >> \"$STATE/inherited\"\n  done\n  \
+    if (flock -n -s 9) 9<\"$4/lock\"; then echo free; else echo held; fi > \"$STATE/lock\"\nfi";
+
+#[test]
+fn the_script_holds_the_lock_through_the_sweep_and_the_word_s_process_holds_no_descriptor_of_it() {
+    let tree = Tree::new("regenerate-lock-holder");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    observed_tools(&own, root, LOCK_OBSERVER);
+    let state = root.join("state");
+    std::fs::create_dir(&state).unwrap();
+    let output = regeneration(&own, &stub, &[("STATE", state.as_os_str())]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(state.join("lock")).ok().as_deref(),
+        Some("held\n"),
+        "the lock's state while the sweep's word runs: {stderr}"
+    );
+    let inherited = std::fs::read_to_string(state.join("inherited")).ok();
+    assert_eq!(
+        inherited, None,
+        "the word's process holds a descriptor of the lock"
+    );
+    assert!(
+        lock_file(&krate.join("src/generated")).try_lock().is_ok(),
+        "the script left the lock held"
+    );
+}
+
+const CUT_SHORT: &str = "if [[ ${3-} == unnamed-outputs ]]; then\n  \
+    printf '0ddba110ddba1100\\n5ec05ec0'\n  exit 0\nfi";
+
+#[test]
+fn the_sweep_removes_no_output_where_the_word_s_answer_is_cut_short_inside_a_name() {
+    let tree = Tree::new("regenerate-cut-answer");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    for name in ["0ddba110ddba1100", "5ec05ec05ec05ec0"] {
+        planted_output(&krate.join("src/generated"), name);
+    }
+    let outputs = output_names(&krate);
+    assert_eq!(outputs.len(), 3, "{outputs:?}");
+    observed_tools(&own, root, CUT_SHORT);
+    let refused = regeneration(&own, &stub, &[]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(
+        output_names(&krate),
+        outputs,
+        "the sweep removed an output of a cut-short answer: {stderr}"
+    );
+    let line = "regenerate.sh: native-install unnamed-outputs answered `0ddba110ddba1100\n5ec05ec0`, \
+                which is no list of output names, so every output stays\n";
+    assert!(
+        !refused.status.success() && stderr.contains(line),
+        "{stderr}"
+    );
 }
 
 #[test]

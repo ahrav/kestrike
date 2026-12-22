@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use super::{FILES, RULE, Refused, named, named_output, read, tree_word, unnamed, unnamed_outputs};
+use super::{
+    FILES, RULE, Refused, named, named_output, read, recorded_in, tree_word, unnamed,
+    unnamed_outputs,
+};
 use crate::paths::tests::Scratch;
 use crate::red_green::evidence::tests::mkfifo;
 use crate::tools::json_field::document::Stop;
@@ -45,7 +48,7 @@ fn a_record_names_the_output_of_its_one_output_line_under_either_line_ending() {
 #[test]
 fn a_record_of_another_form_names_no_output() {
     let other = "fedcba9876543210";
-    let rows: [(&str, String); 19] = [
+    let rows: [(&str, String); 20] = [
         ("no bytes", String::new()),
         ("no output line", HEAD.to_owned()),
         ("an empty value", format!("{HEAD}Output: \n")),
@@ -97,6 +100,10 @@ fn a_record_of_another_form_names_no_output() {
             format!("Source: s\rOutput: {other}\n{HEAD}Output: {KEPT}\n"),
         ),
         ("a last carriage return", format!("{HEAD}Output: {KEPT}\r")),
+        (
+            "a last carriage return behind a line that follows the digits",
+            format!("{HEAD}Output: {KEPT}\nSource: s\r"),
+        ),
         (
             "two carriage returns at a line's end",
             format!("{HEAD}Output: {KEPT}\r\r\n"),
@@ -222,6 +229,41 @@ fn a_directory_short_of_a_file_is_answered_where_no_record_names_it_and_refused_
             "two unnamed directories of {kept} files"
         );
     }
+}
+
+#[test]
+fn an_output_that_two_records_name_stays_while_one_of_them_names_it() {
+    let tree = tree("outputs-twins");
+    let twin = tree.record("twin", &format!("{HEAD}Output: {KEPT}\n"));
+    assert_eq!(tree.answer(), Ok(format!("{UNNAMED}\n")));
+    tree.record("own", &format!("{HEAD}Output: {OTHER}\n"));
+    assert_eq!(tree.answer(), Ok(format!("{UNNAMED}\n")));
+    fs::remove_file(twin).unwrap();
+    assert_eq!(tree.answer(), Ok(format!("{UNNAMED}\n{KEPT}\n")));
+}
+
+#[test]
+fn a_listing_of_the_records_that_fails_behind_its_first_entries_is_refused() {
+    let tree = tree("outputs-cut-listing");
+    let installs = tree.generated.join("installs");
+    let (own, hidden) = (installs.join("own"), installs.join(".hidden"));
+    let listed = [Ok(own.clone()), Ok(hidden.clone())];
+    let whole = recorded_in(&installs, &own, Ok(listed.into_iter()));
+    let names = [(KEPT.to_owned(), own.clone()), (OTHER.to_owned(), hidden)];
+    assert_eq!(whole, Ok(names.into()));
+    let cut = [
+        Ok(own.clone()),
+        Err(std::io::Error::other("the listing was cut")),
+    ];
+    let refused = recorded_in(&installs, &own, Ok(cut.into_iter()));
+    let unlisted = format!(
+        "{} cannot be listed, so every output stays: ",
+        installs.display()
+    );
+    assert_eq!(refused, Err(format!("{unlisted}the listing was cut")));
+    let unopened = Err::<std::iter::Empty<_>, _>(std::io::Error::other("no open"));
+    let refused = recorded_in(&installs, &own, unopened);
+    assert_eq!(refused, Err(format!("{unlisted}no open")));
 }
 
 #[test]

@@ -146,10 +146,18 @@ pub(super) fn recorded(
     installs: &Path,
     record: &Path,
 ) -> Result<BTreeMap<String, PathBuf>, String> {
+    recorded_in(installs, record, entries(installs))
+}
+
+fn recorded_in(
+    installs: &Path,
+    record: &Path,
+    listing: io::Result<impl Iterator<Item = io::Result<PathBuf>>>,
+) -> Result<BTreeMap<String, PathBuf>, String> {
     let unlisted = unlisted(installs, STAYS);
     let mut names = BTreeMap::new();
     let mut found = false;
-    for entry in entries(installs).map_err(&unlisted)? {
+    for entry in listing.map_err(&unlisted)? {
         let entry = entry.map_err(&unlisted)?;
         let shown = entry.display();
         let bytes = read(&entry).map_err(|refused| match refused {
