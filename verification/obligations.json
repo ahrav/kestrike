@@ -582,7 +582,8 @@
         "host::incarnation::tests::a_restart_that_meets_another_shard_s_name_behind_its_role_read_parks_on_a_parked_status",
         "host::incarnation::tests::a_refused_restart_reaches_its_stop_ahead_of_every_record_read_behind_its_recovery",
         "host::incarnation::tests::a_park_whose_first_role_read_fails_takes_its_parked_status_at_a_later_read_of_another_shard_s_name",
-        "host::incarnation::tests::a_park_takes_its_parked_status_at_its_first_role_read_of_another_shard_s_name_and_keeps_it"
+        "host::incarnation::tests::a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_took",
+        "host::incarnation::tests::a_name_that_lands_behind_a_park_s_judged_role_read_publishes_nothing_and_the_host_reads_silent_past_the_restart_grace"
       ],
       "controls": [
         {
