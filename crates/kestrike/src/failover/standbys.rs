@@ -49,8 +49,6 @@
 //!   `failover::takeover` counts attached hosts under these bounds.
 //!   The zone loop excludes a deposed owner while its last accepted report shows a serving machine that stands on
 //!   the active volume (DEPOSED-WAITS in `zone_loop::plan`).
-//!   While the shard stands exposed it also excludes a host with a live attach of the active volume until a report
-//!   of that host advances at or behind the opening of the shard's exposure clock.
 //!
 //! The census has no watermark entry, so a store that returned an earlier census could admit designations past the
 //! cap; the cap bounds load and carries no ownership decision. The caller supplies each shard's AZ, since the shard
