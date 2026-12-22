@@ -7237,8 +7237,6 @@ struct Bound {
     copy: Option<u64>,
     maintain: Option<u64>,
     wake: Option<u64>,
-    /// The first turn that submitted a payload command's member while its fills were charged no write command. Each member is charged in the turn its fill issues it, so that member joined its run in an earlier turn and this turn's flush submitted the carried run.
-    carried: Option<u64>,
 }
 
 /// One owner turn, then its per-turn spending against `limits`, recording in `bound` the first turn each allowance bound; a failure names the turn.
@@ -7272,6 +7270,10 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     ] {
         assert!(spent <= limit, "turn {turn}: {spent} {what} above {limit}");
     }
+    assert_eq!(
+        members, commands as u64,
+        "turn {turn}: {members} members submitted of {commands} charged"
+    );
     let first = |seen: &mut Option<u64>, now: bool| {
         if now && seen.is_none() {
             *seen = Some(turn);
@@ -7282,25 +7284,23 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     first(&mut bound.maintain, stopped);
     // The wake allowance binds in a turn that began with more GETs parked than it visits.
     first(&mut bound.wake, woke == limits.wake && parked > limits.wake);
-    first(&mut bound.carried, commands == 0 && members > 0);
 }
 
-/// Owner turns over a publication burst: eight objects of six fragments, one per slot, uploaded one after another by injected PUT frames, each window of granted DATA frames arriving in one turn, under one write command and two datagrams of copy per turn and maintenance at its minimum.
-/// Every turn stays within each allowance. The command and copy allowances bind in some turn: a window of four DATA frames outruns the two-datagram copy budget, which a partial copy spends exactly, and a fill's writes meet the one-command budget.
+/// The fixture injects PUT frames for eight six-fragment objects in sequence, one object per slot. Each granted DATA window arrives in one turn. Each turn allows `commands` writes and two datagrams' worth of copying; maintenance uses `storage.maintain_minimum()`.
+/// A four-frame DATA window exceeds the two-datagram copy budget, so a partial copy consumes the remaining bytes. A fill's writes exhaust the command allowance.
 /// Maintenance makes at most one call per poll, each spending at most its allowance, and the burst records the first call the allowance stops in front of a stage the remainder cannot fund: at the maintenance minimum, any call in which a stage spent steps before the stage with the largest minimum. The objects are retired at the end so the reclaims also run under the allowance, and the turns after the invalidations return every retired unit.
 /// The verification allowance stays at or below its limit and is slack here, since the burst only writes; the volume tick tests show it and the tick bursts binding.
 /// The loop caps guard against a hang; the bounds are the per-turn assertions.
 /// `lower` maps the configured allowances to the thresholds each turn is checked against; the identity keeps them.
-/// `carried` states whether some turn of the burst flushes a run carried from an earlier turn: the turns at a nonzero `write_join` do, and at `write_join` 0 every member goes out in the turn that charges it.
 fn allowances_over_a_burst(
     storage: Storage<TestPlatform>,
+    commands: usize,
     lower: impl FnOnce(Allowances) -> Allowances,
-    carried: bool,
 ) {
     let minimum = storage.maintain_minimum();
     let config = OwnerConfig {
         put: PutConfig {
-            commands: 1,
+            commands,
             copy_bytes: 2 * MAX_DATAGRAM,
             ..OWNER.put
         },
@@ -7443,72 +7443,59 @@ fn allowances_over_a_burst(
                 && bound.wake.is_some(),
             "each of the command, copy, maintenance and wake allowances binds in some turn: {bound:?}"
         );
-        assert_eq!(
-            bound.carried.is_some(),
-            carried,
-            "whether a turn submitted a member that an earlier turn's fill joined to a run: {bound:?}"
-        );
     });
 }
 
 #[test]
 fn owner_turns_stay_within_their_command_copy_verification_maintenance_and_wake_allowances() {
-    allowances_over_a_burst(storage(8), |configured| configured, false);
+    allowances_over_a_burst(storage(8), 1, |configured| configured);
 }
 
-/// Each object's last segment joins a run at a two-unit `write_join`. The turn whose flush submits that run spends its one write command on it.
+/// At `write_join = 2 * unit`, each object's last segment joins a run; at `write_join = 4 * unit`, every segment joins a run.
 #[test]
-fn owner_turns_stay_within_their_allowances_when_a_later_turn_submits_a_run() {
+fn owner_turns_stay_within_their_allowances_at_each_join_size_and_write_allowance() {
     let unit = crate::storage::IO_UNIT as u32;
     assert_eq!(
         crate::storage::volume_fixture::BUFFER,
         4 * unit,
         "premise: a segment of four units"
     );
-    let storage = crate::storage::owner_fixture::storage_joining(2 * unit);
-    allowances_over_a_burst(storage, |configured| configured, true);
+    for join in [0, 2 * unit, 4 * unit] {
+        for commands in [1, 2] {
+            let storage = crate::storage::owner_fixture::storage_joining(join);
+            allowances_over_a_burst(storage, commands, |configured| configured);
+        }
+    }
 }
 
 /// The planted lower threshold: one write command below the configured allowance fails the same check in the first turn whose fill spends the whole budget.
 #[test]
 #[should_panic(expected = "turn 9: 1 write commands above 0")]
 fn negative_control_a_lower_command_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(
-        storage(8),
-        |configured| Allowances {
-            commands: configured.commands - 1,
-            ..configured
-        },
-        false,
-    );
+    allowances_over_a_burst(storage(8), 1, |configured| Allowances {
+        commands: configured.commands - 1,
+        ..configured
+    });
 }
 
 /// The planted lower threshold for wake visits: one visit below the configured allowance fails the same check in the first turn whose pass makes every visit it may.
 #[test]
 #[should_panic(expected = "turn 8: 1 wake visits above 0")]
 fn negative_control_a_lower_wake_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(
-        storage(8),
-        |configured| Allowances {
-            wake: configured.wake - 1,
-            ..configured
-        },
-        false,
-    );
+    allowances_over_a_burst(storage(8), 1, |configured| Allowances {
+        wake: configured.wake - 1,
+        ..configured
+    });
 }
 
 /// The planted lower threshold for copy bytes: one byte below the configured allowance fails the same check in the first turn whose copies spend the whole budget.
 #[test]
 #[should_panic(expected = "turn 8: 16768 copy bytes above 16767")]
 fn negative_control_a_lower_copy_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(
-        storage(8),
-        |configured| Allowances {
-            copy_bytes: configured.copy_bytes - 1,
-            ..configured
-        },
-        false,
-    );
+    allowances_over_a_burst(storage(8), 1, |configured| Allowances {
+        copy_bytes: configured.copy_bytes - 1,
+        ..configured
+    });
 }
 
 const RUN_WAIT_SHAPE: crate::storage::owner_fixture::Shape = crate::storage::owner_fixture::Shape {
@@ -13741,6 +13728,80 @@ fn a_remote_put_takes_its_command_within_two_turns_beside_a_local_fill_that_stag
         assert!(
             refused > 0,
             "the owner held the local fill back while the PUT waited"
+        );
+        scene.turns(20);
+        let errors: Vec<_> = (scene.replies(1).iter())
+            .filter(|reply| reply.request == at)
+            .filter_map(error)
+            .collect();
+        assert_eq!(errors, [], "the upload meets no error");
+        assert!(scene.visible(7), "the PUT's object publishes");
+        local.abort();
+    });
+}
+
+/// Flushing a pending run and submitting a PUT segment consume the same per-turn write allowance.
+#[test]
+fn a_put_s_segment_longer_than_the_join_goes_out_the_turn_after_a_run_that_waited_at_its_turn_s_start()
+ {
+    let unit = crate::storage::IO_UNIT;
+    let storage = crate::storage::owner_fixture::storage_joining(2 * unit as u32);
+    let config = OwnerConfig {
+        put: PutConfig {
+            commands: 1,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let object = payload(FRAGMENT_LEN as usize, 41);
+        assert!(
+            object.len() >= 2 * unit,
+            "premise: the upload's record, its header and payload, is longer than the join"
+        );
+        let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+        let body = payload(5_000, 43);
+        let mut local = crate::storage::owner_fixture::reserve_at(
+            scene.storage,
+            &key(5),
+            crate::storage::CacheVersion(4),
+            0,
+            body.len(),
+        )
+        .unwrap();
+        let mut ample = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        assert_eq!(
+            (scene.owner).receive_fill(&mut local, &body, &mut ample),
+            Ok(body.len())
+        );
+        let staged = scene.owner.fill_progress(&local);
+        assert_eq!(
+            (staged.len_units, staged.outstanding_commands),
+            (2, 1),
+            "premise: the local fill's segment of the join's size waits in a run"
+        );
+        let (header, fragment) = scene.fragment_from(1, at, serial, 7, &object, 0);
+        scene.inject_edited(1, &header, &fragment, |_| {});
+        let mut submits = Vec::new();
+        for _ in 0..4 {
+            let before = scene.owner.volume_report();
+            let charged = scene.owner.put_report().write_commands;
+            scene.turns(1);
+            let after = scene.owner.volume_report();
+            submits.push((
+                after.writes_submitted - before.writes_submitted,
+                scene.owner.put_report().write_commands - charged,
+            ));
+        }
+        assert_eq!(
+            submits,
+            [(1, 0), (1, 1), (0, 0), (0, 0)],
+            "each turn's submitted writes and the write commands its PUTs were charged: the run alone in the first turn, the PUT's segment alone in the second"
+        );
+        assert!(
+            scene.owner.fill_progress(&local).is_ready(),
+            "the local fill is written"
         );
         scene.turns(20);
         let errors: Vec<_> = (scene.replies(1).iter())
