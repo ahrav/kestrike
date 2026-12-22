@@ -209,6 +209,100 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A request whose words do not go together opens its line with the word at fault, ahead of the usage: a
+/// release names each word of a bind that stands beside it, in the usage's order, an ENI with no peer and a
+/// peer with no ENI each name the word they lack, and a kind or a serial with no volume names the volume. Only
+/// a request that names no action is told to choose one. A tool that answers each of these requests with the
+/// same words fails here.
+#[test]
+fn a_request_whose_words_do_not_go_together_names_the_word_at_fault() {
+    const VOLUME: &str = "vol-0123456789abcdef0";
+    const ENI: &str = "eni-0123456789abcdef0";
+    let dir = scratch("faults");
+    let state = dir.join("state");
+    let cases: [(&[&str], &str); 16] = [
+        (
+            &["--release", "--wc-manifest", "m"],
+            "--release takes no --wc-manifest",
+        ),
+        (
+            &["--release", "--volume", VOLUME],
+            "--release takes no --volume",
+        ),
+        (
+            &[
+                "--release",
+                "--wc-manifest",
+                "m",
+                "--kind",
+                "ebs",
+                "--volume",
+                VOLUME,
+            ],
+            "--release takes no --volume, --kind or --wc-manifest",
+        ),
+        (
+            &["--release", "--peer", "10.0.0.2", "--eni", ENI],
+            "--release takes no --eni or --peer",
+        ),
+        (
+            &["--release", "--peer", "10.0.0.2"],
+            "--release takes no --peer",
+        ),
+        (
+            &["--release", "--allow-no-iommu"],
+            "--release takes no --allow-no-iommu",
+        ),
+        (&["--release", "--kind", "ebs"], "--release takes no --kind"),
+        (
+            &["--release", "--serial", "AWS1"],
+            "--release takes no --serial",
+        ),
+        (
+            &["--wc-manifest", "m", "--eni", ENI],
+            "--eni needs at least one --peer",
+        ),
+        (
+            &["--wc-manifest", "m", "--volume", VOLUME, "--eni", ENI],
+            "--eni needs at least one --peer",
+        ),
+        (
+            &[
+                "--wc-manifest",
+                "m",
+                "--volume",
+                VOLUME,
+                "--peer",
+                "10.0.0.2",
+            ],
+            "--peer needs --eni",
+        ),
+        (
+            &["--wc-manifest", "m", "--peer", "10.0.0.2"],
+            "--peer needs --eni",
+        ),
+        (&["--kind", "ebs"], "--kind and --serial need --volume"),
+        (&[], "choose one action"),
+        (&["--wc-manifest", "m"], "choose one action"),
+        (&["--allow-no-iommu"], "choose one action"),
+    ];
+    for (case, fault) in cases {
+        let args: Vec<&OsStr> = [OsStr::new("--state-dir"), state.as_os_str()]
+            .into_iter()
+            .chain(case.iter().map(OsStr::new))
+            .collect();
+        let output = bind(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{case:?}: {stderr}");
+        assert!(
+            stderr.starts_with(&format!("kestrike-bind: {fault}; give --wc-manifest")),
+            "{case:?}: {stderr}"
+        );
+        assert!(!state.exists(), "{case:?} created the state directory");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_exits_with_usage() {
     let dir = scratch("kind-serial");

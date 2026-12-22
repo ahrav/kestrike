@@ -393,7 +393,10 @@
 //! malformed argument, a non-UTF-8 textual one, a single-valued option
 //! given twice, or a bind without `--wc-manifest`, exits 2 with the
 //! usage line before the privilege check, the PID-namespace check or any
-//! file, kernel or metadata effect. Every other refusal and failure exits 1;
+//! file, kernel or metadata effect. The line opens with the fault ahead of
+//! the usage: a release names each word of a bind beside it, and an ENI
+//! with no peer, a peer with no ENI and a kind or a serial with no volume
+//! each name the word they lack. Every other refusal and failure exits 1;
 //! a failed driver step, or a recorded address that changed, also prints the
 //! device's actual state.
 //!
@@ -673,16 +676,41 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
     let state_dir = state_dir.unwrap_or_else(|| PathBuf::from("/run/kestrike"));
     let binding = volume.is_some() || eni.is_some();
     let stated = kind.is_some() || serial.is_some();
-    // Peers come with an ENI, and an ENI with at least one peer.
-    let peers_fit = eni.is_some() != peers.is_empty();
-    if release == binding
-        || (release && (allow_no_iommu || manifest.is_some() || !peers.is_empty() || stated))
-        || (binding && !peers_fit)
-    {
-        return Err(usage("choose one action"));
-    }
-    if stated && volume.is_none() {
-        return Err(usage("--kind and --serial need --volume"));
+    if release {
+        // A release reads its devices from the record, so each word of a bind beside it is the fault.
+        let beside = [
+            ("--volume", volume.is_some()),
+            ("--kind", kind.is_some()),
+            ("--serial", serial.is_some()),
+            ("--eni", eni.is_some()),
+            ("--peer", !peers.is_empty()),
+            ("--wc-manifest", manifest.is_some()),
+            ("--allow-no-iommu", allow_no_iommu),
+        ];
+        let beside: Vec<&str> = (beside.iter())
+            .filter_map(|&(word, given)| given.then_some(word))
+            .collect();
+        if let Some((last, first)) = beside.split_last() {
+            let words = match first {
+                [] => (*last).to_owned(),
+                first => format!("{} or {last}", first.join(", ")),
+            };
+            return Err(usage(&format!("--release takes no {words}")));
+        }
+    } else {
+        if stated && volume.is_none() {
+            return Err(usage("--kind and --serial need --volume"));
+        }
+        // Peers come with an ENI, and an ENI with at least one peer.
+        if eni.is_none() && !peers.is_empty() {
+            return Err(usage("--peer needs --eni"));
+        }
+        if !binding {
+            return Err(usage("choose one action"));
+        }
+        if eni.is_some() && peers.is_empty() {
+            return Err(usage("--eni needs at least one --peer"));
+        }
     }
     if serial.is_some() && !volume.as_deref().is_some_and(is_cache_volume) {
         return Err(usage(
