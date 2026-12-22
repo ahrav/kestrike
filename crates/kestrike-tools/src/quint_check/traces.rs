@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use super::dispatch::DETECT_WITNESS_REPLAY;
+use super::dispatch::{DETECT_WITNESS_REPLAY, lacked_room};
 use super::{Case, Command, Dispatch, Refusal};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
@@ -226,6 +226,9 @@ impl Dispatch {
 /// `#meta` object, key object or `states` length the binding reads, gives `<name>: fixture is
 /// malformed: <reason>`; a differing member or digest gives `<name>: fixture model, recipe or bounds
 /// drifted`; and a wrong length of `states` gives `<name>: fixture stopped before its final action`.
+/// A reservation that the read of a model or of a trace, or the JSON reader over a trace, is refused
+/// leaves the thread's note through [`lacked_room`] beside its refusal: such a read says nothing of
+/// the file.
 pub fn verify_fixtures(
     directory: &Path,
     source: &Path,
@@ -277,7 +280,10 @@ fn check(directory: &Path, key: &str, trace: &Trace, digest: &str) -> Result<(),
             return Err(Refusal(format!("{}: {e}", path.display())));
         }
         Ok(Err(e)) => return Err(malformed(&e.to_string())),
-        Err(unfit) => return Err(Refusal(format!("{}: {unfit}", path.display()))),
+        Err(unfit) => {
+            lacked_room();
+            return Err(Refusal(format!("{}: {unfit}", path.display())));
+        }
     };
     let (recorded, states) = parts(&data, key).map_err(malformed)?;
     let digest = Value::String(Text::from(digest));
@@ -439,7 +445,8 @@ pub(super) fn bounded(file: &File, path: &Path) -> Result<u64, Refusal> {
 }
 
 /// `sized` attempts to reserve `size.saturating_add(1)` bytes and reads at most that many from `reader`;
-/// a read past `size` gives the refusal of a file that grew.
+/// a read past `size` gives the refusal of a file that grew. A refused reservation leaves the thread's
+/// note through [`lacked_room`] beside its refusal.
 fn sized(reader: impl Read, size: u64, path: &Path) -> Result<Vec<u8>, Refusal> {
     let wanted = size.saturating_add(1);
     let mut bytes = Vec::new();
@@ -447,6 +454,7 @@ fn sized(reader: impl Read, size: u64, path: &Path) -> Result<Vec<u8>, Refusal> 
         .ok()
         .and_then(|wanted| bytes.try_reserve_exact(wanted).ok())
         .ok_or_else(|| {
+            lacked_room();
             Refusal(format!(
                 "{}: {wanted} more bytes do not fit in memory",
                 path.display()

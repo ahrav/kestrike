@@ -8,8 +8,8 @@
 //! alone holds the member [`STEPPED`]: what the case's site states of the step the runner passes
 //! for it ([`Stepped`]), and `null` for a case of which no site states anything. Every form
 //! refuses a listing that holds a case whose family the run table leaves out. A listing whose
-//! read of a model's text is refused a reservation of its buffer is no refusal: it ends with
-//! [`NO_ROOM`], a status of its own.
+//! read of a model's text or of a replay's trace is refused a reservation is no refusal: it
+//! ends with [`NO_ROOM`], a status of its own.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -54,9 +54,9 @@ const FIELDS: [&str; 18] = [
 /// The member that the `--fields` form holds behind those of [`FIELDS`].
 const STEPPED: &str = "stepped";
 
-/// The exit status of a listing that a read of a model's text ended, where the allocator
-/// refused a reservation of the read's buffer. It is neither success nor 2, the status of a
-/// refusal: such a read says nothing of the model, so a caller that takes exit 2 as the
+/// The exit status of a listing that a read of a model's text or of a replay's trace ended,
+/// where the allocator refused the read a reservation. It is neither success nor 2, the status
+/// of a refusal: such a read says nothing of the file, so a caller that takes exit 2 as the
 /// runner's answer about its cases takes this end as a failed start.
 pub(crate) const NO_ROOM: u8 = 3;
 
@@ -64,8 +64,8 @@ pub(crate) const NO_ROOM: u8 = 3;
 pub(crate) enum Unlisted {
     /// The text of the library's `Refusal`.
     Refused(String),
-    /// The text of the library's `Refusal` of a read of a model's text whose buffer found no
-    /// room.
+    /// The text of the library's `Refusal` of a read of a model's text or of a replay's trace
+    /// that found no room.
     NoRoom(String),
     Failed(String),
 }
@@ -149,10 +149,10 @@ pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
 ///
 /// `gathered` returns `Unlisted::Refused` with the library's sentence for cases it cannot load
 /// and for input texts it refuses, `Unlisted::NoRoom` with that sentence where the thread's
-/// note says that a read of a model's text found no room for its buffer, which `gathered`
-/// takes at that one place, and `Unlisted::Failed` for a name of `Listing::Named` that no
-/// case holds, for a family the run table leaves out and for a case that [`case_value`] or
-/// [`case_fields`] rejects.
+/// note says that a read of a model's text or of a replay's trace found no room, which
+/// `gathered` takes at that one place, and `Unlisted::Failed` for a name of `Listing::Named`
+/// that no case holds, for a family the run table leaves out and for a case that
+/// [`case_value`] or [`case_fields`] rejects.
 fn gathered(top: &Path, run_table: &[&str], listing: &Listing<'_>) -> Result<Vec<Value>, Unlisted> {
     let source = top.join("quint");
     let refused = |refusal: super::Refusal| match unreserved() {

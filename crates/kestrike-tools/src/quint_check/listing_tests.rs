@@ -304,6 +304,15 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
 /// case, which the listing of the named case's inputs reads. A listing that words the refused
 /// reservation as its refusal exits 2 for each.
 ///
+/// A replay that binds committed traces reads its model and its traces through the trace
+/// binder's own reader, and two reads of the loss replay are held to the same status: its
+/// model, padded as the others are, for which that reader is refused its one reservation of
+/// the file's size, and its first declared trace with an array wide enough that the JSON
+/// reader is refused the room for one more value. A binder whose reader leaves no note ends
+/// each as the runner's refusal, exit 2. With the limit lifted the padded model is read whole
+/// and refused as a model that drifted from its traces, and the widened trace binds, since the
+/// binding reads none of a trace's other members.
+///
 /// The control is a model that is absent, which the runner refuses of its own accord by one
 /// line at exit 2. It runs on this thread behind a read outside any listing that found no
 /// room, so a listing that kept an earlier read's kind would end the refusal with status 3.
@@ -333,6 +342,52 @@ fn a_model_read_that_finds_no_room_ends_the_listing_with_a_status_of_its_own() {
     };
     assert_eq!(listed("mint.qnt"), (3, 1));
     assert_eq!(listed("joins.qnt"), (3, 1));
+
+    let replay = words(&["--case", "loss-replay"]);
+    let cases = DISPATCH
+        .cases(&top().join("quint"))
+        .expect("the cases load");
+    let case = cases
+        .iter()
+        .find(|case| case.fields().name == "loss-replay");
+    let declared = DISPATCH
+        .replay_traces(case.expect("the runner lists the loss replay"))
+        .expect("the loss replay declares its traces")
+        .expect("the loss replay binds traces");
+    let fixtures = scratch.0.join(declared.directory());
+    std::fs::create_dir_all(&fixtures).expect("the traces' directory is made");
+    for entry in std::fs::read_dir(top().join(declared.directory())).expect("the traces list") {
+        let entry = entry.expect("the traces list");
+        std::fs::copy(entry.path(), fixtures.join(entry.file_name())).expect("a trace is copied");
+    }
+    let under = || refusals(|| limited(ROOM, || run(&scratch.0, &replay)));
+    let with_room = || {
+        gathered(
+            &scratch.0,
+            RUN_TABLE,
+            &Listing::Named(vec![OsStr::new("loss-replay")]),
+        )
+    };
+    write("loss.qnt", &" ".repeat(ROOM));
+    let padded = under();
+    let drifted = "fixture model, recipe or bounds drifted";
+    assert!(
+        matches!(with_room(), Err(Unlisted::Refused(refusal)) if refusal.ends_with(drifted)),
+        "with room the padded model is read whole"
+    );
+    write("loss.qnt", "");
+    let first = fixtures.join(format!("{}.itf.json", declared.traces()[0].name()));
+    let trace = std::fs::read_to_string(&first).expect("the trace reads");
+    let wide = "0,".repeat(ROOM / size_of::<Value>());
+    let widened = trace.replacen('{', &format!("{{\"wide\": [{wide}0],"), 1);
+    std::fs::write(&first, widened).expect("the trace is written");
+    let widened = under();
+    assert_eq!(with_room().map(|listed| listed.len()), Ok(1));
+    assert_eq!(
+        [padded, widened],
+        [(3, 1); 2],
+        "the padded model, then the widened trace"
+    );
 
     write("joins.qnt", &" ".repeat(ROOM));
     let joins = models.join("joins.qnt");
