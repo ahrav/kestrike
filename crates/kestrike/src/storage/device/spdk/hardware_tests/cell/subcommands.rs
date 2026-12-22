@@ -167,15 +167,17 @@ pub(crate) fn entered(
     chosen(&words).map_err(|list| (list, LISTED))
 }
 
+pub(crate) fn listed(list: &str, status: i32) -> ! {
+    let _ignored = super::tools::limits_as_errors();
+    super::said::entered();
+    super::said::written(&list);
+    std::process::exit(status)
+}
+
 #[cfg(not(test))]
 pub fn main() -> ! {
     match entered(std::env::args_os()) {
         Ok(sub) => sub.run(),
-        Err((list, status)) => {
-            let _ignored = super::tools::limits_as_errors();
-            super::said::entered();
-            super::said::written(&list);
-            std::process::exit(status)
-        }
+        Err((list, status)) => listed(&list, status),
     }
 }
