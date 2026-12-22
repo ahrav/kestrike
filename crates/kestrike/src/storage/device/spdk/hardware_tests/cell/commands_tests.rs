@@ -9394,6 +9394,16 @@ impl Cell {
 
     /// `checked` may probe the socket only when `opened()` returns `Opened::Refused`.
     fn check(&self, seen: &Seen, mem: Option<&mut Mem>) -> (i32, String) {
+        self.check_through(seen, mem, None)
+    }
+
+    /// `check_through` is [`Cell::check`] with the report handed to `publisher`, where a case hands one.
+    fn check_through(
+        &self,
+        seen: &Seen,
+        mem: Option<&mut Mem>,
+        publisher: Option<super::commands::Publish<'_>>,
+    ) -> (i32, String) {
         let (warm, answers) = (self.opened() != Opened::Refused, mem.is_some());
         let listening = |_: &Path| -> Result<bool, String> {
             assert!(!warm, "check probed the socket behind a warm or cold open");
@@ -9410,6 +9420,7 @@ impl Cell {
             (listening, connect),
             &mut clock,
             &mut out,
+            publisher,
         );
         (exit, String::from_utf8(out).unwrap())
     }
@@ -9567,7 +9578,14 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
             };
             let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
             let seen = seen("b1", true);
-            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+            let exit = checked(
+                &cell.exercise,
+                &seen,
+                (probed, dial),
+                &mut clock,
+                &mut out,
+                None,
+            );
             let what = format!("{open:?}, a ledger {ledger}");
             assert_eq!(
                 (exit, out.as_slice(), dialled.get()),
@@ -9582,7 +9600,14 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
             ] {
                 state::publish(&cell.held(), &record_name("end", 1), end.as_bytes()).unwrap();
                 let ended = tree(cell.dir());
-                let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+                let exit = checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, dial),
+                    &mut clock,
+                    &mut out,
+                    None,
+                );
                 assert_eq!(
                     (exit, out.as_slice(), dialled.get()),
                     (2, &b""[..], 0),
@@ -9592,7 +9617,14 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
             }
             state::remove(cell.dir(), &record_name("end", 1)).unwrap();
             cell.pattern_published();
-            let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+            let exit = checked(
+                &cell.exercise,
+                &seen,
+                (probed, dial),
+                &mut clock,
+                &mut out,
+                None,
+            );
             assert_eq!(
                 (exit, dialled.get()),
                 (1, 1),
@@ -9662,6 +9694,7 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
                     (probed, refused),
                     &mut clock,
                     &mut out,
+                    None,
                 );
                 assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}");
                 assert_eq!(tree(cell.dir()), before, "{what}: check");
@@ -9685,6 +9718,7 @@ fn check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket() {
             (probed, refused),
             &mut clock,
             &mut out,
+            None,
         );
         assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
         assert_eq!(filled(&cell.exercise, refused), 2, "{what}");
@@ -9752,6 +9786,7 @@ fn fill_and_check_refuse_the_end_record_and_stop_releases_where_the_failed_line_
             (probed, refused),
             &mut clock,
             &mut out,
+            None,
         );
         assert_eq!((exit, out.as_slice()), (1, &b""[..]), "{what}: check");
         assert_eq!(tree(dir), before, "{what}: check");
@@ -9817,7 +9852,14 @@ fn a_state_directory_past_the_scan_budget_refuses_each_scan_and_one_at_it_reads_
     assert_eq!(filled(&cell.exercise, dial), 2, "fill");
     let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
     let seen = seen("b1", true);
-    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    let exit = checked(
+        &cell.exercise,
+        &seen,
+        (probed, dial),
+        &mut clock,
+        &mut out,
+        None,
+    );
     assert_eq!((exit, out.as_slice()), (2, &b""[..]), "check");
 }
 
@@ -9872,6 +9914,7 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
                     (probed, unanswered),
                     &mut clock,
                     &mut out,
+                    None,
                 ),
                 false => checked(
                     &cell.exercise,
@@ -9879,6 +9922,7 @@ fn start_fill_and_check_keep_their_reserve_of_the_scan_budget_and_write_nothing_
                     (probed, refused),
                     &mut clock,
                     &mut out,
+                    None,
                 ),
             };
             assert!(out.is_empty(), "{command}");
@@ -10119,7 +10163,14 @@ fn fill_and_check_behind_a_refused_open_exit_1_and_leave_a_torn_ledger_as_it_sto
     let before = tree(cell.dir());
     let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
     let seen = seen("b1", true);
-    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    let exit = checked(
+        &cell.exercise,
+        &seen,
+        (probed, dial),
+        &mut clock,
+        &mut out,
+        None,
+    );
     assert_eq!((exit, out.as_slice()), (1, &b""[..]));
     assert_eq!(tree(cell.dir()), before, "check");
 }
@@ -10174,6 +10225,7 @@ fn a_pending_ready_record_of_another_workload_refuses_fill_and_check_behind_a_re
             (listening, refused),
             &mut clock,
             &mut out,
+            None,
         );
         let out = String::from_utf8(out).unwrap();
         assert_eq!((exit, probed.get()), (exits.1, probes), "{digest}: {out}");
@@ -10241,6 +10293,7 @@ fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names(
         (answering, remote),
         &mut clock,
         &mut out,
+        None,
     );
     done.store(true, Ordering::Relaxed);
     owner.join().unwrap();
@@ -10311,7 +10364,14 @@ fn fill_and_check_refuse_a_pattern_record_that_cannot_be_read() {
                 assert_eq!(tree(cell.dir()), before, "{what}: fill");
                 let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
                 let seen = seen("b1", true);
-                let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+                let exit = checked(
+                    &cell.exercise,
+                    &seen,
+                    (probed, dial),
+                    &mut clock,
+                    &mut out,
+                    None,
+                );
                 assert_eq!((exit, out.as_slice()), (2, &b""[..]), "{what}");
                 assert_eq!(tree(cell.dir()), before, "{what}: check");
             }
@@ -10458,6 +10518,7 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
             (listening, connect),
             &mut || Some(3_000_000),
             &mut out,
+            None,
         );
         assert_eq!((exit, out.len()), (1, 0));
     }
@@ -10477,6 +10538,7 @@ fn check_behind_a_refused_open_exits_1_over_an_end_record_it_cannot_read() {
         (listening, connect),
         &mut || Some(3_000_000),
         &mut out,
+        None,
     );
     assert_eq!((exit, out.len()), (1, 0), "a clean end record");
 }
@@ -10504,6 +10566,7 @@ fn check_over_a_refused_open_beside_a_clean_end_record_exits_1_and_creates_no_le
             (listening, connect),
             &mut || Some(3_000_000),
             &mut out,
+            None,
         );
         assert_eq!((exit, out.len()), (1, 0), "{ledger:?}");
         assert_eq!(cell.dir().join(LEDGER).exists(), ledger.is_some());
@@ -10528,6 +10591,7 @@ fn check_over_a_refused_open_beside_a_pending_clean_end_record_exits_1_and_creat
         (listening, connect),
         &mut || Some(3_000_000),
         &mut out,
+        None,
     );
     assert_eq!((exit, out.len()), (1, 0));
     assert!(!cell.dir().join(LEDGER).exists());
@@ -11294,7 +11358,7 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
     let order = [
-        "let noted = announced(base, ordinal, &record, workload_sha256);",
+        "let noted = announced_row(base, ordinal, row, workload_sha256);",
         "let parting = hand.looked();",
         "let served = tended(&mut rig, tenure, noted.is_ok(), ",
         "|| hand.asked(&parting),",
@@ -12140,7 +12204,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
     let order = [
-        "announced(base, ordinal, &record, workload_sha256)",
+        "announced_row(base, ordinal, row, workload_sha256)",
         "tended(&mut rig, tenure, noted.is_ok(), ",
         "hand.parted(boot, &binding, stopped, (lock, until))",
         "deferred.tell()",
@@ -12814,7 +12878,7 @@ fn the_owner_s_tenure_records_the_digest_its_input_check_hashed() {
     };
     let tenure = body("\nfn tenure(");
     assert!(
-        tenure.contains("announced(base, ordinal, &record, workload_sha256)"),
+        tenure.contains("announced_row(base, ordinal, row, workload_sha256)"),
         "{tenure}"
     );
     let written = tenure.matches("readied(").count() + tenure.matches("ready_name(").count();
@@ -13736,10 +13800,10 @@ fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_
     }
 }
 
-/// `STORAGE_UNIT_SOCKET_CASES` lists the cases of `channel_tests` and `exercise_tests`, whose tests build in
-/// `storage_unit`, whose socket path or abstract socket name derives from a scratch root, as `SOCKET_CASES` lists
-/// those of the library's test target.
-pub(super) const STORAGE_UNIT_SOCKET_CASES: [&str; 53] = [
+/// `SOCKET_CASES` lists cases whose socket path or abstract socket name derives from a scratch root: a case binds or
+/// dials a socket below the root, reads a state path below it through `Exercise::read`, or derives an abstract
+/// socket name from it.
+const SOCKET_CASES: [&str; 75] = [
     "channel_tests::a_client_of_another_session_starts_no_operation",
     "channel_tests::a_client_thread_fills_reads_and_invalidates_over_the_socket",
     "channel_tests::a_connect_dials_a_missing_or_stale_socket_again_until_its_limit",
@@ -13783,22 +13847,6 @@ pub(super) const STORAGE_UNIT_SOCKET_CASES: [&str; 53] = [
     "channel_tests::the_session_check_s_request_and_answer_keep_their_bytes",
     "channel_tests::the_socket_s_mode_is_set_on_the_bound_socket_and_a_link_at_its_name_is_refused_unfollowed",
     "channel_tests::turn_returns_every_listener_error_but_an_empty_queue",
-    "exercise_tests::a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range_is_refused",
-    "exercise_tests::a_class_the_storage_refuses_ends_serve_with_the_reader_cut",
-    "exercise_tests::a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop",
-    "exercise_tests::a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_range_cuts_the_tenure",
-    "exercise_tests::a_listener_error_cuts_serve_behind_its_stop",
-    "exercise_tests::a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply",
-    "exercise_tests::a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop",
-    "exercise_tests::a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_drain_cut",
-    "exercise_tests::an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists",
-    "exercise_tests::the_checkpoint_s_deadline_is_22_5_s_behind_the_stop_s_reading_under_a_limit_of_60_s",
-];
-
-/// `SOCKET_CASES` lists the cases of the library's test target whose socket path or abstract socket name derives from
-/// a scratch root: a case binds or dials a socket below the root, reads a state path below it through
-/// `Exercise::read`, or derives an abstract socket name from it.
-const SOCKET_CASES: [&str; 22] = [
     "commands_tests::a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock",
     "commands_tests::a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic",
     "commands_tests::a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_text_may_stand",
@@ -13813,6 +13861,16 @@ const SOCKET_CASES: [&str; 22] = [
     "commands_tests::check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names",
     "commands_tests::each_command_forwards_the_process_s_own_identity_to_its_guard",
     "commands_tests::the_owner_unit_reads_the_starters_cycle_with_a_plain_event",
+    "exercise_tests::a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range_is_refused",
+    "exercise_tests::a_class_the_storage_refuses_ends_serve_with_the_reader_cut",
+    "exercise_tests::a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop",
+    "exercise_tests::a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_range_cuts_the_tenure",
+    "exercise_tests::a_listener_error_cuts_serve_behind_its_stop",
+    "exercise_tests::a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply",
+    "exercise_tests::a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop",
+    "exercise_tests::a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_drain_cut",
+    "exercise_tests::an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists",
+    "exercise_tests::the_checkpoint_s_deadline_is_22_5_s_behind_the_stop_s_reading_under_a_limit_of_60_s",
     "extend_tests::a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks",
     "extend_tests::a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stream",
     "extend_tests::a_first_ask_that_fails_is_counted_and_the_asks_go_on",
@@ -13830,19 +13888,10 @@ const HEAD_SOCKET_CASES: [&str; 3] = [
     "owner_tests::reach::a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop",
 ];
 
-/// `pass_without_room` starts the running test executable once with `names`, cases of that executable below the
-/// cell's module, in one child of one test thread whose `TMPDIR` is padded to `ROOMLESS` bytes at least, and
-/// requires the child to pass exactly as many cases as `names` holds: a name the executable does not hold, or one
-/// that `names` holds twice, fails the caller. It prints a `skipped:` line and starts no child where neither the
-/// executable's directory nor `$HOME/.tmp` admits a root of every width. The case of each test target passes the
-/// names its own executable holds. The sum asserted here holds `SOCKET_CASES` and `STORAGE_UNIT_SOCKET_CASES` at 75
-/// names between them, 78 with `HEAD_SOCKET_CASES`, so a name taken out of one list fails every caller unless it
-/// enters the other.
-pub(super) fn pass_without_room(names: &[&str]) {
+#[test]
+fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_directory_without_room()
+{
     const THREADS: usize = 1;
-    let listed = SOCKET_CASES.len() + STORAGE_UNIT_SOCKET_CASES.len();
-    let with_head = listed + HEAD_SOCKET_CASES.len();
-    assert_eq!((listed, with_head), (75, 78), "the lists of socket cases");
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let long = padded(scratch.path(), ROOMLESS);
@@ -13861,7 +13910,9 @@ pub(super) fn pass_without_room(names: &[&str]) {
             return;
         }
     }
-    let cases: Vec<String> = (names.iter())
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let head = HEAD_SOCKET_CASES.into_iter().filter(|_| head_form);
+    let cases: Vec<String> = (SOCKET_CASES.into_iter().chain(head))
         .map(|case| format!("storage::device::spdk::hardware_tests::cell::{case}"))
         .collect();
     let said = scratch.path().join("stderr");
@@ -13880,17 +13931,6 @@ pub(super) fn pass_without_room(names: &[&str]) {
     );
     let passed = status.success() && printed.contains(&passed);
     assert!(passed, "{status:?}\n{printed}\n{said}");
-}
-
-/// The library's executable holds the socket cases of `commands_tests` and `extend_tests` and, in the head form,
-/// those of `owner_tests::reach`; the case of `channel_tests` starts the others in the executable of `storage_unit`.
-#[test]
-fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_directory_without_room()
-{
-    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let head = HEAD_SOCKET_CASES.into_iter().filter(|_| head_form);
-    let names: Vec<&str> = SOCKET_CASES.into_iter().chain(head).collect();
-    pass_without_room(&names);
 }
 
 #[test]
@@ -14412,7 +14452,7 @@ fn the_tenure_hands_back_through_its_hand_with_the_admitted_record() {
         &hunk[..hunk.find(to).unwrap()]
     };
     let untaken = hunk("ifletErr(refused)=taken(", "letauthorities=");
-    let unplaced = hunk("letarena=matcharena(", "letguard=");
+    let unplaced = hunk("letarena=matchcell_arena(", "letguard=");
     let relinquished = concat!(
         "matchrelinquished(dir,(ordinal,&boot,hand.early),&refused,unbound(env))",
         "{true=>hand.back(lock,Some(&binding),false),false=>drop(lock),}returnfalse;}",
@@ -17890,6 +17930,7 @@ fn fill_and_check_hold_the_lifecycle_lock_through_the_ledger_s_creation_alone() 
             (unprobed, connect),
             &mut clock,
             &mut out,
+            None,
         )
     };
 
@@ -19505,7 +19546,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     let order = [
         "open(&mut rig, dir, shape, &storages",
         "reported(&mut rig.started);",
-        "announced(base, ordinal, &record, workload_sha256)",
+        "announced_row(base, ordinal, row, workload_sha256)",
         "tended(&mut rig, tenure, noted.is_ok(), ",
         "hand.parted(boot, &binding, stopped, (lock, until))",
         "deferred.tell()",
@@ -20215,6 +20256,135 @@ fn a_check_whose_report_cannot_be_published_exits_1_and_prints_no_result() {
     assert_eq!(lines_of(&out, "RESULT").len(), 1, "{out}");
 }
 
+/// With no publisher, `check` writes its report itself under the final name, in the event arm and in the control
+/// arm, and in the event arm under `cut`, whose report states the replacement member: the entry holds the bytes
+/// that `check_report` builds for the judged start, the printed `RESULT` and the count of missed fills, and
+/// names its arm.
+#[test]
+fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_each_arm() {
+    use super::rules::Arm;
+    let turns = [
+        (Arm::Event, Event::Plain),
+        (Arm::Control, Event::Plain),
+        (Arm::Event, Event::Cut),
+    ];
+    for (arm, event) in turns {
+        let mut cell = Cell::new(Opened::Warm);
+        let mut mem = Mem::new();
+        assert_eq!(cell.fill(&mut mem), 0);
+        (cell.exercise.arm, cell.exercise.event) = (arm, event);
+        if event == Event::Cut {
+            // A check of a cut refuses a pattern line under the judged open's session, so the judged open is a
+            // later session than the one that filled.
+            let session = OWN + 2;
+            let planted = OpenRecord {
+                generation: Some(session >> 32),
+                session: Some(session),
+                ..opened(Opened::Warm)
+            };
+            let line = open_record(&cell.exercise.base, 1, &planted);
+            state::publish(&cell.held(), &record_name("open", 1), line.as_bytes()).unwrap();
+            mem.session = session;
+        }
+        let arm = format!("{} under {event:?}", arm.word());
+        let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(exit, 0, "{arm}: {out}");
+        let result = tagged(&out, "RESULT").expect("a RESULT line");
+        let built = super::commands::check_report(&cell.exercise, 1, &result, 0);
+        let entry = state::read(cell.dir(), &record_name("check", 1)).unwrap();
+        let entry = entry.expect("the check's own entry");
+        assert_eq!(entry, built, "{arm}");
+        let report: Value = serde_json::from_str(entry.trim_end()).unwrap();
+        assert_eq!(report["arm"], cell.exercise.arm.word(), "{arm}: {report}");
+        assert_eq!(
+            report.get("replacement").is_some(),
+            event == Event::Cut,
+            "{arm}: the report states the replacement member under a cut alone: {report}"
+        );
+    }
+}
+
+/// A caller's publisher takes the place of the check's own publication, in the event arm and in the control arm,
+/// and in the event arm under `cut`, whose report states the replacement member.
+/// The check hands it the state directory, the record's name and the bytes it would have written, as a replacing
+/// write, writes no entry under the final name, and prints and exits as a check with no publisher does. The
+/// publisher's error is the publication's: exit 1 and no `RESULT`. A publisher serves the one call it is handed
+/// to, so the next check with none writes its entry itself.
+#[test]
+fn a_check_hands_a_caller_s_publisher_the_name_and_the_bytes_and_writes_no_entry_under_the_final_name()
+ {
+    use super::rules::Arm;
+    let turns = [
+        (Arm::Event, Event::Plain),
+        (Arm::Control, Event::Plain),
+        (Arm::Event, Event::Cut),
+    ];
+    for (arm, event) in turns {
+        let mut cell = Cell::new(Opened::Warm);
+        let mut mem = Mem::new();
+        assert_eq!(cell.fill(&mut mem), 0);
+        (cell.exercise.arm, cell.exercise.event) = (arm, event);
+        if event == Event::Cut {
+            // A check of a cut refuses a pattern line under the judged open's session, so the judged open is a
+            // later session than the one that filled.
+            let session = OWN + 2;
+            let planted = OpenRecord {
+                generation: Some(session >> 32),
+                session: Some(session),
+                ..opened(Opened::Warm)
+            };
+            let line = open_record(&cell.exercise.base, 1, &planted);
+            state::publish(&cell.held(), &record_name("open", 1), line.as_bytes()).unwrap();
+            mem.session = session;
+        }
+        let arm = format!("{} under {event:?}", arm.word());
+        let name = record_name("check", 1);
+        let entry = || state::read(cell.dir(), &name).unwrap();
+        let mut handed = Vec::new();
+        let mut hold = |dir: &Path, name: &str, report: &[u8], form: Put| {
+            handed.push((dir.to_owned(), name.to_owned(), report.to_vec(), form));
+            Ok(())
+        };
+        let held = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut hold));
+        assert_eq!(entry(), None, "{arm}: no entry stands under the final name");
+        let mut refuse = |_: &Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        };
+        let (exit, out) = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut refuse));
+        assert_eq!(
+            exit, 1,
+            "{arm}: a publisher's error is the publication's: {out}"
+        );
+        assert_eq!(lines_of(&out, "RESULT"), Vec::<&str>::new(), "{arm}: {out}");
+        assert_eq!(lines_of(&out, "CLOCK"), Vec::<&str>::new(), "{arm}: {out}");
+        assert_eq!(
+            entry(),
+            None,
+            "{arm}: a refused publication writes no entry either"
+        );
+        let own = cell.check(&seen("b1", true), Some(&mut mem));
+        assert_eq!(own.0, 0, "{arm}: {}", own.1);
+        assert_eq!(
+            held, own,
+            "{arm}: the exit, RESULT and CLOCK are those of a check with no publisher"
+        );
+        let written = entry().expect("the next check, with no publisher, writes its entry itself");
+        let report: Value = serde_json::from_str(written.trim_end()).unwrap();
+        assert_eq!(report["arm"], cell.exercise.arm.word(), "{arm}: {report}");
+        assert_eq!(
+            report.get("replacement").is_some(),
+            event == Event::Cut,
+            "{arm}: the report states the replacement member under a cut alone: {report}"
+        );
+        let dir = cell.exercise.base.state.clone();
+        assert_eq!(
+            handed,
+            [(dir, name.clone(), written.into_bytes(), Put::Replacing)],
+            "{arm}: one call, with the directory, the name and the bytes that the check writes under it"
+        );
+    }
+}
+
 #[test]
 fn check_counts_missed_fills_at_each_key_s_first_read_ahead_of_its_refill() {
     let cell = Cell::new(Opened::Cold);
@@ -20519,7 +20689,14 @@ fn fill_and_check_name_the_owner_of_the_gated_start_s_record_where_the_last_star
     };
     let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
     let seen = seen("b1", true);
-    let exit = checked(&cell.exercise, &seen, (probed, dial), &mut clock, &mut out);
+    let exit = checked(
+        &cell.exercise,
+        &seen,
+        (probed, dial),
+        &mut clock,
+        &mut out,
+        None,
+    );
     assert_eq!((exit, out.as_slice()), (2, &b""[..]));
     assert_eq!((cell.connects.get(), tree(cell.dir())), (0, before));
     let whole = format!("{record}\n");
@@ -21582,7 +21759,7 @@ fn fill_and_check_refuse_a_gated_successor_behind_each_gated_open_with_and_witho
                 let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
                 let seen = seen("b1", true);
                 let seams = (listening, connect);
-                let exit = checked(&cell.exercise, &seen, seams, &mut clock, &mut out);
+                let exit = checked(&cell.exercise, &seen, seams, &mut clock, &mut out, None);
                 assert_eq!(
                     (exit, out.as_slice(), probes.get(), connects.get()),
                     (2, &b""[..], 0, 0),

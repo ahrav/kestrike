@@ -471,8 +471,13 @@ fn pinned(workflow: &Workflow) {
     let arguments = workflow.arguments();
     assert_eq!(
         arguments.value("--model"),
-        (Quote::Bare, "claude-opus-5-5"),
+        (Quote::Bare, "claude-opus-5-6"),
         "the whole value of --model"
+    );
+    assert_eq!(
+        arguments.value("--fallback-model"),
+        (Quote::Bare, "claude-opus-5-5"),
+        "the whole value of --fallback-model"
     );
     assert_eq!(
         arguments.value("--effort"),
@@ -483,7 +488,7 @@ fn pinned(workflow: &Workflow) {
     assert_eq!(
         action.split('\n').next(),
         Some(
-            "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b"
+            "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10"
         ),
         "the first line of the action's step, whole"
     );

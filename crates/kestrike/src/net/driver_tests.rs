@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::owner_fixture::{
-    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_with_body, set_clock,
+    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_for_puts,
+    sequence_storage_with_body, set_clock,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Client as StoreClient;
@@ -21,7 +22,8 @@ use super::client::{Client, ClientConfig, ClientError, SessionState};
 use super::datagram::PeerId;
 use super::driver::{
     Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
-    OperationId, Outcome, Refusal, Request, SessionPolicy, Standing, Submit, Taken, Terminal,
+    OperationId, Outcome, PeerMemory, Refusal, Request, SessionPolicy, Slot, Standing, Submit,
+    Taken, Terminal,
 };
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Kind, Status};
@@ -29,14 +31,17 @@ use super::geometry::FRAGMENT_LEN;
 use super::link::{Delivery, Landed, LinkEnd, Net, TxRelease, network};
 use super::memory::{EndpointConfig, sources};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, sourced_client,
+    OWNER, PRINCIPALS, TestOwner, WIDE_OWNER, client_config, entries, key, payload, pool,
+    sourced_client,
 };
 use super::ownership::{ActivatedEpoch, Tenure};
 use super::packet::{PacketPool, test_arena};
+use super::put_tests::Scoped;
 use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod owners;
 mod session_limits;
 mod sessions;
 
@@ -70,8 +75,13 @@ const POLICY: SessionPolicy = SessionPolicy {
     silence_floor_us: 3_000,
 };
 
-/// The one slot of the one endpoint.
-const ONE_SLOT: &[&[u32]] = &[&[0]];
+/// The one slot of the one endpoint, declared under the shard every owner of the fixtures announces.
+static ONE_SLOT: std::sync::LazyLock<[Slot<'static>; 1]> = std::sync::LazyLock::new(|| {
+    [Slot {
+        shard: crate::storage::store_tests::shard(),
+        endpoints: &[0],
+    }]
+});
 
 fn slot_zero(_: &[u8; 32], _: u32) -> u32 {
     0
@@ -102,6 +112,18 @@ pub(super) enum Plant {
     ExponentKept,
     /// A get the caller's cancel ended is weighed as one the engine's wait ended.
     CancelAsWait,
+    /// The hub keeps the leases no client took behind its turn.
+    LeasesKept,
+    /// The router tries the next slot's endpoints behind a slot's own.
+    NextSlot,
+    /// The key function reads the key from its last byte.
+    KeyReadBackwards,
+    /// The build holds each client's fetch boxes to the data capacity alone, with no sum over the clients.
+    BoxesUnsummed,
+    /// A get or a put its endpoint's session ended unsettled is offered to the slot's next endpoint.
+    OfferedAgain,
+    /// A peer that leaves up leaves the records of its slot's other peers as they were.
+    NoReset,
 }
 
 thread_local! {
@@ -158,6 +180,8 @@ struct Scene<'s, 'm> {
     owner_receive: &'m PacketPool<'m>,
     /// Owners launched so far, which gives each its boot nonce.
     launched: u8,
+    /// The driver's two byte limits, whose sum sizes each submit's buffer.
+    limits: Limits,
     /// The next round's number; the round runs at `turn * ROUND_US`.
     turn: u64,
     /// The owner takes no turn.
@@ -182,7 +206,7 @@ struct Scene<'s, 'm> {
 }
 
 /// A boot nonce of sixteen `byte`s, so both ends send the same frames in every run.
-fn fixed(byte: u8) -> impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
+fn fixed(byte: u8) -> impl Fn(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
     move |nonce| {
         *nonce = [byte; 16];
         Ok(())
@@ -199,26 +223,30 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the PUTs the owner lets the driver's principal run at once, the client's bootstrap resends for each opening or accepted CHALLENGE, and whether an [`Uploader`] stands beside the driver.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, the most body bytes the owner's store takes, and the owner's configuration, whose widths the scene's two ends are built for.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,
     entries: u32,
-    peer_puts: u32,
     bootstrap_attempts: u32,
     uploader: bool,
+    limits: Limits,
+    store_body: usize,
+    owner: super::OwnerConfig,
 }
 
-/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the fixtures' one PUT a peer, the four bootstrap resends [`OPEN_US`] counts on, and no uploader.
+/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, and an owner under [`OWNER`], the fixtures' one PUT a peer.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
     entries: ENTRIES,
-    peer_puts: OWNER.put.peer_puts,
     bootstrap_attempts: 4,
     uploader: false,
+    limits: LIMITS,
+    store_body: LIMITS.body_cap as usize,
+    owner: OWNER,
 };
 
-/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner's request slots for a peer hold its PUTs beside its GET reserve.
+/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps as its request slots and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
 fn scene_sized(
     seed: u64,
     key_function: KeyFunction,
@@ -250,38 +278,50 @@ fn scene_of(
     body: impl FnOnce(Scene<'_, '_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
+    let asked = sizes.owner;
+    let puts = asked.put.puts;
     let shape = Shape {
         units: 512,
-        slots: 8,
+        slots: 8.max(puts as usize + 4),
     };
     let build = || {
-        let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+        let reads = 4.max(asked.request_slots - puts);
+        let limits = (reads, puts, puts as usize);
+        let mut storage = sequence_storage_for_puts(sizes.store_body, shape, limits);
         storage.install_hasher(crate::index::KeyHasher::with_key_pair(
             seed,
             seed.rotate_left(32),
         ));
         let buffers = crate::storage::volume_fixture::arena_with(
-            (super::BUFFERS_PER_READ * OWNER.request_slots).max(16),
+            (super::BUFFERS_PER_READ * reads).max(16),
             (2 * storage.fill_capacity() as u32).max(4),
         );
         (storage, buffers)
     };
     let (storage, buffers) = build();
     let later: Vec<_> = (0..spares).map(|_| build()).collect();
+    // The owner's packet arena and the uploader's, which stand ahead of every pool, link end and owner that borrows them and are unmapped at the scene's end.
+    let owner_packets = test_arena(8 + 24.max(puts * asked.put.window), 16_384);
+    let upload_packets = (sizes.uploader).then(|| test_arena(32, 16_384));
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
     let controls = super::put_tests::Controls::default();
-    let owner_receive = pool();
+    let owner_receive =
+        PacketPool::new(&owner_packets, crate::storage::PoolKind::PacketReceive, 8).unwrap();
     // The uploader's receive pool, its source arena and its release set, which stand ahead of every link end of the scene.
-    let upload_memory = (sizes.uploader).then(|| {
+    let upload_memory = upload_packets.as_ref().map(|packets| {
         let releases = Releases::new(client_config(1).caps.slots, &mut EngineBudget::new(1 << 20));
-        (pool(), arena(2), releases.unwrap())
+        let receive = PacketPool::new(packets, crate::storage::PoolKind::PacketReceive, 8);
+        (receive.unwrap(), arena(2), releases.unwrap())
     });
     let shape = EndpointConfig {
+        request_slots: asked.caps.slots,
+        peer_requests: asked.caps.slots,
         receive_reserve: sizes.batch,
         batch: sizes.batch,
         ..SHAPE
     };
-    let (packets, sourcing) = (test_arena(sizes.batch + 24, 16384), arena(4));
+    let sourced = 4.max(asked.put.peer_puts);
+    let (packets, sourcing) = (test_arena(sizes.batch + 24, 16384), arena(sourced));
     let mut budget = EngineBudget::new(1 << 24);
     let endpoint = shape.validate(packets.config()).unwrap();
     let receive = PacketPool::new(
@@ -290,7 +330,7 @@ fn scene_of(
         shape.receive_reserve,
     )
     .unwrap();
-    let releases = Releases::new(SHAPE.request_slots, &mut budget).unwrap();
+    let releases = Releases::new(shape.request_slots, &mut budget).unwrap();
     let routes = super::client_tests::routes();
     let capacity = 64.max(2 * sizes.batch as usize);
     let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
@@ -310,22 +350,12 @@ fn scene_of(
     for (key, metadata, bytes) in published {
         publish(&storage, &mut device, key, *metadata, bytes);
     }
-    let owner_config = super::OwnerConfig {
-        peer_requests: OWNER
-            .peer_requests
-            .max(sizes.peer_puts + OWNER.peer_get_reserve),
-        put: super::PutConfig {
-            peer_puts: sizes.peer_puts,
-            ..OWNER.put
-        },
-        ..OWNER
-    };
     let (mut owner, control) = super::put_tests::start_on(
         device,
         &storage,
         &owner_receive,
         owner_ends,
-        (owner_config, &PRINCIPALS[..1 + usize::from(sizes.uploader)]),
+        (asked, &PRINCIPALS[..1 + usize::from(sizes.uploader)]),
         fixed(0xA0),
     )
     .map_err(|(refused, _)| refused)
@@ -333,20 +363,23 @@ fn scene_of(
     let coverage = fenced(&mut owner);
     let memory = DriverMemory {
         receive: &receive,
-        releases: &releases,
         endpoint,
-        sources: sources(&sourcing, 4, &mut budget).unwrap(),
+        peers: vec![PeerMemory {
+            releases: &releases,
+            sources: sources(&sourcing, sourced, &mut budget).unwrap(),
+        }],
         routes: routes.clone(),
     };
     let config = DriverConfig {
-        client: ClientConfig {
+        clients: &[ClientConfig {
+            caps: asked.caps,
             batch: sizes.batch,
             bootstrap_attempts: sizes.bootstrap_attempts,
             ..client_config(0)
-        },
+        }],
         entries: sizes.entries,
-        limits: LIMITS,
-        slots: ONE_SLOT,
+        limits: sizes.limits,
+        slots: &ONE_SLOT[..],
         key_function,
         ..config()
     };
@@ -372,6 +405,7 @@ fn scene_of(
         address,
         owner_receive: &owner_receive,
         launched: 1,
+        limits: sizes.limits,
         turn: 0,
         silent: false,
         held: false,
@@ -401,6 +435,230 @@ fn fenced(owner: &mut TestOwner<'_, '_, '_>) -> StoreClient<Shared, MemLog> {
 /// [`scene_with`] with every key routed to the one slot and an empty volume.
 fn scene(seed: u64, body: impl FnOnce(Scene<'_, '_>)) {
     scene_with(seed, slot_zero, &[], body);
+}
+
+/// What a caller that builds its own driver gets over one link beside one owner: the driver's end, a receive view and a release board over an arena of the caller's pools, and the owner's side, which the caller turns.
+pub(crate) struct Linked<'s, 'm> {
+    /// The driver's end of the link.
+    pub(crate) end: LinkEnd<'m>,
+    /// The arena of the caller's pools, whose `ReadResponse` buffers serve a put's source slots.
+    pub(crate) arena: &'m crate::storage::BufferArena<TestPlatform>,
+    pub(crate) view: &'m PacketPool<'m>,
+    pub(crate) releases: &'m Releases,
+    pub(crate) owner: OwnerSide<'s, 'm>,
+}
+
+/// The client a [`linked`] owner admits, with a batch of `batch`, its principal's key and that key's epoch.
+pub(crate) fn linked_client(batch: u32) -> (ClientConfig, [u8; 32], u32) {
+    let client = ClientConfig {
+        batch,
+        ..client_config(0)
+    };
+    let key = entries()[0].key.try_into().expect("a key of 32 bytes");
+    (client, key, 1)
+}
+
+/// The owner's side of a [`Linked`] scene, turned by the scene's caller.
+pub(crate) struct OwnerSide<'s, 'm> {
+    /// The owner; `None` only inside [`relaunch`](Self::relaunch), between the owner that ended and the one that starts.
+    owner: Option<TestOwner<'s, 'm, 'm>>,
+    control: SimControl,
+    net: Rc<RefCell<Net<'m>>>,
+    coverage: StoreClient<Shared, MemLog>,
+    turn: u64,
+    /// What each later owner starts over, the last first: a storage of its own and the arena of its volume, as the builder's controls scope it.
+    spares: Vec<(&'s Storage<TestPlatform>, Scoped<'m>)>,
+    /// The owner's address, which every later owner joins, and the pool each receives into.
+    address: LinkEnd<'m>,
+    receive: &'m PacketPool<'m>,
+    /// Owners started so far, which gives each its boot nonce.
+    launched: u8,
+}
+
+impl OwnerSide<'_, '_> {
+    /// One turn of the owner's side at `now_us`: the link's advance, the device's tick, and the owner's poll with its coverage of the INVALIDATEs it holds. What the driver sent before the call reaches the owner in it, and what the owner sends is on the link for the driver's next receive behind the next call's advance.
+    pub(crate) fn turn(&mut self, now_us: u64) {
+        self.net.borrow_mut().advance(self.turn);
+        self.control.tick(64);
+        let owner = self.owner.as_mut().expect("an owner stands");
+        owner.poll(now_us);
+        let covered = owner.cover_pending(&mut self.coverage, &mut Vec::new(), now_us);
+        assert!(covered.is_ok(), "the owner keeps its fencing");
+        self.turn += 1;
+    }
+
+    /// Ends the owner as a process that stops, which closes, drains in turns of its own side and shuts down, and starts another at its address under a session of shard `number` at generation 1, over a spare storage and from a boot nonce of its own. The driver takes no turn meanwhile.
+    pub(crate) fn relaunch(&mut self, number: u32, now_us: u64) {
+        let _ = (self.owner.as_mut())
+            .expect("an owner stands")
+            .close(now_us);
+        for _ in 0..1_000 {
+            if (self.owner.as_ref()).is_some_and(|owner| owner.blockers().is_none()) {
+                break;
+            }
+            self.turn(now_us);
+        }
+        let ended = self.owner.take().expect("an owner stands");
+        assert!(ended.shutdown().is_ok(), "the closed owner drained");
+        let home = self.spares.pop().expect("a spare storage");
+        let nonce = 0xA0 + self.launched;
+        self.launched += 1;
+        let (owner, control, coverage) =
+            owners::launched(home, (number, 1, 0), self.receive, &self.address, nonce);
+        (self.owner, self.control, self.coverage) = (Some(owner), control, coverage);
+    }
+
+    /// Queues toward the driver a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it. The driver's client takes it in its next poll, whether or not the owner takes a turn.
+    pub(crate) fn holder(&mut self, number: u32) {
+        self.net.borrow_mut().inject(0, &sealed_holder(number).0);
+    }
+}
+
+/// A HOLDER of shard `number` as one datagram toward the client of the fixtures' first principal, sealed under that principal's key, beside the tenure it names: an active volume's serving report of a tenure of generation 1, from that tenure's host. An ownership frame is taken on its tag alone, so the header carries the nonces and the epoch of no session.
+pub(crate) fn sealed_holder(number: u32) -> (Vec<u8>, Tenure) {
+    use super::client_route_full_table_tests::serving_reply;
+    use super::datagram::HEADER_LEN;
+    use super::frame::{Direction, Header, encode, seal};
+    let shard = super::ownership::Shard::new(number).expect("a nonzero shard number");
+    let tenure = super::client::route::tests::tenure(1, 1, 1);
+    let reply = serving_reply(shard, tenure);
+    let mut body = vec![0; reply.encoded_len()];
+    reply.encode(Kind::Holder, &mut body).expect("a body");
+    let header = Header {
+        datagram_len: body.len() as u32,
+        principal: PRINCIPALS[0],
+        key_epoch: 1,
+        owner_nonce: [0xA9; 16],
+        client_nonce: [0xC9; 16],
+        epoch: 2,
+        ..super::serve::header(Kind::Holder, 0, [0; 32])
+    };
+    let mut encoded = [0; HEADER_LEN];
+    let crc = crate::storage::Crc32c::detect();
+    encode(crc, &header, [&body, &[]], &mut encoded).expect("a header");
+    let mut budget = EngineBudget::new(1 << 20);
+    let ring = super::auth::KeyRing::load(&PRINCIPALS[..1], &entries()[..1], 1, &mut budget)
+        .expect("the owner's key");
+    let mut digest = [0; 16];
+    let sealed = (OWNER.endpoint, Direction::OwnerToClient);
+    let input = ring
+        .mac_input(PeerId(0), &encoded, [&body, &[]], sealed, &mut digest)
+        .expect("the tag's input");
+    let tag = ring.tag(PeerId(0), &input).expect("a tag");
+    seal(&mut encoded, tag);
+    ([&encoded[..], &body].concat(), tenure)
+}
+
+/// A storage for one owner of a scene, its keys hashed under a pair from `seed`, and the arena of its volume.
+fn home(
+    seed: u64,
+) -> (
+    Storage<TestPlatform>,
+    crate::storage::BufferArena<TestPlatform>,
+) {
+    let shape = Shape {
+        units: 512,
+        slots: 8,
+    };
+    let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(
+        seed,
+        seed.rotate_left(32),
+    ));
+    let buffers = crate::storage::volume_fixture::arena_with(
+        (super::BUFFERS_PER_READ * OWNER.request_slots).max(16),
+        (2 * storage.fill_capacity() as u32).max(4),
+    );
+    (storage, buffers)
+}
+
+/// A heap arena of `pools`, charged to `budget`.
+pub(crate) fn heap_arena(
+    pools: &[crate::storage::PoolSpec],
+    budget: &mut EngineBudget,
+) -> crate::storage::BufferArena<TestPlatform> {
+    let config = crate::storage::BufferConfig {
+        hugepage: crate::storage::HugepageSize::TwoMiB,
+        nodes: crate::storage::NodeMask::from_nodes(&[0]).expect("node 0"),
+        pools,
+    };
+    crate::storage::BufferArena::initialize(
+        &config.validate().expect("the caller's pools are valid"),
+        TestPlatform::heap(4096),
+        budget,
+    )
+    .unwrap_or_else(|failure| panic!("the heap arena maps: {:?}", failure.error))
+}
+
+/// A link of seed `seed` beside an owner as [`scene_sized`] starts one, with an empty volume, for a driver that `body` builds: the driver's side is an arena of `pools`, its receive view with `reserve` control buffers and a release board of the fixtures' request slots. Each direction of the link carries 64 datagrams or two of the client's `batch`, whichever is more; the owner grants the client's principal PUT and holds a fenced coverage.
+pub(crate) fn linked(
+    seed: u64,
+    pools: &[crate::storage::PoolSpec],
+    (reserve, batch): (u32, u32),
+    body: impl FnOnce(Linked<'_, '_>),
+) {
+    let _sessions = crate::storage::restart_sessions();
+    let shape = Shape {
+        units: 512,
+        slots: 8,
+    };
+    let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(
+        seed,
+        seed.rotate_left(32),
+    ));
+    let buffers = crate::storage::volume_fixture::arena_with(
+        (super::BUFFERS_PER_READ * OWNER.request_slots).max(16),
+        (2 * storage.fill_capacity() as u32).max(4),
+    );
+    // The storages of the owners a case starts behind the first, each with the arena of its volume, and behind those arenas the controls of the devices over them, so each device's pending commands are dropped ahead of its arena.
+    let spares = [home(seed + 1), home(seed + 2)];
+    let controls = super::put_tests::Controls::default();
+    let owner_receive = pool();
+    let mut budget = EngineBudget::new(1 << 24);
+    let arena = heap_arena(pools, &mut budget);
+    let receive = PacketPool::new(&arena, crate::storage::PoolKind::PacketReceive, reserve)
+        .expect("the arena's receive view");
+    let releases = Releases::new(SHAPE.request_slots, &mut budget).unwrap();
+    let capacity = 64.max(2 * batch as usize);
+    let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
+    let address = owner_end.rejoin();
+    let device = Device::new(&storage, &buffers);
+    let (mut owner, control) = super::put_tests::start_on(
+        device,
+        &storage,
+        &owner_receive,
+        vec![owner_end],
+        (OWNER, &PRINCIPALS[..1]),
+        fixed(0xA0),
+    )
+    .map_err(|(refused, _)| refused)
+    .expect("the owner starts");
+    let store = crate::storage::store_tests::seeded_under(owner.tenure());
+    let (fencing, coverage) = super::put_tests::fenced_coverage(&store, owner.tenure());
+    assert!(
+        owner.install_coverage(fencing).is_ok(),
+        "the coverage installs"
+    );
+    body(Linked {
+        end,
+        arena: &arena,
+        view: &receive,
+        releases: &releases,
+        owner: OwnerSide {
+            owner: Some(owner),
+            control,
+            net,
+            coverage,
+            turn: 0,
+            spares: (spares.iter())
+                .map(|(storage, buffers)| (storage, controls.scope(buffers)))
+                .collect(),
+            address,
+            receive: &owner_receive,
+            launched: 1,
+        },
+    });
 }
 
 impl<'m> Scene<'_, 'm> {
@@ -515,7 +773,7 @@ impl<'m> Scene<'_, 'm> {
     /// Rounds until the driver's session generation is `generation`.
     fn open(&mut self, generation: u64) {
         for _ in 0..5_000 {
-            if self.driver.session_generation() == generation {
+            if self.driver.session_generation(0) == generation {
                 return;
             }
             self.round();
@@ -531,7 +789,7 @@ impl<'m> Scene<'_, 'm> {
         bytes: &[u8],
         wait_us: u64,
     ) -> OperationId {
-        let mut buffer = vec![0; (LIMITS.metadata_cap + LIMITS.body_cap) as usize];
+        let mut buffer = vec![0; (self.limits.metadata_cap + self.limits.body_cap) as usize];
         buffer[..bytes.len()].copy_from_slice(bytes);
         let now = self.now();
         let submit = Submit {
@@ -1599,7 +1857,7 @@ fn an_invalidate_that_waits_is_offered_under_the_session_whose_ready_fails_the_o
             (
                 failed.outcome,
                 failed.endpoint,
-                scene.driver.session_generation()
+                scene.driver.session_generation(0)
             ),
             (Outcome::Failed, None, 2),
             "the READY's turn ends the sent invalidate"
@@ -1682,14 +1940,14 @@ fn an_invalidated_beside_the_replacing_ready(ready_first: bool) -> (Outcome, Opt
         scene.round();
         let now = scene.now();
         scene.counted(|driver| driver.lose_session(now));
-        let before = scene.driver.session_generation();
+        let before = scene.driver.session_generation(0);
         let refused = |scene: &Scene<'_, '_>| {
             let report = scene.driver.client().session_report();
             report.stale + report.mismatched
         };
         let unrefused = refused(&scene);
         for _ in 0..10 {
-            if scene.driver.session_generation() != before {
+            if scene.driver.session_generation(0) != before {
                 break;
             }
             let earlier = scene.take(id);
@@ -1700,7 +1958,7 @@ fn an_invalidated_beside_the_replacing_ready(ready_first: bool) -> (Outcome, Opt
             );
             scene.round();
         }
-        assert_eq!(scene.driver.session_generation(), before + 1);
+        assert_eq!(scene.driver.session_generation(0), before + 1);
         assert_eq!(
             (scene.net.borrow().pending(0), refused(&scene) - unrefused),
             (0, u64::from(ready_first)),
@@ -2051,7 +2309,7 @@ fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_
         let counts = |scene: &Scene<'_, '_>| {
             let client = scene.driver.client();
             (
-                scene.driver.session_generation(),
+                scene.driver.session_generation(0),
                 client.session_report().activations,
                 client.state(),
             )
@@ -2121,7 +2379,7 @@ fn the_session_generation_stands_at_its_last_value_and_invalidates_end_there_as_
         let client = scene.driver.client();
         assert_eq!(
             (
-                scene.driver.session_generation(),
+                scene.driver.session_generation(0),
                 client.session_report().activations,
                 client.state(),
                 scene.driver.counters().late_results
@@ -2177,7 +2435,7 @@ fn an_invalidate_whose_session_ends_with_no_successor_ends_expired_at_its_deadli
         let client = scene.driver.client();
         assert_eq!(
             (
-                scene.driver.session_generation(),
+                scene.driver.session_generation(0),
                 client.session_report().exhausted_sessions,
                 client.state(),
                 scene.driver.counters().late_results
@@ -2263,8 +2521,16 @@ fn an_undecided_put_is_supplied_no_fragment_in_the_pass_behind_an_unsent_invalid
         ttl_ms: 60_000,
     };
     let asked = Request::Invalidate { low: 0, high: 1 };
-    let sizes = Sizes {
+    let two_a_peer = super::PutConfig {
         peer_puts: 2,
+        ..OWNER.put
+    };
+    let sizes = Sizes {
+        owner: super::OwnerConfig {
+            peer_requests: 3,
+            put: two_a_peer,
+            ..OWNER
+        },
         ..SIZES
     };
     scene_sized(0x5E7, slot_zero, &[], sizes, |mut scene| {
@@ -2412,6 +2678,47 @@ fn a_turn_returns_the_next_time_it_has_work() {
         let late = scene.driver.counters().late_results;
         assert_eq!(late, 1, "the late INVALIDATED");
         scene.drain();
+    });
+}
+
+/// The driver tells its caller an operation's admission and its retirement: no admission ahead of the turn whose engine call admits the operation, and that turn's time from then on, as the terminal carries it; not retired while the operation is pending, while its terminal stands untaken, and while the engine's request waits behind a transport that refuses its CANCEL, and retired once the request left the engine.
+#[test]
+fn the_driver_tells_an_operation_s_admission_and_its_retirement() {
+    scene(0xAD41, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        let get = scene.submit(key(1), Request::Get, &[], 40_000);
+        assert_eq!(
+            scene.driver.admitted_us(get),
+            None,
+            "no turn offered the get"
+        );
+        assert!(!scene.driver.retired(get));
+        let admitted_us = scene.now();
+        scene.round();
+        assert_eq!(scene.driver.admitted_us(get), Some(admitted_us));
+        let blocked = super::link::Faults {
+            would_block: 100,
+            ..Default::default()
+        };
+        scene.net.borrow_mut().set_faults(1, blocked);
+        assert!(scene.cancel(get));
+        scene.round();
+        assert!(!scene.driver.retired(get), "the terminal stands untaken");
+        let Taken::Done(cancelled) = scene.take(get) else {
+            panic!("the cancel ended the get");
+        };
+        assert_eq!(cancelled.admitted_us, Some(admitted_us));
+        assert!(!scene.driver.retired(get), "the CANCEL waits to leave");
+        scene.net.borrow_mut().set_faults(1, Default::default());
+        scene.silent = false;
+        scene.drain();
+        assert!(scene.driver.retired(get), "the request left the engine");
+        assert_eq!(
+            scene.driver.admitted_us(get),
+            None,
+            "a handle of no operation"
+        );
     });
 }
 
@@ -2685,56 +2992,129 @@ fn an_entry_at_its_last_generation_retires_with_its_operation() {
     an_entry_at_its_last_generation_retires(true);
 }
 
+/// The fixtures' client, as the one client of a scene's driver.
+static ONE_CLIENT: std::sync::LazyLock<[ClientConfig; 1]> =
+    std::sync::LazyLock::new(|| [client_config(0)]);
+
 /// The configuration of a scene's driver under the fixtures' client, for a case to change a field of.
 fn config<'c>() -> DriverConfig<'c> {
     DriverConfig {
-        client: client_config(0),
+        clients: &ONE_CLIENT[..],
         entries: ENTRIES,
         limits: LIMITS,
-        slots: ONE_SLOT,
+        slots: &ONE_SLOT[..],
         key_function: slot_zero,
         policy: POLICY,
     }
 }
 
-/// Builds a driver from `config` over a link and memory of its own, charged to `budget`, and returns what refused the build, if anything did. A refused build left the budget as it was and drew a nonce only where the client's own checks were reached.
-fn refusal(config: DriverConfig<'_>, budget: &mut EngineBudget) -> Option<DriverError> {
-    let (packets, sourcing) = (test_arena(65 + 24, 16384), arena(4));
+/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, and whether the fill hands every client one nonce.
+#[derive(Debug, Clone, Copy)]
+struct Stand {
+    buffers: u32,
+    reserve: u32,
+    ring: usize,
+    routes: u32,
+    taken: u32,
+    boards: Option<usize>,
+    one_nonce: bool,
+}
+
+/// A pool of 65 reserved buffers beside 24 for data, a link with no ring, eight routes of which none is taken, a board for each client, and a nonce of its own for each.
+const STAND: Stand = Stand {
+    buffers: 65 + 24,
+    reserve: 65,
+    ring: 0,
+    routes: 8,
+    taken: 0,
+    boards: None,
+    one_nonce: false,
+};
+
+/// Builds a driver from `config` over a link and memory of its own on `stand`, charged to `budget`, and returns what refused the build, if anything did, with the count of nonces the build drew and the places and the refused frames of the shard route table, `(held(), refused())`, ahead of the build and behind it. A refused build left the budget as it was.
+fn refusal_and_table(
+    config: DriverConfig<'_>,
+    budget: &mut EngineBudget,
+    stand: Stand,
+) -> (Option<DriverError>, u8, [(usize, u64); 2]) {
+    let endpoints = stand.boards.unwrap_or(config.clients.len());
+    let (packets, sourcing) = (
+        test_arena(stand.buffers, 16384),
+        arena(4 * endpoints.max(1) as u32),
+    );
     let kind = crate::storage::PoolKind::PacketReceive;
-    let receive = PacketPool::new(&packets, kind, 65).unwrap();
-    let releases = Releases::new(SHAPE.request_slots, &mut EngineBudget::new(1 << 20)).unwrap();
+    let receive = PacketPool::new(&packets, kind, stand.reserve).unwrap();
+    let mut spare = EngineBudget::new(1 << 20);
+    let boards: Vec<Releases> = (0..endpoints)
+        .map(|_| Releases::new(SHAPE.request_slots, &mut spare).unwrap())
+        .collect();
+    let peers = (boards.iter())
+        .map(|releases| PeerMemory {
+            releases,
+            sources: sources(&sourcing, 4, &mut spare).unwrap(),
+        })
+        .collect();
+    let capacity = std::num::NonZeroU32::new(stand.routes).unwrap();
+    let routes = Arc::new(ShardRoutes::new(capacity, &mut spare).unwrap());
+    // Shards from 21 up, which no slot of a case declares, each bound by a READY ahead of the build.
+    for other in 0..stand.taken {
+        use super::client::route::tests::{SESSION, tenure};
+        let shard = super::ownership::Shard::new(21 + other).expect("a nonzero shard number");
+        assert!(routes.ready(shard, tenure(1, 1, 1), Some(SESSION)));
+    }
+    let table = Arc::clone(&routes);
+    let ahead = (table.held(), table.refused());
     let memory = DriverMemory {
         receive: &receive,
-        releases: &releases,
         endpoint: SHAPE.validate(packets.config()).unwrap(),
-        sources: sources(&sourcing, 4, &mut EngineBudget::new(1 << 20)).unwrap(),
-        routes: super::client_tests::routes(),
+        peers,
+        routes,
     };
-    let (end, _owner_end) = super::link::link(64, 8384);
+    let (mut end, _owner_end) = super::link::link(64, 8384);
+    end.set_ring(stand.ring);
     let before = *budget;
-    let mut drawn = false;
+    let mut drawn = 0;
     let nonce = |nonce: &mut [u8; 16]| {
-        drawn = true;
-        fixed(0xC0)(nonce)
+        drawn += 1;
+        fixed(if stand.one_nonce { 0xC0 } else { 0xC0 + drawn })(nonce)
     };
     let built = Driver::new(config, memory, end, &entries()[..1], 1, budget, nonce);
     let refused = built.err();
     if let Some(refused) = refused {
+        assert_eq!(*budget, before, "{refused:?} left the budget charged");
+    }
+    (refused, drawn, [ahead, (table.held(), table.refused())])
+}
+
+/// [`refusal_and_table`] without the table's counts.
+fn refusal_over(
+    config: DriverConfig<'_>,
+    budget: &mut EngineBudget,
+    stand: Stand,
+) -> (Option<DriverError>, u8) {
+    let (refused, drawn, _) = refusal_and_table(config, budget, stand);
+    (refused, drawn)
+}
+
+/// [`refusal_over`] on [`STAND`] for a configuration of one client. A refused build drew a nonce only where the client's own checks were reached.
+fn refusal(config: DriverConfig<'_>, budget: &mut EngineBudget) -> Option<DriverError> {
+    let (refused, drawn) = refusal_over(config, budget, STAND);
+    if let Some(refused) = refused {
         let reached = matches!(refused, DriverError::Client(_));
-        assert_eq!((*budget, drawn), (before, reached), "{refused:?}");
+        assert_eq!(drawn > 0, reached, "{refused:?}");
     }
     refused
 }
 
-/// A driver takes one slot that holds endpoint 0 alone, a table of at least one entry and a client batch of at most the engine's 64 INVALIDATED frames. A refused build leaves the budget as it was: for any other slots, for no entry and for a batch of 65, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce. A batch of 64 builds, and the receive pool reserves 65 buffers, so the driver's refusal alone stands between a batch of 65 and a build.
+/// A driver of one client takes one slot that holds endpoint 0 alone, a table of at least one entry and a client batch of at most the engine's 64 INVALIDATED frames. A refused build leaves the budget as it was: for any other slots, for no entry and for a batch of 65, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce. A batch of 64 builds, and the receive pool reserves 65 buffers, so the driver's refusal alone stands between a batch of 65 and a build.
 #[test]
 fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
-    let build = |slots: &[&[u32]], (capacity, batch): (u32, u32), budget: &mut EngineBudget| {
+    let build = |slots: &[Slot<'_>], (capacity, batch): (u32, u32), budget: &mut EngineBudget| {
         let config = DriverConfig {
-            client: ClientConfig {
+            clients: &[ClientConfig {
                 batch,
                 ..client_config(0)
-            },
+            }],
             entries: capacity,
             slots,
             ..config()
@@ -2745,30 +3125,38 @@ fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
         SHAPE.validate(test_arena(65 + 24, 16384).config()).unwrap();
     let mut budget = EngineBudget::new(1 << 24);
     let fits = (ENTRIES, SHAPE.batch);
-    let other: [&[&[u32]]; 5] = [&[], &[&[]], &[&[1]], &[&[0, 1]], &[&[0], &[0]]];
+    let slot = |endpoints| Slot {
+        endpoints,
+        ..ONE_SLOT[0]
+    };
+    let other: [&[Slot<'_>]; 5] = [
+        &[],
+        &[slot(&[])],
+        &[slot(&[1])],
+        &[slot(&[0, 1])],
+        &[slot(&[0]), slot(&[0])],
+    ];
     for slots in other {
         assert_eq!(build(slots, fits, &mut budget), Some(DriverError::Slots));
     }
+    let one = &ONE_SLOT[..];
     let empty = (0, SHAPE.batch);
-    assert_eq!(
-        build(ONE_SLOT, empty, &mut budget),
-        Some(DriverError::Entries)
-    );
+    assert_eq!(build(one, empty, &mut budget), Some(DriverError::Entries));
     // The driver's bound on the batch stands at the engine's 64 INVALIDATED frames: 65 is refused ahead of every charge, and 64 builds.
     assert_eq!(
-        build(ONE_SLOT, (ENTRIES, 65), &mut budget),
+        build(one, (ENTRIES, 65), &mut budget),
         Some(DriverError::Batch),
         "a batch above the engine's inbox of INVALIDATED frames builds"
     );
-    let at_bound = build(ONE_SLOT, (ENTRIES, 64), &mut EngineBudget::new(1 << 24));
+    let at_bound = build(one, (ENTRIES, 64), &mut EngineBudget::new(1 << 24));
     assert_eq!(at_bound, None, "a batch of the engine's inbox builds");
-    assert_eq!(build(ONE_SLOT, fits, &mut budget), None, "the build fits");
+    assert_eq!(build(one, fits, &mut budget), None, "the build fits");
     let charge = budget.used();
     assert!(
         charge > endpoint.charge(),
         "the table and the client are charged too"
     );
-    let short = build(ONE_SLOT, fits, &mut EngineBudget::new(charge - 1));
+    let short = build(one, fits, &mut EngineBudget::new(charge - 1));
     let unfunded = |refused: ClientError| {
         matches!(
             refused,
@@ -2779,7 +3167,7 @@ fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
         matches!(short, Some(DriverError::Client(refused)) if unfunded(refused)),
         "{short:?}"
     );
-    let none = build(ONE_SLOT, fits, &mut EngineBudget::new(1));
+    let none = build(one, fits, &mut EngineBudget::new(1));
     assert!(matches!(none, Some(DriverError::Budget(_))), "{none:?}");
 }
 
@@ -2825,6 +3213,396 @@ fn a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive() {
         }
         let late = scene.driver.counters().late_results;
         assert_eq!(late, 0, "each INVALIDATED named its invalidate");
+        scene.drain();
+    });
+}
+
+/// A get the owner refused for size: `Failed` with the too-large status and the owner's endpoint, no object and no byte.
+fn refused_for_size(terminal: &Terminal, what: &str) {
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.status,
+            terminal.endpoint,
+            terminal.object,
+            terminal.bytes()
+        ),
+        (
+            Outcome::Failed,
+            Some(Status::TooLarge),
+            Some(0),
+            None,
+            &[][..]
+        ),
+        "{what}"
+    );
+}
+
+/// The two byte limits are separate and inclusive, and spare room of one pays for none of the other. The owner's volume holds two objects of one sum: (63, 193) and (64, 192) bytes of metadata and body. A driver whose limits are (63, 193) reads the first exact, at both limits, and the owner refuses it the second, one byte above its metadata limit though one below its body limit; a driver of (64, 192) reads the second exact and is refused the first, one byte above its body limit; a driver of (64, 193) reads both exact, each one byte below one limit. Each refusal is the owner's reply, so it names the endpoint.
+#[test]
+fn a_get_s_two_limits_are_inclusive_and_the_owner_refuses_an_object_above_either() {
+    let stored = [(63, 193), (64, 192)]
+        .map(|(metadata, body): (usize, usize)| (metadata, payload(metadata + body, body as u64)));
+    let published: Vec<_> = (1..)
+        .zip(&stored)
+        .map(|(name, (metadata, bytes))| (key(name), *metadata, bytes.as_slice()))
+        .collect();
+    for (metadata_cap, body_cap) in [(63, 193), (64, 192), (64, 193)] {
+        let limits = Limits {
+            metadata_cap,
+            body_cap,
+        };
+        let sizes = Sizes { limits, ..SIZES };
+        scene_sized(0x11A1, slot_zero, &published, sizes, |mut scene| {
+            scene.open(1);
+            for (name, metadata, bytes) in &published {
+                let body = bytes.len() - metadata;
+                let what = format!("({metadata}, {body}) under limits of {limits:?}");
+                let id = scene.submit(*name, Request::Get, &[], 40_000);
+                let terminal = scene.end(id, 200);
+                if *metadata > metadata_cap as usize || body > body_cap as usize {
+                    refused_for_size(&terminal, &what);
+                    continue;
+                }
+                let Some(object) = terminal.object else {
+                    panic!("{what} is read: {terminal:?}");
+                };
+                assert_eq!(
+                    (
+                        terminal.outcome,
+                        object.metadata_len as usize,
+                        object.body_len as usize
+                    ),
+                    (Outcome::Complete, *metadata, body),
+                    "{what}"
+                );
+                assert!(terminal.bytes() == *bytes, "{what} reads its exact bytes");
+            }
+            scene.drain();
+        });
+    }
+}
+
+/// A limit of zero admits only an empty component, and no part of a longer one is returned. A driver whose limits are (3, 0) reads three metadata bytes with no body as `Complete`; the owner refuses it the same three bytes with one body byte for size; and a key the volume does not hold ends `Missing` with the endpoint and no status. A driver whose limits are (0, 4) reads four body bytes with no metadata and is refused one metadata byte with three of body. The volume's own limits are wider, and the objects were published into it apart from the driver.
+#[test]
+fn a_zero_limit_reads_the_other_component_alone_and_refuses_one_byte_of_its_own() {
+    // The limits, the object that fills them, and the object that puts one byte into the component whose limit is zero, each as its metadata and body lengths.
+    let rows = [((3, 0), (3, 0), (3, 1)), ((0, 4), (0, 4), (1, 3))];
+    for ((metadata_cap, body_cap), fills, one_over) in rows {
+        let stored = [fills, one_over]
+            .map(|(metadata, body): (usize, usize)| (metadata, payload(metadata + body, 1)));
+        let published = [
+            (key(1), stored[0].0, stored[0].1.as_slice()),
+            (key(2), stored[1].0, stored[1].1.as_slice()),
+        ];
+        let alone = &stored[0].1;
+        let limits = Limits {
+            metadata_cap,
+            body_cap,
+        };
+        let sizes = Sizes { limits, ..SIZES };
+        scene_sized(0x30, slot_zero, &published, sizes, |mut scene| {
+            scene.open(1);
+            let [read, refused, absent] = [key(1), key(2), key(3)].map(|key| {
+                let id = scene.submit(key, Request::Get, &[], 40_000);
+                scene.end(id, 200)
+            });
+            let object = read.object.expect("a complete get names its object");
+            assert_eq!(
+                (
+                    read.outcome,
+                    object.metadata_len,
+                    object.body_len,
+                    read.bytes()
+                ),
+                (Outcome::Complete, metadata_cap, body_cap, alone.as_slice()),
+                "limits of {limits:?}"
+            );
+            refused_for_size(&refused, &format!("one byte above the zero of {limits:?}"));
+            assert_eq!(
+                (
+                    absent.outcome,
+                    absent.status,
+                    absent.endpoint,
+                    absent.object
+                ),
+                (Outcome::Missing, None, Some(0), None),
+                "limits of {limits:?}"
+            );
+            scene.drain();
+        });
+    }
+}
+
+/// The store applies its own limits to a put the driver admitted: a replacement whose body is one byte above the store's body limit, and within the driver's, ends `Failed` with the too-large status and the owner's endpoint, and it replaced nothing: a get then reads the incumbent's exact bytes.
+#[test]
+fn a_put_above_the_store_s_narrower_limit_is_refused_for_size_and_replaces_nothing() {
+    let incumbent = payload(100, 3);
+    let published = [(key(1), 0, incumbent.as_slice())];
+    let sizes = Sizes {
+        store_body: FRAGMENT_LEN as usize,
+        ..SIZES
+    };
+    scene_sized(0x570E, slot_zero, &published, sizes, |mut scene| {
+        scene.open(1);
+        let wider = payload(sizes.store_body + 1, 4);
+        let put = Request::Put {
+            version: CacheVersion(2),
+            metadata_len: 0,
+            body_len: wider.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let id = scene.submit(key(1), put, &wider, 40_000);
+        let refused = scene.end(id, 400);
+        assert_eq!(
+            (refused.outcome, refused.status, refused.endpoint),
+            (Outcome::Failed, Some(Status::TooLarge), Some(0)),
+            "the store's size refusal decides the put"
+        );
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        let reread = scene.end(id, 200);
+        assert_eq!(reread.outcome, Outcome::Complete);
+        assert!(
+            reread.bytes() == incumbent.as_slice(),
+            "the refused put replaced nothing"
+        );
+        scene.drain();
+    });
+}
+
+/// A get of a key behind an upload that stays one fragment short: the producer, a put of two fragments whose wait is `producer_us`, loses its last fragment and its own cancel on the link, so the owner's wait for it ends the fill; the reader, a get of the same key with a wait of `reader_us`, is submitted once the owner holds the fill open. Returns the reader's terminal and its deadline.
+fn parked_behind_a_short_producer(producer_us: u64, reader_us: u64) -> (Terminal, u64) {
+    let mut read = None;
+    scene(0x9A2C, |mut scene| {
+        scene.open(1);
+        let last = Selector::All(vec![
+            Selector::Kind(Kind::PutData),
+            Selector::Fragments { first: 1, last: 1 },
+        ]);
+        let rules = vec![
+            Rule::new(last, Effect::Drop),
+            Rule::new(Selector::Kind(Kind::PutCancel), Effect::Drop),
+        ];
+        let chain = Chain::new(rules, &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let sent = payload(2 * FRAGMENT_LEN as usize, 9);
+        let put = Request::Put {
+            version: CacheVersion(1),
+            metadata_len: 0,
+            body_len: sent.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let producer = scene.submit(key(1), put, &sent, producer_us);
+        // The owner grants the upload and takes its first fragment within these rounds, far inside either wait.
+        for _ in 0..20 {
+            scene.round();
+        }
+        let deadline_us = scene.now() + reader_us;
+        let reader = scene.submit(key(1), Request::Get, &[], reader_us);
+        for _ in 0..20 {
+            scene.round();
+        }
+        assert!(
+            matches!(scene.take(reader), Taken::Pending),
+            "the get is parked behind the open fill"
+        );
+        let terminal = scene.end(reader, 2_000);
+        let unpublished = scene.end(producer, 2_000);
+        assert_ne!(unpublished.outcome, Outcome::Published);
+        scene.net.borrow_mut().set_rules(
+            Chain::new(Vec::new(), &[], &MANIFEST).expect("a chain within the manifest"),
+        );
+        scene.drain();
+        read = Some((terminal, deadline_us));
+    });
+    read.expect("the scene ran")
+}
+
+/// A get parked behind a fill inherits the failure of the fill's producer: the producer's wait of 40 milliseconds ends the fill one fragment short, and the reader, whose own wait is 30 seconds, ends `Failed` with the timed-out status and the owner's endpoint, far ahead of its deadline, with no object and no byte.
+#[test]
+fn a_get_parked_behind_a_fill_ends_failed_with_the_producer_s_timeout() {
+    let (terminal, deadline_us) = parked_behind_a_short_producer(40_000, 30_000_000);
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.status,
+            terminal.endpoint,
+            terminal.object,
+            terminal.bytes()
+        ),
+        (
+            Outcome::Failed,
+            Some(Status::TimedOut),
+            Some(0),
+            None,
+            &[][..]
+        )
+    );
+    assert!(
+        terminal.decided_us < deadline_us / 2,
+        "the producer's timeout decided, not the reader's deadline: {terminal:?}"
+    );
+}
+
+/// A get parked behind a fill whose own deadline comes first ends `Expired` there, with no status, no endpoint, no object and no byte: the reader's wait is 20 milliseconds and the producer's 60.
+#[test]
+fn a_get_parked_behind_a_fill_expires_at_its_own_deadline_first() {
+    let (terminal, deadline_us) = parked_behind_a_short_producer(60_000, 20_000);
+    assert_eq!(
+        (
+            terminal.outcome,
+            terminal.status,
+            terminal.endpoint,
+            terminal.object,
+            terminal.bytes()
+        ),
+        (Outcome::Expired, None, None, None, &[][..])
+    );
+    assert!(
+        terminal.decided_us >= deadline_us && terminal.decided_us <= deadline_us + ROUND_US,
+        "the reader's own deadline decided: {terminal:?}"
+    );
+}
+
+/// The sizes of the scene whose owner runs under [`WIDE_OWNER`]: its one principal runs the owner's whole PUT cap of 32, the table holds each of those PUTs, one get and one entry more, and an object's body is two fragments at the most, so the storage's 512 units hold 32 objects in flight beside its headroom.
+const WIDE: Sizes = Sizes {
+    entries: WIDE_OWNER.put.puts + 2,
+    limits: Limits {
+        metadata_cap: 64,
+        body_cap: 2 * FRAGMENT_LEN,
+    },
+    store_body: 2 * FRAGMENT_LEN as usize,
+    owner: WIDE_OWNER,
+    ..SIZES
+};
+
+/// The writes the owner's device holds pending, read from the device's own commands: a write stays in reach however many events the device's bounded log has dropped since its submission. A completion that is posted and waits for its pick is no longer pending and is left out.
+fn pending_writes(scene: &Scene<'_, '_>) -> Vec<crate::storage::CommandToken> {
+    (scene.control.held().into_iter())
+        .filter(|command| {
+            !command.posted && matches!(command.operation, crate::storage::Operation::Write)
+        })
+        .map(|command| command.token)
+        .collect()
+}
+
+/// Holds every write the owner's device has pending, so no fill of the scene lands its bytes and no PUT publishes until [`release_writes`]. A write the device already delivered is no longer pending and takes no hold.
+fn hold_writes(scene: &Scene<'_, '_>) {
+    for token in pending_writes(scene) {
+        let _ = scene.control.try_hold(token);
+    }
+}
+
+fn release_writes(scene: &Scene<'_, '_>) {
+    for token in pending_writes(scene) {
+        scene.control.release(token);
+    }
+}
+
+/// The owner's live PUT records.
+fn live_puts(scene: &Scene<'_, '_>) -> u32 {
+    let owner = scene.owner.as_ref().expect("an owner stands");
+    owner.put_occupancy().live
+}
+
+/// Through the driver, one client holds 32 PUTs in flight under the owner's table of 40 with a PUT cap of 32 for its one principal. The device holds each PUT's writes, so all 32 stay live at the owner while the driver offers a get of a key published before the owner started: the get completes with the object's bytes beside the 32 live PUTs. Once the writes are released each PUT publishes. No PUT and no get meets request pressure, and the owner's peak of live PUTs reads 32.
+#[test]
+fn one_client_holds_thirty_two_puts_in_flight_while_a_get_completes_and_each_put_publishes() {
+    let stored = payload(FRAGMENT_LEN as usize + 500, 77);
+    let width = WIDE_OWNER.put.puts;
+    let published = [(key(200), 4, stored.as_slice())];
+    scene_sized(0x5EED_0E32, slot_zero, &published, WIDE, |mut scene| {
+        scene.open(1);
+        let objects: Vec<Vec<u8>> = (0..u64::from(width))
+            .map(|n| payload(FRAGMENT_LEN as usize + 100, n))
+            .collect();
+        let puts: Vec<OperationId> = (objects.iter().zip(1u8..))
+            .map(|(object, name)| {
+                let request = Request::Put {
+                    version: CacheVersion(1),
+                    metadata_len: 4,
+                    body_len: object.len() as u32 - 4,
+                    ttl_ms: 60_000,
+                };
+                scene.submit(key(name), request, object, 30_000_000)
+            })
+            .collect();
+        for _ in 0..5_000 {
+            if live_puts(&scene) == width {
+                break;
+            }
+            scene.round();
+            hold_writes(&scene);
+        }
+        assert_eq!(live_puts(&scene), width, "every PUT is live at the owner");
+
+        let get = scene.submit(key(200), Request::Get, &[], 30_000_000);
+        let mut answered = None;
+        for _ in 0..5_000 {
+            scene.round();
+            hold_writes(&scene);
+            if let Taken::Done(terminal) = scene.take(get) {
+                answered = Some(terminal);
+                break;
+            }
+        }
+        let answered = answered.expect("the get ends beside the live PUTs");
+        assert_eq!(
+            (answered.outcome, answered.status, answered.endpoint),
+            (Outcome::Complete, None, Some(0))
+        );
+        assert!(
+            answered.bytes() == stored.as_slice(),
+            "the get returned other bytes than the object's"
+        );
+        assert_eq!(
+            live_puts(&scene),
+            width,
+            "the get completed while all 32 PUTs were in flight"
+        );
+        for &put in &puts {
+            assert_eq!(scene.take(put), Taken::Pending, "no PUT ended while held");
+        }
+
+        release_writes(&scene);
+        for &put in &puts {
+            let terminal = scene.end(put, 50_000);
+            assert_eq!(
+                (terminal.outcome, terminal.status, terminal.endpoint),
+                (Outcome::Published, None, Some(0)),
+                "each PUT publishes"
+            );
+        }
+        let owner = scene.owner.as_ref().expect("an owner stands");
+        let (put, serve) = (owner.put_report(), owner.serve_report());
+        assert_eq!(put.live_peak, width, "the owner's peak of live PUTs");
+        let read_ops =
+            serve.refused_of(Status::ReadOpsPressure) + serve.errors_of(Status::ReadOpsPressure);
+        assert_eq!(
+            (
+                put.refused_live,
+                serve.refused_of(Status::RequestPressure),
+                serve.errors_of(Status::RequestPressure),
+                read_ops,
+            ),
+            (0, 0, 0, 0),
+            "no PUT and no get met request pressure or a volume out of read records"
+        );
+        assert_eq!(scene.begins.len(), width as usize, "one BEGIN a PUT");
+        // Each key reads back as its own object, one get at a time behind the counts above: a PUT that published under another key, or with another PUT's bytes, ends here.
+        for (object, name) in objects.iter().zip(1u8..) {
+            let get = scene.submit(key(name), Request::Get, &[], 30_000_000);
+            let read = scene.end(get, 50_000);
+            assert_eq!(
+                (read.outcome, read.status),
+                (Outcome::Complete, None),
+                "key {name} reads back"
+            );
+            assert!(
+                read.bytes() == object.as_slice(),
+                "key {name} read back other bytes than its object's"
+            );
+        }
         scene.drain();
     });
 }

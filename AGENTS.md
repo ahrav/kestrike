@@ -19,19 +19,24 @@ block device.
   under `host/` runs `--test failover_unit`, since the library's target builds no test of `host`; an edit of
   `host/gate.rs` or `host/mod.rs` adds `--lib -- gates_closed_tests::`; both commands hold their cases on
   64-bit Linux alone, so a writer on another host runs them on a Linux host on the same tree; an edit under
-  `host/` that changes text a case of the library's target asserts runs that case too, as
+  `host/` that changes text a case of another target asserts runs that case too, as
   `gates_closed_tests` reads each source of the crate for a gate's construction and the lab cfg's name, the
-  owner cases of the gated hardware tests include `host/incarnation.rs`, a case of
+  owner cases of the gated hardware tests, which build in `cell_unit`, include `host/incarnation.rs`, a case of
   `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
   `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
   attempt, of which its table of declined attempts names one in `host/link.rs` and one in
-  `host/lane.rs`), and add the tests of any module whose
+  `host/lane.rs`; and a change under the trees `batch`, `cell` or `gated` of
+  `storage/device/spdk/hardware_tests/` runs `--test cell_unit` beside `--lib`), and add the tests of any module whose
   callers the change reaches. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
   running it. Every other change, a merge that touches many files included,
   runs the selected modules' tests and leaves the full run to CI. For
-  multi-file changes, run `cargo check --workspace` after each file edit.
+  multi-file changes, run `cargo check -p <crate>` on the package you are
+  editing while you work, and run `cargo check --workspace` at each coherent
+  checkpoint: before you ask for review, before integration, and immediately
+  after a change to an interface, a type, a config, a build script or a
+  dependency that other crates or modules consume.
 - Prefix the `cargo check`, `cargo clippy` and `cargo test` commands of the
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
@@ -71,26 +76,22 @@ block device.
   repair, lay no part of the file out by hand.
   Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
-  or to a module of `storage`, `failover` or `net` that defines its own
+  or to a module of `storage`, `failover`, `host` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
-  file between the `mod.rs` of one of those three and such a module, or to
-  `crates/kestrike/src/host/mod.rs` or a `unit_test!` elsewhere under
-  `host/`, or to an inner attribute of a test file that the measurement
-  cell's `mod.rs` declares below its `unit_test!`, or to a line of
-  `scripts/rust-lane.sh` or a string of
+  file between the `mod.rs` of one of those four and such a module, or to
+  a line of `scripts/rust-lane.sh` or a string of
   `crates/kestrike-tools/src/quint_check/keyops.rs` that names a test of
   `storage` or a path of `host`. `check` holds each such case under `storage::` to the
-  library's test target, holds the modules of `storage` and of `failover`
-  that define their own `unit_test!` to its lists of them, the measurement
-  cell's `mod.rs` and the test modules it declares below its `unit_test!`
-  among them, holds `host` to
+  library's test target, holds the modules of `storage`, of `failover`, of `host` and of the
+  three trees of `cell_unit` below `storage/device/spdk/hardware_tests/`
+  that define their own `unit_test!` to its lists of them, holds `host` to
   `failover_unit` by the one `unit_test!` of its `mod.rs`, with no module
-  that defines its own, refuses a name of `storage` that `storage_unit`
-  builds and each path of `host` in a line of the lane script outside its
+  that defines its own, refuses a name of `storage` that `storage_unit` or
+  `cell_unit` builds and each path of `host` in a line of the lane script outside its
   comment (a documentation case's filter behind `--doc` and a counted entry of
   the lane's list of documentation cases are read as none) and in a string of
   the keyops driver, and requires in
-  the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`
+  the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
   each test of that target a `workspace` record cites; the pre-push hook
   starts it for a change at or under
   `crates/kestrike-tools/src/quint_check/`, the keyops driver's directory,
@@ -505,7 +506,7 @@ Apply these rules to every commit and PR.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
-- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock; the entry of 2026-12-15 on `campaign-perf/` under "What is committed" in `docs/DECISIONS.md` gives the reason.
+- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock; the entry of 2026-12-15 on `campaign-perf/` under "What is committed" in `docs/DECISIONS.md` gives the reason.
 
 ## Documentation
 
@@ -555,6 +556,10 @@ names, read `docs/agents/tools.md`.
 
 Before you read, change or validate a file under `chaos/`, or report what a
 chaos campaign on the simulated Kestrike shows, read `docs/agents/chaos.md`.
+
+Before you link the hosted client into a service, or change a file under
+`crates/kestrike/src/native/hosted/` or `crates/kestrike/src/net/driver/`,
+read `docs/agents/hosted-client.md`.
 
 ## Agent skills
 
