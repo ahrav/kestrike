@@ -50,6 +50,9 @@ const MARKER_CHANGED: i32 = 39;
 const READ_CHANGED: i32 = 40;
 const NOT_TYPED: i32 = 41;
 const LOCK_TAKEN: i32 = 42;
+const NOT_ADMITTED: i32 = 43;
+const COVERED: i32 = 44;
+const COVERED_LAST: i32 = COVERED + 3;
 /// A row whose reading differs exits with `ROW + 4 * index + 2 * path + lock`. `path` and `lock` are 1 for a
 /// check that admitted the row's directory.
 /// `ROW` exceeds Rust's default panic exit code (101).
@@ -60,7 +63,7 @@ const RAMFS: Magic = 0x8584_58f6;
 
 fn layout(name: &str) -> PathBuf {
     let owner = fs::metadata("/proc/self").unwrap().uid();
-    let root = crate::scratch::own_dir(&states(owner), name, 0o755);
+    let root = crate::scratch::own_dir(&states(owner), name, 0o700);
     let made = [
         ("proc", 0o755),
         ("run", 0o755),
@@ -68,6 +71,7 @@ fn layout(name: &str) -> PathBuf {
         ("mnt/disk", 0o755),
         ("disk/state", 0o700),
         ("plain/state", 0o700),
+        ("plain/covered", 0o700),
         ("srv/kestrike/state", 0o700),
         ("fixture", 0o700),
     ];
@@ -152,7 +156,7 @@ fn verdict(checked: Result<u32, AdmissionError>) -> Result<bool, i32> {
 
 /// Each row gives the state directory path, the expected verdict for both checks, an optional expected
 /// `fstatfs` type, and a layout description.
-const ROWS: [(&str, bool, Option<Magic>, &str); 9] = [
+const ROWS: [(&str, bool, Option<Magic>, &str); 11] = [
     (
         "/mnt/disk/state",
         true,
@@ -202,10 +206,22 @@ const ROWS: [(&str, bool, Option<Magic>, &str); 9] = [
         "a directory under a disk directory bound below `/var/run`, by its path under `/var/run`",
     ),
     (
+        "/mem/tmpfs/state",
+        false,
+        Some(libc::TMPFS_MAGIC),
+        "a directory of a `tmpfs` mounted outside both roots",
+    ),
+    (
         "/mem/ramfs/state",
         false,
         Some(RAMFS),
         "a directory of a `ramfs` mounted outside both roots",
+    ),
+    (
+        "/srv/volatile",
+        false,
+        Some(libc::TMPFS_MAGIC),
+        "a directory of the `tmpfs` at `/run` bound at `/srv/volatile`, by its path under `/srv`",
     ),
 ];
 
@@ -237,6 +253,8 @@ fn rows_read(root: &Path) -> Result<(), i32> {
     in_memory_at(c"tmpfs", "/mem/tmpfs")?;
     in_memory_at(c"ramfs", "/mem/ramfs")?;
     bound("/plain", "/mem/tmpfs/disk")?;
+    private(Path::new("/run/kestrike"))?;
+    bound("/run/kestrike", "/srv/volatile")?;
     for (index, (path, admitted, kind, _)) in ROWS.iter().enumerate() {
         let path = Path::new(path);
         if let Some(kind) = kind {
@@ -251,6 +269,26 @@ fn rows_read(root: &Path) -> Result<(), i32> {
         }
     }
     Ok(())
+}
+
+fn covered(root: &Path) -> Result<(), i32> {
+    entered(root, false)?;
+    let state = Path::new("/plain/covered");
+    let lock = OwnerLock::acquire(state).map_err(|_| NO_LOCK)?;
+    let read = |lock: &OwnerLock| -> Result<(bool, bool), i32> {
+        let by_path = verdict(authority_directory(state))?;
+        Ok((by_path, verdict(lock.check_authority_directory())?))
+    };
+    if read(&lock)? != (true, true) {
+        return Err(NOT_ADMITTED);
+    }
+    mount_code(Path::new("none"), state, c"tmpfs", 0)?;
+    fs::set_permissions(state, fs::Permissions::from_mode(0o700)).map_err(|_| NO_LAYOUT)?;
+    typed(state, libc::TMPFS_MAGIC)?;
+    match read(&lock)? {
+        (false, false) => Ok(()),
+        (by_path, by_lock) => Err(COVERED + 2 * i32::from(by_path) + i32::from(by_lock)),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -403,6 +441,18 @@ fn judged(copy: &str, code: i32) -> bool {
         (LOCK_TAKEN, _) => {
             "the owner lock is acquired on a file system type the local rule rejects".to_owned()
         }
+        (NOT_ADMITTED, _) => {
+            "premise: both checks admit the disk directory ahead of the mount over it".to_owned()
+        }
+        (COVERED..=COVERED_LAST, _) => {
+            let admitted = code - COVERED;
+            format!(
+                "a `tmpfs` mounted over a locked disk directory: (the path's check, the lock's check) \
+                 admit it as ({}, {}), where both read false",
+                admitted & 2 != 0,
+                admitted & 1 != 0
+            )
+        }
         (_, Some((index, admitted))) if index < ROWS.len() => {
             let (path, expected, _, layout) = ROWS[index];
             format!(
@@ -421,11 +471,28 @@ const REFUSED: &str = "this host refuses a user namespace, a mount namespace or 
 const IN_MEMORY: &str = "the scratch directory stands on a tmpfs";
 
 #[test]
-fn both_checks_refuse_a_ramfs_state_directory_and_admit_a_disk_directory_by_a_path_outside_run() {
+fn both_checks_refuse_a_tmpfs_or_ramfs_state_directory_and_admit_a_disk_directory_outside_run() {
     run_body(
-        "bind::authority_mounts_tests::both_checks_refuse_a_ramfs_state_directory_and_admit_a_disk_directory_by_a_path_outside_run",
+        "bind::authority_mounts_tests::both_checks_refuse_a_tmpfs_or_ramfs_state_directory_and_admit_a_disk_directory_outside_run",
         DEADLINE,
         || mounted("mounted-rows", "the copy that reads the rows", rows_read),
+    );
+}
+
+/// The path's check judges the `tmpfs` root that the path reaches. The lock's check refuses the path, which
+/// names another directory than the covered disk directory the lock holds.
+#[test]
+fn both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over() {
+    run_body(
+        "bind::authority_mounts_tests::both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over",
+        DEADLINE,
+        || {
+            mounted(
+                "mounted-cover",
+                "the copy that covers the state directory",
+                covered,
+            )
+        },
     );
 }
 
@@ -443,10 +510,9 @@ fn mounted(name: &str, copy: &str, run: fn(&Path) -> Result<(), i32>) {
 }
 
 #[test]
-fn a_mount_made_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_and_removes_no_record()
- {
+fn a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_and_no_record() {
     run_body(
-        "bind::authority_mounts_tests::a_mount_made_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_and_removes_no_record",
+        "bind::authority_mounts_tests::a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_and_no_record",
         DEADLINE,
         || {
             let until = Instant::now() + (DEADLINE - STOP);
