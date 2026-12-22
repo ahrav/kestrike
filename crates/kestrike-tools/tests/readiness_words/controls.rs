@@ -732,6 +732,49 @@ fn every_row_of_the_committed_table_holds_through_held() {
     );
 }
 
+fn rejects_route_words(case: &str, path: &str, from: &str, to: &str, reason: &str) {
+    let source = read_file(&top(), Path::new(path)).expect("the runbook reads");
+    let tree = Tree::new();
+    tree.write(path, source.replacen(from, to, 1).as_bytes());
+    let table = table("route-guides").unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
+    let failures: Vec<_> = table
+        .rows()
+        .iter()
+        .filter(|row| row.case() == case)
+        .filter(|row| matches!(&row.form, Form::Words { document, .. } if document == path))
+        .flat_map(|row| tree.held(row))
+        .collect();
+    assert!(
+        failures.iter().any(|line| line.ends_with(reason)),
+        "{case}: {failures:?}"
+    );
+}
+
+#[test]
+fn a_route_row_rejects_instructions_to_clear_the_single_reach_roots() {
+    let from = "No step of this runbook clears a root slot.";
+    rejects_route_words(
+        "the_committed_blocker_runbook_retains_the_roots_of_a_single_reach_device_and_escalates",
+        "docs/runbooks/failover/RB-blocker.md",
+        from,
+        &format!(
+            "{from} The device holds roots of another enrollment, and the remedy is to clear the device's two root slots, after which the next cold attempt can enroll the device as blank."
+        ),
+        "key out \"the remedy is to clear\": present in the region",
+    );
+}
+
+#[test]
+fn a_route_row_rejects_swapping_the_reach_in_the_lost_volume_branch() {
+    rejects_route_words(
+        "the_committed_device_guide_keeps_the_lost_volume_page_open_for_a_retained_single_reach_shard",
+        "docs/runbooks/failover/RB-route-device.md",
+        "record of shared reach reads a replacement state",
+        "record of single reach reads a replacement state",
+        "`Initial` at `E = 0` or `Protected`\": absent from the region",
+    );
+}
+
 const LINE: &str = "tables/t.json row 0 case c: document doc.md: ";
 
 fn failed(lines: Vec<String>, reasons: &[&str]) {
@@ -1233,8 +1276,7 @@ fn placed(path: &str) -> Option<String> {
 /// document its rows name, each at its place.
 fn copied() -> Tree {
     let tree = Tree::new();
-    let read =
-        |path: &Path| read_file(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let read = |root: &Path, path: &Path| read_file(root, path).expect("the fixture reads");
     let documents: BTreeSet<String> = committed()
         .rows()
         .iter()
@@ -1251,10 +1293,10 @@ fn copied() -> Tree {
     for path in &documents {
         tree.write(
             &format!("documents/{path}"),
-            read(&top().join(path)).as_bytes(),
+            read(&top(), Path::new(path)).as_bytes(),
         );
     }
-    let table = read(&super::tables().join("gamedays.json"));
+    let table = read(&super::tables(), Path::new("gamedays.json"));
     tree.write("tables/gamedays.json", table.as_bytes());
     tree
 }
@@ -1607,6 +1649,8 @@ fn a_row_fails_on_a_document_that_is_absolute_climbs_out_or_is_no_regular_utf_8_
         .create(tree.0.join("folder"))
         .expect("the directory is made");
     symlink(&written, tree.0.join("linked.md")).expect("the link is made");
+    rustix::fs::mkfifoat(rustix::fs::CWD, tree.0.join("pipe"), rustix::fs::Mode::RUSR)
+        .expect("the FIFO is made");
     let at = |document: &str| {
         let document = json::line(&Value::String(Text::from(document)));
         tree.row(&format!(
@@ -1623,6 +1667,7 @@ fn a_row_fails_on_a_document_that_is_absolute_climbs_out_or_is_no_regular_utf_8_
         ("absent.md", absent.as_str()),
         ("folder", "no regular file"),
         ("linked.md", linked.as_str()),
+        ("pipe", "no regular file"),
         ("bytes.md", "no UTF-8"),
     ] {
         assert_eq!(
@@ -1632,4 +1677,28 @@ fn a_row_fails_on_a_document_that_is_absolute_climbs_out_or_is_no_regular_utf_8_
             )]
         );
     }
+}
+
+#[test]
+fn a_word_row_refuses_a_symlink_in_a_document_s_parent_path() {
+    let tree = Tree::new();
+    tree.write("folder/doc.md", b"text");
+    symlink("folder", tree.0.join("linked")).expect("the link is made");
+    let path = "linked/doc.md";
+    failed_on(
+        path,
+        tree.row(&row_on(path, "[]", &within("text"))),
+        &[&format!("no regular file: {}", os(libc::ELOOP))],
+    );
+}
+
+#[test]
+fn a_word_row_refuses_a_document_one_byte_over_eight_mib() {
+    let tree = Tree::new();
+    tree.write("long.txt", &vec![b'x'; (8 << 20) + 1]);
+    failed_on(
+        "long.txt",
+        tree.row(&row_on("long.txt", "[]", &within("x"))),
+        &["the file exceeds 8388608 bytes"],
+    );
 }

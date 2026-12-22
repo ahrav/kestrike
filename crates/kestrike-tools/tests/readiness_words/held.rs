@@ -73,7 +73,7 @@ fn source_in(root: &Path, path: &str) -> Result<String, String> {
     {
         return Err("the path holds ..".to_owned());
     }
-    read_file(&root.join(relative))
+    read_file(root, relative)
 }
 
 /// `reading` returns the text of the document at `path` that a row's cuts and keys read. `text`
