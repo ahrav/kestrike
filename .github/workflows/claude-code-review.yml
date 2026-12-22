@@ -29,11 +29,12 @@ jobs:
       github.event.pull_request.base.ref == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     # The model token is a secret of this environment, which admits jobs whose
-    # ref is the default branch. With the trigger above, the ref of a run is
-    # the default branch, whatever branch the pull request names as its base,
-    # so the rule admits this file as the default branch holds it. The job's
-    # first step bounds the base branch: it compares that branch's name with
-    # the default branch's, byte for byte.
+    # ref is the branch `main`: its rule holds that name and does not follow
+    # the repository's default-branch setting. With the trigger above, the ref
+    # of a run is the default branch, which is `main`, whatever branch the
+    # pull request names as its base, so the rule admits this file as the
+    # default branch holds it. The job's first step bounds the base branch: it
+    # compares that branch's name with the default branch's, byte for byte.
     environment: claude-review
     timeout-minutes: 30
     permissions:
