@@ -85,6 +85,7 @@ pub(super) struct Failure<'a> {
     /// The run killed its pen at a bound; the kernel killed it for memory.
     pub killed: bool,
     pub memory: bool,
+    log: Option<&'a Opened>,
 }
 
 fn unopened(name: &OsStr, error: io::Error) -> Error {
@@ -148,6 +149,7 @@ impl<'a> Failure<'a> {
             artifacts: entered(beside, name)?,
             killed: false,
             memory: false,
+            log: None,
         })
     }
 
@@ -160,19 +162,26 @@ impl<'a> Failure<'a> {
         name: &'a OsStr,
         job: &'a Job,
         ended: &Ended,
+        log: &'a Opened,
     ) -> Result<Self, Error> {
         Ok(Self {
             killed: ended.killed.is_some(),
             memory: ended.out_of_memory,
+            log: Some(log),
             ..Self::new(target, &job.arguments, beside, name)?
         })
     }
 
     fn tail(&self) -> Vec<u8> {
-        let mut log = self.name.to_owned();
-        log.push(".stderr");
-        let opened = self.beside.opened(&log).ok().flatten();
-        let tail = opened.and_then(|opened| tail_of(&opened));
+        let named = || {
+            let mut log = self.name.to_owned();
+            log.push(".stderr");
+            self.beside.opened(&log).ok().flatten()
+        };
+        let tail = match self.log {
+            Some(log) => tail_of(log),
+            None => named().and_then(|opened| tail_of(&opened)),
+        };
         tail.unwrap_or_default()
     }
 
@@ -1351,7 +1360,8 @@ impl Session<'_> {
             beside: staged,
             limit: Instant::now() + RERUN,
         };
-        let Some(ended) = self.waited(pen, &job, slot)?.filter(|ended| !ended.stopped) else {
+        let ended = self.waited(pen, &job, slot)?;
+        let Some((ended, _)) = ended.filter(|(ended, _)| !ended.stopped) else {
             return Ok("not run");
         };
         standing_under(stage.base, "failures", stage.name, staged)?;

@@ -13,8 +13,8 @@ use super::super::tests::{
     COPYING, PASSING, PEN, awaited, json, names, plan, started, worker, worker_with,
 };
 use super::super::{
-    BOUNDS, Bounds, Control, Ended, FAILED, Job, MISSED, Plan, Ran, Session, Worker, ending,
-    missed, opened, read, reports_counters, store, uncounted, unstarted,
+    BOUNDS, Bounds, Control, Ended, FAILED, MISSED, Plan, Ran, Session, Worker, ending, missed,
+    opened, read, reports_counters, store, uncounted, unstarted,
 };
 use super::*;
 use crate::store::fixture::{Case, processes, snapshot};
@@ -1111,11 +1111,8 @@ fn a_run_ends_by_its_control_and_its_stop() {
     }
 }
 
-/// The counter gate reads the first 1 MiB of the control worker's
-/// output: a counters line there is found under more output than the
-/// tail holds, one that starts past it is passed over, and so is a line
-/// that names other counters. An output it cannot open is refused with
-/// the store's own sentence for the cause.
+/// The counter gate searches the first 1 MiB of the control worker's
+/// output for a matching counters line.
 #[test]
 fn the_counter_gate_reads_the_start_of_the_output() {
     let case = Case::new();
@@ -1130,18 +1127,6 @@ fn the_counter_gate_reads_the_start_of_the_output() {
     assert!(written(format!("{edge}{REPORT}\n")));
     assert!(!written(format!("{filler}{REPORT}\n")));
     assert!(!written(format!("{NEAR}\n")));
-    let beside = held_at(&case.root);
-    let job = Job {
-        arguments: Vec::new(),
-        log: log.clone(),
-        beside: &beside,
-        limit: std::time::Instant::now(),
-    };
-    std::fs::remove_file(&log).unwrap();
-    assert!(matches!(job.opened(), Err(Error::Held(_))));
-    std::fs::create_dir(&log).unwrap();
-    let sentence = crate::store::Unreadable::NotRegular.to_string();
-    assert!(matches!(job.opened(), Err(Error::Held(refused)) if refused.ends_with(&sentence)));
 }
 
 /// The counter gate's refusal names the output file and how the worker
@@ -2877,7 +2862,9 @@ fn a_failure_a_merge_retains_is_a_finding_and_its_attempts_are_recorded() {
     let plan = plan(&case, 1);
     let merge = format!(
         "printf m > \"$new/merged\"\nprintf other > \"$artifacts/crash-2\"\n\
-         echo 'MERGE-OUTER: successful in 3 attempt(s)' >&2\n{}",
+         echo 'MERGE-OUTER: successful in 3 attempt(s)' >&2\n\
+         mv \"$artifacts.stderr\" \"$artifacts.moved\"\n\
+         echo 'MERGE-OUTER: successful in 9 attempt(s)' > \"$artifacts.stderr\"\n{}",
         failing("in the merge", "a merge claim").replace("exit 1", "exit 0")
     );
     let worker = worker_with(
@@ -2891,6 +2878,9 @@ fn a_failure_a_merge_retains_is_a_finding_and_its_attempts_are_recorded() {
     assert_eq!(record["merge"]["adopted"], true);
     assert_eq!(record["merge"]["attempts"], 3);
     assert_eq!(record["merge"]["key"], "a merge claim");
+    let stored = plan.root.join("failures").join(id("a merge claim"));
+    let tail = std::fs::read_to_string(stored.join("stderr.tail")).unwrap();
+    assert!(tail.contains("successful in 3 attempt"), "{tail}");
     let lines = findings(&plan.root);
     let filed: Vec<_> = lines
         .iter()
@@ -3148,9 +3138,14 @@ fn a_control_worker_without_counters_is_refused_whatever_its_result() {
     let plan = plan(&case, 1);
     let locked = claim(&plan.root).unwrap();
     let uncounted = planted().replace(REPORT, NEAR);
+    let named = format!(
+        "mv \"$artifacts.stderr\" \"$artifacts.moved\"\n\
+         echo '{REPORT}' > \"$artifacts.stderr\"\nexit 0"
+    );
     for (name, single, status) in [
         ("caught.sh", uncounted.as_str(), "exit status: 1"),
         ("passing.sh", "exit 0", "exit status: 0"),
+        ("named.sh", named.as_str(), "exit status: 0"),
     ] {
         let (caught, _) = controlled(&case, &plan, &host, name, single, &locked);
         // The refusal names the output file and how the worker ended.

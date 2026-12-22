@@ -232,21 +232,9 @@ struct Worker {
 struct Job<'a> {
     arguments: Vec<OsString>,
     log: PathBuf,
-    /// `opened` resolves the final component of `log` relative to
-    /// `beside`.
+    /// `beside` anchors resolution of the final component of `log`.
     beside: &'a crate::store::HeldDir,
     limit: Instant,
-}
-
-impl Job<'_> {
-    fn opened(&self) -> Result<crate::store::Opened, Error> {
-        let unread = |error: &dyn std::fmt::Display| {
-            Error::Held(format!("the output file {}: {error}", self.log.display()))
-        };
-        let name = self.log.file_name().unwrap_or_default();
-        let opened = self.beside.opened(name).map_err(|error| unread(&error))?;
-        opened.ok_or_else(|| unread(&io::Error::from(io::ErrorKind::NotFound)))
-    }
 }
 
 struct Running {
@@ -1140,6 +1128,17 @@ fn counts(log: &crate::store::Opened) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn attempts(log: &crate::store::Opened) -> Option<u64> {
+    let tail = tail_of(log)?;
+    String::from_utf8_lossy(&tail)
+        .lines()
+        .rev()
+        .find_map(|line| {
+            let count = line.split_once("MERGE-OUTER: successful in ")?.1;
+            count.split(' ').next()?.parse().ok()
+        })
+}
+
 /// The worker's `--fuzz` form for `target` with artifact directory
 /// `artifacts` and the libFuzzer arguments `libfuzzer`.
 fn form(
@@ -1368,7 +1367,12 @@ impl Session<'_> {
     /// read, or a released gate fails before worker startup
     /// ([`unstarted`]). The gate failure takes precedence over the stop
     /// recorded in `stopped`.
-    fn waited(&self, pen: &Arc<Pen>, job: &Job, slot: &Slot) -> Result<Option<Ended>, Error> {
+    fn waited(
+        &self,
+        pen: &Arc<Pen>,
+        job: &Job,
+        slot: &Slot,
+    ) -> Result<Option<(Ended, crate::store::Opened)>, Error> {
         const WAIT: Duration = Duration::from_millis(10);
         if self.stop.get().is_some() {
             return Ok(None);
@@ -1441,7 +1445,7 @@ impl Session<'_> {
         }
         match unstarted(&output, &job.log, &ended).map_err(held)? {
             Some(refusal) => Err(refusal),
-            None => Ok(Some(ended)),
+            None => Ok(Some((ended, output))),
         }
     }
 
@@ -1583,17 +1587,18 @@ impl Session<'_> {
             limit: Instant::now() + RERUN,
         };
         let worked = self.watched(cgroup, 1, |_, pen, slot| {
-            let Some(ended) = self.waited(pen, &job, slot)?.filter(|ended| !ended.stopped) else {
+            let ended = self.waited(pen, &job, slot)?;
+            let Some((ended, log)) = ended.filter(|(ended, _)| !ended.stopped) else {
                 return Ok(Worked::Stopped);
             };
             self.standing(&control)?;
-            if !reports_counters(&job.opened()?).map_err(held)? {
+            if !reports_counters(&log).map_err(held)? {
                 return Err(uncounted(&job.log, &ended));
             }
             if !ended.failed() {
                 return Ok(Worked::Passed);
             }
-            let failure = Failure::of("planted", &control, OsStr::new("w"), &job, &ended)?;
+            let failure = Failure::of("planted", &control, OsStr::new("w"), &job, &ended, &log)?;
             let base = Base {
                 dir: &control,
                 path: &base,
@@ -1728,14 +1733,14 @@ impl Session<'_> {
                 beside: &run,
                 limit: deadline + self.bounds.grace,
             };
-            let Some(mut one) = self.waited(pen, &job, slot)? else {
+            let Some((mut one, log)) = self.waited(pen, &job, slot)? else {
                 break;
             };
             self.standing_run(&run)?;
             let failed = one.failed();
             if failed {
                 let count = self.failed.fetch_add(1, Ordering::Relaxed) + 1;
-                let failure = Failure::of("campaign", &run, OsStr::new(&name), &job, &one)?;
+                let failure = Failure::of("campaign", &run, OsStr::new(&name), &job, &one, &log)?;
                 let filed =
                     self.intake(&self.base(), &self.origin(), &failure, Some((pen, slot)))?;
                 one.filed = Some(filed);
@@ -1813,15 +1818,15 @@ impl Session<'_> {
         // its artifact directory is filed whatever the merge's exit, once
         // for each failing input it holds.
         let ended = self.watched(cgroup, 1, |_, pen, slot| {
-            let Some(mut ended) = self.waited(pen, &job, slot)? else {
+            let Some((mut ended, log)) = self.waited(pen, &job, slot)? else {
                 return Ok(None);
             };
             self.standing_run(&run)?;
-            let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended)?;
+            let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended, &log)?;
             ended.filed = self.drained(&self.origin(), &failure, Some((pen, slot)))?;
-            Ok(Some(ended))
+            Ok(Some((ended, attempts(&log))))
         })?;
-        let Some(ended) = ended.into_iter().flatten().next() else {
+        let Some((ended, attempts)) = ended.into_iter().flatten().next() else {
             discarded(root, &merged).map_err(held)?;
             return Ok(None);
         };
@@ -1835,12 +1840,6 @@ impl Session<'_> {
             (None, Some(_)) => unfilled(&merged).map_err(held)?,
         };
         let (cause, files) = adopted(root, &merged, counted).map_err(held)?;
-        let log = job.opened().ok().and_then(|log| tail_of(&log));
-        let log = String::from_utf8_lossy(&log.unwrap_or_default()).into_owned();
-        let attempts = log.lines().rev().find_map(|line| {
-            let count = line.split_once("MERGE-OUTER: successful in ")?.1;
-            count.split(' ').next()?.parse().ok()
-        });
         Ok(Some(Merged {
             ended,
             cause,

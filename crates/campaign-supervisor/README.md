@@ -1275,8 +1275,10 @@ merge and a rerun take paths as their arguments. The run creates each
 one's output file by its name in a directory it holds, which is
 `control/`, the run's directory or a finding's staged directory, starts
 the process in that directory through the handle, and reads the file's
-length, its counts line and its first line through the descriptor it
-created. An output file whose last link is removed counts as past the
+length, its counts line, its first line, the control's counters line,
+the merge's attempts and a finding's `stderr.tail` through the file it
+created, whatever file its name gives by then. A start reads the output
+of a killed run's worker by its name. An output file whose last link is removed counts as past the
 output bound. Once a worker or the merge has ended, the run compares
 `runs/N` beneath the root with the run directory it holds, which must be
 the directory the run created, and once a

@@ -301,9 +301,11 @@ impl Output {
     /// # Errors
     ///
     /// `reopened` propagates errors from [`Opened::new`] and returns
-    /// [`Unreadable::Io`] if descriptor duplication fails.
+    /// [`Unreadable::Io`] if opening the held file fails.
     pub fn reopened(&self) -> Result<Opened, Unreadable> {
-        Opened::new(self.0.try_clone()?)
+        use std::os::fd::AsRawFd;
+        let path = format!("/proc/self/fd/{}", self.0.as_raw_fd());
+        Opened::new(step::call(Step::Open, || fs::File::open(&path))?)
     }
 }
 
@@ -1901,6 +1903,11 @@ impl<'a> ListFile<'a> {
         }
         let mut bytes = vec![0; usize::try_from(length).map_err(io::Error::other)?];
         step::call(Step::Read, || file.read_exact_at(&mut bytes, 0))?;
+        if file.read_at(&mut [0], length)? != 0 {
+            let path = self.path.display();
+            let reason = format!("{path} grew during its read");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason).into());
+        }
         Ok(bytes)
     }
 
