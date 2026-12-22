@@ -509,6 +509,38 @@ fn a_module_file_the_walk_cannot_read_is_a_fault_of_neither_kind() {
     }
 }
 
+/// On Aarch64, `outer` remains a lookup scope, but its inner `cfg` stops the walk at `outer`.
+/// On X86_64, `first.rs` and `second.rs` together exceed the walk's 8 MiB limit.
+#[test]
+fn a_module_an_inner_cfg_excludes_leads_to_no_scope_below_it() {
+    let scratch = Scratch::new("lane-inner-ancestor");
+    std::fs::create_dir_all(scratch.0.join("outer/first")).unwrap();
+    let padding = "/".repeat(5 << 20);
+    let first = format!("mod second;\n{padding}");
+    let second = format!("#[test]\nfn t() {{}}\n{padding}");
+    written(
+        &scratch,
+        &[
+            ("outer/first.rs", first.as_bytes()),
+            ("outer/first/second.rs", second.as_bytes()),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let text = "mod outer {\n    #![cfg(target_arch = \"x86_64\")]\n    mod first;\n}\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    assert_eq!(root.lane_witness("outer", Arch::Aarch64).unwrap(), None);
+    let fault = root
+        .scope_views(&["outer", "first"], Arch::Aarch64)
+        .map(|_| ())
+        .unwrap_err();
+    assert!(no_scope(&fault), "{fault}");
+    let fault = root.lane_witness("outer", Arch::X86_64).unwrap_err();
+    assert!(!unweighed(&fault) && !no_scope(&fault), "{fault}");
+    let reason = fault.reason().to_str().unwrap();
+    assert!(reason.contains("outer/first/second.rs"), "{reason}");
+    assert!(reason.contains("more than 8388608 bytes"), "{reason}");
+}
+
 #[test]
 fn a_module_tree_that_includes_itself_ends_at_a_bound() {
     let scratch = Scratch::new("lane-bounds");

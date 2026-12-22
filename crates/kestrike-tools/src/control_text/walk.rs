@@ -696,9 +696,12 @@ fn walked(
                 ),
             ));
         }
-        if walk == Walk::Placed
-            && let Some(gate) = &mut gate
-        {
+        let weighed = match walk {
+            Walk::Placed => true,
+            Walk::Listing => !names.is_empty(),
+            Walk::Roots => false,
+        };
+        if weighed && let Some(gate) = &mut gate {
             let inner = declared.inner(&body);
             match if inner.is_empty() {
                 Some(true)
