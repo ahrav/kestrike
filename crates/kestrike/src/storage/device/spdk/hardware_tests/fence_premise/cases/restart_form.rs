@@ -85,12 +85,12 @@ const LOST: &str =
 /// shared proven stop does.
 ///
 /// A trial whose table read a loss of its device behind the proven stop takes a fault where its meeting would
-/// else count it, so it reads `failure` and never `counted`. The table reads the loss that its driver
-/// reported at a poll, at a submit or ahead of the stop's request, as where a completion poll failed or a
-/// callback staged a controller's event. The driver's proven disable discards each status that a poll staged
-/// and did not deliver, and the table returns such a write with no status, as it returns a write that the
-/// disable alone ended: a write with no end is then no witness of the form. A meeting that reads `apart`, as
-/// one that holds a write a delivered event ended, keeps its word.
+/// else count it and its veto names no write, so it reads `failure` and never `counted`. The table reads the
+/// loss that its driver reported at a poll, at a submit or ahead of the stop's request, as where a completion
+/// poll failed or a callback staged a controller's event. The driver's proven disable discards each status
+/// that a poll staged and did not deliver, and the table returns such a write with no status, as it returns a
+/// write that the disable alone ended: a write with no end is then no witness of the form. A trial that reads
+/// `apart`, as one whose veto names a write that a delivered event ended, keeps its word.
 ///
 /// Returns the error of the shared proven stop where it failed. Such an error follows the proven disable and
 /// consumes both of the driver's handles, with the controller attached or the arena registered for the
@@ -164,8 +164,9 @@ pub(in super::super) fn ended<'a, N: Native>(
     if let Err(fault) = writer.stopped(out, at) {
         trial.fault.get_or_insert(fault);
     }
-    // The writes with no end are no witness over a table that read a loss, so a meeting that would count the
-    // trial gives it the fault; one that reads `apart` keeps its word.
+    // The writes with no end are no witness over a table that read a loss, so a writer whose meeting would
+    // count the trial and whose veto names no write gives it the fault; one that reads `apart`, by its
+    // meeting or by its veto, keeps its word.
     if lost && !writer.apart() {
         trial.fault.get_or_insert(LOST.to_owned());
     }
