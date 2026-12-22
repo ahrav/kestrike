@@ -3047,7 +3047,7 @@
   {"case": "the_committed_device_guide_reads_a_rise_of_read_defects_as_one_failed_read_each_and_a_first_extent_miss_among_them",
    "document": "docs/runbooks/failover/RB-route-device.md",
    "region": [{"step": "G1", "field": "Deviation"}],
-   "in": ["`read-defect` fires on a rise of its count, and the count rises once for each failed read, a read that fails its header or chunk check: a record that its caller refilled behind a miss counts once, and a damaged record counts at each read of it.",
+   "in": ["`read-defect` fires on a rise of its count, and the count rises once for each failed read, a read of an object that fails its header or chunk check: a record that its caller refilled behind a miss counts once, and a damaged record counts at each read of it.",
           "A count that stands still shows no newly counted read, not a healed volume, and the defects it counted stand; go to step G2."],
    "out": ["shows no new defect"],
    "order": ["`read-defect` fires on a rise of its count", "A count that stands still shows no newly counted read"]},
