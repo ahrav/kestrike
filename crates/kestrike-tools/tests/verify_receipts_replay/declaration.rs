@@ -20,6 +20,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
@@ -299,9 +300,9 @@ fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
         Place::Looping => {
             fs::remove_file(&declared).and_then(|()| symlink("expected.json", &declared))
         }
-        Place::FileAtDirectory => {
-            fs::rename(folder, &outside).and_then(|()| fs::write(folder, "a file\n"))
-        }
+        Place::FileAtDirectory => fs::rename(folder, &outside)
+            .and_then(|()| fs::File::create_new(folder))
+            .and_then(|mut file| file.write_all(b"a file\n")),
         Place::Fifo => fs::remove_file(&declared)
             .and_then(|()| Ok(mkfifoat(CWD, &declared, Mode::RUSR | Mode::WUSR)?)),
         Place::NoFile => fs::remove_file(&declared),
