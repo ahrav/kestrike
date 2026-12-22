@@ -16,9 +16,10 @@ enum Image {
     Lap,
     Zero,
     Torn,
+    Noise,
 }
 
-const IMAGES: [Image; 7] = [
+const IMAGES: [Image; 8] = [
     Image::Right,
     Image::Another,
     Image::Malformed,
@@ -26,6 +27,7 @@ const IMAGES: [Image; 7] = [
     Image::Lap,
     Image::Zero,
     Image::Torn,
+    Image::Noise,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +58,7 @@ impl Image {
             Self::Malformed => Kind::Content,
             Self::Crossed => Kind::Key,
             Self::Lap => Kind::Allocation,
-            Self::Zero => Kind::Magic,
+            Self::Zero | Self::Noise => Kind::Magic,
             _ => Kind::Chunk,
         }
     }
@@ -91,7 +93,6 @@ fn ruled(images: &[Option<Image>]) -> Ruled {
     let pairs = || (0..images.len()).flat_map(|a| (a + 1..images.len()).map(move |b| (a, b)));
     let differ =
         |(a, b): (usize, usize)| images[a].sealed() && images[b].sealed() && images[a] != images[b];
-    let magic = |image: &Image| *image == Image::Zero;
     if pairs().any(differ) {
         Ruled::Unread
     } else if latest.opens() {
@@ -101,7 +102,7 @@ fn ruled(images: &[Option<Image>]) -> Ruled {
         .any(|image| image.sealed() && image != latest)
     {
         Ruled::Further
-    } else if earlier.contains(latest) || (magic(latest) && earlier.iter().any(magic)) {
+    } else if earlier.contains(latest) {
         Ruled::Classed(*latest)
     } else {
         Ruled::Further
@@ -217,7 +218,7 @@ fn malformed(lsn: u64) -> Unit {
     unit
 }
 
-fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 7]> {
+fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 8]> {
     let images = |lsn: u64| {
         let right = removal(entries, lsn, lsn, lsn as usize);
         let torn = chunk_torn(&right);
@@ -229,12 +230,13 @@ fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 7]> {
             removal(entries, lsn + LAP, lsn, lsn as usize),
             Box::new([0; UNIT_LEN]),
             torn,
+            Box::new([0x11; UNIT_LEN]),
         ]
     };
     (0..blocks).map(images).collect()
 }
 
-fn issue_of(bank: &[[Unit; 7]], issue: &Issue) -> Vec<u8> {
+fn issue_of(bank: &[[Unit; 8]], issue: &Issue) -> Vec<u8> {
     let Some(issue) = issue else {
         return Vec::new();
     };
@@ -243,7 +245,7 @@ fn issue_of(bank: &[[Unit; 7]], issue: &Issue) -> Vec<u8> {
     units.flat_map(|unit| unit.iter().copied()).collect()
 }
 
-fn run(units: &[Unit], bank: &[[Unit; 7]], order: &[Issue], certified: u64) -> (SlotLoad, usize) {
+fn run(units: &[Unit], bank: &[[Unit; 8]], order: &[Issue], certified: u64) -> (SlotLoad, usize) {
     let blocks = bank.len() as u64;
     let mut decode = suffix_decode(units, (certified, blocks));
     decode.blocks(0, blocks, issue_of(bank, &order[0]));
@@ -349,11 +351,19 @@ fn issues_of(images: &[&[Image]]) -> Vec<Issue> {
 }
 
 fn two_blocks(part: usize) {
-    let mut values = issues_of(&[&IMAGES[..]; 2]);
+    let behind = IMAGES.into_iter().filter(|image| *image != Image::Lap);
+    let behind: Vec<Image> = behind.collect();
+    let mut values = issues_of(&[&IMAGES[..], &behind[..]]);
     values.push(None);
-    assert_eq!(values.len(), 50);
-    let firsts = &values[part * 10..][..10];
-    assert_eq!(held_to_the_rule(firsts, &values, 2), 10 * 2_500 * 3);
+    assert_eq!(values.len(), 57);
+    let firsts = values
+        .chunks(12)
+        .nth(part)
+        .expect("the table has five parts");
+    assert_eq!(
+        held_to_the_rule(firsts, &values, 2),
+        firsts.len() * 57 * 57 * 3
+    );
 }
 
 #[test]

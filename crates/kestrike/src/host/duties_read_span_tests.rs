@@ -215,21 +215,17 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
             assert!(read.contains(&unit), "{what}: {read:?}");
             assert_eq!(first.applied, 1, "{what}");
             let tail = !covered(hit, &[base.unwritten]).is_empty();
-            let thrice = issues(first, read[0]) == 3;
+            let thrice = tail
+                && match bad {
+                    Bad::Other(source) => base.slot.contains(&(source + (base.unwritten - hit.0))),
+                    _ => true,
+                };
             over_the_tail += usize::from(thrice);
-            assert!(
-                tail || !thrice,
-                "{what}: a read of written blocks alone settles at its second issue"
-            );
-            assert!(
-                !(thrice && matches!(bad, Bad::Lying)),
-                "{what}: a lie that fails the magic check, as the first unwritten block does, is settled by the second issue"
-            );
             for block in &read {
                 assert_eq!(
                     issues(first, *block),
                     2 + usize::from(thrice),
-                    "{what}: block {block}"
+                    "{what}: block {block}: a lie that changes the first unwritten block's bytes is settled by a third issue, and every other lie by the second; a misdirected read changes them where it returns a unit of the slot for that block"
                 );
             }
             assert_eq!(first.after.checkpoint, first.before.checkpoint, "{what}");
@@ -259,9 +255,9 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
             "reads of {units} blocks: a read carries several blocks of the suffix"
         );
     }
-    assert!(
-        over_the_tail > 0,
-        "a read that lied over the first unwritten block was issued a third time"
+    assert_eq!(
+        over_the_tail, 7,
+        "the rows whose lie changed the first unwritten block's bytes: both lies over its own read at reads of one and of two blocks, and the lying read of three blocks at reads of four"
     );
 }
 
@@ -276,12 +272,10 @@ fn one_misread_of_the_second_issue_of_the_read_that_holds_the_log_s_end_costs_no
             let incs = with_reads(units, || recover(&mut world, lied, [2, 0]));
             let what = format!("reads of {units} blocks, {bad:?}");
             let first = &incs[0];
-            let asked = issues(first, base.unwritten);
-            let alike = asked == 2;
-            assert_eq!(first.applied, 1, "{what}");
-            assert!(
-                asked == 3 || (alike && matches!(bad, Bad::Lying)),
-                "{what}: the second issue lied, and the read is issued a third time unless each of its blocks fails the magic check in both issues: {asked}"
+            assert_eq!(
+                (first.applied, issues(first, base.unwritten)),
+                (1, 3),
+                "{what}: the second issue lied, and the read is issued a third time"
             );
             assert_eq!(first.after.checkpoint, first.before.checkpoint, "{what}");
             assert!(
@@ -297,7 +291,7 @@ fn one_misread_of_the_second_issue_of_the_read_that_holds_the_log_s_end_costs_no
                     warm.suffix_tails,
                     warm.reread_tails
                 ),
-                (0, 0, 1, u32::from(alike)),
+                (0, 0, 1, 0),
                 "{what}"
             );
             assert_eq!(firing(&first.ran().entries), NONE, "{what}");

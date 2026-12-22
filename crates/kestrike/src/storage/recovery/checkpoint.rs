@@ -28,8 +28,8 @@
 //!   read that fails a different check or fails with another unit checksum, and a second read that returns fewer
 //!   than `UNIT_LEN` bytes for the unit.
 //!   A contradiction between decoded units, or a refusal of the guard, counts as the slot's
-//!   damage when each unit opened on its first read. Otherwise each unit that opened on its second read alone counts
-//!   as unread, and the load ends `Unreadable`.
+//!   damage when every unit that opened did so on its first read. Otherwise each unit that opened on its second read
+//!   alone counts as unread, and the load ends `Unreadable`.
 //!   A row or an insert with a malformed expiry pair is the content of one image that passed its checks. It
 //!   contradicts no other unit, so it keeps its class whichever read opened it.
 //!   The replay requests the containing read again for each suffix's first hole and for each block that verifies
@@ -47,7 +47,7 @@
 //!   Replay requests a third read for each block that still requires confirmation. A block that the third read
 //!   leaves unsettled counts as unread.
 //!   A block loads when its latest read opens it. A block whose latest read does not open it has its class where
-//!   another read returned the same bytes, or where the latest and another read both fail the magic check. Where an
+//!   another read returned the same bytes. Where an
 //!   earlier read passed both checksums with other bytes, the block counts as unread.
 //!   A block that was read again stays unread where the check of its suffix's records needs its latest bytes a
 //!   second time and does not get them.
@@ -2326,14 +2326,8 @@ impl ReplayJob {
         if holes[last].is_none() {
             return Settled::Loads;
         }
-        let magic = |at: usize| {
-            matches!(
-                holes[at],
-                Some(BlockHole::Header(HeaderMismatch::Magic { .. }))
-            )
-        };
         let other = (0..last).any(|at| sealed[at] && images[at] != images[last]);
-        let agreed = (0..last).any(|at| images[at] == images[last] || (magic(at) && magic(last)));
+        let agreed = (0..last).any(|at| images[at] == images[last]);
         match agreed && !other {
             true => Settled::Classed,
             false => Settled::Open,
