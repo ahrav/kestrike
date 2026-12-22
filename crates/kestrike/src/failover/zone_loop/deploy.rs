@@ -247,7 +247,8 @@ impl Deploy {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The gate admits only after [`ZoneLoop::rebuild_deploy`] takes the controller's action log and standing moves.
-    /// The controller's record is the one source of a reopened phase's moves ([`Gate::rebuild`]).
+    /// When a phase reopens over an unhalted gate, the controller's record supplies all its moves
+    /// ([`Gate::rebuild`]).
     /// The gate of a reopened phase inherits the halt that the earlier gate latched ([`Gate::succeeding`]).
     ///
     /// ```compile_fail,E0599

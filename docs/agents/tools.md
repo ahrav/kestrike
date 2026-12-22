@@ -2362,7 +2362,7 @@ inside a destination, an info string or a literal's content alone holds no place
 space alone holds at every place where it stands, inside those texts included. The keys `in`,
 `count`, `order`, `starts` and `ends` and the cuts `after`, `before`, `after_last`, `line`, `row`,
 `step`, `field` and `section` read the places that hold, and a step, a field and a section end at
-a line whose lead holds. `out` fails on a mark at any place, and `equals` compares the region's
+a line whose lead holds; a field's item can end sooner, at a separator line, as its cut states. `out` fails on a mark at any place, and `equals` compares the region's
 text. A row that reads a doc comment or the words of a literal opens its region with the cut
 `{"written": true}` and reads the file as it stands, where every place holds. A hand case reads
 the text `document` gives, and a Rust file as it stands through `written`; the rule of places is
@@ -2373,7 +2373,12 @@ The cuts, each a JSON object:
 - `{"step": "7"}`: from the line that opens with `### Step 7: ` to the next line that opens with
   `#`, or the end, its runs of white space as one blank; `{"step": "G1", "field": "Deviation"}`:
   in that step, the text behind `- **Deviation:** ` at a line's start to the next line that opens
-  with `- **`, or the step's end, joined the same way.
+  with `- **`, or the step's end, joined the same way. The item ends sooner at a separator line, one
+  that is empty or holds blanks and tabs alone, where the next line with text is indented by neither
+  a tab nor two blanks; a line indented by a tab or by two blanks behind a separator line stays in
+  the item. The activation-record checker
+  (`crates/kestrike-tools/src/tools/activation_records/runbook.rs`) still cuts a field at the next
+  line that opens with `- **`.
 - `{"section": "## A heading"}`: from the line that is the heading, a line feed behind it, to the
   next line that opens with `## `, or the end, joined.
 - `{"row": "Verification"}`: the one line that opens with `| Verification |`, which must read

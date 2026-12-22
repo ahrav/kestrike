@@ -259,7 +259,7 @@ fn a_field_ends_at_a_separator_line_ahead_of_text_that_stands_outside_its_item()
                 "the separator {separator:?} ends the item ahead of text behind the lead {lead:?}"
             );
         }
-        for lead in ["  ", "    ", "\t"] {
+        for lead in ["  ", "    ", "\t", " \t"] {
             assert_eq!(
                 action(&page(separator, lead)),
                 "read the gate each tick. The order stands here.",

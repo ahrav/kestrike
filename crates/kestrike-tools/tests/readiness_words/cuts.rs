@@ -449,17 +449,19 @@ fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
 }
 
 /// `item_end` returns the exclusive byte offset where the field's list-item text ends.
-/// After a run of blank lines, two leading spaces or a leading tab keep the next text line in the
-/// item. Any other prefix ends the item at the start of the run.
+/// After a run of blank lines, indentation containing a tab or at least two spaces keeps the
+/// next text line in the item. Any other indentation ends the item at the start of the run.
 fn item_end(item: &str) -> usize {
     let mut separator = None;
     for start in line_starts(item).skip(1) {
         let line = line_at(item, start);
-        if line.trim_matches([' ', '\t']).is_empty() {
+        let text = line.trim_start_matches([' ', '\t']);
+        if text.trim_end_matches([' ', '\t']).is_empty() {
             separator.get_or_insert(start);
             continue;
         }
-        let continues = line.starts_with("  ") || line.starts_with('\t');
+        let lead = &line[..line.len() - text.len()];
+        let continues = lead.contains('\t') || lead.len() >= 2;
         match separator.take() {
             Some(at) if !continues => return at,
             _ => {}
