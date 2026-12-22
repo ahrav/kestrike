@@ -2109,20 +2109,38 @@ fn source(name: &str) -> String {
 }
 
 /// The limit the withheld module states: the controller keeps the identifier an install confirmed until its
-/// reset, and the driver resets a controller at its stop alone. The driver's one disconnect stands in its
-/// quiesce, the native layer names SPDK's disconnect once and no reset or reconnect, and no other source of the
-/// driver starts one. The bindings' own case holds the generated surface to no reset and no reconnect.
+/// reset.
 #[test]
-fn the_driver_resets_a_controller_at_its_stop_alone() {
+fn the_driver_binds_one_disconnect_as_its_only_reset() {
     let disk = source("disk.rs");
-    let quiesce = disk
-        .split_once("    fn quiesce(&mut self) -> QuiesceStatus {\n")
-        .map(|(_, body)| body.split_once("\n    }\n").map_or(body, |(body, _)| body))
-        .expect("the driver's quiesce");
+    let within = |opening: &str| {
+        let body = disk.split_once(opening).map(|(_, body)| body);
+        let body = body.unwrap_or_else(|| panic!("{opening}"));
+        body.split_once("\n    }\n").map_or(body, |(body, _)| body)
+    };
     assert_eq!(disk.matches("N::disconnect(").count(), 1);
     assert!(
-        quiesce.contains("N::disconnect(self.ctrlr.as_ptr())"),
-        "the one disconnect is the quiesce's"
+        within(
+            "    unsafe fn start_disable(ctrlr: NonNull<sys::spdk_nvme_ctrlr>) -> QuiesceStatus {\n"
+        )
+        .contains("N::disconnect(ctrlr.as_ptr())"),
+        "the one disconnect is the shared start of a disable"
+    );
+    assert_eq!(disk.matches("Self::start_disable(").count(), 2);
+    assert!(
+        within("    fn quiesce(&mut self) -> QuiesceStatus {\n")
+            .contains("Self::start_disable(self.ctrlr)"),
+        "the quiesce starts its disable"
+    );
+    assert!(
+        within("    unsafe fn disabled_within(\n").contains("Self::start_disable(ctrlr)"),
+        "the rollback's stop starts its disable"
+    );
+    assert_eq!(disk.matches("Self::disabled_within(").count(), 1);
+    assert!(
+        within("    pub(super) unsafe fn configured(\n")
+            .contains("Self::disabled_within(ctrlr, patience, deadline)"),
+        "the rollback's stop runs in a refused configuration alone"
     );
     let native = source("native.rs");
     assert_eq!(

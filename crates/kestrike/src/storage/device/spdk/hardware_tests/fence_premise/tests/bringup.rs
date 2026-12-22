@@ -155,8 +155,9 @@ fn an_attach_whose_rollback_detach_is_refused_parks_in_the_hold_with_its_lease_c
                 })));
                 drop(readied(attach, registration, Refused::Stops(WITHIN)));
             });
-            let kept =
-                format!("{failure}\nkestrike: the refused attach kept the controller attached");
+            let kept = format!(
+                "{failure}\nkestrike: the refused attach kept the controller attached behind a refused detach"
+            );
             assert_eq!(held.recv_timeout(DEADLINE / 4), Ok(kept));
             assert!(attached().contains(KEPT));
         },

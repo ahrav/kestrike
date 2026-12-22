@@ -630,7 +630,7 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                     .iter()
                     .any(|call| order.contains(call))
                 || (field && order.contains(&Call::NamespaceData))
-                || order != [&walked[..], &[Call::Detach]].concat()
+                || order != [&walked[..], &ROLLBACK].concat()
                 || SCRIPT.with_borrow(|script| script.lookups != looked_up)
                 || SCRIPT.with_borrow(|script| script.cursors != cursors)
                 || attached().contains(&bdf)
@@ -997,15 +997,21 @@ const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMech
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 
-pub(super) const EARLY_DETACH: [Call; 7] = [
+pub(super) const EARLY_DETACH: [Call; 10] = [
     Call::ControllerData,
     Call::Pci,
     Call::ActiveNamespace,
     Call::Namespace,
     Call::NamespaceData,
     Call::NamespaceFacts,
+    Call::Disconnect,
+    Call::Admin,
+    Call::Registers,
     Call::Detach,
 ];
+
+pub(super) const ROLLBACK: [Call; 4] =
+    [Call::Disconnect, Call::Admin, Call::Registers, Call::Detach];
 
 fn local_verdicts(recorded: &Recorded) -> [SupplyVerdict; 4] {
     let durable = ACCEPTED[0];
@@ -1682,7 +1688,7 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             };
             let order = calls();
             let calls = match name {
-                "capture" => &[&EARLY_DETACH[..5], &[Call::Detach]].concat(),
+                "capture" => &[&EARLY_DETACH[..5], &ROLLBACK].concat(),
                 _ => &EARLY_DETACH[..],
             };
             if !expected || order != calls || attached().contains(&bdf) {
@@ -2614,6 +2620,9 @@ fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
             Call::Namespace,
             Call::NamespaceData,
             Call::NamespaceFacts,
+            Call::Disconnect,
+            Call::Admin,
+            Call::Registers,
             Call::Detach,
         ],
         "one walk call for each of the IDs 2, 5 and 9, then the lookup"

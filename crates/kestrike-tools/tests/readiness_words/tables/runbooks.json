@@ -1478,7 +1478,7 @@
            "the port's proven stop ends its process with status 1",
            "and a start refused ahead of the port's attach each end",
            "systemctl stop"],
-   "count": {"stop": 35,
+   "count": {"stop": 37,
              "Stop": 1}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",

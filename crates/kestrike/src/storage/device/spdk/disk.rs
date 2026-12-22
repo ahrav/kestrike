@@ -57,7 +57,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
 use crate::native::{
-    ArenaRegistration, DeviceLease, DeviceStopped, Readiness, RegistrationId, Unregistered,
+    ArenaRegistration, DeviceLease, DeviceStopped, Kept, Readiness, RegistrationId, Unregistered,
     Watchdog,
 };
 
@@ -251,6 +251,7 @@ thread_local! {
     /// `FREED` counts the cleanup branches that driver drops ran on this thread: one for the staging slots, one for
     /// the log-page request and one for a kept Host Identifier request.
     pub(super) static FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static ROLLBACK_FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What a test reads from a driver while commands are outstanding.
@@ -1340,8 +1341,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 
     /// Configures the connected controller and returns the running driver
-    /// holding a lease from `registration`. On refusal, `configured` attempts
-    /// to detach the controller; a detach that returns zero removes its
+    /// holding a lease from `registration`. On refusal, `configured` stops
+    /// the controller ([`disabled_within`](Self::disabled_within)) and detaches
+    /// it once `disabled_within` confirms the stop; a detach that returns zero removes its
     /// address from the attached set.
     ///
     /// `registration` counts the controller from entry to `configured`,
@@ -1349,9 +1351,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// and the count ends when the registration accepts the driver's stop
     /// proof. On refusal, a rollback detach that returns zero removes the
     /// address and returns the entry's lease, which restores the previous
-    /// count. If the rollback's detach returns a nonzero value, the address
+    /// count. If the stop stays unproven or the rollback's detach returns a nonzero value, the address
     /// stays marked attached and the lease stays counted permanently. An
-    /// unwind out of `configure` or out of the rollback's detach leaves the
+    /// unwind out of `configure` or out of the rollback leaves the
     /// lease counted, so the registration refuses to undo while the
     /// controller may still be attached.
     ///
@@ -1395,26 +1397,38 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         } {
             Ok(configured) => configured,
             Err(error) => {
-                super::connect::admit_within(
-                    deadline,
-                    "the attach outlived its deadline ahead of its rollback detach",
-                );
-                // SAFETY: no qpair or timeout callback exists yet; the one application callback the detach may run
-                // is the Get Features completion into `request`, which stays allocated through the detach.
-                if unsafe { N::detach(ctrlr.as_ptr()) } == 0 {
-                    attached().remove(&expected.address);
-                    if let Err(error) = registration.device_stopped(lease.stopped()) {
-                        unreachable!(
-                            "the entry's lease names the registration it was taken from: {error:?}"
-                        );
-                    }
-                    // SAFETY: the detach ended every admin command, so SPDK holds no pointer to the request.
-                    drop(unsafe { Box::from_raw(request.as_ptr()) });
+                let late = "the attach outlived its deadline ahead of its rollback detach";
+                super::connect::admit_within(deadline, late);
+                let patience = Duration::from_micros(config.timeout_admin_us);
+                // SAFETY: the stop runs ahead of the qpair's allocation and the timeout callback's registration, so its
+                // polls can run one application callback, the Get Features completion into `request`, which stays
+                // allocated through them.
+                let kept = if unsafe { Self::disabled_within(ctrlr, patience, deadline) } {
+                    super::connect::admit_within(deadline, late);
+                    // SAFETY: the registers proved the controller disabled, ahead of the qpair's allocation and the
+                    // timeout callback's registration, so the detach can run one application callback, the Get
+                    // Features completion into `request`, which stays allocated through the detach.
+                    (unsafe { N::detach(ctrlr.as_ptr()) } != 0).then_some(Kept::Undetached)
                 } else {
-                    // The controller may still be attached. Only an accepted stop proof ends the count, and the
-                    // lease drops here, so `registration` keeps the entry's lease counted permanently and refuses
-                    // undo.
-                    drop(lease);
+                    Some(Kept::Unproven)
+                };
+                match kept {
+                    None => {
+                        attached().remove(&expected.address);
+                        if let Err(error) = registration.device_stopped(lease.stopped()) {
+                            unreachable!(
+                                "the entry's lease names the registration it was taken from: {error:?}"
+                            );
+                        }
+                        // SAFETY: the detach ended every admin command, so SPDK holds no pointer to the request.
+                        drop(unsafe { Box::from_raw(request.as_ptr()) });
+                        #[cfg(test)]
+                        ROLLBACK_FREED.set(ROLLBACK_FREED.get() + 1);
+                    }
+                    // The controller may still be attached, so `request` stays allocated. Only an accepted stop proof
+                    // ends the count, and `device_kept` drops the lease, so `registration` keeps the entry's lease
+                    // counted permanently and refuses undo.
+                    Some(why) => registration.device_kept(lease, why),
                 }
                 return Err(error);
             }
@@ -1456,6 +1470,71 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             _owner_thread: PhantomData,
             _native: PhantomData,
         })
+    }
+
+    /// Starts the controller disable. [`disable_step`](Self::disable_step) reads CC.EN and CSTS.RDY to decide
+    /// whether the disable completed.
+    ///
+    /// # Safety
+    ///
+    /// `ctrlr` is attached and polled only on this thread, and every callback argument SPDK holds for it stays
+    /// allocated until the detach.
+    unsafe fn start_disable(ctrlr: NonNull<sys::spdk_nvme_ctrlr>) -> QuiesceStatus {
+        // SAFETY: the caller keeps `ctrlr` attached, confines polling to this thread, and keeps callback
+        // arguments allocated through the detach.
+        disconnect_outcome(unsafe { N::disconnect(ctrlr.as_ptr()) })
+    }
+
+    /// Polls the admin queue, which advances a started disable, and reads CC and CSTS.
+    ///
+    /// # Safety
+    ///
+    /// As [`start_disable`](Self::start_disable).
+    unsafe fn disable_step(ctrlr: NonNull<sys::spdk_nvme_ctrlr>) -> StopReport {
+        // SAFETY: the caller keeps `ctrlr` attached and polled only on this thread, with the callback arguments
+        // the poll may write allocated; the masks come from the native layout.
+        unsafe {
+            N::process_admin_completions(ctrlr.as_ptr());
+            let (cc, csts) = N::registers(ctrlr.as_ptr());
+            let proven = disable_proven(
+                cc,
+                csts,
+                sys::spdk_sys_nvme_cc_en_mask(),
+                sys::spdk_sys_nvme_csts_rdy_mask(),
+            );
+            StopReport { cc, csts, proven }
+        }
+    }
+
+    /// After configuration fails, `disabled_within` runs the disconnect and polling steps of
+    /// [`quiesce`](Disk::quiesce) until a register read proves the disable, `patience` passes or `deadline` is
+    /// due, and returns whether a read proved it.
+    ///
+    /// # Safety
+    ///
+    /// As [`start_disable`](Self::start_disable).
+    unsafe fn disabled_within(
+        ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
+        patience: Duration,
+        deadline: Option<&Watchdog>,
+    ) -> bool {
+        let stopping = Instant::now();
+        // SAFETY: the caller keeps `ctrlr` attached, confines polling to this thread, and keeps callback
+        // arguments allocated through the detach.
+        let _ = unsafe { Self::start_disable(ctrlr) };
+        loop {
+            if deadline.is_some_and(Watchdog::due) {
+                return false;
+            }
+            // SAFETY: the caller keeps `ctrlr` attached, confines polling to this thread, and keeps every
+            // callback argument SPDK holds for `ctrlr` allocated through the detach.
+            if unsafe { Self::disable_step(ctrlr) }.proven {
+                return true;
+            }
+            if stopping.elapsed() > patience {
+                return false;
+            }
+        }
     }
 
     /// `IdentifyRaw::capture` copies controller data from the same Identify structure that `identity_matches`
@@ -2856,9 +2935,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             State::Stopped | State::Detached => return QuiesceStatus::Stopped,
             State::Running | State::Gone(_) => {
                 // SAFETY: starts the controller disable; callbacks reach only the staging cell, the outstanding log-page request and a kept Host Identifier request, each of which stays allocated until the detach.
-                let rc = unsafe { N::disconnect(self.ctrlr.as_ptr()) };
+                let started = unsafe { Self::start_disable(self.ctrlr) };
                 self.state = State::Stopping;
-                return disconnect_outcome(rc);
+                return started;
             }
             State::Stopping => {}
         }
@@ -2868,17 +2947,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         }
         // SAFETY: advances the disable state machine and reads the registers
         // of the attached controller; the masks come from the native layout.
-        let report = unsafe {
-            N::process_admin_completions(self.ctrlr.as_ptr());
-            let (cc, csts) = N::registers(self.ctrlr.as_ptr());
-            let proven = disable_proven(
-                cc,
-                csts,
-                sys::spdk_sys_nvme_cc_en_mask(),
-                sys::spdk_sys_nvme_csts_rdy_mask(),
-            );
-            StopReport { cc, csts, proven }
-        };
+        let report = unsafe { Self::disable_step(self.ctrlr) };
         self.stop = Some(report);
         if !report.proven {
             return QuiesceStatus::Pending;

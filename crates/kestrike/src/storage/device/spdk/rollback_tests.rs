@@ -1,0 +1,254 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::attach_tests::CONFIG;
+use super::disk::{HostIdFailure, ROLLBACK_FREED, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
+use super::disk_tests::{Answer, Call, SCRIPT, Script, Scripted, calls, ready_masks};
+use super::reach_tests::{KINDS, relocked};
+use super::stop_tests::unproven_registers;
+use crate::native::{Environment, RegistrationStep, Watchdog, registration_tests};
+use crate::storage::ReservationLimits;
+use crate::storage::device::{Live, recorded_attach};
+
+const READS: usize = 4096;
+
+fn brief() -> SpdkConfig {
+    SpdkConfig {
+        timeout_admin_us: 1,
+        ..CONFIG
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Left {
+    refusal: Option<SpdkAttachError>,
+    rollback: Vec<Call>,
+    named: bool,
+    read: Vec<(u32, u32)>,
+    leases: u32,
+    attached: bool,
+    lock: Result<(), std::io::ErrorKind>,
+    freed: usize,
+    undo: Option<RegistrationStep>,
+}
+
+impl Left {
+    fn released(refusal: SpdkAttachError, read: Vec<(u32, u32)>) -> Self {
+        Self {
+            refusal: Some(refusal),
+            rollback: stopped(read.len(), true),
+            named: true,
+            read,
+            leases: 0,
+            attached: false,
+            lock: Ok(()),
+            freed: 1,
+            undo: None,
+        }
+    }
+
+    fn kept(refusal: SpdkAttachError, read: Vec<(u32, u32)>, detached: bool) -> Self {
+        Self {
+            refusal: Some(refusal),
+            rollback: stopped(read.len(), detached),
+            named: true,
+            read,
+            leases: 1,
+            attached: true,
+            lock: Err(std::io::ErrorKind::WouldBlock),
+            freed: 0,
+            undo: Some(RegistrationStep::DeviceStop),
+        }
+    }
+}
+
+fn stopped(polls: usize, detached: bool) -> Vec<Call> {
+    let polled = std::iter::repeat_n([Call::Admin, Call::Registers], polls).flatten();
+    std::iter::once(Call::Disconnect)
+        .chain(polled)
+        .chain(detached.then_some(Call::Detach))
+        .collect()
+}
+
+fn refused(row: usize, bdf: &str, config: SpdkConfig, plant: impl FnOnce(&mut Script)) -> Left {
+    let setup = recorded_attach(row, Live::Recorded, bdf);
+    SCRIPT.with_borrow_mut(plant);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let (before, freed) = (registration.devices(), ROLLBACK_FREED.get());
+    let refusal = SpdkDisk::<Scripted>::attach_restart(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        config,
+        crate::failover::assignment_tests::record(),
+        ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .err();
+    let log = calls();
+    let rolling = |call: &Call| matches!(call, Call::Disconnect | Call::Detach);
+    let from = log.iter().position(rolling).unwrap_or(log.len());
+    let (named, read) = SCRIPT.with_borrow(|script| {
+        let controller = script.connected_ctrlr;
+        let named = script.handles[from..]
+            .iter()
+            .all(|handle| Some(*handle) == controller);
+        let read = script
+            .answers
+            .iter()
+            .filter_map(|&(at, answer)| match answer {
+                Answer::Registers(cc, csts) if at >= from => Some((cc, csts)),
+                _ => None,
+            })
+            .collect();
+        (named, read)
+    });
+    let watchdog = Watchdog::arm(
+        Duration::from_secs(60),
+        Arc::new(registration_tests::Recorder::new()),
+    )
+    .unwrap();
+    Left {
+        refusal,
+        rollback: log[from..].to_vec(),
+        named,
+        read,
+        leases: registration.devices() - before,
+        attached: attached().contains(bdf),
+        lock: relocked(&setup, bdf),
+        freed: ROLLBACK_FREED.get() - freed,
+        undo: registration
+            .unregister(&watchdog)
+            .err()
+            .map(|retained| retained.error.step),
+    }
+}
+
+fn uncaptured(script: &mut Script) {
+    script.namespace_data = None;
+}
+
+fn enabled(pair: (u32, u32)) -> impl FnOnce(&mut Script) {
+    move |script| {
+        uncaptured(script);
+        script.registers.extend(std::iter::repeat_n(pair, READS));
+    }
+}
+
+fn unproven(left: &Left, pair: (u32, u32)) -> Vec<(u32, u32)> {
+    vec![pair; left.read.len().max(1)]
+}
+
+fn reads_left() -> usize {
+    SCRIPT.with_borrow(|script| script.registers.len())
+}
+
+#[test]
+fn a_refused_attach_detaches_once_behind_the_register_read_that_proves_its_disable() {
+    for (index, (row, kind)) in KINDS.into_iter().enumerate() {
+        let left = refused(row, &format!("0000:5c:10.{index}"), CONFIG, uncaptured);
+        assert_eq!(
+            left,
+            Left::released(SpdkAttachError::Capture, vec![(0, 0)]),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rollback_whose_registers_prove_no_disable_makes_no_detach_and_keeps_everything() {
+    let (en, rdy) = ready_masks();
+    let pairs = unproven_registers()
+        .into_iter()
+        .chain([(en, rdy), (u32::MAX, u32::MAX)]);
+    for (index, (pair, (row, kind))) in pairs.zip(KINDS.into_iter().cycle()).enumerate() {
+        let left = refused(row, &format!("0000:5c:11.{index}"), brief(), enabled(pair));
+        assert!(
+            SCRIPT.with_borrow(|script| script.detach.is_empty()),
+            "premise: a detach would answer 0"
+        );
+        let read = unproven(&left, pair);
+        assert_eq!(
+            left,
+            Left::kept(SpdkAttachError::Capture, read, false),
+            "{kind:?} {pair:x?}"
+        );
+        assert!(reads_left() > 0, "premise: every read answered {pair:x?}");
+    }
+}
+
+#[test]
+fn a_detach_refused_behind_the_proven_disable_keeps_everything() {
+    let left = refused(0, "0000:5c:12.0", CONFIG, |script| {
+        uncaptured(script);
+        script.detach.push_back(-libc::ENOMEM);
+    });
+    assert_eq!(
+        left,
+        Left::kept(SpdkAttachError::Capture, vec![(0, 0)], true)
+    );
+}
+
+#[test]
+fn a_disable_the_registers_prove_late_detaches_behind_the_proving_read() {
+    let (en, rdy) = ready_masks();
+    let late = [(en, rdy), (0, rdy), (u32::MAX, u32::MAX)];
+    let left = refused(0, "0000:5c:13.0", CONFIG, |script| {
+        uncaptured(script);
+        script.registers.extend(late);
+    });
+    let read = late.into_iter().chain([(0, 0)]).collect();
+    assert_eq!(left, Left::released(SpdkAttachError::Capture, read));
+}
+
+#[test]
+fn a_refused_disconnect_proves_nothing_and_the_registers_decide() {
+    let pair = ready_masks();
+    let left = refused(0, "0000:5c:14.0", brief(), |script| {
+        enabled(pair)(script);
+        script.disconnect.push_back(-libc::ENXIO);
+    });
+    let read = unproven(&left, pair);
+    assert_eq!(left, Left::kept(SpdkAttachError::Capture, read, false));
+    assert!(reads_left() > 0, "premise: every read answered {pair:x?}");
+
+    let left = refused(0, "0000:5c:14.1", CONFIG, |script| {
+        uncaptured(script);
+        script.disconnect.push_back(-libc::ENXIO);
+    });
+    assert_eq!(left, Left::released(SpdkAttachError::Capture, vec![(0, 0)]));
+}
+
+#[test]
+fn an_outstanding_host_identifier_request_stays_allocated_through_the_rollback() {
+    let unconfirmed = SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Timeout);
+    let owed = || SCRIPT.with_borrow(|script| script.features.len());
+    let held = |script: &mut Script| script.feature_held = true;
+
+    let inside = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = std::rc::Rc::clone(&inside);
+    let freed = ROLLBACK_FREED.get();
+    let left = refused(0, "0000:5c:15.0", brief(), |script| {
+        held(script);
+        script.detaching = Some(Box::new(move || {
+            let owed = SCRIPT.with_borrow(|script| script.features.len());
+            seen.set(Some((owed, ROLLBACK_FREED.get() - freed)));
+        }));
+    });
+    assert_eq!(left, Left::released(unconfirmed.clone(), vec![(0, 0)]));
+    assert_eq!(
+        (inside.get(), owed()),
+        (Some((1, 0)), 0),
+        "the detach is entered with the callback owed and the request allocated, and runs the callback"
+    );
+
+    let pair = ready_masks();
+    let left = refused(0, "0000:5c:15.1", brief(), |script| {
+        held(script);
+        script.registers.extend(std::iter::repeat_n(pair, READS));
+    });
+    let read = unproven(&left, pair);
+    assert_eq!(left, Left::kept(unconfirmed, read, false));
+    assert!(reads_left() > 0, "premise: every read answered {pair:x?}");
+    assert_eq!(owed(), 1, "the native layer still owes the callback");
+}

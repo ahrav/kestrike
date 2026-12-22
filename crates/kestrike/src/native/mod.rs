@@ -201,7 +201,7 @@ pub use registration::{
     ArenaRegistration, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep, Retained,
     Unregistered,
 };
-pub(crate) use registration::{Readiness, RegistrationId};
+pub(crate) use registration::{Kept, Readiness, RegistrationId};
 pub(crate) use watchdog::{Disarm, Reserved};
 pub use watchdog::{Supervisor, Watchdog};
 pub use wire::{Refused, RxMeta, Station, Wire, WireError};

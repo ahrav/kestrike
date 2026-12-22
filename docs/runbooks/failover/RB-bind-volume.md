@@ -1265,11 +1265,17 @@ What the read does not see:
     attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands: the
     controller stays on `vfio-pci` until the release of this step's Rollback, with the same `--other-state-dir`
     arguments as the bind, returns it to `nvme`. Where the owner also printed
-    `kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,
-    the attach's own detach failed: that process does not end by itself and keeps the controller. Leave the
+    `kestrike: the refused attach kept the controller attached with its stop unproven; custody stays held until the host is contained`
+    or
+    `kestrike: the refused attach kept the controller attached behind a refused detach; custody stays held until the host is contained`,
+    the attach kept its controller. Under the first line the controller's registers did not show it disabled
+    within the attach's bound, so the controller can still reach the memory of that process. Under the second
+    the registers showed it disabled and the attach's own detach then failed. Under either line that process
+    does not end by itself and keeps the controller. Leave the
     process and the bind as they are, run no release, and escalate to `{escalation_owner}` at once, whatever
     step 1's read had printed, with that read as recorded and the owner's lines. Where the owner printed no such
-    notice, the controller is not shown detached: the attach returns the same refusal where its own detach
+    notice, the controller is not shown detached: the attach returns the same refusal where its stop stayed
+    unproven or its own detach
     failed, and only an owner that attaches through the wrapper that holds custody (`attach_or_hold`) prints the
     notice, once, with a failed write dropped. Run that release only where the owner's operator confirms both:
     that the refused attach returned through a path that detached the controller, as that wrapper's return of
