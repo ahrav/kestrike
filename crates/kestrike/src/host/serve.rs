@@ -1394,7 +1394,7 @@ mod deadline_tests;
 pub(super) mod loop_tests;
 #[cfg(test)]
 #[path = "serve_record_tests.rs"]
-mod record_tests;
+pub(crate) mod record_tests;
 #[cfg(test)]
 #[path = "serve_tests.rs"]
 pub(crate) mod tests;

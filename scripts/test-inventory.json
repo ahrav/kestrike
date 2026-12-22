@@ -2259,6 +2259,7 @@
             "failover::zone_loop::tests::tick::a_shard_enrolling_inside_the_stuck_bound_is_not_counted_beside_one_past_it",
             "failover::zone_loop::tests::tick::a_shard_without_a_standby_past_its_target_reads_past",
             "failover::zone_loop::tests::tick::a_silent_host_and_a_forged_tag_count_once",
+            "failover::zone_loop::tests::tick::a_single_reach_owner_past_its_window_reads_recovering_with_its_row_through_the_tick",
             "failover::zone_loop::tests::tick::a_volume_at_its_live_attach_cap_counts_one_closed_shard",
             "failover::zone_loop::tests::tick::an_enrollment_that_lands_clears_the_count_past_the_stuck_bound",
             "failover::zone_loop::tests::tick::an_enrollment_that_starts_late_in_a_long_exposure_counts_from_its_own_start",

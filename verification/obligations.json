@@ -17384,6 +17384,7 @@
         "failover::report::status::build::tests::each_owner_entry_cell_gives_its_class",
         "failover::report::status::build::tests::a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row",
         "failover::report::status::build::tests::a_serving_shard_keeps_its_row_while_its_owner_entry_carries_a_window_refusal",
+        "failover::zone_loop::tests::tick::a_single_reach_owner_past_its_window_reads_recovering_with_its_row_through_the_tick",
         "failover::zone_loop::tests::tick::each_tick_builds_its_part_from_its_own_survey_rows",
         "failover::zone_loop::tests::tick::a_shard_without_a_standby_past_its_target_reads_past",
         "failover::zone_loop::tests::tick::a_silent_host_and_a_forged_tag_count_once",
