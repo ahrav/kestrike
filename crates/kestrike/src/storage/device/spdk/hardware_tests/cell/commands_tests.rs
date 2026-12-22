@@ -16432,7 +16432,13 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                     linked.as_path(),
                     shared.as_path(),
                 );
-                passed(run(row, Home::Set(&away), HAND_BACK));
+                if euid() == 0 {
+                    passed(run(row, Home::Set(&away), HAND_BACK));
+                } else {
+                    eprintln!(
+                        "skipped: the row under a shared TMPDIR: the case's user is not root"
+                    );
+                }
             }
         }
         let row = (

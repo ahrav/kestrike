@@ -2670,7 +2670,8 @@ fn ended_with_its_table(
 }
 
 /// A role that takes no fencer and is given one that had connected ends `Fault` with what that fencer released,
-/// and the serving clock it never used drops inside an unwind boundary behind that end: a waiting role, and a
+/// and the serving clock it never used drops inside an unwind boundary ahead of that release: a waiting role,
+/// and a
 /// restart over a record of single reach. Where the clock's drop unwinds, no unwind leaves `recover`: the exit
 /// reads `Rerun(Unwound)`, the cause is the fault the quiet drop ends with, and the table that still owns its
 /// Report comes back for the proven stop, once, with no store request.
