@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-chaos-points-are-cataloged-seeded-and-absent-outside-test-builds-measure-binary",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of chaos-points-are-cataloged-seeded-and-absent-outside-test-builds. The crate holds a sixth binary source, kestrike-measure, which the feature measure builds without cfg(test) and which the census of the soak_cli scan leaves out by its manifest table. The invariant said that no non-test binary holds the catalog's mark or the control mark and that the scan searches each of its five non-test binaries. It now says that no binary of a build without the feature measure holds either mark, that the scan searches the five binaries such a build makes, and that kestrike-measure stands outside the scan and holds neither mark, with the reason: the chaos! macro expands to false outside cfg(test), the catalog's mark and its two readers are cfg(test) items, and the control mark stands in a cfg(test) module. No point, catalog row, mark, scan or rule text changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "chaos-points-are-cataloged-seeded-and-absent-outside-test-builds",
+    "reason": "The record claimed a scan of every non-test binary while the scan's census leaves out one binary that is built without cfg(test). The restated clauses bound the scan to the builds it reads and state why the binary outside it holds neither mark. No case reads that binary's bytes: one dev-profile build of it on aarch64 held neither mark, and the claim rests on the cfg attributes the clause names."
+  }
+}

@@ -1399,7 +1399,7 @@
           "no host path publishes an entry for that refusal, so it reaches this step by no route",
           "a slot line `S4 SupplyRefusal::NoMechanism` is the cause of no `driver` hold",
           "forms and prints a record of the mapped device by an attach of its own",
-          "Outside the crate's test build no sequence reaches the device acceptance record, so no hold stands on that record's refusal.",
+          "Outside the crate's test build and its `measure` build no sequence reaches the device acceptance record, so no hold stands on that record's refusal.",
           "the bring-up ended as a fault and raised no request, and the zone loop reads none on single reach",
           "Route by the line's start: it carries `shared_namespace=true` where the ownership reading decoded and no such text where the reading is undecodable"],
    "out": ["The command that prints a held owner's record",
