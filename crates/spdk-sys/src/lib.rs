@@ -180,6 +180,33 @@
 //! The layout tests compare named structures' size, alignment and field
 //! offsets, plus the listed reservation and status enums' size and alignment,
 //! with the values the C compiler reports for the shim.
+//!
+//! # An install that selects no record
+//!
+//! The build refuses an install whose flags no record names, and one whose
+//! headers digest otherwise than the record its flags select. Two things an
+//! install takes from the host that built it decide both. Its flags name the
+//! core DPDK chose there. On AArch64 a core other than the two the records
+//! name selects no record. So does the `-march=armv8-a+crc` of DPDK's
+//! generic platform, which SPDK's makefile passes on an AArch64 host whose
+//! `uname -p` prints `unknown`; that install's headers also generate another
+//! output. And `rte_build_config.h`, a header the digest covers, states what
+//! DPDK's configuration found on that host, the libraries among them
+//! (`RTE_HAS_LIBNUMA`, `RTE_HAS_OPENSSL`): an install whose copy differs
+//! from its record's in one line is refused by the digest.
+//!
+//! `regenerate.sh` makes the record of the host's install, read through
+//! `SPDK_PKG_CONFIG_PATH`, and a new output where its headers generate other
+//! files. `native/install.sh record PREFIX` then writes the record's lineage
+//! for an install that `install.sh build` made; without it the build accepts
+//! the install and warns that the record holds no lineage. The script takes
+//! the three programs its head comment names and refuses another version of
+//! each by what the program prints as its version: its `bindgen` is the
+//! crate `bindgen-cli`, its `rustfmt` the pinned stable toolchain's, and its
+//! clang one release of the package `clang` of Amazon Linux 2023. On another
+//! distribution the script therefore refuses to run, and no command of this
+//! checkout makes a record there: such a host builds this crate only against
+//! an install whose flags and headers equal a record's.
 
 #![no_std]
 
