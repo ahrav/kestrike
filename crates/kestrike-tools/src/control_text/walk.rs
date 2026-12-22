@@ -15,6 +15,7 @@ use super::cfg::word_of;
 use super::declarations::{Declaration, Scan, declarations, disabled, opens_inner};
 #[cfg(doc)]
 use super::generated::spliced;
+use super::generated::too_large;
 use super::roots::{
     LIMIT, Root, crate_roots, open_source_with, placed_root, source_root, spliced_text, target_root,
 };
@@ -490,8 +491,8 @@ impl Declared {
     }
 }
 
-/// `total` tracks bytes beyond the walk's root text: module file bytes and net growth from
-/// inline module splices.
+/// `total` tracks bytes beyond the walk's root text: module file bytes, inline module bytes and
+/// net growth from inline module splices.
 ///
 /// # Errors
 ///
@@ -501,10 +502,10 @@ fn counted(total: &mut u64, bytes: usize, path: &Path) -> Result<(), PathError> 
     if *total <= LIMIT {
         return Ok(());
     }
-    let words =
-        format!("the walk's module files and spliced siblings hold more than {LIMIT} bytes in all");
-    let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-    Err(PathError::new(path, error))
+    let words = format!(
+        "the walk's module files, inline modules and splices hold more than {LIMIT} bytes in all"
+    );
+    Err(too_large(path, words))
 }
 
 /// Each successful read of `target` counts separately toward `total`, including repeated reads
@@ -754,6 +755,7 @@ fn walked(
                         |p| child_path(&attr_dir, p),
                     );
                     inline = true;
+                    counted(&mut beyond, text.len(), file)?;
                     Input::Body(text.clone(), dir, file.to_owned())
                 }
                 Child::File(Some(p)) => Input::Override(child_path(&attr_dir, p)),

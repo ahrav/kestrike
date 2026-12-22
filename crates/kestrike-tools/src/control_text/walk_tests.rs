@@ -15,9 +15,17 @@ use super::walk::{
 };
 use super::{Reader, Start, module_scopes};
 
-/// Expected error message when a walk's module files and splices exceed the limit.
+/// The walk applies the byte limit to source text below its root.
 const TOTAL_WORDS: &str =
-    "the walk's module files and spliced siblings hold more than 8388608 bytes in all";
+    "the walk's module files, inline modules and splices hold more than 8388608 bytes in all";
+
+#[track_caller]
+fn over_limit<T: std::fmt::Debug>(walked: Result<T, PathError>, path: &Path) {
+    let error = walked.unwrap_err();
+    assert_eq!(error.path(), path);
+    assert_eq!(error.error().kind(), ErrorKind::FileTooLarge);
+    assert_eq!(error.error().to_string(), TOTAL_WORDS);
+}
 
 pub(super) fn planted(name: &str, files: &[(&str, &str)]) -> Scratch {
     let top = Scratch::new(name);
@@ -956,8 +964,9 @@ fn a_strict_walk_takes_a_path_from_one_whole_direct_attribute_alone() {
     assert_eq!(read.unwrap(), [other]);
 }
 
-/// Each declaration of a name is one read of its target, and a file on the way to the selected
-/// scope counts as the selected files do.
+/// The walk counts the target's bytes once per declaration, including repeated declarations of
+/// the same name. A file on the way to the selected scope counts as the selected files do, and
+/// each `\r\n` counts as `\n`.
 #[test]
 fn a_walk_whose_module_files_pass_the_source_limit_together_is_a_fault_that_names_the_file() {
     let scratch = Scratch::new("walk-sum");
@@ -972,18 +981,19 @@ fn a_walk_whose_module_files_pass_the_source_limit_together_is_a_fault_that_name
         walk(first, names, &mut Declared::default())
             .map(|found| found.iter().map(String::len).collect::<Vec<_>>())
     };
-    let refused = |first: Input, names: &[&str], path: &Path| {
-        let error = lengths(first, names).unwrap_err();
-        assert_eq!(error.path(), path);
-        assert_eq!(error.error().kind(), ErrorKind::FileTooLarge);
-        assert_eq!(error.error().to_string(), TOTAL_WORDS);
-    };
 
     fs::write(&part, "a".repeat(limit / 8)).unwrap();
     assert_eq!(lengths(root(8), &["named"]).unwrap(), [limit / 8; 8]);
-    refused(root(9), &["named"], &part);
+    over_limit(lengths(root(9), &["named"]), &part);
     fs::write(&part, "a".repeat(limit / 8 + 1)).unwrap();
-    refused(root(8), &["named"], &part);
+    over_limit(lengths(root(8), &["named"]), &part);
+
+    let lines = "a\r\n".repeat(limit / 16);
+    assert!(8 * lines.len() > limit);
+    fs::write(&part, &lines).unwrap();
+    assert_eq!(lengths(root(8), &["named"]).unwrap(), [limit / 8; 8]);
+    fs::write(&part, format!("{lines}a")).unwrap();
+    over_limit(lengths(root(8), &["named"]), &part);
 
     let outer = scratch.0.join("outer.rs");
     let half = format!("{}{}", declared.repeat(4), "a".repeat(limit / 2));
@@ -995,14 +1005,17 @@ fn a_walk_whose_module_files_pass_the_source_limit_together_is_a_fault_that_name
     fs::write(&part, "a".repeat(limit / 8)).unwrap();
     let names = ["outer", "named"];
     assert_eq!(lengths(above(), &names).unwrap(), [limit / 8; 4]);
+    fs::write(&outer, &half[..=limit / 2]).unwrap();
+    over_limit(lengths(above(), &names), &part);
+    fs::write(&outer, &half[..limit / 2]).unwrap();
     fs::write(&part, "a".repeat(limit / 8 + 1)).unwrap();
-    refused(above(), &names, &part);
+    over_limit(lengths(above(), &names), &part);
     assert_eq!(lengths(above(), &["outer"]).unwrap(), [limit / 2]);
 }
 
-/// A walk counts bytes added by root splices and bytes read from module files toward the same
-/// `LIMIT`. A cumulative total equal to `LIMIT` passes. One byte more fails with the root's
-/// path at a splice.
+/// A walk counts an inline module's text and the bytes a splice adds to it toward the limit
+/// that module-file reads share. A module on the way to the selected one counts as the
+/// selected one does.
 #[test]
 fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the_root() {
     use super::roots::spliced_with;
@@ -1018,36 +1031,95 @@ fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the
         source.join("file.rs"),
     );
     let limit: usize = 8 << 20;
+    let eighth = limit / 8;
     let call = "include!(\"part.rs\");";
     let held = format!("mod named {{\n{call}\n}}\n");
     let pathed = "#[path = \"file.rs\"]\nmod named;\n";
-    let lengths = |text: String| {
+    let lengths = |text: String, names: &[&str]| {
         let read = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut |_| {});
         let first = Input::Root(read.unwrap(), source.clone(), root.clone());
-        listing_walk(first, &["named"], &mut Declared::default())
+        listing_walk(first, names, &mut Declared::default())
             .map(|found| found.iter().map(String::len).collect::<Vec<_>>())
     };
-    let refused = |text: String, path: &Path| {
-        let error = lengths(text).unwrap_err();
-        assert_eq!(error.path(), path);
-        assert_eq!(error.error().kind(), ErrorKind::FileTooLarge);
-        assert_eq!(error.error().to_string(), TOTAL_WORDS);
-    };
-    let eighth = limit / 8;
-    let spliced = eighth + "\n\n".len();
+    let named = ["named"];
 
-    fs::write(&part, "a".repeat(call.len() + eighth)).unwrap();
-    assert_eq!(lengths(held.repeat(8)).unwrap(), [call.len() + spliced; 8]);
-    refused(held.repeat(9), &root);
-    fs::write(&part, "a".repeat(call.len() + eighth + 1)).unwrap();
-    refused(held.repeat(8), &root);
+    // A spliced module holds one line feed on each side of the sibling's text.
+    fs::write(&part, "a".repeat(eighth - 2)).unwrap();
+    assert_eq!(lengths(held.repeat(8), &named).unwrap(), [eighth; 8]);
+    over_limit(lengths(held.repeat(9), &named), &root);
+    let wider = format!("{}mod named {{\n{call}\n }}\n", held.repeat(7));
+    over_limit(lengths(wider, &named), &root);
 
-    fs::write(&part, "a".repeat(call.len() + eighth)).unwrap();
     let mixed = format!("{}{}", held.repeat(4), pathed.repeat(4));
     fs::write(&file, "a".repeat(eighth)).unwrap();
-    let found = lengths(mixed.clone()).unwrap();
-    assert_eq!(found[..4], [call.len() + spliced; 4]);
-    assert_eq!(found[4..], [eighth; 4]);
+    assert_eq!(lengths(mixed.clone(), &named).unwrap(), [eighth; 8]);
     fs::write(&file, "a".repeat(eighth + 1)).unwrap();
-    refused(mixed, &file);
+    over_limit(lengths(mixed, &named), &file);
+
+    let inner = format!("\n{call}\n");
+    let outer = format!("\n{call}\nmod named {{{inner}}}\n ");
+    let nested = format!("mod outer {{{outer}}}\n");
+    let own = outer.len() + inner.len();
+    assert_eq!(own % 2, 0);
+    // One repeat counts both module texts and two splices: a quarter of the limit.
+    let sibling = eighth + call.len() - own / 2;
+    fs::write(&part, "a".repeat(sibling)).unwrap();
+    let way = ["outer", "named"];
+    let selected = inner.len() + sibling - call.len();
+    assert_eq!(lengths(nested.repeat(4), &way).unwrap(), [selected; 4]);
+    assert!(5 * selected < limit);
+    over_limit(lengths(nested.repeat(5), &way), &root);
+}
+
+/// A walk counts the text of each inline module it enqueues, so nested inline modules count
+/// their shared text once per level.
+#[test]
+fn a_walk_whose_nested_inline_modules_pass_the_source_limit_together_is_a_fault() {
+    let scratch = Scratch::new("walk-nested-sum");
+    let source = scratch.0.join("lib.rs");
+    let limit: usize = 8 << 20;
+    let names = ["a"; 8];
+    let wraps: usize = (0..names.len()).map(|level| level * "mod a {}".len()).sum();
+    let innermost = (limit - wraps) / names.len();
+    assert_eq!(innermost * names.len() + wraps, limit);
+    let rooted = |outermost: &str| {
+        let mut body = "a".repeat(innermost);
+        for level in 1..=names.len() {
+            if level == names.len() {
+                body.push_str(outermost);
+            }
+            body = format!("mod a {{{body}}}");
+        }
+        Input::Body(body, scratch.0.clone(), source.clone())
+    };
+    type Walked = fn(Input, &[&str], &mut Declared) -> Result<Vec<String>, PathError>;
+    let walks: [Walked; 2] = [listing_walk, walk];
+    for walked in walks {
+        let lengths = |first: Input| {
+            walked(first, &names, &mut Declared::default())
+                .map(|found| found.iter().map(String::len).collect::<Vec<_>>())
+        };
+        assert_eq!(lengths(rooted("")).unwrap(), [innermost]);
+        over_limit(lengths(rooted(" ")), &source);
+    }
+}
+
+#[test]
+fn each_root_of_one_lookup_counts_its_module_files_apart() {
+    let limit: usize = 8 << 20;
+    let part = "/".repeat(5 * limit / 8);
+    let top = planted(
+        "walk-roots-sum",
+        &[
+            ("crates/k/src/lib.rs", "mod part;\n"),
+            ("crates/k/src/main.rs", "mod part;\n"),
+            ("crates/k/src/part.rs", &part),
+        ],
+    );
+    let scopes = module_scopes(&top.0, "part::t", OsStr::new("k")).unwrap();
+    let found: Vec<_> = scopes
+        .iter()
+        .map(|scope| (scope.root, scope.text.len()))
+        .collect();
+    assert_eq!(found, [("lib.rs", part.len()), ("main.rs", part.len())]);
 }
