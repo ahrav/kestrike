@@ -512,6 +512,11 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
             stderr.contains("; give --wc-manifest"),
             "{case:?}: {stderr}"
         );
+        let usage = stderr.lines().next().unwrap_or_default();
+        assert!(
+            usage.ends_with("; --help prints the usage and requirements"),
+            "{case:?}: the usage line names --help: {usage}"
+        );
         assert!(!state.exists(), "{case:?} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);
