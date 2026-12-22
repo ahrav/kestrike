@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-binder-release-record-disposition-earlier-boot",
+  "kind": "contract-change",
+  "changed": "The transition and the invariant of the obligation record binder-release-record-disposition. A release of a record of this instance and an earlier boot no longer refuses with the record kept in every case: where the recorded boot ID and the host's have the kernel's form and each recorded device, at its recorded address, holds a PCI pair the record admits on the kernel driver of its kind, which the record names as its original driver, the release removes the record and restores no device, with no driver, override or network write; under every other such record it keeps the record byte-identical. The invariant's sentences on the restore ahead of the unlink and on a success that restores every device held for every release, and now hold for a record of the running boot, which the record's tests and controls exercise. The cases of the earlier boot stand in bind::binder_tests and are cited by no obligation record.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "binder-release-record-disposition",
+    "reason": "Its invariant states the contract as it holds: the restore precedes the unlink for a record of the running boot, and a record of an earlier boot of this instance is released with no restore, removed or kept byte-identical. The record's tests and its controls are unchanged, since each runs a release of a record of the running boot."
+  }
+}
