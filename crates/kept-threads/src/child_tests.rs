@@ -1295,9 +1295,9 @@ fn unreaped() -> usize {
 }
 
 /// After `pidfd_send_signal` returns `EPERM`, `finish`,
-/// `kill` and a drop then each wait [`GRACE`] for a child that keeps running.
-/// Each cleanup leaves that child in [`UNREAPED`], and the next start reaps
-/// the child once it has exited.
+/// the drop during unwinding after `kill` panics, and a plain drop each wait [`GRACE`] for a child that keeps running.
+/// Each cleanup leaves that child in [`UNREAPED`].
+/// After each of the `finish` and `kill` cases, the next start reaps the child once it has exited.
 /// After a refused kill, `finish` returns [`Outcome::Stalled`] when the child exits within [`GRACE`].
 /// When `wait4` and `waitid` return `EPERM`, `reap_unreaped` keeps an exited child in [`UNREAPED`].
 /// The calling thread retains the seccomp filters until it exits.
