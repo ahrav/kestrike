@@ -109,11 +109,8 @@ pub(super) const STOPPED: &str = "SIGTERM: the acceptance mode stopped before it
 pub(super) const UNBLOCKED: &str =
     "SIGXFSZ: the acceptance mode could not block the signal on its owner thread";
 
-/// The deadline of the step's attach and of its stop, each armed for its own phase: the stop's patience, which is
-/// also the admin timeout the attach's commands run under.
+/// Attach and stop each start a separate `PHASE` deadline.
 pub(super) const PHASE: Duration = SMOKE.patience;
-
-const _: () = assert!(PHASE.as_micros() == SPDK.timeout_admin_us as u128);
 
 /// The reservation share allows two registrants and two commands.
 pub(super) fn limits() -> Result<ReservationLimits, String> {

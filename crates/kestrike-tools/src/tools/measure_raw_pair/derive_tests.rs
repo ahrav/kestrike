@@ -11,7 +11,8 @@ use crate::measure::sha256;
 use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::raw::tests::{
     BEGIN_US, WORKLOAD, armed, drained, part, plan_text, read, read_for, sample, samples,
-    samples_at, samples_for, tape_sha256, taped, taped_for, workload, workload_at, workload_for,
+    samples_at, samples_for, stamped, tape_sha256, taped, taped_for, workload, workload_at,
+    workload_for,
 };
 use crate::tools::measure_raw_pair::raw::{LOST_US, Part, Raw, Which};
 
@@ -34,10 +35,8 @@ fn later(line: &str, us: u64) -> String {
             format!("[{intended},{start},{end},{}", fields[3])
         }
         None => {
-            let (head, stamp) = line
-                .rsplit_once(':')
-                .expect("a part's line ends with a stamp");
-            format!("{head}:{}}}", moved(stamp.trim_end_matches('}')))
+            let (head, stamp, behind) = stamped(line);
+            format!("{head}:{}{behind}", us + stamp)
         }
     }
 }
@@ -106,8 +105,7 @@ fn part_of(text: &str, name: &str, depth: u64) -> (usize, usize, u64) {
     let place = |head: &str| text.lines().position(|line| line.starts_with(head));
     let at = place(&opening).expect("the part's opening line");
     let closed = place(&closing).expect("the part's closing line");
-    let begin = text.lines().nth(at).and_then(|line| line.rsplit_once(':'));
-    let begin: u64 = begin.unwrap().1.trim_end_matches('}').parse().unwrap();
+    let begin = stamped(text.lines().nth(at).expect("the part's opening line")).1;
     (at, closed, begin)
 }
 
