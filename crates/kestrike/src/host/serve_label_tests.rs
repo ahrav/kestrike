@@ -2473,32 +2473,54 @@ fn production_tokens(text: &str) -> Vec<&str> {
     let mut kept = Vec::new();
     let mut at = 0;
     while at < tokens.len() {
-        let rest = &tokens[at..];
-        let head = (rest.iter())
-            .position(|token| matches!(*token, ";" | "{"))
-            .unwrap_or(rest.len());
-        let module = rest.starts_with(&["#", "[", "cfg", "(", "test", ")", "]"])
-            && rest[..head].contains(&"mod");
-        if !module {
-            kept.push(tokens[at]);
-            at += 1;
-            continue;
-        }
-        let mut depth = 0_usize;
-        for token in &rest[head..] {
-            at += 1;
-            match *token {
-                "{" => depth += 1,
-                "}" => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            if depth == 0 {
-                break;
+        match test_module_len(&tokens[at..]) {
+            Some(len) => at += len,
+            None => {
+                kept.push(tokens[at]);
+                at += 1;
             }
         }
-        at += head;
     }
     kept
+}
+
+fn closed(tokens: &[&str], open: usize, (left, right): (&str, &str)) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (at, token) in tokens.iter().enumerate().skip(open) {
+        if *token == left {
+            depth += 1;
+        } else if *token == right {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(at + 1);
+            }
+        }
+    }
+    None
+}
+
+fn test_module_len(rest: &[&str]) -> Option<usize> {
+    if !rest.starts_with(&["#", "[", "cfg", "(", "test", ")", "]"]) {
+        return None;
+    }
+    let mut at = 7;
+    while rest.get(at) == Some(&"#") {
+        at = closed(rest, at + 1, ("[", "]"))?;
+    }
+    if rest.get(at) == Some(&"pub") {
+        at += 1;
+        if rest.get(at) == Some(&"(") {
+            at = closed(rest, at, ("(", ")"))?;
+        }
+    }
+    if rest.get(at) != Some(&"mod") {
+        return None;
+    }
+    match *rest.get(at + 2)? {
+        ";" => Some(at + 3),
+        "{" => closed(rest, at + 2, ("{", "}")),
+        _ => None,
+    }
 }
 
 const PLANTED_WITNESS: &str = "    #[cfg(test)]\n    pub(crate) fn planted(read: Read<ShardRecord>) -> Self {\n        Self(read)\n    }";
@@ -2547,6 +2569,18 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
         .filter_map(|(path, text)| Some((path.strip_prefix("crates/kestrike/src/")?, &**text)))
         .collect();
     assert!(sources.len() > 100, "premise: the crate's sources are read");
+    let planted = "struct Held {\n    #[cfg(test)]\n    seen: bool,\n}\nmod live {\n    fn a() { label_pending(); }\n}\n#[cfg(test)]\nmod tests {\n    fn b() { label_commit(); { } }\n}\nfn c() { label_committed(); }\n#[cfg(test)]\n#[path = \"x.rs\"]\npub(crate) mod more;\nfn d() { label_pending(); }\n";
+    let kept = production_tokens(planted);
+    let kept = |word: &str| kept.iter().filter(|token| **token == word).count();
+    assert_eq!(
+        (
+            kept("label_pending"),
+            kept("label_commit"),
+            kept("label_committed")
+        ),
+        (2, 0, 1),
+        "control: a test-only field skips nothing, and each test module is skipped to its own end"
+    );
     let source = |path: &str| {
         let found = sources.iter().find(|(name, _)| *name == path);
         found.expect("the source file").1

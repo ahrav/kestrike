@@ -284,12 +284,13 @@ impl<'a> Run<'a> {
         form: StatusForm,
         mode: Mode,
     ) -> Self {
+        let base = store.borrow()[..CAPACITY as usize].to_vec();
         let (disk, control) = shaped(kind, cost, journal_bytes, store, form, mode);
         Self {
             arena,
             kind,
             mode,
-            base: seeded(),
+            base,
             disk,
             control,
             buffers: Vec::new(),
