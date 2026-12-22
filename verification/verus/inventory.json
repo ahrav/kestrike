@@ -40,7 +40,7 @@
     "crates/kestrike/src/storage/device/spdk/stop_tests.rs": "653109c91e1ae71197a804702a94cbc37c1b60641721795c1a1dd9a9fc762eb3",
     "crates/kestrike/src/storage/extent/plan.rs": "27f59651fe19a30b9e76a2f8d6d530f3132581c301267ed62f3a03e490209c97",
     "verification/verus/src/owners.rs": "6359b031ac4ebe964dd9fe829271d1f96cb60e5eef97c1933abcb5920baae044",
-    "crates/kestrike/src/storage/extent/allocator.rs": "609288cf09c6d82f9706a6a5608da8069521af1d0866cce793b69da5ebdd47d7",
+    "crates/kestrike/src/storage/extent/allocator.rs": "a61a6aad44352d8b6a3a0f99deb5ec01c8a27ba17f4d44f751e810e3cb3fa21e",
     "crates/kestrike/src/storage/extent/index.rs": "f63a437f9bfeb1784686f8e5a58b8dc74b7323deed7d6af94fcff960a14a614b",
     "crates/kestrike/src/storage/reserve.rs": "dbd1d157bbbcbfb176053d068e268b3a14c662b51eeaf6470fcee858c62f5bc5",
     "crates/kestrike/src/storage/tables/lanes.rs": "01f2ad35337450c1a2d88cd968ab8bbdfc5d6e8d1b8ffc6952bf1c6166330dde",

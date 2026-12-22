@@ -6515,13 +6515,14 @@
             "storage::word::tests::a_reserved_bit_fails_every_transition",
             "storage::word::tests::the_failed_write_mark_is_well_formed_on_a_filling_or_retired_word_alone",
             "storage::word::tests::the_layout_is_pinned",
+            "storage::write_hold_tests::a_failed_run_holds_every_member_s_extent_up_to_the_entry_cap",
             "storage::write_hold_tests::a_hold_that_would_split_the_largest_record_s_room_returns_its_extent",
             "storage::write_hold_tests::a_hold_that_would_take_the_largest_record_s_room_above_the_clean_reserve_returns_its_extent",
             "storage::write_hold_tests::a_hold_that_would_take_the_placeable_units_below_the_watermark_returns_its_extent",
             "storage::write_hold_tests::a_refused_submit_fails_the_fill_and_frees_its_extent_for_the_next_fill",
             "storage::write_hold_tests::each_write_terminal_holds_or_returns_its_fill_s_extent",
             "storage::write_hold_tests::negative_control_a_full_hold_set_gives_the_failed_fill_s_extent_to_the_next_fill",
-            "storage::write_hold_tests::seventeen_failed_fills_hold_to_the_cap_and_return_the_rest",
+            "storage::write_hold_tests::sixty_five_failed_fills_hold_to_the_cap_and_return_the_rest",
             "storage::write_right_interval_tests::an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight"
           ]
         }

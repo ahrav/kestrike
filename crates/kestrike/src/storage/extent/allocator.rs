@@ -21,7 +21,7 @@ use super::plan;
 ///
 /// [`ExtentAllocator::init`] overwrites every field, so the caller may pass any value; every later view reads the geometry and the index state it wrote.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExtentRoot {
     pub(super) ledger: RawPartition,
     pub(super) payload_units: u64,
@@ -37,19 +37,40 @@ pub(crate) struct ExtentRoot {
     pub(super) charge: u64,
     /// `placeable` sums [`plan::placeable`]`(len, charge)` over the maximal free runs, where `len` is each run's length; the sum is at most the free units.
     pub(super) placeable: u64,
-    /// The first `hold_count` entries identify the held runs.
-    pub(super) holds: [HeldRun; HOLD_LIMIT],
     pub(super) hold_count: u64,
     /// The units the first `hold_count` entries of `holds` cover.
     pub(super) held_units: u64,
+    /// The first `hold_count` entries identify the held runs.
+    pub(super) holds: [HeldRun; HOLD_LIMIT],
+}
+
+impl Default for ExtentRoot {
+    fn default() -> Self {
+        Self {
+            ledger: RawPartition::default(),
+            payload_units: 0,
+            base: Default::default(),
+            levels: 0,
+            index: IndexHeads::default(),
+            drops: 0,
+            edge: 0,
+            charge: 0,
+            placeable: 0,
+            holds: [HeldRun::default(); HOLD_LIMIT],
+            hold_count: 0,
+            held_units: 0,
+        }
+    }
 }
 
 /// `HOLD_LIMIT` caps the hold set's entry count.
-pub(crate) const HOLD_LIMIT: usize = 16;
+pub(crate) const HOLD_LIMIT: usize = 64;
+
+const HOLD_UNIT_SHARE: u64 = 16;
 
 /// The hold set's unit cap is one sixteenth of `payload_units`, rounded down with a minimum cap of one unit.
 pub(crate) fn hold_unit_limit(payload_units: u64) -> u64 {
-    (payload_units / HOLD_LIMIT as u64).max(1)
+    (payload_units / HOLD_UNIT_SHARE).max(1)
 }
 
 /// Each entry identifies a held run by its first unit and its length in units.
