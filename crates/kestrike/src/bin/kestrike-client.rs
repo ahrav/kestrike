@@ -288,36 +288,43 @@
 //! settings nor the process's exit shows a contained device; a
 //! `start-fail`, which runs under no unit, parks until it is killed.
 //!
-//! A start whose release held from the port's attach on with the port's stop
-//! unproven, which is every such hold at or ahead of the registration's
-//! undo, makes its attempt at the `end` record first, with `held` naming
-//! the stage, and then parks the same way in place of exiting at 1,
-//! whether or not that record's publication succeeded: the device may
-//! still reach memory that release kept. That holds for a `serve`'s
-//! stop and for a start refused at or behind the port's attach, a
-//! `start-fail` among them, which parks until it is killed. The start
+//! A start that ends behind its environment's native initialization with
+//! no stop of its port proven has its network function's bus mastering
+//! cleared through the function's own configuration space and read back,
+//! once, on its polling thread. Where the clear reads back the start ends
+//! at 1, with `held` naming the stage where its release held: the hold
+//! stands, and the record reads no release that ran to its end. Where the
+//! clear is not shown the start makes its attempt at the `end` record
+//! first, with `failed` and `held` naming its stages, and then parks the
+//! same way in place of exiting at 1, whether or not that record's
+//! publication succeeded: the device may still reach memory the process
+//! hands back at its exit. That holds for a `serve`'s stop and for a
+//! refused start, a `start-fail` among them, which parks until it is
+//! killed. The start
 //! prints no `END` line and none of the lines behind the record. As it
 //! parks it makes at most one attempt at one line on the error stream,
 //! which a unit's journal can hold where the attempt was made and the
 //! stream took it; the line is best effort, and even a write the stream
 //! took need not appear in that journal:
-//! `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`.
+//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
 //! The parking thread skips its attempt where it cannot block SIGXFSZ, and
 //! a line the error stream refuses is dropped, so a park can stand with
 //! no line, and a `start-fail` run in the foreground has no unit journal.
 //! The runbook of the bind reads either line as a reason to keep custody
-//! and a journal that holds neither as showing nothing. The
+//! and a journal that holds neither as showing nothing. Neither park is a
+//! timeout to wait out: the process stays until the host or the device is
+//! confirmed contained from outside. The
 //! parked process keeps its locks, so a `check` beside it answers
 //! `check:running`. Once that process has ended, a `check` answers by
 //! the first of its reasons, listed above, that then holds:
 //! `check:running` while another holder has the lock, `check:record`
 //! where no whole `end` record stands, as behind a park that published
 //! none, and `check:release` only where no reason ahead of it is the
-//! answer. A release held behind the proven stop, at the port's close or
-//! a later stage, and one of a start refused ahead of the port's attach,
-//! end the start at 1 as before.
+//! answer. A start that proved its port's stop, and one known to have
+//! ended ahead of its environment's native initialization, clear nothing
+//! and end at 1 with `held` naming the stage where their release held.
 //!
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's

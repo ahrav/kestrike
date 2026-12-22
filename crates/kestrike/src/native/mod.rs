@@ -91,11 +91,29 @@
 //!     buffer of up to [`FRAME`] bytes.
 //! - Teardown runs under a [`Watchdog`]. Its expiry asks the [`Supervisor`]
 //!   to contain the devices and host, and every later step is skipped, so the
-//!   mapped memory stays held in the parked process. Process exit is not a
-//!   proof that DMA stopped: in no-IOMMU mode an abrupt death can release the
-//!   backing before VFIO's close disables bus mastering, and a later reset
-//!   does not undo that exposure. Hosts running in that mode accept this
-//!   limitation explicitly.
+//!   mapped memory stays held in the parked process.
+//! - The environment's probe of a network function turns its bus mastering
+//!   on and programs three pieces of the environment's own hugepage memory
+//!   into it that the device writes: the admin completion queue, the event
+//!   queue and the register-read response buffer. None is of the arena. The
+//!   bring-up's release clears that bus mastering through a port's stop
+//!   alone, and the environment's finish reaches no network function. The
+//!   driver's orderly cleanup, which the environment's exit handler runs at
+//!   an exit through the C library's exit alone, frees those queues and
+//!   zeroes the response buffer's address; it neither unprograms the two
+//!   queues, resets the function nor clears its bus mastering. What stops
+//!   the device's writes is a clear of bus mastering: a port's stop, or
+//!   VFIO's close of the device at the process's end. Process exit is not a
+//!   proof that DMA stopped: in no-IOMMU mode an exit can release that
+//!   backing before VFIO's close disables bus mastering, an orderly exit
+//!   through the environment's cleanup as well as an abrupt death, and a
+//!   later reset does not undo that exposure. Hosts running in that mode
+//!   accept this limitation explicitly. The order at an exit is read in the
+//!   pinned native sources and in the kernel's stable tree at v6.12.120; the
+//!   distribution's kernel is not read. A hosted start or stop that ends
+//!   with no stop of its port proven clears the function's bus mastering
+//!   itself and does not return where that clear is not shown ([`hosted`]);
+//!   a caller of [`bring_up`] gets no such clear.
 
 #[cfg(test)]
 mod arena_pool_charge_tests;

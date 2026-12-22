@@ -1113,7 +1113,7 @@ impl EnaPort<'_> {
 }
 
 impl Drop for EnaPort<'_> {
-    /// Stops a port dropped while it may reach memory; the lease, never returned, keeps the registration held. A port `start` never gave a receive pool posted nothing, and keeps the bus mastering DPDK enabled at probe.
+    /// Stops a port dropped while it may reach memory; the lease, never returned, keeps the registration held. A port `start` never gave a receive pool posted no receive buffer, and its drop stops nothing: the function keeps the bus mastering the environment's probe turned on and the queues that probe programmed, and, where the driver's configure ran and its enable took effect, the event groups that configure enabled. A port dropped so inside a refused attach holds no lease, so the release runs to its end beside it.
     fn drop(&mut self) {
         if matches!(
             self.state,
