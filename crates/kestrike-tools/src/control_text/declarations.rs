@@ -4,7 +4,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 use crate::classes::{SPACE, WORD, compiled, word_edges};
 use crate::{rust_text, text};
@@ -32,9 +32,12 @@ pub(super) fn visibility() -> String {
 fn header_prefix() -> String {
     format!(r"(?:{}{SPACE}+)?mod{SPACE}", visibility())
 }
+/// The header of an inline module from the start of its line through its opening brace. This
+/// pattern, [`LISTED_INLINE`] and [`HEADER`] are each written from the start of the text they
+/// are given, and [`header_at`] gives them the lines of a code that can begin a header.
 static INLINE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?m)^[ \t]*(?:#\[[^\n]*?\]{SPACE}*)*{}{SPACE}*{WORD}+{SPACE}*\{{",
+        r"\A[ \t]*(?:#\[[^\n]*?\]{SPACE}*)*{}{SPACE}*{WORD}+{SPACE}*\{{",
         header_prefix()
     ))
 });
@@ -42,16 +45,74 @@ static INLINE: LazyLock<Regex> = LazyLock::new(|| {
 /// inline module's header.
 static LISTED_INLINE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?m)^[ \t]*(?:#\[[^\n]*?\]{SPACE}*)*{}{SPACE}*(?:r#)?{WORD}+{SPACE}*\{{",
+        r"\A[ \t]*(?:#\[[^\n]*?\]{SPACE}*)*{}{SPACE}*(?:r#)?{WORD}+{SPACE}*\{{",
         header_prefix()
     ))
 });
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?m)^[ \t]*((?:#\[(?:[^\[\]]|\[[^\[\]]*\])*\]{SPACE}*)*){}",
+        r"\A[ \t]*((?:#\[(?:[^\[\]]|\[[^\[\]]*\])*\]{SPACE}*)*){}",
         header_prefix()
     ))
 });
+
+/// The offset of the last `mod` of `code` that a character of [`spaces`] follows. Every match
+/// of a header pattern holds such a word at or behind its start, so no header starts behind it,
+/// and a code with none holds no header.
+fn last_header_word(code: &str) -> Option<usize> {
+    code.rmatch_indices("mod")
+        .map(|(at, _)| at)
+        .find(|&at| code[at + 3..].starts_with(spaces))
+}
+
+/// The first match of `header`, one of the header patterns, at the start of a line of `code`
+/// that begins at or behind `at` and at or ahead of `last`, the code's [`last_header_word`]:
+/// the line's offset and the match's captures, whose offsets count from the line.
+///
+/// This is the leftmost match, at or behind `at`, of the pattern written with the start of any
+/// line in the place of the text's start. A header pattern reads blanks and then an attribute,
+/// a visibility or `mod`, so the search gives the pattern each line whose first character
+/// behind its spaces and tabs is `#`, `p` or `m`, in order, and passes every other line and
+/// every character inside a line, where a search of that pattern from `at` tries each
+/// character of the code up to its match or the code's end.
+fn header_at<'c>(
+    header: &Regex,
+    code: &'c str,
+    at: usize,
+    last: Option<usize>,
+) -> Option<(usize, Captures<'c>)> {
+    let last = last?;
+    let bytes = code.as_bytes();
+    let mut line = if at == 0 || bytes.get(at - 1) == Some(&b'\n') {
+        at
+    } else {
+        at + code.get(at..)?.find('\n')? + 1
+    };
+    while line <= last {
+        let first = bytes[line..]
+            .iter()
+            .find(|byte| !matches!(byte, b' ' | b'\t'));
+        if let Some(b'#' | b'p' | b'm') = first
+            && let Some(found) = header.captures(&code[line..])
+        {
+            return Some((line, found));
+        }
+        line += code[line..].find('\n')? + 1;
+    }
+    None
+}
+
+/// The span of each match of `header`, one of the header patterns, in `code`, in order, each
+/// found at or behind the end of the one before it.
+fn headers<'c>(header: &'c Regex, code: &'c str) -> impl Iterator<Item = Range<usize>> + 'c {
+    let last = last_header_word(code);
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let (line, found) = header_at(header, code, at, last)?;
+        at = line + found.get_match().end();
+        Some(line..at)
+    })
+}
 static NEVER: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r"#\[{SPACE}*cfg{SPACE}*\({SPACE}*any{SPACE}*\({SPACE}*\){SPACE}*\){SPACE}*\]"
@@ -273,16 +334,16 @@ fn listed_spans(code: &str) -> Vec<Range<usize>> {
 
 fn header_spans(code: &str, inline: &Regex) -> Vec<Range<usize>> {
     let mut spans: Vec<Range<usize>> = Vec::new();
-    let mut headers = inline.find_iter(code).peekable();
+    let mut headers = headers(inline, code).peekable();
     if headers.peek().is_none() {
         return spans;
     }
     let mut opened = Vec::new();
     for (i, byte) in code.bytes().enumerate() {
         match byte {
-            b'{' => opened.push(headers.next_if(|h| h.end() == i + 1).map(|h| {
+            b'{' => opened.push(headers.next_if(|h| h.end == i + 1).map(|h| {
                 let slot = spans.len();
-                spans.push(h.start()..0);
+                spans.push(h.start..0);
                 slot
             })),
             b'}' => {
@@ -380,8 +441,9 @@ pub(super) fn balanced(code: &str) -> bool {
 /// source order: the brace that ends a header a strict walk reads, a raw identifier's among
 /// them.
 pub(super) fn module_braces(code: &str) -> Vec<usize> {
-    let headers = LISTED_INLINE.find_iter(code);
-    headers.map(|header| header.end() - 1).collect()
+    headers(&LISTED_INLINE, code)
+        .map(|header| header.end - 1)
+        .collect()
 }
 
 /// The delimiters open at increasing offsets of one masked code, read in one pass. Each
@@ -465,6 +527,8 @@ impl<'c> Depths<'c> {
 /// reads.
 pub(super) struct Scan {
     code: String,
+    /// The code's [`last_header_word`], which bounds each search for a header.
+    last: Option<usize>,
     spans: Vec<Range<usize>>,
     listed: OnceCell<Vec<Range<usize>>>,
     groups: OnceCell<Vec<Range<usize>>>,
@@ -489,6 +553,7 @@ impl Scan {
         let code = rust_text::code(source);
         let spans = increasing(inline_spans(&code));
         Self {
+            last: last_header_word(&code),
             code,
             spans,
             listed: OnceCell::new(),
@@ -604,70 +669,68 @@ pub(super) fn declarations<'a>(
     };
     let mut result = Vec::new();
     let mut at = 0;
-    while let Some(c) = HEADER.captures_at(code, at) {
-        let header = c.get_match();
-        let tail = &code[header.end()..];
+    while let Some((line, c)) = header_at(&HEADER, code, at, scan.last) {
+        let start = line;
+        let end = line + c.get_match().end();
+        let tail = &code[end..];
         let rest = if walk.strict() {
             after_listed(tail, name)
         } else {
-            after_name(tail, &source[header.end()..], name)
+            after_name(tail, &source[end..], name)
         };
         let Some(rest) = rest else {
-            let Some(line) = code[header.start()..].find('\n') else {
+            let Some(line) = code[start..].find('\n') else {
                 break;
             };
-            at = header.start() + line + 1;
+            at = start + line + 1;
             continue;
         };
         let delimiter = code.len() - rest.len();
         at = delimiter + 1;
         let attrs = c.get(1).expect("the header captures its attributes");
+        let run = line + attrs.start()..line + attrs.end();
+        let attrs = attrs.as_str();
         let placed = walk == Walk::Placed;
-        if enclosing(header.start()).is_some_and(|r| r.start < header.start())
-            || !placed && NEVER.is_match(attrs.as_str())
-            || placed && !outermost(scan.groups(), header.start())
+        if enclosing(start).is_some_and(|r| r.start < start)
+            || !placed && NEVER.is_match(attrs)
+            || placed && !outermost(scan.groups(), start)
         {
             continue;
         }
-        let run = &source[attrs.range()];
+        let written = &source[run.clone()];
         let path = if walk.strict() {
-            match owned_path(source, code, attrs.range(), header.start()) {
+            match owned_path(source, code, run.clone(), start) {
                 Override::Default => None,
                 Override::File(path) => Some(path),
                 Override::Unread => {
-                    result.push((run, header.start(), Declaration::Unknown));
+                    result.push((written, start, Declaration::Unknown));
                     continue;
                 }
             }
         } else {
-            PATH.captures_iter(&source[attrs.range()])
-                .find(|p| code.as_bytes()[attrs.start() + p.get_match().start()] == b'#')
+            PATH.captures_iter(written)
+                .find(|p| code.as_bytes()[run.start + p.get_match().start()] == b'#')
                 .and_then(|p| p.get(1))
                 .map(|m| m.as_str())
         };
         if path.is_none()
             && attrs
-                .as_str()
                 .match_indices("path")
-                .any(|(i, _)| word_edges(attrs.as_str(), i, i + 4))
+                .any(|(i, _)| word_edges(attrs, i, i + 4))
         {
-            result.push((run, header.start(), Declaration::Unknown));
+            result.push((written, start, Declaration::Unknown));
         } else if rest.starts_with(';') {
-            result.push((run, header.start(), Declaration::File(path)));
+            result.push((written, start, Declaration::File(path)));
         } else if walk == Walk::Placed {
             // The pattern of an inline module's span takes no decomposed name, so a placed
             // walk takes the module's text from the group its brace opens.
             if let Some(body) = scan.braced(delimiter) {
-                result.push((
-                    run,
-                    header.start(),
-                    Declaration::Inline(&source[body], path),
-                ));
+                result.push((written, start, Declaration::Inline(&source[body], path)));
             }
         } else if let Some(r) = enclosing(delimiter) {
             result.push((
-                run,
-                header.start(),
+                written,
+                start,
                 Declaration::Inline(&source[at..r.end - 1], path),
             ));
         }
@@ -763,5 +826,121 @@ mod tests {
         let scan = Scan::new(source);
         assert_eq!(found(&scan, "local", Walk::Placed), 0);
         assert_eq!(found(&scan, "local", Walk::Roots), 1);
+    }
+
+    /// The pattern `header` stands for: its text with the start of any line in the place of
+    /// the text's start, which the pattern engine searches from every character.
+    fn from_any_line(header: &regex::Regex) -> regex::Regex {
+        let written = header.as_str().strip_prefix(r"\A");
+        let written = written.expect("a header pattern is written from its text's start");
+        crate::classes::compiled(&format!("(?m)^{written}"))
+    }
+
+    /// A search that stopped at the first line its pattern refuses would lose the header
+    /// behind a function, one that bounded itself by the first `mod` of the code, or took
+    /// the word inside an attribute for a header's, would lose the headers behind it, and
+    /// one that started a line where a search starts inside one would find a header ahead of
+    /// its start.
+    #[test]
+    fn the_search_of_a_header_gives_what_its_pattern_finds_from_any_line() {
+        use super::{HEADER, INLINE, LISTED_INLINE, header_at, headers, last_header_word};
+
+        let spans = |header: &regex::Regex, code: &str| {
+            headers(header, code)
+                .map(|span| (span.start, span.end))
+                .collect::<Vec<_>>()
+        };
+        let second = "fn f() {}\n  pub(crate) mod b {\nmod c;\n";
+        let third = "#[a(mod b)]\nfn f() {}\nmod c {";
+        assert_eq!(spans(&INLINE, "mod a {\n}\nfn mod_b() {}\n"), [(0, 7)]);
+        assert_eq!(spans(&INLINE, second), [(10, 30)]);
+        assert_eq!(spans(&HEADER, second), [(10, 27), (31, 35)]);
+        assert_eq!(spans(&INLINE, "#[cfg(test)]\nmod tests {\n"), [(0, 24)]);
+        assert!(spans(&INLINE, "x mod a {\n").is_empty());
+        assert_eq!(spans(&INLINE, third), [(22, 29)]);
+        assert!(spans(&INLINE, "mod r#a {\n").is_empty());
+        assert_eq!(spans(&LISTED_INLINE, "mod r#a {\n"), [(0, 9)]);
+        // A search from inside the second line starts at the third.
+        let from =
+            |at| header_at(&HEADER, second, at, last_header_word(second)).map(|found| found.0);
+        assert_eq!(
+            (from(0), from(10), from(11), from(31), from(32)),
+            (Some(10), Some(10), Some(31), Some(31), None)
+        );
+
+        let patterns =
+            [&*INLINE, &*LISTED_INLINE, &*HEADER].map(|header| (header, from_any_line(header)));
+        let compared = |code: &str| {
+            for (header, pattern) in &patterns {
+                let found: Vec<_> = pattern
+                    .find_iter(code)
+                    .map(|found| (found.start(), found.end()))
+                    .collect();
+                assert_eq!(spans(header, code), found, "{code:?}");
+            }
+            let pattern = &patterns[2].1;
+            let last = last_header_word(code);
+            for (at, _) in code.char_indices().chain([(code.len(), ' ')]) {
+                let found = header_at(&HEADER, code, at, last).map(|(line, found)| {
+                    let attributes = found.get(1).expect("the attributes are captured");
+                    (
+                        line..line + found.get_match().end(),
+                        line + attributes.start()..line + attributes.end(),
+                    )
+                });
+                let expected = pattern.captures_at(code, at).map(|found| {
+                    (
+                        found.get_match().range(),
+                        found.get(1).expect("the attributes are captured").range(),
+                    )
+                });
+                assert_eq!(found, expected, "{code:?} from {at}");
+            }
+        };
+        let pieces = [
+            "mod", "mod ", " ", "\n", "\t", "#[", "]", "pub", "(", ")", "crate", "a", "{", ";",
+            "r#", "\u{1c}", "é", "m", "p", "#", "\n#[x]", "\npub ", "\u{200e}",
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..3000 {
+            let mut text = String::new();
+            for _ in 0..14 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                text.push_str(pieces[(state >> 33) as usize % pieces.len()]);
+            }
+            compared(&text);
+        }
+    }
+
+    /// The headers of the crate's own control-text sources, as the code of each holds them.
+    #[test]
+    fn the_search_of_a_header_reads_the_crates_sources_as_its_pattern_does() {
+        use super::{HEADER, INLINE, LISTED_INLINE, headers};
+
+        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/control_text");
+        let mut read = 0;
+        for entry in std::fs::read_dir(&sources).expect("the sources list") {
+            let path = entry.expect("an entry reads").path();
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let masked = code(&std::fs::read_to_string(&path).expect("the source reads"));
+            for header in [&*INLINE, &*LISTED_INLINE, &*HEADER] {
+                let pattern = from_any_line(header);
+                let found: Vec<_> = pattern
+                    .find_iter(&masked)
+                    .map(|found| found.range())
+                    .collect();
+                assert_eq!(
+                    headers(header, &masked).collect::<Vec<_>>(),
+                    found,
+                    "{path:?}"
+                );
+                read += found.len();
+            }
+        }
+        assert!(read > 0, "the sources hold a module header");
     }
 }

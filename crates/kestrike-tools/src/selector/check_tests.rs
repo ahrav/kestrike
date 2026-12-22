@@ -7972,3 +7972,113 @@ fn a_catalog_that_cites_no_test_of_host_is_a_problem() {
         ["no test of host in failover_unit is cited by a record of the workspace job"]
     );
 }
+
+/// The pattern the names' scan stands for, searched by the pattern engine over every character.
+fn names_by_pattern(text: &str) -> Vec<&str> {
+    let pattern = format!(
+        r"(?:\A|[^\p{{L}}\p{{N}}_])(?:mod|fn){}+({}+)",
+        crate::classes::SPACE,
+        crate::classes::WORD
+    );
+    crate::classes::compiled(&pattern)
+        .captures_iter(text)
+        .map(|found| found.get(1).expect("the name is captured").as_str())
+        .collect()
+}
+
+/// A scan that passed no word inside the name before it would read `mod` behind `fn ` as a second
+/// header, and one that read ASCII word characters alone would cut a name at `é` and take the `fn`
+/// behind `²`.
+#[test]
+fn the_scan_of_declared_names_gives_what_the_pattern_captures() {
+    let written = [
+        ("fn mod x", vec!["mod"]),
+        ("fn a(){}\nmod b;", vec!["a", "b"]),
+        (
+            "xfn a fn\u{1c}\n b _fn c ²fn d éfn e (fn é²_ fn",
+            vec!["b", "é²_"],
+        ),
+        ("mod", vec![]),
+        ("modfn  mod fn", vec!["fn"]),
+        ("fn mod fn a", vec!["mod", "a"]),
+    ];
+    for (text, names) in written {
+        assert_eq!(super::declared_names(text), names, "{text:?}");
+        assert_eq!(names_by_pattern(text), names, "{text:?}");
+    }
+    let pieces = [
+        "mod", "fn", " ", "\n", "\u{1c}", "_", "x", "é", "²", "(", "m", "o", "d", "f", "n",
+        "\u{a0}",
+    ];
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    for _ in 0..4000 {
+        let mut text = String::new();
+        for _ in 0..12 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            text.push_str(pieces[(state >> 33) as usize % pieces.len()]);
+        }
+        assert_eq!(
+            super::declared_names(&text),
+            names_by_pattern(&text),
+            "{text:?}"
+        );
+    }
+    let sources = top().join("crates/kept-threads/src");
+    for entry in fs::read_dir(&sources).expect("the crate's sources list") {
+        let path = entry.expect("an entry reads").path();
+        if path.extension().is_some_and(|extension| extension == "rs") {
+            let text = fs::read_to_string(&path).expect("the source reads");
+            assert_eq!(
+                super::declared_names(&text),
+                names_by_pattern(&text),
+                "{path:?}"
+            );
+        }
+    }
+}
+
+/// A search that read a file of other bytes than UTF-8 as holding no name would pass a holder by.
+#[test]
+fn a_tracked_file_of_bytes_outside_utf8_is_searched_for_the_name() {
+    let scratch = Scratch::new("selector-measure-bytes");
+    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+    let mut held = vec![0xff, 0xfe];
+    held.extend_from_slice(name.as_bytes());
+    held.push(0x80);
+    fs::write(scratch.0.join("held.bin"), &held).expect("the file is written");
+    fs::write(scratch.0.join("other.bin"), [0xff, b'K', 0x80]).expect("the file is written");
+    fs::write(scratch.0.join("text.md"), format!("é {name}\n")).expect("the file is written");
+    fs::write(
+        scratch.0.join("plain.md"),
+        "KESTRIKE_MEASURE_ INSTALL_RUN\n",
+    )
+    .expect("the file is written");
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        for (variable, _) in std::env::vars_os() {
+            if variable.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(variable);
+            }
+        }
+        let status = command
+            .arg("-C")
+            .arg(&scratch.0)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git starts");
+        assert!(status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "--", "held.bin", "other.bin", "text.md", "plain.md"]);
+    let found = super::holders(&scratch.0, &name).expect("the holders read");
+    assert_eq!(
+        found.into_iter().collect::<Vec<_>>(),
+        ["held.bin", "text.md"]
+    );
+}

@@ -26,7 +26,7 @@ use super::inventory::check_catalog;
 use super::samples::text_list;
 use super::{Error, READ_BYTES, Registry, cited_tests};
 use crate::args::{Kind, Opt, Prefixes, Reader};
-use crate::classes::{SPACE, WORD, compiled};
+use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::json::{self, Value};
 use crate::python;
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, Tokens};
@@ -806,11 +806,45 @@ pub(super) fn entries<'a>(value: &'a Value, path: &[&str]) -> Vec<(&'a Text, &'a
     members(at(value, path)).unwrap_or_default()
 }
 
-static MOD_OR_FN: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"(?:\A|[^\p{{L}}\p{{N}}_])(?:mod|fn){SPACE}+({WORD}+)"
-    ))
-});
+/// The name behind each `mod` and each `fn` of `text`, in the text's order.
+///
+/// A word counts where it stands at the text's start or behind a character outside [`WORD`], begins at
+/// or behind the end of the name before it, and has one or more characters of [`SPACE`] and then one or
+/// more of [`WORD`] behind it; the name is that whole run of [`WORD`]. The pattern
+/// `(?:\A|[^WORD])(?:mod|fn)SPACE+(WORD+)` captures the same texts in the same order: a match of it
+/// holds one of the two words at its start or one character behind it, the two classes share no
+/// character, so a start admits one match, and a search takes the leftmost start at or behind the match
+/// before it. The scan visits the places that hold one of the words, where the pattern's search steps
+/// through every character of the text.
+fn declared_names(text: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut mods = text.match_indices("mod").peekable();
+    let mut fns = text.match_indices("fn").peekable();
+    let mut floor = 0;
+    loop {
+        let next = match (mods.peek(), fns.peek()) {
+            (Some(&(module, _)), Some(&(function, _))) if module < function => mods.next(),
+            (Some(_), None) => mods.next(),
+            _ => fns.next(),
+        };
+        let Some((at, word)) = next else {
+            return names;
+        };
+        let before = text[..at].chars().next_back();
+        let start = at - before.map_or(0, char::len_utf8);
+        if start < floor || before.is_some_and(is_word) {
+            continue;
+        }
+        let tail = &text[at + word.len()..];
+        let name = tail.trim_start_matches(|c| crate::text::is_space(u32::from(c)));
+        let end = name.find(|c| !is_word(c)).unwrap_or(name.len());
+        if name.len() == tail.len() || end == 0 {
+            continue;
+        }
+        names.push(&name[..end]);
+        floor = text.len() - name.len() + end;
+    }
+}
 
 fn names_of(top: &Path, krate: &str) -> Result<BTreeSet<String>, Error> {
     let root = top.join("crates").join(krate).join("src");
@@ -832,11 +866,7 @@ fn names_of(top: &Path, krate: &str) -> Result<BTreeSet<String>, Error> {
                     .map(|part| part.to_string_lossy().into_owned()),
             );
             let text = source(&path)?;
-            names.extend(
-                MOD_OR_FN
-                    .captures_iter(&text)
-                    .map(|found| found[1].to_owned()),
-            );
+            names.extend(declared_names(&text).into_iter().map(str::to_owned));
         }
     }
     Ok(names)
@@ -1007,6 +1037,9 @@ const MEASURE_CLEARING_TEXTS: [&str; 3] = [
 ];
 
 /// `holders` returns each tracked regular file under `top` whose bytes hold `name`.
+///
+/// A file of valid UTF-8 is searched for `name` as a string, which holds where the pattern of `name`'s
+/// escaped text matches the same bytes; the pattern reads every other file.
 fn holders(top: &Path, name: &str) -> Result<BTreeSet<String>, Error> {
     let finder = regex::bytes::Regex::new(&regex::escape(name))
         .map_err(|error| fault(format!("{name}: {error}")))?;
@@ -1015,7 +1048,11 @@ fn holders(top: &Path, name: &str) -> Result<BTreeSet<String>, Error> {
         let Some(bytes) = regular_bytes(&top.join(&path))? else {
             continue;
         };
-        if finder.is_match(&bytes) {
+        let held = match std::str::from_utf8(&bytes) {
+            Ok(text) => text.contains(name),
+            Err(_) => finder.is_match(&bytes),
+        };
+        if held {
             found.insert(path.to_string_lossy().into_owned());
         }
     }

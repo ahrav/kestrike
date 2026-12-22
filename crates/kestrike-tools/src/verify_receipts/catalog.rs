@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -221,6 +222,10 @@ fn names(value: &Value) -> Result<HashSet<Text>, Fault> {
     Ok(names)
 }
 
+/// The names a record of one job and module may cite, and the names the inventory or registry
+/// ignores for them.
+type Known = (HashSet<Text>, HashSet<Text>);
+
 fn text_of(value: Option<&Value>) -> Option<&Text> {
     match value {
         Some(Value::String(text)) => Some(text),
@@ -245,6 +250,8 @@ pub(super) struct Catalog<'a> {
     /// What [`rooting_and_harness`] answers for a crate, a target and a kind, read once.
     rooted: HashMap<(String, String, Kind), (Rooting, bool)>,
     cases: HashMap<(String, Origin, Builds), Result<Vec<String>, String>>,
+    /// The two sets [`Self::known_tests`] gives for a job and a module, built once.
+    known: HashMap<(Text, Option<Text>), Rc<Known>>,
     /// The package the `kani` checker's declaration names, read once.
     package: Option<Option<Text>>,
     /// The crate whose library the commands of the lanes `miri`, `sweep` and `qemu` run.
@@ -275,6 +282,7 @@ impl<'a> Catalog<'a> {
             tests: HashMap::new(),
             rooted: HashMap::new(),
             cases: HashMap::new(),
+            known: HashMap::new(),
             package: None,
             library: LIBRARY_CRATE,
             reader: Reader::new(top),
@@ -349,7 +357,9 @@ impl<'a> Catalog<'a> {
 
     /// `known_tests` returns two sets for `job` and `module`: the names a record may cite and the
     /// names the inventory or registry ignores. Miri lanes pair the selected tests with the `miri`
-    /// ignored set.
+    /// ignored set. The catalog builds the pair once for a job and a module and hands every
+    /// record of the two the same pair, since the inventory and the declarations stay unchanged
+    /// for the call; a pair that failed to build is built again.
     ///
     /// # Errors
     ///
@@ -359,7 +369,17 @@ impl<'a> Catalog<'a> {
         &mut self,
         job: &Text,
         module: Option<&Text>,
-    ) -> Result<(HashSet<Text>, HashSet<Text>), Fault> {
+    ) -> Result<Rc<Known>, Fault> {
+        let key = (job.clone(), module.cloned());
+        if let Some(known) = self.known.get(&key) {
+            return Ok(Rc::clone(known));
+        }
+        let known = Rc::new(self.listed_tests(job, module)?);
+        self.known.insert(key, Rc::clone(&known));
+        Ok(known)
+    }
+
+    fn listed_tests(&mut self, job: &Text, module: Option<&Text>) -> Result<Known, Fault> {
         let inventory = self.inventory;
         let none = HashSet::new;
         let word = job.to_str().unwrap_or_default();
@@ -1354,7 +1374,8 @@ impl Catalog<'_> {
                 refusals.push(refusal("nonexistent-test", named(), reason));
             }
         }
-        let (declared, ignored) = self.known_tests(job, module)?;
+        let known = self.known_tests(job, module)?;
+        let (declared, ignored) = &*known;
         let builds = self.builds_of(word, job_of(word).and_then(|job| job.arch));
         let controls = super::values::items(member(record, "controls")?, "controls")?;
         let cited = super::values::items(member(record, "tests")?, "tests")?
