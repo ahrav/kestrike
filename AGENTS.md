@@ -138,13 +138,20 @@ block device.
   of a lane-backed formal property without its target's bounds text, its
   record file, its check at a commit the head reaches and, among its record's
   tests, a `tlc` case that the Quint runner lists as expecting `ok` with no
-  mutation, no recipe and no step (the rule reads that declaration and no
+  mutation and no recipe, and with no step or with a step of which the
+  listing's member `stepped` states no scripted turn, the model's whole
+  `step`, the model's own `init`, unreduced inputs and a depth pinned at the
+  bound plus one (the rule reads that declaration and no
   run of the lane), or over a case of its record that the lane withholds
   from credit, that the Quint runner does not list or
   whose expected outcome is not the entry the lane pins for it, a
   row that reads `credited` over such a case of a `quint` record, a held
   property one of whose
-  compared items differs from that commit's, a ledger the base holds and the
+  compared items differs from that commit's, a held property that a case
+  under a step alone earns where a file of the Quint runner that states
+  that case's step, by the table the rule holds for the case's family, is
+  no file at that commit or in the working tree or differs between the
+  two, a ledger the base holds and the
   head lacks, and a line the base's list holds and the head's lacks. A
   commit the head reaches is one its history holds: a commit of the change's
   own branch is one, and stays one on `main` where the change lands as one
@@ -560,6 +567,12 @@ chaos campaign on the simulated Kestrike shows, read `docs/agents/chaos.md`.
 Before you link the hosted client into a service, or change a file under
 `crates/kestrike/src/native/hosted/` or `crates/kestrike/src/net/driver/`,
 read `docs/agents/hosted-client.md`.
+
+Before you link the C interface into a program, or change a file of
+`crates/kestrike-c/`, the boundary's root
+`crates/kestrike/src/native/hosted/boundary.rs` or a file under
+`crates/kestrike/src/native/hosted/boundary/`,
+read `docs/agents/c-interface.md`.
 
 ## Agent skills
 

@@ -413,8 +413,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindRequest, Binder, DeviceKind, DeviceRequest, EniRequest, Host, Imds, SysfsKernel,
-    VfioPosture, WcManifest, is_cache_volume, is_eni_id, is_serial, is_volume_id,
+    BindRequest, Binder, DeviceKind, DeviceRequest, EniRequest, Host, Imds, KEPT_ACT, KeptStaging,
+    SysfsKernel, VfioPosture, WcManifest, is_cache_volume, is_eni_id, is_serial, is_volume_id,
     prepare_state_dir,
 };
 
@@ -468,13 +468,16 @@ fn usage(message: &str) -> ExitCode {
 fn ended(
     result: Result<String, impl std::fmt::Display>,
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
+    shared: impl FnOnce() -> bool + Send + 'static,
 ) -> u8 {
-    use std::io::Write as _;
     let status = match result {
         Ok(_) => 0,
         Err(_) => 1,
     };
-    if kestrike::soak::limits_as_errors().is_err() {
+    if [libc::SIGXFSZ, libc::SIGTTOU]
+        .into_iter()
+        .any(|signal| ignored(signal).is_err())
+    {
         return status;
     }
     let mut lines: String = kept
@@ -484,41 +487,109 @@ fn ended(
     if let Err(error) = &result {
         lines.push_str(&format!("kestrike-bind: {error}\n"));
     }
-    bounded_stderr(lines);
-    if let Ok(verdict) = result {
-        let mut stdout = std::io::stdout().lock();
-        let _ = writeln!(stdout, "{verdict}").and_then(|()| stdout.flush());
+    let verdict = result.map_or_else(|_| String::new(), |verdict| format!("{verdict}\n"));
+    let both = !verdict.is_empty() && !lines.is_empty();
+    if both && bounded(shared) == Some(true) {
+        bounded(move || {
+            written(std::io::stdout(), &verdict);
+            written(std::io::stderr(), &lines);
+        });
+        return status;
+    }
+    if !lines.is_empty() {
+        bounded(move || written(std::io::stderr(), &lines));
+    }
+    if !verdict.is_empty() {
+        bounded(move || written(std::io::stdout(), &verdict));
     }
     status
 }
 
-/// How long [`ended`] waits for standard error to take its lines.
+fn ignored(signal: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition of `signal`
+    // alone.
+    match unsafe { libc::signal(signal, libc::SIG_IGN) } {
+        libc::SIG_ERR => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+fn one_pipe() -> bool {
+    use std::os::fd::AsFd as _;
+    use std::os::unix::fs::FileTypeExt as _;
+    let pipe = |stream: std::os::fd::BorrowedFd<'_>| {
+        let meta = std::fs::File::from(stream.try_clone_to_owned().ok()?)
+            .metadata()
+            .ok()?;
+        (meta.file_type().is_fifo()).then(|| (meta.dev(), meta.ino()))
+    };
+    let (output, errors) = (std::io::stdout(), std::io::stderr());
+    match (pipe(output.as_fd()), pipe(errors.as_fd())) {
+        (Some(output), Some(errors)) => output == errors,
+        _ => false,
+    }
+}
+
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// A helper thread writes `text` through a duplicate of descriptor 2, and `bounded_stderr` waits at most
-/// [`PATIENCE`] for the helper to signal that the write attempt has finished. After a timeout, the helper can finish
-/// writing after `bounded_stderr` returns. Writing through the duplicate descriptor leaves the standard-error lock
-/// available to other threads.
-fn bounded_stderr(text: String) {
-    use std::os::fd::AsFd as _;
-    if text.is_empty() {
-        return;
-    }
-    let Ok(sink) = std::io::stderr().as_fd().try_clone_to_owned() else {
-        return;
-    };
-    let (written, wait) = std::sync::mpsc::sync_channel(1);
-    let helper = std::thread::Builder::new().name("kestrike-bind-lines".to_owned());
+/// Owns the handle of each helper that outlasted [`PATIENCE`]; a later timeout joins the ones that have finished.
+static HELPERS: kept_threads::Kept<()> = kept_threads::Kept::new();
+
+fn bounded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, wait) = std::sync::mpsc::sync_channel(1);
+    let helper = std::thread::Builder::new().name("kestrike-bind-end".to_owned());
     #[expect(
         clippy::disallowed_methods,
-        reason = "kestrike-bind's entry point runs outside simulation, and the helper bounds its wait on standard error"
+        reason = "kestrike-bind's entry point runs outside simulation, and the helper bounds its wait on the stream"
     )]
-    let spawned = helper.spawn(move || {
-        let _ = std::io::Write::write_all(&mut std::fs::File::from(sink), text.as_bytes());
-        let _ = written.send(());
-    });
-    if spawned.is_ok() {
-        let _ = wait.recv_timeout(PATIENCE);
+    let helper = helper
+        .spawn(move || {
+            let _ = done.send(work());
+        })
+        .ok()?;
+    let value = wait.recv_timeout(PATIENCE);
+    match value {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            HELPERS.keep_and_join_finished(Some(helper), kept_threads::forget_payload);
+        }
+        _ => kept_threads::forget_payload(helper.join()),
+    }
+    value.ok()
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "kestrike-bind's entry point runs outside simulation, and the deadline bounds the helper's wait for room"
+)]
+fn written(stream: impl std::os::fd::AsFd, text: &str) {
+    use std::os::fd::AsRawFd as _;
+    let Ok(sink) = stream.as_fd().try_clone_to_owned() else {
+        return;
+    };
+    let mut sink = std::fs::File::from(sink);
+    let until = std::time::Instant::now() + PATIENCE;
+    let mut rest = text.as_bytes();
+    while !rest.is_empty() {
+        match std::io::Write::write(&mut sink, rest) {
+            Ok(0) => return,
+            Ok(taken) => rest = &rest[taken..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                let wait = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
+                let mut descriptor = libc::pollfd {
+                    fd: sink.as_raw_fd(),
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: `descriptor` is one initialized `pollfd` that names this file's open descriptor, and `poll`
+                // reads and writes that one entry.
+                if wait == 0 || unsafe { libc::poll(&raw mut descriptor, 1, wait) } == 0 {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
     }
 }
 
@@ -735,7 +806,16 @@ fn main() -> ExitCode {
             (bound.map(|mappings| format!("bound {mappings:?}")), kept)
         }
     };
-    ExitCode::from(ended(result, kept))
+    let report = located(&kept, &arguments.state_dir);
+    ExitCode::from(ended(result, report, one_pipe))
+}
+
+fn located<'a>(
+    kept: &'a [KeptStaging],
+    state_dir: &'a Path,
+) -> impl Iterator<Item = impl std::fmt::Display + 'a> {
+    kept.iter()
+        .map(move |kept| kept.located(state_dir, KEPT_ACT))
 }
 
 #[cfg(test)]
@@ -783,28 +863,48 @@ mod tests {
 
     const REPORT_CHILD: &str = "KESTRIKE_BIND_REPORT_CHILD";
     const KEPT: [&str; 2] = ["a kept entry", "another kept entry"];
+    const KEPT_LINES: &str =
+        "kestrike-bind: owner lock: a kept entry\nkestrike-bind: owner lock: another kept entry\n";
 
     /// Runs the test `id` of this executable as a child with `REPORT_CHILD` set to `scenario` and standard error on
     /// `stderr`, and returns the child's exit status and standard output within 60 seconds.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the case bounds its wait for a child process with host time"
-    )]
     fn child(
         id: &str,
         scenario: &str,
         stderr: impl Into<std::process::Stdio>,
     ) -> (std::process::ExitStatus, String) {
+        let piped = std::process::Stdio::piped();
+        let (status, _, mut child) = child_onto(id, scenario, piped, stderr);
+        let mut stdout = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
+        (status, stdout)
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the case bounds its wait for a child process with host time"
+    )]
+    fn child_onto(
+        id: &str,
+        scenario: &str,
+        stdout: impl Into<std::process::Stdio>,
+        stderr: impl Into<std::process::Stdio>,
+    ) -> (
+        std::process::ExitStatus,
+        std::time::Duration,
+        std::process::Child,
+    ) {
         use std::time::{Duration, Instant};
+        let started = Instant::now();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", id, "--test-threads=1", "--nocapture"])
             .env(REPORT_CHILD, scenario)
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
+            .stdout(stdout)
             .stderr(stderr)
             .spawn()
             .expect("premise: the test executable starts");
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = started + Duration::from_secs(60);
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
@@ -816,18 +916,134 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        let mut stdout = String::new();
-        std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
-        (status, stdout)
+        (status, started.elapsed(), child)
     }
 
-    /// The child exits with the status `ended` returns for a release that kept two entries.
+    /// The cases set their expected wait for a stalled stream or probe independently of `PATIENCE`.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+    const ROOM: std::time::Duration = std::time::Duration::from_millis(1500);
+
+    const HOLD: std::time::Duration = std::time::Duration::from_secs(5);
+
+    const OBSERVED: &str = "status 6: the probe ran another number of times than once for two texts; 7: the report \
+                            waited outside one wait for its stalled stream or probe; 8: the list held another \
+                            number of unfinished helpers than the scenario stalls; 9: the list gave another number \
+                            of handles to a join than the scenario stalls";
+
+    fn pipe() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+        use std::os::fd::{FromRawFd as _, OwnedFd};
+        let mut ends = [0; 2];
+        assert_eq!(
+            // SAFETY: `ends` holds room for the two descriptors `pipe2` writes.
+            unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        // SAFETY: `pipe2` succeeded, so each entry is a descriptor this case now owns.
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
+    }
+
+    fn full_pipe(waits: bool) -> (std::os::fd::OwnedFd, std::fs::File) {
+        use std::os::fd::AsRawFd as _;
+        let (reader, writer) = pipe();
+        let mut sink = std::fs::File::from(writer);
+        let fd = sink.as_raw_fd();
+        // SAFETY: `sink` keeps `fd` open through each `fcntl` call.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        // SAFETY: `sink` keeps `fd` open through each `fcntl` call.
+        let set = |flags: libc::c_int| unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+        assert_eq!(set(flags | libc::O_NONBLOCK), 0);
+        let block = [b'x'; 4096];
+        while std::io::Write::write(&mut sink, &block).is_ok() {}
+        if waits {
+            assert_eq!(set(flags), 0);
+        }
+        (reader, sink)
+    }
+
+    fn stalled(onto: &[libc::c_int]) -> std::os::fd::OwnedFd {
+        use std::os::fd::AsRawFd as _;
+        let (reader, sink) = full_pipe(true);
+        for &descriptor in onto {
+            // SAFETY: `sink` keeps its descriptor open through the `dup2` call.
+            let placed = unsafe { libc::dup2(sink.as_raw_fd(), descriptor) };
+            assert_eq!(
+                placed, descriptor,
+                "premise: the full pipe as a standard stream"
+            );
+        }
+        reader
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the case times the report and bounds its wait for a released helper with host time"
+    )]
     fn released_in_the_child() -> ! {
-        let result = match std::env::var(REPORT_CHILD).as_deref() {
-            Ok("failed") => Err("the release refused".to_owned()),
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        static PROBED: AtomicUsize = AtomicUsize::new(0);
+        let scenario = std::env::var(REPORT_CHILD).unwrap_or_default();
+        let result = match scenario.as_str() {
+            "failed" => Err("the release refused".to_owned()),
             _ => Ok("released".to_owned()),
         };
-        std::process::exit(i32::from(ended(result, KEPT)))
+        let kept: &[&str] = match scenario.as_str() {
+            "bare" => &[],
+            _ => &KEPT,
+        };
+        let both = result.is_ok() && !kept.is_empty();
+        let reader = match scenario.as_str() {
+            "stalled output" | "kept helper" => Some(stalled(&[1])),
+            "one stalled pipe" => Some(stalled(&[1, 2])),
+            _ => None,
+        };
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        if scenario == "one full pipe" {
+            // SAFETY: Descriptor 2 stays open through the `dup2` call.
+            let placed = unsafe { libc::dup2(2, 1) };
+            assert_eq!(
+                placed, 1,
+                "premise: standard error's pipe as standard output"
+            );
+        }
+        let holds = scenario == "held probe";
+        let probe = move || {
+            PROBED.fetch_add(1, Ordering::SeqCst);
+            match holds {
+                true => held.recv_timeout(HOLD).is_err(),
+                false => one_pipe(),
+            }
+        };
+        let stalls = usize::from(reader.is_some() || holds || scenario == "stalled");
+        let began = Instant::now();
+        let status = ended(result, kept, probe);
+        let waited = began.elapsed();
+        if PROBED.load(Ordering::SeqCst) != usize::from(both) {
+            std::process::exit(6)
+        }
+        if stalls == 1 && !(WAIT <= waited && waited < WAIT + ROOM) {
+            std::process::exit(7)
+        }
+        if HELPERS.unfinished() != stalls {
+            std::process::exit(8)
+        }
+        if matches!(scenario.as_str(), "kept helper" | "held probe") {
+            drop((release, reader));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while HELPERS.unfinished() != 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mut joined = 0;
+            HELPERS.join_finished(|outcome| {
+                joined += 1;
+                kept_threads::forget_payload(outcome);
+            });
+            if joined != stalls {
+                std::process::exit(9)
+            }
+        }
+        std::process::exit(i32::from(status))
     }
 
     #[test]
@@ -854,7 +1070,7 @@ mod tests {
             seen.push((status.code(), stdout.contains("released\n"), lines));
         }
         std::fs::remove_dir_all(&dir).unwrap();
-        let kept = "kestrike-bind: owner lock: a kept entry\nkestrike-bind: owner lock: another kept entry\n";
+        let kept = KEPT_LINES;
         assert_eq!(
             seen,
             [
@@ -867,6 +1083,55 @@ mod tests {
             ],
             "(the status, the verdict, standard error's lines)"
         );
+    }
+
+    #[test]
+    fn a_kept_staging_entry_s_line_names_its_directory_and_the_runbook_step() {
+        if let Some(dir) = std::env::var_os(REPORT_CHILD) {
+            let binder = Binder {
+                host: Host::system(),
+                kernel: SysfsKernel,
+                state_dir: PathBuf::from(&dir),
+            };
+            let (released, kept) = binder.release_kept(&[]);
+            let result = released.map(|()| "released".to_owned());
+            std::process::exit(i32::from(ended(
+                result,
+                located(&kept, Path::new(&dir)),
+                one_pipe,
+            )))
+        }
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("kestrike-bind-kept-{}", std::process::id()));
+        let state = dir.join("state");
+        for made in [&dir, &state] {
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(made)
+                .expect("premise: a fresh directory of this case");
+        }
+        std::fs::write(state.join("mappings.tmp"), b"format=4\ninstance=cut").unwrap();
+        let path = dir.join("stderr");
+        let sink = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let id = "tests::a_kept_staging_entry_s_line_names_its_directory_and_the_runbook_step";
+        let (status, stdout) = child(id, state.to_str().unwrap(), sink);
+        let lines = std::fs::read_to_string(&path).unwrap();
+        let staged = std::fs::read(state.join("mappings.tmp"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let kept = format!(
+            "kestrike-bind: owner lock: kept the staging entry \"mappings.tmp\" in {}: bytes its record's \
+             proof refuses; see RB-bind-volume step 3\n",
+            state.display()
+        );
+        assert_eq!(status.code(), Some(1), "{status}: {stdout}{lines}");
+        assert_eq!(
+            lines.lines().next().map(|line| format!("{line}\n")),
+            Some(kept)
+        );
+        assert_eq!(staged.ok().as_deref(), Some(&b"format=4\ninstance=cut"[..]));
     }
 
     /// Writes to `/dev/full` fail with `ENOSPC`, so `ended` meets a failed standard-error write in the child.
@@ -895,9 +1160,9 @@ mod tests {
     fn a_kept_line_past_the_file_size_limit_leaves_the_verdict_and_the_exit_status() {
         const LIMIT: u64 = 4096;
         if std::env::var_os(REPORT_CHILD).is_some() {
-            let limit = libc::rlimit {
-                rlim_cur: LIMIT,
-                rlim_max: libc::RLIM_INFINITY,
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
             };
             let signal = {
                 // SAFETY: `sigemptyset` initializes the zeroed set before `sigaddset` reads it.
@@ -912,13 +1177,17 @@ mod tests {
             // SAFETY: `limit` is an initialized `rlimit` and `signal` an initialized set; each call changes the
             // calling process's or thread's own state.
             let ready = unsafe {
-                libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0
+                let inherited = libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0;
+                limit.rlim_cur = LIMIT.min(limit.rlim_max);
+                inherited
+                    && libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0
                     && libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
                     && libc::pthread_sigmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0
             };
             assert!(
                 ready,
-                "premise: the child lowers its limit and leaves SIGXFSZ at its default"
+                "premise: the child lowers its soft limit under the hard limit it inherited and leaves SIGXFSZ at \
+                 its default"
             );
             released_in_the_child();
         }
@@ -946,35 +1215,357 @@ mod tests {
     /// Keeping `reader` open and idle makes a blocking write to the full pipe wait for space.
     #[test]
     fn a_stalled_standard_error_leaves_the_verdict_and_the_exit_status_within_the_patience() {
-        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
         if std::env::var_os(REPORT_CHILD).is_some() {
             released_in_the_child();
         }
-        let mut ends = [0; 2];
-        // SAFETY: `ends` holds room for the two descriptors `pipe2` writes.
-        assert_eq!(
-            unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
-            0
-        );
-        // SAFETY: `pipe2` succeeded, so each entry is a descriptor this case now owns.
-        let (reader, writer) =
-            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
-        let mut sink = std::fs::File::from(writer);
-        let fd = sink.as_raw_fd();
-        // SAFETY: `sink` keeps `fd` open through each `fcntl` call.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        let set = |flags: libc::c_int| {
-            // SAFETY: `sink` keeps `fd` open through each `fcntl` call.
-            unsafe { libc::fcntl(fd, libc::F_SETFL, flags) }
-        };
-        assert_eq!(set(flags | libc::O_NONBLOCK), 0);
-        let block = [b'x'; 4096];
-        while std::io::Write::write(&mut sink, &block).is_ok() {}
-        assert_eq!(set(flags), 0);
+        let (reader, sink) = full_pipe(true);
         let id = "tests::a_stalled_standard_error_leaves_the_verdict_and_the_exit_status_within_the_patience";
-        let (status, stdout) = child(id, "stalled", sink);
+        let piped = std::process::Stdio::piped();
+        let (status, elapsed, mut child) = child_onto(id, "stalled", piped, sink);
         drop(reader);
-        assert_eq!(status.code(), Some(0), "{status}: {stdout}");
+        let mut stdout = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}: {stdout}");
+        assert!(stdout.contains("released\n"), "{stdout}");
+        assert!(
+            WAIT <= elapsed,
+            "the child ran {elapsed:?}, under the one wait its stalled stream costs"
+        );
+    }
+
+    #[test]
+    fn a_stalled_standard_output_leaves_the_kept_lines_and_the_exit_status_within_the_patience() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            released_in_the_child();
+        }
+        let (reader, writer) = pipe();
+        let id = "tests::a_stalled_standard_output_leaves_the_kept_lines_and_the_exit_status_within_the_patience";
+        let null = std::process::Stdio::null();
+        let (status, elapsed, _) = child_onto(id, "stalled output", null, writer);
+        let mut lines = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut lines).unwrap();
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}: {lines}");
+        assert_eq!(lines, KEPT_LINES);
+        assert!(
+            WAIT <= elapsed,
+            "the child ran {elapsed:?}, under the one wait its stalled stream costs"
+        );
+    }
+
+    #[test]
+    fn a_helper_that_outlasts_the_patience_leaves_its_handle_in_the_list_for_a_later_join() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            released_in_the_child();
+        }
+        let id = "tests::a_helper_that_outlasts_the_patience_leaves_its_handle_in_the_list_for_a_later_join";
+        let null = std::process::Stdio::null;
+        let (status, _, _) = child_onto(id, "kept helper", null(), null());
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}");
+    }
+
+    #[test]
+    fn one_stalled_pipe_for_both_streams_costs_one_wait_and_one_helper() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            released_in_the_child();
+        }
+        let id = "tests::one_stalled_pipe_for_both_streams_costs_one_wait_and_one_helper";
+        let null = std::process::Stdio::null;
+        let (status, _, _) = child_onto(id, "one stalled pipe", null(), null());
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}");
+    }
+
+    #[test]
+    fn a_report_of_one_text_runs_no_probe_and_a_report_of_two_texts_runs_one() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            released_in_the_child();
+        }
+        let id = "tests::a_report_of_one_text_runs_no_probe_and_a_report_of_two_texts_runs_one";
+        let seen = ["failed", "bare", "released"]
+            .map(|scenario| child(id, scenario, std::process::Stdio::null()).0.code());
+        assert_eq!(seen, [Some(1), Some(0), Some(0)], "{OBSERVED}");
+    }
+
+    fn one_file(id: &str, scenario: &str) -> (std::process::ExitStatus, String) {
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let name = scenario.replace(' ', "-");
+        let dir = base.join(format!("kestrike-bind-{name}-{}", std::process::id()));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .expect("premise: a fresh directory of this case");
+        let path = dir.join("both");
+        let both = std::fs::OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let second = both.try_clone().unwrap();
+        let (status, _, _) = child_onto(id, scenario, both, second);
+        let seen = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        (status, seen)
+    }
+
+    #[test]
+    fn one_file_for_both_streams_takes_the_kept_lines_ahead_of_the_verdict() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            released_in_the_child();
+        }
+        let id = "tests::one_file_for_both_streams_takes_the_kept_lines_ahead_of_the_verdict";
+        let (status, seen) = one_file(id, "one file");
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}: {seen}");
+        assert!(
+            seen.ends_with(&format!("{KEPT_LINES}released\n")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_probe_that_outlasts_the_patience_leaves_both_texts_once_in_the_lines_first_order() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            released_in_the_child();
+        }
+        let id = "tests::a_probe_that_outlasts_the_patience_leaves_both_texts_once_in_the_lines_first_order";
+        let (status, seen) = one_file(id, "held probe");
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}: {seen}");
+        assert!(
+            seen.ends_with(&format!("{KEPT_LINES}released\n")),
+            "{seen:?}"
+        );
+        assert_eq!(seen.matches("released\n").count(), 1, "{seen:?}");
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the case drains the pipe from a thread of its own, half a second of host time behind the child's start"
+    )]
+    fn one_full_pipe_that_refuses_a_waiting_write_takes_both_texts_once_it_drains() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            released_in_the_child();
+        }
+        let (reader, sink) = full_pipe(false);
+        let (started, output) = pipe();
+        let drained = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let begun = std::io::Read::read_to_end(&mut std::fs::File::from(started), &mut bytes);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            bytes.clear();
+            let emptied = std::io::Read::read_to_end(&mut std::fs::File::from(reader), &mut bytes);
+            begun.and(emptied).map(|_| bytes)
+        });
+        let id =
+            "tests::one_full_pipe_that_refuses_a_waiting_write_takes_both_texts_once_it_drains";
+        let (status, _, _) = child_onto(id, "one full pipe", output, sink);
+        let bytes = drained.join().unwrap().unwrap();
+        let seen = String::from_utf8(bytes).unwrap();
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}");
+        assert!(
+            seen.starts_with('x'),
+            "premise: the pipe was full: {seen:?}"
+        );
+        assert_eq!(
+            seen.trim_start_matches('x'),
+            format!("released\n{KEPT_LINES}")
+        );
+    }
+
+    #[test]
+    fn one_pipe_for_both_streams_takes_the_verdict_ahead_of_the_kept_lines() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            released_in_the_child();
+        }
+        let (reader, writer) = pipe();
+        let second = writer.try_clone().unwrap();
+        let id = "tests::one_pipe_for_both_streams_takes_the_verdict_ahead_of_the_kept_lines";
+        let (status, _, child) = child_onto(id, "one pipe", writer, second);
+        drop(child);
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut seen).unwrap();
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}: {seen}");
+        let kept = KEPT_LINES;
+        let places = (seen.find("released\n"), seen.find(kept));
+        assert!(
+            matches!(places, (Some(verdict), Some(lines)) if verdict < lines),
+            "(the verdict's place, the kept lines' place) = {places:?} in {seen:?}"
+        );
+    }
+
+    const TERMINAL: &str = "tests::a_kept_line_onto_a_terminal_from_a_background_group_leaves_the_verdict_and_the_exit_status";
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Reaped {
+        Ended,
+        Lost,
+        Wait,
+        Killed(i32),
+    }
+
+    fn reaped(waited: libc::pid_t, writer: libc::pid_t, stopped: bool, overdue: bool) -> Reaped {
+        match waited {
+            failed if failed < 0 => Reaped::Lost,
+            ended if ended == writer && !stopped => Reaped::Ended,
+            held if held == writer => Reaped::Killed(3),
+            _ if overdue => Reaped::Killed(5),
+            _ => Reaped::Wait,
+        }
+    }
+
+    #[test]
+    fn the_terminal_case_s_supervisor_signals_its_writer_only_behind_a_wait_that_left_it_unreaped()
+    {
+        let writer = 7;
+        let seen = [
+            (-1, false, false),
+            (-1, false, true),
+            (writer, false, false),
+            (writer, true, false),
+            (0, false, false),
+            (0, false, true),
+        ]
+        .map(|(waited, stopped, overdue)| reaped(waited, writer, stopped, overdue));
+        assert_eq!(
+            seen,
+            [
+                Reaped::Lost,
+                Reaped::Lost,
+                Reaped::Ended,
+                Reaped::Killed(3),
+                Reaped::Wait,
+                Reaped::Killed(5),
+            ],
+            "a failed wait, a failed wait past the deadline, an exit, a stop, a running writer, and one past \
+             the deadline"
+        );
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the case bounds its waits for the writer and for the terminal's bytes with host time"
+    )]
+    fn released_from_a_background_group_of_a_terminal() -> ! {
+        use std::os::fd::{FromRawFd as _, OwnedFd};
+        use std::os::unix::process::CommandExt as _;
+        use std::time::{Duration, Instant};
+        let mut name = [0 as libc::c_char; 64];
+        // SAFETY: `ptsname_r` requires `name` to be writable for the supplied length. On success, `name` contains a
+        // NUL-terminated path. `modes` is a writable `termios`.
+        let (master, terminal) = unsafe {
+            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            let ready = libc::setsid() != -1
+                && master >= 0
+                && libc::grantpt(master) == 0
+                && libc::unlockpt(master) == 0
+                && libc::ptsname_r(master, name.as_mut_ptr(), name.len()) == 0
+                && libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK) == 0;
+            assert!(ready, "premise: a session of its own and a pseudoterminal");
+            let terminal = libc::open(name.as_ptr(), libc::O_RDWR);
+            let mut modes = std::mem::zeroed::<libc::termios>();
+            let stops = terminal >= 0 && libc::tcgetattr(terminal, &mut modes) == 0 && {
+                modes.c_lflag |= libc::TOSTOP;
+                libc::tcsetattr(terminal, libc::TCSANOW, &modes) == 0
+            };
+            assert!(
+                stops && libc::tcgetpgrp(terminal) == libc::getpgrp(),
+                "premise: the pseudoterminal is the session's controlling terminal and stops background writers"
+            );
+            (master, terminal)
+        };
+        // SAFETY: `posix_openpt` and `open` succeeded, so each is a descriptor this case now owns.
+        let (master, terminal) =
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(terminal)) };
+        let mut master = std::fs::File::from(master);
+        let onto = terminal
+            .try_clone()
+            .expect("premise: a second descriptor of the terminal");
+        let writer = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TERMINAL, "--test-threads=1", "--nocapture"])
+            .env(REPORT_CHILD, "terminal writer")
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .stderr(onto)
+            .spawn()
+            .expect("premise: the test executable starts");
+        let writer = libc::pid_t::try_from(writer.id()).expect("premise: a process ID in range");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let state = loop {
+            let mut state = 0;
+            // SAFETY: `state` is a writable `c_int` that outlives the call.
+            let waited =
+                unsafe { libc::waitpid(writer, &mut state, libc::WUNTRACED | libc::WNOHANG) };
+            let stopped = waited == writer && libc::WIFSTOPPED(state);
+            let status = match reaped(waited, writer, stopped, Instant::now() >= deadline) {
+                Reaped::Ended => break state,
+                Reaped::Lost => std::process::exit(5),
+                Reaped::Wait => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                Reaped::Killed(status) => status,
+            };
+            // SAFETY: `writer` holds the spawned child's PID, and `state` is a writable `c_int` that outlives the
+            // call.
+            unsafe {
+                libc::kill(writer, libc::SIGKILL);
+                libc::waitpid(writer, &mut state, 0);
+            }
+            std::process::exit(status)
+        };
+        if !libc::WIFEXITED(state) {
+            std::process::exit(5)
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        let shown = loop {
+            let mut part = [0; 4096];
+            if let Ok(taken) = std::io::Read::read(&mut master, &mut part) {
+                seen.extend_from_slice(&part[..taken]);
+            }
+            if String::from_utf8_lossy(&seen).replace("\r\n", "\n") == KEPT_LINES {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        drop(terminal);
+        if libc::WEXITSTATUS(state) == 0 && !shown {
+            std::process::exit(10)
+        }
+        std::process::exit(libc::WEXITSTATUS(state))
+    }
+
+    fn released_with_the_terminal_s_stop_armed() -> ! {
+        // SAFETY: `sigemptyset` initializes the signal set before `sigaddset` reads it.
+        let armed = unsafe {
+            let mut set = std::mem::zeroed::<libc::sigset_t>();
+            libc::sigemptyset(&mut set) == 0
+                && libc::sigaddset(&mut set, libc::SIGTTOU) == 0
+                && libc::signal(libc::SIGTTOU, libc::SIG_DFL) != libc::SIG_ERR
+                && libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) == 0
+        };
+        if !armed {
+            std::process::exit(4)
+        }
+        released_in_the_child()
+    }
+
+    #[test]
+    fn a_kept_line_onto_a_terminal_from_a_background_group_leaves_the_verdict_and_the_exit_status()
+    {
+        match std::env::var(REPORT_CHILD).as_deref() {
+            Ok("terminal writer") => released_with_the_terminal_s_stop_armed(),
+            Ok(_) => released_from_a_background_group_of_a_terminal(),
+            Err(_) => {}
+        }
+        let (status, stdout) = child(TERMINAL, "terminal", std::process::Stdio::null());
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "status 3 is a writer that SIGTTOU stopped, 4 one that could not arm the stop, 5 one that a signal \
+             ended or that ran past its bound, 10 a terminal that shows other bytes than the kept lines; \
+             {OBSERVED}: {status}: {stdout}"
+        );
         assert!(stdout.contains("released\n"), "{stdout}");
     }
 }
