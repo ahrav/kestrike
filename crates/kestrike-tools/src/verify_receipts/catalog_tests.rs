@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Component, Path};
 
 use super::catalog::{Builds, Catalog, workflow_jobs};
+use super::checker::QUINT_DECLARATION;
 use super::fault::Fault;
 use super::lane::Mode;
 use super::placement::{Place, Resolved};
@@ -803,17 +804,23 @@ fn a_listing_that_fails_is_a_crash_for_a_test_id_that_holds_a_lone_surrogate() {
     }
 }
 
-/// The catalog's lookup of the Quint declaration takes the parse its command lends and reads
-/// no file of its own. The lent parse is taken first here and the file then replaced by another
-/// valid text: a lookup that read the path itself, behind the lent parse or in its place, would
-/// return the second text. A declaration that repeats a member inside `blocked`, which the
-/// lookup of the names does not read, is the lent parse's crash at the lookup itself, with no
-/// check of the mapping behind it: a lookup that fell back to a read that keeps the last value
-/// would pass the file for `credit` and `row`, whose admission ends with the catalog's.
+/// The catalog's lookup of the Quint declaration returns the parse its command lends. The lent
+/// parse is taken first here and the file then replaced by another valid text: a lookup that
+/// returned a read of its own would return the second text. The file is then removed, and a
+/// new catalog over the same lent parse still returns it: a lookup that read the path ahead of
+/// the lent parse and handed that read's fault on would end in the crash of an absent file.
+/// A declaration that repeats a member inside `blocked`, which the lookup of the names does not
+/// read, is the lent parse's crash at the lookup itself and in the catalog's judgment of a
+/// Quint record that cites a declared test, with no check of the mapping behind either. `credit`
+/// and `row` judge the catalog through that lookup and run no check of the mapping, so a
+/// lookup that fell back to a read that keeps the last value would pass the file for them. The
+/// refusal is kept as a parse is: once a valid text stands at the path, both calls of the same
+/// lent declaration still give the crash, where a reader that kept a parse and an absent open
+/// but read a refused file again would take the repaired text.
 #[test]
 fn the_quint_lookup_takes_the_parse_its_command_lends_and_its_refusal_of_a_repeated_member() {
     let top = Scratch::new("catalog-quint-lent");
-    let file = top.0.join("verification/quint/expected.json");
+    let file = top.0.join(QUINT_DECLARATION);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     let quint = listing(&top, "[]");
     let inventory = json::parse(INVENTORY).unwrap();
@@ -824,13 +831,29 @@ fn the_quint_lookup_takes_the_parse_its_command_lends_and_its_refusal_of_a_repea
     fs::write(&file, r#"{"tests": ["second"], "blocked": {}}"#).unwrap();
     let mut judge = Catalog::new(&top.0, &quint, &lent, &inventory, &[], &[]);
     assert_eq!(judge.checker_declaration("quint"), Ok(&first));
+    fs::remove_file(&file).unwrap();
+    let mut judge = Catalog::new(&top.0, &quint, &lent, &inventory, &[], &[]);
+    assert_eq!(judge.checker_declaration("quint"), Ok(&first));
     let repeating = r#"{"tests": ["t"], "blocked": {"t": "one", "t": "two"}}"#;
     fs::write(&file, repeating).unwrap();
     let lent = QuintDeclaration::new(&top.0);
+    let crash = format!("Crash: unreadable {}: repeated member t", file.display());
     let mut judge = Catalog::new(&top.0, &quint, &lent, &inventory, &[], &[]);
     let fault = judge.checker_declaration("quint").unwrap_err();
-    let crash = format!("Crash: unreadable {}: repeated member t", file.display());
     assert_eq!(fault.to_string(), crash);
+    let control = r#"[{"test": "t", "violation": "v"}]"#;
+    let cited = format!(
+        r#"{{"baseline": "b1", "records": [{}]}}"#,
+        record("q", "quint", r#"["t"]"#, control, "r")
+    );
+    let jobs = workflow_jobs(WORKFLOW).unwrap();
+    let mut judge = Catalog::new(&top.0, &quint, &lent, &inventory, &[], &[]);
+    let judged = judge.refusals(&json::parse(&cited).unwrap(), &jobs);
+    let fault = judged.err().expect("the record's judgment asks the lookup");
+    assert_eq!(fault.to_string(), crash);
+    fs::write(&file, r#"{"tests": ["t"], "blocked": {}}"#).unwrap();
+    assert_eq!(lent.standing().unwrap_err().to_string(), crash);
+    assert_eq!(lent.value().unwrap_err().to_string(), crash);
 }
 
 #[test]

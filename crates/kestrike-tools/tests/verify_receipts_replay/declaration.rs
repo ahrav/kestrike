@@ -1,6 +1,8 @@
-//! The admission's read of the Quint declaration, at the command line: it judges one parse of
-//! the file, and it reads the file through no link. Each case builds the pointer cases'
-//! fixture, whose catalog holds one Quint record, and runs the built tool's `admit` on it.
+//! The admission's read of the Quint declaration, at the command line: the catalog's lookup of
+//! the names a Quint record may cite and the check of the declaration's `blocked` mapping judge
+//! one parse of the file, and that read goes through no link. Each case builds the pointer
+//! cases' fixture, whose catalog holds one Quint record, and runs the built tool's `admit` on
+//! it.
 //!
 //! The cases of the one parse put the case's text in the declaration's place, commit the
 //! fixture as a repository's one commit under the name `origin/main` and run
@@ -8,7 +10,9 @@
 //! that record may cite reads the declaration ahead of the admission's first question to Git,
 //! which asks for the base, and the check of the declaration's `blocked` mapping stands behind
 //! that question. A stand-in for Git, first on the tool's search path, therefore changes the
-//! file between those two uses at its first call, and hands every question on to Git.
+//! file between those two uses at its first call, and hands every question on to Git. The
+//! pointer rule reads the same file on its own where a ledger's entry asks it to; the fixture's
+//! ledgers hold no such entry, so no case here runs that read.
 //!
 //! The cases of the link policy put a link, a file, a FIFO or nothing where the declaration or
 //! its directory stands and run `admit` with no base, which asks Git nothing.
@@ -23,13 +27,14 @@ use rustix::fs::{CWD, Mode, mkfifoat};
 use super::json::{self, Value};
 use super::pointer::{self, EXPECTED, WORKFLOW};
 use super::runner::{Seam, committed};
-use super::{CRASH, CommandLine};
+use super::{CRASH, CommandLine, NOTICE};
 
 /// A case that the fixture's Quint record cites and the checkout's declaration lists.
 const CITED: &str = "binder-reach-guarded-unlink";
 
-/// The lane's fault for a `blocked` mapping that holds an empty gate.
-const EMPTY_GATE: &str = "the blocked mapping names an undeclared case or empty gate";
+/// The lane's fault for a `blocked` mapping that holds an empty gate or names a case the
+/// declaration does not list.
+pub(super) const EMPTY_GATE: &str = "the blocked mapping names an undeclared case or empty gate";
 
 const CATALOG: &str = "verification/obligations.json";
 
@@ -44,7 +49,7 @@ const SAVED: [&str; 5] = [
 ];
 
 /// How a run ends in the crash of a declaration that cannot be read, with the checkout's top
-/// written as [`crashes`] writes it.
+/// written as [`said`] writes it.
 const UNREADABLE: &str =
     "verify-receipts: crash: unreadable <top>/verification/quint/expected.json: ";
 
@@ -56,9 +61,10 @@ enum Between<'a> {
     Removed,
 }
 
-/// `declaration` is the checkout's Quint declaration on one line, with each value of `members`
-/// in the place of the member of its name.
-fn declaration(members: &[(&str, &str)]) -> String {
+/// `declaration` is the checkout's own Quint declaration, which the pointer cases' fixture
+/// plants unchanged, on one line, with each value of `members` in the place of the member of
+/// its name.
+pub(super) fn declaration(members: &[(&str, &str)]) -> String {
     let text = fs::read_to_string(Path::new(pointer::REAL).join(EXPECTED));
     let text = text.expect("the checkout holds its Quint declaration");
     let Ok(Value::Object(mut declared)) = json::parse(&text) else {
@@ -99,8 +105,8 @@ fn checkout(scratch: &Path, listed: bool) -> PathBuf {
 }
 
 /// `admitted` runs the admission over the fixture of [`checkout`] with `first` as its Quint
-/// declaration, and returns the run's exit
-/// status with the crash lines of its standard error. With a change `between`, Git's stand-in
+/// declaration, and returns the run's exit status with the lines of its standard error that
+/// [`said`] keeps. With a change `between`, Git's stand-in
 /// makes it at its first call, and the declaration's path is held to the change behind the
 /// run, so a run that asked Git nothing fails the case.
 fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec<String>) {
@@ -141,19 +147,22 @@ fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec
         Some(Between::Removed) => assert_eq!(stands, None, "the file was removed"),
         None => assert_eq!(stands.as_deref(), Some(first), "the file stands"),
     }
-    (code, crashes(&top, stderr))
+    (code, said(&top, stderr))
 }
 
-/// `crashes` is the crash lines of a run's standard error, with the checkout's top written
-/// `<top>`.
-fn crashes(top: &Path, stderr: Vec<u8>) -> Vec<String> {
+/// `said` is the lines of a run's standard error that are a crash or the `saved-join-only`
+/// notice, with the checkout's top written `<top>`.
+fn said(top: &Path, stderr: Vec<u8>) -> Vec<String> {
     let stderr = String::from_utf8(stderr).expect("the notices are UTF-8");
     let shown = stderr.replace(&top.display().to_string(), "<top>");
-    let crashes = shown.lines().filter(|line| line.starts_with(CRASH));
-    crashes.map(str::to_owned).collect()
+    let said = shown
+        .lines()
+        .filter(|line| line.starts_with(CRASH) || line.starts_with(NOTICE));
+    said.map(str::to_owned).collect()
 }
 
-/// One admission judges one version of the declaration. The second version, put in the
+/// The catalog's lookup and the check of the `blocked` mapping judge one version of the
+/// declaration. The second version, put in the
 /// first's place between the lookup and the check, holds a valid empty mapping and lists no
 /// case: an admission that read the file once for each use would pass the lookup on the first
 /// version and the check on the second, and end at exit 0. The run ends in the first
@@ -170,9 +179,12 @@ fn the_admission_judges_one_version_of_a_declaration_that_is_replaced_behind_its
 /// the one the check passes. The first version here holds a valid empty mapping, and the
 /// second, put in its place between the lookup and the check, the empty gate: an admission
 /// that held the mapping it had read to the lane's validation and then opened the path again,
-/// as for the records that no gate withholds, would end in the second version's fault. The run
-/// ends at exit 0 with no crash, whether or not the upload lists the directory of the shard
-/// runs.
+/// as for the records that no gate withholds, would end in the second version's fault, and one
+/// that chose those records from a second read without that validation would find the
+/// fixture's record withheld and print no notice. The run ends at exit 0 with no crash under
+/// either upload: with no line where the upload lists the directory of the shard runs, and with
+/// the `saved-join-only` notice of the one record, which the first version does not withhold,
+/// where it does not.
 #[test]
 fn the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_behind_its_lookup()
 {
@@ -180,7 +192,7 @@ fn the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_
     let replaced = |listed| admitted(&first, listed, Some(Between::Replaced(&refused())));
     assert_eq!(
         [true, false].map(replaced),
-        [(0, Vec::new()), (0, Vec::new())]
+        [(0, Vec::new()), (0, vec![super::noticed()])]
     );
 }
 
@@ -265,8 +277,8 @@ fn unrecorded(top: &Path) {
 
 /// `placed` runs `admit` over the fixture of [`checkout`] with `place` where its declaration
 /// stood, with the fixture's one Quint record in its catalog where `record` holds and over the
-/// checkout of [`unrecorded`] otherwise. It returns the run's exit status with the crash lines
-/// of its standard error, as [`crashes`] gives them. The declaration that a link leads to is
+/// checkout of [`unrecorded`] otherwise. It returns the run's exit status with the lines of its
+/// standard error that [`said`] keeps. The declaration that a link leads to is
 /// the fixture's own, which the admission passes.
 fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
     let (scratch, _removed) = CommandLine.scratch();
@@ -297,7 +309,7 @@ fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
     made.expect("the declaration's place is made");
     let environ = [("PATH".into(), "/usr/bin:/bin".into())];
     let (code, _, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
-    (code, crashes(&top, stderr))
+    (code, said(&top, stderr))
 }
 
 /// `unreadable` holds for a run that ended at exit 2 in the one crash of a declaration that

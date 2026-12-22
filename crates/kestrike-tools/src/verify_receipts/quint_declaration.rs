@@ -4,8 +4,12 @@
 //! Quint record may cite and the admission's check of the `blocked` mapping judge one version
 //! of the file, whatever stands at its path by the time of the second. The file is the one the
 //! Quint judge takes: a regular file that no link below the checkout's top leads to, parsed
-//! with the judge's parser, which refuses an object that repeats a member. The pointer rule and
-//! [`super::admit::quint_blocks`] read the file themselves, apart from this parse.
+//! with the judge's parser, which refuses an object that repeats a member. Three reads of the
+//! same file stand apart from this parse: the pointer rule's; that of
+//! [`super::admit::quint_blocks`] and [`super::admit::quint_withheld`], which `aggregate`,
+//! `credit` and `row` make by the file's path; and, in an aggregate of a heavy event, that of
+//! `lane_domains`, which takes the lane's tests less the blocked ones. The last two read the
+//! file with [`super::shared::read_json`], which keeps the last value of a repeated member.
 
 use std::cell::OnceCell;
 use std::path::Path;
@@ -15,20 +19,26 @@ use super::fault::Fault;
 use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, read_opened, spelled, unopened, unreadable};
 use super::walk::{self, Unopened};
 use crate::json::{self, Text, UniqueError, Value};
+use crate::text::push_repr;
 
-/// `refused` is the parser's refusal on one line: each control character of its text stands
-/// as its escape. The name of a repeated member is the file's own text and can hold a line
-/// feed, and the crash that names it is one line of a command's standard error.
+/// `refused` is the parser's refusal as the reason of a crash. The name of a repeated member
+/// is the file's own text, so each of its code points is written as [`crate::text::Text::repr`]
+/// writes it inside the quotes: a backslash, a tab, a line feed and a carriage return as their
+/// backslash escapes, and each nonprintable code point, the line and paragraph separators and
+/// the format characters among them, as `\xXX`, `\uXXXX` or `\UXXXXXXXX`. So the name adds no
+/// line end to the crash, and two names that differ are written differently. A refusal of the
+/// syntax holds no text of the file and is the parser's own sentence.
 fn refused(refusal: UniqueError) -> String {
-    let mut line = String::new();
-    for here in refusal.to_string().chars() {
-        if here.is_control() {
-            line.extend(here.escape_default());
-        } else {
-            line.push(here);
+    match refusal {
+        UniqueError::Repeated(name, _) => {
+            let mut reason = String::from("repeated member ");
+            for code in name.code_points() {
+                push_repr(code, &mut reason);
+            }
+            reason
         }
+        UniqueError::Syntax(error) => error.to_string(),
     }
-    line
 }
 
 /// A read that gave no declaration: the crash that says why, and whether the walk found no
@@ -101,7 +111,7 @@ impl<'a> QuintDeclaration<'a> {
     /// `value` returns the crash `unreadable <path>: <reason>`. A failed open, that of an
     /// absent file among them, and a regular file that cannot be read or parsed give the
     /// reason that [`super::shared::read_json`] gives, and an object that repeats a member
-    /// gives `repeated member <name>`, the name's control characters as their escapes. For a
+    /// gives `repeated member <name>`, the name written as [`refused`] writes it. For a
     /// link at a component below the checkout's top the reason is `<repr of the link's path
     /// below the top> is a symbolic link`, and for an entry at the path that is no regular
     /// file, a directory among them, `it is no regular file`.

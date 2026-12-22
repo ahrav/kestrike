@@ -1007,3 +1007,122 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
         assert_eq!(named(&scratch.0), Ok(Vec::new()), "{paths:?}");
     }
 }
+
+/// [`saved_join_only`] judges the parse its command lends, whatever stands at the
+/// declaration's path by then, under an upload that lists the shards directory and under one
+/// that does not. The parse is taken first here, as the catalog's lookup takes it, and the
+/// file is changed behind it. A declaration whose mapping withholds no record is replaced by
+/// one whose mapping withholds the catalog's one record behind a gate: the check still names
+/// that record where the upload does not list the directory, where a check that chose the ids
+/// from a read of its own would name none. It is then replaced by one whose mapping holds an
+/// empty gate, and the check still passes, where a check that held a read of its own to the
+/// lane's validation would end in that gate's fault. A declaration whose mapping holds an empty
+/// gate is then lent and its file removed: the check ends in that gate's fault under either
+/// upload, where a check that looked at the path again would find no declaration under the
+/// upload that lists the directory and pass. No step depends on when the command first asks
+/// Git.
+#[test]
+fn the_saved_join_check_judges_the_lent_parse_whatever_stands_at_its_path_by_then() {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
+    for file in [&workflow, &declaration] {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    }
+    let record = r#"{"id": "joined", "property": "p", "transition": "t", "invariant": "i", "job": "quint", "tests": ["unit::a_case"], "controls": [], "reference": "r"}"#;
+    let catalog = json::parse(&format!(r#"{{"records": [{record}]}}"#)).expect("a catalog");
+    let passed = r#"{"tests": ["unit::a_case"], "blocked": {}}"#;
+    let withheld = r#"{"tests": ["unit::a_case"], "blocked": {"unit::a_case": "a gate"}}"#;
+    let refused = r#"{"tests": ["unit::a_case"], "blocked": {"unit::a_case": ""}}"#;
+    let lent = |text: &str| {
+        fs::write(&declaration, text).expect("the declaration is written");
+        let lent = QuintDeclaration::new(&scratch.0);
+        lent.value().expect("the declaration is read");
+        lent
+    };
+    let uploads: [(&[&str], &[&str]); 2] = [
+        (&["receipt.json", "shards"], &[]),
+        (&["receipt.json"], &["joined"]),
+    ];
+    for (paths, named) in uploads {
+        fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+        let read = lent(passed);
+        for second in [withheld, refused] {
+            fs::write(&declaration, second).expect("the declaration is replaced");
+            let ids = saved_join_only(&scratch.0, &read, &catalog, &[]);
+            assert_eq!(ids.expect("the lent parse passes"), named, "{paths:?}");
+        }
+        let read = lent(refused);
+        fs::remove_file(&declaration).expect("the declaration is removed");
+        let fault = saved_join_only(&scratch.0, &read, &catalog, &[]);
+        assert_eq!(
+            fault.map_err(|fault| fault.to_string()),
+            Err("Crash: the blocked mapping names an undeclared case or empty gate".to_owned()),
+            "{paths:?}"
+        );
+    }
+}
+
+/// A Quint record of the id `id` that cites the test `test` and whose one control cites the
+/// test `control`.
+fn citing(id: &str, test: &str, control: &str) -> String {
+    format!(
+        r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "quint", "tests": ["{test}"], "controls": [{{"test": "{control}", "violation": "v"}}], "reference": "r"}}"#
+    )
+}
+
+/// `unlisted_join` is [`saved_join_only`] over a catalog of `records`, under an upload that
+/// does not list the shards directory and a declaration that lists the cases `unit::free` and
+/// `unit::held` and whose `blocked` mapping withholds `unit::held` alone.
+fn unlisted_join(records: &[String]) -> Vec<Text> {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let [workflow, declaration] = [WORKFLOW, QUINT_DECLARATION].map(|name| scratch.0.join(name));
+    for file in [&workflow, &declaration] {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    }
+    fs::write(&workflow, quint_workflow(&["receipt.json"])).expect("the workflow is written");
+    let declared =
+        r#"{"tests": ["unit::free", "unit::held"], "blocked": {"unit::held": "a gate"}}"#;
+    fs::write(&declaration, declared).expect("the declaration is written");
+    let records = records.join(", ");
+    let catalog = json::parse(&format!(r#"{{"records": [{records}]}}"#)).expect("a catalog");
+    joined(&scratch.0, &catalog).expect("the records are read")
+}
+
+/// A gate withholds a Quint record whose control cites a blocked case, also where no test of
+/// the record does: the record is not named beside the one that cites no blocked case. A check
+/// that read a record's tests and not the tests of its controls would name both.
+#[test]
+fn a_record_that_a_control_s_test_alone_blocks_is_withheld_from_the_saved_join() {
+    let records = [
+        citing("by-control", "unit::free", "unit::held"),
+        citing("free", "unit::free", "unit::free"),
+    ];
+    assert_eq!(unlisted_join(&records), ["free"]);
+}
+
+/// A gate withholds by id: where one record of an id cites a blocked case, no record of that
+/// id is named, whether it stands ahead of the blocked one in the catalog or behind it. A check
+/// that withheld each record by its own citations would name the id twice.
+#[test]
+fn one_blocked_record_withholds_every_record_of_its_id_from_the_saved_join() {
+    let records = [
+        citing("twin", "unit::free", "unit::free"),
+        citing("twin", "unit::held", "unit::free"),
+        citing("twin", "unit::free", "unit::free"),
+        citing("free", "unit::free", "unit::free"),
+    ];
+    assert_eq!(unlisted_join(&records), ["free"]);
+}
+
+/// Records of one id that no gate withholds are each named, in the sorted list. A check that
+/// withheld an id where no record of it cites a blocked case would name neither, and one that
+/// kept one name for an id would name it once.
+#[test]
+fn records_of_one_id_that_no_gate_withholds_are_each_named_in_the_saved_join() {
+    let records = [
+        citing("pair", "unit::free", "unit::free"),
+        citing("ahead", "unit::free", "unit::free"),
+        citing("pair", "unit::free", "unit::free"),
+    ];
+    assert_eq!(unlisted_join(&records), ["ahead", "pair", "pair"]);
+}
