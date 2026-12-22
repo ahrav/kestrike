@@ -88,7 +88,7 @@ use crate::sim::choice::{Candidate, Chooser, Domain, Site};
 use crate::storage::{
     BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, InvalidateError,
     LookupError, MaintainError, MaintainReport, MetadataOutcome, OpenReason, Platform,
-    QuiesceProgress, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
+    QuiesceProgress, Quiesced, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
     RefusalReason, Registration, RemovedMember, Storage, SubmitRefusal, Volume, WorkBudget,
     WritableFill,
 };
@@ -1483,11 +1483,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         let begun = Instant::now();
         let quiesced = loop {
-            if matches!(self.volume.close(), QuiesceProgress::Quiesced(_)) {
-                break true;
-            }
-            if begun.elapsed() > self.config.patience {
-                break false;
+            let progress = self.volume.close();
+            let quiesced = matches!(progress, QuiesceProgress::Quiesced(_));
+            // `AllReturned` can leave a final Report pending in the volume, which a poll applies.
+            let collected = progress == QuiesceProgress::Quiesced(Quiesced::AllReturned)
+                && self.volume.holds_terminals();
+            if (quiesced && !collected) || begun.elapsed() > self.config.patience {
+                break quiesced;
             }
             self.poll();
         };

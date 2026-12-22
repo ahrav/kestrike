@@ -1190,13 +1190,23 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                 };
                 row(30 + u16::from(at), false, pair)
             }));
-            for (case, rows, rtype, refusal, interrupted) in [
-                ("registrant", two.clone(), 0, registrant, false),
-                ("interrupted", two, 0, registrant, true),
-                ("acquire", vec![row(20, true, foreign)], 2, acquire, false),
-                ("unread", unread, 2, acquire, false),
-            ] {
-                let log = dir.join(case);
+            let mut cases = vec![
+                ("registrant", two.clone(), 0, registrant, false, 0),
+                ("interrupted", two, 0, registrant, true, 0),
+                ("unread", unread, 2, acquire, false, 0),
+            ];
+            cases.extend((0..4).map(|spent| {
+                (
+                    "acquire",
+                    vec![row(20, true, foreign)],
+                    2,
+                    acquire,
+                    false,
+                    spent,
+                )
+            }));
+            for (case, rows, rtype, refusal, interrupted, spent) in cases {
+                let log = dir.join(format!("{case}-{spent}"));
                 let file = fs::File::create(&log).unwrap();
                 let storage = smoke_storage();
                 let arena = sim_arena();
@@ -1226,7 +1236,10 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                         }
                         soak.poll();
                     }
-                    soak.close().failure
+                    gate_fixture::SPENT_PICKS.set(spent);
+                    let failure = soak.close().failure;
+                    gate_fixture::SPENT_PICKS.set(0);
+                    failure
                 });
                 let line = |host: &str, key: &str| {
                     format!(
@@ -1240,7 +1253,11 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                     "unread" => String::new(),
                     _ => first + &second,
                 };
-                assert_eq!(fs::read_to_string(&log).unwrap(), lines, "{case}");
+                assert_eq!(
+                    fs::read_to_string(&log).unwrap(),
+                    lines,
+                    "{case} behind {spent} empty picks"
+                );
                 let recorded = match interrupted {
                     true => SoakFailure::Interrupted,
                     false => SoakFailure::Metadata {

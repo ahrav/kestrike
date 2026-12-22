@@ -72,6 +72,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.poll_storage_turn(now, out, true)
     }
 
+    pub(crate) fn holds_terminals(&self) -> bool {
+        !self.scratch.is_empty()
+    }
+
     /// Applies deadlines and certified terminals before network receives while
     /// output has two spare slots; loss halts metadata before terminals apply.
     /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while the read share was full.
