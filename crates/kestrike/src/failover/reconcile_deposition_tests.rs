@@ -863,8 +863,8 @@ fn an_end_with_no_instance_to_bind_ends_nothing() {
     assert_eq!((ended, live), (Err(ReconcileError::Conflict), true));
 }
 
-/// `end_deposed` requires the caller's listing to show the instance C's standby attach binds. For an empty listing,
-/// a listing of another instance and an unread listing it returns `Stale` and leaves the volume unchanged.
+/// `end_deposed` returns `Err(ReconcileError::Stale)` and leaves the volume unchanged when the listing is `UNREAD`
+/// or shows only the owner's instance from the owner and standby pair.
 #[test]
 fn an_end_whose_listing_omits_the_standby_s_instance_ends_nothing() {
     use crate::failover::reconcile::UNREAD;
