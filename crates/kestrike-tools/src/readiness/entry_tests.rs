@@ -2248,31 +2248,52 @@ const STATUS_ROW: &str = "| Status | x |";
 
 /// A wrong implementation that compares no cell passes the first two rows, one that refuses every
 /// cell other than the stored status refuses the row of `x`, and one that reads a `Status` row of
-/// any table refuses the last row, whose page opens with another header.
+/// any table refuses the last row, whose page opens with another header. A reader of the one
+/// spelling `| Status | <cell> |` passes the four padded rows, and one that reads every line up
+/// to the next empty line refuses the page whose table ends at a fence.
 #[test]
 fn a_page_whose_status_cell_names_another_status_than_its_entry_stores_is_refused() {
     let planted = planted();
-    let refused = |cell: &str, stored: &str| {
-        let row = format!("| Status | {cell} |");
-        let refusal = paged(&planted, [STATUS_ROW, &row], stored).expect_err("the page is refused");
-        assert_eq!(refusal.kind(), Kind::Refused, "{cell} over {stored}");
+    let refused = |row: &str, cell: &str, stored: &str| {
+        let refusal = paged(&planted, [STATUS_ROW, row], stored).expect_err("the page is refused");
+        assert_eq!(refusal.kind(), Kind::Refused, "{row:?} over {stored}");
         assert_eq!(
             refusal.sentence().to_string(),
             format!(
                 "malformed runbook index: runbook RB-hold-device's page states the status {cell} \
                  and its index entry stores {stored}"
-            )
+            ),
+            "{row:?}"
         );
     };
-    refused("VERIFIED", "DRAFT");
-    refused("DRAFT", "VERIFIED");
-    refused("VERIFIED WITH LIMITATIONS", "VERIFIED");
-    for cell in ["DRAFT", "x", "`VERIFIED`", "VERIFIED until rehearsed"] {
-        let row = format!("| Status | {cell} |");
+    refused("| Status | DRAFT |", "DRAFT", "VERIFIED");
+    let limited = "VERIFIED WITH LIMITATIONS";
+    refused(
+        "| Status | VERIFIED WITH LIMITATIONS |",
+        limited,
+        "VERIFIED",
+    );
+    for row in [
+        "| Status | VERIFIED |",
+        "| Status | VERIFIED | ",
+        "| Status | VERIFIED |\t",
+        "| Status |\tVERIFIED |",
+        "| Status | VERIFIED",
+    ] {
+        refused(row, "VERIFIED", "DRAFT");
+    }
+    for row in [
+        "| Status | DRAFT |",
+        "| Status |\tDRAFT\t| ",
+        "| Status | x |",
+        "| Status | `VERIFIED` |",
+        "| Status | VERIFIED until rehearsed |",
+        "```\n| Status | VERIFIED |\n```",
+    ] {
         assert_eq!(
-            paged(&planted, [STATUS_ROW, &row], "DRAFT"),
+            paged(&planted, [STATUS_ROW, row], "DRAFT"),
             Ok(None),
-            "{cell}"
+            "{row:?}"
         );
     }
     let equal = paged(&planted, [STATUS_ROW, "| Status | VERIFIED |"], "VERIFIED");
