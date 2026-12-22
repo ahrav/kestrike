@@ -61,12 +61,27 @@ fn mode(path: &Path) -> u32 {
     fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
+/// Whether a descriptor of this process names the file of the device and inode numbers `numbers`. A read of
+/// `/proc/self/fd/<descriptor>` gives the open file's two numbers, also where no path names the file any more.
+fn open_in_this_process(numbers: (u64, u64)) -> bool {
+    fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .flatten()
+        .any(|descriptor| {
+            fs::metadata(descriptor.path()).is_ok_and(|open| (open.dev(), open.ino()) == numbers)
+        })
+}
+
 /// A fixture takes none of the paths its name, the process id and a count form, and leaves an entry that stands
 /// at one. The case makes a directory with a marker at every such path for the counts below [`COUNTS`], then
 /// takes a fixture of that name: the fixture's directory is none of them and every marker stands. A fixture
 /// that formed its path from those three and cleared the path ahead of the creation takes one of the
 /// directories and removes its marker. The case shows the property for the entries at those paths; a name the
 /// allocator itself draws and finds taken is the allocator's to pass over.
+///
+/// The fixture's directory stands beside the planted ones, in the temporary directory under the prefix they
+/// share. A fixture that makes its directory in another place or under another prefix meets none of the
+/// planted entries, whatever its allocation, and fails the case's last assertion.
 ///
 /// The name ends in 64 random bits, so two processes of one process id that share the temporary directory make
 /// their directories at different paths.
@@ -78,12 +93,10 @@ fn a_fixture_takes_no_path_an_entry_holds_and_leaves_each_such_entry() {
         .read_exact(&mut random)
         .unwrap();
     let name = format!("taken-{:016x}", u64::from_ne_bytes(random));
+    let prefix = format!("kestrike-reconciler-{name}-");
     let mut planted = Planted(Vec::new());
     for count in 0..COUNTS {
-        planted.plant(std::env::temp_dir().join(format!(
-            "kestrike-reconciler-{name}-{}-{count}",
-            std::process::id()
-        )));
+        planted.plant(std::env::temp_dir().join(format!("{prefix}{}-{count}", std::process::id())));
     }
     let scratch = Scratch::new(&name);
     let taken: Vec<&PathBuf> = planted
@@ -100,6 +113,16 @@ fn a_fixture_takes_no_path_an_entry_holds_and_leaves_each_such_entry() {
         (taken, unmarked),
         (Vec::new(), Vec::new()),
         "left: the planted directories that are the fixture's own, and those whose marker is gone"
+    );
+    assert!(
+        scratch.path().parent() == Some(std::env::temp_dir().as_path())
+            && scratch
+                .path()
+                .file_name()
+                .is_some_and(|own| own.to_string_lossy().starts_with(&prefix)),
+        "{} is no entry of the temporary directory under the prefix {prefix}, where the planted directories \
+         stand",
+        scratch.path().display()
     );
 }
 
@@ -151,14 +174,15 @@ fn a_drop_leaves_a_directory_that_replaced_the_acquired_one() {
 }
 
 /// A drop leaves a link that took the fixture's path, also where the link names the acquired directory. The
-/// case moves the acquired directory aside, puts a link to it at its path and drops the fixture: the link
-/// stands as a link, and the directory it names stands. A drop that reads the path through the link finds the
-/// acquired directory's two numbers and removes the link.
+/// case writes a marker into the acquired directory, moves it aside, puts a link to it at its path and drops
+/// the fixture: the link stands as a link, and the marker stands in the directory it names. A drop that reads
+/// the path through the link finds the acquired directory's two numbers and removes the marker.
 #[test]
 fn a_drop_leaves_a_link_at_its_path_to_the_acquired_directory() {
     let aside = Scratch::new("linked-aside");
     let scratch = Scratch::new("linked");
     let path = scratch.path().to_owned();
+    File::create_new(path.join(MARKER)).unwrap();
     let moved = fs::canonicalize(aside.path()).unwrap().join("acquired");
     fs::rename(&path, &moved).unwrap();
     symlink(&moved, &path).unwrap();
@@ -166,9 +190,10 @@ fn a_drop_leaves_a_link_at_its_path_to_the_acquired_directory() {
     let linked = fs::symlink_metadata(&path).is_ok_and(|found| found.is_symlink());
     let _ = fs::remove_file(&path);
     assert_eq!(
-        (linked, moved.is_dir()),
+        (linked, moved.join(MARKER).is_file()),
         (true, true),
-        "left: whether the link stands at {} as a link, and whether the directory it names stands",
+        "left: whether the link stands at {} as a link, and whether the marker stands in the directory it \
+         names",
         path.display()
     );
 }
@@ -208,12 +233,21 @@ fn a_drop_removes_the_acquired_tree_and_follows_no_link_out_of_it() {
 /// a directory with a marker at its path and drops the fixture: the marker stands. The fixture holds the
 /// removed directory open, so its inode stays taken and the new directory has another number. A fixture that
 /// keeps a copy of the two numbers removes the new directory where the file system hands it the freed inode
-/// number.
+/// number. A file system may hand a freed number on late or never, so the case reads the hold itself: behind
+/// the removal a descriptor of the process names the removed directory, and a fixture that keeps a copy has
+/// none.
 #[test]
 fn a_drop_leaves_a_directory_made_again_at_its_path() {
     let scratch = Scratch::new("again");
     let path = scratch.path().to_owned();
+    let acquired = fs::symlink_metadata(&path).unwrap();
     fs::remove_dir(&path).unwrap();
+    assert!(
+        open_in_this_process((acquired.dev(), acquired.ino())),
+        "no descriptor of the process names the directory removed at {}, so its inode number is free for the \
+         next directory",
+        path.display()
+    );
     let mut again = Planted(Vec::new());
     again.plant(path.clone());
     drop(scratch);
@@ -221,6 +255,19 @@ fn a_drop_leaves_a_directory_made_again_at_its_path() {
         path.join(MARKER).is_file(),
         "the drop removed the marker of {}, a directory made behind the fixture's own",
         path.display()
+    );
+}
+
+/// A drop returns where no entry stands at the fixture's path. The case removes a fixture's directory and drops
+/// the fixture. The drop's read of the path fails there, and nothing is the fixture's to remove: a drop that
+/// panics at the failed read fails the case.
+#[test]
+fn a_drop_returns_where_no_entry_stands_at_its_path() {
+    let scratch = Scratch::new("gone");
+    fs::remove_dir(scratch.path()).unwrap();
+    assert!(
+        catch_unwind(move || drop(scratch)).is_ok(),
+        "the drop panicked at a path that holds no entry"
     );
 }
 
@@ -255,23 +302,11 @@ fn the_open_refuses_a_link_and_a_directory_that_holds_an_entry() {
     );
 }
 
-/// A fixture's directory has mode 0700 and takes a file under a umask that masks the owner's write bit. A umask
-/// is the process's, and the cases of one process share it, so the case runs [`masked_child`] in a process of
-/// this test binary that a shell starts behind `umask 0200`. A fixture that leaves its directory's mode to the
-/// umask makes a directory its owner cannot write, and the child's read of the mode and its write fail.
-#[test]
-fn a_fixture_is_mode_0700_under_a_umask_that_masks_the_owner_s_write_bit() {
-    let output = Command::new("sh")
-        .args(["-c", "umask 0200 && exec \"$0\" \"$@\""])
-        .arg(std::env::current_exe().unwrap())
-        .args([
-            "fixture_tests::masked_child",
-            "--exact",
-            "--nocapture",
-            "--test-threads",
-            "1",
-        ])
-        .env(MASKED, "1")
+/// Runs the case `case` of this test binary alone in the process that `command` starts, and fails the calling
+/// case with the child's output unless that one case passes there. `command` ends in the binary's path.
+fn run_alone(command: &mut Command, case: &str) {
+    let output = command
+        .args([case, "--exact", "--nocapture", "--test-threads", "1"])
         .output()
         .unwrap();
     let printed = String::from_utf8_lossy(&output.stdout);
@@ -279,6 +314,22 @@ fn a_fixture_is_mode_0700_under_a_umask_that_masks_the_owner_s_write_bit() {
         output.status.success() && printed.contains("test result: ok. 1 passed"),
         "{printed}{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A fixture's directory has mode 0700 and takes a file under a umask that masks the owner's write bit. A umask
+/// is the process's, and the cases of one process share it, so the case runs [`masked_child`] in a process of
+/// this test binary that a shell starts behind `umask 0200`. A fixture that leaves its directory's mode to the
+/// umask makes a directory its owner cannot write: the child can make no entry there, and the mode it would
+/// read is not 0700.
+#[test]
+fn a_fixture_is_mode_0700_under_a_umask_that_masks_the_owner_s_write_bit() {
+    run_alone(
+        Command::new("sh")
+            .args(["-c", "umask 0200 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .env(MASKED, "1"),
+        "fixture_tests::masked_child",
     );
 }
 
@@ -305,7 +356,8 @@ fn masked_child() {
 /// path being built: an empty text, `.`, `..`, and a text with a separator. A label with a separator names a
 /// directory below another entry of the temporary directory, and a name that starts with `./` puts the staged
 /// file beside the fixture's directory. The case reads each refusal's text, and that the refused names left
-/// the fixture's directory empty.
+/// the fixture's directory as it stood: its one file stands at the path a write of `/input` stages at, so a
+/// write that removes its staged path ahead of the refusal removes it.
 #[test]
 fn a_label_and_a_name_of_more_than_one_path_component_are_refused() {
     for label in ["", ".", "..", "a/b", "/a", "a/"] {
@@ -315,15 +367,21 @@ fn a_label_and_a_name_of_more_than_one_path_component_are_refused() {
         );
     }
     let scratch = Scratch::new("named");
+    File::create_new(scratch.path().join("input.staged")).unwrap();
     for name in ["", ".", "..", "a/b", "./input", "/input", "input/"] {
         assert_eq!(
             panic_of(|| drop(scratch.write(name, ""))),
             format!("the name {name:?} is not one path component")
         );
     }
-    assert!(
-        fs::read_dir(scratch.path()).unwrap().next().is_none(),
-        "a refused name left an entry in {}",
+    let left: Vec<_> = fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        left,
+        ["input.staged"],
+        "left: the entries of {} behind the refused names",
         scratch.path().display()
     );
 }
@@ -428,5 +486,21 @@ fn a_cleanup_leaves_a_tree_that_holds_a_mount_point_or_whose_table_it_cannot_rea
          the root, below a root whose name holds a space, and beside the root; whose table holds no line, a \
          line cut short, a mount point with a broken escape, and a line of another form; and whose table \
          cannot be read"
+    );
+}
+
+/// The cleanup holds the mount table against the root's canonical path. The case runs the mount table's case
+/// once more, in a process of this test binary whose temporary directory is named through `/proc/self/root`,
+/// a link to the root directory. A fixture's path as given then runs through that link. The tables name each
+/// mount point by the root's canonical path, as the kernel's table does, and by its components such a mount
+/// point lies below no path that runs through the link. A cleanup that compares the path as given finds no
+/// mount point at its root or below it, and removes the first three trees, which must stand.
+#[test]
+fn a_cleanup_holds_the_mount_table_against_the_root_s_canonical_path() {
+    let canonical = fs::canonicalize(std::env::temp_dir()).unwrap();
+    let through = Path::new("/proc/self/root").join(canonical.strip_prefix("/").unwrap());
+    run_alone(
+        Command::new(std::env::current_exe().unwrap()).env("TMPDIR", through),
+        "fixture_tests::a_cleanup_leaves_a_tree_that_holds_a_mount_point_or_whose_table_it_cannot_read",
     );
 }
