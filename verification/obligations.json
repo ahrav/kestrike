@@ -11145,7 +11145,7 @@
           "violation": "an unlisted role's entry displaced a listed role's"
         }
       ],
-      "reference": "host/agent.rs Agent::beat and the module doc's REPORT-PER-PERIOD; failover/detect/beat.rs BEAT-BOUNDED; failover/detect/host.rs Watch::observe; the control arms the kept-order plant, under which Agent::beat in a test build takes the fresh statuses in the agent's kept order, runs the same two turns and reads the second heartbeat as shard MAX_ENTRIES + 1 followed by shards 1 to MAX_ENTRIES - 1"
+      "reference": "host/agent.rs Agent::beat and the rule REPORT-PER-PERIOD, whose text stands in docs/DECISIONS.md under Failover rollout, in the entry of 2026-12-22 on host report schema 4; failover/detect/beat.rs BEAT-BOUNDED; failover/detect/host.rs Watch::observe; the control arms the kept-order plant, under which Agent::beat in a test build takes the fresh statuses in the agent's kept order, runs the same two turns and reads the second heartbeat as shard MAX_ENTRIES + 1 followed by shards 1 to MAX_ENTRIES - 1"
     },
     {
       "id": "host-part-gauges-have-sources-and-a-self-suspecting-detector-publishes-nothing",
@@ -25527,7 +25527,7 @@
           "violation": "each read's status is found once and then the cell is empty"
         }
       ],
-      "reference": "host/recover.rs stand_by, standing and Publisher (STANDBY-PUBLISHES); host/agent.rs own_entry, seal and REPORT-PER-PERIOD; failover/standbys.rs ActiveVolume, lists_standby and Census::pending, failover/zone_loop/plan.rs Zone::charge, failover/zone_loop/observe.rs active_in, failover/zone_loop/actuate.rs the Reserve step; a shard the tick could not read keeps its charge, so a candidate with one free attachment slot can be refused for another shard until that record is read, which errs toward refusing an attach; the host gate's constructors compile in test builds and under the lab cfg alone, so no production caller composes stand_by on this revision and a pass establishes the function a deployed host runs, driven through the real agent"
+      "reference": "host/recover.rs stand_by, standing and Publisher (STANDBY-PUBLISHES); host/agent.rs own_entry, seal and REPORT-PER-PERIOD, whose text stands in docs/DECISIONS.md under Failover rollout, in the entry of 2026-12-22 on host report schema 4; failover/standbys.rs ActiveVolume, lists_standby and Census::pending, failover/zone_loop/plan.rs Zone::charge, failover/zone_loop/observe.rs active_in, failover/zone_loop/actuate.rs the Reserve step; a shard the tick could not read keeps its charge, so a candidate with one free attachment slot can be refused for another shard until that record is read, which errs toward refusing an attach; the host gate's constructors compile in test builds and under the lab cfg alone, so no production caller composes stand_by on this revision and a pass establishes the function a deployed host runs, driven through the real agent"
     },
     {
       "id": "warm-activation-commits-allocation-before-fills",
