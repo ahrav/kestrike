@@ -280,8 +280,18 @@ extern "C" {
  */
 #define KESTRIKE_TAKEN_GONE 3
 
-/* Whether a cancel ended its request: it ended none, or this call did. */
+/* What a cancel did with its ticket. */
+/*
+ * The cancel ended nothing: its ticket named no request, as one whose
+ * completion was taken or that an earlier cancel ended.
+ */
 #define KESTRIKE_CANCEL_NOTHING 1
+/*
+ * This cancel gave up its ticket's answer: an unread completion is
+ * discarded, and a later take or wait reads gone. It says nothing of what
+ * the request did at the owner: a cancelled put may still publish or have
+ * published, and an invalidate that was sent may have applied.
+ */
 #define KESTRIKE_CANCEL_ENDED 2
 
 /* The bytes of an object's key. */
@@ -902,10 +912,11 @@ int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
 
 /*
  * Cancels `ticket`'s request and writes into `ended` a KESTRIKE_CANCEL_*
- * value: whether this call ended it. The request ends once, unread, and an
- * unread completion is discarded: no take follows a cancel. A cancel gives
- * up the caller's interest; it does not confirm that the owner stopped a
- * put, which may still publish or have published.
+ * value: whether this call gave up the ticket's answer. A cancel that did
+ * discards an unread completion, so a later take or wait reads gone: no
+ * take follows a cancel. It says nothing of the request's effect at the
+ * owner: a cancelled put may still publish or have published, and an
+ * invalidate that was sent may have applied.
  */
 int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
 			uint32_t *ended);
