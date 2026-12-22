@@ -222,7 +222,7 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
 /// A bind that names an ENI and no peer, or a volume and a peer and no ENI,
 /// chose its action, so the usage names the pair it lacks. A peer beside no
 /// device and a release that names a peer chose no one action, and the usage
-/// says that.
+/// says that. Each of the four exits 2 ahead of the state directory's making.
 #[test]
 fn a_bind_short_of_the_eni_s_pair_is_refused_by_the_pair_and_no_one_action_by_the_action() {
     let dir = scratch("pair");
@@ -252,6 +252,7 @@ fn a_bind_short_of_the_eni_s_pair_is_refused_by_the_pair_and_no_one_action_by_th
             stderr.starts_with(&format!("kestrike-bind: {expected}; give ")),
             "{words:?}: {stderr}"
         );
+        assert!(!state.exists(), "{words:?} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);
 }
