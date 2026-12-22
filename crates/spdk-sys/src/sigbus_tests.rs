@@ -396,7 +396,7 @@ fn probed(case: &str, mode: Option<&str>) -> Ended {
         "sigbus_probe.c",
         "sigbus_probe.o",
         "sigbus_probe",
-        "sigbus_probe.rs",
+        "stub.rs",
         "mapped",
     ]
     .map(|name| dir.join(name));

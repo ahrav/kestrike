@@ -123,7 +123,7 @@ fn probe(plain: Option<&str>) -> String {
 
 pub(crate) fn link(objects: &Path, object: &str, binary: &Path, plain: Option<&str>) {
     let out = Path::new(env!("OUT_DIR"));
-    let stub = binary.with_extension("rs");
+    let stub = binary.with_file_name("stub.rs");
     fs::write(&stub, "#![no_main]\n").unwrap();
     // The linker inherits the tunable through rustc's environment.
     let tunables = env::var("GLIBC_TUNABLES").map_or_else(
