@@ -5,6 +5,11 @@
 //!
 //! Argument parsing precedes the privilege check.
 //!
+//! The tool exits 0 where `--help` printed the help text or a bind or a
+//! release completed, 2 for a usage refusal, and 1 for every other refusal
+//! or failure, including a failed help write. A failed diagnostic or
+//! verdict write preserves the exit status.
+//!
 #![doc = include_str!("../../help/kestrike-bind.md")]
 
 use std::ffi::OsString;
@@ -803,6 +808,57 @@ mod tests {
         assert!(
             stdout.contains("released\n"),
             "the verdict line follows the refused kept lines: {stdout}"
+        );
+    }
+
+    fn reported_onto_a_refusing_stream(scenario: &str) -> ! {
+        use std::os::fd::AsRawFd as _;
+        let (stream, sink) = scenario
+            .split_once(" on ")
+            .expect("premise: a stream and a sink");
+        let (mut sink, errno) = match sink {
+            "/dev/full" => {
+                let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+                (full.expect("premise: /dev/full opens"), libc::ENOSPC)
+            }
+            _ => {
+                let (reader, writer) = pipe();
+                drop(reader);
+                (std::fs::File::from(writer), libc::EPIPE)
+            }
+        };
+        let refused = std::io::Write::write(&mut sink, b"x");
+        let refused = refused.expect_err("premise: the sink refuses a write");
+        assert_eq!(refused.raw_os_error(), Some(errno), "premise: {scenario}");
+        let (descriptor, result) = match stream {
+            "output" => (1, Ok("released".to_owned())),
+            _ => (2, Err("the release refused".to_owned())),
+        };
+        // SAFETY: `sink` keeps its descriptor open through the `dup2` call.
+        let placed = unsafe { libc::dup2(sink.as_raw_fd(), descriptor) };
+        assert_eq!(placed, descriptor, "premise: the sink as a standard stream");
+        std::process::exit(i32::from(ended(result, [""; 0], one_pipe)))
+    }
+
+    #[test]
+    fn a_stream_that_refuses_every_write_leaves_the_exit_status_of_the_bind_or_release() {
+        if let Ok(scenario) = std::env::var(REPORT_CHILD) {
+            reported_onto_a_refusing_stream(&scenario);
+        }
+        let id = "tests::a_stream_that_refuses_every_write_leaves_the_exit_status_of_the_bind_or_release";
+        let null = std::process::Stdio::null;
+        let seen = [
+            "output on /dev/full",
+            "output on a closed pipe",
+            "errors on /dev/full",
+            "errors on a closed pipe",
+        ]
+        .map(|scenario| child_onto(id, scenario, null(), null()).0.code());
+        assert_eq!(
+            seen,
+            [Some(0), Some(0), Some(1), Some(1)],
+            "(a completed release over each refusing standard output, a refused one over each refusing standard \
+             error)"
         );
     }
 

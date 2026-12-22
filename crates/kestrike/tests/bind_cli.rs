@@ -340,6 +340,115 @@ fn a_refused_line_keeps_the_exit_status() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A write to the returned pipe end fails with `EPIPE`: its read end is
+/// closed.
+fn closed_pipe() -> fs::File {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let mut ends = [0; 2];
+    // SAFETY: `ends` holds room for the two descriptors `pipe2` writes.
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
+    assert_eq!(made, 0, "premise: a pipe");
+    // SAFETY: `pipe2` succeeded, so each entry is a descriptor this function owns.
+    let (reader, writer) =
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    drop(reader);
+    fs::File::from(writer)
+}
+
+fn refusing(args: &[&OsStr], output: bool) -> [(&'static str, Output); 2] {
+    use std::io::Write;
+    let full = fs::OpenOptions::new().write(true).open("/dev/full");
+    let sinks = [
+        ("/dev/full", full.unwrap(), libc::ENOSPC),
+        ("a closed pipe", closed_pipe(), libc::EPIPE),
+    ];
+    sinks.map(|(what, mut sink, errno)| {
+        let refused = sink.write(b"x").unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(errno), "premise: {what}");
+        let mut command = command(args);
+        match output {
+            true => command.stdout(sink),
+            false => command.stderr(sink),
+        };
+        (what, command.output().unwrap())
+    })
+}
+
+#[test]
+fn help_exits_0_with_its_whole_text_over_a_standard_error_that_refuses_every_write() {
+    let text = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/help/kestrike-bind.md"
+    ))
+    .unwrap();
+    for (what, run) in refusing(&["--help".as_ref()], false) {
+        assert_eq!(run.status.code(), Some(0), "{what}: {:?}", run.status);
+        assert_eq!(first_difference(&run.stdout, &text), None, "{what}");
+    }
+}
+
+#[test]
+fn a_refusal_exits_1_over_a_stream_that_refuses_every_write() {
+    let dir = scratch("refusing-streams");
+    let state = dir.join("state");
+    let absent = dir.join("absent.manifest");
+    let bind: [&OsStr; 6] = [
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+        "--wc-manifest".as_ref(),
+        absent.as_os_str(),
+        "--volume".as_ref(),
+        "vol-0123456789abcdef0".as_ref(),
+    ];
+    for output in [true, false] {
+        for (what, run) in refusing(&bind, output) {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(
+                run.status.code(),
+                Some(1),
+                "a bind with an absent manifest, {what} as standard output: {output}: {:?}: {stderr}",
+                run.status
+            );
+            assert!(run.stdout.is_empty(), "{what}");
+            assert_eq!(
+                stderr.starts_with("kestrike-bind: ") && stderr.ends_with('\n'),
+                output,
+                "{what} as standard output: {output}: {stderr}"
+            );
+        }
+    }
+    for (what, run) in refusing(&["--help".as_ref()], true) {
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{what}: {:?}", run.status);
+        assert!(
+            stderr.starts_with("kestrike-bind: the help text: "),
+            "{what}: {stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
+    for output in [true, false] {
+        for (what, run) in refusing(&["--bogus".as_ref()], output) {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(
+                run.status.code(),
+                Some(2),
+                "{what} as standard output: {output}: {:?}: {stderr}",
+                run.status
+            );
+            assert!(run.stdout.is_empty(), "{what}");
+            assert_eq!(
+                stderr.starts_with("kestrike-bind: unknown argument --bogus; give --wc-manifest"),
+                output,
+                "{what} as standard output: {output}: {stderr}"
+            );
+        }
+    }
+}
+
 /// `--release` accepts `--other-state-dir`: the request passes argument
 /// validation and stops at a later check, the privilege check or the state
 /// directory's trust check, with status 1 rather than usage status 2.
