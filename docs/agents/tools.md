@@ -386,23 +386,25 @@ A case that starts a child puts a stand-in in the place of each program the tool
 test run needs no Quint and no cargo mutants. One case of `crates/kestrike-tools/src/verify_receipts/lane_tests.rs`
 starts the host's `rustc` where `PATH` holds one, and prints one line and returns where it holds none. The stand-in is most often a script the case writes in a
 scratch directory, which the child finds because that directory is its whole PATH or stands ahead of the
-host's PATH, or because the case names the stand-in to the tool by its whole path; one case of
-`crates/kestrike-tools/src/measurement_frame/declarations_tests.rs` links `/usr/bin/cat` as a stand-in
-that is no script. The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder/qemu` stand-in, which trusts the case's state directory and starts `/bin/bash`, `/usr/bin/stat`, `/usr/bin/head`, `/usr/bin/tr`, `/usr/bin/iconv` and `/usr/bin/sleep` by their whole paths. The run needs `git`, which a case starts from the host's `PATH` on a scratch tree the
+host's PATH, or because the case names the stand-in to the tool by its whole path.
+The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder/qemu` stand-in, which trusts the case's state directory and starts `/bin/bash`, `/usr/bin/stat`, `/usr/bin/head`, `/usr/bin/tr`, `/usr/bin/iconv` and `/usr/bin/sleep` by their whole paths. The run needs `git`, which a case starts from the host's `PATH` on a scratch tree the
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
-Where a tool sends Python text of its own to python3
-(`crates/kestrike-tools/src/measurement_frame/declarations.rs`, and no other without
-a ruling), no case runs that text under an interpreter. Each command that a case of its test file,
-`crates/kestrike-tools/src/measurement_frame/declarations_tests.rs`, starts in the place of `python3` is
-a POSIX `sh` stand-in or the link to `/usr/bin/cat` named above, and one case holds the text to the
-digest that its recorded replies name. Of the cases that the test files that follow run by default, none
-needs the host's Python; the three ignored cases named next fail where the host's `PATH` holds no executable
-`python3`; and a case that starts the interpreter is added to no other file without a ruling.
+No tool of the crate sends Python text to an interpreter, and none starts one. The tool
+`measurement-frame` and the three tools that run its check read Rust sources alone: each refuses an
+anchor whose path ends in `.py` with
+`source <path> is a Python file, and this check reads Rust sources alone`, whatever the file holds.
+One case of `crates/kestrike-tools/src/measurement_frame/sources_tests.rs` puts a stand-in named
+`python3` ahead of the `PATH` it gives the tool and holds by the stand-in's log that the tool does not
+start it. Of the cases of the test files that follow, none
+needs the host's Python, the three ignored cases named next among them; and a case that starts the
+interpreter is added to no file.
 The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
 ignored by default, run the registry check of the controller's judgment in the controller's process
-over the checkout's own registry files, and hold that the episode starts the host's `python3` for no step.
+over the checkout's own registry files. They put a stand-in named `python3`, which logs its start and
+ends with status 1, ahead of the episode's `PATH`, and hold by its log that the episode starts an
+interpreter for no step.
 The tool `suite-with-selection` judges its run with the selector library in its own process, and the
 cases of `crates/kestrike-tools/tests/suite_with_selection/` read the declared inventory from the tools
 binary's `select-tests inventory`; they start no interpreter. The cases' stand-in
@@ -463,9 +465,11 @@ evidence they build.
 The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, `git_steps.rs`,
 `lock.rs`, `proven.rs`, `reds.rs`, `rejected.rs`, `signals.rs` and `trees.rs` under
 `crates/kestrike-tools/tests/red_green/`) run the tool, whose legs start the built binary as the tool
-`reproduce-test`, with a test executable and a `cargo` that are Python stand-ins under the `python3` of
-the host's `PATH`; `crates/kestrike-tools/tests/red_green/children.rs` links /usr/bin/python3 into the
-one directory of a case's `PATH` in one case, and in two more names as the legs' program a shell wrapper
+`reproduce-test`, with a test executable and a `cargo` that are POSIX `sh` stand-ins, each of which
+starts the test executable in a role (`crates/kestrike-tools/tests/red_green/standins.rs`); they start no
+interpreter. `crates/kestrike-tools/tests/red_green/children.rs` gives the run of one case a `PATH` of
+one directory that holds a Git wrapper alone, so that both legs run their stand-ins with no other
+program on it, and in two more cases names as the legs' program a shell wrapper
 that records its signal mask or writes a marker and then runs the built binary. The cases that stub the
 runner name as the legs' program a POSIX `sh` stub that starts the test executable in a role, which runs
 the built binary and changes what it printed or left. The cases of `crates/kestrike-tools/tests/plant_runner/`
@@ -477,8 +481,8 @@ a role that ends the process's first thread while a second thread waits; it star
 `crates/kestrike-tools/tests/readiness.rs`,
 `the_launcher_s_check_of_the_checkout_exits_0_with_an_empty_standard_error`, starts the tool `readiness`
 on the checkout itself as `bash scripts/tool.sh readiness check`: the launcher builds into the checkout's
-`target`, and the tool's `check` starts Cargo for the source lister, the `python3` of the host's `PATH`
-for a Python source's declarations, and Git. It is the one case that runs the whole check over the
+`target`, and the tool's `check` starts Cargo for the source lister and Git, and no Python
+interpreter. It is the one case that runs the whole check over the
 committed catalog and record, and `docs/DECISIONS.md` holds its ruling. The cases of
 `crates/kestrike-tools/tests/plants_due.rs` start `bash scripts/rust-lane.sh plants-due` in a Git
 checkout of their own: the rule under test is the tool `plants-due`, which the lane script's
@@ -561,7 +565,9 @@ The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner select
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
-null `module`, and `cases --case NAME`, with one pair for each case, prints the named cases alone with
+null `module`, and gives each case the member `stepped`, whose fields
+[the Quint guide](../../quint/README.md) states, and `cases --case NAME`, with one pair for each case,
+prints the named cases alone with
 their input texts and modules. A case whose family is outside the run table makes each form refuse
 with exit 2, as do operands of another form, a name given twice and a name that no case holds.
 
@@ -572,6 +578,19 @@ recipe's length plus one: for each of them the test requires that length and com
 the case's JSON with a null `trace`. The family
 CLI tests replay recorded outputs and refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
 checks the frozen writer blob ID and the row counts.
+
+`crates/kestrike-tools/src/quint_check/added_cases.json` lists each case that the Rust runner
+declares beyond the rows of the recorded documents: its family, its name, the case the runner
+lists directly ahead of it, the outcome the registry states for it and its shard. A change that
+declares a case adds its row there and leaves the recorded documents as they are. The name order
+of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds each added case to that place.
+`compare` and the listing tests read the runner's listing with the added cases taken out, and the
+registry case `each_cited_control_entry_is_its_control_text` holds an added control to its row's
+outcome and shard. `declaration` of `crates/kestrike-tools/tests/judge_quint_replay.rs` removes
+the added cases from the registry and the roster that each start of the judge's replay reads.
+The same change adds a case to the family's test file for the new case's
+fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
+cases whose search and whose mutation the added case shares.
 
 `control` of `crates/kestrike-tools/src/quint_check/recorded_tests.rs` compares the recordings of the
 families that hold one case row and one input row a case, `coverage_recorded.json` and
@@ -857,6 +876,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/weaken_orderings/runner.rs` | `scripts/rust-lane.sh` | The paths the GenMC lane builds from a case's name: the directory `run-<case>` beside the kernel package, which the lane removes and makes, and the evidence files `genmc-<case>.*` and `check-<case>.txt`. `Runner::genmc` in the Rust module holds each name to `is_case_name` of `crates/kestrike-tools/src/genmc/names.rs` before it starts the lane; the lane script takes the name as given. `Runner::genmc` also holds the comparison of roots that the row of `crates/kestrike-tools/src/genmc/evidence.rs` lists. |
 | `crates/kestrike-tools/tests/mount_cases/` | `scripts/rust-lane.sh` | The run of the cases that mount outside the hold. The cases read the list `MOUNT_CASE` from the script's text and cut the functions `deadline`, `fail`, `summary`, `standing`, `unheld_case` and `unheld_kept` from it by name, so the script holds each as `<name>() {` at a line's start with `}` alone on its closing line; the launcher is a stand-in in the cases' program: it starts the tools binary Cargo built for the cases with the case's directory as the top, where `scripts/rust-lane.sh` holds the case's declaration, and it starts the tool `lane-supervise` of that binary for the cut `deadline` whatever tools binary a case names. Held in both: the create under `noclobber` and the umask 077, on one descriptor ahead of the run, of the staging file that `mktemp -u` names, which the lane refuses where an entry stands at that name, the file required to be an empty regular file, the removal of the staging name only while it names that file, and its link at `unheld.txt` with `ln -LT`, which refuses an entry at the name, the run's output on that descriptor, the digest of the log taken through the descriptor ahead of `lane-read unheld`, kept from a `sha256sum` record of the one line `<64 lowercase hexadecimal digits>  -` and its one line feed alone, and the lane's one start of `lane-read unheld` on `/proc/self/fd/$log`, behind the run, the comparison of the files and the tests that the name is no link and names the opened log, and ahead of the run's exit status, with both `tail`s of a failed run on the same descriptor and the line `unheld: the lane could not read the log it opened` behind a failed `tail`; `unheld_kept` as the last line of `workspace`, with its one start of `lane-read unheld-kept` on `unheld.txt` of the evidence and the 64 hexadecimal digits of that digest, and the tool's line on standard error ahead of the lane's sentence; the two line forms the tool requires of `unheld.txt`, `test <case> ... ok` and `body ran <case>` (`body` of `mod.rs`, and `output` of `lane.rs`, which writes them as libtest's `--show-output` does); the command's words behind `cargo`, `+$STABLE test --locked --workspace --lib -- --exact`, the listed names and `--show-output`, with `KESTRIKE_REQUIRE_BODY=1` in its environment; the three listings the lane requires in the evidence ahead of the run, `list.txt`, `ignored.txt` and `selection.json` (`LISTINGS`); the line `unheld took <seconds> s of its 60s deadline`; and each failure's sentence, which `lane.rs` writes out, the tool's line with `, in a run that exited <status>; see unheld.txt in the evidence` behind it among them. |
 | `crates/kestrike-tools/tests/rust_lane_text.rs` | `scripts/rust-lane.sh` | `measured_run` and `measured_comment` read the `<LANE>_MEASURED_SECONDS` declaration and the comments directly above it. `tlc_allowance` multiplies the factor of the TLC lane's `allowance` line by the declared measure. The cases of `crates/kestrike-tools/tests/rust_lane_checkers/tlc.rs` read the allowance and comments. |
+| `crates/kestrike-tools/tests/scratch_support.rs` | `crates/spdk-sys/src/generators_tests.rs` | The judgment of a scratch root ahead of a case's first directory, `judgment` in both: the root is resolved with every link followed; each directory of the resolved path is judged from `/` down to the root itself, each ahead of the one below it; a directory that neither the process's real user nor root owns, or whose mode gives its group or others write access, sticky or not, is refused with a text that opens `another user owns or can write` and holds the `Debug` form of a list of paths; behind the walk the resolved root is resolved again, and one that resolves elsewhere is refused with `the scratch root <root> resolves to <path> behind its judgment`; the resolved root is returned. The tools crate's module reads each directory through `shared_directories` of `crates/kestrike-tools/src/ownership.rs`, which reads the directory with its whole lineage and passes over an absent member, so its list can hold further members of that lineage. The `spdk-sys` module, whose crate has no dependency, reads each directory once with the standard library and one declared `getuid`, lists the one refused directory, and refuses a directory whose status it cannot read. `scratch_root` of the tools crate's module returns its root as spelled, so its preparation also judges each directory that the spelling leads through: those on the way to the root's holder ahead of any write, and those on the way to the root itself behind the judgment. Between the two, ahead of the judgment, it clears the group and other write bits of its root and of the root's holder, each where the process's effective user owns it and its sticky bit is clear; it keeps that one preparation a process, and a fixture of that crate that calls `judged` or `judgment` judges its root again when it is made. `scratch` of the `spdk-sys` module makes each directory below the resolved root, changes no mode and keeps one judgment of its output directory a process. The two texts of the first refusal share their opening and the `Debug` form of a list of paths and differ in the remedy that ends them: the tools crate's ends `; build under a target directory of your own`, whose root and holder its preparation clears, and the `spdk-sys` module's ends `; build under a target directory of your own and a umask that clears 022`, since no mode changes there and a directory that Cargo makes under a umask of 002, where the umask governs its mode, is refused in any target directory. The two helpers also hold the refusal of a label that holds `/`, ahead of any directory: `made` of the `spdk-sys` module refuses it with the text of `Scratch::unchecked` of `crates/kestrike-tools/tests/paths/scratch.rs`, the tools crate's checked scratch helper. No case compares the two. |
 | `crates/kestrike/src/bind/fixture.rs` | `scripts/rust-lane.sh` | The variable under which a `not run` path fails, `KESTRIKE_REQUIRE_BODY`: `REQUIRE_BODY` in the Rust module, which fails for any value, and the one command of `unheld_case` that sets it. The seven names of `MOUNT_CASE` are the names the cases' own `run_body` calls state, which `each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body` of `crates/kestrike-tools/tests/mount_cases/lane.rs` holds. |
 | `crates/kestrike/src/bind/fixture.rs` | `scripts/rust-lane.sh` | The variable `KESTRIKE_REPLAY_TOOLS` and the words of a start through it: the function `quint` of the lane script sets the variable to the one binary its fresh build leaves, `<directory>/<host>/debug/kestrike-tools`, and `tools` of the Rust module reads it and starts that binary as `<binary> <top> <tool> <arguments>`, with the checkout's canonical top ahead of the tool's name, as the launcher starts it. A name that differs between the two leaves the replay tests on the launcher's shared build. `the_runner_takes_the_lanes_own_tools_build_over_an_inherited_one` in `crates/kestrike-tools/tests/rust_lane_quint.rs` holds the lane's side under stand-ins; `a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top` in `crates/kestrike/src/failover/detect_route_replay_tests.rs` starts a writer under the variable in a child process and reads the stand-in binary's record of its words and working directory; `a_tools_start_runs_the_named_binary_on_the_checkout_and_the_launcher_where_none_is_named` in `crates/kestrike/src/bind/fixture_tests.rs` holds the words of both starts. |
 | `crates/kestrike/src/bind/identity.rs` | `crates/kestrike-tools/src/fis_controller/mappings.rs` | The kinds and PCI pairs whose serial is the volume id: the rows of `IDENTITIES` whose serial rule is `VolumeId`, `ebs` and `hdd` on the EBS controller `1d0f:8061`, are the pairs of `VOLUME_ID_BINDINGS` in the reader's module, where the constant stays private. The two agree on the shared table `crates/kestrike/src/bind/volume_id_bindings.json`, which a test of each crate reads: `the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs` in `crates/kestrike/src/bind/kind_tests.rs` compares the rows, as the mappings file spells them, with the table, and `the_admitted_bindings_are_the_binder_s_recorded_volume_id_pairs` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` compares the constant with it. |
@@ -2006,7 +2026,27 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   `scripts/` whose name ends in neither `.json` nor `.jsonl`. Such a line is no comment line, its first
   byte that is no space or tab being other than `#`, and holds `python` as a whole word, alone or
   followed by digits and dots, which one `t` may follow behind a digit: `python`, `python3`,
-  `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none.
+  `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none;
+- for each line of a regular file whose name ends in `.rs` that names a Python interpreter as a
+  program to start, in one of three forms. The first is the one argument of a `Command::new`, behind
+  any `&` and with or without a comma behind it: a string literal that spells the name, alone or as
+  the last part of a path, or a constant or static of the same file whose value is such a literal,
+  named alone or by a path; `<Command>::new` and a generic list behind `new` or in
+  the constant's path are read as the plain form. The second is the value of a constant or
+  static: a string literal that spells an absolute path whose last part is the name. The third is a
+  string literal that spells a script's text, its first line opening with `#!` and a word, in which
+  the word behind an `exec`, which ends at white space and at a shell operator, is such an absolute path. The name is `python`, alone or followed by
+  digits and dots, which one `t` may follow behind a digit, and nothing more: `python3`,
+  `/usr/bin/python3.12` and `venv/bin/python` each name it, and `python3-config` and `python3 -c`
+  do not. A comment and a char literal hold no form. No row of the port list passes such a line.
+
+The rule reads a Rust source by a reader of its own in `rule.rs`, which finds the comments, the char
+literals and the string literals of the text: the build script compiles the rule with the standard
+library alone, as [Where the rule runs](#where-the-rule-runs) states, so the crate's reader of Rust
+text is out of its reach. The rule cuts a Rust source into its pieces only where the source's bytes,
+its comments among them, spell the name directly behind a `/`, or directly behind a `"` in a source
+that holds the word `Command`, in each case with or without a backslash at a line's end between the
+two; every other source is held whole and read no further.
 
 The rule reads text, and these pass it. Each stays the reviewer's, as
 [the review policy](../../REVIEW.md) states:
@@ -2015,8 +2055,35 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 - an interpreter under another name or behind another program, as `pypy3` or `uv run`;
 - a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
   here-document that writes a helper, which the rule reads as a comment line;
-- a start of Python in a file outside the classes above, as a Rust source that starts `python3` through
-  `Command::new`;
+- a start of Python in a Rust source in a form the rule does not read: a name the source spells in
+  pieces or builds at run time, a name that a `let`, a parameter or a field holds, as in
+  `let python = "python3"; Command::new(python)`, a constant of another file that no constant of
+  this file shares its name with, a program that a function looks up on
+  the `PATH`, a start behind another program or through a function other than `Command::new`, an
+  `exec` of the bare name in a script's text, which the `PATH` resolves, a script's text with no
+  `#!` line, a line of a script's text that the shell itself joins with the next, the code of a
+  doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
+  a start through an alias of `Command`. Two texts are refused though they may start nothing: an
+  `exec` of such a path in a comment of a script's text, and a start by a constant where another
+  constant of the source under the same name holds the interpreter's name. A start by a
+  constant, named alone or by a path, is refused where any constant or static of the source
+  under that name holds the interpreter's name, whatever path names it: module paths do not tell
+  two constants apart. A name that a `use` renames with `as` counts as the name it was brought
+  from, so a start by the new name is refused where a constant of the source under the old name
+  holds the interpreter's name. A name spelled with a byte above 127 counts as any name, since
+  the compiler compares names in their composed form and the reader holds no table of it. So a
+  path to another module's constant of the same name,
+  `Command::new(vcs::PROGRAM)` beside another module's `PROGRAM = "python3"`, is refused though
+  it starts nothing, as a bare name, `Self`, `crate` and a type's word are. The remedy is to
+  rename one of the two constants and its uses or, where a trait fixes the name, to move one
+  into another source. A harmless constant that stores the interpreter's bare name as data is
+  no fault of a source: the remedy is for the collision of two names alone. A start inside a
+  macro's call is read as the pieces the source holds, and the reader expands no macro.
+  The tree holds no such start: the tool `measurement-frame` refuses an anchor whose
+  path ends in `.py` with
+  `source <path> is a Python file, and this check reads Rust sources alone`, and starts nothing
+  to read one;
+- a start of Python in a file outside the classes above, as a source in another language than Rust;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and
   [What gets committed](../../AGENTS.md#what-gets-committed) has every new script, helper and tool
@@ -2031,7 +2098,9 @@ and its bytes that no other line of the file has taken. A starting line with no 
 and so is a row that no line of the tree takes, so a tree passes with exactly the listed lines. The
 change that ports a line removes its row in the same commit. The last row left with the port of the
 hardware workflow's, the reach measurement's and the GenMC recipe's lines, so the list stands with no
-row and a tree passes with no starting line.
+row and a tree passes with no starting line. The list holds lines of the files the rule reads line
+by line: a line of a Rust source that names an interpreter as a program to start is a fault with or
+without a row.
 The list is a constant of the rule's source: no option, other file of the tree or variable adds a row,
 so a new starting line needs an edit of the rule itself, which
 [the review policy](../../REVIEW.md) has a reviewer report. A change that adds a starting line
@@ -2109,11 +2178,18 @@ their bytes, a path at stage 0 has one record, and the stages of an unmerged pat
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
 abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
-list, for a file the rule selects by its path, and for a script. Of any other file it keeps the
+list, for a file the rule selects by its path, a Rust source among them, and for a script. Of any other file it keeps the
 first two bytes, or the first line where the file starts with `#!`, and drains the rest. It keeps
 at most 134,217,728 bytes of one file: a larger file that the rule reads whole, and a larger first
 line, give no verdict. The findings of one tree are charged against 134,217,728 bytes as well,
-each with its path and its line, and a tree whose findings take more has no verdict.
+each with its path and its line, and a tree whose findings take more has no verdict. The pieces
+that the rule cuts one Rust source into are held to 134,217,728 bytes. The bytes counted are the
+room the reader asks for the pieces ahead of each growth, not the bytes the pieces fill, so a
+source whose pieces would fit in less can pass the limit; a source whose request passes it, and
+one for whose pieces the memory is refused, has no verdict in one line that names it. A fault
+shows its line within 4,096 bytes, counted as the fault writes them. The bound counts neither the
+path and the sentence ahead of the line nor the count behind a cut, which gives the bytes of the
+line itself that the fault leaves out.
 
 Every entry starts Git with `-c core.useReplaceRefs=false` ahead of the subcommand and with
 `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`, an empty
@@ -2153,14 +2229,17 @@ index is outside every entry until `git add` stages it.
 
 The tool replaces no script and has no row in [Rules held twice](#rules-held-twice). The cases
 `no_python::entries` hold each entry to a new `.py` file, a file renamed to `.py`, a first line that
-names an interpreter, a workflow line that starts one and a new starting line in
-`scripts/rust-lane.sh`, and hold the checkout's index and head to the rule through the tool. They
+names an interpreter, a workflow line that starts one, a new starting line in
+`scripts/rust-lane.sh` and a Rust source that starts one, and hold the checkout's index and head to the rule through the tool. They
 run the hosted step's command line, read from the workflow, on a range whose earlier commit adds a
 Python file that a later one deletes, on a commit that adds a starting line together with its
 row, and on a commit that adds a shell file with no Python. The cases `no_python::readers` hold
 the build script to the index of each build, the listings to Git's order, the ref lines to Git's
 fields and the repository's id length, the reads to the bound on one file, and each Git child to
-its limit and to no fetch.
+its limit and to no fetch. The cases `no_python::rule` hold the class on Rust sources to nine forms
+that stood in the tools crate before the class, each as it was written, to the two forms of a name
+looked up at run time, which it passes, to a stand-in planted on a scratch path and to words that
+start nothing, and hold its reader to sources worked by hand.
 
 ## The readiness word tables
 
@@ -2446,8 +2525,9 @@ The tool `fis-controller` and its cases name Python in these places:
   reads its signal record at the judgment's entry and behind it; `--aws-seconds` bounds no step of the
   check, whose reads the selector's reader bounds. The receipt and the launch identity stay in the
   controller.
-- The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs` put a wrapper of
-  the host's interpreter ahead of the controller's `PATH` and hold that no step starts it. Two also
+- The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs` put a stand-in
+  named `python3`, which logs its start and ends with status 1, ahead of the controller's `PATH` and
+  hold that no step starts it. Two also
   grade an episode through `readiness::fis_episode` and `readiness::fis_grade` with the same
   `registry_rows`.
 - The supervisor's vectors for the lane: `argv` in `crates/campaign-supervisor/src/hardware/controller.rs`
@@ -4297,8 +4377,11 @@ system without ACLs. The case of `record`'s scratch steps in `rust_lane_native.r
 stand-in `mktemp` ahead of the one on `PATH` and is skipped with a line for root, who can write
 the root directory. The cases that expect an admitted `TMPDIR` stand
 under the build directory and the test process's own `TMPDIR`: they fail where a directory on
-either path gives its group or others write access without the sticky bit, as a checkout made
-under a umask of 002 does.
+the way to `TMPDIR` gives its group or others write access without the sticky bit. Every case of
+`spdk-sys` that takes its directory from `scratch` of `crates/spdk-sys/src/generators_tests.rs`,
+a `Tree` of `select_tests.rs` among them, fails where a directory from `/` to the build's
+resolved output directory belongs to another account than the run's user and root or gives its
+group or others write access, sticky or not, as a checkout made under a umask of 002 does.
 
 ### Who the controlled build trusts
 

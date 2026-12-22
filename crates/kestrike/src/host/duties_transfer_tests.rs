@@ -5068,3 +5068,76 @@ fn a_slot_read_that_runs_out_of_the_slot_area_at_either_edge_reports_every_unit_
         [FIRST_SLOT_UNIT - 1, FIRST_SLOT_UNIT, end - 1, end]
     );
 }
+
+/// The record a transfer request was sealed for and the last status its tenure published, where a no-holder hold
+/// withdrew the tenure while the request was pending. The tenure is a linked one of the warm volume, with a
+/// capture policy, a roll cap and the request intake, that publishes on every turn and takes no client request. On
+/// the turn its open settles, every registrant of the reservation table stops holding, the inline lane starts to
+/// hold its completions and the request is delivered, so the request reads `received` when a Report of the
+/// authority finds nobody holding and withdraws the tenure for `Cause::Unheld`. The lane lets its completions go
+/// from the first turn that finds the authority withdrawn, so the owner observes the shard record again. The
+/// tenure is stopped on the first status whose entry reads the request `waiting`, or at round `CAP`.
+pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::Status) {
+    use super::step_tests::{NEVER, step_duties};
+    use crate::failover::report::ExitStatus;
+    use crate::failover::serving::State;
+    const CAP: u64 = 3_000;
+    let registry = own_alone();
+    crate::host::serve::loop_tests::staged_over_on(
+        warm(),
+        registry.clone(),
+        || crate::storage::warm_sim::storage(1),
+        |mut stage| {
+            let link = &crate::host::link::Link::default();
+            let policy = Some(super::capture_tests::policy_every(NEVER));
+            let mut duties = step_duties(&stage, policy)
+                .rolling(super::roll_tests::deadline())
+                .requesting(key(), super::roll_tests::deadline())
+                .linked(super::Linked {
+                    link,
+                    run: crate::host::link::tests::run(7),
+                    status_us: 1,
+                    recovery: Some(crate::failover::report::RecoveryStatus::NO_ATTEMPT),
+                    ended: None,
+                });
+            let storage = stage.storage;
+            let (mut sealed_for, mut last) = (None, None);
+            stage.serve_until(
+                |_, round, stop| {
+                    if round >= CAP {
+                        stop.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    crate::storage::owner_fixture::set_clock(
+                        storage,
+                        &[Some(super::capture::nanos(now))],
+                    );
+                    if duties.open() == super::Open::Opened
+                        && sealed_for.is_none()
+                        && let Some(record) = duties.read.as_ref().map(|read| *read.value())
+                    {
+                        for entry in &mut registry.borrow_mut().entries {
+                            entry.holder = false;
+                        }
+                        duties.lane.inline_mut().hold();
+                        duties.deliver(&transfer_request(&record));
+                        sealed_for = Some(record);
+                    }
+                    let state = owner.authority_state();
+                    if matches!(state, State::Withdrawn | State::Closed) {
+                        duties.lane.inline_mut().release_all();
+                    }
+                    let exit = duties.turn(owner, now);
+                    let published = link.status.take();
+                    let request = published.and_then(|status| status.entry?.exit);
+                    let waiting = request.is_some_and(|exit| exit.status == ExitStatus::Waiting);
+                    last = published.or(last);
+                    exit.or(waiting.then_some(Exit::Stopped))
+                },
+            );
+            let record = sealed_for.expect("the tenure's open settles");
+            (record, last.expect("the tenure publishes a status"))
+        },
+    )
+}

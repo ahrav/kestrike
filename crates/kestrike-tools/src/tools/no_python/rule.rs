@@ -2,18 +2,21 @@
 //!
 //! [`findings`] takes an entry's path and, for a regular file, its bytes. [`faults`] turns the
 //! findings of every entry into the tree's faults: one for each path whose name is a Python
-//! file's, one for each first line that names a Python interpreter, and one for each difference
+//! file's, one for each first line that names a Python interpreter, one for each line of a Rust
+//! source that names one as a program to start, and one for each difference
 //! between the lines that start one and the port list. A tree passes where [`faults`] returns no
 //! line. The rule reads the tree alone: no commit before it, no file of the tree that lists
 //! paths, no count.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::io::BufRead;
 
 /// The endings of a Python file's name, compared in any ASCII case.
 pub const ENDINGS: [&str; 4] = [".py", ".pyi", ".pyw", ".ipynb"];
 
-/// [`faults`] evaluates `Named`, `Interpreter`, and `Starts`; the range check compares `Shell`
-/// paths between a commit and its first parent.
+/// [`faults`] evaluates `Named`, `Interpreter`, `Starts` and `Launches`; the range check compares
+/// `Shell` paths between a commit and its first parent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Finding {
     /// The path ends in one of [`ENDINGS`].
@@ -24,6 +27,9 @@ pub enum Finding {
     /// A line that [`starts`] takes, in a regular file that [`scanned`] takes: the path and the
     /// line without its line feed.
     Starts(Vec<u8>, Vec<u8>),
+    /// A line that [`launches`] takes, in a regular file that [`source`] takes: the path and the
+    /// line without its line feed. No row of the port list passes it.
+    Launches(Vec<u8>, Vec<u8>),
     /// The entry is a shell file by [`shell`].
     Shell(Vec<u8>),
 }
@@ -76,12 +82,7 @@ pub fn starts(line: &[u8]) -> bool {
         let Some(rest) = line[at..].strip_prefix(b"python") else {
             return false;
         };
-        let version = |byte: &&u8| byte.is_ascii_digit() || **byte == b'.';
-        let digits = rest.iter().take_while(version).count();
-        // The free-threaded build's name ends in `t` behind the last digit of its version.
-        let threaded =
-            digits > 0 && rest[digits - 1].is_ascii_digit() && rest.get(digits) == Some(&b't');
-        let end = digits + usize::from(threaded);
+        let end = version(rest);
         let joined = match &line[..at] {
             [.., before, b'-'] => name(before),
             [.., before] => name(before) || *before == b'.',
@@ -92,11 +93,634 @@ pub fn starts(line: &[u8]) -> bool {
     })
 }
 
+/// `version` returns how many of the bytes of `rest`, which stand behind `python`, belong to the
+/// interpreter's name: digits and dots, and one `t` behind a digit, which ends the name of the
+/// free-threaded build.
+fn version(rest: &[u8]) -> usize {
+    let part = |byte: &&u8| byte.is_ascii_digit() || **byte == b'.';
+    let digits = rest.iter().take_while(part).count();
+    let threaded =
+        digits > 0 && rest[digits - 1].is_ascii_digit() && rest.get(digits) == Some(&b't');
+    digits + usize::from(threaded)
+}
+
+/// `source` tells whether the rule reads the file at `path` as Rust source: its name ends in
+/// `.rs`.
+pub fn source(path: &[u8]) -> bool {
+    path.ends_with(b".rs")
+}
+
+/// `program` tells whether `word` names a Python interpreter as a program: `python` and the
+/// version [`starts`] reads behind it and nothing more, alone or as the last part of a path.
+fn program(word: &[u8]) -> bool {
+    let name = word.rsplit(|&byte| byte == b'/').next().unwrap_or(word);
+    name.strip_prefix(b"python")
+        .is_some_and(|rest| version(rest) == rest.len())
+}
+
+/// One piece of Rust source outside its comments and its char literals.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Piece<'a> {
+    /// An identifier, a keyword or a number.
+    Word(&'a [u8]),
+    /// A string literal: the bytes between its quotes as the source spells them, and whether a
+    /// backslash escapes among them, which it does in every literal that is not raw.
+    Text(&'a [u8], bool),
+    /// Any other byte that is no white space.
+    Mark(u8),
+}
+
+/// `closing` returns the offset in `rest`, which opens with `"`, of the quote that closes the
+/// literal, a backslash taking the byte behind it, or the length of `rest` where none closes it.
+fn closing(rest: &[u8]) -> usize {
+    let mut at = 1;
+    while let Some(&byte) = rest.get(at) {
+        match byte {
+            b'"' => return at,
+            b'\\' => at += 2,
+            _ => at += 1,
+        }
+    }
+    rest.len()
+}
+
+/// `character` returns the length of the char literal that opens `rest`, which opens with `'`,
+/// and `None` where that quote opens a lifetime or a label. A literal holds an escape, which
+/// ends at the next quote behind the escaped byte, or one character of one to four bytes.
+fn character(rest: &[u8]) -> Option<usize> {
+    let first = *rest.get(1)?;
+    if first == b'\\' {
+        let close = rest.get(3..)?.iter().position(|&byte| byte == b'\'')?;
+        return Some(close + 4);
+    }
+    let length = match first {
+        0..0xc0 => 1,
+        0xc0..0xe0 => 2,
+        0xe0..0xf0 => 3,
+        _ => 4,
+    };
+    (first != b'\'' && rest.get(length + 1) == Some(&b'\'')).then_some(length + 2)
+}
+
+/// `blank` returns the length of the white space outside ASCII that opens `rest`, by Rust's own
+/// list: U+0085, U+200E, U+200F, U+2028 and U+2029. It returns 0 where none opens it.
+fn blank(rest: &[u8]) -> usize {
+    match rest {
+        [0xc2, 0x85, ..] => 2,
+        [0xe2, 0x80, 0x8e | 0x8f | 0xa8 | 0xa9, ..] => 3,
+        _ => 0,
+    }
+}
+
+/// `pieces` cuts Rust source into its pieces, each with the offset of its first byte. A line
+/// comment, a block comment with the comments nested in it and a char literal hold no piece. A
+/// string literal is one piece, its prefix `b` or `c` and, where it is raw, its `r` and `#` marks
+/// aside. A comment or a string literal that never closes runs to the end of the source, and a
+/// quote that opens no char literal stays a mark. A byte order mark ahead of the first piece is
+/// no piece, and neither is white space, Rust's white space outside ASCII and a vertical tab
+/// among it. A raw identifier is the word behind its `r#`. The pieces take `most` bytes at the
+/// most: the room for them is charged and reserved ahead of each turn, and a spent limit or a
+/// refused reserve gives `None`.
+fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
+    // The length of the word that opens `text`, which ends at white space outside ASCII as well.
+    let run = |text: &[u8]| {
+        let mut wide = false;
+        let goes_on = |byte: &&u8| {
+            wide |= **byte >= 0x80;
+            word(**byte)
+        };
+        let length = text.iter().take_while(goes_on).count();
+        let ends = || (0..length).find(|&at| blank(&text[at..]) > 0);
+        if wide {
+            ends().unwrap_or(length)
+        } else {
+            length
+        }
+    };
+    let mut found: Vec<(usize, Piece<'_>)> = Vec::new();
+    let mut at = 3 * usize::from(held.starts_with(b"\xef\xbb\xbf"));
+    while let Some(&byte) = held.get(at) {
+        // A turn adds two pieces at the most.
+        if found.capacity() - found.len() < 2 {
+            let more = found.len().max(32);
+            let room = found.len().checked_add(more)?;
+            if room.checked_mul(size_of::<(usize, Piece<'_>)>())? > most {
+                return None;
+            }
+            found.try_reserve_exact(more).ok()?;
+        }
+        let rest = &held[at..];
+        if rest.starts_with(b"//") {
+            let line = rest.iter().position(|&byte| byte == b'\n');
+            at += line.unwrap_or(rest.len());
+        } else if rest.starts_with(b"/*") {
+            let (mut depth, mut end) = (1_usize, 2);
+            while depth > 0 && end < rest.len() {
+                let (opens, closes) = (
+                    rest[end..].starts_with(b"/*"),
+                    rest[end..].starts_with(b"*/"),
+                );
+                depth = depth + usize::from(opens) - usize::from(closes);
+                end += if opens || closes { 2 } else { 1 };
+            }
+            at += end;
+        } else if byte == b'"' {
+            let end = closing(rest);
+            found.push((at, Piece::Text(&rest[1..end], true)));
+            at += end + 1;
+        } else if byte == b'\'' {
+            at += character(rest).unwrap_or_else(|| {
+                // A lifetime or a label: its name is a word, and no prefix of a literal behind it.
+                found.push((at, Piece::Mark(byte)));
+                let name = run(&rest[1..]);
+                if name > 0 {
+                    found.push((at + 1, Piece::Word(&rest[1..=name])));
+                }
+                1 + name
+            });
+        } else if byte >= 0x80 && blank(rest) > 0 {
+            at += blank(rest);
+        } else if word(byte) {
+            let length = run(rest);
+            let (name, behind) = rest.split_at(length);
+            let marks = behind.iter().take_while(|&&byte| byte == b'#').count();
+            if matches!(name, b"b" | b"c") && behind.first() == Some(&b'"') {
+                let end = closing(behind);
+                found.push((at, Piece::Text(&behind[1..end], true)));
+                at += length + end + 1;
+            } else if matches!(name, b"r" | b"br" | b"cr") && behind.get(marks) == Some(&b'"') {
+                // A raw literal ends at the first quote that as many `#` marks follow as open it.
+                let body = &behind[marks + 1..];
+                let closes = |quote: &usize| {
+                    let behind = body[quote + 1..].iter().take(marks);
+                    body[*quote] == b'"' && behind.filter(|&&byte| byte == b'#').count() == marks
+                };
+                let end = (0..body.len()).find(closes).unwrap_or(body.len());
+                found.push((at, Piece::Text(&body[..end], false)));
+                at += length + 2 * marks + end + 2;
+            } else if name == b"r" && marks == 1 && run(&behind[1..]) > 0 {
+                let length = run(&behind[1..]);
+                found.push((at, Piece::Word(&behind[1..=length])));
+                at += 2 + length;
+            } else {
+                found.push((at, Piece::Word(name)));
+                at += length;
+            }
+        } else {
+            if !byte.is_ascii_whitespace() && byte != 0x0b {
+                found.push((at, Piece::Mark(byte)));
+            }
+            at += 1;
+        }
+    }
+    Some(found)
+}
+
+/// `kept` puts `item` behind the items of `list`, one of the lists that [`launches`] makes of
+/// a source's pieces. Where the list is full it asks for as many slots more as the list holds,
+/// 32 at the least, charges their bytes to `room` and reserves them ahead of the item, as
+/// [`pieces`] does for the pieces: a spent room or a refused reserve gives `None`.
+fn kept<T>(list: &mut Vec<T>, item: T, room: &mut usize) -> Option<()> {
+    if list.len() == list.capacity() {
+        let more = list.len().max(32);
+        *room = room.checked_sub(more.checked_mul(size_of::<T>())?)?;
+        list.try_reserve_exact(more).ok()?;
+    }
+    list.push(item);
+    Some(())
+}
+
+/// `spelled` returns the bytes a string literal holds: `text` itself where the literal is raw,
+/// and otherwise a copy of `text` with `\n`, `\r`, `\t`, `\0`, `\\`, `\'` and `\"` read as the
+/// bytes they spell and a backslash at a line's end read as nothing, with the white space behind
+/// it. Every other escape stands as the source spells it. The copy is no longer than `text`,
+/// and `None` stands for one whose memory is refused.
+fn spelled(text: &[u8], escapes: bool) -> Option<Cow<'_, [u8]>> {
+    if !escapes {
+        return Some(Cow::Borrowed(text));
+    }
+    let mut held = Vec::new();
+    held.try_reserve_exact(text.len()).ok()?;
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        at += 1;
+        if byte != b'\\' {
+            held.push(byte);
+            continue;
+        }
+        match text.get(at) {
+            Some(b'n') => held.push(b'\n'),
+            Some(b'r') => held.push(b'\r'),
+            Some(b't') => held.push(b'\t'),
+            Some(b'0') => held.push(0),
+            Some(&quoted @ (b'\\' | b'\'' | b'"')) => held.push(quoted),
+            Some(&feed @ (b'\n' | b'\r')) if feed == b'\n' || text.get(at + 1) == Some(&b'\n') => {
+                let blank = |byte: &&u8| byte.is_ascii_whitespace();
+                at += text[at..].iter().take_while(blank).count();
+                continue;
+            }
+            _ => {
+                held.push(byte);
+                continue;
+            }
+        }
+        at += 1;
+    }
+    Some(Cow::Owned(held))
+}
+
+/// `executes` tells whether the word behind an `exec` of `line`, a line of a script's text, is an
+/// absolute path to a Python interpreter. A word ends at white space and at a shell operator:
+/// `;`, `&`, `|`, `<`, `>`, `(` and `)`. The word behind an `exec` counts with the quote marks at
+/// its ends aside and, where it opens with a quote mark, as the bytes up to the mark that closes
+/// it as well, white space among them. In double quotes a backslash takes the byte behind it,
+/// so an escaped mark closes no word; in single quotes it takes nothing. The reader looks at
+/// the word behind each `exec` and takes it for no more than that, so an `exec` behind an
+/// `exec` is read as one: the label of a case arm, as in `exec) exec /usr/bin/python3`, hides
+/// no start.
+fn executes(line: &[u8]) -> bool {
+    let ends = |byte: &u8| byte.is_ascii_whitespace() || b";&|<>()".contains(byte);
+    let quote = |byte: &u8| matches!(byte, b'"' | b'\'');
+    let named = |path: &[u8]| path.starts_with(b"/") && program(path);
+    // The offset in `rest`, a word that opens with a quote mark, of the mark that closes it,
+    // or the length of `rest` where none closes it.
+    let closes = |rest: &[u8]| match rest[0] {
+        b'"' => closing(rest),
+        mark => rest[1..]
+            .iter()
+            .position(|byte| *byte == mark)
+            .map_or(rest.len(), |at| at + 1),
+    };
+    let (mut rest, mut behind) = (line, false);
+    while let Some(from) = rest.iter().position(|byte| !ends(byte)) {
+        rest = &rest[from..];
+        let length = rest.iter().position(ends).unwrap_or(rest.len());
+        let given = &rest[..length];
+        if behind {
+            let from = given.iter().take_while(|byte| quote(byte)).count();
+            let to = given.len() - given.iter().rev().take_while(|byte| quote(byte)).count();
+            let whole = quote(&rest[0]) && named(&rest[1..closes(rest)]);
+            if whole || named(given.get(from..to).unwrap_or_default()) {
+                return true;
+            }
+        }
+        behind = given == b"exec";
+        rest = &rest[length..];
+    }
+    false
+}
+
+/// `found` tells whether `take` holds for the offset of some `byte` of `held`, tried in order. It
+/// finds each `byte` through the standard library's search of a reader, which reads a slice
+/// many bytes at a step.
+fn found(held: &[u8], byte: u8, mut take: impl FnMut(usize) -> bool) -> bool {
+    let mut rest = held;
+    while let Ok(1..) = rest.skip_until(byte) {
+        let at = held.len() - rest.len() - 1;
+        if held[at] == byte && take(at) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `spells` tells where `held` spells the interpreter's name as a form of [`launches`] holds it:
+/// `python` and its version directly behind a `"`, the first of the pair, or directly behind a
+/// `/`, the second, with a quote mark, a backslash, white space, a shell operator or the end of
+/// `held` behind the version. A name behind a backslash at a line's end and the white space
+/// behind it stands behind the byte ahead of that backslash, as [`spelled`] joins it.
+fn spells(held: &[u8]) -> (bool, bool) {
+    let (mut alone, mut path) = (false, false);
+    found(held, b'y', |at| {
+        let name = at
+            .checked_sub(1)
+            .and_then(|from| held[from..].strip_prefix(b"python"));
+        let ends = name.is_some_and(|rest| {
+            let closes = |byte: &u8| byte.is_ascii_whitespace() || b"\"'\\;&|<>()".contains(byte);
+            rest.get(version(rest)).is_none_or(closes)
+        });
+        if !ends {
+            return false;
+        }
+        let ahead = &held[..at - 1];
+        let joined = ahead.trim_ascii_end();
+        let feed = |byte: &u8| b"\r\n".contains(byte);
+        let broken = joined.ends_with(b"\\") && ahead.get(joined.len()).is_some_and(feed);
+        match joined[..joined.len() - usize::from(broken)].last() {
+            Some(b'"') if broken || joined.len() == ahead.len() => alone = true,
+            Some(b'/') if broken || joined.len() == ahead.len() => path = true,
+            _ => {}
+        }
+        alone && path
+    });
+    (alone, path)
+}
+
+/// `launches` returns each line of the Rust source `held` that names a Python interpreter as a
+/// program to start, in the source's order and once each, without its line feed. The name is the
+/// one [`starts`] reads, `python` alone or with a version, and such a line holds one of three
+/// forms:
+///
+/// - the one argument of a `Command::new`, behind any `&` and with or without a comma behind it:
+///   a string literal that spells the name,
+///   alone or as the last part of a path, or a constant or static of this source whose value is
+///   such a literal, named alone or by a path. A start by a constant is refused where any
+///   constant or static of this source under that name holds the interpreter's name, whatever
+///   path names it: module paths do not tell two constants apart. A name that a `use` renames
+///   with `as` counts as the name it was brought from. Names are compared by their bytes, and
+///   a name spelled with a byte above 127, which the compiler may compose to another spelling,
+///   counts as any name. The path may open with `::`, with a type in angle brackets, as
+///   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list
+///   behind any word: its last word names the constant. `<Command>::new` is the same start,
+///   and so is one with a generic list behind `new`;
+/// - the value of a constant or static: a string literal that spells an absolute path whose last
+///   part is the name;
+/// - the opening of a string literal that spells a script's text, its first line opening with
+///   `#!` and a word, in which the word behind an `exec` is such an absolute path.
+///
+/// A comment and a char literal hold no form. A literal of the first two forms counts by the
+/// bytes the source spells between its quotes, and a script's text by the bytes [`spelled`]
+/// gives for it. The function reads one source by its text, so these pass it: a name the source
+/// spells in pieces, with an escape or builds at run time, a name that a `let`, a parameter or
+/// a field holds, as in `let python = "python3"; Command::new(python)`, a constant of another
+/// source that no constant of this source shares its name with, a
+/// program that a function looks up on the `PATH`, a start behind another program or through a
+/// function other than `Command::new`, an `exec` of the bare name, which the `PATH` resolves,
+/// a script's text with no `#!` line, a line of a script's text that the shell itself joins
+/// with the next, a literal in parentheses, and the code of a doctest, which stands in a
+/// comment. An `exec` in a comment of a script's text is refused as one in its code is. A path
+/// to another module's constant of the same name, `Command::new(vcs::PROGRAM)` beside another
+/// module's `PROGRAM = "python3"`, is refused as well though it starts nothing: its writer
+/// renames one of the two constants and its uses or, where a trait fixes the name, moves one
+/// into another source. A start inside a macro's call is read as the pieces the source holds,
+/// and the reader expands no macro.
+///
+/// The pieces of the source and the lists the reader makes of them, its constants, its renamed
+/// names, the names that hold the interpreter's, the places of its findings and its lines,
+/// take `most` bytes at the most together, [`SCRATCH`] for a tree. The bytes counted are the
+/// room that the reader asks for them ahead of each growth, so a source whose pieces and lists
+/// would fit in less can pass the limit: a source whose request passes it has no list of
+/// lines, `None`, and so has one for which the memory is refused, the memory for the copy of a
+/// script's text among it.
+pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
+    // The first form and its constant spell the bare name behind a literal's quote in a source
+    // that names `Command`, and every other form spells the name behind a `/`, in each case
+    // with or without a continuation between the two. A source that spells neither, its
+    // comments among its bytes, is read no further, which spares each build the cutting of
+    // nearly every source.
+    let (alone, path) = spells(held);
+    let starts = || found(held, b'C', |at| held[at..].starts_with(b"Command"));
+    if !(path || alone && starts()) {
+        return Some(Vec::new());
+    }
+    let pieces = pieces(held, most)?;
+    // What the pieces leave of the limit is the room of the lists below.
+    let slots = pieces
+        .capacity()
+        .checked_mul(size_of::<(usize, Piece<'_>)>())?;
+    let mut room = most.checked_sub(slots)?;
+    let at = |index: usize| pieces.get(index).map(|(_, piece)| *piece);
+    let mark = |index: usize, byte: u8| at(index) == Some(Piece::Mark(byte));
+    let text = |index: usize| match at(index) {
+        Some(Piece::Text(text, _)) => Some(text),
+        _ => None,
+    };
+    // Each constant and static of the source with whether its value names the interpreter,
+    // each name that a `use` renames with the name it brings under it, and the offset of each
+    // piece that a finding stands at.
+    let mut declared = Vec::new();
+    let mut renamed: Vec<(&[u8], &[u8])> = Vec::new();
+    let mut named = Vec::new();
+    // The index behind the last `use` that was read, so that each is read once.
+    let mut read = 0;
+    for (index, (offset, piece)) in pieces.iter().enumerate() {
+        match piece {
+            // A `use` holds words, `::`, braces, commas and `*` up to its `;`, and in a macro's
+            // text a `$`, as the one of `$crate`. Behind an `as` stands the name that the word
+            // ahead of it is brought under.
+            Piece::Word(b"use") if index >= read => {
+                read = index + 1;
+                while let Some(piece) = at(read) {
+                    match (piece, at(read - 1), at(read + 1)) {
+                        (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {
+                            kept(&mut renamed, (from, to), &mut room)?;
+                        }
+                        (
+                            Piece::Word(_) | Piece::Mark(b':' | b',' | b'{' | b'}' | b'*' | b'$'),
+                            ..,
+                        ) => {}
+                        _ => break,
+                    }
+                    read += 1;
+                }
+            }
+            // `'static` names a lifetime and declares nothing.
+            Piece::Word(b"const" | b"static") if index == 0 || !mark(index - 1, b'\'') => {
+                let name = index + 1 + usize::from(at(index + 1) == Some(Piece::Word(b"mut")));
+                let Some(Piece::Word(constant)) = at(name) else {
+                    continue;
+                };
+                // A declaration has a `:` behind its name, which the `const` of a raw pointer's
+                // type has not. The value stands behind the first `=` outside a bracketed type,
+                // where no `;` and no `{` comes first.
+                let mut depth = 0_usize;
+                let ends = |(_, piece): &(usize, Piece<'_>)| {
+                    match piece {
+                        Piece::Mark(b'[') => depth += 1,
+                        Piece::Mark(b']') => depth = depth.saturating_sub(1),
+                        Piece::Mark(b'=' | b';' | b'{') => return depth == 0,
+                        _ => {}
+                    }
+                    false
+                };
+                let Some(equals) = pieces[name..].iter().position(ends) else {
+                    continue;
+                };
+                let value = name + equals + 1;
+                if !mark(name + 1, b':') || !mark(value - 1, b'=') {
+                    continue;
+                }
+                let literal = text(value).filter(|_| mark(value + 1, b';'));
+                let python = literal.is_some_and(program);
+                kept(&mut declared, (constant, python), &mut room)?;
+                if python && literal.is_some_and(|path| path.starts_with(b"/")) {
+                    kept(&mut named, pieces[value].0, &mut room)?;
+                }
+            }
+            // A cooked literal may open with a backslash at a line's end, ahead of its `#!`.
+            Piece::Text(text, escapes)
+                if text.starts_with(b"#!") || (*escapes && text.starts_with(b"\\")) =>
+            {
+                let script_text = spelled(text, *escapes)?;
+                let mut lines = script_text.split(|&byte| byte == b'\n');
+                if script(lines.next().unwrap_or_default()) && lines.any(executes) {
+                    kept(&mut named, *offset, &mut room)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    // The index behind a generic list `::<..>` that opens at `index`, and `index` where none
+    // opens there or the list never closes.
+    let generics = |index: usize| {
+        let mut depth = 0_usize;
+        let closes = |end: &usize| {
+            depth += usize::from(mark(*end, b'<'));
+            depth -= usize::from(mark(*end, b'>'));
+            depth == 0
+        };
+        let opens = mark(index, b':') && mark(index + 1, b':') && mark(index + 2, b'<');
+        let closed = opens
+            .then(|| (index + 2..pieces.len()).find(closes))
+            .flatten();
+        closed.map_or(index, |end| end + 1)
+    };
+    // The names under which a start names the interpreter: the name of each constant or static
+    // whose value holds its name and each name that a `use` renames one of them to, a renamed
+    // name among them. A rename only adds a name. The compiler compares two names in their
+    // composed form, for which the reader holds no table, so a name spelled with a byte above
+    // 127 may be any of them.
+    let mut names: Vec<&[u8]> = Vec::new();
+    for (name, _) in declared.iter().filter(|(_, python)| *python) {
+        kept(&mut names, *name, &mut room)?;
+    }
+    loop {
+        names.sort_unstable();
+        names.dedup();
+        let known = names.len();
+        for (from, to) in &renamed {
+            let held = |name: &&[u8]| names[..known].binary_search(name).is_ok();
+            if known > 0 && (held(from) || !from.is_ascii()) && !held(to) {
+                kept(&mut names, to, &mut room)?;
+            }
+        }
+        if names.len() == known {
+            break;
+        }
+    }
+    // Whether a start that names a constant by `name` names the interpreter, whatever path
+    // leads to `name`: `name` is one of the names, or a byte above 127 in it or in one of them
+    // leaves open whether it is.
+    let wide = names.iter().any(|name| !name.is_ascii());
+    let resolved = |name: &[u8]| {
+        names.binary_search(&name).is_ok() || !names.is_empty() && (wide || !name.is_ascii())
+    };
+    // The index of the last word of the qualified path that opens at `from`: `::` or none,
+    // then words and groups in angle brackets with `::` between them, the last of them a word.
+    // In a macro's text `$crate` opens the path as `crate` does.
+    // A group runs to the `>` that closes its `<`: a `>` inside parentheses, brackets or
+    // braces closes nothing, and neither does the `>` of an arrow.
+    let last = |from: usize| {
+        let colons = |index: usize| mark(index, b':') && mark(index + 1, b':');
+        let rooted = mark(from, b'$') && at(from + 1) == Some(Piece::Word(b"crate"));
+        let mut piece = from + usize::from(rooted) + 2 * usize::from(colons(from));
+        loop {
+            let mut behind = piece + 1;
+            let (mut angles, mut others) = (usize::from(mark(piece, b'<')), 0_usize);
+            if angles == 0 && !matches!(at(piece)?, Piece::Word(_)) {
+                return None;
+            }
+            while angles > 0 {
+                match at(behind)? {
+                    Piece::Mark(b'(' | b'[' | b'{') => others += 1,
+                    Piece::Mark(b')' | b']' | b'}') => others = others.checked_sub(1)?,
+                    Piece::Mark(b'<') if others == 0 => angles += 1,
+                    Piece::Mark(b'>') if others == 0 && !mark(behind - 1, b'-') => angles -= 1,
+                    _ => {}
+                }
+                behind += 1;
+            }
+            if !colons(behind) {
+                return matches!(at(piece)?, Piece::Word(_)).then_some(piece);
+            }
+            piece = behind + 2;
+        }
+    };
+    for index in 0..pieces.len() {
+        if at(index) != Some(Piece::Word(b"Command")) {
+            continue;
+        }
+        // `<Command>::new` is the plain form with its type in angle brackets, and a generic
+        // list may stand between `new` and the call's parenthesis.
+        let colons = index + 1 + usize::from(mark(index + 1, b'>'));
+        let opens = mark(colons, b':')
+            && mark(colons + 1, b':')
+            && at(colons + 2) == Some(Piece::Word(b"new"));
+        let open = generics(colons + 3);
+        if !opens || !mark(open, b'(') {
+            continue;
+        }
+        let mut given = open + 1;
+        while mark(given, b'&') {
+            given += 1;
+        }
+        let whole = last(given);
+        // A path may lead to a constant, as `Self::NAME` and `Runner::<u8>::NAME` do: its last
+        // word names the constant, whatever words stand ahead of it. This walk takes each `>`
+        // for the end of a list, an arrow's among them, and so may end at an earlier word than
+        // the whole path's last: a start by either word is a finding.
+        while let Some(Piece::Word(_)) = at(given) {
+            let behind = generics(given + 1);
+            if !(mark(behind, b':') && mark(behind + 1, b':')) {
+                break;
+            }
+            given = behind + 2;
+        }
+        for given in [Some(given), whole].into_iter().flatten() {
+            let started = match at(given) {
+                Some(Piece::Word(constant)) => resolved(constant),
+                _ => text(given).is_some_and(program),
+            };
+            // A comma may stand behind the one argument, as rustfmt writes a call it breaks.
+            let closes = given + 1 + usize::from(mark(given + 1, b','));
+            if started && mark(closes, b')') {
+                kept(&mut named, pieces[given].0, &mut room)?;
+            }
+        }
+    }
+    // The offsets in the source's order, each once, and the line of each, each line once. The
+    // offsets ascend, so the walk back from one ends at the end of the line taken last and
+    // the walk forward begins at the offset: no byte is walked twice either way.
+    named.sort_unstable();
+    named.dedup();
+    let (mut lines, mut end) = (Vec::new(), None);
+    for offset in named {
+        if end.is_some_and(|end| offset < end) {
+            continue;
+        }
+        let floor = end.unwrap_or(0);
+        let before = held[floor..offset].iter().rposition(|&byte| byte == b'\n');
+        let from = before.map_or(floor, |feed| floor + feed + 1);
+        let length = held[offset..].iter().position(|&byte| byte == b'\n');
+        let to = offset + length.unwrap_or(held.len() - offset);
+        kept(&mut lines, &held[from..to], &mut room)?;
+        end = Some(to);
+    }
+    Some(lines)
+}
+
+/// The most bytes that the pieces of one Rust source and the lists read from them take while
+/// the rule reads it.
+pub const SCRATCH: usize = 1 << 27;
+
+/// Why [`bounded`] gives no findings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spent {
+    /// The findings take more than the room given.
+    Room,
+    /// The pieces of a Rust source and the lists read from them take more than [`SCRATCH`]
+    /// bytes, or their memory is refused.
+    Scratch,
+}
+
 /// `findings` reads the entry at `path`. `held` is the bytes of a regular file and `None` for a
-/// link, a submodule and every other entry, which the rule reads by its path alone.
-pub fn findings(path: &[u8], held: Option<&[u8]>) -> Vec<Finding> {
+/// link, a submodule and every other entry, which the rule reads by its path alone. It charges
+/// the findings to no room and gives the cause where [`bounded`] gives one: a Rust source whose
+/// pieces or lists it does not hold has no list of findings, and no empty one.
+pub fn findings(path: &[u8], held: Option<&[u8]>) -> Result<Vec<Finding>, Spent> {
     let mut room = u64::MAX;
-    bounded(path, held, &mut room).unwrap_or_default()
+    bounded(path, held, &mut room)
 }
 
 /// [`bounded`] charges [`ALLOCATION`] bytes for the allocator's record of one buffer.
@@ -106,15 +730,19 @@ const ALLOCATION: usize = 32;
 /// `bounded` returns the findings of the entry at `path` and charges each finding to `room`.
 /// When `held` is `None`, only `Finding::Named` and `Finding::Shell` can match.
 /// A charge is the size of a `Finding`, twice [`ALLOCATION`], and the bytes the finding copies.
-/// The copied bytes are the path and, for `Finding::Starts`, the matching line.
-/// `bounded` returns `None` at the first finding whose charge exceeds `room`.
+/// The copied bytes are the path and, for `Finding::Starts` and `Finding::Launches`, the
+/// matching line.
+/// `bounded` returns [`Spent::Room`] at the first finding whose charge exceeds `room`, and
+/// [`Spent::Scratch`] for a Rust source whose pieces or lists [`launches`] does not hold.
 /// On failure, `room` retains only the deductions for earlier findings.
-pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<Finding>> {
-    let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok()?;
-    let mut charged = |bytes: usize| -> Option<()> {
-        let cost = record.checked_add(u64::try_from(bytes).ok()?)?;
-        *room = room.checked_sub(cost)?;
-        Some(())
+pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<Finding>, Spent> {
+    let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok();
+    let mut charged = |bytes: usize| -> Result<(), Spent> {
+        let cost = record.and_then(|record| record.checked_add(u64::try_from(bytes).ok()?));
+        *room = cost
+            .and_then(|cost| room.checked_sub(cost))
+            .ok_or(Spent::Room)?;
+        Ok(())
     };
     let mut found = Vec::new();
     let named = |ending: &&str| {
@@ -126,11 +754,8 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<F
         found.push(Finding::Named(path.to_vec()));
     }
     let Some(held) = held else {
-        if shell(path, b"") {
-            charged(path.len())?;
-            found.push(Finding::Shell(path.to_vec()));
-        }
-        return Some(found);
+        found.extend(shells(path, b"", room)?);
+        return Ok(found);
     };
     let mut lines = held.split(|&byte| byte == b'\n');
     let first = lines.next().unwrap_or_default();
@@ -142,37 +767,115 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<F
     if scanned(path, first) {
         for line in std::iter::once(first).chain(lines) {
             if starts(line) {
-                charged(path.len().checked_add(line.len())?)?;
+                charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
                 found.push(Finding::Starts(path.to_vec(), line.to_vec()));
             }
         }
     }
-    if shell(path, first) {
-        charged(path.len())?;
-        found.push(Finding::Shell(path.to_vec()));
+    if source(path) {
+        for line in launches(held, SCRATCH).ok_or(Spent::Scratch)? {
+            charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
+            found.push(Finding::Launches(path.to_vec(), line.to_vec()));
+        }
     }
-    Some(found)
+    found.extend(shells(path, first, room)?);
+    Ok(found)
+}
+
+/// `shells` returns the `Finding::Shell` of the entry at `path` where [`shell`] takes it, by
+/// its path or by `first`, a regular file's first line, and charges it to `room` as [`bounded`]
+/// charges a finding. It is all that the range check compares of an entry of a commit's first
+/// parent: it reads no line behind the first and no Rust source.
+pub fn shells(path: &[u8], first: &[u8], room: &mut u64) -> Result<Vec<Finding>, Spent> {
+    if !shell(path, first) {
+        return Ok(Vec::new());
+    }
+    taken(path.len() + size_of::<Finding>() + 2 * ALLOCATION, room)?;
+    Ok(vec![Finding::Shell(path.to_vec())])
 }
 
 /// `shown` writes `bytes` as one line of UTF-8: each byte sequence outside it as U+FFFD and each
 /// control character as its escape.
 pub fn shown(bytes: &[u8]) -> String {
+    preview(bytes, usize::MAX)
+}
+
+/// The most bytes of a line that a fault shows.
+pub const SHOWN: usize = 4096;
+
+/// `preview` writes the start of `bytes` as [`shown`] writes the whole: as many characters as
+/// keep the text within `most` bytes, and behind a cut the count of the bytes it leaves out. It
+/// holds no copy of `bytes`. A fault writes its path and its line through it.
+pub fn preview(bytes: &[u8], most: usize) -> String {
     let mut line = String::new();
-    for character in String::from_utf8_lossy(bytes).chars() {
-        if character.is_control() {
-            line.extend(character.escape_default());
-        } else {
-            line.push(character);
+    let mut read = 0;
+    'cut: for chunk in bytes.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            let escaped = character.is_control();
+            let length = match escaped {
+                true => character.escape_default().count(),
+                false => character.len_utf8(),
+            };
+            if line.len() + length > most {
+                break 'cut;
+            }
+            match escaped {
+                true => line.extend(character.escape_default()),
+                false => line.push(character),
+            }
+            read += character.len_utf8();
+        }
+        if !chunk.invalid().is_empty() {
+            if line.len() + char::REPLACEMENT_CHARACTER.len_utf8() > most {
+                break;
+            }
+            line.push(char::REPLACEMENT_CHARACTER);
+            read += chunk.invalid().len();
         }
     }
+    if read < bytes.len() {
+        line.push_str(&format!(" [{} more bytes]", bytes.len() - read));
+    }
     line
+}
+
+/// What one fault line is charged beside its bytes: the size of a `String` and [`ALLOCATION`]
+/// for the allocator's record of its buffer.
+pub const LINE: usize = size_of::<String>() + ALLOCATION;
+
+/// `taken` takes `bytes` from `room`, the room of a tree's findings or of the fault lines that
+/// one run holds, and gives [`Spent::Room`] where the room holds fewer.
+pub fn taken(bytes: usize, room: &mut u64) -> Result<(), Spent> {
+    let left = u64::try_from(bytes)
+        .ok()
+        .and_then(|bytes| room.checked_sub(bytes));
+    *room = left.ok_or(Spent::Room)?;
+    Ok(())
 }
 
 /// `faults` returns one line for each fault of the tree whose entries gave `found`, in the order
 /// of the paths' bytes. `left` is the port list, [`super::left::LEFT`] for a tree of the
 /// repository: a starting line passes where the list holds a row of its path and its bytes that
-/// no other line of the file has taken, and each row that no line takes is a fault.
+/// no other line of the file has taken, and each row that no line takes is a fault. A fault shows
+/// its path and its line within [`SHOWN`] bytes each. `faults` charges the lines to no room, so
+/// it has no cause to give.
 pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
+    let mut room = u64::MAX;
+    faults_within(found, left, SHOWN, &mut room).unwrap_or_default()
+}
+
+/// `faults_within` is [`faults`] with `most` as the bytes of a path and of a line that a fault
+/// shows, and with `room` as the room of the fault lines that the run holds. A longer path or
+/// line is cut while it is written, with the count of the bytes left out behind it. Each line is
+/// charged to `room` as it is written, its bytes and [`LINE`], and [`Spent::Room`] stands for the
+/// lines of a tree that the room does not hold.
+pub fn faults_within(
+    found: &[Finding],
+    left: &[(&str, &str)],
+    most: usize,
+    room: &mut u64,
+) -> Result<Vec<String>, Spent> {
+    let shown_line = |line: &[u8]| preview(line, most);
     let mut rows: BTreeMap<(&[u8], &[u8]), usize> = BTreeMap::new();
     for (path, line) in left {
         *rows.entry((path.as_bytes(), line.as_bytes())).or_default() += 1;
@@ -194,30 +897,40 @@ pub fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
                     }
                     _ => (
                         path,
-                        format!("the line starts a Python interpreter: {}", shown(line)),
+                        format!("the line starts a Python interpreter: {}", shown_line(line)),
                     ),
                 }
             }
+            Finding::Launches(path, line) => (
+                path,
+                format!(
+                    "the line of Rust source names a Python interpreter as a program to start: {}",
+                    shown_line(line)
+                ),
+            ),
         };
+        taken(fault.len() + LINE, room)?;
         lines.push((path.as_slice(), fault));
     }
     for ((path, line), free) in rows {
         for _ in 0..free {
-            lines.push((
-                path,
-                format!(
-                    "the port list names a line the file does not hold; remove its row from \
-                     the list: {}",
-                    shown(line)
-                ),
-            ));
+            let fault = format!(
+                "the port list names a line the file does not hold; remove its row from the \
+                 list: {}",
+                shown_line(line)
+            );
+            taken(fault.len() + LINE, room)?;
+            lines.push((path, fault));
         }
     }
     lines.sort();
-    lines
-        .into_iter()
-        .map(|(path, fault)| format!("{}: {fault}", shown(path)))
-        .collect()
+    // A line takes the place of the fault it is written from, so the room holds both.
+    let written = |(path, fault): (&[u8], String)| {
+        let path = preview(path, most);
+        taken(path.len() + 2, room)?;
+        Ok(format!("{path}: {fault}"))
+    };
+    lines.into_iter().map(written).collect()
 }
 
 /// The text that opens the port list in its source file.

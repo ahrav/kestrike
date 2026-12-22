@@ -110,9 +110,11 @@ body bytes a second at depth concurrency, with low and high the least and greate
 file whose part counts fewer bytes gives all three figures, and the volume's where both count the same. A
 rate and its ten parts are taken over a rate part's first saturation_s, the span in which the turns begin
 on which the raw cases
-start the part's rows: the volume's case and the wire's in a part of fills hold the part at its depth there,
-and a part of hits of the wire has at most its depth in flight, and the depth again on the first turn on
-which no receipt waits. A row that ends at or behind that span's end counts for no rate. The bound on a
+start the part's rows: the volume's case holds the part at its depth there. On the wire the depth is a
+target and an upper bound that the pinger refills toward: a send that the transport refuses leaves that
+turn below it, for a fill and for a hit, and a part of hits starts toward the depth again on the first
+turn on which no receipt waits. A row that ends at or behind that span's end counts for no rate. The
+bound on a
 throughput line holds by record size for each raw rate part a throughput row reads, the volume's and the
 wire's at depth concurrency: where a record size of positive weight has no row that started inside that
 span, or more than one in a thousand of the rows of one record size that started inside it ended otherwise,
@@ -215,11 +217,21 @@ page line at none, as a file written ahead of those readings does: lines refuses
 line at some parts alone. A reading that returned a page is three lines: its counters, reads and writes
 apart, with the case's clock at the request and at the return and the driver's sequence number of the
 reading, and the bins of each of the page's two histograms, 64 at the most. A reading that gave no page is
-one line with its reason in words. Behind a reading that did not return or came out of sequence the case
+one line with its state, one word of unanswered, out-of-sequence, unasked, lost and failed, and its reason
+in words. Behind a reading that did not return or came out of sequence the case
 asks no further page, and
 one line ahead of each later part's open reading states its look at whether the unanswered page command had
 ended. lines holds these lines to their form, their stamps to the case's order, by which a reading that
-returned a page stands outside every part's span, and a look to its place, and compares no two readings.
+returned a page stands outside every part's span and returned less than a second behind its request, the
+case's bound of a reading, and the readings and the looks to the case's latch,
+which it tells by the state and by no word of a reason: behind a reading that is unanswered or
+out-of-sequence each reading is unasked and each later part holds its look, no look reads not ended behind
+one that read ended, and no reading is lost: the case ends its run at a reading that finds the device lost
+and writes no line of that part, so lines refuses a file that holds that state and prints no line from
+it. It
+compares no two readings. A file whose failed lines hold no state, as the case wrote them ahead of that
+member, is taken for its rows: lines holds its page lines to their form and reads no reading and no look
+from it, and a file that holds failed lines of both forms is refused.
 The wire's file holds no page line.
 --record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other
 account is given write on it whatever the umask, and with one JSON object: both headers and, for each part and
@@ -234,7 +246,10 @@ three decimals rounded up; and for each part of the volume, under page_open and 
 readings of the statistics page as the file's page lines state them, the stamps, the sequence number, the
 counters and the bins of one that returned a page and failed with the reason in words of one that gave
 none, which a file that holds no page line states of every reading, and under page_look the case's look
-where the part holds one. The record holds the readings as the case took them: no difference of two, no
+where the part holds one. For a volume's file whose failed page lines hold no state the record states
+each reading as failed under one reason of the tool's and no look, and names the file under page_lines, as
+first-unit-form, between the volume's header and its parts.
+The record holds the readings as the case took them: no difference of two, no
 queue length and no age of a page. The record holds no
 line's low and high, and none of the counts by record size that the bound on a throughput line reads: a
 line that a bound withholds is named with its counts or its slot times on standard error alone. FILE is

@@ -37,7 +37,7 @@
 //! - The owner's start checks keep their own typed refusals: the PUT caps
 //!   against the GET reserves, the write commands against the device
 //!   queue, and read records and response buffers against the request
-//!   slots. The envelope counts the bytes those shapes charge, so the
+//!   slots the PUT cap leaves. The envelope counts the bytes those shapes charge, so the
 //!   reserves, the command shares and the `F + 1` receive-write buffers are
 //!   checked once, where they are configured, and charged once, here.
 

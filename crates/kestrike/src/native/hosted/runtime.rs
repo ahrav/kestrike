@@ -4,25 +4,30 @@
 //!
 //! - ONE OWNER THREAD: the polling thread builds, turns and drops every value that is not `Send`, inside the bring-up call that lends it the transport and the receive view: the release board, the source slots, the driver with its engine client, and the engine's leases, none of which leaves it. The starter and the handles share with it the completion table under its lock, the engine's last counters, and nothing else.
 //! - THE SHELL HOLDS NO REQUEST LOGIC: [`Polling::turn`] moves requests from the table to the driver and terminals back, and the driver decides every outcome. It is generic over the driver's transport, so the cases turn it over the simulated link.
+//! - A TURN VISITS THE REQUESTS IT DRIVES: beside its record for each entry of the table, by which a cancel finds its start, the polling side lists the entries whose requests it drives, each once, in entry order. A start the driver took joins the list at its entry's place, and one the driver refused never does. The starts of one turn move fewer places of the list than the table has entries: a turn whose starts would move as many or more lists what it drives anew in one read of its records, so a burst of starts costs a turn's list no more than that read beside those moves and one search of the list for each start it lists. A turn's pass reads the records of the listed entries and of no other entry, so its work follows the requests outstanding and not the table's entries. The pass takes an entry off the list in place where it reports the entry's retirement, and the rest keep their order. So a turn's reports stand as a pass over every entry leaves them: across entries in entry order, whatever the order of the starts, and one entry's in the order admitted, ended, retired. The table takes a turn's reports in that order, so the entries those retirements free go free in entry order: the ones whose terminal was taken and returned, or discarded by a cancel. An entry whose completion is unread or held goes free when its caller returns it.
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is a terminal or a retirement whose key names no request its entry holds or that its entry does not owe, a second one among them, and a terminal over another buffer than its start's, which it hands back. An admission it cannot place it ignores, uncounted, and an admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
 //! - A REFUSED REPORT ENDS WITH ITS TURN: the polling side reports a start under the one key it holds for it, so it has no other key to report a refused report under and reports it no second time. The turn counts the report and drops it outside the table's lock, a terminal with the buffer it carries and a start the table would not take back whole. What that costs is bounded. At the most, the request the report answered for gets no answer of the driver's, so its ticket reads the table's own `Expired` at its deadline, or the stop's outcome, and its entry stays occupied for the table's life, since the table frees an entry only behind the terminal and the retirement it took. The runtime goes on serving every other entry. No call of a service brings a refusal about: the count reads zero while ONE ANSWER A START holds.
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
 //! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them before it publishes what the driver decided, so a caller that holds a completion the driver decided reads counters that hold its turn, and never counters of a turn before it. A terminal the table wrote itself, in a turn's first section, at a take or a wait at the deadline, or at the stop, stands behind no such record.
-//! - THE TRANSPORT IS ON LOAN: the driver gets the transport by a mutable borrow, [`OnLoan`], so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
+//! - THE TRANSPORT IS ON LOAN: the body keeps the transport by a mutable borrow, [`OnLoan`], and the driver's transport is a shared borrow of that loan, so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
+//! - AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the port's burst recovers in place inside its reclaim, which each poll of the driver asks for last. The loan records that a poll asked, and the body's loop makes the reclaim once a turn, whatever the count of polls that asked, behind the turn's publication and outside the table's lock, ahead of the thread's wait and so of the next turn's sends. Of a reclaim that comes in two halves, as the burst's does, the loop makes the second, the service that reads a reset and recovers the port; the first, the cleanup that returns what the device finished, each poll's ask still makes at once, so a buffer returns between the poll's sends and the turn's offers, as it did when the poll made the whole reclaim. So a request whose outcome a turn published reads it through its wait whatever time that turn's recovery then takes. The driver decides nothing more until the recovery returns, and no deadline waits for it: a request the turn did not decide is ended at its deadline by its caller's take or wait, inside the recovery too, or is decided by a turn behind it. The loop makes its last reclaim behind the last turn that called the driver, since the turn that finds admission closed returns ahead of the driver's call; a frame the burst set aside then is settled where the burst hands its port back, behind a proven stop of the port alone, and what else the device holds returns at the ordered release's proven stop of the port and stays charged to its pools where that stop is not proven.
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another. The other wire, [`Silent`], sends and receives nothing: the client program's rig lends it, since the program proves a host's lifecycle and is to open no session on an owner, and so do the cases over the scripted stages.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
+//! - THE SLOT'S SHARD IS DECLARED: the body hands the driver the configuration's slot list, one slot that holds endpoint 0 alone under the shard number the configuration declares, and takes no shard from a READY. The driver compares each activating READY of the owner with that number, the first included, so an owner whose READY names another shard is offered no request, and the slot's requests end `OwnerUnavailable` until an activating READY of that endpoint names the declared shard. The shard route table holds the routes the driver's build asks for the one slot and the one endpoint, by [`routes_needed`]: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place, which the first other shard that reaches the table takes.
 //! - ADMISSION CLOSES WITH THE THREAD: [`Runtime::stop`] closes admission, which is what ends the thread's loop, and a polling thread that unwinds closes it as its frames go, so no request is admitted that no turn will run. A request the unwind found pending still ends at its own deadline, through `take` or `wait`.
 //! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it.
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
 //! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
-//! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
+//! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives, its list of the entries that hold them and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
 
+use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
 use std::mem::ManuallyDrop;
+use std::num::NonZeroU32;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -47,7 +52,9 @@ use super::lock::Report;
 use super::trust::{client_inventory, outside_proc, owned, private, trust};
 use crate::bind::{Host, MAPPINGS_NAME, Mappings, OwnerLock};
 use crate::net::driver::table::{Started, Work};
-use crate::net::driver::{self, Driver, DriverConfig, DriverError, DriverMemory, OperationId};
+use crate::net::driver::{
+    self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, PeerMemory, routes_needed,
+};
 #[cfg(test)]
 use crate::net::{ClientRequests, FetchCore};
 use crate::net::{
@@ -70,7 +77,7 @@ pub enum Stage {
     Dataplane(bringup::Stage),
     /// The client's memory over the lent arena and receive view: the polling side's own records and vectors, its release board, its source slots and its shard routes.
     Memory,
-    /// The request driver with its engine client, whose construction checks the receive view against the live transport and the fetch boxes: a control reserve below the transport's effective receive ring plus the client's batch is refused here, and so are fetch boxes below the clamped fetch window or above the receive pool's data capacity. The client's batch, its session caps' ranges and the session policy's two values are refused ahead of every stage, by the configuration's checks.
+    /// The request driver with its engine client, whose construction checks the receive view against the live transport and the fetch boxes: a control reserve below the transport's effective receive ring plus the client's batch is refused here, and so are fetch boxes below the clamped fetch window or above the receive pool's data capacity. The slot list, the client's batch, its session caps' ranges and the session policy's two values are refused ahead of every stage, by the configuration's checks.
     Driver,
 }
 
@@ -85,7 +92,7 @@ pub enum Failure {
     Budget(EngineBudgetExceeded),
     /// The arena's `ReadResponse` pool gives no source slots: its buffers are shorter than one fragment or are not free, or, with every buffer fit and free, the start's budget does not hold the slots' own records, which is [`SourcesError::Budget`]. That charge grows with the pool's count, so a larger pool does not cure a short budget; a larger `dataplane.engine_bytes` does.
     Sources(SourcesError),
-    /// The request driver refused its build over the lent transport: its own refusal of the entries, the slots, the client's batch or the session policy's two values, a budget that does not hold the driver's table or the client's request table, or the engine client's own refusal, as of a reserve below the live transport's receive ring plus the client's batch, or of fetch boxes the receive view cannot hold.
+    /// The request driver refused its build over the lent transport: its own refusal of the entries, the slots, the client's batch, the session policy's two values or fetch boxes that pass the receive view's data capacity, a budget that does not hold the driver's table or the client's request table, or the engine client's own refusal, as of a reserve below the live transport's receive ring plus the client's batch, or of fetch boxes below one fetch window.
     Driver(DriverError),
     /// The planted start gave up its wait for an owner's READY.
     #[cfg(test)]
@@ -186,6 +193,12 @@ impl Runtime {
         self.shell.returned_starts()
     }
 
+    /// The records the polling thread's passes read over its turns, as the shell counts them: the listed records each pass read and every record where a turn listed its requests anew. A start's or a cancel's lookup of its own entry is outside the count.
+    #[cfg(test)]
+    pub(crate) fn visited_records(&self) -> u64 {
+        self.shell.visited_records()
+    }
+
     /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
     ///
     /// The call returns behind the release. Where the port's stop stays unproven the port asks the supervisor to contain, and under the parking supervisor the polling thread is held for the life of the process: this call then does not return.
@@ -235,6 +248,22 @@ pub(super) fn proven(release: &Release<Infallible>) -> bool {
         Ok(report) => report.stages.contains(&ReleaseStage::PortStop),
         Err(held) => held.ran.contains(&ReleaseStage::Undo),
     }
+}
+
+/// The one line a start writes on the error stream ahead of holding its thread where [`held_in_reach`] says it must not return: the client program's start and a start through the C boundary pass the same text, so the one state reads as one line.
+pub(super) const HELD_IN_REACH: &str =
+    "the release of the client's dataplane held with its port's stop unproven";
+
+/// Whether a start with `release` behind it must not return: the release is held in the device's reach. The port's attach was attempted, the release is held, and it shows no proven stop of the port ([`proven`]), so the device may still reach the memory that release kept. The attach leases the device from the registration, whose undo asks for the device's stop proof from then on, so the park stands from the attach and not from the port's start. The attach counts as attempted where its stage completed, by its time among `times`, and where it is the stage that refused, `refused`. This parks nothing: the client program's start and the C boundary's start each hold their own thread where it says so, and both ask this, so the rule has one copy.
+pub(super) fn held_in_reach(
+    refused: Option<Stage>,
+    times: &[(bringup::Stage, u64)],
+    release: &Release<Infallible>,
+) -> bool {
+    let attach = bringup::Stage::PortAttach;
+    let attempted = refused == Some(Stage::Dataplane(attach))
+        || times.iter().any(|(stage, _)| *stage == attach);
+    attempted && release.is_err() && !proven(release)
 }
 
 /// What the polling thread tells its starter, once: the bring-up stages' times where the driver stands over the lent transport, or why the start gave no runtime.
@@ -639,21 +668,33 @@ impl<P: Platform> CallerStage<P> for Timed {
     }
 }
 
-/// A transport on loan to the driver. The driver's client takes its transport by value and drops it where its construction refuses, and the bring-up's release needs the port back whatever that construction answers, so the polling thread lends the transport and keeps it.
+/// A transport's reclaim in its two halves: the cleanup that returns what the device finished, and the service with the recovery.
+type Halves<D> = (fn(&mut D), fn(&mut D));
+
+/// A transport on loan to the driver. The driver's client takes its transport by value and drops it where its construction refuses, and the bring-up's release needs the port back whatever that construction answers, so the polling thread lends the transport and keeps it: the body keeps the loan, and the driver's transport is a shared borrow of it, which reaches the transport for one call at a time.
+///
+/// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the loan records a reclaim that a poll of the driver asks for, and the body makes it through [`reclaim_owed`](Self::reclaim_owed), behind the turn's publication. Where the transport's reclaim comes in two halves, the poll's ask makes the first at once, the cleanup that returns what the device finished, and the body makes the second, the service that can recover the port.
 ///
 /// A SEND REPORTS WHAT THE DEVICE MAY HOLD: where the transport's send set aside, as one its device may have taken, the frame behind the prefix it reports, the loan reports that frame to the driver as taken. Such a frame is not the driver's to send again: the engine reads a frame no send took as one to offer again, and for an invalidate under a new request number, so the owner could apply one ticket's purge twice. The request behind a frame reported so waits for the owner's reply, and ends at its deadline where the device never sent it.
 pub(crate) struct OnLoan<'t, D> {
-    transport: &'t mut D,
+    /// The transport, borrowed for one call at a time: by the driver's calls, at its build and inside a turn, and by the body between two turns.
+    transport: RefCell<&'t mut D>,
     /// Whether the send that just returned its prefix set aside the frame behind it.
     set_aside: fn(&D) -> bool,
+    /// Whether a poll asked for a reclaim that the body has not made.
+    owed: Cell<bool>,
+    /// The transport's reclaim in its two halves, where it has them: the cleanup that returns what the device finished, which each poll's ask makes at once, and the service with the recovery, which the body makes behind the turn. A transport with none has its whole reclaim made behind the turn.
+    halves: Option<Halves<D>>,
 }
 
 impl<'t, D> OnLoan<'t, D> {
     /// `transport` on loan, with `set_aside` as its word, behind each send that returned a prefix, on whether it set aside the frame behind that prefix as one its device may have taken.
     pub(crate) fn new(transport: &'t mut D, set_aside: fn(&D) -> bool) -> Self {
         Self {
-            transport,
+            transport: RefCell::new(transport),
             set_aside,
+            owed: Cell::new(false),
+            halves: None,
         }
     }
 
@@ -661,41 +702,69 @@ impl<'t, D> OnLoan<'t, D> {
     pub(crate) fn plain(transport: &'t mut D) -> Self {
         Self::new(transport, |_| false)
     }
-}
 
-impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
-    /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside.
-    pub(crate) fn port(burst: &'t mut Burst<'b, P>) -> Self {
-        Self::new(burst, Burst::poisoned)
+    /// This loan for a transport whose reclaim comes in two halves: `returns`, the cleanup that returns what the device finished, and `service`, the service with the recovery.
+    pub(crate) fn halved(self, returns: fn(&mut D), service: fn(&mut D)) -> Self {
+        let halves = Some((returns, service));
+        Self { halves, ..self }
+    }
+
+    /// Makes one reclaim of the transport where a poll of the driver asked for it since the last call, whatever the count of polls that asked, and returns at once where none asked: the service alone where the reclaim comes in two halves, since each poll's ask made the cleanup, and the whole reclaim where it does not. The body calls it between two turns, where no call of the driver borrows the transport.
+    pub(crate) fn reclaim_owed<'a>(&self)
+    where
+        D: Datagrams<'a>,
+    {
+        if self.owed.replace(false) {
+            let mut transport = self.transport.borrow_mut();
+            match self.halves {
+                Some((_, service)) => service(&mut transport),
+                None => transport.reclaim(),
+            }
+        }
     }
 }
 
-impl<'a, D: Datagrams<'a>> Datagrams<'a> for OnLoan<'_, D> {
+impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
+    /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside. Its reclaim comes in two halves: the transmit cleanup, which stays inside the driver's poll, and the service that reads a reset and recovers the port, which the body makes behind the turn.
+    pub(crate) fn port(burst: &'t mut Burst<'b, P>) -> Self {
+        Self::new(burst, Burst::poisoned).halved(Burst::tx_returns, |burst| {
+            burst.service();
+        })
+    }
+}
+
+/// The driver's side of the loan: each call borrows the transport for that call alone.
+impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
     fn receive<'p>(
         &mut self,
         pool: &'p PacketPool<'a>,
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
-        self.transport.receive(pool, into, meta)
+        self.transport.borrow_mut().receive(pool, into, meta)
     }
 
     fn rx_ring(&self) -> u32 {
-        self.transport.rx_ring()
+        self.transport.borrow().rx_ring()
     }
 
+    /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: records that a poll asked, for the body's [`OnLoan::reclaim_owed`] to make the reclaim, and makes at once the cleanup of a transport whose reclaim comes in two halves, so what the device finished returns between the poll's sends and the turn's offers.
     fn reclaim(&mut self) {
-        self.transport.reclaim();
+        self.owed.set(true);
+        if let Some((returns, _)) = self.halves {
+            returns(&mut self.transport.borrow_mut());
+        }
     }
 
     fn egress_exceeded(&mut self) -> Option<u64> {
-        self.transport.egress_exceeded()
+        self.transport.borrow_mut().egress_exceeded()
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
-        let taken = self.transport.send(batch)?;
+        let mut transport = self.transport.borrow_mut();
+        let taken = transport.send(batch)?;
         // A SEND REPORTS WHAT THE DEVICE MAY HOLD: the frame behind the prefix is one the device may have taken, so it is reported taken with the prefix.
-        let held = (self.set_aside)(self.transport) && taken < batch.len();
+        let held = (self.set_aside)(&transport) && taken < batch.len();
         Ok(taken + usize::from(held))
     }
 }
@@ -834,7 +903,7 @@ pub(crate) fn returned(
     });
 }
 
-/// The runtime's body over a lent transport: charges and builds the polling side's storage, builds the source slots, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; and turns the driver until admission closes, calling `between` with each turn's wake time ahead of the wait. The transport stays the caller's throughout, and the driver is dropped here, with every lease it took returned inside its own turns.
+/// The runtime's body over a lent transport: charges and builds the polling side's storage, builds the source slots, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; and turns the driver until admission closes, making behind each turn the reclaim its polls asked for and calling `between` with the turn's wake time ahead of the wait. The transport stays the caller's throughout, and the driver is dropped here, with every lease it took returned inside its own turns.
 ///
 /// # Errors
 ///
@@ -854,35 +923,47 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     mut between: impl FnMut(u64),
 ) -> Result<(), (Stage, Failure)> {
     let config = &charged.config;
-    // The configuration's checks leave exactly one client.
-    let client = config.clients[0];
     let memory = |cause| (Stage::Memory, cause);
-    // THE POLLING SIDE'S STORAGE IS CHARGED: its records and its two vectors are debited ahead of their allocation, first of what this body charges.
+    // THE POLLING SIDE'S STORAGE IS CHARGED: its records, its list and its two vectors are debited ahead of their allocation, first of what this body charges.
     let mut polling = Polling::new(config.entries, config.idle_sleep_us, budget)
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
     let slots = source_slots(parts.arena);
     let sources = (sources(parts.arena, slots, budget))
         .map_err(|refused| memory(Failure::Sources(refused)))?;
-    let routes = ShardRoutes::new(std::num::NonZeroU32::MIN, budget)
+    // The table holds what the driver's build asks for the configuration's slots and clients: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place, which the first other shard that reaches the table takes.
+    let routes = routes_needed(config.slots.len(), config.clients.len());
+    let routes = NonZeroU32::new(u32::try_from(routes).unwrap_or(u32::MAX));
+    let routes = ShardRoutes::new(routes.unwrap_or(NonZeroU32::MIN), budget)
         .map_err(|exceeded| memory(Failure::Budget(exceeded)))?;
+    // The configuration's checks leave one slot that holds endpoint 0 alone under a shard number. A list that holds a zero, which those checks refuse, is no slot list of the driver's.
+    let slots = (config.slots()).ok_or((Stage::Driver, Failure::Driver(DriverError::Slots)))?;
+    // The start's one fill serves the driver's one client: the driver draws one boot nonce for each client it builds, and its memory here holds one. A second call has no fill left and no nonce's bytes to hand out twice: it is answered as a fill of no byte, which refuses the build at the driver's stage.
+    let mut nonce = Some(nonce);
+    let nonce = |filled: &mut [u8; 16]| match nonce.take() {
+        Some(fill) => fill(filled),
+        None => Err(EntropyError::Unavailable { code: 0 }),
+    };
     let mut driver = Driver::new(
         DriverConfig {
-            client,
+            clients: &config.clients,
             entries: config.entries,
             limits: config.limits(),
-            slots: &[&[0]],
+            // THE SLOT'S SHARD IS DECLARED: the list is the configuration's, under its declared number.
+            slots: &slots,
             key_function: one_slot,
             // The session policy is the configuration's own two values, which its checks judged ahead of every stage.
             policy: config.policy(),
         },
         DriverMemory {
             receive: parts.view,
-            releases: parts.releases,
             endpoint: charged.endpoint,
-            sources,
+            peers: vec![PeerMemory {
+                releases: parts.releases,
+                sources,
+            }],
             routes: Arc::new(routes),
         },
-        transport,
+        &transport,
         &[KeyEntry {
             principal: config.principal,
             key: config.key.bytes(),
@@ -894,10 +975,17 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     .map_err(|refused| (Stage::Driver, Failure::Driver(refused)))?;
     #[cfg(test)]
     if planted(Plant::AwaitsReady) {
+        // The planted wait's turns make their reclaims as the loop's do.
+        let mut between = |until_us| {
+            transport.reclaim_owed();
+            between(until_us);
+        };
         polling.await_ready(&mut driver, shell, &mut between)?;
     }
     lent();
     while let Some(until_us) = polling.turn(&mut driver, shell) {
+        // AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the turn has published what it decided and holds no lock of the table's, so the reclaim its polls asked for runs here, once, ahead of the thread's wait.
+        transport.reclaim_owed();
         // A case's witness of the received fragments the engine holds: the receive view's data leases as this turn left them.
         #[cfg(test)]
         shell.leased(parts.view.report().data);
@@ -1021,23 +1109,29 @@ struct Driven {
 
 /// The polling side of one runtime: the operations the driver holds for the table's entries, and the turn that moves requests in and terminals out.
 pub(crate) struct Polling {
+    /// The driven request of each entry, by the entry's number, which a cancel names.
     driven: Box<[Option<Driven>]>,
+    /// The entries whose record in `driven` holds a request, each once, in entry order: what a turn's pass reads.
+    outstanding: Vec<u32>,
     work: Vec<Work>,
     reports: Vec<Report>,
     idle_sleep_us: u64,
 }
 
 impl Polling {
-    /// The bytes the allocator is asked for the polling side of a table of `entries`: one record of a driven request for each entry, and the room of the two vectors a turn fills, its work at twice the entries and its reports at three times. `None` where the count cannot be formed.
+    /// The bytes the allocator is asked for the polling side of a table of `entries`: one record of a driven request for each entry, one place for each entry in the list of the driven ones, and the room of the two vectors a turn fills, its work at twice the entries and its reports at three times. `None` where the count cannot be formed.
     pub(crate) fn bytes(entries: u32) -> Option<usize> {
         let entries = entries as usize;
         let driven = entries.checked_mul(size_of::<Option<Driven>>())?;
+        let outstanding = entries.checked_mul(size_of::<u32>())?;
         let work = (entries.checked_mul(2))?.checked_mul(size_of::<Work>())?;
         let reports = (entries.checked_mul(3))?.checked_mul(size_of::<Report>())?;
-        driven.checked_add(work)?.checked_add(reports)
+        (driven.checked_add(outstanding)?)
+            .checked_add(work)?
+            .checked_add(reports)
     }
 
-    /// A polling side for a table of `entries`, with room for a turn's work and reports, so no turn allocates for them. THE POLLING SIDE'S STORAGE IS CHARGED: [`bytes`](Self::bytes) of `entries` are debited to `budget` once, ahead of the three allocations, which ask the allocator for exactly those bytes.
+    /// A polling side for a table of `entries`, with room for every entry in its list and for a turn's work and reports, so no turn allocates for them. THE POLLING SIDE'S STORAGE IS CHARGED: [`bytes`](Self::bytes) of `entries` are debited to `budget` once, ahead of the four allocations, which ask the allocator for exactly those bytes.
     ///
     /// # Errors
     ///
@@ -1058,16 +1152,18 @@ impl Polling {
         let entries = entries as usize;
         Ok(Self {
             driven: (0..entries).map(|_| None).collect(),
+            outstanding: Vec::with_capacity(entries),
             work: Vec::with_capacity(2 * entries),
             reports: Vec::with_capacity(3 * entries),
             idle_sleep_us,
         })
     }
 
-    /// The bytes this side's three allocations hold, by their own lengths and capacities.
+    /// The bytes this side's four allocations hold, by their own lengths and capacities.
     #[cfg(test)]
     pub(crate) fn allocated(&self) -> usize {
         self.driven.len() * size_of::<Option<Driven>>()
+            + self.outstanding.capacity() * size_of::<u32>()
             + self.work.capacity() * size_of::<Work>()
             + self.reports.capacity() * size_of::<Report>()
     }
@@ -1089,6 +1185,8 @@ impl Polling {
             return None;
         }
         let mut unreturned = 0;
+        // The places of the list this turn's starts have moved.
+        let mut moved = 0;
         for work in self.work.drain(..) {
             match work {
                 Work::Start { started, submit } => {
@@ -1124,7 +1222,7 @@ impl Polling {
                             continue;
                         }
                     };
-                    self.driven[started.entry as usize] = Some(Driven {
+                    let driven = Driven {
                         started,
                         id,
                         admitted: false,
@@ -1133,7 +1231,17 @@ impl Polling {
                         asked,
                         #[cfg(test)]
                         kept,
-                    });
+                    };
+                    // A TURN VISITS THE REQUESTS IT DRIVES: an entry joins the list where its record stood empty, at its place in entry order, so the list holds each driven entry once and never more entries than the table has. The entries above it move up one place. A turn's starts move fewer places than the table has entries: a start whose move would reach that count, and each start behind it, writes its record alone, and the turn lists them below.
+                    let empty = (self.driven[started.entry as usize].replace(driven)).is_none();
+                    if empty && moved < self.driven.len() {
+                        let below = |entry: &u32| *entry < started.entry;
+                        let at = self.outstanding.partition_point(below);
+                        moved += self.outstanding.len() - at;
+                        if moved < self.driven.len() {
+                            self.outstanding.insert(at, started.entry);
+                        }
+                    }
                 }
                 Work::Cancel { started } => {
                     // ONE ANSWER A START, UNDER THE START'S KEY: a cancel names the start whose key it carries, and no later request of its entry.
@@ -1147,9 +1255,31 @@ impl Polling {
                 Work::Expired { .. } => {}
             }
         }
+        #[cfg(test)]
+        let mut visited = 0;
+        // A turn whose starts would have moved as many places as the table has entries lists what it drives anew, in one read of the records in entry order, so a burst of starts costs a turn's list no more than that read beside its moves and one search for each start it listed.
+        if moved >= self.driven.len() {
+            #[cfg(test)]
+            {
+                visited += self.driven.len() as u64;
+            }
+            self.outstanding.clear();
+            let records = self.driven.iter().zip(0..);
+            let driven = records.filter_map(|(record, entry)| record.is_some().then_some(entry));
+            self.outstanding.extend(driven);
+        }
         let due_us = driver.turn(now_us);
-        let mut outstanding = false;
-        for slot in &mut self.driven {
+        // A TURN VISITS THE REQUESTS IT DRIVES: the pass reads the record of each listed entry, in entry order, and moves down the list, in that order, each entry whose retirement it does not report. It reads the list and the records through slices of its own, whose places and lengths stand across the driver's calls, where a field's are read again at each.
+        let (listed, records) = (&mut self.outstanding[..], &mut self.driven[..]);
+        let mut kept = 0;
+        for at in 0..listed.len() {
+            #[cfg(test)]
+            {
+                visited += 1;
+            }
+            let entry = listed[at];
+            let slot = &mut records[entry as usize];
+            // An entry is listed while its record stands; one with no record has nothing to report and leaves the list.
             let Some(driven) = slot else { continue };
             let started = driven.started;
             #[cfg(test)]
@@ -1175,9 +1305,13 @@ impl Polling {
                 self.reports.push(Report::Retired { started });
                 *slot = None;
             } else {
-                outstanding = true;
+                listed[kept] = entry;
+                kept += 1;
             }
         }
+        self.outstanding.truncate(kept);
+        #[cfg(test)]
+        shell.visited(visited);
         // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.
         shell.report(driver.counters(), unreturned);
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
@@ -1187,10 +1321,10 @@ impl Polling {
         if refused > 0 {
             shell.refused(refused);
         }
-        let period = if outstanding {
-            OUTSTANDING_PERIOD_US.min(self.idle_sleep_us)
-        } else {
+        let period = if self.outstanding.is_empty() {
             self.idle_sleep_us
+        } else {
+            OUTSTANDING_PERIOD_US.min(self.idle_sleep_us)
         };
         let within = now_us.saturating_add(period);
         Some(due_us.map_or(within, |due_us| due_us.min(within)))
@@ -1229,7 +1363,7 @@ impl Polling {
         between: &mut impl FnMut(u64),
     ) -> Result<(), (Stage, Failure)> {
         for _ in 0..2_000 {
-            if driver.session_generation() > 0 {
+            if driver.session_generation(0) > 0 {
                 return Ok(());
             }
             if let Some(until_us) = self.turn(driver, shell) {

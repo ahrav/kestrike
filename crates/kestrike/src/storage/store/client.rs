@@ -464,11 +464,51 @@ mod sealed {
     impl Sealed for VolumeRecord {}
     impl Sealed for super::Census {}
     impl Sealed for super::Receipt {}
+
+    /// Only the client can construct `Loan`, which authorizes a store write to borrow a record's encoding through
+    /// [`super::Tracked::lend`] and return it through [`super::Tracked::restore`].
+    pub struct Loan(pub(super) ());
 }
 
 /// A record kind the client reads and writes: the key it must name, its codec at the store boundary and the
 /// watermark entry its results check. This module implements it for the shard record, the coverage page, the
 /// volume record, the standby census and the replacement receipt, and no other.
+///
+/// [`Tracked::lend`] and [`Tracked::restore`] take a loan that only the client constructs:
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::{Key, Tracked};
+/// fn take(census: &mut Census, key: &Key) -> Vec<u8> {
+///     Tracked::lend(census, key, Default::default()).unwrap()
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::Tracked;
+/// fn put(census: &mut Census) {
+///     Tracked::restore(census, Vec::new(), Default::default())
+/// }
+/// ```
+///
+/// Both methods require the loan as their last argument:
+///
+/// ```compile_fail,E0061
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::{Key, Tracked};
+/// fn take(census: &mut Census, key: &Key) -> Vec<u8> {
+///     Tracked::lend(census, key).unwrap()
+/// }
+/// ```
+///
+/// ```compile_fail,E0061
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::Tracked;
+/// fn put(census: &mut Census) {
+///     Tracked::restore(census, Vec::new())
+/// }
+/// ```
 pub trait Tracked: Record + sealed::Sealed {
     fn names(&self, key: &Key) -> bool;
 
@@ -489,12 +529,12 @@ pub trait Tracked: Record + sealed::Sealed {
 
     /// LENT-ENCODING: the bytes [`Tracked::encoded`] returns, for one store write. A record kind that holds its
     /// encoding lends those bytes for one store write; [`Tracked::restore`] returns them to the record.
-    fn lend(&mut self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    fn lend(&mut self, key: &Key, _loan: sealed::Loan) -> Result<Vec<u8>, CodecError> {
         self.encoded(key)
     }
 
     /// Takes back the bytes [`Tracked::lend`] handed over.
-    fn restore(&mut self, _bytes: Vec<u8>) {}
+    fn restore(&mut self, _bytes: Vec<u8>, _loan: sealed::Loan) {}
 
     /// The store instance the value names; a record kind that names none returns `None`.
     fn namespace(&self) -> Option<Namespace> {
@@ -642,7 +682,7 @@ impl Tracked for Census {
         *key == Key::Standbys(self.zone())
     }
 
-    fn lend(&mut self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    fn lend(&mut self, key: &Key, _loan: sealed::Loan) -> Result<Vec<u8>, CodecError> {
         let named = self.names(key);
         let bytes = Census::lend(self)?;
         if named {
@@ -652,7 +692,7 @@ impl Tracked for Census {
         Err(CodecError::Field)
     }
 
-    fn restore(&mut self, bytes: Vec<u8>) {
+    fn restore(&mut self, bytes: Vec<u8>, _loan: sealed::Loan) {
         Census::restore(self, bytes);
     }
 
@@ -730,8 +770,14 @@ pub struct Client<S, L> {
 impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// A client over `store` whose results are checked against the watermark `log` holds. A host records
     /// [`Watermark::default`] to its log before its first open, and only then. The client takes the watermark from
-    /// [`WatermarkLog::reload`], which makes it durable before the client issues a request, so a record whose
-    /// directory sync was unconfirmed, or a raise whose sync did not return, is durable.
+    /// [`WatermarkLog::reload`], which makes the watermark it returns durable before the client issues a
+    /// request: behind a record whose directory sync was unconfirmed, or a raise whose sync did not return,
+    /// each mark the reload read is durable at the value it read, its value before or after that write. The
+    /// open promises nothing of the interrupted record or raise itself. A sync that reported a
+    /// failed writeback stands outside that, as [`WatermarkLog::reload`] states: behind one, an open that
+    /// succeeds is no proof that the log's bytes and its directory entry reached the device, and a caller that
+    /// saw the failure does not take the next open's success for a repair. The failure is held by the process
+    /// that saw it alone: no opener carries it across a restart.
     ///
     /// # Errors
     ///
@@ -817,9 +863,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// Reads each of `keys` in order as [`Client::read`] does, and makes every mark the reads raised durable with one
-    /// log write after the last read; the results return after that write completes. Once a result withdraws the
-    /// client, every later key returns [`StoreError::Withdrawn`] at the client. A read that unwinds withdraws the
-    /// client before the unwind leaves the call.
+    /// log write after the last read; the results return after that write completes. It is [`Client::read_until`]
+    /// under a caller that refuses no result. Once a result withdraws the client, every later key returns
+    /// [`StoreError::Withdrawn`] at the client. A read that unwinds withdraws the client before the unwind leaves
+    /// the call.
     ///
     /// # Errors
     ///
@@ -827,7 +874,42 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// client withdraws and replaces every `Ok` result whose key is among the raised keys with [`StoreError::Log`],
     /// including a read of a repeated key that raised nothing itself.
     pub fn read_all<R: Tracked>(&mut self, keys: &[Key]) -> Vec<Result<Read<R>, StoreError>> {
-        let results = self.batch(|client| keys.iter().map(|&key| client.read_one(key)).collect());
+        self.read_until(keys, |_| false)
+    }
+
+    /// Reads `keys` in order as [`Client::read_all`] does and shows each result to `refuses` as its read returns,
+    /// ahead of the log write: the first result for which `refuses` answers `true` ends the reads, and no later key
+    /// is read. One log write then makes every mark those reads raised durable, the refused result's among them,
+    /// and none is made where they raised no mark; the results of the keys read return after it, in key order, the
+    /// refused one last. `refuses` sees the record a read returned, or the read's error, and no [`Read`]: no witness
+    /// of a read stands ahead of the log write that makes its mark durable. What a caller decides from a record it
+    /// was shown stands only with the returned result of the same key. A read or a `refuses` that unwinds withdraws
+    /// the client before the unwind leaves the call.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Client::read_all`] for the keys read: a failed log write replaces each `Ok` result of a raised
+    /// key with [`StoreError::Log`], the refused result where its key is among them. A refused result whose key
+    /// raised no mark returns as it was read, so the log's error shows in the results of the raised keys and not
+    /// always in the refused one.
+    pub(in crate::storage) fn read_until<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        mut refuses: impl FnMut(Result<&R, StoreError>) -> bool,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let results = self.batch(|client| {
+            let mut results = Vec::with_capacity(keys.len());
+            for &key in keys {
+                let read = client.read_one(key);
+                let shown = read.as_ref().map(|(read, _)| read.value());
+                let refused = refuses(shown.map_err(|&error| error));
+                results.push(read);
+                if refused {
+                    break;
+                }
+            }
+            results
+        });
         self.settle(results)
     }
 
@@ -1055,12 +1137,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         mut next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.namespaced(&next)?;
-        let value = next.lend(&read.key).map_err(StoreError::Codec)?;
+        let value = next
+            .lend(&read.key, sealed::Loan(()))
+            .map_err(StoreError::Codec)?;
         let expect = read.version;
         let write = Write::Exact { expect, value };
         let submitted = self.submit(&read.key, &write);
         let (Write::Create(value) | Write::Exact { value, .. }) = write;
-        next.restore(value);
+        next.restore(value, sealed::Loan(()));
         self.adopt(read.key, submitted?, next)
     }
 

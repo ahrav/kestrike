@@ -9,7 +9,12 @@
 //! part holds fewer rows than [`storage`] gives for its raw case: a raw case ends a rate part that filled the
 //! storage of its rows with no line of the part
 //! written. A line is one JSON value with no white space around it, and an object's members stand in the order
-//! above, as the raw cases write them.
+//! above, as the raw cases write them. A rate part of the wire's file holds one member more behind the stamp of
+//! each of its two lines, `"counters":{"client":C,"owner":C}`: the allowance counters of both hosts' dataplane
+//! ports as the raw wire case read them ahead of the part's begin and behind its end, each port's
+//! [`COUNTERS`] counts as an array, or `null` where the port's read gave none or the responder's answer did
+//! not arrive. The reader refuses a wire's rate part whose line lacks the member, takes the member on no
+//! other line, holds it to that form and keeps none of its counts.
 //!
 //! What an accepted file holds:
 //!
@@ -58,20 +63,40 @@
 //!   does not state it.
 //! - A volume's file holds the raw volume case's two readings of the volume's statistics page at every part,
 //!   or a page line at none, as a file written ahead of those readings does; a file with a page line at some
-//!   parts alone is refused. The lines of a part's open reading stand ahead of its opening line and those of
+//!   parts alone is refused. The reader tells a page line and a look by the name of the line's first member
+//!   and not by its opening bytes, so white space inside a line changes nothing. The lines of a part's open
+//!   reading stand ahead of its opening line and those of
 //!   its close reading behind its closing line. A reading that returned a page is three lines:
 //!   `{"page":AT,"asked_us":N,"returned_us":N,"sequence":N,"read":{"ops":N,"bytes":N,"time_us":N},"write":{"ops":N,"bytes":N,"time_us":N},"exceeded":{"volume_iops_us":N,"volume_throughput_us":N,"instance_iops_us":N,"instance_throughput_us":N}}`
 //!   with `open` or `close` for `AT`, then `{"page_read_latency":[[LOWER_US,UPPER_US,COUNT],...]}` and
 //!   `{"page_write_latency":[...]}`, each of [`PAGE_BINS`] bins at the most, so a line of bins of the longest
 //!   figures stands inside [`LINE_MAX_BYTES`]. A reading that gave no page is the one line
-//!   `{"page":AT,"failed":REASON}`. Behind a reading that did not return or came out of sequence, the case
+//!   `{"page":AT,"state":STATE,"failed":REASON}`: its state, one word of `unanswered`, `out-of-sequence`,
+//!   `unasked`, `lost` and `failed`, and its reason in words. Behind a reading that did not return or came
+//!   out of sequence, the case
 //!   asks no page and looks
 //!   ahead of each later part whether the unanswered command has ended: one line
 //!   `{"page_look":{"at_us":N,"command":WORD}}`, with `ended` or `not ended`, ahead of the part's open
 //!   reading. The reader holds these lines to their form and their stamps to the case's order, by which a
-//!   reading that returned a page stands outside every part's span, and a look to its place: behind a close
-//!   reading that gave no page, at each part behind a part that holds one, and beside no reading that returned
-//!   a page. It compares no two readings: a pair's counters, sequence numbers and bins are stated as the case
+//!   reading that returned a page stands outside every part's span and returned less than
+//!   [`PAGE_BOUND_US`] behind its request. It holds the case's latch as well, by the
+//!   `state` of each failed line and by no word of its reason, and refuses an order of lines the case cannot
+//!   write: behind a reading that is `unanswered` or `out-of-sequence`, a reading that returned a page or
+//!   holds another state than `unasked`, and an open reading with no look ahead of it; a reading that is
+//!   `unasked`, and a look, with neither of those two before it; a look that reads `not ended` behind one
+//!   that read `ended`; a reading that is `unanswered` whose next stamp, its part's begin or the next part's
+//!   look, stands less than [`PAGE_BOUND_US`] behind the stamp ahead of the reading, since the case writes
+//!   that state only that long behind the reading's request; and a reading that is `lost`. The case ends its
+//!   run at a reading that finds the
+//!   device lost and writes neither reading and no line of that part, so no file it completed holds that
+//!   state: a file that does is refused at the reading and is not read on as behind another failure, whether
+//!   a part's lines stand behind the reading or it is the file's last line. A file whose failed lines hold no
+//!   `state`, `{"page":AT,"failed":REASON}`, is one the case wrote ahead of that member. The reader takes it
+//!   for its rows and holds its page lines to their form and their stamps to that order, and it reads no
+//!   reading and no look from it: each reading of such a file is stated as [`STATELESS`], and
+//!   [`Raw::stateless`] names the file. A file that holds failed lines of both forms is refused, and a line
+//!   out of form refuses a file of either. The reader compares no two readings: a pair's counters, sequence
+//!   numbers and bins are stated as the case
 //!   read them. A wire's file holds no page line.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
@@ -90,8 +115,10 @@
 //!   whose last row starts at or behind that span's end holds exactly its depth of rows that end there: the raw
 //!   volume case's turn that starts a row leaves the depth in flight ahead of its one pick of completions, as
 //!   [`Drain`] states it. Apart from that the reader holds the depth from above alone: how a part kept its rows
-//!   in flight over `saturation_s` is its raw case's rule, the depth throughout on the volume and in the wire's
-//!   parts of fills, and in a part of hits of the wire at most the depth, with the depth again on the first
+//!   in flight over `saturation_s` is its raw case's rule. The volume's case holds the depth throughout. On the
+//!   wire the depth is a target and an upper bound that the pinger refills toward: a send that the transport
+//!   refuses leaves that turn below it, for either operation, and a part of hits starts toward the depth
+//!   again on the first
 //!   turn on which no receipt waits.
 //! - Parts follow each other in time, the rows of a part stand in the order they started, and each row satisfies
 //!   `begin_us <= intended_us <= start_us <= end_us <= part.end_us`.
@@ -347,6 +374,10 @@ pub struct HeldRead {
 
 /// The most bins a histogram of the volume's statistics page holds.
 pub const PAGE_BINS: usize = 64;
+/// The bound of a reading of the volume's statistics page, in microseconds: the raw volume case's
+/// `PAGE_BOUND_US`. The case writes a reading that the driver has not published at a read of its clock below
+/// this bound behind the request as one that did not return, so a page returned less than it behind.
+pub const PAGE_BOUND_US: u64 = 1_000_000;
 
 /// One reading of the volume's statistics page that returned a page, as its three lines state it: the case's
 /// clock at the request and at the return, the driver's sequence number of the reading, the operations, bytes
@@ -370,8 +401,13 @@ pub struct Counters {
 /// gave none, as the raw volume case writes it for one that failed, did not return or was not asked.
 pub type Page = Result<Counters, String>;
 
-/// The look of the raw volume case, ahead of a part's open reading, at whether a page command that did not
-/// return has ended: the case's clock behind the look and what it found.
+/// The reason the reader states for each reading of a volume's file whose failed page lines hold no `state`:
+/// the file's own reasons and page values are not read.
+pub const STATELESS: &str = "the file's failed page lines hold no state, the form the raw volume case wrote ahead of that member, and no reading is read from it";
+
+/// The look of the raw volume case, ahead of a part's open reading, at whether the page command that a
+/// reading left unanswered has ended, behind a reading that did not return or one that came out of sequence:
+/// the case's clock behind the look and what it found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     pub at_us: u64,
@@ -380,12 +416,16 @@ pub struct Look {
 
 /// The readings of the volume's statistics page around one part: the one ahead of its begin, the one behind
 /// its last completion and, behind a reading that did not return or came out of sequence, the look ahead of
-/// the first.
+/// the first. `unanswered` says that the part began while a page command of the case could still be
+/// outstanding: behind a reading that did not return or came out of sequence, the part's own open reading
+/// among them, with no look since that read `ended`. Such a part may hold that one command beside its rows,
+/// which no row shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pages {
     pub open: Page,
     pub close: Page,
     pub look: Option<Look>,
+    pub unanswered: bool,
 }
 
 /// An accepted file: its header as written and its parts in the file's order, the order of [`Which::parts`]:
@@ -398,6 +438,7 @@ pub struct Raw {
     header: String,
     parts: Vec<Part>,
     held_read: Option<HeldRead>,
+    stateless: bool,
 }
 
 impl Raw {
@@ -437,6 +478,13 @@ impl Raw {
     pub fn held_read(&self) -> Option<HeldRead> {
         self.held_read
     }
+
+    /// Whether the file is a volume's whose failed page lines hold no `state`, the form the raw volume case
+    /// wrote ahead of that member. Each reading of such a file is stated as [`STATELESS`] and no part of it
+    /// holds a look: the file is taken for its rows.
+    pub fn stateless(&self) -> bool {
+        self.stateless
+    }
 }
 
 /// The span in which a rate part starts its rows, in microseconds: the workload's `saturation_s`.
@@ -449,7 +497,7 @@ struct Lines<R> {
     source: R,
     at: usize,
     line: Vec<u8>,
-    /// Set while `line` holds a line that [`opens_with`](Self::opens_with) read ahead, or the file's end
+    /// Set while `line` holds a line that [`leads`](Self::leads) read ahead, or the file's end
     /// found there: whether it was a line. The next [`advance`](Self::advance) takes it.
     ahead: Option<bool>,
 }
@@ -462,12 +510,19 @@ impl<R: BufRead> Lines<R> {
         }
     }
 
-    /// Whether the file holds a next line and that line opens with `prefix`. The line is read ahead, held to
-    /// the bound and the form of every line, and stays the next line [`advance`](Self::advance) gives.
-    fn opens_with(&mut self, prefix: &[u8]) -> Result<bool, Refused> {
+    /// Whether the file holds a next line that is a JSON object whose first member `named` takes by its name.
+    /// The line is told by that member and not by its bytes, so white space inside it changes nothing. A
+    /// line that is no JSON value leads with no member, and is refused where it is read. The line is read
+    /// ahead, held to the bound and the form of every line, and stays the next line
+    /// [`advance`](Self::advance) gives.
+    fn leads(&mut self, named: impl Fn(&str) -> bool) -> Result<bool, Refused> {
         let found = self.advance()?;
         self.ahead = Some(found);
-        Ok(found && self.line.starts_with(prefix))
+        Ok(found
+            && match reader::parse(&self.line) {
+                Ok(Value::Object(members)) => members.first().is_some_and(|(name, _)| named(name)),
+                _ => false,
+            })
     }
 
     /// Reads the next line into `line`, without its line feed, and returns whether the file held one.
@@ -515,9 +570,69 @@ fn members<'v, const N: usize>(value: &'v Value, keys: [&str; N]) -> Option<[&'v
     let Value::Object(held) = value else {
         return None;
     };
-    let held: &[(String, Value); N] = held.as_slice().try_into().ok()?;
+    listed(held, keys)
+}
+
+/// The members `held` in the order of `keys`, where they are exactly those members in that order.
+fn listed<'v, const N: usize>(
+    held: &'v [(String, Value)],
+    keys: [&str; N],
+) -> Option<[&'v Value; N]> {
+    let held: &[(String, Value); N] = held.try_into().ok()?;
     let named = held.iter().zip(keys).all(|((name, _), key)| name == key);
     named.then(|| held.each_ref().map(|(_, value)| value))
+}
+
+/// The allowance counters a port's read gives: a raw wire case writes that many counts for a port.
+const COUNTERS: usize = 5;
+
+/// Whether `value` is a `counters` member in its form: an object of `client` and `owner`, each `null` or an
+/// array of [`COUNTERS`] counts.
+fn counters(value: &Value) -> bool {
+    let port = |value: &Value| match value {
+        Value::Null => true,
+        Value::Array(counts) => {
+            counts.len() == COUNTERS && counts.iter().all(|count| integer(count).is_some())
+        }
+        _ => false,
+    };
+    members(value, ["client", "owner"]).is_some_and(|[client, owner]| port(client) && port(owner))
+}
+
+/// A part's opening or closing line `value` as its members under `keys`, where the line holds exactly those
+/// and, for a `counted` part, a rate part of the wire's file, the member `counters` in its form behind
+/// them. `Ok(None)` for a line of another form, which is no such line of the part.
+///
+/// # Errors
+///
+/// For a counted part, a line of `keys` alone and a line whose `counters` is not in its form.
+fn bounded<'v, const N: usize>(
+    value: &'v Value,
+    keys: [&str; N],
+    counted: bool,
+) -> Result<Option<[&'v Value; N]>, &'static str> {
+    let Value::Object(held) = value else {
+        return Ok(None);
+    };
+    let stamps = listed(held, keys);
+    if !counted {
+        return Ok(stamps);
+    }
+    if stamps.is_some() {
+        return Err(
+            "holds no counters of the two ports, which each line of a rate part of the wire holds",
+        );
+    }
+    let Some(((name, member), ahead)) = held.split_last() else {
+        return Ok(None);
+    };
+    let Some(stamps) = listed(ahead, keys).filter(|_| name == "counters") else {
+        return Ok(None);
+    };
+    match counters(member) {
+        true => Ok(Some(stamps)),
+        false => Err("holds counters that are not each port's five counts or null"),
+    }
 }
 
 fn integer(value: &Value) -> Option<u64> {
@@ -837,10 +952,27 @@ fn head(which: Which, header: &Value, workload: &Workload) -> Result<Head, Strin
     })
 }
 
+/// What the page lines read so far leave of the raw volume case's latch. The reader holds it by the `state`
+/// of each failed line and by no word of its reason.
+#[derive(Clone, Copy, Debug, Default)]
+struct Latch {
+    /// Whether the file's failed page lines hold a `state`, from the first of them on: a file states it at
+    /// each failed line or at none.
+    stated: Option<bool>,
+    /// A reading did not return or came out of sequence: from there on the case asks no page.
+    silent: bool,
+    /// A look behind that reading read `ended`.
+    ended: bool,
+    /// The reading read last did not return, and no stamp behind it is read yet: the case wrote it
+    /// [`PAGE_BOUND_US`] or longer behind its request, so the next stamp stands that far behind the last.
+    overdue: bool,
+}
+
 /// A file whose header is read and accepted, with what the header and its workload hold the parts to: the
 /// workload's digest and the header's seed, which name the tape, the digest of the tape the case read, each
 /// class's commands on the volume at the header's block and transfer, which is empty for the wire, the arm
-/// of a volume's run, and the workload's `concurrency` and `saturation_s`.
+/// of a volume's run, and the workload's `concurrency` and `saturation_s`. `latch` is what the page lines of
+/// a volume's file leave of the case's latch as they are read.
 pub struct Opened<R> {
     which: Which,
     lines: Lines<R>,
@@ -854,6 +986,7 @@ pub struct Opened<R> {
     arm: Arm,
     concurrency: u64,
     saturation_us: u64,
+    latch: Latch,
 }
 
 impl<R: BufRead> Opened<R> {
@@ -886,6 +1019,7 @@ impl<R: BufRead> Opened<R> {
             arm: head.arm,
             concurrency: workload.concurrency(),
             saturation_us: saturation_us(workload),
+            latch: Latch::default(),
         })
     }
 
@@ -939,8 +1073,8 @@ impl<R: BufRead> Opened<R> {
         // A file of a run that wrote nothing holds neither write part.
         let rates = &rates[..if self.arm.reads_only { 2 } else { 4 }];
         // A volume's file holds both readings of the statistics page at every part, or a page line at none:
-        // the line behind the header says which.
-        let paged = self.which == Which::Volume && self.lines.opens_with(b"{\"page\":")?;
+        // the line behind the header says which, by its first member.
+        let paged = self.which == Which::Volume && self.lines.leads(|name| name == "page")?;
         let first = self.part(open, (Follows::Open, 0), (None, paged), (schedule, cap))?;
         let held_read = match self.arm.held_read {
             true => Some(self.held_line()?),
@@ -952,6 +1086,19 @@ impl<R: BufRead> Opened<R> {
             let before = (parts.last(), paged);
             parts.push(self.part(name, (follows, depth), before, (schedule, cap))?);
         }
+        // No reading and no look is read from a file whose failed page lines hold no state.
+        let stateless = self.latch.stated == Some(false);
+        if stateless {
+            for part in &mut parts {
+                let unread = || Err(STATELESS.to_owned());
+                part.pages = Some(Pages {
+                    open: unread(),
+                    close: unread(),
+                    look: None,
+                    unanswered: false,
+                });
+            }
+        }
         match self.lines.advance()? {
             true => Err(self.lines.refused("stands behind the last part")),
             false => Ok(Raw {
@@ -959,6 +1106,7 @@ impl<R: BufRead> Opened<R> {
                 header: self.header,
                 parts,
                 held_read,
+                stateless,
             }),
         }
     }
@@ -1006,7 +1154,7 @@ impl<R: BufRead> Opened<R> {
     ///
     /// In a file that is `paged` the part's two readings of the statistics page stand around those lines, as
     /// [`paged`](Self::paged) reads them, with a look ahead of the first where [`look`](Self::look) finds
-    /// one, and their stamps and the look's place are held as the module's text states them. In a volume's
+    /// one, and their stamps and the case's latch are held as the module's text states them. In a volume's
     /// file that is not `paged` a page line ahead of the part or behind it is refused.
     fn part(
         &mut self,
@@ -1016,8 +1164,10 @@ impl<R: BufRead> Opened<R> {
         (schedule, cap): (&Schedule, u64),
     ) -> Result<Part, Refused> {
         let mix = "is a page line, and the file holds none at its first part: a volume's file holds both readings of the statistics page at every part or a page line at none";
+        // A page line of any kind, a reading's, a look's or a line of bins, by its first member's name.
+        let page_line = |name: &str| name.starts_with("page");
         let stray = !paged && self.which == Which::Volume;
-        if stray && self.lines.opens_with(b"{\"page")? {
+        if stray && self.lines.leads(page_line)? {
             return Err(self.lines.refused(mix));
         }
         let after_us = before.map_or(0, |part| part.end_us);
@@ -1026,41 +1176,65 @@ impl<R: BufRead> Opened<R> {
             true => self.look(name)?,
             false => None,
         };
-        // The look's place: behind a close reading that gave no page, and at each part behind a part with one.
-        let fault = match (look, behind) {
-            (None, Some(pages)) if pages.look.is_some() => Some(
-                "holds no look at the page command that did not return, and the part before it holds one",
-            ),
-            (Some(_), behind) if behind.is_none_or(|pages| pages.close.is_ok()) => Some(
-                "holds a look at a page command that did not return, and the reading before it returned a page",
-            ),
-            _ => None,
-        };
-        if let Some(fault) = fault {
-            return Err(self.lines.refused(format!("the part {name} {fault}")));
+        // The line a look stands at, where the part holds one: the line read last.
+        let looked_at = self.lines.at;
+        if paged {
+            self.looked(name, look)?;
         }
         let opened = match paged {
-            true => Some(self.paged(name, "open", look.is_some())?),
+            true => Some(self.paged(name, "open")?),
             false => None,
         };
+        // The latch at the part's begin: set, and by no look read as ended.
+        let unanswered = self.latch.silent && !self.latch.ended;
         let begin_us = self.opening(name, depth, after_us)?;
-        let asked = |page: &Option<Page>| Some(page.as_ref()?.as_ref().ok()?.asked_us);
-        let returned = |page: &Option<Page>| Some(page.as_ref()?.as_ref().ok()?.returned_us);
+        // A reading's request and its return, each with the line of the reading's counters.
+        let stamped = |read: &Option<(usize, Page)>, stamp: fn(&Counters) -> u64| {
+            let (line, page) = read.as_ref()?;
+            Some((stamp(page.as_ref().ok()?), *line))
+        };
+        let asked = |read: &Option<(usize, Page)>| stamped(read, |page| page.asked_us);
+        let returned = |read: &Option<(usize, Page)>| stamped(read, |page| page.returned_us);
         let settled = before.map(|part| {
             let closed = behind.and_then(|pages| pages.close.as_ref().ok());
             closed.map_or(part.end_us, |page| page.returned_us)
         });
+        // Each stamp with the line that holds it. The first stamp that stands has none before it and is never
+        // the one out of order, so the earlier part's stamp is given no line.
         let stamps = [
-            ("the part before it and its close reading", settled),
-            ("its look", look.map(|look| look.at_us)),
+            (
+                "the part before it and its close reading",
+                settled.map(|stamp| (stamp, 0)),
+            ),
+            ("its look", look.map(|look| (look.at_us, looked_at))),
             ("its open reading's request", asked(&opened)),
             ("its open reading's return", returned(&opened)),
-            ("its begin", Some(begin_us)),
+            ("its begin", Some((begin_us, self.lines.at))),
         ];
-        let placed = ordered(&stamps);
-        placed.map_err(|fault| self.lines.refused(format!("the part {name}: {fault}")))?;
+        let misplaced = |(line, fault): (usize, String)| Refused {
+            line,
+            reason: format!("the part {name}: {fault}"),
+        };
+        ordered(&stamps).map_err(misplaced)?;
+        // The first stamp behind a reading that did not return, the look of a part behind a close reading
+        // and the begin of a part behind its own open reading, stands the case's bound behind the stamp
+        // ahead of that reading: the case asks a reading behind that stamp and waits out the bound.
+        if std::mem::take(&mut self.latch.overdue) {
+            let (what, (stamp_us, line)) = match look {
+                Some(look) => ("its look", (look.at_us, looked_at)),
+                None => ("its begin", (begin_us, self.lines.at)),
+            };
+            let waited_us = stamp_us - settled.unwrap_or(0);
+            if waited_us < PAGE_BOUND_US {
+                let reason = format!(
+                    "the part {name}: {what} stands {waited_us} microseconds behind the stamp ahead of a reading that did not return, and the raw volume case writes that state {PAGE_BOUND_US} or longer behind the reading's request"
+                );
+                return Err(Refused { line, reason });
+            }
+        }
         let held = (follows, schedule);
         let (samples, end_us, lag_us) = self.rows(name, (begin_us, depth), held, cap)?;
+        let ended_at = self.lines.at;
         let fault = match follows {
             Follows::Open if samples.len() != self.open_rows(schedule) => {
                 Some(match self.arm.reads_only {
@@ -1078,20 +1252,24 @@ impl<R: BufRead> Opened<R> {
             return Err(self.lines.refused(format!("the part {name} {fault}")));
         }
         let closed = match paged {
-            true => Some(self.paged(name, "close", look.is_some())?),
+            true => Some(self.paged(name, "close")?),
             false => None,
         };
         let stamps = [
-            ("its end", Some(end_us)),
+            ("its end", Some((end_us, ended_at))),
             ("its close reading's request", asked(&closed)),
         ];
-        let placed = ordered(&stamps);
-        placed.map_err(|fault| self.lines.refused(format!("the part {name}: {fault}")))?;
-        if stray && self.lines.opens_with(b"{\"page")? {
+        ordered(&stamps).map_err(misplaced)?;
+        if stray && self.lines.leads(page_line)? {
             return Err(self.lines.refused(mix));
         }
         let pages = opened.zip(closed);
-        let pages = pages.map(|(open, close)| Pages { open, close, look });
+        let pages = pages.map(|((_, open), (_, close))| Pages {
+            open,
+            close,
+            look,
+            unanswered,
+        });
         Ok(Part {
             name,
             depth,
@@ -1111,9 +1289,9 @@ impl<R: BufRead> Opened<R> {
     ///
     /// # Errors
     ///
-    /// A line that opens as a look and is of another form.
+    /// A line that leads with a look's member and is of another form.
     fn look(&mut self, name: &str) -> Result<Option<Look>, Refused> {
-        if !self.lines.opens_with(b"{\"page_look\":")? {
+        if !self.lines.leads(|name| name == "page_look")? {
             return Ok(None);
         }
         let value = self.lines.value()?;
@@ -1134,24 +1312,103 @@ impl<R: BufRead> Opened<R> {
         }
     }
 
+    /// Holds the look of the part `name`, or the lack of one, to the case's latch and takes what the look
+    /// read into it. A file whose failed page lines hold no `state` gives no latch to hold a look to.
+    ///
+    /// # Errors
+    ///
+    /// A part with no look behind a reading that did not return or came out of sequence, a part with a look
+    /// and no such reading before it, and a look that reads `not ended` behind one that read `ended`.
+    fn looked(&mut self, name: &str, look: Option<Look>) -> Result<(), Refused> {
+        if self.latch.stated == Some(false) {
+            return Ok(());
+        }
+        let fault = match look {
+            None if self.latch.silent => {
+                "holds no look, and a reading before it did not return or came out of sequence"
+            }
+            Some(_) if !self.latch.silent => {
+                "holds a look, and no reading before it did not return or came out of sequence"
+            }
+            Some(look) if self.latch.ended && !look.ended => {
+                "holds a look that reads not ended, and a look before it read ended"
+            }
+            _ => {
+                self.latch.ended |= look.is_some_and(|look| look.ended);
+                return Ok(());
+            }
+        };
+        Err(self.lines.refused(format!("the part {name} {fault}")))
+    }
+
+    /// Takes the `state` of the failed line of the reading `at` the `open` or the `close` of the part `name`
+    /// into the case's latch: `unanswered` and `out-of-sequence` set it, and behind either each reading is
+    /// `unasked`. The words of the line's reason are not read.
+    ///
+    /// # Errors
+    ///
+    /// A state in a file whose earlier failed lines hold none, a state outside the closed set, the state
+    /// `lost`, which no file the case completed holds, another state
+    /// than `unasked` behind a reading that did not return or came out of sequence, and `unasked` with no such
+    /// reading before it.
+    fn failed(&mut self, name: &str, at: &str, state: &str) -> Result<(), Refused> {
+        if self.latch.stated == Some(false) {
+            return Err(self.lines.refused(
+                "is a failed page line with a state, and the file holds one with none: a file states it at each failed line or at none",
+            ));
+        }
+        self.latch.stated = Some(true);
+        let silent = self.latch.silent;
+        let fault = match state {
+            "lost" => {
+                "holds the state \"lost\", and the raw volume case ends its run at a reading that finds the device lost, with neither reading and no line of that part written"
+                    .to_owned()
+            }
+            "unanswered" | "out-of-sequence" | "failed" if silent => format!(
+                "holds the state {state:?} behind a reading that did not return or came out of sequence, where the raw volume case asks no page and writes each reading as unasked"
+            ),
+            "unasked" if !silent => {
+                "holds the state \"unasked\", and no reading before it did not return or came out of sequence"
+                    .to_owned()
+            }
+            "unanswered" | "out-of-sequence" => {
+                self.latch.silent = true;
+                self.latch.overdue = state == "unanswered";
+                return Ok(());
+            }
+            "unasked" | "failed" => return Ok(()),
+            _ => format!(
+                "holds the state {state:?}, which is none of unanswered, out-of-sequence, unasked, lost and failed"
+            ),
+        };
+        Err(self
+            .lines
+            .refused(format!("the {at} reading of the part {name} {fault}")))
+    }
+
     /// Reads one reading of the volume's statistics page, `at` the `open` or the `close` of the part `name`,
     /// in either form the module's text gives: the three lines of a reading that returned a page, or the one
-    /// line of a reading that gave none, whose reason holds a character or more. `looked` says that the part
-    /// holds a look: beside one no reading returned a page.
+    /// line of a reading that gave none, whose reason holds a character or more, with its `state` or, in a
+    /// file whose failed lines hold none, without. A failed line's state is taken into the case's latch, as
+    /// [`failed`](Self::failed) holds it. Returns the reading with the line its first line stands at, the
+    /// line that holds a returned page's stamps.
     ///
     /// # Errors
     ///
     /// A file that ends there, a first line that is no reading at `at`, in either form, a reading that
     /// returns ahead of its request or holds the sequence number 0, the first the driver gives being 1, a
-    /// reading that returned a page in a part that holds a look, and a line of bins that is missing or of
-    /// another form.
-    fn paged(&mut self, name: &str, at: &str, looked: bool) -> Result<Page, Refused> {
+    /// reading that returned a page [`PAGE_BOUND_US`] or longer behind its request, a
+    /// reading that returned a page behind one that did not return or came out of sequence, a failed line
+    /// with no `state` in a file whose earlier failed lines hold one, what [`failed`](Self::failed) refuses,
+    /// and a line of bins that is missing or of another form.
+    fn paged(&mut self, name: &str, at: &str) -> Result<(usize, Page), Refused> {
         let formless = format!(
             "is no {at} reading of the statistics page of the part {name}, and the file holds both readings of every part"
         );
         let Some(value) = self.lines.value()? else {
             return Err(self.lines.refused(formless));
         };
+        let line = self.lines.at;
         let three = |value: &Value| {
             let [ops, bytes, time] = members(value, ["ops", "bytes", "time_us"])?;
             Some([integer(ops)?, integer(bytes)?, integer(time)?])
@@ -1172,11 +1429,28 @@ impl<R: BufRead> Opened<R> {
             ])
         };
         let stated = |value: &Value| word(value) == Some(at);
-        if let Some([page, reason]) = members(&value, ["page", "failed"]) {
-            return match word(reason).filter(|reason| !reason.is_empty()) {
-                Some(reason) if stated(page) => Ok(Err(reason.to_owned())),
-                _ => Err(self.lines.refused(formless)),
+        let reasoned = |page: &Value, reason: &Value| {
+            let reason = word(reason).filter(|reason| !reason.is_empty());
+            reason.filter(|_| stated(page)).map(str::to_owned)
+        };
+        if let Some([page, state, reason]) = members(&value, ["page", "state", "failed"]) {
+            let (Some(state), Some(reason)) = (word(state), reasoned(page, reason)) else {
+                return Err(self.lines.refused(formless));
             };
+            self.failed(name, at, state)?;
+            return Ok((line, Err(reason)));
+        }
+        if let Some([page, reason]) = members(&value, ["page", "failed"]) {
+            let Some(reason) = reasoned(page, reason) else {
+                return Err(self.lines.refused(formless));
+            };
+            if self.latch.stated == Some(true) {
+                return Err(self.lines.refused(
+                    "is a failed page line with no state, and the file holds one with a state: a file states it at each failed line or at none",
+                ));
+            }
+            self.latch.stated = Some(false);
+            return Ok((line, Err(reason)));
         }
         let keys = [
             "page",
@@ -1203,15 +1477,22 @@ impl<R: BufRead> Opened<R> {
             );
             return Err(self.lines.refused(fault));
         }
-        if looked {
+        let waited_us = returned_us - asked_us;
+        if waited_us >= PAGE_BOUND_US {
             let fault = format!(
-                "the {at} reading of the part {name} returned a page behind a look, and the raw volume case asks no page behind a reading that did not return"
+                "the {at} reading of the part {name} returned {waited_us} microseconds behind its request, and the raw volume case writes a reading that did not return inside {PAGE_BOUND_US} as one that gave no page"
+            );
+            return Err(self.lines.refused(fault));
+        }
+        if self.latch.silent {
+            let fault = format!(
+                "the {at} reading of the part {name} returned a page behind a reading that did not return or came out of sequence, where the raw volume case asks no page"
             );
             return Err(self.lines.refused(fault));
         }
         let read_latency = self.bins("page_read_latency")?;
         let write_latency = self.bins("page_write_latency")?;
-        Ok(Ok(Counters {
+        let page = Counters {
             asked_us,
             returned_us,
             sequence,
@@ -1220,7 +1501,8 @@ impl<R: BufRead> Opened<R> {
             exceeded,
             read_latency,
             write_latency,
-        }))
+        };
+        Ok((line, Ok(page)))
     }
 
     /// Reads one line of a histogram's bins behind a reading's counters, `{NAME:[[LOWER_US,UPPER_US,COUNT],...]}`:
@@ -1320,7 +1602,7 @@ impl<R: BufRead> Opened<R> {
             let value = value
                 .ok_or_else(|| self.lines.refused(format!("the part {name} is not closed")))?;
             let Value::Array(row) = &value else {
-                let closed = closing(&value, name, (begin_us, last_us));
+                let closed = closing(&value, name, (begin_us, last_us), self.counted(depth));
                 let closed = closed.map_err(|reason| self.lines.refused(reason))?;
                 let drained = drain.closes(name);
                 drained.map_err(|reason| self.lines.refused(reason))?;
@@ -1401,6 +1683,11 @@ impl<R: BufRead> Opened<R> {
         }
     }
 
+    /// Whether the part of `depth` holds both ports' counters on its two lines: a rate part of the wire's file.
+    fn counted(&self, depth: u64) -> bool {
+        self.which == Which::Wire && depth > 0
+    }
+
     /// Reads the opening line of the part `name`, which has the depth `depth` and begins at or behind
     /// `after_us`, and returns its begin.
     fn opening(&mut self, name: &str, depth: u64, after_us: u64) -> Result<u64, Refused> {
@@ -1409,7 +1696,11 @@ impl<R: BufRead> Opened<R> {
             self.lines
                 .refused(format!("the file lacks the part {name}"))
         })?;
-        let opened = members(&value, ["part", "depth", "begin_us"]);
+        let opened = bounded(&value, ["part", "depth", "begin_us"], self.counted(depth));
+        let opened = opened.map_err(|reason| {
+            self.lines
+                .refused(format!("{reason}: the opening line of the part {name}"))
+        })?;
         let opened =
             opened.map(|[part, depth, begin]| (word(part), integer(depth), integer(begin)));
         let begun = match opened {
@@ -1428,13 +1719,13 @@ impl<R: BufRead> Opened<R> {
     }
 }
 
-/// Holds the stamps of a part's page lines to their order: of the `stamps` that stand, each is at or behind
-/// the one before it.
+/// Holds the stamps of a part's page lines to their order: of the `stamps` that stand, each with the line
+/// that holds it, each is at or behind the one before it.
 ///
 /// # Errors
 ///
-/// The names of the first two neighbours out of that order.
-fn ordered(stamps: &[(&str, Option<u64>)]) -> Result<(), String> {
+/// The line of the first stamp that stands ahead of the one before it, and the names of those two.
+fn ordered(stamps: &[(&str, Option<(u64, usize)>)]) -> Result<(), (usize, String)> {
     let mut held = stamps
         .iter()
         .filter_map(|(name, stamp)| stamp.map(|stamp| (*name, stamp)));
@@ -1442,8 +1733,9 @@ fn ordered(stamps: &[(&str, Option<u64>)]) -> Result<(), String> {
         return Ok(());
     };
     for next in held {
-        if next.1 < before.1 {
-            return Err(format!("{} stands ahead of {}", next.0, before.0));
+        let (stamp_us, line) = next.1;
+        if stamp_us < before.1.0 {
+            return Err((line, format!("{} stands ahead of {}", next.0, before.0)));
         }
         before = next;
     }
@@ -1451,9 +1743,17 @@ fn ordered(stamps: &[(&str, Option<u64>)]) -> Result<(), String> {
 }
 
 /// Reads `value` as the closing line of the part `name`, which began at `begin_us` and whose rows' latest end is
-/// `last_us`, or `begin_us` where it holds no row, and returns the part's end.
-fn closing(value: &Value, name: &str, (begin_us, last_us): (u64, u64)) -> Result<u64, String> {
-    let closed = members(value, ["part", "end_us"]);
+/// `last_us`, or `begin_us` where it holds no row, and returns the part's end. A `counted` part is a rate
+/// part of the wire's, whose line holds both ports' counters behind its end.
+fn closing(
+    value: &Value,
+    name: &str,
+    (begin_us, last_us): (u64, u64),
+    counted: bool,
+) -> Result<u64, String> {
+    let closed = bounded(value, ["part", "end_us"], counted);
+    let closed =
+        closed.map_err(|reason| format!("{reason}: the closing line of the part {name}"))?;
     match closed.map(|[part, end]| (word(part), integer(end))) {
         Some((Some(part), Some(end_us))) if part == name && end_us < begin_us => {
             Err(format!("the part {name} closes ahead of its begin"))

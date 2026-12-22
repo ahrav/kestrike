@@ -4,16 +4,21 @@
 //!
 //! A row's `limit` file holds the read bound `row_problems` passes to `run_within` in place of
 //! `LIMIT`, and a row's `env` file holds the environment of a compiled program's run.
+//!
+//! The module also holds `scratch`, the helper from which the `Tree` fixture of `select_tests`
+//! and the cases that call it take their directory, the `judgment` of the resolved `OUT_DIR`
+//! lineage ahead of that directory, and the cases on both.
 
 use std::boxed::Box;
 use std::ffi::{OsStr, OsString, c_int};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::{String, ToString};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 use std::{format, fs, io, vec};
@@ -25,20 +30,576 @@ fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` under `OUT_DIR`,
-/// and retries with a fresh count on `AlreadyExists`.
+/// `scratch` requests mode 0700 for a new directory for `case` in the resolved `OUT_DIR` and
+/// returns it: it is one call of [`scratch_under`] with the process's cell and `OUT_DIR`. The
+/// process's first call passes `OUT_DIR` to [`judgment`] and the cell keeps the result, and every
+/// call panics with a refusal that result holds, so no case takes a directory from this helper
+/// below a root that the rule refuses. A case that writes below `OUT_DIR` with no call of this
+/// helper stands under no judgment. The output directory is judged once a process: a directory
+/// whose owner or mode changes while the process runs is not judged again. `case` is one
+/// fragment of a file's name: [`made`] refuses one that holds `/`.
+///
+/// A case of this crate that takes a tree or a scratch directory therefore runs only where every
+/// directory from `/` to the resolved output directory belongs to the run's user or to root and
+/// is writable by neither its group nor others, sticky or not. Cargo makes the directories from
+/// the target directory down to the output directory under the build's umask, and this helper
+/// changes no mode, so the build must run under a umask that clears 022. A directory above the
+/// target directory is cleared by the host, by the hand step that `docs/agents/ci.md` gives for
+/// the lanes' cache directories, and not by this helper.
 pub(crate) fn scratch(case: &str) -> PathBuf {
+    static JUDGED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    scratch_under(&JUDGED, Path::new(env!("OUT_DIR")), case)
+}
+
+/// `scratch_under` is the helper on the cell `judged` and the root `root`. The first call on a
+/// cell passes `root` to [`judgment`] and the cell keeps the result, a refusal as well as a
+/// resolved root. Every call hands [`made`] what the cell holds, so a later call on the same cell
+/// reads no root again. A case passes a cell of its own with a stand-in lineage.
+fn scratch_under(judged: &OnceLock<Result<PathBuf, String>>, root: &Path, case: &str) -> PathBuf {
+    made(judged.get_or_init(|| judgment(root)), case)
+}
+
+/// `made` requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` in the root
+/// that `judged` holds, and retries with a fresh count on `AlreadyExists`. `case` is one fragment
+/// of a file's name.
+///
+/// # Panics
+///
+/// `made` panics, ahead of any directory, with the refusal that `judged` holds and then where
+/// `case` holds `/`: the lookup of the directory would then pass through a directory below the
+/// root that no judgment read, so the directory can lie elsewhere than in the root. It also
+/// panics where the directory cannot be made.
+fn made(judged: &Result<PathBuf, String>, case: &str) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
+    let root = match judged {
+        Ok(root) => root,
+        Err(refusal) => panic!("{refusal}"),
+    };
+    assert!(
+        !case.contains('/'),
+        "the scratch label {case:?} holds '/', so its directory would not lie in {} itself; pass \
+         one fragment of a file's name",
+        root.display()
+    );
     loop {
         let count = MADE.fetch_add(1, Ordering::Relaxed);
         let name = format!("generators-{case}-{}-{count}", std::process::id());
-        let dir = Path::new(env!("OUT_DIR")).join(name);
+        let dir = root.join(name);
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return dir,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => panic!("cannot make {}: {error}", dir.display()),
         }
     }
+}
+
+/// A label that holds `/` makes the lookup of its directory pass through a directory below the
+/// root that no judgment read. With the directory `generators-over` standing in a private root,
+/// the helper refuses the labels `over/under` and `over/`, each by the label's own text, and
+/// makes nothing in that directory, so no missing parent explains the refusal: its modification
+/// time, set in the past ahead of the calls, stands, which a directory made there and removed
+/// again would move.
+#[test]
+fn a_scratch_label_that_holds_a_separator_is_refused_with_nothing_made() {
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let root = scratch("label");
+    let over = root.join("generators-over");
+    fs::create_dir(&over).unwrap();
+    let opened = fs::File::open(&over).unwrap();
+    opened.set_modified(past).unwrap();
+    for label in ["over/under", "over/"] {
+        let taken = std::panic::catch_unwind(|| scratch_under(&OnceLock::new(), &root, label));
+        let Err(refusal) = taken else {
+            panic!("the helper made a directory for the label {label}: {taken:?}");
+        };
+        assert_eq!(
+            refusal.downcast_ref::<String>(),
+            Some(&format!(
+                "the scratch label {label:?} holds '/', so its directory would not lie in {} \
+                 itself; pass one fragment of a file's name",
+                root.display()
+            ))
+        );
+        assert_eq!(
+            fs::read_dir(&over).unwrap().count(),
+            0,
+            "the directory of the label {label} holds an entry"
+        );
+        assert_eq!(
+            opened.metadata().unwrap().modified().unwrap(),
+            past,
+            "a directory was made for the label {label} and removed"
+        );
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// `shared` holds for a directory of owner `owner` and mode `mode` that [`judgment`] refuses in a
+/// process of real user `user`: one that neither `user` nor root owns, or whose mode gives its
+/// group or others write access. It reads no sticky bit.
+fn shared(owner: u32, mode: u32, user: u32) -> bool {
+    ![user, 0].contains(&owner) || mode & 0o022 != 0
+}
+
+/// `judgment` resolves `root` with every link followed and judges each directory of the resolved
+/// path from `/` down to the root itself, each ahead of the one below it: it refuses the first
+/// for which [`shared`] holds under the process's real user id. Behind the walk it resolves the
+/// resolved root again and refuses a root that now resolves elsewhere. It returns the resolved
+/// root.
+///
+/// The owner of a refused directory, and a writer of one whose sticky bit is clear, can rename a
+/// case's directory and put a program of its own at the path of a stand-in, which a case then
+/// runs ahead of the host's on `PATH`. In a sticky directory of this user or of root a writer
+/// renames its own entries alone; the walk reads the write bits alone and refuses that directory
+/// too.
+///
+/// `judgment` of `crates/kestrike-tools/tests/scratch_support.rs` holds the same rule for the
+/// cases of the tools crate, which read each directory through that crate's library. This crate
+/// has no dependency, so the rule stands here in the standard library's calls and one declared
+/// `getuid`, with the same three limits:
+///
+/// - This user is the real user id, and the walk compares each owner with it and with 0. A
+///   process makes its directories as its file system user id, which is its effective user id
+///   unless the process set another, so the walk refuses a lineage of them where that id is
+///   neither the real user id nor 0.
+/// - An owner id is read as this process sees it. A mount with mapped ids, or one that another
+///   host serves, can report this user's id or root's over a directory of another account, and
+///   the id 0 is the root of the process's user namespace, which need not be the host's.
+/// - The mode bits are read, and no access control list. A POSIX access list on Linux shows its
+///   mask in the group bits, which the walk reads. A list kept in another model passes where the
+///   mode bits pass: an allow entry on macOS, and a list that an NFSv4 server keeps.
+///
+/// # Errors
+///
+/// The text of a refusal opens with `another user owns or can write`, holds the `Debug` form of a
+/// list of the one refused directory and ends with what cures it for this crate, a target
+/// directory of the reader's own and a build umask that clears 022: [`scratch`] changes no mode,
+/// so a directory that Cargo makes under a umask of 002 is refused in any target directory. That
+/// holds where the umask governs the directory's mode: a default access list of its parent sets
+/// the group's bits in the umask's place, and a refusal behind a fresh build names the directory
+/// whose mode and whose parent's list to read. The other texts name a root that does not
+/// resolve, a directory whose status cannot be read, and a resolved root that resolves to
+/// another path behind the walk.
+fn judgment(root: &Path) -> Result<PathBuf, String> {
+    judgment_between(root, real_user(), &mut |_| {})
+}
+
+/// `real_user` is the process's real user id, as which [`judgment`] judges.
+fn real_user() -> u32 {
+    unsafe extern "C" {
+        fn getuid() -> u32;
+    }
+    // SAFETY: `getuid` takes no argument, returns a `uid_t`, which is `u32` on Linux, touches no
+    // memory of the caller and always succeeds.
+    unsafe { getuid() }
+}
+
+/// `judgment_between` is [`judgment`] with `user` in the place of the process's real user id and
+/// with `between` called behind each directory that passes, ahead of the read of the one below
+/// it. A directory that is refused, or whose status cannot be read, ends the walk with no call.
+fn judgment_between(
+    root: &Path,
+    user: u32,
+    between: &mut dyn FnMut(&Path),
+) -> Result<PathBuf, String> {
+    let unresolved = |error: io::Error| format!("the scratch root {}: {error}", root.display());
+    let resolved = fs::canonicalize(root).map_err(unresolved)?;
+    let members: Vec<&Path> = resolved.ancestors().collect();
+    for member in members.into_iter().rev() {
+        let status =
+            fs::metadata(member).map_err(|error| format!("{}: {error}", member.display()))?;
+        if shared(status.uid(), status.mode(), user) {
+            return Err(format!(
+                "another user owns or can write {:?}; build under a target directory of your own \
+                 and a umask that clears 022",
+                [member]
+            ));
+        }
+        between(member);
+    }
+    let again = fs::canonicalize(&resolved).map_err(unresolved)?;
+    if again != resolved {
+        return Err(format!(
+            "the scratch root {} resolves to {} behind its judgment",
+            resolved.display(),
+            again.display()
+        ));
+    }
+    Ok(resolved)
+}
+
+/// The helper takes each root through a link beside the root's holder, so the link's spelling
+/// names neither, and each row hands it a cell of its own. A holder that its group can write is
+/// refused by its physical path, ahead of a root of the same mode below it and with no entry made
+/// in the root. A sticky holder of mode 1777, which the install tool's scratch rule admits, is
+/// refused the same way, and so is a root that its group can write below a holder of mode 0700.
+/// Behind each first call the holder and the root still have the row's modes. A cell keeps its
+/// refusal: with the holder and the root then narrowed to mode 0700, a second call on the row's
+/// cell panics with the same text and makes nothing. Below a holder of mode 0700 a root of mode
+/// 0700 is taken: the helper returns a directory in the resolved root, and the cell keeps that
+/// root, so with the link taken away a second call makes a second directory in it. Each root
+/// gets a modification time in the past ahead of the first call, which a directory made in a
+/// refused root and removed again would move.
+#[test]
+fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of_any_directory() {
+    let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let tree = scratch("judged-root");
+    for (name, holder_mode, root_mode, refused) in [
+        ("group", 0o775, 0o775, Some("group")),
+        ("sticky", 0o1777, 0o700, Some("sticky")),
+        ("own", 0o700, 0o775, Some("own/root")),
+        ("private", 0o700, 0o700, None),
+    ] {
+        let holder = tree.join(name);
+        let root = holder.join("root");
+        fs::create_dir_all(&root).unwrap();
+        for (directory, mode) in [(&root, root_mode), (&holder, holder_mode)] {
+            fs::set_permissions(directory, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let link = tree.join(format!("{name}-link"));
+        symlink(&root, &link).unwrap();
+        let opened = fs::File::open(&root).unwrap();
+        opened.set_modified(past).unwrap();
+        let judged = OnceLock::new();
+        let taken = std::panic::catch_unwind(|| scratch_under(&judged, &link, "judged"));
+        let entries = fs::read_dir(&root).unwrap().count();
+        let modes = [&root, &holder].map(|directory| {
+            let status = fs::metadata(directory).unwrap();
+            status.mode() & 0o7777
+        });
+        assert_eq!(
+            modes,
+            [root_mode, holder_mode],
+            "the helper changed a mode in the row {name}"
+        );
+        if let Some(refused) = refused {
+            let Err(refusal) = taken else {
+                panic!("the helper made {taken:?} in the row {name}");
+            };
+            let text = format!(
+                "another user owns or can write {:?}; build under a target directory of your own \
+                 and a umask that clears 022",
+                [tree.join(refused)]
+            );
+            assert_eq!(
+                refusal.downcast_ref::<String>(),
+                Some(&text),
+                "the row {name}"
+            );
+            assert_eq!(entries, 0, "the refused root holds an entry");
+            for directory in [&root, &holder] {
+                fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let again = std::panic::catch_unwind(|| scratch_under(&judged, &link, "judged"));
+            let Err(kept) = again else {
+                panic!("the helper made {again:?} behind the refusal of the row {name}");
+            };
+            assert_eq!(
+                kept.downcast_ref::<String>(),
+                Some(&text),
+                "the row {name}, kept"
+            );
+            assert_eq!(
+                fs::read_dir(&root).unwrap().count(),
+                0,
+                "the root of a kept refusal holds an entry"
+            );
+            assert_eq!(
+                opened.metadata().unwrap().modified().unwrap(),
+                past,
+                "a directory was made in the refused root and removed"
+            );
+        } else {
+            let directory = taken.expect("the private lineage is taken");
+            assert_eq!(directory.parent(), Some(root.as_path()));
+            assert!(
+                directory.is_dir() && entries == 1,
+                "{}",
+                directory.display()
+            );
+            fs::remove_file(&link).unwrap();
+            let second = scratch_under(&judged, &link, "judged");
+            assert!(
+                second != directory && second.parent() == Some(root.as_path()),
+                "the cell of the row {name} did not keep its root: {}",
+                second.display()
+            );
+        }
+    }
+    fs::remove_dir_all(&tree).unwrap();
+}
+
+/// `lineage` makes `top/mid/leaf` and `other/leaf` below a new tree of the case and requests
+/// mode 0700 for each directory it makes. It returns the tree with `top`, `mid` and the first
+/// leaf.
+fn lineage(case: &str) -> [PathBuf; 4] {
+    let tree = scratch(case);
+    let mid = tree.join("top/mid");
+    for leaf in [mid.join("leaf"), tree.join("other/leaf")] {
+        let made = fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(leaf);
+        made.unwrap();
+    }
+    let top = tree.join("top");
+    [tree, top, mid.clone(), mid.join("leaf")]
+}
+
+/// The walk reads a directory only behind the judgment of every directory above it. The lineage
+/// as made passes. At the judgment of `top` the case then moves `mid` away and puts a directory
+/// that its group can write at that name, with a leaf in it. The root is refused by that
+/// directory, which holds only where `mid` is read behind the judgment of `top`, and the hook is
+/// handed the directories from `/` down to `top`, each once and in that order.
+#[test]
+fn the_judgment_reads_each_directory_behind_the_judgment_of_the_one_above_it() {
+    let [tree, top, mid, leaf] = lineage("walk-order");
+    assert_eq!(judgment(&leaf).as_ref(), Ok(&leaf), "the lineage as made");
+    let mut read = Vec::new();
+    let walked = judgment_between(&leaf, real_user(), &mut |member| {
+        read.push(member.to_path_buf());
+        if member == top {
+            fs::rename(&mid, tree.join("kept")).unwrap();
+            fs::create_dir_all(&leaf).unwrap();
+            fs::set_permissions(&mid, fs::Permissions::from_mode(0o775)).unwrap();
+        }
+    });
+    let refusal = format!(
+        "another user owns or can write {:?}; build under a target directory of your own and a \
+         umask that clears 022",
+        [&mid]
+    );
+    assert_eq!(walked, Err(refusal));
+    let mut down: Vec<PathBuf> = top.ancestors().map(Path::to_path_buf).collect();
+    down.reverse();
+    assert_eq!(read, down, "the directories read ahead of the refused one");
+    fs::remove_dir_all(&tree).unwrap();
+}
+
+/// The walk judges a link by its target, so its last step holds the root to the path it judged.
+/// The case hands the judgment a link to the leaf, and the lineage as made passes. At the
+/// judgment of `top` the case then takes that link away and puts a link to `other`, a private
+/// directory, at the name of `mid`: each directory the walk then reads passes, the judged path
+/// resolves to the leaf below `other`, and the judgment refuses a root that no longer resolves
+/// to the path it judged. A second lookup of the root as the caller spelled it would fail on the
+/// link that is gone, with another text.
+#[test]
+fn the_judgment_refuses_a_root_that_resolves_elsewhere_behind_the_walk() {
+    let [tree, top, mid, leaf] = lineage("moved-root");
+    let link = tree.join("link");
+    symlink(&leaf, &link).unwrap();
+    assert_eq!(judgment(&link).as_ref(), Ok(&leaf), "the lineage as made");
+    let walked = judgment_between(&link, real_user(), &mut |member| {
+        if member == top {
+            fs::rename(&mid, tree.join("kept")).unwrap();
+            symlink(tree.join("other"), &mid).unwrap();
+            fs::remove_file(&link).unwrap();
+        }
+    });
+    let moved = format!(
+        "the scratch root {} resolves to {} behind its judgment",
+        leaf.display(),
+        tree.join("other/leaf").display()
+    );
+    assert_eq!(walked, Err(moved));
+    fs::remove_dir_all(&tree).unwrap();
+}
+
+/// The walk hands each directory's owner to [`shared`]. Judged as another user id than the
+/// process's, a private lineage is refused by the first directory, from `/` down, that neither
+/// that id nor root owns. Where every directory of the lineage is root's or that id's, as in a
+/// run by root, the rule passes each owner, and the case prints a line and judges nothing.
+#[test]
+fn the_judgment_refuses_a_private_lineage_under_another_user_id_by_its_first_directory() {
+    let [tree, _, _, leaf] = lineage("other-user");
+    let other = real_user() + 1;
+    let down: Vec<&Path> = leaf.ancestors().collect();
+    let first = down.into_iter().rev().find(|directory| {
+        let its = fs::metadata(directory).unwrap().uid();
+        ![other, 0].contains(&its)
+    });
+    if let Some(first) = first {
+        let refusal = format!(
+            "another user owns or can write {:?}; build under a target directory of your own and \
+             a umask that clears 022",
+            [first]
+        );
+        assert_eq!(judgment_between(&leaf, other, &mut |_| {}), Err(refusal));
+    } else {
+        std::eprintln!("skipped: root or the user id {other} owns every directory of the lineage");
+    }
+    fs::remove_dir_all(&tree).unwrap();
+}
+
+/// A lineage of the run's own directories shows no directory of another account, so these rows
+/// hold the owner's clause on [`shared`] itself: this user's directories and root's pass, another
+/// account's is shared whatever its mode, and a write bit for the group or for others makes a
+/// directory shared for either owner, sticky or not. The sticky bit decides nothing: under it
+/// each of the two write bits alone shares a directory, and a directory with neither write bit
+/// is private.
+#[test]
+fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_sticky_or_not() {
+    for (owner, mode, user, refused) in [
+        (7, 0o40755, 7, false),
+        (0, 0o40755, 7, false),
+        (8, 0o40755, 7, true),
+        (7, 0o40755, 0, true),
+        (7, 0o40775, 7, true),
+        (7, 0o40757, 7, true),
+        (0, 0o40775, 7, true),
+        (7, 0o41777, 7, true),
+        (0, 0o41777, 7, true),
+        (7, 0o41775, 7, true),
+        (7, 0o41757, 7, true),
+        (7, 0o41755, 7, false),
+    ] {
+        assert_eq!(
+            shared(owner, mode, user),
+            refused,
+            "owner {owner}, mode {mode:o}, user {user}"
+        );
+    }
+}
+
+/// The variable under which [`a_scratch_child_takes_a_directory_and_prints_it`] runs its body.
+const SCRATCH_CHILD: &str = "SPDK_SYS_SCRATCH_CHILD";
+
+/// A library for `LD_PRELOAD` whose `getuid` answers the id in `SPDK_SYS_SCRATCH_USER` and whose
+/// `statx` calls the C library's and, behind a read of `/`, changes the status as
+/// `SPDK_SYS_SCRATCH_SLASH` names it: under `group` the group id of `/` is the answered user id
+/// plus one, and under `root` its owner is 0 and it has the sticky bit and a write bit for
+/// others, as a shared temporary directory has. `fs::metadata` reads a status through the C
+/// library's `statx`, so a walk in a process under this library reads `/` as changed. The
+/// process needs a loader that takes `LD_PRELOAD` and a C library with a `statx` of its own, as
+/// glibc has from 2.28: the library calls the next `statx` and has no other read. `stx_uid` and
+/// `stx_gid` are the sixth and seventh `u32` of the kernel's `struct statx`, and `stx_mode` is
+/// its fifteenth `u16`.
+const ANSWERED: &str = r#"
+use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+unsafe extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn getuid() -> u32 {
+    std::env::var("SPDK_SYS_SCRATCH_USER").unwrap().parse().unwrap()
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn statx(
+    dir: c_int,
+    path: *const c_char,
+    flags: c_int,
+    mask: c_uint,
+    status: *mut u32,
+) -> c_int {
+    let next = unsafe { dlsym(-1isize as *mut c_void, c"statx".as_ptr()) };
+    let next: unsafe extern "C" fn(c_int, *const c_char, c_int, c_uint, *mut u32) -> c_int =
+        unsafe { std::mem::transmute(next) };
+    let read = unsafe { next(dir, path, flags, mask, status) };
+    if read == 0 && !path.is_null() && unsafe { CStr::from_ptr(path) }.to_bytes() == b"/" {
+        match std::env::var("SPDK_SYS_SCRATCH_SLASH").as_deref() {
+            Ok("group") => unsafe { *status.add(6) = getuid() + 1 },
+            Ok("root") => unsafe {
+                *status.add(5) = 0;
+                *status.cast::<u16>().add(14) |= 0o1002;
+            },
+            _ => {}
+        }
+    }
+    read
+}
+"#;
+
+/// Where `SCRATCH_CHILD` is set, in a child of the case below, this case takes a directory from
+/// [`scratch`] under the label `child`, writes its path to standard error and removes it. On
+/// one test thread the harness writes the case's start line to standard output with no line
+/// feed, so a path on standard output would stand behind it and start no line.
+#[test]
+fn a_scratch_child_takes_a_directory_and_prints_it() {
+    if std::env::var_os(SCRATCH_CHILD).is_some() {
+        let dir = scratch("child");
+        std::eprintln!("{}", dir.display());
+        fs::remove_dir(&dir).unwrap();
+    }
+}
+
+/// [`scratch`] judges the lineage of `OUT_DIR`, which passes for the run's user in every case of
+/// this process. The case starts this test binary on the child case above, once a row, under the
+/// preloaded library [`ANSWERED`], and `user` is the process's real user id.
+///
+/// - As `user`, the child takes a directory in the resolved output directory.
+/// - As `user`, with `/` read under another group id than its owner's, the child takes one too:
+///   the walk compares the owner of a directory and not its group.
+/// - As `user`, with `/` read as a sticky directory of root that others can write, the child is
+///   refused by `/`: the walk reads the write bits of a directory of root as it reads any
+///   other's, sticky or not. This row also shows that the walk reads `/` through the library.
+/// - As `user` plus one, the child is refused by the first directory, from `/` down to the
+///   resolved output directory, that neither that id nor root owns. Where root owns every
+///   directory of that lineage, as in a run by root, the rule refuses no id and the child takes
+///   its directory.
+///
+/// A refused child fails with the refusal's text on a line of its own, and the output directory
+/// then holds no directory of the child's label and process id.
+#[test]
+fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses() {
+    use std::process::Stdio;
+    let dir = scratch("entry");
+    let out = dir.parent().unwrap();
+    built(&dir, "cdylib", "answered", ANSWERED);
+    let user = real_user();
+    let other = user + 1;
+    let down: Vec<&Path> = out.ancestors().collect();
+    let first = down.into_iter().rev().find(|directory| {
+        let its = fs::metadata(directory).unwrap().uid();
+        ![other, 0].contains(&its)
+    });
+    for (id, slash, refused) in [
+        (user, "", None),
+        (user, "group", None),
+        (user, "root", Some(Path::new("/"))),
+        (other, "", first),
+    ] {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .current_dir(&dir)
+            .args(["--exact", "--nocapture"])
+            .arg("generators_tests::a_scratch_child_takes_a_directory_and_prints_it")
+            .env(SCRATCH_CHILD, "1")
+            .env("SPDK_SYS_SCRATCH_USER", id.to_string())
+            .env("SPDK_SYS_SCRATCH_SLASH", slash)
+            .env("LD_PRELOAD", "./libanswered.so")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let name = format!("generators-child-{}-", child.id());
+        let output = child.wait_with_output().unwrap();
+        let said = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
+        let said = said.join("\n");
+        let row = format!("as the user id {id}, `/` read as {slash:?}:\n{said}");
+        let Some(refused) = refused else {
+            let taken = out.join(&name).display().to_string();
+            assert!(
+                output.status.success() && said.lines().any(|line| line.starts_with(&taken)),
+                "the child took no directory {row}"
+            );
+            continue;
+        };
+        let refusal = format!(
+            "another user owns or can write {:?}; build under a target directory of your own and \
+             a umask that clears 022",
+            [refused]
+        );
+        assert!(
+            !output.status.success() && said.lines().any(|line| line == refusal),
+            "the child was not refused {row}"
+        );
+        let left = fs::read_dir(out).unwrap().filter(|entry| {
+            let entry = entry.as_ref().unwrap().file_name();
+            entry.to_string_lossy().starts_with(&name)
+        });
+        assert_eq!(left.count(), 0, "the refused child left a directory {row}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Runs `program` in this process and returns its exit code and standard error.
@@ -1472,8 +2033,16 @@ fn built(dir: &Path, kind: &str, stem: &str, source: &str) -> PathBuf {
 
 #[test]
 fn a_failed_close_of_an_input_is_a_cannot_read_line_and_exit_1_in_both_programs() {
-    let dir = scratch("failed-close");
+    // The case's directories stand in a root whose name holds a space and a colon, at which the
+    // loader splits `LD_PRELOAD` as a list. The library loads by a path that holds neither: the
+    // path from a run's directory, which stands beside the library's in that root, with names
+    // that are a fixed label, the process's id, a count and the library's own.
+    let tree = scratch("failed-close");
+    let (judged, root) = (OnceLock::new(), tree.join("a b:c"));
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let dir = scratch_under(&judged, &root, "library");
     let preload = built(&dir, "cdylib", "failing_close", FAILING_CLOSE);
+    let preload = Path::new("..").join(preload.strip_prefix(&root).unwrap());
     let stand_in = ": >started; cat >/dev/null; printf '\"WANT\" 1\\n'";
     let mut runs = Vec::new();
     for (stem, input, args) in [
@@ -1490,7 +2059,7 @@ fn a_failed_close_of_an_input_is_a_cannot_read_line_and_exit_1_in_both_programs(
     ] {
         let program = compiled(&dir, stem);
         for failing in [input, "absent"] {
-            let run = scratch("failed-close-run");
+            let run = scratch_under(&judged, &root, "run");
             fs::write(run.join("all.h"), "#define WANT 1\n").unwrap();
             fs::write(
                 run.join("bindings.rs"),
@@ -1539,7 +2108,7 @@ fn a_failed_close_of_an_input_is_a_cannot_read_line_and_exit_1_in_both_programs(
             (Some(0), String::new(), "all.h bindings.rs c rust".into()),
         ]
     );
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&tree).unwrap();
 }
 
 #[test]

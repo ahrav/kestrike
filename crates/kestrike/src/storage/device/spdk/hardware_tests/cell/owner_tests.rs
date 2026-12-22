@@ -20,14 +20,29 @@ use crate::storage::{
     ServingAuthority, Storage,
 };
 
-/// A cell case's build directory. `new` makes it under the temporary directory by its absolute path, and
-/// `under` makes it under the root its caller names. This `Scratch` stays apart from the tools crate's
-/// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency
-/// edge to it.
+/// A cell case's build directory. In the head's tree `new` makes it under the base that the crate's selection
+/// returns, `select` of `crates/kestrike/src/scratch.rs`: the canonical form of the temporary directory where the
+/// crate's rule admits it, and otherwise the checked fallback under the home directory. Where the selection
+/// refuses, `new` panics with its refusal: the rule admits neither candidate, the rule refuses the temporary
+/// directory and `HOME` names no absolute fallback, or the selection refuses the effective user by its reading
+/// of the kernel's overflow user ID. In a start tree, whose crate holds no selection, `new` makes it under the
+/// temporary directory as the environment spells it, a relative value joined to the working directory. `under`
+/// makes it under the directory its caller names and checks nothing of the way to that directory. `new` and
+/// `under` panic where the directory cannot be made or held under their base. This `Scratch` stays apart from
+/// the tools crate's checked helper: that helper is test-build code of the tools crate, and this crate has no
+/// dependency edge to it.
 pub(crate) struct Scratch(super::device_tests::BuildScratch);
 
 impl Scratch {
     pub(crate) fn new() -> Self {
+        let selected = std::cell::Cell::new(None);
+        super::binding::head_form! {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            selected.set(Some(Self::selected(&std::env::temp_dir(), home.as_deref())));
+        }
+        if let Some(scratch) = selected.into_inner() {
+            return scratch;
+        }
         let base = std::env::temp_dir();
         match base.is_absolute() {
             true => Self::under(&base),
@@ -222,13 +237,13 @@ fn unlink_views<T>(media: &Media, act: impl FnOnce() -> T) -> (T, Vec<bool>, boo
 
 /// `Step` records the attached driver's count of accepted write commands as the record step is reached, or `None` while no driver is attached. `Driver` records whether the owner file exists as the rig hands a driver out. `Stop` records whether the soak store exists as the rig takes a driver back, and that driver's count of accepted write commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mark {
+pub(super) enum Mark {
     Step(RecordStep, Option<usize>),
     Driver { owner: bool },
     Stop { store: bool, writes: usize },
 }
 
-fn marked<'a, T>(
+pub(super) fn marked<'a, T>(
     rig: &mut Sim<'a>,
     dir: &std::path::Path,
     outcomes: Vec<(RecordStep, Scripted)>,
@@ -236,6 +251,9 @@ fn marked<'a, T>(
 ) -> (T, Vec<Mark>) {
     use std::cell::RefCell;
     use std::rc::Rc;
+    assert!(rig.watch.is_none(), "marked takes the rig's watch");
+    let scripted_ahead = SCRIPT.with(|slot| slot.borrow().is_some());
+    assert!(!scripted_ahead, "marked takes the record script");
     let writes = |control: &SimControl| control.accepted(Operation::Write);
     let log = Rc::new(RefCell::new(Vec::new()));
     let live = Rc::new(RefCell::new(rig.control().cloned()));
@@ -265,6 +283,11 @@ fn marked<'a, T>(
     assert_eq!(landed.count(), scripted_steps, "{reached:?}");
     rig.watch = None;
     (value, log.take())
+}
+
+pub(super) fn turns(marks: &[Mark]) -> Vec<Mark> {
+    let turn = |mark: &&Mark| !matches!(mark, Mark::Step(..));
+    marks.iter().filter(turn).copied().collect()
 }
 
 fn retired(marks: &[Mark]) -> usize {
@@ -532,8 +555,9 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     assert!(!first.owner_file && !first.fallback);
     assert_eq!(first.generation, Some(3));
     assert_eq!(first.session.map(|session| session >> 32), Some(3));
+    assert_eq!(owner::warm_reads_peak(&first, Some(&tenure)), None);
     assert_eq!(
-        first.json(),
+        first.row(None),
         serde_json::json!({
             "open": "cold",
             "reason_code": "Open",
@@ -542,6 +566,7 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
             "session": first.session,
             "owner_file": false,
             "fallback": null,
+            "warm_reads_peak": null,
             "authority": "fixture",
             "coverage": "harness",
         })
@@ -567,20 +592,24 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     );
     assert!(second.owner_file && !second.fallback);
     assert!(second.session > Some(file.session));
-    assert_eq!(
-        second.json(),
-        serde_json::json!({
-            "open": "warm",
-            "reason_code": "Open",
-            "format_version": 0x8004,
-            "generation": 3,
-            "session": second.session,
-            "owner_file": true,
-            "fallback": null,
-            "authority": "fixture",
-            "coverage": "harness",
-        })
-    );
+    let peak = super::binding::warm_reads_peak(tenure.volume());
+    assert!(peak.is_none_or(|peak| peak == 1), "{peak:?}");
+    assert_eq!(owner::warm_reads_peak(&second, Some(&tenure)), peak);
+    let mut stated = serde_json::json!({
+        "open": "warm",
+        "reason_code": "Open",
+        "format_version": 0x8004,
+        "generation": 3,
+        "session": second.session,
+        "owner_file": true,
+        "fallback": null,
+        "authority": "fixture",
+        "coverage": "harness",
+    });
+    if let Some(peak) = peak {
+        stated["warm_reads_peak"] = peak.into();
+    }
+    assert_eq!(second.row(peak), stated);
     let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
     assert!(
         hits.iter().all(|&outcome| outcome == Outcome::Hit),
@@ -1487,6 +1516,55 @@ super::binding::head_form! {
             "the room of a kept read share"
         );
     }
+
+    /// The crate's rule admits a private directory in a root of this fixture, and the selection returns that
+    /// directory's canonical form whether or not a home stands. So `selected`, handed a link to the directory and
+    /// no home, makes its root under the directory itself, and so does `Scratch::new` in a child whose temporary
+    /// directory is the link and whose environment holds no `HOME`. A fixture that kept the temporary directory as
+    /// spelled, always or where `HOME` is unset, would make its root under the link.
+    #[test]
+    fn the_fixture_makes_its_root_under_the_canonical_form_of_an_admitted_temporary_directory_with_no_home() {
+        const ID: &str = concat!(
+            "storage::device::spdk::hardware_tests::cell::owner_tests::",
+            "the_fixture_makes_its_root_under_the_canonical_form_of_an_admitted_temporary_directory_with_no_home",
+        );
+        const HOMELESS: &str = "KESTRIKE_CELL_CASE_SCRATCH_WITH_NO_HOME";
+        if std::env::var_os(HOMELESS).is_some() {
+            assert_eq!(std::env::var_os("HOME"), None, "premise: the child holds no HOME");
+            let spelled = std::env::temp_dir();
+            let admitted = std::fs::canonicalize(&spelled).unwrap();
+            assert_ne!(spelled, admitted, "premise: the child's temporary directory is a link");
+            let scratch = Scratch::new();
+            assert_eq!(
+                scratch.path().parent(),
+                Some(admitted.as_path()),
+                "the child's root stands under the canonical form of its temporary directory"
+            );
+            return;
+        }
+        assert_eq!(super::tools::children_awaited(), Ok(()));
+        let own = Scratch::new();
+        let admitted = own.path().join("admitted");
+        private(&admitted);
+        let link = own.path().join("link");
+        std::os::unix::fs::symlink(&admitted, &link).unwrap();
+        let admitted = std::fs::canonicalize(&admitted).unwrap();
+        let scratch = Scratch::selected(&link, None);
+        assert_eq!(
+            scratch.path().parent(),
+            Some(admitted.as_path()),
+            "the root stands under the canonical form of the admitted directory"
+        );
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", ID, "--test-threads=1"]);
+        child.env(HOMELESS, "1").env("TMPDIR", &link).env_remove("HOME");
+        let ran = super::commands_tests::ran_as_a_child(ID, child, true, super::measure::clock_us);
+        let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+        assert!(
+            status.success() && printed.contains("test result: ok. 1 passed;"),
+            "a child that holds no HOME makes its root under the canonical form of its temporary directory: {printed}"
+        );
+    }
 }
 
 #[test]
@@ -2301,7 +2379,7 @@ fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
     );
 }
 
-const WARM_STEPS: usize = 12;
+const WARM_STEPS: usize = 11;
 
 fn stopped_clean<'a>(arena: &'a BufferArena<TestPlatform>, dir: &std::path::Path) -> Sim<'a> {
     let mut sim = Sim::new(arena, shape().bytes);
@@ -2338,9 +2416,14 @@ fn a_warm_load_that_completes_on_the_wait_s_last_poll_is_replayed() {
     let short = Scratch::new();
     let mut rig = Tight::<{ WARM_STEPS - 1 }>::over(stopped_clean(&arena, short.path()));
     let storages = Storages::default();
-    let (record, _tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
-    assert!(record.open != Opened::Warm && record.fallback, "{record:?}");
-    assert_eq!(record.reason_code, "Bootstrapping");
+    let (record, tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
+    assert_eq!(
+        (record.open, record.reason_code.as_str(), record.fallback),
+        (Opened::Cold, "Bootstrapping", true),
+        "{record:?}"
+    );
+    let tenure = tenure.unwrap_or_else(|| panic!("the fallback's tenure: {record:?}"));
+    assert_eq!(record.session, Some(tenure.volume().session()));
 }
 
 struct Turns {
@@ -2494,6 +2577,93 @@ fn a_warm_open_starts_its_replay_in_the_turn_whose_poll_saw_the_load_complete() 
     };
     assert_eq!((polls(&seen), polls(&seen[replay..])), (WARM_STEPS, 0));
     stop(&mut rig, tenure.unwrap()).unwrap();
+}
+
+super::binding::head_form! {
+    const DEEP_STEPS: usize = 199;
+
+    /// The checkpoint supplies enough read windows to reach `shape.values().warm_reads()` concurrent reads.
+    fn deep_shape() -> Shape {
+        let class = Class {
+            metadata: 64,
+            body: 4096,
+        };
+        Shape {
+            keys: 2000,
+            classes: vec![class],
+            ..shape()
+        }
+    }
+
+    fn filled_and_stopped<'a>(
+        arena: &'a BufferArena<TestPlatform>,
+        dir: &std::path::Path,
+        shape: &Shape,
+    ) -> Sim<'a> {
+        let mut sim = Sim::new(arena, shape.bytes);
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut sim, dir, shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let fills: Vec<Request> = (0..shape.keys)
+            .map(|key| Request {
+                op: Op::Fill,
+                key,
+                version: 1,
+                class: 0,
+            })
+            .collect();
+        let acked = drive_with(&mut sim, dir, &mut tenure, (SEED, &shape.classes), &fills);
+        assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
+        clean_stop(&mut sim, tenure).unwrap();
+        sim
+    }
+
+    /// The cell arena lets the warm open reach its planned read concurrency. The same checkpoint over one maintenance
+    /// buffer serializes reads and takes more polls. With a budget of `DEEP_STEPS - 1` polls, the cell-arena open falls
+    /// back to a cold open and reports `Bootstrapping` as the reason.
+    #[test]
+    fn a_warm_open_over_the_cell_s_arena_prints_its_peak_of_reads_and_a_shorter_patience_opens_cold() {
+        let shape = deep_shape();
+        let deep = shape.cell_arena(TestPlatform::heap(4096));
+        let one = shape.arena(TestPlatform::heap(4096));
+        let polled = |arena: &BufferArena<TestPlatform>| {
+            let scratch = Scratch::new();
+            let sim = filled_and_stopped(arena, scratch.path(), &shape);
+            let mut rig = Tight::<{ 1 << 20 }>::over(sim);
+            let storages = Storages::default();
+            let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+            let peak = owner::warm_reads_peak(&record, tenure.as_ref());
+            stop(&mut rig, tenure.unwrap()).unwrap();
+            ((record, peak), rig.steps)
+        };
+        let (((shallow, one_read), slow), ((record, peak), fast)) = (polled(&one), polled(&deep));
+        let reads = shape.values().warm_reads();
+        assert_eq!((shallow.open, one_read), (Opened::Warm, Some(1)));
+        assert_eq!((record.open, peak), (Opened::Warm, Some(reads)));
+        assert_eq!(record.row(peak)["warm_reads_peak"], reads);
+        assert_eq!(record.row(None).get("warm_reads_peak"), None);
+        assert_eq!(record.json().get("warm_reads_peak"), None);
+        assert!(
+            fast < slow,
+            "{fast} polls over the cell's arena, {slow} over one buffer"
+        );
+        assert_eq!(fast, DEEP_STEPS);
+        let short = Scratch::new();
+        let sim = filled_and_stopped(&deep, short.path(), &shape);
+        let mut rig = Tight::<{ DEEP_STEPS - 1 }>::over(sim);
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, short.path(), &shape, &storages, &mut || Ok(()));
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            (Opened::Cold, "Bootstrapping", true),
+            "{record:?}"
+        );
+        let tenure = tenure.unwrap_or_else(|| panic!("the fallback's tenure: {record:?}"));
+        assert_eq!(record.session, Some(tenure.volume().session()));
+        let peak = owner::warm_reads_peak(&record, Some(&tenure));
+        assert_eq!(peak, None);
+        assert_eq!(record.row(peak)["warm_reads_peak"], serde_json::Value::Null);
+    }
 }
 
 /// A get counts as a hit only with the pattern's bytes. The same records read under another seed complete with other bytes than that seed's pattern, and each reads `mismatched`. Once every payload byte on the medium is flipped no read completes, and each get reads `error`.
@@ -4114,10 +4284,6 @@ fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
     let sync = RecordStep::DirectorySync;
     let unsynced = || vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
     let accepted = |rig: &Sim<'_>| rig.control().unwrap().accepted(Operation::Write);
-    let turns = |marks: &[Mark]| -> Vec<Mark> {
-        let turn = |mark: &&Mark| !matches!(mark, Mark::Step(..));
-        marks.iter().filter(turn).copied().collect()
-    };
     let at = |marks: &[Mark], writes: Option<usize>| {
         (marks.iter()).all(|mark| matches!(mark, Mark::Step(_, seen) if *seen == writes))
     };
@@ -4437,10 +4603,6 @@ fn a_zeroing_whose_gate_refuses_starts_no_driver_or_submits_no_further_write() {
     private(&store);
     put(&store.join("watermark"), b"kept").unwrap();
     rig.media.borrow_mut()[..prefix].fill(0xA5);
-    let turns = |marks: &[Mark]| -> Vec<Mark> {
-        let turn = |mark: &&Mark| !matches!(mark, Mark::Step(..));
-        marks.iter().filter(turn).copied().collect()
-    };
 
     state::publish(&scratch.anchored(), state::OWNER, b"another form\n").unwrap();
     let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
@@ -5238,14 +5400,11 @@ fn a_zeroing_refuses_a_driver_that_reports_a_volatile_write_cache() {
         rig.facts = Some(facts);
         let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| zero(rig, dir, &shape()));
         assert_eq!(zeroed, Err(Cut::new(refused)));
-        let turns: Vec<_> = (marks.iter())
-            .filter(|mark| !matches!(mark, Mark::Step(..)))
-            .collect();
         let stopped = Mark::Stop {
             store: true,
             writes: 0,
         };
-        assert_eq!(turns, [&Mark::Driver { owner: false }, &stopped]);
+        assert_eq!(turns(&marks), [Mark::Driver { owner: false }, stopped]);
         assert!(!rig.attached());
         let kept = rig.media.borrow()[..prefix]
             .iter()
@@ -9820,13 +9979,16 @@ fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
     single.captured.named.units = 1;
     let mut rig = Sim::new(arena, broad().bytes);
     let one = charge_of(&mut rig, &single).unwrap();
-    let dry = super::shape::charged(&broad()).unwrap();
+    let dry = super::shape::charged(&broad(), super::shape::Arena::Cell).unwrap();
     assert!(one < charge && dry < charge, "{one} {dry} {charge}");
 
     let scratch = Scratch::new();
     let dir = scratch.path();
     let mut rig = Sim::new(arena, broad().bytes);
-    assert_eq!(super::shape::held(&broad(), charge - 1), Ok(()));
+    assert_eq!(
+        super::shape::held(&broad(), charge - 1, super::shape::Arena::Cell),
+        Ok(())
+    );
     rig.budget = charge - 1;
     assert_eq!(charge_of(&mut rig, &single), Ok(one));
     let storages = Storages::default();

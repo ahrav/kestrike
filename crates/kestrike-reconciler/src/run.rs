@@ -141,7 +141,7 @@ where
     I: InstanceSource,
     V: VolumeSource,
 {
-    if let Err(error) = signal::install() {
+    if let Err(error) = signal::install().and_then(|()| kestrike::soak::limits_as_errors()) {
         return Exit::Open(format!("signal handlers: {error}"));
     }
     let state = match State::open(&service.state) {

@@ -789,6 +789,9 @@ const _: () = assert!(size_of::<VolumeRecord>() <= 112);
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CoveragePage {
     pub fence: u64,
+    /// Whether the page excludes every version of every key on it. A saturated page that a coverage write produces
+    /// holds no entries. The page's codec does not check that; the coverage fence refuses a stored page that reads
+    /// saturated beside entries.
     pub saturated: bool,
     pub entries: Vec<u8>,
 }
@@ -1875,7 +1878,8 @@ impl VolumeRecord {
             .is_some_and(|event| matches!(event.kind, EventKind::Ended | EventKind::Gone))
     }
 
-    /// Whether the record holds a pair of `host`, pinning a live attach or an ended entry.
+    /// Whether the record holds a pair of `host`, pinning a retained attach, live or marked by a later format-2
+    /// detach or force detach, or an ended entry.
     pub(crate) fn records_pair_of(&self, host: Host) -> bool {
         self.pairs.iter().any(|recorded| recorded.host == host)
     }
