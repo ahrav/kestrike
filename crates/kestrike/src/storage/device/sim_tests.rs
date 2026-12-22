@@ -2531,6 +2531,13 @@ fn a_write_held_when_the_next_attach_starts_never_lands_on_the_media_it_reads() 
             stopped,
             "reset {reset}: the earlier device reports a stop only behind the reattach that dropped its queue"
         );
+        if !reset {
+            assert_eq!(
+                tokens(&pick(&mut disk, 1).0),
+                [1],
+                "control: the earlier device returns its write before the buffer is released"
+            );
+        }
         stop(&mut next, &next_control);
         drop(buffer);
         drop((disk, control, next, next_control));
@@ -2778,7 +2785,7 @@ fn a_substitute_withdraws_each_named_device_s_admission_of_the_medium() {
 }
 
 #[test]
-#[should_panic(expected = "every device over the substituted medium is named")]
+#[should_panic(expected = "one strong reference for the caller and one for each named device")]
 fn a_substitute_refuses_a_medium_with_a_device_it_does_not_name() {
     use super::sim::{media, sim_over, substitute};
     let config = config(1, Mode::Direct);

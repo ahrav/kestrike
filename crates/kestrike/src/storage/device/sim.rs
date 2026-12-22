@@ -878,14 +878,14 @@ pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
     assert_eq!(
         Rc::strong_count(media),
         1 + devices.len(),
-        "every device over the substituted medium is named"
+        "the substituted medium has one strong reference for the caller and one for each named device"
     );
     assert!(
         devices.iter().all(|device| {
             let core = device.0.borrow();
             core.pending.is_empty() && core.posted.is_empty()
         }),
-        "every named device has delivered each command it accepted"
+        "every named device has empty pending and posted queues"
     );
     media.borrow_mut().copy_from_slice(&with.borrow());
     for device in devices {
