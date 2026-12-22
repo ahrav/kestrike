@@ -27,11 +27,12 @@ thread_local! {
 fn named() -> Option<Form> {
     static READ: OnceLock<Option<Form>> = OnceLock::new();
     *READ.get_or_init(|| {
-        let value = std::env::var("OUTSIDE_WAVE_IN_PLACE").ok()?;
-        Some(match value.as_str() {
-            "every-record" => Form::EveryRecord,
-            "every-state" => Form::EveryState,
-            _ => Form::Stated,
+        let value = std::env::var_os("OUTSIDE_WAVE_IN_PLACE")?;
+        Some(match value.to_str() {
+            Some("1" | "stated") => Form::Stated,
+            Some("every-record") => Form::EveryRecord,
+            Some("every-state") => Form::EveryState,
+            _ => panic!("OUTSIDE_WAVE_IN_PLACE names no form of the probe rule: {value:?}"),
         })
     })
 }
