@@ -1099,6 +1099,7 @@
             "failover::rollout::tests::gate::a_stale_report_still_names_an_omitted_shard_s_volume",
             "failover::rollout::tests::gate::a_stale_standby_of_an_omitted_shard_keeps_its_stale_refusal",
             "failover::rollout::tests::gate::a_superseded_pair_ends_when_the_view_lists_its_shard_and_a_fresh_entry_names_it_meanwhile",
+            "failover::rollout::tests::gate::a_superseded_volume_of_an_omitted_shard_leaves_the_shard_s_other_volume_named",
             "failover::rollout::tests::gate::a_transfer_by_the_owner_of_an_omitted_shard_is_refused_inventory",
             "failover::rollout::tests::gate::a_transfer_onto_the_standby_stays_refused_once_the_owner_s_next_report_drops_the_entry",
             "failover::rollout::tests::gate::a_transfer_retry_whose_target_alone_reports_an_omitted_shard_holds_inventory",
