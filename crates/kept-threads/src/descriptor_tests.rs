@@ -2137,6 +2137,8 @@ fn the_probe_fails_inside_its_bound_behind_a_program_that_outlives_its_signal() 
 /// The case's child runs under `unshare` in a new PID namespace with its
 /// parent's `/proc` still mounted, so its status there holds two IDs. Each
 /// refused open or check preserves the thread's descriptor table.
+/// Where the probe of `unshare` exits with 1 or 127, `unshares` prints
+/// `not run:` and the case returns before it starts its child.
 #[test]
 fn an_open_fails_where_proc_numbers_another_namespace() {
     let id = "child::tests::descriptor::an_open_fails_where_proc_numbers_another_namespace";
