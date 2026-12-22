@@ -2145,6 +2145,23 @@ limit, so `life_days` is the time the resource lasts where that mean rate
 holds. `life_days` reads `unbounded` at a ratio of zero and null for an
 unscored or unbounded row.
 
+The worksheet's SHA-256 is pinned twice: by `records.sizing` of
+`verification/measurement/acceptance.json`, and through that record's bytes
+by `pins.acceptance_sha256` of `verification/readiness/failover.json`. A
+change of the worksheet's bytes, an owner's value among them, moves both.
+`sizing-worksheet check` prints under `pins` each of the two pins whose text
+differs from the digest to write, the acceptance record's first, with its
+`record`, its `member` and that `sha256`. The readiness digest it names is
+that of the acceptance record's text with the worksheet's digest written under
+`records.sizing`, so both pins can be written from one run. A record with no
+entry at its path names no pin, and a record that holds its pin member other
+than once is refused. `acceptance check` refuses a record whose pins differ
+from the committed ones with `records.<name> takes <pin>` for each such pin.
+A scored or unbounded row of `evaluate` holds `inputs`: each input its
+expression reads with its `kind`, its admitted `value`, its `unit` and its
+`line` in the worksheet's text, so a value written in another unit than the
+input's shows in the row.
+
 `verification/measurement/acceptance.json` is the warm-recovery acceptance
 record. It pins the frame, statistics, policy and sizing worksheet and names
 each evidence source as its own receipt identity: the seeded cycle histories,

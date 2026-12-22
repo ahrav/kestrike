@@ -194,6 +194,8 @@ mod expression;
 mod input;
 #[cfg(test)]
 mod journal_tests;
+mod lines;
+mod pins;
 mod receipt;
 
 pub use admit::{Admitted, Context, MAX_AT_INPUTS, admit};
@@ -203,6 +205,7 @@ pub use constants::{Constants, constant, declared};
 pub use evaluate::{ENVELOPE, ESTIMATE, Judges, PROVENANCE, evaluate};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};
 pub use input::{COUNTS, check_input};
+pub use lines::{Lines, input_lines};
 pub use receipt::{calibration_problem, check_values, receipt_problem, receipt_shape};
 
 #[must_use = "the worksheet is refused only where the caller returns the refusal"]

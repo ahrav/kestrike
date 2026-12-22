@@ -1,0 +1,149 @@
+use std::fs::OpenOptions;
+use std::io;
+use std::ops::Range;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use crate::hit_gate::{Form, Refusal, read_open};
+use crate::json::{self, Object, Value};
+use crate::python::hexdigest;
+use crate::text::{Text, text};
+
+/// The acceptance record's path under the checkout's top.
+pub const ACCEPTANCE: &str = "verification/measurement/acceptance.json";
+
+/// The readiness record's path under the checkout's top.
+pub const READINESS: &str = "verification/readiness/failover.json";
+
+const MARK: &str = "\u{feff}";
+
+struct Record {
+    text: String,
+    pin: Range<usize>,
+}
+
+impl Record {
+    fn read(
+        top: &Path,
+        path: &'static str,
+        what: &'static str,
+        owner: &str,
+        pin: &str,
+    ) -> Result<Option<Self>, Refusal> {
+        let place = top.join(path);
+        let named = Text::from(what);
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(&place)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(Refusal::refused(text!(
+                    what,
+                    " ",
+                    path,
+                    " is unreadable: ",
+                    error.to_string()
+                )));
+            }
+        };
+        let data = read_open(file, &place, Form::Text, &named, None)?;
+        let unpinned = || {
+            Refusal::refused(text!(
+                what,
+                " ",
+                path,
+                " holds ",
+                owner,
+                ".",
+                pin,
+                " other than once"
+            ))
+        };
+        let text = String::from_utf8(data).map_err(|_| unpinned())?;
+        let pin = span(&text, owner, pin).ok_or_else(unpinned)?;
+        Ok(Some(Self { text, pin }))
+    }
+
+    fn held(&self) -> &str {
+        &self.text[self.pin.clone()]
+    }
+
+    fn rewritten(&self, value: &str) -> String {
+        let mut text = String::with_capacity(self.text.len() + value.len());
+        text.push_str(&self.text[..self.pin.start]);
+        text.push_str(value);
+        text.push_str(&self.text[self.pin.end..]);
+        text
+    }
+}
+
+fn once(members: &[(Text, Range<usize>)], key: &str) -> Option<Range<usize>> {
+    let mut found = members.iter().filter(|(name, _)| *name == key);
+    match (found.next(), found.next()) {
+        (Some((_, span)), None) => Some(span.clone()),
+        _ => None,
+    }
+}
+
+fn span(text: &str, owner: &str, pin: &str) -> Option<Range<usize>> {
+    let skipped = if text.starts_with(MARK) {
+        MARK.len()
+    } else {
+        0
+    };
+    let top = text.as_bytes()[skipped..]
+        .iter()
+        .position(|byte| !b" \t\n\r".contains(byte))?
+        .checked_add(skipped)?;
+    let owners = once(&json::member_spans(text, top).ok()?, owner)?;
+    once(&json::member_spans(text, owners.start).ok()?, pin)
+}
+
+fn quoted(digest: &str) -> String {
+    format!("\"{digest}\"")
+}
+
+fn named(record: &str, member: &str, sha256: &str) -> Value {
+    let mut pin = Object::new();
+    for (key, value) in [("record", record), ("member", member), ("sha256", sha256)] {
+        pin.insert(key, Value::String(Text::from(value)));
+    }
+    Value::Object(pin)
+}
+
+pub fn moved(top: &Path, worksheet_sha256: &str) -> Result<Vec<Value>, Refusal> {
+    let mut pins = Vec::new();
+    let Some(acceptance) = Record::read(top, ACCEPTANCE, "acceptance record", "records", "sizing")?
+    else {
+        return Ok(pins);
+    };
+    let wanted = quoted(worksheet_sha256);
+    let text = if acceptance.held() == wanted {
+        acceptance.text
+    } else {
+        pins.push(named(ACCEPTANCE, "records.sizing", worksheet_sha256));
+        acceptance.rewritten(&wanted)
+    };
+    let Some(readiness) = Record::read(
+        top,
+        READINESS,
+        "readiness record",
+        "pins",
+        "acceptance_sha256",
+    )?
+    else {
+        return Ok(pins);
+    };
+    let digest = hexdigest(text.as_bytes());
+    if readiness.held() != quoted(&digest) {
+        pins.push(named(READINESS, "pins.acceptance_sha256", &digest));
+    }
+    Ok(pins)
+}
+
+#[cfg(test)]
+#[path = "pins_tests.rs"]
+mod tests;

@@ -175,6 +175,7 @@ impl Judges for ExistingJudges<'_> {
         drop(raw);
         sw::evaluate(
             &worksheet,
+            &sw::input_lines(&self.ctx.sizing),
             &self.ctx.records,
             &document,
             &Text::from(self.ctx.sizing_sha256.as_str()),

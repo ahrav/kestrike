@@ -2,7 +2,7 @@ use std::fs;
 
 use super::check_support::command_support::{OneTree, one_tree_for};
 use super::evaluate_support::number;
-use super::{COUNTS, Constants, Judges, WORKSHEET, check, evaluate};
+use super::{COUNTS, Constants, Judges, Lines, WORKSHEET, check, evaluate};
 use crate::hit_gate::Refusal;
 use crate::hit_gate::test_support::top;
 use crate::json::{self, Integer, Object, Value};
@@ -90,6 +90,7 @@ fn row(sheet: &Value) -> Object {
     let digest = |digit: &str| Text::from(digit.repeat(64));
     let out = evaluate(
         sheet,
+        &Lines::new(),
         records(),
         &document,
         &digest("1"),
@@ -270,4 +271,37 @@ fn a_life_that_is_no_owner_duration_the_ratio_reads_is_refused() {
     timed.insert("life", word("planned_service_life"));
     let refusal = checked(&sheet).expect_err("a time row holds no life");
     assert_eq!(refusal.sentence().to_string(), refused("detection"));
+}
+
+#[test]
+fn a_scored_or_unbounded_journal_row_shows_its_inputs_and_an_unscored_one_shows_none() {
+    let scored = row(&filled(1_000, 0));
+    let shown = members(scored.get("inputs").expect("a scored row's inputs"));
+    let names: Vec<String> = shown.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(
+        names,
+        [
+            "delta_blocks",
+            "lsn_limit",
+            "lsns_per_mutation",
+            "mutation_rate",
+            "planned_service_life",
+            "suffix_margin",
+            "suffix_step",
+            "tenure_changes"
+        ]
+    );
+    let limit = members(shown.get("lsn_limit").expect("the limit"));
+    assert_eq!(limit.get("kind"), Some(&word("structural")));
+    assert_eq!(limit.get("unit"), Some(&word("lsn")));
+    assert_eq!(number(limit.get("value").expect("its value")), LSN_LIMIT);
+    let mut sheet = filled(1_000, 0);
+    entry(&mut sheet, "inputs", "suffix_margin").insert("value", whole(DELTA_BLOCKS));
+    let unbounded = row(&sheet);
+    let margin = members(unbounded.get("inputs").expect("an unbounded row's inputs"))
+        .get("suffix_margin")
+        .expect("the margin");
+    assert_eq!(members(margin).get("value"), Some(&whole(DELTA_BLOCKS)));
+    entry(&mut sheet, "inputs", "suffix_margin").insert("value", Value::Null);
+    assert_eq!(row(&sheet).get("inputs"), None);
 }

@@ -1246,3 +1246,154 @@ fn a_comparison_receipt_whose_value_finds_no_room_is_a_fault_and_no_receipt_reas
     let reasons = members(&written).get("receipt_reasons").map(items);
     assert_eq!(reasons, Some(&[][..]), "the receipt is admitted");
 }
+
+mod pinned {
+    use super::*;
+    use crate::sizing_worksheet::pins::{ACCEPTANCE, READINESS};
+
+    fn acceptance(sizing: &str) -> String {
+        format!("{{\n \"records\": {{\n  \"sizing\": \"{sizing}\"\n }}\n}}\n")
+    }
+
+    fn readiness(acceptance_sha256: &str) -> String {
+        format!("{{\n \"pins\": {{\n  \"acceptance_sha256\": \"{acceptance_sha256}\"\n }}\n}}\n")
+    }
+
+    fn sha(text: &str) -> String {
+        hexdigest(text.as_bytes())
+    }
+
+    fn placed(tree: &OneTree, path: &str, text: &str) {
+        let place = tree.root.join(path);
+        made(place.parent().expect("a record has a directory"));
+        std::fs::write(place, text).expect("the record is written");
+    }
+
+    struct Checked {
+        tree: OneTree,
+        inputs: Inputs,
+        held: String,
+    }
+
+    fn checked() -> Checked {
+        let tree = one_tree();
+        let inputs = Inputs::of(row("check"), Receipt::Admitted);
+        let held = std::fs::read_to_string(inputs.scratch.0.join("worksheet.json"))
+            .expect("the worksheet reads");
+        let record = acceptance(&sha(&held));
+        placed(&tree, READINESS, &readiness(&sha(&record)));
+        placed(&tree, ACCEPTANCE, &record);
+        Checked { tree, inputs, held }
+    }
+
+    impl Checked {
+        fn ran(&self, worksheet: &str) -> Ran {
+            std::fs::write(self.inputs.scratch.0.join("worksheet.json"), worksheet)
+                .expect("the worksheet is written");
+            let args = recorded_args(row("check"), &self.inputs);
+            ran(&args, &mut self.tree.sources(), &self.inputs)
+        }
+
+        fn valued(&self, owners: usize) -> String {
+            let valued = self
+                .held
+                .replacen("\"value\": null", "\"value\": 7", owners);
+            assert_eq!(valued.matches("\"value\": 7").count(), owners);
+            assert_eq!(
+                valued
+                    .lines()
+                    .filter(|line| line.contains("\"value\": 7"))
+                    .count(),
+                owners,
+                "each value stands on a line of its own"
+            );
+            valued
+        }
+    }
+
+    fn pins_of(out: &str) -> Vec<(String, String, String)> {
+        let printed = json::parse_unique(out).expect("the check's output is JSON");
+        let Some(pins) = members(&printed).get("pins") else {
+            return Vec::new();
+        };
+        items(pins)
+            .iter()
+            .map(|pin| {
+                let pin = members(pin);
+                let at = |key: &str| word(pin.get(key).expect("a pin's member")).to_owned();
+                assert_eq!(pin.len(), 3);
+                (at("record"), at("member"), at("sha256"))
+            })
+            .collect()
+    }
+
+    fn expected_pins(worksheet: &str) -> Vec<(String, String, String)> {
+        vec![
+            (
+                ACCEPTANCE.to_owned(),
+                "records.sizing".to_owned(),
+                sha(worksheet),
+            ),
+            (
+                READINESS.to_owned(),
+                "pins.acceptance_sha256".to_owned(),
+                sha(&acceptance(&sha(worksheet))),
+            ),
+        ]
+    }
+
+    #[test]
+    fn check_over_records_that_hold_their_pins_prints_the_recorded_text() {
+        let checked = checked();
+        let found = checked.ran(&checked.held);
+        assert_eq!(found, expected(row("check"), &checked.inputs));
+        assert_eq!(pins_of(&found.out), []);
+    }
+
+    #[test]
+    fn check_names_both_pins_with_their_digests_once_one_owner_value_is_written() {
+        let checked = checked();
+        let one = checked.valued(1);
+        let found = checked.ran(&one);
+        assert_eq!((found.exit, found.err.as_str()), (0, ""));
+        assert_eq!(pins_of(&found.out), expected_pins(&one));
+        let open = json::parse_unique(&found.out).expect("the output is JSON");
+        let recorded = json::parse_unique(&expected(row("check"), &checked.inputs).out)
+            .expect("the recorded output is JSON");
+        let count = |printed: &Value| items(members(printed).get("open").expect("open")).len();
+        assert_eq!(count(&open) + 1, count(&recorded));
+    }
+
+    #[test]
+    fn check_names_one_digest_for_each_pin_once_two_owners_values_are_written() {
+        let checked = checked();
+        let two = checked.valued(2);
+        let found = checked.ran(&two);
+        assert_eq!((found.exit, found.err.as_str()), (0, ""));
+        let pins = pins_of(&found.out);
+        assert_eq!(pins, expected_pins(&two));
+        assert_ne!(pins, expected_pins(&checked.valued(1)));
+    }
+
+    #[test]
+    fn check_refuses_an_acceptance_record_that_holds_no_sizing_pin() {
+        let checked = checked();
+        placed_over(&checked.tree, ACCEPTANCE, "{\"records\": {}}\n");
+        let found = checked.ran(&checked.held);
+        assert_eq!(
+            (found.exit, found.out.as_str(), found.err),
+            (
+                2,
+                "",
+                format!(
+                    "sizing-worksheet: refused: acceptance record {ACCEPTANCE} holds \
+                     records.sizing other than once\n"
+                )
+            )
+        );
+    }
+
+    fn placed_over(tree: &OneTree, path: &str, text: &str) {
+        std::fs::write(tree.root.join(path), text).expect("the record is written");
+    }
+}

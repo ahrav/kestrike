@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use super::{COUNTS, Constants, Judges, WORKSHEET, check, evaluate};
+use super::{COUNTS, Constants, Judges, WORKSHEET, check, evaluate, input_lines, pins};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
 use crate::hit_gate::{self, Form, MANIFEST, Refusal};
 use crate::json::{Object, Value};
@@ -217,7 +217,8 @@ fn commanded(
     let what = Text::from("sizing worksheet");
     let data = hit_gate::read_file(&path("--worksheet", WORKSHEET), Form::Text, &what, None)?;
     let worksheet = hit_gate::parse(&data, &what)?;
-    let inputs = inputs.map(|(inputs_sha256, inputs)| (hexdigest(&data), inputs_sha256, inputs));
+    let worksheet_sha256 = hexdigest(&data);
+    let inputs = inputs.map(|(inputs_sha256, inputs)| (input_lines(&data), inputs_sha256, inputs));
     drop(data);
     let (records, log) = measurement_frame::load(&path("--records", RECORDS_PATH))?;
     let (document, manifest_sha256) =
@@ -229,18 +230,23 @@ fn commanded(
     .ok_or_else(|| Refusal::fault(Text::from("the manifest holds no qualification")))?;
     measurement_frame::check(sources, &records, &log, qualification, None)?;
     let mut constants = Constants::new();
-    let Some((worksheet_sha256, inputs_sha256, inputs)) = inputs else {
+    let Some((lines, inputs_sha256, inputs)) = inputs else {
         let open = check(&worksheet, &records, sources, &mut constants, &COUNTS)?;
+        let moved = pins::moved(top, &worksheet_sha256)?;
         let mut printed = Object::new();
         printed.insert(
             "open",
             Value::Array(open.into_iter().map(Value::String).collect()),
         );
+        if !moved.is_empty() {
+            printed.insert("pins", Value::Array(moved));
+        }
         return Ok(Some(hit_gate::render(&Value::Object(printed))?));
     };
     let (frame, judge) = (digest("measurement_frame")?, digest("sizing_worksheet")?);
     let out = evaluate(
         &worksheet,
+        &lines,
         &records,
         &inputs,
         &Text::from(worksheet_sha256),

@@ -1,0 +1,211 @@
+use std::fs;
+use std::path::Path;
+
+use super::{ACCEPTANCE, READINESS, moved};
+use crate::hit_gate::Kind;
+use crate::hit_gate::test_support::top;
+use crate::json::Value;
+use crate::measurement_frame::test_support::members;
+use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
+use crate::sizing_worksheet::WORKSHEET;
+
+const WORKSHEET_TEXT: &str = "{\n \"inputs\": {\n  \"shards_per_host\": {\"kind\": \"owner\", \"value\": null},\n  \"mutation_rate\": {\"kind\": \"owner\", \"value\": null}\n }\n}\n";
+
+fn acceptance(sizing: &str) -> String {
+    format!(
+        "{{\n \"record\": \"acceptance\",\n \"records\": {{\n  \"frame\": {{\"version\": 6}},\n  \"sizing\": \"{sizing}\"\n }},\n \"sizing\": \"kept\"\n}}\n"
+    )
+}
+
+fn readiness(acceptance_sha256: &str) -> String {
+    format!(
+        "{{\n \"record\": \"failover-readiness\",\n \"pins\": {{\n  \"acceptance_sha256\": \"{acceptance_sha256}\",\n  \"alarms_sha256\": null\n }}\n}}\n"
+    )
+}
+
+fn sha(text: &str) -> String {
+    hexdigest(text.as_bytes())
+}
+
+fn written(top: &Path, path: &str, text: &[u8]) {
+    let place = top.join(path);
+    fs::create_dir_all(place.parent().expect("a record has a directory"))
+        .expect("the record's directory is made");
+    fs::write(place, text).expect("the record is written");
+}
+
+fn pinned() -> Scratch {
+    let scratch = Scratch::new("sizing-pins");
+    let held = acceptance(&sha(WORKSHEET_TEXT));
+    written(&scratch.0, READINESS, readiness(&sha(&held)).as_bytes());
+    written(&scratch.0, ACCEPTANCE, held.as_bytes());
+    scratch
+}
+
+fn pin(found: &Value) -> (String, String, String) {
+    let found = members(found);
+    let word = |key: &str| match found.get(key) {
+        Some(Value::String(text)) => text.to_string(),
+        other => panic!("a pin holds the text {key}, not {other:?}"),
+    };
+    assert_eq!(found.len(), 3, "{found:?}");
+    (word("record"), word("member"), word("sha256"))
+}
+
+fn named(top: &Path, worksheet: &str) -> Vec<(String, String, String)> {
+    moved(top, &sha(worksheet))
+        .unwrap_or_else(|refusal| panic!("the pins read: {refusal}"))
+        .iter()
+        .map(pin)
+        .collect()
+}
+
+fn applied(top: &Path, pins: &[(String, String, String)]) {
+    for (record, member, sha256) in pins {
+        let text = fs::read_to_string(top.join(record)).expect("the record reads");
+        let key = member.rsplit('.').next().expect("a member's last name");
+        let (ahead, behind) = text
+            .split_once(&format!("\"{key}\": \""))
+            .expect("the record holds the member once on one line");
+        let (_, rest) = behind.split_once('"').expect("the pin's text ends");
+        let pinned = format!("{ahead}\"{key}\": \"{sha256}\"{rest}");
+        fs::write(top.join(record), pinned).expect("the pin is written");
+    }
+}
+
+fn expected(worksheet: &str) -> Vec<(String, String, String)> {
+    let acceptance_text = acceptance(&sha(worksheet));
+    vec![
+        (
+            ACCEPTANCE.to_owned(),
+            "records.sizing".to_owned(),
+            sha(worksheet),
+        ),
+        (
+            READINESS.to_owned(),
+            "pins.acceptance_sha256".to_owned(),
+            sha(&acceptance_text),
+        ),
+    ]
+}
+
+#[test]
+fn one_owner_value_moves_both_pins_to_the_digests_named() {
+    let tree = pinned();
+    assert_eq!(named(&tree.0, WORKSHEET_TEXT), []);
+    let one = WORKSHEET_TEXT.replacen("\"value\": null", "\"value\": 4", 1);
+    let pins = named(&tree.0, &one);
+    assert_eq!(pins, expected(&one));
+    applied(&tree.0, &pins);
+    assert_eq!(named(&tree.0, &one), []);
+}
+
+#[test]
+fn two_owners_values_on_different_lines_name_one_digest_for_each_pin() {
+    let tree = pinned();
+    let two = WORKSHEET_TEXT.replace("\"value\": null", "\"value\": 4");
+    assert_eq!(two.matches("\"value\": 4").count(), 2);
+    let one = WORKSHEET_TEXT.replacen("\"value\": null", "\"value\": 4", 1);
+    let pins = named(&tree.0, &two);
+    assert_eq!(pins, expected(&two));
+    assert_ne!(pins, expected(&one));
+    applied(&tree.0, &pins);
+    assert_eq!(named(&tree.0, &two), []);
+    assert_eq!(named(&tree.0, &one), expected(&one));
+}
+
+#[test]
+fn a_stale_readiness_pin_alone_is_named_alone() {
+    let tree = pinned();
+    written(&tree.0, READINESS, readiness(&"0".repeat(64)).as_bytes());
+    let pins = named(&tree.0, WORKSHEET_TEXT);
+    assert_eq!(pins, expected(WORKSHEET_TEXT)[1..]);
+    written(
+        &tree.0,
+        READINESS,
+        readiness("").replace("\"\"", "null").as_bytes(),
+    );
+    assert_eq!(
+        named(&tree.0, WORKSHEET_TEXT),
+        expected(WORKSHEET_TEXT)[1..]
+    );
+}
+
+#[test]
+fn a_tree_without_a_record_names_no_pin_of_it() {
+    let bare = Scratch::new("sizing-pins-bare");
+    assert_eq!(named(&bare.0, WORKSHEET_TEXT), []);
+    let tree = pinned();
+    fs::remove_file(tree.0.join(READINESS)).expect("the readiness record is removed");
+    let one = WORKSHEET_TEXT.replacen("\"value\": null", "\"value\": 4", 1);
+    assert_eq!(named(&tree.0, &one), expected(&one)[..1]);
+}
+
+#[test]
+fn a_record_that_holds_its_pin_other_than_once_is_refused_by_name() {
+    let held = acceptance(&sha(WORKSHEET_TEXT));
+    let twice = held.replacen("\"sizing\":", "\"sizing\": \"\", \"sizing\":", 1);
+    let unheld = held.replacen("\"sizing\":", "\"other\":", 1);
+    let rows: [(&str, Vec<u8>); 7] = [
+        ("a pin held twice", twice.into_bytes()),
+        ("no pin", unheld.into_bytes()),
+        (
+            "two owners",
+            format!("{{\"records\": {{}}, {}", &held[1..]).into_bytes(),
+        ),
+        ("an owner that is no object", b"{\"records\": 3}".to_vec()),
+        ("no object", b"[]".to_vec()),
+        ("no text", Vec::new()),
+        (
+            "no UTF-8",
+            b"{\"records\": {\"sizing\": \"\xff\"}}".to_vec(),
+        ),
+    ];
+    for (name, bytes) in rows {
+        let tree = pinned();
+        written(&tree.0, ACCEPTANCE, &bytes);
+        let refusal = moved(&tree.0, &sha(WORKSHEET_TEXT)).expect_err(name);
+        assert_eq!(refusal.kind(), Kind::Refused, "{name}");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!("acceptance record {ACCEPTANCE} holds records.sizing other than once"),
+            "{name}"
+        );
+    }
+    let tree = pinned();
+    written(&tree.0, READINESS, b"{\"pins\": {}}");
+    let refusal = moved(&tree.0, &sha(WORKSHEET_TEXT)).expect_err("no readiness pin");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!("readiness record {READINESS} holds pins.acceptance_sha256 other than once")
+    );
+}
+
+#[test]
+fn a_record_that_is_no_regular_file_is_refused() {
+    let tree = pinned();
+    fs::remove_file(tree.0.join(ACCEPTANCE)).expect("the acceptance record is removed");
+    fs::create_dir(tree.0.join(ACCEPTANCE)).expect("a directory takes its place");
+    let refusal = moved(&tree.0, &sha(WORKSHEET_TEXT)).expect_err("a directory is no record");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    let sentence = refusal.sentence().to_string();
+    assert!(sentence.starts_with("acceptance record "), "{sentence}");
+    assert!(sentence.ends_with(" is not a regular file"), "{sentence}");
+}
+
+#[test]
+fn a_record_with_a_byte_order_mark_reads_as_the_record_behind_it() {
+    let tree = pinned();
+    let held = format!("\u{feff}{}", acceptance(&sha(WORKSHEET_TEXT)));
+    written(&tree.0, ACCEPTANCE, held.as_bytes());
+    written(&tree.0, READINESS, readiness(&sha(&held)).as_bytes());
+    assert_eq!(named(&tree.0, WORKSHEET_TEXT), []);
+}
+
+#[test]
+fn the_checkout_s_two_records_hold_the_pins_of_its_worksheet() {
+    let worksheet = fs::read(top().join(WORKSHEET)).expect("the committed worksheet reads");
+    let pins = moved(&top(), &hexdigest(&worksheet)).expect("the committed records read");
+    assert_eq!(pins, Vec::<Value>::new());
+}

@@ -516,6 +516,7 @@ fn sizing_is_the_worksheets_evaluation_of_the_bytes_read_under_the_contexts_work
         once(&mut opens, &path, "inputs.json");
         let owned = sw::evaluate(
             &sheet,
+            &sw::input_lines(&sheet_data),
             &held,
             &parse(&data, &Text::from("inputs")).expect("the inputs are JSON"),
             &Text::from(WORKSHEET),
@@ -574,6 +575,7 @@ fn sizing_is_the_worksheets_evaluation_of_the_bytes_read_under_the_contexts_work
         let mut evaluated = |counts: &[&str], manifest_sha256: &str| {
             sw::evaluate(
                 &sheet,
+                &sw::input_lines(&sheet_data),
                 &held,
                 &document,
                 &Text::from(WORKSHEET),
