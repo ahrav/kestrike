@@ -52,12 +52,12 @@ pub(crate) fn limits() -> super::LoadLimits {
     }
 }
 
-/// A prefix layout with no delta region, for a decode with no suffix.
+/// Prefix-only decodes use this layout; its `slot_units` bound admits every `u32` named unit count.
 pub(crate) fn no_suffix() -> crate::failover::records::Layout {
     crate::failover::records::Layout {
         units: 1,
         slots: 0,
-        slot_units: 0,
+        slot_units: u32::MAX,
         entries: 0,
     }
 }
@@ -209,7 +209,30 @@ impl Fed {
 
     pub(crate) fn of_sectored(units: usize, capture: u32) -> Self {
         let write = crate::storage::device::BlockWrite::Sealed;
-        Self::reading_under(write, units, limits(), 4, (SESSION, capture))
+        Self::reading_under(
+            write,
+            units,
+            (limits(), units as u32),
+            4,
+            (SESSION, capture),
+        )
+    }
+
+    pub(crate) fn in_slot(
+        write: crate::storage::device::BlockWrite,
+        (units, slot_units): (usize, u32),
+        (reader, capture): (u64, u32),
+    ) -> Self {
+        Self::in_slot_under(write, (units, slot_units), (reader, capture), limits())
+    }
+
+    pub(crate) fn in_slot_under(
+        write: crate::storage::device::BlockWrite,
+        (units, slot_units): (usize, u32),
+        (reader, capture): (u64, u32),
+        limits: super::LoadLimits,
+    ) -> Self {
+        Self::reading_under(write, units, (limits, slot_units), 4, (reader, capture))
     }
 
     fn reading(
@@ -219,16 +242,20 @@ impl Fed {
         reader: (u64, u32),
     ) -> Self {
         let write = crate::storage::device::BlockWrite::Atomic;
-        Self::reading_under(write, units, limits, destinations, reader)
+        Self::reading_under(write, units, (limits, units as u32), destinations, reader)
     }
 
-    fn reading_under(
+    pub(crate) fn reading_under(
         write: crate::storage::device::BlockWrite,
         units: usize,
-        limits: super::LoadLimits,
+        (limits, slot_units): (super::LoadLimits, u32),
         destinations: usize,
         (reader, capture): (u64, u32),
     ) -> Self {
+        let prefix = crate::failover::records::Layout {
+            slot_units,
+            ..no_suffix()
+        };
         let decode = SlotDecode::new(
             (Crc32c::detect(), write),
             checkpoint(capture),
@@ -236,7 +263,7 @@ impl Fed {
             reader,
             limits,
             routing(destinations),
-            (no_suffix(), 0, &[]),
+            (prefix, 0, &[]),
         )
         .unwrap();
         Self {
@@ -314,13 +341,27 @@ impl Fed {
 
     /// Lands `units` as one window from unit `first`.
     pub(crate) fn land_window(&mut self, first: usize, units: &[Box<[u8; UNIT_LEN]>]) {
-        self.fed[first..first + units.len()].fill(true);
+        self.land_short(first, units.len(), units);
+    }
+
+    /// When `units.len() < count`, the decoder treats units in `first + units.len()..first + count` as unread.
+    pub(crate) fn land_short(&mut self, first: usize, count: usize, units: &[Box<[u8; UNIT_LEN]>]) {
+        self.fed[first..first + count].fill(true);
         let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.iter().copied()).collect();
         let job = self
             .decode
-            .window(first as u32, units.len() as u32, bytes.clone());
+            .window(first as u32, count as u32, bytes.clone());
         settle(&mut self.decode, Some(job));
         self.confirm(&bytes);
+    }
+
+    /// `land_unapplied` stops after landing the window of `units` that begins at unit `first`; the destination jobs
+    /// wait for the caller's [`settle`].
+    pub(crate) fn land_unapplied(&mut self, first: usize, units: &[Box<[u8; UNIT_LEN]>]) {
+        self.fed[first..first + units.len()].fill(true);
+        let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
+        let job = self.decode.window(first as u32, units.len() as u32, bytes);
+        self.decode.landed(run(job));
     }
 
     /// The load once every unit not fed landed unread, as the reader reports a unit it could not read.
@@ -752,7 +793,9 @@ fn a_full_slot_decoded_in_reverse_peaks_within_its_charged_bytes() {
         let units = encode(Crc32c::detect(), checkpoint(5), &full, u32::MAX).unwrap();
         assert_eq!(units.len(), data_units + 1, "every data unit is full");
         let held = (units.len(), UNIT_LEN);
-        let charged = SlotDecode::bytes(units.len() as u32, &limits(), 4, held).unwrap();
+        let charged =
+            SlotDecode::bytes((units.len() as u32, units.len() as u32), &limits(), 4, held)
+                .unwrap();
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
         let load = decode(&units, (0..units.len()).rev()).finish();
@@ -778,7 +821,7 @@ fn a_one_unit_slot_whose_unit_is_damaged_peaks_within_its_charged_bytes() {
     assert_eq!(units.len(), 1);
     let mut torn = units.clone();
     torn[0][UNIT_LEN - 1] ^= 1;
-    let charged = SlotDecode::bytes(1, &limits(), 4, (1, UNIT_LEN)).unwrap();
+    let charged = SlotDecode::bytes((1, 1), &limits(), 4, (1, UNIT_LEN)).unwrap();
     for unread in [false, true] {
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
@@ -829,7 +872,7 @@ fn a_unit_opening_two_long_entries_beside_an_unread_unit_0_peaks_within_its_char
         &mut units[1][..],
     )
     .unwrap();
-    let charged = SlotDecode::bytes(2, &limits(), 4, (2, UNIT_LEN)).unwrap();
+    let charged = SlotDecode::bytes((2, 2), &limits(), 4, (2, UNIT_LEN)).unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let slot = decode(&units, 1..2).finish();
@@ -905,7 +948,13 @@ fn a_decode_of_one_unit_windows_over_many_destinations_peaks_within_its_estimate
         ..limits()
     };
     let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
-    let estimate = SlotDecode::bytes(units.len() as u32, &limits, 64, (1, UNIT_LEN)).unwrap();
+    let estimate = SlotDecode::bytes(
+        (units.len() as u32, units.len() as u32),
+        &limits,
+        64,
+        (1, UNIT_LEN),
+    )
+    .unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = Fed::under(units.len(), limits, 64);
@@ -968,7 +1017,13 @@ fn a_slot_of_paired_keys_is_refused_within_its_estimate() {
         ..limits()
     };
     let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
-    let estimate = SlotDecode::bytes(units.len() as u32, &limits, 1, (1, UNIT_LEN)).unwrap();
+    let estimate = SlotDecode::bytes(
+        (units.len() as u32, units.len() as u32),
+        &limits,
+        1,
+        (1, UNIT_LEN),
+    )
+    .unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = Fed::under(units.len(), limits, 1);
@@ -1301,12 +1356,13 @@ fn a_finished_destination_job_run_again_applies_no_window_twice() {
 }
 
 #[test]
-fn an_empty_slot_decode_holds_within_the_charge_of_no_window() {
+fn an_empty_slot_decode_holds_within_the_charge_of_its_one_window() {
     let units = encode(Crc32c::detect(), checkpoint(5), &[], u32::MAX).unwrap();
     assert_eq!(units.len(), 1);
     for shards in [1, 4, 16] {
         let routing = routing(shards);
-        let charge = SlotDecode::bytes(1, &limits(), shards, (0, 0)).unwrap();
+        let charge =
+            SlotDecode::bytes((1, 1), &limits(), shards, (1, super::checkpoint::UNIT_LEN)).unwrap();
         let live = crate::instrument::live_bytes();
         let mut decode = SlotDecode::new(
             (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
@@ -2800,19 +2856,45 @@ fn a_resealed_unit_with_an_intact_payload_adds_its_rows() {
     assert_eq!(loaded, canonical(two_full_units()));
 }
 
-/// Bytes `4..8` of a later unit's payload are zero. A unit with byte 4 set, resealed so that its identity and crc
-/// verify, fails its content check and adds no row.
 #[test]
 fn a_unit_with_a_nonzero_byte_at_4_of_its_payload_adds_no_row() {
-    assert_adds_no_row(&resealed(|payload| payload[4] = 1), "payload[4] = 1");
+    for form in 2..=u8::MAX {
+        let units = resealed(|payload| payload[4] = form);
+        assert_adds_no_row(&units, &format!("payload[4] = {form}"));
+    }
 }
 
-/// Each of the 32 bits of bytes `4..8`, set alone under a resealed header, fails the unit's content check, and the
-/// unit adds no row.
+/// The decoder counts a unit's form 1 marker toward mixed-form detection even when the unit fails its content check, so
+/// a form-0 slot with such a unit loads cold by the stale-write refusal.
+#[test]
+fn a_data_unit_naming_form_1_in_a_form_0_slot_that_fails_its_checks_loads_the_slot_cold() {
+    for reserved in [None, Some(6), Some(7)] {
+        let units = resealed(|payload| {
+            payload[4] = 1;
+            if let Some(at) = reserved {
+                payload[at] = 1;
+            }
+        });
+        let slot = decode(&units, 0..units.len()).finish();
+        let unit = DAMAGED as u32;
+        let damage = slot.damage.clone().expect("unit 2 fails its content check");
+        let case = format!("reserved byte {reserved:?} set");
+        assert_eq!(damage.first, UnitDamage::Content { unit }, "{case}");
+        assert_eq!(
+            (damage.failed, damage.unread),
+            (vec![unit], vec![]),
+            "{case}"
+        );
+        assert_eq!(slot.verdict, Err(super::LoadRefusal::StaleWrite), "{case}");
+        assert_eq!(slot.cause, Some(super::LoadCause::Saved), "{case}");
+    }
+}
+
+/// Bit 0 of byte 4 selects form 1, so the mixed-form test checks for `LoadRefusal::StaleWrite` in that case.
 #[test]
 fn a_unit_with_a_nonzero_byte_anywhere_in_4_to_8_of_its_payload_adds_no_row() {
     for at in 4..8 {
-        for bit in 0..8 {
+        for bit in (0..8).filter(|&bit| (at, bit) != (4, 0)) {
             let units = resealed(|payload| payload[at] = 1 << bit);
             assert_adds_no_row(&units, &format!("payload[{at}] = 1 << {bit}"));
         }
@@ -3309,4 +3391,25 @@ fn a_stale_tail_of_an_earlier_pass_fails_the_kept_buffer_check() {
     STALE_TAIL.with(|plant| plant.set(false));
     let difference = result.expect_err("a stale tail differs from a fresh encode");
     assert!(difference.starts_with("capture 6: unit "), "{difference}");
+}
+
+#[test]
+fn a_decode_naming_more_units_than_its_slot_holds_is_refused() {
+    let prefix = crate::failover::records::Layout {
+        slot_units: 3,
+        ..no_suffix()
+    };
+    let decode = |units| {
+        SlotDecode::new(
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+            checkpoint(CAPTURE),
+            units,
+            SESSION,
+            limits(),
+            routing(1),
+            (prefix, 0, &[]),
+        )
+    };
+    assert!(decode(3).is_some(), "a slot holds the units it names");
+    assert!(decode(4).is_none(), "one unit past the slot");
 }
