@@ -105,7 +105,8 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 /// `resolve` returns, the sentence of a refused read among them, and propagates the faults of
 /// `resolve`. `unlisted` holds, by the path text of a lookup of a file's constants, the problem of
 /// a path whose resolved name ends in anything other than `.rs`, from the first lookup of that
-/// path, where no table of `files` stood for it. The first call binds the root and blob limit
+/// path, where no table of `files` stood for it; an anchor on that path text for which `anchors`
+/// holds no answer gets the same problem. The first call binds the root and blob limit
 /// of its `Sources`. A call with a different root or blob limit returns a fault. Every `Sources`
 /// with the bound root and blob limit shares the cached answers, and each crate-wide lookup finds
 /// the crate's directory again before it reads the table. A cache hit reuses the stored answer
@@ -175,7 +176,9 @@ pub(super) fn anchored(
 }
 
 /// `kept` classifies (`path`, `symbol`) as a producer anchor and caches the resulting [`Anchor`]
-/// in `constants`.
+/// in `constants`. Where `constants` holds no answer for the pair and holds the refusal of a
+/// lookup of the constants of `path` by its resolved name ([`unlisted`]), the anchor is refused
+/// with that problem, whatever `path` then resolves to.
 fn kept(
     sources: &mut Sources,
     constants: &mut Constants,
@@ -186,6 +189,9 @@ fn kept(
     let key = (path.clone(), symbol.clone());
     if let Some(class) = constants.anchors.get(&key) {
         return Ok(class.clone());
+    }
+    if let Some(problem) = constants.unlisted.get(path) {
+        return Ok(Anchor::Refused(problem.clone()));
     }
     let class = match spelled_path(sources.root(), path) {
         Err(problem) => Anchor::Refused(problem),
