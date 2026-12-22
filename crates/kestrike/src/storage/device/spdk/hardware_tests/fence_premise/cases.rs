@@ -13,6 +13,7 @@
 //! A bring-up that fails starts no trial: an attach that failed and kept its controller parks, a driver that had
 //! attached goes through the shared proven stop, and the side then ends its record with no trial and fails.
 //! `restart_form` holds the restart's form.
+//! `own_key` holds the own key's form.
 
 use std::time::{Duration, Instant};
 
@@ -34,8 +35,10 @@ use crate::native::{ArenaRegistration, DmaPolicy, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, Disk, EngineBudget, ReservationLimits};
 
+mod own_key;
 mod restart_form;
 
+pub(super) use own_key::own_key;
 pub(super) use restart_form::{ended, last_stop, restart, tapped};
 
 /// The stamped writes a writer keeps in flight, where its region and its attach grant as many.

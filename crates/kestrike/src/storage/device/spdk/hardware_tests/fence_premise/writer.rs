@@ -95,6 +95,8 @@ impl Write {
 }
 
 /// The fence as it met the writer: at its first refused completion, or at the controller disable.
+/// In the own key's form it met the writer at the start of the owner's own fence, as [`Writer::fence`]
+/// records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Met {
     pub(super) at: u64,
@@ -127,6 +129,11 @@ pub(super) struct Met {
 /// in none of these counts, and the writer's `veto` names it, a fact apart from the census that takes the
 /// trial's credit as well. The counts and the veto say which of these a trial that is not counted held, and
 /// each write's row holds its status, so an abort by the fence reads apart from any other abort.
+/// In the own key's form the meeting is the start of the owner's own fence and the witness is the other
+/// keys', a write under `aborted`. There the writer's `veto` is another fact than the disable's: it names
+/// the writes under `success` whose terminal was taken no sooner than the fence's end. Each of them stands
+/// in the meeting's count and in these counts, and takes the trial's credit as well. In every form the
+/// counts sum to the meeting's count in flight, and no veto is subtracted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Endings {
     /// Ended with the preempt's abort status, generic code 0x1b: the fence aborted the write. The witness of
@@ -198,6 +205,10 @@ pub(super) struct Writer {
     /// counted, as [`apart`](Self::apart) reads it. The list is empty where the meeting is a refused
     /// completion, one that met a restart's writer ahead of its disable among them: such a meeting counts
     /// a write of its own poll that ended so.
+    /// In the own key's form the list holds another fact, which [`fenced`](Self::fenced) takes: the writes in
+    /// flight at the owner's own fence whose success was taken no sooner than the fence's end. Each of them
+    /// stands in the meeting's count and in its [`Endings`] under `success`, and a trial that holds one is
+    /// not counted either.
     pub(super) veto: Vec<usize>,
     closed: bool,
     /// The writes the trial sets up at most: [`BUDGET`], which a case lowers.
@@ -371,6 +382,8 @@ impl Writer {
     /// first refused completion, and no later round sets a write up. A writer of the restart's form replaces
     /// none: its meeting is the stop of its own controller, so a refused completion ahead of that stop is no
     /// fence to probe behind, and a write it served there would read as a landing no fence came ahead of.
+    /// A writer of the own key's form replaces none either: it is closed at its own fence, which leaves its
+    /// owner holding, so a write set up behind that fence would be served by right.
     /// Returns the count of terminals the round took.
     ///
     /// # Errors
@@ -400,6 +413,9 @@ impl Writer {
                 (Some(_), Form::OtherKeys) => served,
                 (None, _) if took > 0 => (0..self.units.len()).collect(),
                 (Some(_), Form::Restart) | (None, _) => Vec::new(),
+                // A writer of the own key's form is closed at its fence, which leaves its owner holding: a
+                // write set up behind it would be served by right, so none is set up.
+                (Some(_), Form::OwnKey) => Vec::new(),
             };
             self.fill(places, table, arena, pace);
             fault = self.stalled();
@@ -480,6 +496,9 @@ impl Writer {
     /// writes still held behind the stop's first poll, so it counts none under those two: a write that this
     /// poll returned with such a status is the writer's `veto`, a fact apart from the census, and a trial
     /// with a veto is not counted, also where the census holds a witness and no other ending.
+    /// In the own key's form the witness is the other keys', a write that the fence aborted, and the veto
+    /// names each write in flight at the fence whose success was taken no sooner than the fence's end: a
+    /// trial with one is not counted, also beside a witness.
     pub(super) fn apart(&self) -> bool {
         let Some(met) = self.met else {
             return false;
@@ -488,6 +507,8 @@ impl Writer {
         let witnesses = match self.form {
             Form::Restart => endings.none,
             Form::OtherKeys => endings.aborted,
+            // The own key's witness is the other keys': a write of the owner's that its own fence aborted.
+            Form::OwnKey => endings.aborted,
         };
         let beside = endings.event + endings.other > 0 || !self.veto.is_empty();
         !met.ready || witnesses == 0 || beside
@@ -627,5 +648,46 @@ impl Writer {
             return Err("a refused completion met the writer ahead of its disable".to_owned());
         }
         Ok(())
+    }
+}
+
+impl Writer {
+    /// Records the start of the owner's own fence, the meeting of the own key's form, at `at`: a reading the
+    /// caller took behind the last poll ahead of the fence's submit and ahead of that submit, with no write
+    /// set up between the two. The writer is closed, so it sets up no write behind the meeting. Every write
+    /// still without a terminal was in flight: its setup was read ahead of `at`, and no poll had returned its
+    /// terminal. An ending [`beside_the_fence`] of the poll before lies ahead of the meeting and is not
+    /// counted, as an ending of an earlier poll is not at a refused completion.
+    ///
+    /// # Errors
+    ///
+    /// In words, a refused completion that met the writer ahead of its fence: the count in flight is then
+    /// that completion's, so the trial is none of this form and the caller sends no fence.
+    pub(super) fn fence(&mut self, at: u64) -> Result<(), String> {
+        if self.met.is_some() {
+            return Err("a refused completion met the writer ahead of its fence".to_owned());
+        }
+        self.close();
+        self.polled();
+        self.meet(at, None);
+        Ok(())
+    }
+
+    /// Takes the veto of the own key's form behind a fence that ended with success at `end`, the reading
+    /// behind the poll that returned the fence's terminal: each write in flight at the fence's start whose
+    /// success was taken at `end` or later. The clock does not run backwards, so the list holds every such
+    /// success of the poll that returned the fence's terminal and of each later poll. A success of an
+    /// earlier poll that read the same time is named as well: the side is not shown to have taken it ahead
+    /// of the fence's end. Each write the list names keeps its place in the meeting's count and in its
+    /// [`Endings`] under `success`. The caller takes the veto behind the last terminal it collects.
+    pub(super) fn fenced(&mut self, end: u64) {
+        let success = |status: DeviceStatus| status.classify(UNIT) == Classification::Success;
+        let late = |write: &Write| {
+            let taken = write.end.filter(|(at, _)| *at >= end);
+            write.in_flight && taken.is_some_and(|(_, status)| success(status))
+        };
+        self.veto = (0..self.writes.len())
+            .filter(|at| late(&self.writes[*at]))
+            .collect();
     }
 }

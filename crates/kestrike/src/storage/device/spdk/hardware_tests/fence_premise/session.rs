@@ -263,6 +263,25 @@ const RESTART_LIMITS: [&str; 2] = [
      transfer into memory the dead process held",
 ];
 
+/// What the own key's form shows and what it does not, written behind [`LIMITS`] into that form's header.
+const OWN_KEY_LIMITS: [&str; 3] = [
+    "the own key's form shows what the device does with stamped writes of the sender's own registration that its \
+     host had set up and not seen completed when it sent a Preempt-and-Abort of its own key over the attach that \
+     carries them, with no controller disable ahead; a counted trial holds an identified earlier write of the \
+     sender's own that the controller ended with the status of an abort by a preempt, status type 0 and code \
+     0x1b, in the place of a completion; it shows that the controller had not completed that write when the \
+     preempt acted, and shows neither that the service held no further attempt, nor that no byte of the aborted \
+     write reached the medium, nor a time at the device",
+    "the own key's form shows no restart and no host loss: no controller disable, detach, connect or death of a \
+     process stands between its writes and its fence, so its trials are counted with none of the restart's form \
+     and show nothing of a write outstanding at a disable, at a death or behind a successor's attach",
+    "the scans of the own key's form start behind the last terminal of the trial's writes and the confirming \
+     Report, through the driver that carried the writes: a change between the fence's end and a block's first \
+     read is never seen; a write in flight at the fence whose success came no sooner than the fence's end is \
+     named in the trial's veto and stands in the meeting's count and in its census under success, and nothing \
+     shows when its bytes reached the medium",
+];
+
 /// The realtime clock in nanoseconds since 1970; `None` where the host's clock reads earlier.
 pub(super) fn realtime() -> Option<u64> {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -299,6 +318,7 @@ impl<'p> Side<'p> {
         let limits = match form {
             Form::OtherKeys => LIMITS.to_vec(),
             Form::Restart => [&LIMITS[..], &RESTART_LIMITS[..]].concat(),
+            Form::OwnKey => [&LIMITS[..], &OWN_KEY_LIMITS[..]].concat(),
         };
         let mut header = json!({
             "record": "fence-premise",
@@ -321,6 +341,11 @@ impl<'p> Side<'p> {
         // The margin of the issuer's word is the other keys' form's alone: the restart's form hands no word.
         if form == Form::OtherKeys {
             header["word_ns"] = json!(inputs.word);
+        }
+        // The own key's form stamps a third value of the form's byte, so its header states the stamp in words
+        // that name it; the other forms' headers keep theirs.
+        if form == Form::OwnKey {
+            header["stamp"] = json!(super::stamp::OWN_KEY_LAYOUT);
         }
         let record = Record::create(&inputs.record, (form, name, nonce), &header, lines);
         Self {

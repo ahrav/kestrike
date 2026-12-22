@@ -42,6 +42,7 @@ mod bringup;
 mod custody;
 mod handoff;
 mod issuing;
+mod own_key;
 mod refusals;
 mod rounds;
 mod stall;
