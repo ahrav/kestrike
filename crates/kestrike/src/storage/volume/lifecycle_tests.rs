@@ -21,8 +21,8 @@ use super::super::record::HeaderMismatch;
 use super::super::seeded::SplitMix64;
 use super::super::test_platform::TestPlatform;
 use super::volume_tests::{
-    CHUNK, DEPTH, Record, SESSION, TICK, TestVolume, arena, arena_with, attach, last_submitted,
-    place, record, storage, write, write_set,
+    CHUNK, DEPTH, Ends, Followed, Record, SESSION, TICK, TestVolume, arena, arena_with, attach,
+    last_submitted, place, record, settle, storage, write, write_set,
 };
 use super::{ReadEvent, ReadOp, ReadRefusal, ReadStatus, TickConfig, TickReport, attach::Owner};
 use crate::sim::round::turn_until;
@@ -1134,8 +1134,38 @@ enum Loss {
 /// and validated bytes the ticks returned match the counters. Every chunk
 /// carries its record's payload bytes, every admitted read gets exactly one
 /// `Done`, none gets a `Chunk` after it, and every right ends at the release.
+///
+/// The writes draw from four receive-write buffers, the write share, so every write runs in a slot of that share.
 #[test]
 fn seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_command() {
+    fault_schedules(Writes::Shared);
+}
+
+/// The schedules of the seeded fault harness with writes in read slots the idle read share lends (WRITE-ROOM). The
+/// writes draw from seven receive-write buffers, every table slot but the one kept for a read, and a schedule
+/// holds a write past its device step, so later writes run above the write and metadata shares. After every tick
+/// the harness's conservation checks hold, and with them: the read slots the writes hold, counted from the sets'
+/// outstanding commands, equal the volume's count and fit beside the reads' commands in the read share; a set
+/// with its command outstanding has completed no unit; and a set that completed its units did so behind a
+/// completion the device delivered with the whole length. Each fault the harness injects meets a write in a lent
+/// slot.
+#[test]
+fn seeded_fault_schedules_hold_writes_in_lent_read_slots_to_the_same_conservation() {
+    fault_schedules(Writes::Lent);
+}
+
+/// The slots the writes of the seeded fault harness reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Writes {
+    /// Slots of the write share alone.
+    Shared,
+    /// Also the unclaimed metadata slot and the read slots the idle read share lends.
+    Lent,
+}
+
+/// The body of the seeded fault harness, over the slots `writes` names.
+fn fault_schedules(writes: Writes) {
+    let lends = writes == Writes::Lent;
     const FAULTS: [Fault; 7] = [
         Fault::Status(DeviceStatus::Kernel(-5)),
         Fault::Short { units: 1 },
@@ -1149,11 +1179,17 @@ fn seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_comm
     let (mut quarantine_full, mut pools_empty, mut later_faults, mut tiny_ticks) = (0, 0, 0, 0);
     let mut retired_under_writes = 0;
     let mut losses: Vec<Loss> = Vec::new();
+    // The lending arm's counts: writes submitted into a lent read slot, the faults that met one, ticks that
+    // ended with a write in a lent slot beside a read's command, and how the lent writes ended.
+    let (mut lent_writes, mut lent_faults, mut lent_beside_reads) = (0u32, [false; 7], 0u32);
+    let mut ends = Ends::default();
     for seed in (0..30).chain([1190]) {
         let storage = storage(3);
         // Four receive-write buffers, the write share beside three read
         // commands and one metadata command, so writes can hold every one.
-        let arena = arena_with(3, 4);
+        // The lending arm has seven: the write share, the metadata slot and
+        // the two read slots the idle read share lends.
+        let arena = arena_with(3, if lends { 7 } else { 4 });
         let tick = TickConfig {
             submit_burst: 2,
             terminal_burst: 2,
@@ -1187,6 +1223,8 @@ fn seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_comm
         let mut tiny = Vec::with_capacity(1);
         let mut chunks = Vec::new();
         let mut held = Vec::new();
+        // The lending arm's writes whose fill the harness has not ended.
+        let mut filling: Vec<Followed> = Vec::new();
         let mut now = 0;
         // Done statuses: cancelled, timed out, header mismatch, chunk mismatch.
         let mut tally = [0u64; 4];
@@ -1208,7 +1246,13 @@ fn seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_comm
             if armed && loss == Loss::Gone {
                 control.set_gone();
             }
-            match rng.below(8) {
+            // The lending arm admits a read on one draw of eight and a write on three, so its writes outnumber
+            // its reads and find the read share idle.
+            let action = match rng.below(8) {
+                1 | 6 if lends => 3,
+                action => action,
+            };
+            match action {
                 0 | 1 if admitting => {
                     let index = rng.below(4) as usize;
                     let deadline = now + 5 + rng.below(40);
@@ -1270,7 +1314,12 @@ fn seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_comm
                         reservation.locator().len_units(),
                         &super::volume_tests::ATTEMPT,
                         // Another serial than the attempt word's: the set's fill has ended, so the set frees at its last terminal.
-                        FillSerial::new(2).unwrap(),
+                        // The lending arm's set carries the attempt word's serial: its fill lives until the harness read how its command ended.
+                        if lends {
+                            super::volume_tests::ATTEMPT_SERIAL
+                        } else {
+                            FillSerial::new(2).unwrap()
+                        },
                     ) {
                         if let Ok(buffer) = arena.acquire(PoolKind::ReceiveWrite) {
                             if armed && loss == Loss::WriteSubmit {
@@ -1279,10 +1328,41 @@ fn seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_comm
                             let written =
                                 catch_unwind(AssertUnwindSafe(|| volume.write_at(set, buffer, 0)));
                             control.unwind_next(None);
+                            // The submit took a lent read slot when it left the writes above their shares.
+                            let lent = volume.write_held > volume.write_and_metadata_shares();
                             match written {
                                 Err(_) => {
                                     assert!(volume.is_lost(), "{at}");
                                     losses.push(Loss::WriteSubmit);
+                                    if lends {
+                                        let token = None;
+                                        filling.push(Followed { set, token, lent });
+                                    }
+                                }
+                                Ok(Ok(())) if lends => {
+                                    let token = last_submitted(&control);
+                                    lent_writes += u32::from(lent);
+                                    // A write in a slot of its shares meets a fault on one draw of four and
+                                    // is held on the device otherwise, so the writes behind it find the shares
+                                    // full; a write in a lent slot meets a fault on seven draws of eight and is
+                                    // held on the eighth.
+                                    let fault = FAULTS.get(rng.below(8) as usize);
+                                    match fault.filter(|_| lent || rng.below(4) == 0) {
+                                        Some(fault) => {
+                                            if scripted(control.try_fault(token, *fault)) && lent {
+                                                let met =
+                                                    FAULTS.iter().position(|f| f == fault).unwrap();
+                                                lent_faults[met] = true;
+                                            }
+                                        }
+                                        None => {
+                                            if scripted(control.try_hold(token)) {
+                                                held.push(token);
+                                            }
+                                        }
+                                    }
+                                    let token = Some(token);
+                                    filling.push(Followed { set, token, lent });
                                 }
                                 Ok(Ok(())) => {
                                     if let Some(fault) = FAULTS.get(rng.below(8) as usize) {
@@ -1474,6 +1554,25 @@ fn seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_comm
                 census.outstanding_writes,
                 "{at}: the write share holds the commands the sets have in flight"
             );
+            // The read slots the writes hold, from the census: the sets' outstanding commands above the write and
+            // metadata shares. The volume counts the same, and the reads' mapped commands fit beside them in the
+            // read share.
+            let shares = u64::from(volume.write_and_metadata_shares());
+            let borrowed = census.outstanding_writes.saturating_sub(shares);
+            assert_eq!(u64::from(volume.borrowed_read_slots()), borrowed, "{at}");
+            assert_eq!(
+                u64::from(volume.read_free) + census.mapped_reads,
+                u64::from(volume.read_commands),
+                "{at}: the read share's free slots and the reads' mapped commands"
+            );
+            assert!(
+                census.mapped_reads + borrowed <= u64::from(volume.read_commands),
+                "{at}: {borrowed} lent slots beside {} read commands",
+                census.mapped_reads
+            );
+            assert!(lends || borrowed == 0, "{at}: a write past the write share");
+            lent_beside_reads += u32::from(borrowed > 0 && census.mapped_reads > 0);
+            settle(&mut volume, &control, &mut filling, &mut ends, &at);
             retired_under_writes += u32::from(retired > 0 && census.outstanding_writes > 0);
             let report = volume.report();
             assert_eq!(
@@ -1528,6 +1627,17 @@ fn seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_comm
             live.is_empty() && unreceived == 0,
             "every admitted read ended once, seed {seed}: {live:?}, {unreceived} unreceived"
         );
+        settle(
+            &mut volume,
+            &control,
+            &mut filling,
+            &mut ends,
+            &format!("seed {seed}"),
+        );
+        assert!(
+            filling.is_empty(),
+            "the proven stop ended every write, seed {seed}"
+        );
         assert_eq!(volume.reads.live(), 0, "seed {seed}");
         let report = volume.report();
         let counters = [
@@ -1570,6 +1680,23 @@ fn seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_comm
         retired_under_writes > 0,
         "a retired extent waited on a write set's right"
     );
+    if lends {
+        assert!(lent_writes > 0, "a write took a lent read slot");
+        assert!(
+            lent_faults.iter().all(|met| *met),
+            "every fault met a write in a lent slot: {lent_faults:?}"
+        );
+        assert!(
+            lent_beside_reads > 0,
+            "a read's command ran beside a write in a lent slot"
+        );
+        assert!(
+            ends.lent_written > 0 && ends.lent_failed > 0,
+            "lent writes ended written and failed: {} and {}",
+            ends.lent_written,
+            ends.lent_failed
+        );
+    }
 }
 
 /// Ends `op` once: a live read, or else one of the `unreceived` reads whose first submit unwound, which can only end `Lost` or `TimedOut`.
@@ -1766,6 +1893,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     held_reads_end_at_their_own_deadline_cancel_or_terminal,
     quarantined_and_pending_commands_that_fill_the_table_refuse_a_write_and_hold_a_read_waiting,
     seeded_fault_schedules_conserve_the_ledger_the_table_the_pools_and_every_command,
+    seeded_fault_schedules_hold_writes_in_lent_read_slots_to_the_same_conservation,
 );
 
 /// The lifecycle census refuses a `Done` whose identity the volume never minted, even while a read whose first submit unwound is still unreceived.

@@ -1,11 +1,12 @@
 use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::sim::{
-    Event, Fault, Mode, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm, Unwind,
+    Captured, Event, Fault, Mode, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm,
+    Unwind,
 };
 use super::super::device::{
-    BufferArena, BufferConfig, CommandToken, Completion, DeviceStatus, IO_UNIT, Operation,
-    PoolKind, PoolSpec, QuiesceProgress, Quiesced, Refusal, RefusalReason, Released, SECTOR,
-    SubmitRefusal, TableError,
+    BufferArena, BufferConfig, Classification, CommandToken, Completion, DeviceStatus, IO_UNIT,
+    Operation, PoolKind, PoolSpec, QuiesceProgress, Quiesced, Refusal, RefusalReason, Released,
+    SECTOR, SubmitRefusal, TableError,
 };
 use std::sync::atomic::AtomicU64;
 
@@ -2353,11 +2354,104 @@ fn write_faults_fail_the_set_and_never_count_as_complete() {
     }
 }
 
+/// One write a seeded harness follows to its end: its set, whose fill the harness ends once the command has, the
+/// command's token when the device accepted the submit, and whether the submit took a lent read slot.
+pub(super) struct Followed {
+    pub(super) set: WriteSet,
+    pub(super) token: Option<CommandToken>,
+    pub(super) lent: bool,
+}
+
+/// How the followed writes that took a lent read slot ended.
+#[derive(Default)]
+pub(super) struct Ends {
+    /// Lent writes that completed their units behind a whole-length completion.
+    pub(super) lent_written: u32,
+    /// Lent writes that ended failed with no unit completed.
+    pub(super) lent_failed: u32,
+}
+
+/// The status the device delivered for `token`; `None` while it delivered none.
+fn delivered(control: &SimControl, token: CommandToken) -> Option<DeviceStatus> {
+    let capture = control.capture();
+    assert!(!capture.overflow, "the capture holds every device event");
+    capture.events.iter().find_map(|event| match *event {
+        Captured::Delivered { token: of, status } if of == token => Some(status),
+        _ => None,
+    })
+}
+
+/// Holds each write of `followed` to the rule that its units complete at its `Written` terminal alone, and ends the
+/// fill of each write whose command ended. A set with its command outstanding has completed no unit. A set with
+/// nothing outstanding either completed every submitted unit, behind a completion the device delivered with the
+/// whole length, or failed with no unit completed.
+pub(super) fn settle(
+    volume: &mut TestVolume<'_, '_>,
+    control: &SimControl,
+    followed: &mut Vec<Followed>,
+    ends: &mut Ends,
+    at: &str,
+) {
+    followed.retain(|write| {
+        let progress = volume.write_progress(write.set).expect("a live fill's set");
+        if progress.outstanding_commands > 0 {
+            assert_eq!(
+                progress.completed_units, 0,
+                "{at}: a write completed units ahead of its terminal: {progress:?}"
+            );
+            return true;
+        }
+        if progress.completed_units > 0 {
+            let status = write.token.and_then(|token| delivered(control, token));
+            let bytes = progress.submitted_units * IO_UNIT as u32;
+            assert_eq!(
+                (
+                    progress.completed_units,
+                    status.map(|status| status.classify(bytes))
+                ),
+                (progress.submitted_units, Some(Classification::Success)),
+                "{at}: a write completed units the device delivered no whole-length completion for"
+            );
+            ends.lent_written += u32::from(write.lent);
+        } else {
+            assert!(
+                progress.failed,
+                "{at}: a write ended with no unit and no failure"
+            );
+            ends.lent_failed += u32::from(write.lent);
+        }
+        volume.end_fill(write.set);
+        false
+    });
+}
+
 #[test]
 fn seeded_ticks_conserve_the_table_the_pools_and_every_command() {
+    seeded_ticks(false);
+}
+
+/// The seeded ticks with writes in read slots the idle read share lends (WRITE-ROOM): the writes draw from seven
+/// receive-write buffers and most stay held on the device past its step, so later writes run above the write and
+/// metadata shares. After every tick the harness's conservation checks hold, and with them: the read slots the
+/// writes hold, counted from the device's accepted and delivered writes, equal the volume's count and fit beside
+/// the reads' commands in the read share; a set with its command outstanding has completed no unit; and a set
+/// that completed its units did so behind a completion the device delivered with the whole length.
+#[test]
+fn seeded_ticks_hold_delayed_writes_in_lent_read_slots_to_the_same_conservation() {
+    seeded_ticks(true);
+}
+
+/// The body of the seeded tick harness. With `lends` the writes reach the read slots the idle read share lends.
+fn seeded_ticks(lends: bool) {
+    // The lending arm's counts: writes submitted into a lent read slot, reads admitted while a write held one, and
+    // how the lent writes ended.
+    let (mut lent_writes, mut lent_beside_reads) = (0u32, 0u32);
+    let mut ends = Ends::default();
     for seed in 0..8 {
         let storage = storage(3);
-        let arena = arena_with(4, 3);
+        // Three receive-write buffers keep the writes inside the write share of four. The lending arm has seven:
+        // the write share, the metadata slot and the two read slots the idle read share lends.
+        let arena = arena_with(4, if lends { 7 } else { 3 });
         let tick = TickConfig {
             submit_burst: 2,
             terminal_burst: 2,
@@ -2377,13 +2471,28 @@ fn seeded_ticks_conserve_the_table_the_pools_and_every_command() {
         let mut live: Vec<ReadOp> = Vec::new();
         let mut out = Vec::with_capacity(8);
         let mut chunks = Vec::new();
+        // The lending arm's writes: the tokens the device holds, and the writes whose fill the harness has not
+        // ended.
+        let mut held: Vec<CommandToken> = Vec::new();
+        let mut filling: Vec<Followed> = Vec::new();
         for step in 0..400 {
             let at = format!("seed {seed} step {step}");
-            match rng.below(6) {
+            // The lending arm admits a read on one draw of six and a write on two, and releases a held write on
+            // one, so its writes outnumber its reads and find the read share idle.
+            let action = match rng.below(6) {
+                1 if lends => 3,
+                4 if lends && !held.is_empty() => {
+                    control.release(held.swap_remove(rng.below(held.len() as u64) as usize));
+                    5
+                }
+                action => action,
+            };
+            match action {
                 0 | 1 if step < 300 => {
                     let record = &records[rng.below(4) as usize];
                     if let Ok(op) = volume.read_raw(&record.read, u64::MAX) {
                         live.push(op);
+                        lent_beside_reads += u32::from(volume.borrowed_read_slots() > 0);
                     }
                 }
                 2 if !live.is_empty() => {
@@ -2406,7 +2515,20 @@ fn seeded_ticks_conserve_the_table_the_pools_and_every_command() {
                         )
                     {
                         if let Ok(buffer) = arena.acquire(PoolKind::ReceiveWrite) {
-                            let _ = volume.write_at(set, buffer, 0);
+                            let written = volume.write_at(set, buffer, 0).is_ok();
+                            if lends && written {
+                                // The submit took a lent read slot when it left the writes above their shares.
+                                let lent = volume.write_held > volume.write_and_metadata_shares();
+                                lent_writes += u32::from(lent);
+                                let token = last_submitted(&control);
+                                // Three writes of four stay on the device until a later step releases them.
+                                if rng.below(4) != 0 {
+                                    control.hold(token);
+                                    held.push(token);
+                                }
+                                let token = Some(token);
+                                filling.push(Followed { set, token, lent });
+                            }
                         }
                         volume.end_fill(set);
                         drop(reservation);
@@ -2465,10 +2587,45 @@ fn seeded_ticks_conserve_the_table_the_pools_and_every_command() {
                 reads.0 - reads.1 <= 3,
                 "reads hold at most read_ops slots, {at}"
             );
+            // The read slots the writes hold, from the device: its accepted writes less its delivered ones,
+            // above the write and metadata shares. The volume counts the same, and the reads' commands fit
+            // beside them in the read share.
+            let shares = volume.write_and_metadata_shares() as usize;
+            let borrowed = (writes.0 - writes.1).saturating_sub(shares);
+            assert_eq!(volume.borrowed_read_slots() as usize, borrowed, "{at}");
+            assert!(
+                reads.0 - reads.1 + borrowed <= 3,
+                "{at}: {borrowed} lent slots beside {} read commands",
+                reads.0 - reads.1
+            );
+            assert!(lends || borrowed == 0, "{at}: a write past the write share");
+            settle(&mut volume, &control, &mut filling, &mut ends, &at);
         }
         assert!(
             live.is_empty(),
             "every admitted read ended once, seed {seed}"
+        );
+        for token in held.drain(..) {
+            control.release(token);
+        }
+        for _ in 0..16 {
+            turn(&mut volume, &control, 8, &mut out);
+            out.clear();
+        }
+        let at = format!("seed {seed}");
+        settle(&mut volume, &control, &mut filling, &mut ends, &at);
+        assert!(filling.is_empty(), "every released write ended, {at}");
+    }
+    if lends {
+        assert!(lent_writes > 0, "a write took a lent read slot");
+        assert!(
+            lent_beside_reads > 0,
+            "a read arrived while a write held a lent slot"
+        );
+        assert_eq!(
+            (ends.lent_written, ends.lent_failed),
+            (lent_writes, 0),
+            "every lent write completed its units at its terminal"
         );
     }
 }
@@ -3095,6 +3252,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     s5_a_held_command_does_not_block_another_operation,
     seeded_records_round_trip_at_unit_chunk_and_buffer_boundaries,
     seeded_ticks_conserve_the_table_the_pools_and_every_command,
+    seeded_ticks_hold_delayed_writes_in_lent_read_slots_to_the_same_conservation,
     write_faults_fail_the_set_and_never_count_as_complete,
 );
 
