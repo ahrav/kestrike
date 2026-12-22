@@ -109,6 +109,40 @@
 //! flight beyond that bound. Maintenance never claims a reservation:
 //! reservation outcomes are unchanged.
 //!
+//! Clock. [`Storage::set_eviction_clock`] sets a cap `C` of units and a run
+//! of `Q` units, both zero until it is called. With `C` positive, a
+//! headroom stage whose read is short of units alone selects a victim only
+//! on the clock's credit: where the credit is above zero and a run of
+//! victims stands, or the credit holds `Q` units and starts one. A run
+//! stands from the stage that selected on credit until a stage leaves no
+//! credit or reads no shortage of units, so the victims of a run that no
+//! end of the shortage cuts hold at least the credit that started it, and
+//! with `Q` zero every unit of credit
+//! selects.
+//! Each stage adds to the credit the units claims took since the stage
+//! before it, read as the fall of the free units plus the in-flight units
+//! once the units of the victims committed since are counted on them, and
+//! the units of the claims a reservation refused `PayloadFull` or
+//! `CleanReserve` since; the credit holds at most `C`, so a run starts only
+//! where `Q` is at most `C`. A committed victim
+//! spends its units, so the credit can stand below zero by less than one
+//! victim's units, and the stages after it select none until claims have
+//! paid that back. The evictions for a shortage of units therefore follow
+//! the claims, in units, whatever number of calls a caller makes for each
+//! claim: a volume whose free runs are shorter than `c` reads short for
+//! long stretches, and without the clock every call of such a stretch
+//! evicts. A stage the clock holds back, for credit or for a run's units,
+//! reports its unit done and no more
+//! work, as a stage that read no shortage does. A shortage of slots selects
+//! whatever the credit, and its victim spends credit as any other. A
+//! removal by another path, an expiry or an invalidation, raises the free
+//! or the in-flight units, so it hides as many units of the claims between
+//! the same two stages and those add no credit. The
+//! clock reads a victim that a right holds past its mark, whose units never
+//! count in flight, as units a claim took, so such a victim costs no
+//! credit; and a claim a builder's placement refused adds none. With `C`
+//! zero every stage decides from its own read alone.
+//!
 //! Removal identities use two inline entries. The stage loop runs each
 //! stage at most once; Expiry and Headroom each select at most one victim.
 //! Successful commits append the copied fingerprint and allocation identity
@@ -148,7 +182,7 @@
 //! the grace maintenance gate poisons it, so the next certification closes
 //! admission.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
 use super::allocation::AllocationId;
 use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
@@ -206,7 +240,9 @@ impl MaintainStage {
 }
 
 /// The persistent stage cursors and the root gate, outside every mapping,
-/// written only under that gate. A call ends its hold through the guard's
+/// written only under that gate; the words of its `clock` field, a struct of
+/// their own, are the owner's and a refused reservation's to write.
+/// A call ends its hold through the guard's
 /// release alone, so the guard drops only when a stage panics, and the
 /// gate's kind makes that drop poison it also in a call made by a thread
 /// that was already unwinding.
@@ -233,6 +269,38 @@ pub(super) struct MaintainCursor {
     pub(super) expired: AtomicU64,
     pub(super) short_stages: AtomicU64,
     pub(super) evicted_units: AtomicU64,
+    /// The admission clock's words that callers without the root gate write.
+    clock: ClockInputs,
+    /// The clock's credit in units, at most `C`, and below zero by the units
+    /// a victim held beyond the credit that admitted it. Written by the
+    /// headroom stage alone, under the root gate.
+    clock_credit: AtomicI64,
+    /// The free and in-flight units the last headroom read counted, plus the
+    /// units of the victims committed since. Written by the headroom stage
+    /// alone, under the root gate.
+    clock_standing: AtomicU64,
+    /// Whether a run of victims stands: the last headroom stage selected on
+    /// the clock's credit and left credit behind it. Written by the headroom
+    /// stage alone, under the root gate.
+    clock_running: std::sync::atomic::AtomicBool,
+}
+
+/// The admission clock's words that callers without the root gate write:
+/// the owner its cap and its run, a refused reservation its units. Each is
+/// one word whose every value is whole, and the headroom stage, which reads
+/// them, decides from the values one read gave it.
+struct ClockInputs {
+    /// The cap `C` in units, zero for no clock. The owner sets it through
+    /// [`Storage::set_eviction_clock`]; a headroom stage loads it once.
+    cap: AtomicU64,
+    /// Units of credit a run of victims waits for, zero for a victim behind
+    /// any credit. The owner sets it with the cap; a headroom stage loads it
+    /// once.
+    run: AtomicU64,
+    /// Units of the claims refused for space since the last headroom read. A
+    /// refused reservation adds its units and the headroom stage takes the
+    /// sum.
+    refused: AtomicU64,
 }
 
 impl MaintainCursor {
@@ -248,6 +316,14 @@ impl MaintainCursor {
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
             evicted_units: AtomicU64::new(0),
+            clock: ClockInputs {
+                cap: AtomicU64::new(0),
+                run: AtomicU64::new(0),
+                refused: AtomicU64::new(0),
+            },
+            clock_credit: AtomicI64::new(0),
+            clock_standing: AtomicU64::new(0),
+            clock_running: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -702,6 +778,33 @@ impl<P: Platform> Storage<P> {
             .expect("validation bounds every stage minimum below usize::MAX")
     }
 
+    /// Sets the admission clock's cap to `cap` units and the credit a run of
+    /// victims waits for to `run` units; a cap of zero, the value every
+    /// storage starts with, ends the clock. See the module documentation's
+    /// clock rule.
+    pub fn set_eviction_clock(&self, cap: u64, run: u64) {
+        self.maintain.clock.run.store(run, Ordering::Relaxed);
+        self.maintain.clock.cap.store(cap, Ordering::Relaxed);
+    }
+
+    /// Units of eviction credit the admission clock holds, below zero while
+    /// it owes a victim's units.
+    pub fn eviction_credit(&self) -> i64 {
+        self.maintain.clock_credit.load(Ordering::Relaxed)
+    }
+
+    /// Counts a claim of `units` units that was refused for space, as demand
+    /// the admission clock pays for. Without a clock it counts nothing.
+    #[inline]
+    pub(super) fn refused_claim(&self, units: u64) {
+        if self.maintain.clock.cap.load(Ordering::Relaxed) != 0 {
+            self.maintain
+                .clock
+                .refused
+                .fetch_add(units, Ordering::Relaxed);
+        }
+    }
+
     /// Victims evicted, residents expired, short headroom stages and the
     /// evicted victims' units over every call, saturating.
     pub fn maintain_totals(&self) -> MaintainTotals {
@@ -993,14 +1096,54 @@ impl<P: Platform> Storage<P> {
         // slot freed before the hold is counted before a victim is chosen,
         // and a busy gate costs the attempt alone.
         let mut short = false;
+        // The admission clock: with a cap, a shortage of units alone selects
+        // a victim only while the clock holds credit.
+        let cap = self.maintain.clock.cap.load(Ordering::Relaxed);
+        let mut credit = 0i64;
+        let mut waiting = false;
+        let mut funded = false;
         let evicted = match self.evict_step(budget, |tables, budget| {
             budget
                 .debit(WorkKind::Comparison)
                 .expect("the stage minimum covered the predicate read");
             let read = self.read_domain(tables, marks);
             short = read.short();
+            let mut select = short;
+            if cap != 0 {
+                // Admissions since the last read lowered the free units, a
+                // victim's commit was counted on its standing units, and a
+                // return moves units from in flight to free: what the
+                // standing units lost since the last read is what claims
+                // took. Claims refused for space add their units.
+                let standing = read.free_units + read.in_flight_units;
+                let refused = self.maintain.clock.refused.swap(0, Ordering::Relaxed);
+                let taken = self
+                    .maintain
+                    .clock_standing
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(standing);
+                credit = self
+                    .maintain
+                    .clock_credit
+                    .load(Ordering::Relaxed)
+                    .saturating_add_unsigned(taken)
+                    .saturating_add_unsigned(refused)
+                    .min(i64::try_from(cap).unwrap_or(i64::MAX));
+                self.maintain
+                    .clock_standing
+                    .store(standing, Ordering::Relaxed);
+                // A run of victims starts once the credit reaches the run's
+                // units and lasts while credit is left.
+                let run = self.maintain.clock.run.load(Ordering::Relaxed);
+                funded = read.units_short()
+                    && credit > 0
+                    && (self.maintain.clock_running.load(Ordering::Relaxed)
+                        || credit >= i64::try_from(run).unwrap_or(i64::MAX));
+                select = read.members > 0 && (read.slots_short() || funded);
+                waiting = short && !select;
+            }
             report.domain = Some(read);
-            short
+            select
         }) {
             Ok(evicted) => evicted,
             Err(EvictError::Gate(error)) => {
@@ -1019,6 +1162,22 @@ impl<P: Platform> Storage<P> {
         }
         if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
             saturating_add(&self.maintain.evicted_units, evicted.units);
+        }
+        if cap != 0 {
+            // A committed victim spends its units of credit, and its units
+            // join the standing ones once its mark counts them in flight.
+            if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
+                let units = evicted.units as u64;
+                credit = credit.saturating_sub_unsigned(units);
+                let standing = self.maintain.clock_standing.load(Ordering::Relaxed);
+                self.maintain
+                    .clock_standing
+                    .store(standing.saturating_add(units), Ordering::Relaxed);
+            }
+            self.maintain.clock_credit.store(credit, Ordering::Relaxed);
+            self.maintain
+                .clock_running
+                .store(funded && credit > 0, Ordering::Relaxed);
         }
         let domain = report
             .domain
@@ -1048,6 +1207,13 @@ impl<P: Platform> Storage<P> {
         );
         let refused = &self.maintain.refused_commits;
         if !short {
+            refused.store(0, Ordering::Relaxed);
+            report.headroom.done = true;
+            return;
+        }
+        if waiting {
+            // The clock holds no credit, so the stage's next victim waits for
+            // an admission or a refused claim and no call can make it sooner.
             refused.store(0, Ordering::Relaxed);
             report.headroom.done = true;
             return;

@@ -342,6 +342,9 @@ impl<P: Platform> Storage<P> {
         let mut access = access.poison_on_unwind();
         let claimed = claim(&mut access, live, &layout, window, budget);
         access.release();
+        if let Err(ReserveError::PayloadFull | ReserveError::CleanReserve) = claimed {
+            self.refused_claim(layout.units() as u64);
+        }
         let claim = claimed?;
         let id = AllocationId::new(SlotIndex(claim.slot), claim.incarnation);
         Ok(ExtentReservation::new(
