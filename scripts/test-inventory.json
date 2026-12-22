@@ -6507,11 +6507,14 @@
           "modules": [
             "config::tests",
             "file::tests",
+            "fixture_tests",
             "state::tests",
             "status::tests",
             "verdict::tests"
           ],
           "tests": [
+            "fixture_tests::a_fixture_takes_no_path_an_entry_holds_and_leaves_each_such_entry",
+            "fixture_tests::a_drop_leaves_a_directory_that_replaced_the_acquired_one",
             "state::tests::a_second_open_is_refused_while_the_first_holds_the_lock",
             "verdict::tests::each_run_observes_on_a_memory_no_earlier_run_fed",
             "verdict::tests::a_run_creates_no_entry_at_the_configured_state_path"
