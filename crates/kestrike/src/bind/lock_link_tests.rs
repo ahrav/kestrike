@@ -11,10 +11,13 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::{FileTypeExt, symlink};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::fixture::{BDF, Fixture, make_fifo, release};
+use super::fixture_tests::readable_within;
 use super::lock::{DeviceLock, OwnerLock};
 
 /// What one `acquire` did at a lock path that holds a link to `target`.
@@ -197,6 +200,88 @@ fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
             [Err(io::ErrorKind::PermissionDenied); 2],
             [true, true]
         )
+    );
+}
+
+/// A regular lock file whose mode withholds reading, here `0o200`, is taken at either lock path: each lock
+/// opens its file for writing alone. A second acquisition is refused with `WouldBlock` while the first is
+/// held, which shows that the first took the file's lock. Where the caller's capabilities override a file's
+/// mode, as root's do, an open that also asked to read passes as well, and the case does not tell the two.
+#[test]
+fn a_lock_file_whose_mode_withholds_reading_is_taken_at_either_lock_path() {
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let state = state_dir(&fixture);
+    for path in [locks.join(format!("{BDF}.lock")), state.join("bind.lock")] {
+        fs::write(&path, "").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+    }
+    let device = DeviceLock::acquire(&locks, BDF).map_err(|error| error.kind());
+    let owner = OwnerLock::acquire(&state).map_err(|error| error.kind());
+    let second = [
+        DeviceLock::acquire(&locks, BDF).map(drop),
+        OwnerLock::acquire(&state).map(drop),
+    ]
+    .map(|result| result.map_err(|error| error.kind()));
+    let first = [device.map(drop), owner.map(drop)];
+    drop(fixture);
+    assert_eq!(
+        (first, second),
+        ([Ok(()); 2], [Err(io::ErrorKind::WouldBlock); 2]),
+        "([the device lock, the owner lock] taken, a second acquisition of each while the first is held)"
+    );
+}
+
+/// A FIFO at either lock path is refused by its type with no open for data: a reader the case holds on each
+/// FIFO, opened without waiting, sees no writer come. The kernel reports a hang-up to such a reader's poll
+/// only once a writer has opened the FIFO and left: the reader's open keeps the count of the writers' opens
+/// it found, and the poll reports a hang-up where no writer stands and that count has moved (`fifo_open` and
+/// `pipe_poll` of the kernel's `fs/pipe.c`). A pin of the entry opens nothing: an `O_PATH` open returns
+/// ahead of the file's own open (`do_dentry_open` of `fs/open.c`). The FIFOs hold no byte, so each reader is
+/// ready at a hang-up alone. The control: a writer the case opens and drops on each FIFO then reads as a
+/// hang-up on the same descriptors.
+#[test]
+fn a_fifo_at_a_lock_path_is_refused_with_no_open_for_data() {
+    let fixture = Fixture::new(4096);
+    let locks = device_locks(&fixture);
+    let state = state_dir(&fixture);
+    let fifos = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    for fifo in &fifos {
+        make_fifo(fifo);
+    }
+    let readers = fifos.each_ref().map(|fifo| release(fifo));
+    let hung_up = || {
+        readers.each_ref().map(|reader| {
+            let reader = reader.as_ref()?;
+            readable_within(reader.as_raw_fd(), Duration::ZERO).ok()
+        })
+    };
+    let before = hung_up();
+    let refused = [
+        DeviceLock::acquire(&locks, BDF).map(drop),
+        OwnerLock::acquire(&state).map(drop),
+    ]
+    .map(|result| result.map_err(|error| error.kind()));
+    let behind = hung_up();
+    let writers_came = fifos.each_ref().map(|fifo| {
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo);
+        writer.is_ok()
+    });
+    let control = hung_up();
+    drop(fixture);
+    assert_eq!(
+        (before, writers_came, control),
+        ([Some(false); 2], [true; 2], [Some(true); 2]),
+        "premise: ([the device lock's FIFO, the owner lock's] hung up ahead of the acquisitions, a writer \
+         of the case opened each, each hung up behind that writer)"
+    );
+    assert_eq!(
+        (refused, behind),
+        ([Err(io::ErrorKind::PermissionDenied); 2], [Some(false); 2]),
+        "([the device lock, the owner lock] refused, a writer came to and left each FIFO)"
     );
 }
 

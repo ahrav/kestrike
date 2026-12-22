@@ -179,7 +179,7 @@ type Held = (
 /// `Ok(false)` means `poll` reported a timeout and the subsequent deadline check found that `bound` had elapsed.
 /// `readable_within` retries `EINTR` with the remaining time. The forked child's pre-exec hook requires
 /// `readable_within` to use allocation-free, async-signal-safe operations.
-fn readable_within(fd: std::os::fd::RawFd, bound: Duration) -> io::Result<bool> {
+pub(super) fn readable_within(fd: std::os::fd::RawFd, bound: Duration) -> io::Result<bool> {
     let until = Instant::now() + bound;
     loop {
         let left = until.saturating_duration_since(Instant::now());
