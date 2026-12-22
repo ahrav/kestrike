@@ -455,7 +455,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// # A first program
 ///
-/// A service's whole use of the runtime, written from the crate's public paths as a service writes it: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that does not stand, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives on a host whose network device `kestrike-bind` has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints that refusal and returns as well, and it panics on every other refusal. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
+/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes it: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that does not stand, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives on a host whose network device `kestrike-bind` has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike; its path is absolute and names a `mappings` file, which the configuration's check of the path's form takes, so the refusal it reads is the start's own, behind every check of the configuration. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints that refusal and returns as well, and it panics on every other refusal. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
 ///
 /// ```
 /// use std::net::Ipv4Addr;
@@ -464,7 +464,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// use kestrike::native::DmaPolicy;
 /// use kestrike::native::hosted::{
-///     Config, ConfigError, Dataplane, Outcome, PrincipalKey, Slot, Stage, StartError, Taken, start,
+///     Config, ConfigError, Dataplane, Outcome, PrincipalKey, Runtime, Slot, Stage, StartError, Taken,
+///     start,
 /// };
 /// use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
 /// use kestrike::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
@@ -478,7 +479,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         retry_us: FetchConfig::DEFAULT_RETRY_US,
 ///         attempts: FetchConfig::DEFAULT_ATTEMPTS,
 ///         window: 64,
-///         // At least the fetch window, and at most the receive pool's count less the reserve.
+///         // At least the fetch window, and at most the receive pool's count less the reserve: the
+///         // start's driver stage judges both.
 ///         boxes: 256,
 ///     },
 ///     upload: UploadConfig { retry_us: 10_000, attempts: 5 },
@@ -499,8 +501,9 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         ],
 ///         page: HugepageSize::TwoMiB,
 ///         nodes: NodeMask::from_nodes(&[0]).expect("node 0 is a node"),
-///         // Below the receive pool's count, and at least the started port's receive ring plus the
-///         // client's batch.
+///         // Below the receive pool's count, which the configuration's checks judge, and at least
+///         // the started port's receive ring plus the client's batch, which the start's driver
+///         // stage judges.
 ///         reserve: 600,
 ///         descriptors: 256,
 ///         batch: 8,
@@ -519,37 +522,40 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     key: PrincipalKey::from_bytes([0x5a; 32]),
 ///     key_epoch: 1,
 ///     clients: vec![client],
-///     // One slot that holds endpoint 0 alone. A service takes the shard number, from 1, from its
-///     // deployment: the shard of the owner at the one peer.
+///     // One slot that holds endpoint 0 alone, the one client's index in `clients`. A service takes
+///     // the shard number, from 1, from its deployment: the shard of the owner at the one peer.
 ///     slots: vec![Slot { shard: 1, endpoints: vec![0] }],
 ///     // At least the client's request slots.
 ///     entries: 64,
 ///     metadata_cap: 1_024,
 ///     body_cap: 65_536,
 ///     idle_sleep_us: 0,
-///     // At least the client's opening time, its bootstrap resends and one more each one retry time
-///     // apart.
+///     // At least the client's opening time: (bootstrap_attempts + 1) × bootstrap_retry_us.
 ///     backoff_ceiling_us: 1_000_000,
 ///     // At least the larger retry interval of the client's fetch and upload.
 ///     silence_floor_us: 1_000_000,
 /// };
 ///
-/// let runtime = match start(config) {
+/// let runtime: Runtime = match start(config) {
 ///     Ok(runtime) => runtime,
 ///     Err(StartError::Config(ConfigError::Mappings(cause))) => {
-///         println!("no bound device: {cause}");
+///         println!("the start refused its mappings: {cause}");
 ///         return;
 ///     }
 ///     Err(StartError::Stage(refusal)) if refusal.stage == Stage::Thread => {
-///         println!("no polling thread: {:?}", refusal.cause);
+///         println!("the start refused its polling thread: {:?}", refusal.cause);
 ///         return;
 ///     }
+///     // A refused stage holds its `release`: a service reads it before its process ends, as it
+///     // reads the stop's report.
 ///     Err(refused) => panic!("{refused:?}"),
 /// };
 ///
 /// let handle = runtime.handle();
 /// let now = handle.now_us();
 /// let deadline = now.checked_add(1_000_000).expect("an instant on the runtime's clock");
+/// // A start awaits no session: a get submitted ahead of the session's activation ends
+/// // `OwnerUnavailable`, and a service submits it again.
 /// let submitted = handle.get([0x11; 32], now, deadline).expect("an idle table holds a free entry");
 /// match handle.wait(submitted.ticket) {
 ///     Taken::Done(completion) => match completion.outcome() {
@@ -560,6 +566,9 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         unreachable!("a wait answers a held ticket with its completion")
 ///     }
 /// }
+/// // A service reads the report before its process ends: where `release` is held and `outcome` is
+/// // absent, the device may still reach memory the release kept, and the process stays alive until
+/// // the host or the device is confirmed contained from outside.
 /// println!("{:?}", runtime.stop());
 /// ```
 ///
