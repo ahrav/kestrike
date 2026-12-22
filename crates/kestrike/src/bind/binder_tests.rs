@@ -5847,6 +5847,11 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 one_test_child_polled(id, &base, deadline, poll, UNREAPED_CASE_REAP)
             }));
+            // Where every poll returns `Ok(None)`, the supervision gives up behind a clock read at or past its
+            // cutoff, which lies the reap bound behind its read after the kill, and the kill follows
+            // `before_the_kill`. This stamp follows the give-up, so a thread held at any point leaves it at least
+            // the reap bound behind `before_the_kill`.
+            let gave_up = std::time::Instant::now();
             let (Some(&(pid, _)), Some(before_the_kill)) = (polls.first(), before_the_kill) else {
                 panic!(
                     "{arm}: the supervision polled no child; it {}",
@@ -5865,14 +5870,10 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             ] {
                 assert!(text.contains(&part), "{arm}: {text:?} names {part:?}");
             }
-            let polled_for = polls
-                .last()
-                .map(|&(_, at)| at.duration_since(before_the_kill));
-            let scheduling_slack = std::time::Duration::from_millis(10);
-            let least = UNREAPED_CASE_REAP - scheduling_slack;
+            let waited = gave_up.duration_since(before_the_kill);
             assert!(
-                fails_from_second || polled_for.is_some_and(|polled| polled >= least),
-                "{arm}: the supervision made its last poll {polled_for:?} after the poll ahead of its kill; required at least {least:?}"
+                fails_from_second || waited >= UNREAPED_CASE_REAP,
+                "{arm}: the supervision had given up {waited:?} after the poll ahead of its kill; its reap bound is {UNREAPED_CASE_REAP:?}"
             );
             // Each poll of the reap wait after its first follows a sleep of at least `WAIT_POLL` and a clock check
             // under the cutoff, and the first wait ends at its first poll, so the count holds on any host.
