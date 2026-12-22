@@ -172,11 +172,11 @@ fn a_record_reader_reports_a_not_found_behind_its_open_with_the_read_and_the_ope
     let shown = path.display().to_string();
     let refused = |read: io::Result<Vec<u8>>| read.map_err(|error| cause(&error));
     let (mut seen, mut wanted) = (Vec::new(), Vec::new());
-    for operation in ["fstat", "read"] {
-        let stand_in = StandIn::not_found(operation, &shown, 0);
+    for (operation, nth) in [("fstat", 0), ("fstat", 1), ("read", 0)] {
+        let stand_in = StandIn::not_found(operation, &shown, nth);
         let by_path = refused(Mappings::read_bytes(&path, MAPPINGS_BYTES, |_| true));
         drop(stand_in);
-        let stand_in = StandIn::not_found(operation, "record", 0);
+        let stand_in = StandIn::not_found(operation, "record", nth);
         let name = OsStr::new("record");
         let by_name = refused(Mappings::read_bytes_in(&held, name, MAPPINGS_BYTES, |_| {
             true
@@ -187,9 +187,9 @@ fn a_record_reader_reports_a_not_found_behind_its_open_with_the_read_and_the_ope
         let stand_in = StandIn::not_found(operation, &descriptor, 0);
         let by_descriptor = refused(Mappings::read_opened(&file, MAPPINGS_BYTES, |_| true));
         drop(stand_in);
-        seen.push((operation, by_path, by_name, by_descriptor));
+        seen.push(((operation, nth), by_path, by_name, by_descriptor));
         wanted.push((
-            operation,
+            (operation, nth),
             Err(behind(operation, &shown)),
             Err(behind(operation, "record")),
             Err(behind(operation, &descriptor)),
@@ -204,8 +204,9 @@ fn a_record_reader_reports_a_not_found_behind_its_open_with_the_read_and_the_ope
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(
         seen, wanted,
-        "(the failed read, the reader by path, the reader by a held directory's entry, the reader of an opened \
-         file)"
+        "((the failed read, its count among the reads of the name: the pin's `fstat` is 0 and the reopened \
+         file's is 1), the reader by path, the reader by a held directory's entry, the reader of an opened file \
+         at its first read)"
     );
     assert_eq!(
         (absent, plain),
