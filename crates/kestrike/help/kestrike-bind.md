@@ -32,8 +32,11 @@ the text, the tool exits 1, and writes `kestrike-bind: the help text:
 
 `--kind` states what the volume is, `ebs` when absent. `--serial` states
 the controller's serial. The bind finds the controller by the stated
-serial, or by the `vol` form of the volume ID where none is stated, and
-refuses with `identity: not-found` where no controller reports it. Of a
+serial, or by the `vol` form of the volume ID where none is stated, among
+the controllers on the kernel's `nvme` driver, and refuses with
+`identity: not-found` where none of them reports it: the volume is not
+attached, or its controller is bound to another driver, as a bind under
+another state directory leaves it on `vfio-pci`. Of a
 controller it found whose model and PCI pair match a row of the kind, a
 controller of an EBS volume (kind `ebs`, or
 `hdd` on an EBS volume) reports the volume ID as its serial, and the bind

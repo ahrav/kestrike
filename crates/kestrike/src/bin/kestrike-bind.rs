@@ -513,11 +513,28 @@ fn identity_rows(fact: fn(&'static str, (u16, u16)) -> String) -> String {
 fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
     let looked_up = arguments.looked_up();
     match error {
-        IdentityError::NotFound => Slip::of(
-            format!("no NVMe controller of this host carries the serial {looked_up}"),
-            "give the --volume, and for an instance storage disk the --serial, of a volume \
-             attached to this instance",
-        ),
+        IdentityError::NotFound => {
+            let others = match arguments.others.is_empty() {
+                true => String::new(),
+                false => format!(
+                    "; look in the directories this command gave as --other-state-dir: {}",
+                    arguments.others_named()
+                ),
+            };
+            Slip::of(
+                format!(
+                    "no controller on the kernel's nvme driver, which /sys/class/nvme lists, \
+                     carries the serial {looked_up}"
+                ),
+                format!(
+                    "give the --volume, and for an instance storage disk the --serial, of a \
+                     volume attached to this instance; or, where a bind under another state \
+                     directory holds the volume, that bind stands, and kestrike-bind --release \
+                     --state-dir <that directory>, once its dataplane has stopped, returns the \
+                     controller to nvme{others}"
+                ),
+            )
+        }
         IdentityError::Duplicate => Slip::of(
             format!("more than one NVMe controller carries the serial {looked_up}"),
             "give the --kind and --serial that one controller alone reports",
@@ -2162,6 +2179,7 @@ mod tests {
     fn an_identity_refusal_names_the_volume_kind_or_serial_to_correct() {
         let bind = bind_request(&[]);
         let stated = bind_request(&["--kind", "nvme", "--serial", "AWS1"]);
+        let others = bind_request(&["--other-state-dir", "/run/b", "--other-state-dir", "/run/c"]);
         type Case<'a> = (
             IdentityError,
             &'a Arguments,
@@ -2169,22 +2187,37 @@ mod tests {
             &'a [&'a str],
             &'a [&'a str],
         );
-        let cases: [Case<'_>; 7] = [
+        let nvme = "no controller on the kernel's nvme driver, which /sys/class/nvme lists, carries the serial";
+        let release = "that bind stands, and kestrike-bind --release --state-dir <that directory>, once its \
+                       dataplane has stopped, returns the controller to nvme";
+        let cases: [Case<'_>; 8] = [
             (
                 IdentityError::NotFound,
                 &bind,
                 "kestrike-bind: identity: not-found",
                 &[
+                    nvme,
                     "carries the serial vol0123456789abcdef0, the vol form of --volume vol-0123456789abcdef0",
                 ],
-                &["give the --volume"],
+                &["give the --volume", release],
             ),
             (
                 IdentityError::NotFound,
                 &stated,
                 "kestrike-bind: identity: not-found",
-                &["carries the serial AWS1, the --serial"],
-                &["--serial"],
+                &[nvme, "carries the serial AWS1, the --serial"],
+                &["--serial", release],
+            ),
+            (
+                IdentityError::NotFound,
+                &others,
+                "kestrike-bind: identity: not-found",
+                &[nvme],
+                &[
+                    "give the --volume",
+                    "--release --state-dir",
+                    "look in the directories this command gave as --other-state-dir: /run/b, /run/c",
+                ],
             ),
             (
                 IdentityError::Duplicate,
