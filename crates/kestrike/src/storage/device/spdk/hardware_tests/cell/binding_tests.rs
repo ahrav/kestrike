@@ -402,7 +402,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     assert_eq!(names(unclosed), ["Draw"]);
 }
 
-/// In `cell`, direct references to `write_join`, `checkpoint_run`, `stage_unit_run`, and `UnitDone::Written` belong in `head_form` macro bodies, binding forms, files under `binding/`, or binding cases.
+/// In `cell`, direct references to `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run`, and `UnitDone::Written` belong in `head_form` macro bodies, binding forms, files under `binding/`, or binding cases.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -425,6 +425,10 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
     }
     let direct = [
         ("values.write_join = 4096;\n".to_owned(), ".write_join ="),
+        (
+            "let members = report.write_members;\n".to_owned(),
+            ".write_members",
+        ),
         (
             "let slashes = \"//\"; x.checkpoint_run();\n".to_owned(),
             ".checkpoint_run()",
@@ -477,13 +481,15 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "volume.checkpoint_run()",
         "volume.stage_unit_run(",
         "UnitDone::Written { slot, unit, count }",
+        "(report.writes_submitted, report.write_members)",
     ] {
         assert_eq!(head.contains(item), head_form, "{item}");
         assert!(!start.contains(item), "{item}");
     }
 }
 
-const HEAD_ONLY: [&str; 6] = [
+const HEAD_ONLY: [&str; 7] = [
+    ".write_members",
     ".write_join =",
     "volume.write_join",
     "volume().write_join",
@@ -683,6 +689,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
         ("exercise_tests.rs".to_owned(), 1),
+        ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 5),
         ("owner_tests/reach.rs".to_owned(), 1),
@@ -1189,7 +1196,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`.
-const REPLACEMENTS: [(&str, &str, &str); 62] = [
+const REPLACEMENTS: [(&str, &str, &str); 63] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1390,6 +1397,11 @@ const REPLACEMENTS: [(&str, &str, &str); 62] = [
             "    let _ = count;\n",
             "    crate::storage::UnitDone::Written { slot, unit }\n",
         ),
+    ),
+    (
+        RUN,
+        "    (report.writes_submitted, report.write_members)\n",
+        "    (report.writes_submitted, report.writes_submitted)\n",
     ),
     (
         VERDICT,
