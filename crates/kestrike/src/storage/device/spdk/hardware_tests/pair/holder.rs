@@ -10,14 +10,18 @@
 //!   a lane submits no further write and still reads back a write that ended, so every write that ended in
 //!   success has its read: checked, or counted as an error where the read did not end in success.
 //! - GATE-BEFORE-MEDIUM: the run submits no read or write until its own Register and Acquire ended with a success
-//!   status and a Report it took behind them passed the driver's identity check and shows its pair as the one
-//!   holder of a type-2 reservation, with one row of its host identifier. Other registrants that hold nothing are
-//!   printed and admitted: the non-holder's registration run leaves the other host's pair registered, and a later
-//!   holder run finds it there. A Report the driver's check refused prints its rows and admits nothing.
+//!   status and a Report it took behind them passed the driver's identity check and the shared parser's
+//!   validation and shows its pair as the one holder of a type-2 reservation, with one row of its host
+//!   identifier. Other registrants that hold nothing are printed and admitted: the non-holder's registration run
+//!   leaves the other host's pair registered, and a later holder run finds it there. A Report that the driver's
+//!   check or the parser refused prints its rows and admits nothing. The driver's check holds the rows of the own
+//!   host identifier alone, so the parser is what refuses a key that stands under two host identifiers.
 //! - EVERY-END-PRINTS: each command's end prints its own line with its raw status, as it is delivered. Once a
 //!   second the run prints the ends since the last such line, or since the serving began, with the longest time
 //!   that passed in them without an end, the driver's controller event and timeout reports, and submits a Report,
-//!   whose line prints the generation, the type and every registrant row from the Report's bytes.
+//!   whose line prints the generation, the type and every registrant row from the Report's bytes. A second that
+//!   passed with no reading of the run's clock has no such lines and no Report: it prints as unsent ahead of the
+//!   next second's lines, and no Report submitted later carries its number.
 //! - The run releases nothing: the pair stays registered and holding behind it, and the lanes' blocks keep the
 //!   last pattern written.
 
@@ -26,6 +30,7 @@ use std::time::Duration;
 use super::super::super::disk::SpdkDisk;
 use super::super::super::native::Native;
 use super::super::cell::tools::hex;
+use super::super::fence_premise::reserve::Table;
 use super::super::{PATIENCE, stop, teardown};
 use super::command::{Untabled, awaited, tabled};
 use super::lines::{Recorded, ending, event_field, register_fields, status_field};
@@ -33,11 +38,13 @@ use super::station::{Console, Station};
 use crate::bind::{Mappings, Metadata};
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
+use crate::storage::gate_fixture::bounds_of;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::writable_tests::bytes;
 use crate::storage::{
     BufferArena, CommandTable, CommandToken, ControllerEvent, DeviceRange, DeviceStatus, Fenced,
-    Operation, PoolKind, QuiesceProgress, Refusal, ReportError, ReservationCommand, Terminal,
+    Operation, PoolKind, QuiesceProgress, Refusal, ReportError, ReservationCommand,
+    ReservationLimits, Terminal,
 };
 
 /// The lanes of checked reads and writes, each over its own block.
@@ -59,7 +66,8 @@ pub(super) struct Summary {
     /// Reports taken, the gate's and the last one among them.
     pub(super) reports: u64,
     /// Reports that did not show the own pair as the one holder, seconds that took no Report because the one
-    /// before was still in flight, and a last Report that a stalled run did not take.
+    /// before was still in flight or because the run read no clock in them, and a last Report that a stalled run
+    /// did not take.
     pub(super) unheld: u64,
     pub(super) event: Option<ControllerEvent>,
     pub(super) timeouts: u64,
@@ -198,6 +206,8 @@ struct Serving<'c, 'k, 'a, 'l, N: Native> {
     table: CommandTable<'a, SpdkDisk<'l, N>>,
     arena: &'a BufferArena<TestPlatform>,
     own: Pair,
+    /// The limits the run attached under, which the shared parser validates its Reports under.
+    limits: ReservationLimits,
     console: &'c mut Console<'k>,
     out: Vec<Terminal<'a>>,
     lanes: [Lane; LANES],
@@ -386,7 +396,7 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
     }
 
     /// The gate (GATE-BEFORE-MEDIUM): Register, Acquire and a Report that shows the own pair as the one holder,
-    /// then the driver's medium admission for that pair.
+    /// then the driver's medium admission under the capability that Report grants the pair.
     fn gate(&mut self) -> Result<(), String> {
         let key = self.own.key;
         self.settled("register", ReservationCommand::Register { new: key })?;
@@ -395,21 +405,24 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
         let (token, status, report_error) =
             self.settled("report", ReservationCommand::Report { not_before })?;
         let now = (self.console.clock)();
-        if !self.reported("gate-report", 0, now, token, Some((status, report_error))) {
+        let end = Some((status, report_error));
+        let Some(fenced) = self.reported("gate-report", 0, now, token, end) else {
             return Err(
                 "the Report behind the Acquire does not show the own pair as the one holder"
                     .to_owned(),
             );
-        }
-        self.table.admit_medium(&Fenced::assumed_for(self.own));
+        };
+        self.table.admit_medium(&fenced);
         Ok(())
     }
 
-    /// Prints the line of Report `n` under `word` and says whether it shows the own pair as the one holder: the
-    /// driver's identity check passed the Report and its bytes show the pair so. A Report the driver refused
-    /// prints its rows as the controller wrote them and shows nothing held, so it never opens the gate. `end`
-    /// is the Report command's status with the driver's identity refusal, or `None` for a Report that did not end
-    /// in a status.
+    /// Prints the line of Report `n` under `word` and returns the admission the Report grants the own pair, which
+    /// is `Some` exactly where the Report shows the pair as the one holder: the driver's identity check passed
+    /// it, the shared parser validated its bytes under the run's limits, and the validated Report and the rows of
+    /// its bytes both show the pair so. A Report the driver passed and the parser refused prints the parser's
+    /// refusal as its check, and one the driver refused prints that refusal; both print their rows as the
+    /// controller wrote them and show nothing held, so neither opens the gate. `end` is the Report command's
+    /// status with the driver's identity refusal, or `None` for a Report that did not end in a status.
     fn reported(
         &mut self,
         word: &str,
@@ -417,30 +430,41 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
         now: Duration,
         token: CommandToken,
         end: Option<(DeviceStatus, Option<ReportError>)>,
-    ) -> bool {
+    ) -> Option<Fenced> {
         let succeeded = end.filter(|(status, _)| ending(*status) == "success");
         let bytes = match succeeded {
             Some((_, None)) => self.table.reservation_report(token),
             Some((_, Some(_))) => self.table.refused_report(token),
             None => None,
         };
-        // The driver checks only a Report that ended in success.
-        let check = match succeeded {
-            Some((_, None)) => "passed".to_owned(),
-            Some((_, Some(refusal))) => format!("{refusal:?}"),
-            None => "none".to_owned(),
+        // The driver checks only a Report that ended in success, and the parser reads only one that check passed.
+        let parsed = match (succeeded, bytes) {
+            (Some((_, None)), Some(bytes)) => Some(Table::parse(bytes, self.limits, self.own)),
+            _ => None,
+        };
+        let refusal = succeeded.and_then(|(_, refused)| refused).or_else(|| {
+            let parsed = parsed.as_ref()?;
+            parsed.as_ref().err().copied()
+        });
+        let check = match (succeeded, refusal) {
+            (_, Some(refusal)) => format!("{refusal:?}"),
+            (Some(_), None) => "passed".to_owned(),
+            (None, None) => "none".to_owned(),
         };
         let (fields, shown) = bytes.map_or(("unread".to_owned(), false), |bytes| {
             report_fields(bytes, self.own)
         });
-        let held = shown && matches!(succeeded, Some((_, None)));
+        let fenced = parsed
+            .and_then(Result::ok)
+            .filter(|_| shown)
+            .and_then(|table| table.fenced(self.own, &bounds_of(self.limits)));
         self.summary.reports += 1;
-        self.summary.unheld += u64::from(!held);
+        self.summary.unheld += u64::from(fenced.is_none());
         self.console.say(format!(
             "holder {word}: n {n} at-ms {} check {check} {fields}",
             now.as_millis()
         ));
-        held
+        fenced
     }
 
     /// What the driver recorded, with the table's reading of its loss.
@@ -490,6 +514,17 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
             }
         }
     }
+
+    /// Says that second `n` passed with no sample: the run read no clock between the second's time and `now`,
+    /// where a later second's time has come as well. The second took no Report, so it shows no holder and counts
+    /// with the Reports that showed none.
+    fn unsampled(&mut self, n: u64, now: Duration) {
+        self.summary.unheld += 1;
+        self.console.say(format!(
+            "holder report: n {n} at-ms {} unsent: the second passed with no reading of the clock",
+            now.as_millis()
+        ));
+    }
 }
 
 impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
@@ -507,10 +542,13 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
 
     /// Keeps each lane's command in flight for `bound` with the lines of each second, then lets each lane end
     /// its round: the read owed for a write that ended is still submitted, and no further write. The first
-    /// second's sample starts here, so it counts no end and no wait of the attach or the gate. It returns early
-    /// where the table lost its device, and [`PATIENCE`] past the bound where a command stays in flight: the stop
-    /// then ends what is outstanding. Returns whether the run may take its last Report: `false` only for that
-    /// stall, where a Report would run ahead of the ends of the commands still in flight.
+    /// second's sample starts here, so it counts no end and no wait of the attach or the gate. A reading of the
+    /// clock samples the newest second whose time has come, and every second ahead of it that had no sample is
+    /// unsent ([`unsampled`](Self::unsampled)): a run that did not run across several seconds takes one sample
+    /// behind them, under the last one's number. It returns early where the table lost its device, and
+    /// [`PATIENCE`] past the bound where a command stays in flight: the stop then ends what is outstanding.
+    /// Returns whether the run may take its last Report: `false` only for that stall, where a Report would run
+    /// ahead of the ends of the commands still in flight.
     fn serve(&mut self, bound: Duration) -> bool {
         let start = (self.console.clock)();
         (self.last, self.ended, self.gap) = (start, 0, Duration::ZERO);
@@ -520,9 +558,13 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
         loop {
             let now = (self.console.clock)();
             let elapsed = now.saturating_sub(start);
-            if self.second <= bound.as_secs() && elapsed >= Duration::from_secs(self.second) {
-                self.tick(self.second, now);
-                self.second += 1;
+            let due = elapsed.as_secs().min(bound.as_secs());
+            if self.second <= due {
+                for passed in self.second..due {
+                    self.unsampled(passed, now);
+                }
+                self.tick(due, now);
+                self.second = due + 1;
             }
             let ending = elapsed >= bound;
             self.polled(if ending { Rearm::Owed } else { Rearm::Next });
@@ -628,9 +670,10 @@ fn identity<N: Native>(
 }
 
 /// The holder's run over `station`: the production attach under the state directory's records, which `metadata`
-/// confirms, the gate, `bound` of checked reads and writes with the lines of each second, the last Report, and
-/// then the driver's proven stop, the registration's undo and the detach. The summary comes back behind the
-/// detach, so the caller judges with no controller attached.
+/// confirms, with the device entry of the lock's mappings as the binding it expects (`SpdkDisk::attach_mapped`),
+/// so it admits that entry and no other; then the gate, `bound` of checked reads and writes with the lines of
+/// each second, the last Report, and then the driver's proven stop, the registration's undo and the detach. The
+/// summary comes back behind the detach, so the caller judges with no controller attached.
 ///
 /// # Panics
 ///
@@ -697,6 +740,7 @@ pub(super) fn hold<N: Native>(
         table,
         arena,
         own,
+        limits,
         console,
         out: Vec::with_capacity(usize::from(depth)),
         lanes: [Lane {
@@ -783,7 +827,9 @@ fn ended<N: Native>(
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the non-holder's host, whose first 32 KiB the run overwrites, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_HOLDER_SECONDS of the module documentation"]
 fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservation_each_second() {
     use super::super::super::native::Spdk;
-    use super::super::{AbortOnUnwind, CONFIG, Unreachable, arena_on, bound, recorded};
+    use super::super::{
+        AbortOnUnwind, CONFIG, Unreachable, arena_on, bound, held_to_entry, recorded,
+    };
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
     use crate::bind::{Host, Imds};
@@ -795,8 +841,9 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
     let started = Started::now();
     let (mut lock, env) = bound();
     let host = Host::system();
-    recorded(&mut lock, &host, 0);
     let metadata = Imds::connect(60).unwrap();
+    recorded(&mut lock, &host, &metadata, 0);
+    held_to_entry(&lock, 0).unwrap_or_else(|why| panic!("{why}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {
         allow_no_iommu: true,
@@ -823,11 +870,12 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
         arena.release(),
         Ok(crate::storage::Released::Complete)
     ));
+    // The judgement first: where lines were dropped, its panic is the one place that says why the run failed.
+    if let Err(why) = summary.judged() {
+        panic!("{why}");
+    }
     assert_eq!(
         dropped, 0,
         "lines of the run were not written to standard error"
     );
-    if let Err(why) = summary.judged() {
-        panic!("{why}");
-    }
 }

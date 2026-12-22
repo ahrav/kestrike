@@ -1,6 +1,7 @@
 //! The volume owner: attach, the read entries [`Volume::read`] and [`Volume::read_key`], cancel, close, release and its reports.
 
 use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::allocation::AllocationId;
@@ -24,10 +25,12 @@ use super::super::prepare::PreparedLookup;
 use super::super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, RecordIdentity, ValidRecordConfig,
 };
+use super::super::recovery::checkpoint::UNIT_LEN;
 use super::super::recovery::{Area, JournalWords};
 use super::super::register::Registration;
 use super::clock::Clock;
 use super::config::{AttachError, TickConfig};
+use super::helpers::contain;
 use super::metadata::{Metadata, cells, root_area_len};
 use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, JoinedRefusal, KeyRead, KeyReadError,
@@ -94,7 +97,17 @@ struct Plan {
     warm: Option<super::warm::Planned>,
     /// The owner's recovery I/O share, admitting the largest recovery read plus one suffix block.
     io: super::super::recovery::IoShare,
+    cells: usize,
+    /// Units one checkpoint-unit write carries at most.
+    checkpoint_run: u32,
     read_share: ReadShare,
+}
+
+/// Drops the authority an attach took at its claim and the physical clock it was given, each inside an unwind
+/// boundary of its own: a drop that unwinds reaches neither the other value nor the frame that ends the attach.
+fn disposed(authority: super::authority::ServingAuthority, clock: Box<dyn PhysicalClock>) {
+    let _ = contain(move || drop(authority));
+    let _ = contain(move || drop(clock));
 }
 
 /// The read path's shape, as [`Volume::read_shape`] reports it.
@@ -114,6 +127,8 @@ pub(crate) struct ReadShape {
     pub header_max: u32,
     /// Read operation records: the most reads in flight at once.
     pub read_ops: u32,
+    /// Read operation records a read holds now.
+    pub read_live: u32,
     /// Commands a read may submit ahead of its current one, under the conditions [`Volume::can_read_ahead`] checks.
     pub read_ahead: u8,
     /// The most record windows one read command carries, and so the most verified window checksums one chunk has.
@@ -261,6 +276,9 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_windows: u32,
     /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
     pub(super) write_max: u32,
+    /// `checkpoint_run` caps each checkpoint-unit write at 1 unit when `write_join` is 0; otherwise the cap is
+    /// `max(1, min(write_join, maintenance buffer length, recovery I/O share's bulk room) / UNIT_LEN)` units.
+    pub(super) checkpoint_run: u32,
     /// The most chunks a header whose lengths fill at most `max_units` units can name: each read slot's share of `crcs`.
     pub(super) max_chunks: u32,
     /// Units of the largest admissible extent; a read of a longer locator is refused.
@@ -354,7 +372,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// The first failing check wins, and each refusal returns `disk` with `budget` unchanged and drops `clock`: `TornDown`, `Closed` once the storage's admission closed, `MissingKind` for the first storage kind the arena lacks, `ZeroTickField`, `Table` for the geometry, a zero depth, a depth above the device's, or an invalid reservation reserve, `VolumeExceedsDevice`, `BurstAboveDepth`, `ReadCommandsOutOfRange`, `ReadAheadOutOfRange`, `NoAttachFacts`, `Profile`, `Metadata`, `ZeroMetadataField`, `RecoveryLimits`, `MaintenanceShort`, `MetadataCommandsOutOfRange`, with a warm source `NamedSlot` and then `RecoveryLimits` for limits short of its read, `ClockScale`, `ChunkLenNotDividingBuffer`, `ReadCommandFit`, `ReceiveBuffersBelowFills`, `Envelope`, `AuthoritySession` when the machine was built from another session, `AuthorityBounds` when the machine or driver limits disagree with the serving bounds, `RecoveryLimits` when the recovery I/O share's owner part is short of the largest recovery read plus one suffix block or the share is invalid, then `AlreadyAttached`.
+    /// The first failing check wins, and each refusal returns `disk` with `budget` unchanged and drops `clock`: `TornDown`, `Closed` once the storage's admission closed, `MissingKind` for the first storage kind the arena lacks, `ZeroTickField`, `Table` for the geometry, a zero depth, a depth above the device's, or an invalid reservation reserve, `VolumeExceedsDevice`, `BurstAboveDepth`, `ReadCommandsOutOfRange`, `ReadAheadOutOfRange`, `NoAttachFacts`, `Profile`, `Metadata`, `ZeroMetadataField`, `RecoveryLimits`, `MaintenanceShort`, `MetadataCommandsOutOfRange`, with a warm source `NamedSlot` and then `RecoveryLimits` for limits short of its read, `ClockScale`, `ChunkLenNotDividingBuffer`, `ReadCommandFit`, `WriteJoin`, `ReceiveBuffersBelowFills`, `Envelope`, `AuthoritySession` when the machine was built from another session, `AuthorityBounds` when the machine or driver limits disagree with the serving bounds, `RecoveryLimits` when the recovery I/O share's owner part is short of the largest recovery read plus one suffix block or the share is invalid, then `AlreadyAttached`.
+    /// `attach` takes the authority by value, and an authority that no volume took drops inside an unwind boundary. Ahead of the claim of the storage the checks borrow it: behind a refusal, and behind an unwind of the driver's or the clock's code inside a check, this function drops it ahead of the refusal's return and ahead of the resume of the unwind's own payload. Behind the claim the attach drops it the same way where the command table's build refuses or unwinds. A drop that unwinds is contained and changes neither end: a refusal returns its error and `disk` with `budget` unchanged, and an unwind goes on with its own payload. A caller that keeps the authority through a refusal or an unwind ahead of the claim lends it to the crate-visible `attach_lent`.
     #[expect(
         clippy::too_many_arguments,
         reason = "attach takes explicit clock and authority inputs with its device and budgets"
@@ -364,12 +383,54 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         arena: &'a BufferArena<P>,
         disk: D,
         clock: Box<dyn PhysicalClock>,
-        mut authority: super::authority::ServingAuthority,
+        authority: super::authority::ServingAuthority,
         depth: u16,
         tick: TickConfig,
         budget: &mut EngineBudget,
     ) -> Result<Self, (AttachError, D)> {
-        // Every check runs before the claim, on borrowed inputs, so a refusal hands the driver back.
+        // The slot stands outside the boundary, so an authority the attach did not take at its claim is still in
+        // it behind a refusal and behind an unwind. It drops inside a boundary of its own, where a drop that
+        // unwinds reaches neither the result nor the payload.
+        let mut lent = Some(authority);
+        let attached = catch_unwind(AssertUnwindSafe(|| {
+            Self::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
+        }));
+        let _ = contain(move || drop(lent));
+        match attached {
+            Ok(attached) => attached,
+            Err(payload) => resume_unwind(payload),
+        }
+    }
+
+    /// [`attach`](Self::attach) over an authority its caller lends in `lent`. The attach takes the authority out of `lent` at its claim of the storage, the point from which the storage's words are published under it.
+    ///
+    /// Ahead of the claim every check borrows the authority, so a refusal leaves it in `lent`, and so does an unwind of the driver's or the clock's code inside a check: the caller drops it where its own rules ask.
+    /// Behind the claim the command table's build is the one call that reads the driver and the one step that can refuse. Where it refuses or unwinds, the attach drops the authority and then `clock`, each inside an unwind boundary of its own, ahead of the refusal's return and ahead of the resume of the unwind's own payload. A drop that unwinds there is contained and changes neither end: the refusal keeps its error and the unwind its payload.
+    ///
+    /// # Errors
+    ///
+    /// As [`attach`](Self::attach). Every refusal leaves the authority in `lent` but a `Table` refusal of the command table's build, which only a driver that answers its geometry or its reservation limits otherwise than it answered the checks reaches.
+    ///
+    /// # Panics
+    ///
+    /// When `lent` holds no authority at the call.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the lent form takes the inputs of attach"
+    )]
+    pub(crate) fn attach_lent(
+        storage: &'s Storage<P>,
+        arena: &'a BufferArena<P>,
+        disk: D,
+        clock: Box<dyn PhysicalClock>,
+        lent: &mut Option<super::authority::ServingAuthority>,
+        depth: u16,
+        tick: TickConfig,
+        budget: &mut EngineBudget,
+    ) -> Result<Self, (AttachError, D)> {
+        let held = lent.as_ref().expect("the caller lends an authority");
+        // Every check runs before the claim, on borrowed inputs, so a refusal hands the driver back and leaves the
+        // authority lent.
         let checked = || -> Result<_, AttachError> {
             if storage.root().is_none() {
                 return Err(AttachError::TornDown);
@@ -377,9 +438,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if storage.is_closed() {
                 return Err(AttachError::Closed);
             }
-            Self::plan(
-                storage, arena, &disk, &*clock, &authority, depth, tick, budget,
-            )
+            Self::plan(storage, arena, &disk, &*clock, held, depth, tick, budget)
         };
         let Plan {
             read_windows,
@@ -392,12 +451,29 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             mut charged,
             warm,
             io,
+            cells,
+            checkpoint_run,
             read_share,
         } = match checked() {
             Ok(plan) => plan,
             Err(error) => return Err((error, disk)),
         };
-        if let Some(limits) = disk.reservation_limits() {
+        // The last read of the driver ahead of the claim. A driver answers the same limits for its whole life, so
+        // this answer sizes the Report scratch and the write share alike.
+        let limits = disk.reservation_limits();
+        let read_ops = storage.read_ops;
+        // The relaxed swap elects a single attach through the bit's modification order.
+        if storage.attached().swap(true, Ordering::Relaxed) {
+            return Err((AttachError::AlreadyAttached, disk));
+        }
+        // The words take one publication in their life. A storage whose words another publication claimed is
+        // attached by that publication's account, and this attach leaves its pair, layout and verdict as they stand.
+        let words = storage.pool().journal_words();
+        let Some(publication) = words.claim() else {
+            return Err((AttachError::AlreadyAttached, disk));
+        };
+        let mut authority = lent.take().expect("the checks read the lent authority");
+        if let Some(limits) = limits {
             let pair = crate::failover::evidence::Pair {
                 exhid: crate::failover::identity::Exhid::new([1; 16])
                     .expect("nonzero scratch identity"),
@@ -417,17 +493,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .pending
                 .reserve_exact(limits.registrants() as usize);
         }
-        let read_ops = storage.read_ops;
-        // The relaxed swap elects a single attach through the bit's modification order.
-        if storage.attached().swap(true, Ordering::Relaxed) {
-            return Err((AttachError::AlreadyAttached, disk));
-        }
-        // The words take one publication in their life. A storage whose words another publication claimed is
-        // attached by that publication's account, and this attach leaves its pair, layout and verdict as they stand.
-        let words = storage.pool().journal_words();
-        let Some(publication) = words.claim() else {
-            return Err((AttachError::AlreadyAttached, disk));
-        };
         authority.publish(&storage.readiness);
         // The bootstrap replaces the membership, so a capture pass or proof from before the gate rose cannot publish.
         storage.pool().replaced();
@@ -441,19 +506,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             authority.bound_layout(),
             area.block_write(),
         );
-        // Every check `CommandTable::new` makes passed above, and `trial` shows the budget covers its charge.
-        let report_commands = disk
-            .reservation_limits()
-            .map_or(0, |limits| limits.commands());
-        let table = CommandTable::new(disk, arena, depth, &mut charged)
-            .map_err(|(error, disk)| (AttachError::Table(error), disk))?;
+        let report_commands = limits.map_or(0, |limits| limits.commands());
+        // Every check `CommandTable::new` makes passed above, and `trial` shows the budget covers its charge. The
+        // build reads the driver again, behind the claim, so it runs inside an unwind boundary: where it unwinds,
+        // or refuses for a driver that answers otherwise than it answered the checks, the authority and the clock
+        // drop in boundaries of their own ahead of that end.
+        let built = catch_unwind(AssertUnwindSafe(|| {
+            CommandTable::new(disk, arena, depth, &mut charged)
+        }));
+        let table = match built {
+            Ok(Ok(table)) => table,
+            Ok(Err((error, disk))) => {
+                disposed(authority, clock);
+                return Err((AttachError::Table(error), disk));
+            }
+            Err(payload) => {
+                disposed(authority, clock);
+                resume_unwind(payload)
+            }
+        };
         *budget = charged;
-        let mut metadata = Metadata::new(
-            area,
-            storage.metadata_retries,
-            cells(storage.metadata_commands),
-            authority.label,
-        );
+        let mut metadata = Metadata::new(area, storage.metadata_retries, cells, authority.label);
         metadata.warm_source =
             (authority.warm.take().zip(warm)).map(|(source, plan)| Box::new((*source, plan)));
         Ok(Self {
@@ -473,6 +546,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             tick,
             read_windows,
             write_max,
+            checkpoint_run,
             max_chunks,
             max_units,
             header_max,
@@ -622,6 +696,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let warm = (authority.warm.as_deref())
             .map(|source| Self::warm_limits(storage, arena, geometry, source))
             .transpose()?;
+        let warm_buffers = warm.map(|_| arena.report(PoolKind::Maintenance).free);
+        let cells = cells(storage.metadata_commands, warm_buffers);
         if clock.scale() != storage.clock.scale {
             return Err(AttachError::ClockScale {
                 provider: clock.scale(),
@@ -659,6 +735,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // validated largest transfer are positive unit multiples.
         let write_max = buffer_len.min(geometry.max_transfer());
         debug_assert!(header_max <= u64::from(write_max));
+        let write_join = storage.write_join;
+        if !write_join.is_multiple_of(UNIT as u32) || write_join > write_max {
+            return Err(AttachError::WriteJoin {
+                write_join,
+                write_max,
+            });
+        }
         // A retired buffer never returns to the free stack, so no fill takes it.
         let (buffers, needed) = (
             pools.pool(PoolKind::ReceiveWrite).count - arena.report(PoolKind::ReceiveWrite).retired,
@@ -696,9 +779,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     * (size_of::<crate::failover::evidence::Registrant>()
                         + size_of::<(crate::failover::evidence::Pair, u64)>())
             }),
-            cells(storage.metadata_commands)
-                .saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
-            super::super::recovery::checkpoint::UNIT_LEN,
+            cells.saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
+            UNIT_LEN,
             size_of::<super::metadata::Copies>(),
             root_area_len(&area, authority.label),
             storage
@@ -738,7 +820,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(AttachError::AuthorityBounds);
         }
         let read_windows = read.windows();
-        // The largest bulk charge is a warm read window or a checkpoint-unit command, which spans at most one metadata block.
+        // The warm read length and layout unit size determine `bulk_max` for the recovery I/O share. The resulting
+        // bulk room bounds each checkpoint run's charge.
         let bulk_max = warm
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));
@@ -747,6 +830,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 unit: bulk_max as u32,
             },
         )?;
+        // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit write.
+        let maintenance = pools.pool(PoolKind::Maintenance).buffer_len;
+        let bytes = u64::from(write_join.min(maintenance));
+        let checkpoint_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
         Ok(Plan {
             read_windows,
             write_max,
@@ -758,6 +845,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             charged,
             warm,
             io,
+            cells,
+            checkpoint_run,
             read_share: facts.read_share,
         })
     }
@@ -1745,6 +1834,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             max_transfer: self.table.geometry().max_transfer(),
             header_max: self.header_max,
             read_ops: self.reads.len(),
+            read_live: self.reads.live(),
             read_ahead: self.read_ahead,
             read_windows: self.read_windows,
         }

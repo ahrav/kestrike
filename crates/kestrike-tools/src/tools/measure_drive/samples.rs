@@ -1,7 +1,17 @@
 //! The writer of the driver's samples file, form 2: the header, the three phases `load`, `steady`
-//! and `saturation`, each an opening line, its rows and a closing line, and one last line, the
+//! and `saturation`, each an opening line, its rows and a closing line, with the read-back's two
+//! lines between `steady` and `saturation`, and one last line, the
 //! counts of a run that closed or the failure of a run that stopped. Every stamp is on the sample
 //! clock, which reads 0 as the driver starts.
+//!
+//! An opening and a closing line state what the client counted at that bound of the phase, read
+//! outside the phase's span: `counters`, the six counts of its port in the order of
+//! [`Port`]'s fields, each a number or `null` where the client gave none, and
+//! `handle_counters`, the client's own counters by the names the client gives them. Behind
+//! those two a line states `poll_turns`, the cumulative count of turns of the thread that turns
+//! the client's poll, where the driver has one for that bound, and no such member where it has
+//! none. The read-back opens no phase of rows: its opening and its closing line stand next to
+//! each other and hold the same members.
 //!
 //! The header's last member, `debug_assertions`, states the driver's build: `true` where the
 //! crate that compiles the driver was built with debug assertions on. The command that starts
@@ -14,6 +24,17 @@
 //! sleeps nor waits blocked between two turns. The word is [`CALLER`], one constant that no
 //! option and no caller sets.
 //!
+//! The member ahead of `caller`, `patches`, reaches the header as `debug_assertions` does, a
+//! value of the caller's: `null` where the caller states that its program linked no native
+//! install, and otherwise the [`Patches`] the caller states.
+//!
+//! A row holds thirteen members: `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,
+//! attempted_us,owner,order,in_flight,engine_us]`. `order` is the count of calls of the run that
+//! the client admitted ahead of the row's, the read-backs among them, which write no row.
+//! `in_flight` is the count of requests the client held admitted directly behind the row's
+//! admission, the row's own among them. `engine_us` is the instant of the engine's admission on
+//! the sample clock, as the client reported it, and `null` where it reported none.
+//!
 //! The closing line's counts are the rows' own: `hits` counts the rows whose outcome is `hit`,
 //! `compared_bytes` sums their `compared`, and `fills` counts the `fill` rows whose outcome is
 //! `acked`. `read_back` is the count of acknowledged steady fills, each read back once; the bytes a
@@ -22,6 +43,9 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
+use super::client::{Counters, POLL_TURNS, Port};
+use super::plan::{DIGEST_DIGITS, digest_formed};
+
 pub const FORM: u64 = 2;
 
 /// The header's `caller`, how the driver takes the client's decisions: its own thread turns the
@@ -29,7 +53,55 @@ pub const FORM: u64 = 2;
 /// waits blocked between two turns.
 const CALLER: &str = "polling";
 
-/// `ReadBack` names the GETs behind the steady phase in a failed line; it opens no phase.
+/// The two digests of the patch set that one program states: `install`, the one its native
+/// install gave, `None` where the install gave none, and `commit`, the one of the commit the
+/// program was built from. Each is [`DIGEST_DIGITS`] lowercase hexadecimal digits. The fields
+/// are private, so a `Pair` comes from [`Pair::new`] alone and the header holds no other text
+/// in a digest's place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pair {
+    install: Option<String>,
+    commit: String,
+}
+
+impl Pair {
+    /// # Errors
+    ///
+    /// A sentence that names the first digest outside its form, the install's ahead of the
+    /// commit's.
+    pub fn new(install: Option<&str>, commit: &str) -> Result<Pair, String> {
+        let formed = |name: &str, digest: &str| match digest_formed(digest) {
+            true => Ok(digest.to_owned()),
+            false => Err(format!(
+                "{name} is not {DIGEST_DIGITS} lowercase hexadecimal digits"
+            )),
+        };
+        Ok(Pair {
+            install: install
+                .map(|digest| formed("install", digest))
+                .transpose()?,
+            commit: formed("commit", commit)?,
+        })
+    }
+
+    fn text(&self) -> String {
+        let install = self.install.as_ref();
+        let install = install.map_or("null".to_owned(), |digest| format!("\"{digest}\""));
+        format!("{{\"install\":{install},\"commit\":\"{}\"}}", self.commit)
+    }
+}
+
+/// The header's `patches` of a program that linked a native install: the client's pair, the
+/// program's own, and the owner's pair as the run's order states it, `None` where the order
+/// states none. The driver writes both as its caller states them and compares neither.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patches {
+    pub client: Pair,
+    pub owner: Option<Pair>,
+}
+
+/// `ReadBack` names the GETs behind the steady phase: it writes an opening and a closing line
+/// and no row between them, and a failed line names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Load,
@@ -90,7 +162,8 @@ pub(super) enum Outcome {
 
 /// One request or one fill: `intended_us <= attempted_us <= start_us <= end_us`. `bytes` is the
 /// body size of the key's class, and `compared` the count of returned bytes compared with the
-/// key's content for a hit and `None` for every other outcome.
+/// key's content for a hit and `None` for every other outcome. `order`, `in_flight` and
+/// `engine_us` are as the module states them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Row {
     pub(super) intended_us: u64,
@@ -103,6 +176,9 @@ pub(super) struct Row {
     pub(super) compared: Option<u64>,
     pub(super) attempted_us: u64,
     pub(super) owner: Option<u64>,
+    pub(super) order: u64,
+    pub(super) in_flight: u64,
+    pub(super) engine_us: Option<u64>,
 }
 
 fn quoted(text: &str) -> String {
@@ -123,21 +199,62 @@ fn or_null(value: Option<u64>) -> String {
     value.map_or("null".to_owned(), |value| value.to_string())
 }
 
+/// The members a phase line holds behind its stamp: `counters`, `handle_counters` and, where
+/// `poll_turns` is a count, [`POLL_TURNS`]. The six counts of the port stand in the order of
+/// [`Port`]'s fields, and this is the one statement of that order.
+fn counted(counters: &Counters, poll_turns: Option<u64>) -> String {
+    let Port {
+        bw_in_allowance_exceeded,
+        bw_out_allowance_exceeded,
+        pps_allowance_exceeded,
+        conntrack_allowance_exceeded,
+        linklocal_allowance_exceeded,
+        rx_missed_frames,
+    } = counters.port;
+    let port = [
+        bw_in_allowance_exceeded,
+        bw_out_allowance_exceeded,
+        pps_allowance_exceeded,
+        conntrack_allowance_exceeded,
+        linklocal_allowance_exceeded,
+        rx_missed_frames,
+    ]
+    .map(or_null);
+    let handle = counters.handle.iter();
+    let handle: Vec<String> = handle
+        .map(|(name, count)| format!("{}:{count}", quoted(name)))
+        .collect();
+    let turns = poll_turns.map_or(String::new(), |turns| format!(",\"{POLL_TURNS}\":{turns}"));
+    format!(
+        "\"counters\":[{}],\"handle_counters\":{{{}}}{turns}",
+        port.join(","),
+        handle.join(",")
+    )
+}
+
 /// The writer counts the rows it writes, so the closing line holds the counts the rows give.
 pub(super) struct Samples<W> {
     out: W,
     /// Whether the driver was built with debug assertions on, as its caller states it.
     debug_assertions: bool,
+    /// The text of the header's `patches`, as the driver's caller states them.
+    patches: String,
     hits: u64,
     compared_bytes: u64,
     fills: u64,
 }
 
 impl<W: Write> Samples<W> {
-    pub(super) fn new(out: W, debug_assertions: bool) -> Self {
+    pub(super) fn new(out: W, debug_assertions: bool, patches: Option<&Patches>) -> Self {
+        let pair = |pair: &Option<Pair>| pair.as_ref().map_or("null".to_owned(), Pair::text);
+        let patches = patches.map_or("null".to_owned(), |patches| {
+            let (client, owner) = (patches.client.text(), pair(&patches.owner));
+            format!("{{\"client\":{client},\"owner\":{owner}}}")
+        });
         Samples {
             out,
             debug_assertions,
+            patches,
             hits: 0,
             compared_bytes: 0,
             fills: 0,
@@ -159,20 +276,29 @@ impl<W: Write> Samples<W> {
             .collect();
         writeln!(
             self.out,
-            "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us},\"caller\":\"{CALLER}\",\"debug_assertions\":{}}}",
+            "{{\"form\":{FORM},\"kind\":{},\"seed\":{seed},\"workload_sha256\":{},\"run\":{},\"members\":{{{}}},\"zero_unix_us\":{zero_unix_us},\"patches\":{},\"caller\":\"{CALLER}\",\"debug_assertions\":{}}}",
             quoted(kind),
             quoted(workload_sha256),
             quoted(run),
             members.join(","),
+            self.patches,
             self.debug_assertions
         )
     }
 
-    pub(super) fn begin(&mut self, phase: Phase, begin_us: u64) -> io::Result<()> {
-        let phase = phase.word();
+    /// The opening line of `phase`, with what the client counted ahead of the phase's begin and
+    /// the count of the poll's turns there, where the driver has one.
+    pub(super) fn begin(
+        &mut self,
+        phase: Phase,
+        begin_us: u64,
+        ahead: &Counters,
+        poll_turns: Option<u64>,
+    ) -> io::Result<()> {
+        let (phase, counted) = (phase.word(), counted(ahead, poll_turns));
         writeln!(
             self.out,
-            "{{\"phase\":\"{phase}\",\"begin_us\":{begin_us}}}"
+            "{{\"phase\":\"{phase}\",\"begin_us\":{begin_us},{counted}}}"
         )
     }
 
@@ -193,7 +319,7 @@ impl<W: Write> Samples<W> {
         self.fills += u64::from(row.outcome == Outcome::Acked);
         writeln!(
             self.out,
-            "[{},{},{},\"{op}\",{},{},\"{outcome}\",{},{},{}]",
+            "[{},{},{},\"{op}\",{},{},\"{outcome}\",{},{},{},{},{},{}]",
             row.intended_us,
             row.start_us,
             row.end_us,
@@ -201,13 +327,27 @@ impl<W: Write> Samples<W> {
             row.bytes,
             or_null(row.compared),
             row.attempted_us,
-            or_null(row.owner)
+            or_null(row.owner),
+            row.order,
+            row.in_flight,
+            or_null(row.engine_us)
         )
     }
 
-    pub(super) fn end(&mut self, phase: Phase, end_us: u64) -> io::Result<()> {
-        let phase = phase.word();
-        writeln!(self.out, "{{\"phase\":\"{phase}\",\"end_us\":{end_us}}}")
+    /// The closing line of `phase`, with what the client counted behind the phase's end and the
+    /// count of the poll's turns there, where the driver has one.
+    pub(super) fn end(
+        &mut self,
+        phase: Phase,
+        end_us: u64,
+        behind: &Counters,
+        poll_turns: Option<u64>,
+    ) -> io::Result<()> {
+        let (phase, counted) = (phase.word(), counted(behind, poll_turns));
+        writeln!(
+            self.out,
+            "{{\"phase\":\"{phase}\",\"end_us\":{end_us},{counted}}}"
+        )
     }
 
     /// Writes the last line of a run that closed and flushes the file.

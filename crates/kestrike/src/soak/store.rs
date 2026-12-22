@@ -22,7 +22,10 @@
 //! an interrupted write with other bytes, a crash during the write-back can leave the record's current slot failing
 //! its digest. The file then loads the other slot, whose version lies below a watermark that marks the current
 //! slot's version, and every later open refuses the record as a regression. The watermark's reload rewrites the
-//! watermark file in place at every open and relies on atomic sector writes in the same way.
+//! format 2 watermark file in place at every open and relies on atomic sector writes in the same way; a format 3
+//! file it replaces whole instead, through the record writer's rename and directory sync, so a crash leaves the
+//! format 3 file or the format 2 file, each whole, where the format 3 file and its name were durable ahead of
+//! the reload, and the reload rewrites no sector of either in place ([`FileLog`]'s reload states both).
 //!
 //! DIRECTORY-LOCK: one store value writes a directory's records at a time, and the directory lock holds that.
 //! [`LocalStore::over`] opens the held directory through its descriptor and takes an exclusive `flock` on that open
@@ -54,12 +57,11 @@
 //! come to pass the roots' of a volume that was not wiped, which then passes that refusal; runs alone pass
 //! no roots of a higher generation than the new store's.
 //!
-//! HELD-DIRECTORY: [`store_dir`] opens the store directory once, checks the opened directory and returns it as a
+//! HELD-DIRECTORY: [`Hold::take`] retains the store directory descriptor when the open succeeds, as a
 //! [`HeldDir`]. The store client and its watermark log name every record, staging file and the watermark through
-//! that descriptor, so each open, create, rename and directory sync reaches the directory the check admitted. After
+//! one [`HeldDir`], so each open, create, rename and directory sync reaches the directory the check admitted. After
 //! the directory is renamed, or another directory takes its name, the client keeps reading and writing the directory
-//! it opened and opens no entry of the directory under the name. The hold covers the client and its log alone: the
-//! receipt's alias check lists the store by its name.
+//! its [`HeldDir`] refers to.
 //!
 //! The owner lock's exclusion and the sessions' uniqueness hold for a store directory that stays under its name in
 //! the locked state directory from the first open through the last use of a client. A later run finds the store by
@@ -72,7 +74,7 @@
 //! must be accessible.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{DirBuilder, File, Metadata, OpenOptions, TryLockError};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::{AsFd, AsRawFd};
@@ -83,7 +85,9 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 #[cfg(any(test, kestrike_lab))]
-use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record};
+use crate::bind::{
+    AUTHORITY_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
+};
 use crate::bind::{
     Family, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced,
     canonical_number, sweep_at,
@@ -243,6 +247,80 @@ impl HeldDir {
     }
 }
 
+/// What one open of [`STORE_DIR`] through the locked state directory found: the directory, held; `None` where the
+/// name held no entry; or the open's error.
+pub(super) struct Hold(io::Result<Option<HeldDir>>);
+
+impl Hold {
+    pub(super) fn take(lock: &OwnerLock) -> Self {
+        let named = lock.directory().anchored().join(STORE_DIR);
+        Self(match HeldDir::open(&named) {
+            Ok(dir) => Ok(Some(dir)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        })
+    }
+
+    /// The metadata of the held directory, read through its descriptor, or `None` where the hold found no entry.
+    ///
+    /// # Errors
+    ///
+    /// `metadata` reconstructs a stored open error from its OS code when available and from its `ErrorKind`
+    /// otherwise. A descriptor metadata read propagates its own error.
+    pub(super) fn metadata(&self) -> io::Result<Option<Metadata>> {
+        self.read(|dir| dir.0.metadata())
+    }
+
+    /// # Errors
+    ///
+    /// `place` reconstructs a stored open error from its OS code when available and from its `ErrorKind` otherwise.
+    /// For a held directory, `place` propagates errors from [`Place::of`].
+    pub(super) fn place(&self) -> io::Result<Option<Place>> {
+        self.read(|dir| Place::of(&dir.0))
+    }
+
+    fn read<T>(&self, read: impl FnOnce(&HeldDir) -> io::Result<T>) -> io::Result<Option<T>> {
+        match &self.0 {
+            Ok(Some(dir)) => read(dir).map(Some),
+            Ok(None) => Ok(None),
+            Err(error) => Err(match error.raw_os_error() {
+                Some(code) => io::Error::from_raw_os_error(code),
+                None => error.kind().into(),
+            }),
+        }
+    }
+}
+
+/// `Locked` pairs a soak run's owner lock with the result of one open of [`STORE_DIR`] under that lock. The pair
+/// keeps the opened directory alive or records that [`STORE_DIR`] was absent at open time.
+pub struct Locked<'l> {
+    lock: &'l OwnerLock,
+    store: Hold,
+}
+
+impl<'l> Locked<'l> {
+    pub(super) fn under(lock: &'l OwnerLock) -> Self {
+        let store = Hold::take(lock);
+        Self { lock, store }
+    }
+
+    pub(super) fn store(&self) -> &Hold {
+        &self.store
+    }
+
+    pub(super) fn into_store(self) -> Hold {
+        self.store
+    }
+}
+
+impl std::ops::Deref for Locked<'_> {
+    type Target = OwnerLock;
+
+    fn deref(&self) -> &OwnerLock {
+        self.lock
+    }
+}
+
 /// Records in the held directory `dir`, one file per key named by the key. Each file belongs to the user `owner`, has
 /// mode 0600 and exactly one hard link, and holds two slots, at offset zero and at [`SECOND`]. A slot the file ends before or inside, or one whose
 /// version is zero, whose length passes [`ITEM_LIMIT`] or whose digest fails, holds no item; the record is the item
@@ -260,15 +338,15 @@ pub(super) struct LocalStore {
     /// [`LocalStore::read_settled`] then returns an error for the key and `write` returns `Refusal::Unsent`.
     unsynced: BTreeSet<Key>,
     /// DIRECTORY-LOCK: `_locked` holds the store directory lock for the lifetime of `LocalStore`.
-    _locked: Locked,
+    _locked: DirectoryLock,
 }
 
 impl LocalStore {
     /// # Errors
     ///
-    /// [`Locked::of`]'s.
+    /// [`DirectoryLock::of`]'s.
     fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
-        let locked = Locked::of(&dir)?;
+        let locked = DirectoryLock::of(&dir)?;
         Ok(Self {
             dir,
             owner,
@@ -296,6 +374,10 @@ impl LocalStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        #[cfg(test)]
+        if let (true, Some(errno)) = (write, UNWRITABLE.get()) {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
         self.admits(path, &file)?;
         Ok(Some(file))
     }
@@ -438,9 +520,9 @@ impl std::fmt::Display for LinkedRecord {
 impl std::error::Error for LinkedRecord {}
 
 /// DIRECTORY-LOCK: `flock` associates the exclusive lock with the store directory's open file description.
-struct Locked(File);
+struct DirectoryLock(File);
 
-impl Locked {
+impl DirectoryLock {
     /// # Errors
     ///
     /// `of` propagates errors from opening [`HeldDir::itself`], reading either file's metadata and `try_lock`. It
@@ -467,7 +549,7 @@ impl Locked {
     }
 }
 
-impl Drop for Locked {
+impl Drop for DirectoryLock {
     fn drop(&mut self) {
         // `flock` ties the lock to the open file description, which a forked child shares until it executes. The
         // explicit unlock releases the lock while such a child still holds the description.
@@ -517,6 +599,9 @@ fn standing(path: &Path, file: &File) -> io::Result<bool> {
 thread_local! {
     /// The next call of `standing` on this thread takes the errno and returns it as its error.
     static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// While this is set, each open of a standing record file for reading and writing fails with the errno
+    /// on this thread, as an open of a file that reads and unlinks and takes no open for writing does.
+    static UNWRITABLE: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 /// The offset of the slot of `file` that holds the record, and its item. Syncing the file's data before reading its
@@ -764,17 +849,7 @@ const SHARD: u32 = 1;
 const HOST: u64 = 1;
 const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzero namespace");
 
-/// The store directory `soak-store` of the locked state directory, held open, and the user that owns it. The state
-/// directory must first pass the owner lock's state-directory rule, the one attach applies to the authority files: a
-/// 0700 directory of this user, under ancestors only root or this user can write, with a canonical path outside
-/// `/run` and `/var/run`, whose contents survive a reboot. The state directory is then opened once and that
-/// descriptor must identify the directory held by the owner lock, with a matching device and inode, and be a 0700
-/// directory of this user; the store directory's create, its open and the state
-/// directory's sync go through it. The store directory is created with mode `0o700` when absent and opened once;
-/// the open admits a directory alone, not a symbolic link, and the opened descriptor must be owned by this
-/// process's user with no group or other permission bits. The state directory is synced, so the directory's entry
-/// is durable before any record write.
-fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
+fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     let failed = |error: io::Error| format!("soak store: {error}");
     let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run";
     let owner = lock
@@ -796,23 +871,44 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     #[cfg(test)]
     behind(Admission::State);
     let named = lock.directory().anchored().join(STORE_DIR);
-    match DirBuilder::new().mode(0o700).create(&named) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(failed(error)),
-    }
     let shared = || {
         format!(
             "soak store: {} is not a private directory of this user",
             lock.state_dir().join(STORE_DIR).display()
         )
     };
-    let dir = match HeldDir::open(&named) {
-        Ok(dir) => dir,
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
-            return Err(shared());
+    let refused_open = |error: io::Error| match error.raw_os_error() {
+        Some(libc::ELOOP | libc::ENOTDIR) => shared(),
+        _ => failed(error),
+    };
+    let dir = match held.0 {
+        Ok(Some(dir)) => dir,
+        Ok(None) => {
+            match DirBuilder::new().mode(0o700).create(&named) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(format!(
+                        "soak store: an entry took {} behind this run's first open of that name",
+                        lock.state_dir().join(STORE_DIR).display()
+                    ));
+                }
+                Err(error) => return Err(failed(error)),
+            }
+            #[cfg(test)]
+            behind(Admission::Made);
+            let dir = HeldDir::open(&named).map_err(refused_open)?;
+            #[cfg(test)]
+            behind(Admission::Opened);
+            let mut entries = std::fs::read_dir(dir.itself()).map_err(failed)?;
+            if entries.next().transpose().map_err(failed)?.is_some() {
+                return Err(format!(
+                    "soak store: {} holds an entry at the open behind its create",
+                    lock.state_dir().join(STORE_DIR).display()
+                ));
+            }
+            dir
         }
-        Err(error) => return Err(failed(error)),
+        Err(error) => return Err(refused_open(error)),
     };
     #[cfg(test)]
     behind(Admission::Store);
@@ -826,6 +922,13 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
         return Err(other_mount());
     }
     let meta = dir.0.metadata().map_err(failed)?;
+    // A directory removed behind its open reads as empty and keeps its owner and mode; its link count is 0.
+    if meta.nlink() == 0 {
+        return Err(format!(
+            "soak store: the directory this run holds at {} was removed",
+            lock.state_dir().join(STORE_DIR).display()
+        ));
+    }
     if meta.uid() != owner || meta.mode() & 0o077 != 0 {
         return Err(shared());
     }
@@ -845,7 +948,13 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     Ok((dir, owner))
 }
 
-/// A step of [`store_dir`] behind which a test changes what the directories' names lead to: the owner lock's rule
+/// The caller holds the owner lock.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
+    held_dir(lock, Hold::take(lock))
+}
+
+/// A step of [`held_dir`] behind which a test changes what the directories' names lead to: the owner lock's rule
 /// by name, the state directory's open with its check, and the store directory's open ahead of its check.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -854,6 +963,10 @@ pub(super) enum Admission {
     /// The state directory is open, and the check of its identity, owner and mode comes next.
     Open,
     State,
+    /// `Made` marks the point after `held_dir` creates the store directory and before it opens the directory.
+    Made,
+    /// `Opened` marks the point after `held_dir` opens the store name and before it reads the opened directory.
+    Opened,
     Store,
 }
 
@@ -863,7 +976,6 @@ pub(super) type Change = (Admission, Box<dyn FnOnce()>);
 
 #[cfg(test)]
 thread_local! {
-    /// The change the next [`store_dir`] on this thread makes behind its step.
     pub(super) static BEHIND: std::cell::Cell<Option<Change>> = const { std::cell::Cell::new(None) };
 }
 
@@ -878,13 +990,6 @@ fn behind(step: Admission) {
 #[cfg(test)]
 thread_local! {
     static LOADED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-thread_local! {
-    /// The error that this thread's next read of the watermark at a reset's look ends with, in the place of
-    /// what the read gave.
-    static LOOKED: std::cell::Cell<Option<io::Error>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -912,11 +1017,12 @@ pub(super) struct HeldLog {
 }
 
 impl HeldLog {
-    /// The log of `watermark` in `dir`.
+    /// The log of `watermark` in `dir`, behind the sweep of the log's staging entries in `dir`, which unlinks
+    /// each entry it removes and syncs the directory.
     ///
     /// # Errors
     ///
-    /// [`FileLog::new`]'s.
+    /// [`FileLog::new`]'s, and an error of kind `Other` that lists the entries the sweep kept.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
         let log = FileLog::new(dir.at("watermark"))?;
         let kept = log.swept(dir.0.as_fd());
@@ -965,12 +1071,22 @@ pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
     }
 }
 
-/// `open` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check and the
+/// `open_held` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check and the
 /// recorded identity's serial rule, the driver's checks before its connect, run before the store directory is
 /// created and before any store file is opened. A first run creates the shard record
 /// with the [`reach`] of `nvme`; every run compares the record's reach with it ahead of the bump.
+pub(super) fn open_held(
+    lock: &mut OwnerLock,
+    held: Hold,
+    nvme: &NvmeBinding,
+) -> Result<Opened, String> {
+    opened(lock, held, nvme).map_err(Unopened::text)
+}
+
+#[cfg(test)]
 pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, String> {
-    opened(lock, nvme).map_err(Unopened::text)
+    let held = Hold::take(lock);
+    open_held(lock, held, nvme)
 }
 
 fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
@@ -1069,9 +1185,9 @@ impl Unopened {
     }
 }
 
-fn opened(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
+fn opened(lock: &mut OwnerLock, held: Hold, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
     let volume = attachable(nvme).map_err(Unopened::other)?;
-    let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
+    let (dir, owner) = held_dir(lock, held).map_err(Unopened::other)?;
     open_typed(dir, owner, &volume, reach(nvme))
 }
 
@@ -1212,24 +1328,23 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
 #[cfg(any(test, feature = "measure"))]
 pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<LocalStore>>>);
 
-/// `SHARED` maps each directory's device and inode to a weak reference to its mutex-protected [`LocalStore`].
+/// `SHARED` maps each directory's [`Place`] to a weak reference to its mutex-protected [`LocalStore`].
 #[cfg(any(test, feature = "measure"))]
 static SHARED: std::sync::Mutex<Vec<SharedEntry>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "measure"))]
-type SharedEntry = ((u64, u64), std::sync::Weak<std::sync::Mutex<LocalStore>>);
+type SharedEntry = (Place, std::sync::Weak<std::sync::Mutex<LocalStore>>);
 
 #[cfg(any(test, feature = "measure"))]
 impl Shared {
-    /// `over` reuses the live store for `dir` when the device and inode match, and otherwise builds one through
-    /// [`LocalStore::over`].
+    /// `over` reuses the live store for `dir` when the mount ID, device and inode match, and otherwise builds one
+    /// through [`LocalStore::over`].
     ///
     /// # Errors
     ///
-    /// `over` propagates the metadata read's error and the errors of [`LocalStore::over`].
+    /// `over` propagates the errors of [`Place::of`] and [`LocalStore::over`].
     fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
-        let meta = dir.0.metadata()?;
-        let place = (meta.dev(), meta.ino());
+        let place = Place::of(&dir.0)?;
         let mut values = SHARED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1514,8 +1629,12 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
 /// it did before the reset, and so is one that does not load; either stands until the reset's end. One that
 /// loads and holds no mark keeps no refusal of its own: the next open takes such a store for a first run,
 /// before the reset and behind a cut of it alike, where it refused the store for no other entry. A refusal
-/// that rests on another entry, a second name of the watermark's file or a first coverage page the create
-/// of the shard refuses, is none this order keeps, since it removes that entry ahead of the watermark: over
+/// that rests on another entry, a second name of the watermark's file, a staging entry of the watermark's
+/// that the open's sweep keeps, an entry its staging name resolves to under another spelling, a staging
+/// entry the open's sweep keeps of a record a first run creates, an entry that record's staging name
+/// resolves to under another spelling, or a first coverage page the create of the
+/// shard refuses, is none this order
+/// keeps, since it removes that entry ahead of the watermark: over
 /// such a store [`emptied`] refuses the plan ahead of its first removal ([`unguarded`]). Where
 /// neither name resolves, no entry guards anything and the entries keep the order they were listed in. Every
 /// other entry goes between the first and the last, a file under another ASCII case of either name among
@@ -1578,11 +1697,23 @@ fn reset_order(
 /// The refusal of a reset's plan over a store with no shard record, ahead of its first removal. With no
 /// shard record the store's last entry is the watermark, which stands until the local records are gone and
 /// so keeps every refusal of the next open that rests on the watermark's own file: one that holds the
-/// absent shard's mark, and one that does not load. Two refusals of the next open rest on another entry,
+/// absent shard's mark, and one that does not load. The look reads six refusals of the next open that rest
+/// on another entry,
 /// which the plan removes ahead of the local records or among them: a second name of the watermark's file,
 /// in the store directory or under a local record's name, for which the client refuses to open over the
-/// watermark; and a first coverage page that the session's create of the shard refuses, which is one the
-/// store does not load, its owner, its mode and its link count among what the load reads, or one that is
+/// watermark; a staging entry of the watermark's that the sweep of that open keeps (the look's
+/// `staging_kept`), for
+/// which the open refuses ahead of its load of the log; an entry that the watermark's exact staging name
+/// resolves to and that the listing holds under another spelling, which a record of the watermark cannot
+/// stage over; a staging entry that the sweep of the store's records keeps under the exact staging name of
+/// a record a first run creates (the look's `stage_kept`), the shard record's, and the first coverage
+/// page's where no page stands, over which the create of that record answers `Unknown`; an entry that the
+/// exact staging name of such a record resolves to and that the listing holds under another spelling, which
+/// that sweep does not remove and over which that create answers `Unknown` as well; and a first
+/// coverage page that the session's create
+/// of the shard refuses, which is one the
+/// store does not open for reading and writing, as the create opens it, or does not load, its owner, its
+/// mode and its link count among what the load reads, or one that is
 /// not empty at its first version. A reset that stopped behind the removal of such an entry would leave a
 /// store that the next open takes for a first run, beside the local records the reset had not reached. So
 /// the plan is refused where it would remove the only reason of such a refusal:
@@ -1591,29 +1722,38 @@ fn reset_order(
 ///   an entry of `stored`, the store directory's listed names with the device and inode of each, other than
 ///   the one under the watermark's exact name, or one of `recorded`, the local records with theirs;
 /// - or the watermark keeps no refusal of its own, since none stands or the one that stands has no name
-///   beside its own, loads and holds no mark of the shard, and the first coverage page is one the create
+///   beside its own and holds no mark of the shard where it loads, and an entry of `stored` is a staging
+///   entry of the watermark's that the open's sweep keeps, or the watermark's staging name resolves to an
+///   entry listed under another spelling, or the store's sweep keeps the staging entry of the shard record
+///   or, with no page standing, of the first coverage page, or that record's staging name resolves to an
+///   entry listed under another spelling, or the first coverage page is one the create
 ///   refuses.
 ///
-/// The watermark's own file keeps a refusal where the next open meets it as well: a second link, a file the
-/// load does not take, or one that its mode or its owner closes to the read. A read of the watermark that
-/// fails for another cause tells nothing of what the next open reads, and the reset is refused on it.
+/// The watermark is read by the log's own load, which sweeps no staging entry: the look unlinks nothing,
+/// and a refusal of a staging entry is none of the watermark's file. A watermark does not load, as a refusal
+/// of its own file, where that load returns `InvalidData`, the kind that states what the file is and holds;
+/// the lookup of the user the log runs as returns no such kind. Any other error of the load is one the look
+/// cannot tell to last: a failed lookup does not, and an open refused for the file's mode does. Either way it
+/// keeps no plan, and the look goes on to the checks below as over a watermark that keeps no refusal of its
+/// own, so where such an error lasts the look errs toward refusing a plan.
 ///
-/// A staging entry of the watermark that the log's sweep keeps refuses the log's open, for this look as for
-/// the next open of the store, and the sweep keeps it because no code removes it by itself. The reset is
-/// refused on it ahead of every other reading of the watermark, with a line that names the entry and the
-/// step: a person looks at the entry and removes it, and the reset is run again. The open's error carries
-/// no type of its own, so the look tells the kept entry by making the log's sweep itself, ahead of the open.
+/// The watermark's writer stages under one exact name, which the directory resolves, so the look resolves
+/// that name through the held directory as well. Where it resolves to an entry that the listing does not
+/// hold under that name, as on a directory that equates names by a rule the look's scan does not read, the
+/// writer's link of its staging name meets that entry and the plan is refused; so it is where that look
+/// fails otherwise than by finding nothing. The entry is told by its device and inode alone: the look claims
+/// nothing of a directory's rule of equal names.
 ///
-/// The look writes nothing: it seeds no watermark, runs no open of a client and creates or bumps no
-/// record. The page is judged as the session's create takes it, through `store`: the store's open of it
-/// for writing, which writes nothing, its load, and the client's check of a page it finds.
-/// `watermark` is the device and inode the watermark's name resolved to.
+/// The look writes nothing: it seeds no watermark, runs no open of a client and creates or bumps
+/// no record. The page is judged through the open for reading and writing that the session's create makes
+/// of a page that stands, with nothing written through it, and then as the store's load and the client's
+/// check of a page it finds judge it,
+/// through `store`; `watermark` is the device and inode the watermark's name resolved to.
 ///
 /// # Errors
 ///
 /// As a line for the operator, with nothing removed: the entry the open refuses the store for, and the
-/// step that lets a reset run; the staging entry of the watermark that the log's sweep keeps, and the same
-/// step; or the read of the watermark that failed.
+/// step that lets a reset run.
 #[cfg(any(test, kestrike_lab))]
 fn unguarded(
     store: &LocalStore,
@@ -1621,7 +1761,74 @@ fn unguarded(
     stored: (&[String], &[(u64, u64)]),
     recorded: &[(std::ffi::OsString, (u64, u64))],
 ) -> Result<(), String> {
+    use crate::bind::record_step::{RecordStep, step};
     use crate::failover::records::{CoveragePage, Record};
+
+    /// Whether `name`, an entry of the store directory, is a staging entry of the watermark's that the sweep
+    /// of the next open keeps ([`FileLog::swept`]), for which that open refuses the store ahead of its load
+    /// of the log ([`HeldLog::in_dir`]). `loads` is whether the log's load returned a watermark at this look.
+    /// The look opens the entry for reading alone: it unlinks nothing and syncs nothing.
+    ///
+    /// The sweep removes the entry under the log's exact staging name that is a file of the sweep's user with
+    /// one link, no longer than the longest log file, and that is empty, a watermark with no mark, or a
+    /// watermark with marks beside a log that loads and whose file then syncs. It keeps every other entry
+    /// whose name reads as a staging name of the log's, another spelling of it among them. The look holds the
+    /// entry's user to the user of the store's records and counts an entry it cannot read as kept. It syncs
+    /// nothing: it counts an entry with marks beside a log that loads as removed, where the sweep keeps that
+    /// entry behind a failed sync of the log. A failed sync is reported once and is no state of an entry, so,
+    /// like an error of the log's load other than `InvalidData`, it keeps no plan. In every other difference
+    /// from the sweep the look refuses a plan.
+    fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> bool {
+        let log = |record: &[u8]| record.eq_ignore_ascii_case(b"watermark");
+        if !staged_record(name.as_bytes()).is_some_and(log) {
+            return false;
+        }
+        if name.strip_suffix(STAGING_SUFFIX) != Some("watermark") {
+            return true;
+        }
+        let own = |entry: &std::fs::Metadata| entry.nlink() == 1 && entry.uid() == store.owner;
+        let read = crate::bind::HeldDirectory::regular_at(&store.dir.at(name), false)
+            .and_then(|file| FileLog::staged_bytes(&file, own));
+        let Ok(bytes) = read else { return true };
+        match Watermark::decode(&bytes) {
+            Ok(staged) => staged != Watermark::default() && !loads,
+            Err(_) => !bytes.is_empty(),
+        }
+    }
+
+    /// The staging name of the store record `record`, where the store directory holds an entry under it that
+    /// the sweep of the store's records keeps ([`LocalStore::swept`]): a create of that record cannot link
+    /// its staging name over such an entry and answers `Unknown`. The judgment is that sweep's, by the proof
+    /// of its family, with nothing unlinked: the sweep removes the entry that is a file of the store's user
+    /// with one link, no longer than a staged record, and that is empty or a whole staged record of that
+    /// name. The look counts an entry it cannot open or read as kept. The sweep removes an entry under the
+    /// exact staging name alone, and an entry under another spelling of it stands behind the sweep whatever
+    /// it holds, so the look counts the entry the name resolves to as kept unless the store directory's
+    /// listing, `names` with the device and inode of each in `listed`, holds the opened file's device and
+    /// inode under exactly that name.
+    fn stage_kept(
+        store: &LocalStore,
+        record: &str,
+        (names, listed): (&[String], &[(u64, u64)]),
+    ) -> Option<String> {
+        let [family] = &STORE_RECORDS;
+        let name = format!("{record}{STAGING_SUFFIX}");
+        let file = match crate::bind::HeldDirectory::regular_at(&store.dir.at(&name), false) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+            Err(_) => return Some(name),
+            Ok(file) => file,
+        };
+        let removed = file.metadata().and_then(|entry| {
+            let opened = (entry.dev(), entry.ino());
+            let exact = |(held, at): (&String, &(u64, u64))| *held == name && *at == opened;
+            let spelled = names.iter().zip(listed).any(exact);
+            let own = entry.uid() == store.owner && entry.nlink() == 1;
+            let whole = spelled && own && entry.len() <= family.bound;
+            Ok(whole && (entry.len() == 0 || (family.whole)(record.as_bytes(), &file)?))
+        });
+        (!removed.unwrap_or(false)).then_some(name)
+    }
+
     let stopped = "a reset that stopped behind its removal would leave a store the next open takes for a first run beside the volume's local records, so nothing is removed";
     let second = watermark.and_then(|file| {
         let (names, listed) = stored;
@@ -1639,49 +1846,77 @@ fn unguarded(
         ));
     }
     let shard = Shard::new(SHARD).expect("nonzero shard");
+    // What the log's own load makes of the watermark's file, with no sweep of the staging entries beside it:
+    // whether the watermark it returns holds the absent shard's mark, or the load's error. The decoded marks
+    // end with this statement, so they do not stand beside a staged file's bytes and decode below.
+    let loaded = watermark.map(|_| {
+        FileLog::new(store.dir.at("watermark"))
+            .and_then(|log| log.load())
+            .map(|mark| mark.shard_mark(shard).is_some())
+    });
     // Whether the watermark's own file keeps a refusal to the reset's end: a name of it outside what the
-    // plan removes, a file whose read the next open is refused as well, or the absent shard's mark.
-    let kept = match watermark {
-        None => false,
-        Some(_) => {
-            let linked = std::fs::symlink_metadata(store.dir.at("watermark"))
-                .is_ok_and(|watermark| watermark.nlink() > 1);
-            // The sweep the log's open makes, made here first: an entry it keeps is told by the sweep's own
-            // answer, and the open below then finds nothing left to sweep.
-            let swept = FileLog::new(store.dir.at("watermark"))
-                .map(|log| log.swept(store.dir.0.as_fd()))
-                .unwrap_or_default();
-            if !swept.is_empty() {
-                return Err(format!(
-                    "soak store: with no shard record a reset opens the watermark's log ahead of its first removal, and that open refuses over a staging entry its sweep keeps, as the next open of the store does, so nothing is removed; no reset removes that entry: look at it, remove it by hand, and run the reset again: {}",
-                    KeptStaging::joined(&swept)
-                ));
+    // plan removes, the absent shard's mark, or a file the load refuses for what it is and holds.
+    let kept = loaded.as_ref().is_some_and(|loaded| {
+        let linked = std::fs::symlink_metadata(store.dir.at("watermark"));
+        linked.is_ok_and(|watermark| watermark.nlink() > 1)
+            || match loaded {
+                Ok(marked) => *marked,
+                Err(error) => error.kind() == io::ErrorKind::InvalidData,
             }
-            let loaded = HeldLog::in_dir(&store.dir).and_then(|log| log.load());
-            #[cfg(test)]
-            let loaded = LOOKED.take().map_or(loaded, Err);
-            match loaded.map_err(|error| (error.kind(), error)) {
-                _ if linked => true,
-                Ok(mark) => mark.shard_mark(shard).is_some(),
-                Err((io::ErrorKind::NotFound, _)) => false,
-                Err((io::ErrorKind::InvalidData | io::ErrorKind::PermissionDenied, _)) => true,
-                Err((_, error)) => {
-                    return Err(format!(
-                        "soak store: with no shard record a reset reads the watermark ahead of its first removal, and that read failed for a cause that is no refusal of the watermark's file, so nothing is removed; a further reset reads it again: {error}"
-                    ));
-                }
-            }
-        }
-    };
+    });
     if kept {
         return Ok(());
     }
+    let loads = matches!(loaded, Some(Ok(_)));
+    if let Some(name) = (stored.0.iter()).find(|name| staging_kept(store, name, loads)) {
+        return Err(format!(
+            "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of its watermark, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
+        ));
+    }
+    // The watermark's exact staging name, looked up through the held directory as the reset looks up the two
+    // names the next open reads. A directory can resolve that name to an entry it lists under another
+    // spelling, by a rule of equal names that the scan above does not read, and the writer's link of its
+    // staging name then meets that entry. The entry the name resolves to is told by its device and inode.
+    let staging = format!("watermark{STAGING_SUFFIX}");
+    match step(RecordStep::Probe, || {
+        std::fs::symlink_metadata(store.dir.at(&staging))
+    }) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(entry) => {
+            let file = (entry.dev(), entry.ino());
+            let (names, listed) = stored;
+            let exact = |(name, entry): (&String, &(u64, u64))| *name == staging && *entry == file;
+            if !names.iter().zip(listed).any(exact) {
+                return Err(format!(
+                    "soak store: with no shard record the staging name {staging:?} of the watermark resolves to an entry that the store directory lists under no such name, over which the next open cannot stage a record of the watermark; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
+                ));
+            }
+        }
+        Err(error) => {
+            return Err(format!(
+                "soak store: the staging name {staging:?} of the watermark cannot be looked up in the store directory, and nothing is removed: {error}"
+            ));
+        }
+    }
+    // The records a first run creates, each through its exact staging name: the shard record, which is
+    // absent here, and the first coverage page where no page stands.
+    let staged = |key: Key| match stage_kept(store, &name_of(&key), stored) {
+        None => Ok(()),
+        Some(name) => Err(format!(
+            "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of a record its first run creates, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
+        )),
+    };
+    staged(Key::Shard(shard))?;
     let path = store.path(&Key::Page(shard, 0));
-    // The page as the session's create takes it: opened for writing, which writes nothing, and loaded.
-    let held = (store.open(&path, true)).and_then(|page| page.as_ref().map(current).transpose());
-    let refused = match held {
-        Ok(None) => return Ok(()),
-        Ok(Some((_, Item { version, value }))) => {
+    // The page as the create of the shard opens it, for reading and writing: a page that takes no such open
+    // is one the create refuses, whatever a read of it returns. The look writes nothing through the open.
+    let page = store.open(&path, true).and_then(|file| {
+        file.map(|file| current(&file).map(|(_, item)| item))
+            .transpose()
+    });
+    let refused = match page {
+        Ok(None) => return staged(Key::Page(shard, 0)),
+        Ok(Some(Item { version, value })) => {
             let empty =
                 CoveragePage::decode(&value).is_ok_and(|page| page == CoveragePage::default());
             if version == Version::FIRST && empty {
@@ -1689,7 +1924,9 @@ fn unguarded(
             }
             "it is no empty page at its first version".to_owned()
         }
-        Err(error) => format!("the store does not open it for writing and load it: {error}"),
+        Err(error) => {
+            format!("the store does not open it for writing or does not load it: {error}")
+        }
     };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     Err(format!(
@@ -1720,7 +1957,10 @@ fn unguarded(
 /// behind every cut. One that loads and holds no mark, or a store with no watermark, keeps no refusal of
 /// its own: the next open takes such a store for a first run, before the reset and behind a cut of it alike,
 /// where it refused the store for no other entry. Where it refused the store for another entry, a second
-/// name of the watermark's file in the store directory or among the local records, or a first coverage
+/// name of the watermark's file in the store directory or among the local records, a staging entry of the
+/// watermark's that the open's sweep keeps, an entry the watermark's staging name resolves to under another
+/// spelling, a staging entry the store's sweep keeps of a record a first run creates, an entry that record's
+/// staging name resolves to under another spelling, or a first coverage
 /// page that the create of the shard refuses, the reset's order would remove that entry ahead of the
 /// local records or among them, and a reset that stopped behind it would leave a store the open takes for
 /// a first run beside the local records it had not reached: over such a store the reset reads, ahead of its

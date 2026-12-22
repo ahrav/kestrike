@@ -76,6 +76,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
                     intended_us: start_us,
                     attempted_us: start_us,
                     start_us,
+                    in_flight: flights.len() as u64 + 1,
                 };
                 flights.insert(token, flight);
                 at += 1;

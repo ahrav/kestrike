@@ -389,7 +389,9 @@ fn an_over_limit_quarantine_gauge_reads_unavailable() {
 
 /// `served` counts the attach's complete reads and `read_defects` its reads that failed their identity or checksum
 /// check: a fresh attach reads zero of both, one complete read raises `served` by one and records the first-hit
-/// time, and a read of the record after one payload byte flipped raises `read_defects` by one.
+/// time, and a read of the record after one payload byte flipped raises `read_defects` by one. That defective read
+/// completes nothing, so the entries on its two sides read one served count, the `owner-stalled` row's control
+/// pair, and the entries on the two sides of the complete read its clean twin's.
 #[test]
 fn the_attach_reads_give_served_and_read_defects() {
     scene(&[], |mut scene| {
@@ -440,6 +442,14 @@ fn the_attach_reads_give_served_and_read_defects() {
             "read-defect"
         );
         assert_eq!(defects([&fresh, &served]), read_defect.clean, "read-defect");
+        let completed = |entries: [&VolumeEntry; 2]| entries.map(|entry| entry.served.unwrap());
+        let stalled = crate::failover::report::alarm_tests::controls::owner_stalled();
+        assert_eq!(
+            completed([&served, &defective]),
+            stalled.fault,
+            "owner-stalled"
+        );
+        assert_eq!(completed([&fresh, &served]), stalled.clean, "owner-stalled");
     });
     // A flipped allocation byte of the record header fails the first extent's header check, which counts; a first
     // extent's key mismatch, which the read answers `Missing`, would not.

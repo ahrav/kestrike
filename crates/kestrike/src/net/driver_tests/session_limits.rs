@@ -237,7 +237,7 @@ fn an_abandoned_opening_whose_last_challenge_is_read(read: Read) {
             "the turn at the next-open time opens: the record reads an opening begun there and the engine's state `Opening`, no HELLO has left since the CHALLENGE, and the turn's poll, which runs ahead of the opening, sent no CONFIRM of the abandoned one"
         );
         rounds_until(&mut scene, OPEN_US / ROUND_US - 1, |scene| {
-            scene.driver.session_generation() == 2
+            scene.driver.session_generation(0) == 2
         });
         let (client, replaced) = ends(&scene);
         assert_eq!(
@@ -255,7 +255,7 @@ fn an_abandoned_opening_whose_last_challenge_is_read(read: Read) {
             "the replacing session serves the stored bytes"
         );
         assert_eq!(
-            (ends(&scene), scene.driver.session_generation()),
+            (ends(&scene), scene.driver.session_generation(0)),
             ((replaced, replaced), 2),
             "both ends hold the replacing session, under generation 2, when the get returns"
         );
