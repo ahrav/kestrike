@@ -96,10 +96,29 @@ production build makes a `StandbyGate` on this tree (`StandbyGate::qualified` is
 `StandbyGate::lab` under the lab cfg `kestrike_lab` alone, which no shipped binary is built with), so no
 production caller reaches the create yet.
 
-A build of this revision seals the reconciler status in schema 3 and declares that one version for the status, to
-read and to write (`report::status::SCHEMA`). The gate refuses a rollback, and a wave, between it and a build
-that declares status schema 2, in either direction (`Family::Status`), and a status reader of one schema refuses
-a status of the other by name. The procedure ends at step 1 for such a pair, with the current artifact in place.
+A build of this revision seals the reconciler status in schema 3 (`report::status::SCHEMA`). The status is no
+family of the gate's comparison and no row of a build's format set: the reconciler seals each status whole at its
+tick, no build of the fleet reads one, and its reader is the operators' evaluator, built from the status contract
+of the build that seals it. That reader accepts its own schema alone and refuses a status of another by name. So
+the gate admits a rollback, and a wave, between this build and a build that seals status schema 2, in either
+direction, and step 1 compares no status. The status schema's steps from 1 to 2 and from 2 to 3 are recorded
+breaks, each with no reader of both sides, and their migration is the evaluator's: before the first start of a
+reconciler executable in a zone, the evaluator holds a reader for the schema that executable seals, built from
+the status contract of its build, beside its reader for the schema the running service seals, and it keeps the
+earlier reader until no reconciler executable that a zone's deployment can start seals its schema, the installed
+executable of a unit that is stopped, held after an exit or between two restarts and a retained rollback
+executable among them, and the evaluator has read each status sealed in it or that status is discarded on
+record, the `status.sealed` that an ended or failed run left in its state directory and a copy the collector
+holds among them, on a step up of the schema and on a return to the earlier one alike
+([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). The reads of the
+collector's queue and of the evaluator's acceptance: `TBD - BLOCKS EXECUTION`. The check ahead of a
+first start is the default of every such start, a zone whose running schema is unread, a zone with no running
+service and a zone's first reconciler start among them, and it is waived only where both schemas are read and
+equal, the executable's read from that executable.
+[RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+makes that check its own and leaves the status row of an artifact built while the status was a family out of
+its comparison of a listed set with that artifact, so the format comparison record holds that row as left out
+and step 1 reads no mismatch in it.
 
 A rollback rewinds nothing: each restart bumps `E`, and the store client's watermark refuses a lower version,
 `(g, E)` or page fence (`storage/store/watermark.rs`). Attempt counters, record versions, coverage fences and
@@ -165,7 +184,8 @@ generations only rise across it. A shard record that names no checkpoint where t
   and each present build reads every version the earlier artifact writes (`rollout::compatible`; `Family` in
   `failover/rollout/formats.rs`: shard record, volume record, coverage page, census, receipt, host record,
   activation, record header, recovery block, watermark, assignment, frame, clock contract, mappings, link, report,
-  status, request, heartbeat, probe, attachment era). The comparison tool: `TBD - BLOCKS EXECUTION` (no production
+  request, heartbeat, probe, attachment era). The reconciler status is none of them: the comparison reads no
+  status schema, as the paragraph on the status schema above states. The comparison tool: `TBD - BLOCKS EXECUTION` (no production
   command prints a build's format set). This step uses the earlier artifact's declared set and the reported
   digests' sets from the format comparison record, which shows the comparison of each listed set with its artifact. The
   gate compares the listed sets with each other and reads no artifact. Where this step is entered on a return

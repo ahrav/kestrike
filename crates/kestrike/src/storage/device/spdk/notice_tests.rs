@@ -48,8 +48,10 @@ fn recorded(kind: DeviceKind, bdf: &str) -> Setup {
     } else {
         script_controller(SERIAL, 9);
     }
+    let pair = mappings.nvme.as_ref().unwrap().pci;
     mappings.write(&setup.state.join("mappings")).unwrap();
     bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    super::attach_tests::stamp_pci(setup.host(), bdf, pair);
     setup
 }
 

@@ -1,8 +1,10 @@
-//! The client interface of the measuring driver: the six operations through which the driver
+//! The client interface of the measuring driver: the seven operations through which the driver
 //! reaches a cache. The driver reads time through [`Client::now_us`] and [`Client::unix_us`] alone,
 //! and the interface names no type of a client runtime.
 
 use std::collections::BTreeMap;
+
+use super::samples::Phase;
 
 /// The answer to [`Client::get`] and [`Client::put`]. A call answered `Busy` leaves the client with
 /// nothing of the request, so the driver may give the call's token to a later call.
@@ -31,12 +33,90 @@ pub enum Decision {
 }
 
 /// One request that a client turn decided. `owner` is the index of the configured owner endpoint
-/// that answered, counted from 0, and `None` where none did.
+/// that answered, counted from 0, and `None` where none did. `engine_us` is the instant at which
+/// the client's engine admitted the request, on the clock of [`Client::now_us`], and `None` where
+/// the client reports none: the driver writes it into the request's row as the client gave it,
+/// less the run's zero, and holds it to no other stamp. An instant ahead of the reading that is
+/// the run's zero is of no request of the run: it breaks the interface and stops the run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decided {
     pub token: u64,
     pub decision: Decision,
     pub owner: Option<u64>,
+    pub engine_us: Option<u64>,
+}
+
+/// Which of a phase's two bounds the driver stands at: ahead of the read of the phase's begin,
+/// or behind the read of its end. Both stand outside the phase's span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bound {
+    Begin,
+    End,
+}
+
+/// What a client counted as the driver stands at a phase's bound.
+///
+/// `port` holds six counts of the client's dataplane port, each under its own name. A count
+/// is `None` where the client cannot give it: a count that is missing is never 0.
+///
+/// `handle` holds the client's own counters, each under the name the client gives it, as
+/// [`Client::members`] names the header's members. A counter the client does not have is
+/// absent from the map and never present as 0. A client that counts the GET retries that
+/// fell due and were queued to be sent again, whether or not a transport then took the frame,
+/// names that counter `fetch.get_retries`: the reader of a driver's
+/// file states its rise over the steady phase beside each latency line, and reads no other
+/// name. The reader of a driver's file takes a phase line of at most 65,536 bytes, so a
+/// client whose names and counts together pass that bound gets a file the reader refuses.
+///
+/// `poll` names the thread that turns the client's poll, which decides whose count of the
+/// poll's turns the phase line states as [`POLL_TURNS`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Counters {
+    pub port: Port,
+    pub handle: BTreeMap<String, u64>,
+    pub poll: Poll,
+}
+
+/// Six counts of a client's dataplane port: the port's five allowance counts, each the count
+/// of packets the port's allowance of that name held back or dropped, and the receiving
+/// port's count of missed frames. Each is `None` where the client cannot give it. A phase line
+/// states the six in the order of these fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Port {
+    /// The allowance of inbound bandwidth.
+    pub bw_in_allowance_exceeded: Option<u64>,
+    /// The allowance of outbound bandwidth.
+    pub bw_out_allowance_exceeded: Option<u64>,
+    /// The allowance of packets a second.
+    pub pps_allowance_exceeded: Option<u64>,
+    /// The allowance of tracked connections.
+    pub conntrack_allowance_exceeded: Option<u64>,
+    /// The allowance of traffic to link-local services.
+    pub linklocal_allowance_exceeded: Option<u64>,
+    /// The frames the receiving port missed.
+    pub rx_missed_frames: Option<u64>,
+}
+
+/// The member of a phase's opening and closing line that states the cumulative count of turns
+/// of the thread that turns the client's poll, read at the line's bound: a whole number, absent
+/// where no count is available and never 0 in a missing count's place. It stands beside the
+/// port's counts and the client's own counters and inside neither, and it is no member of the
+/// header.
+pub const POLL_TURNS: &str = "poll_turns";
+
+/// The thread that turns a client's poll. The header's `caller` reads `polling` under either
+/// variant: that word states the driver's loop of calls of [`Client::poll`], which neither
+/// sleeps nor waits blocked between two calls, and says nothing of which thread advances a
+/// client's runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Poll {
+    /// The driver's own thread: each call of [`Client::poll`] is one turn of the poll and
+    /// nothing else turns it. The driver states its own count of those calls.
+    Driver,
+    /// A thread of the client's runtime: the runtime's cumulative count of that thread's turns
+    /// as the client reads it at the call, or `None` where the runtime gives no count. A call of
+    /// [`Client::poll`] is no turn of such a poll, so the driver's count says nothing of it.
+    Runtime(Option<u64>),
 }
 
 /// A key is the tape's number. Among the requests a client holds admitted, each token names one.
@@ -58,7 +138,11 @@ pub trait Client {
     /// Runs one client turn and appends to `decided` each request the turn decided.
     fn poll(&mut self, decided: &mut Vec<Decided>);
 
-    /// The names and whole numbers that the samples header holds as the run's members.
+    /// The names and whole numbers that the samples header holds as the run's members. No name
+    /// is `no_install`, `no_digests` or `owner_unstated`: `measure-pair lines` gives those names
+    /// to its lines as its own marks and refuses a header whose members name one, at any number.
+    /// No name is [`POLL_TURNS`] either: that count belongs to a phase's bound, and the same
+    /// reader refuses a header that names it.
     fn members(&self) -> BTreeMap<String, u64>;
 
     /// One monotonic clock, in microseconds, read at the call: the driver stamps a request with
@@ -76,4 +160,25 @@ pub trait Client {
     /// [`Client::now_us`] that is the sample clock's zero. The header's `zero_unix_us` is that
     /// later reading, and not the wall clock at the instant the sample clock reads 0.
     fn unix_us(&self) -> u64;
+
+    /// The client's counters at the bound `bound` of `phase`. The driver calls this once ahead
+    /// of the reading that is a phase's begin and once behind the reading that is its end, the
+    /// read-back's among the phases, so the call and the time it takes stand outside every
+    /// phase's span, and it offers no request between the call and that reading. The call is no
+    /// turn: the client decides no request in it. The driver asks the end's bound of a phase
+    /// that stopped as well: the client may still hold admitted requests then, and the answer
+    /// reaches no line, since a phase that stopped writes no closing line.
+    ///
+    /// The provided body answers each of the six counts of the port as missing, no counter of
+    /// the client's own, and the driver's thread as the one that turns the poll: a client that
+    /// reads no port, keeps no counter and takes its turns in [`Client::poll`] alone, as the
+    /// stand-in is, keeps it. A client whose runtime turns its poll on a thread of its own
+    /// answers [`Poll::Runtime`].
+    fn bound(&mut self, _phase: Phase, _bound: Bound) -> Counters {
+        Counters {
+            port: Port::default(),
+            handle: BTreeMap::new(),
+            poll: Poll::Driver,
+        }
+    }
 }

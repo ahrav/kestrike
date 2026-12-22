@@ -33,35 +33,24 @@ fn host_program(name: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("{name} stands on this host's PATH"))
 }
 
-fn python() -> PathBuf {
-    host_program("python3")
-}
-
 fn git() -> PathBuf {
     host_program("git")
 }
 
 fn host_path() -> OsString {
-    let mut directories: Vec<PathBuf> = Vec::new();
-    for program in [python(), git()] {
-        let directory = program
-            .parent()
-            .expect("a program's directory")
-            .to_path_buf();
-        if !directories.contains(&directory) {
-            directories.push(directory);
-        }
-    }
-    std::env::join_paths(directories).expect("the directories join")
+    let directory = git().parent().expect("a program's directory").to_path_buf();
+    std::env::join_paths([directory]).expect("the directory joins")
 }
 
+/// The fixture's `host-bin` leads the episode's `PATH` with a stand-in named `python3`, which logs
+/// its start and fails, so a step that started an interpreter by that name would reach the
+/// stand-in and never the host's.
 fn judged(label: &str) -> Fixture {
-    let python = word(&python());
     let fixture = Fixture::new(label);
     let host = fixture.at("host-bin");
     fs::create_dir(&host).expect("the host programs' directory is made");
     let log = word(&fixture.at("host-python3.log"));
-    let logged = format!("#!/bin/sh\necho host >> {log}\nexec {python} \"$@\"\n");
+    let logged = format!("#!/bin/sh\necho host >> {log}\nexit 1\n");
     script(&host.join("python3"), &logged);
     fixture
 }
