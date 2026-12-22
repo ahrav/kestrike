@@ -8,6 +8,11 @@
 //! its cycle there: its run ends, and the next cycle starts with a reset of the store, behind which every
 //! record starts again at its first version.
 //!
+//! This module names the end and makes no reset. The reset is the act of whoever starts the owner's next
+//! cycle, and nothing of this module holds a start to it: the exit an end gives ([`CycleEnd::exit`]) carries
+//! the end as a fault's text alone, under the label that every fault has, and a client opened behind a
+//! restart counts from zero. The caller keeps the [`CycleEnd`] it read for that act.
+//!
 //! Invariant owned by this module:
 //!
 //! - CYCLE-ENDS-ONCE-TALLIED: [`CycleEnd::of`] names an end for every tally that counts a request of unknown
