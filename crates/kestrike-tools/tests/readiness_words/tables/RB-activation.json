@@ -151,7 +151,7 @@
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Revision"}],
-   "equals": "54"},
+   "equals": "55"},
   {"case": "a_committed_activation_states_which_staging_entries_a_lab_init_removes_and_which_end_it_until_they_are_moved",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"after": "The files of a lab host, which a lab build's `init` reads and writes"}, {"after": "each with nothing removed."}, {"before": "reads the host's instance and boot"}, {"flat": true}],
@@ -1346,5 +1346,10 @@
    "out": ["ahead of that build's first start", "the build that seals the new schema"]},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "hand": "marks",
-   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 376], ["Step 5", 446], ["Step 8", 640], ["Step 11", 863], ["Step 11", 1083], ["Step 13", 1585]]}}
+   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 376], ["Step 5", 450], ["Step 8", 644], ["Step 11", 867], ["Step 11", 1087], ["Step 13", 1589]]}},
+  {"case": "a_committed_activation_says_that_the_device_hold_rows_read_no_stalled_owner_on_this_tree",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "5", "field": "Action"}],
+   "in": ["The device-hold rows read no such stall on this tree: a stalled serving owner keeps its tenure and a true health bit, so nothing restarts it and it reaches no device check, and a restart that holds at a device check hands over no status, so `hold-device` and the blocker `DeviceFailureHold` have no entry of such a hold to fire on ([RB-hold-device](RB-hold-device.md#step-d1-read-the-hold))."],
+   "order": ["with the owner process's own counts as supporting evidence.", "The device-hold rows read no such stall on this tree:", "`owner-ended-fault` reads an owner entry that reads `entries.ended` `fault`"]}
 ]}
