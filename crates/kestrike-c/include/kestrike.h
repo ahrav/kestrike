@@ -119,7 +119,11 @@ extern "C" {
  * mapped, enabled and reset each device the client's inventory names: the
  * number does not show that such a release ended. A returned stage's number
  * shows neither that native memory was released nor that each device the
- * environment probed has lost its reach of the memory that release keeps. A
+ * environment probed has lost its reach of the memory that release keeps. The
+ * process may end behind a returned stage's number all the same, as the
+ * table at the calls states and as the client program ends its own behind
+ * one: kestrike_start holds its caller itself wherever the hosted client's
+ * rule keeps a process alive behind a refused stage. A
  * release held behind the port's attach with the port's stop unproven
  * leaves memory the device may still reach, and kestrike_start then returns
  * no number: it does not return, as below. A later start in the process may
@@ -572,6 +576,42 @@ typedef struct kestrike_counters_record {
  * the call panicked. It takes nothing and reads no state.
  */
 uint32_t kestrike_version(void);
+
+/*
+ * When the process may end. A caller codes one decision behind each return
+ * of kestrike_start and of kestrike_stop: whether its process may now end.
+ * "Stays alive" reads: until the host or the device is confirmed contained
+ * from outside, which no return and no call of this header confirms.
+ *
+ *   kestrike_start returns
+ *     KESTRIKE_OK               the runtime is up, and the process ends
+ *                               through kestrike_stop
+ *     KESTRIKE_REFUSED,
+ *     KESTRIKE_START_CONFIG_*,
+ *     KESTRIKE_START_STARTED    as before the call, which took no native
+ *                               step. A process that made no earlier start
+ *                               may end. Where it made one, that start's
+ *                               return, or the report of its stop, says
+ *                               it, and a start still under way has said
+ *                               nothing yet
+ *     KESTRIKE_START_STAGE_*    may end: where a refused stage's release
+ *                               keeps the process alive, the call does not
+ *                               return
+ *     KESTRIKE_PANICKED         stays alive
+ *   kestrike_start does not return
+ *                               stays alive
+ *
+ *   kestrike_stop returns
+ *     KESTRIKE_OK, with a stage held and no outcome
+ *     (`held_present` at KESTRIKE_PRESENT, `outcome_present` at
+ *     KESTRIKE_ABSENT)          stays alive
+ *     KESTRIKE_OK, with any other report
+ *                               may end
+ *     KESTRIKE_REFUSED          as before the call, which stopped nothing
+ *     KESTRIKE_PANICKED         stays alive
+ *   kestrike_stop does not return
+ *                               stays alive
+ */
 
 /*
  * Starts the process's hosted client from `config` and writes its runtime's
