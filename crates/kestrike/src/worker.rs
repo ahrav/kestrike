@@ -629,7 +629,9 @@ writing there and exits 3.
 (1000000) and its recorded manifest's maximum, and shrinks the decisions of
 its mixed-world violation, the scenario fixed, as a fed run of its tape's
 values zero-padded to at least 65536 bytes: passes zero a suffix, delete one
-decision and lower one index or bounded-value decision to zero, then the
+decision, lower one index or bounded-value decision to zero, zero the draws
+of a block of turns and skip a block of turns in a run that follows the
+other turns by their events, then the
 turn limit is cut. A candidate is kept when it keeps BUNDLE's failure
 identity and enabling requirement, is smaller and replays in a fresh
 process, as --reduce's steps do, within --max-candidates (512), --max-passes

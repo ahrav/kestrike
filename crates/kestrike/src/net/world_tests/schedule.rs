@@ -12,6 +12,27 @@
 //! limit to the best run's turns, the one manifest edit, is tried. No
 //! result is claimed minimal.
 //!
+//! [`reduce`]'s sweep ends with two more edits, which name what they keep
+//! by the run's structure. A deleted draw moves every later draw to another
+//! decision, and a turn's selection is an index into a runnable set that
+//! the run so far decides, so the three edits above seldom shorten a run
+//! whose failure needs few of its turns. A followed run ([`followed`])
+//! takes a list of the best run's turns: it forces each turn's selection to
+//! the next listed event where the turn offers it, by the event's bytes,
+//! and feeds the action that event selects the draws it took in the best
+//! run, the clock moves behind it included. A turn that does not offer the
+//! next listed event takes its first candidate on zero draws, and so does
+//! every turn once the list is spent. The first edit lists every turn and
+//! gives a block of them zeros for their draws; the second leaves a block
+//! of turns out of the list. Both take their blocks from coarse to fine
+//! over the units the run's own structure gives, its turns, as
+//! hierarchical delta debugging takes the nodes of one level of an input's
+//! tree (Misherghi and Su, *HDD: Hierarchical Delta Debugging*, ICSE
+//! 2006): one block size a round, halved from the whole run down to single
+//! turns, with no return to a coarser size behind a keep. A followed run
+//! records an ordinary bundle, since a forced selection is an ordinary
+//! decision, and is judged as every candidate is.
+//!
 //! A fed run records the run it makes, so each candidate is an ordinary
 //! bundle, kept only when it is a complete violation with the original's
 //! failure identity and enabling requirement, strictly smaller in
@@ -22,19 +43,21 @@
 //! a history predicate bound to one profile and failure; a failure with
 //! none refuses reduction. Each candidate spends a candidate, and each run
 //! or fresh-process check a run, the original's check and the conversion
-//! run included, checked before the work starts.
+//! runs included, checked before the work starts.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::io::Write;
 
 use crate::oracle::Obligation;
-use crate::sim::choice::{Candidate, ChoiceError, Draw, draws};
+use crate::sim::choice::{Candidate, ChoiceError, Chooser, Draw, Opens, RECORD_LEN, draws, opens};
 use crate::sim::manifest::Manifest;
-use crate::sim::trace::{Loaded, RECORD, Tag, Terminal, load};
+use crate::sim::trace::{Loaded, RECORD, Recorder, Tag, Terminal, load};
 use crate::sim::turn::End;
 
 use super::super::frame::Kind;
 use super::super::observe::Failure;
-use super::bundle::{Admitted, RULE, Site, admit, run_into, scenario};
+use super::bundle::{Admitted, RULE, Site, Stops, admit, run_into, run_stopping, scenario};
 use super::histories::cohorts::MOVED_MORE;
 use super::histories::incidents::LOST_SOURCE_RELEASED;
 use super::replay::{
@@ -48,7 +71,7 @@ use super::{Plan, Plant, WorldKind};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Budget {
     pub(crate) candidates: u64,
-    /// Sweeps of the three input edits.
+    /// Sweeps of the input edits.
     pub(crate) passes: u64,
     /// In-process runs and fresh-process checks.
     pub(crate) runs: u64,
@@ -71,6 +94,12 @@ pub(crate) const PAD: usize = 65_536;
 /// [`Attempt`]'s text names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
+    /// A followed run takes zeros for the draws of the best run's turns
+    /// from the first index up to the second.
+    Still(usize, usize),
+    /// The best run's turns from the first index up to the second are left
+    /// out of a followed run.
+    Skip(usize, usize),
     ZeroFrom(usize),
     Delete(usize),
     Lower(usize),
@@ -114,6 +143,13 @@ impl std::fmt::Display for Attempt {
             Verdict::Unverified => "unverified, its fresh-process check failed:",
         };
         match self.change {
+            Change::Still(from, to) => {
+                write!(
+                    f,
+                    "{verdict} zero the draws of the turns from {from} to {to}"
+                )
+            }
+            Change::Skip(from, to) => write!(f, "{verdict} skip the turns from {from} to {to}"),
             Change::ZeroFrom(at) => write!(f, "{verdict} zero the draws from {at}"),
             Change::Delete(at) => write!(f, "{verdict} delete draw {at}"),
             Change::Lower(at) => write!(f, "{verdict} lower draw {at} to zero"),
@@ -350,6 +386,69 @@ fn fed(admitted: Admitted<'_>, input: Vec<u8>) -> (Vec<u8>, bool) {
     (sink, short)
 }
 
+/// The schedule a followed run keeps: the bytes of the draws ahead of the
+/// first turn, then each kept turn's event with the bytes of the draws its
+/// action and the clock moves behind it took.
+pub(super) struct Kept {
+    setup: Vec<u8>,
+    turns: Vec<(Candidate, Vec<u8>)>,
+}
+
+/// Runs an admitted manifest along a kept schedule into a bundle, every
+/// feed zero-padded to the length given: the bundle, and whether a feed
+/// ran short.
+pub(super) type FollowedRun<'r> = dyn FnMut(Admitted<'_>, Kept, usize) -> (Vec<u8>, bool) + 'r;
+
+/// A stream that makes a run follow a kept schedule. At each selection it
+/// forces the next kept event where the turn offers it and feeds the
+/// chooser that turn's bytes; a turn that does not offer it, and every
+/// turn once the kept events are spent, takes its first candidate on a
+/// feed of zeros, and the kept event waits for a later turn.
+struct Follow {
+    turns: std::iter::Peekable<std::vec::IntoIter<(Candidate, Vec<u8>)>>,
+    pad: usize,
+}
+
+impl<W: Write> Stops<W> for Follow {
+    fn select(
+        &mut self,
+        _recorder: &mut Recorder<W>,
+        runnable: &[Candidate],
+        chooser: &RefCell<Chooser>,
+    ) {
+        let mut chooser = chooser.borrow_mut();
+        // A runnable set follows its candidates' total order.
+        let offered = self
+            .turns
+            .peek()
+            .map(|(event, _)| runnable.binary_search(event));
+        if let Some(Ok(index)) = offered {
+            let (_, bytes) = self.turns.next().expect("the peeked turn");
+            chooser.refeed(&bytes, self.pad);
+            chooser.force(index);
+        } else {
+            chooser.refeed(&[], self.pad);
+            chooser.force(0);
+        }
+    }
+}
+
+/// A followed run of `admitted` along `kept`, as [`fed`] records a fed one.
+fn followed(admitted: Admitted<'_>, kept: Kept, pad: usize) -> (Vec<u8>, bool) {
+    let mut setup = kept.setup;
+    setup.resize(pad.max(setup.len()), 0);
+    let chooser = admitted.fed(setup);
+    let follow = Follow {
+        turns: kept.turns.into_iter().peekable(),
+        pad,
+    };
+    let mut sink = Vec::new();
+    let end = crate::sim::unwind::caught(|| run_stopping(admitted, &mut sink, chooser, follow).1);
+    let short =
+        matches!(end, Ok(End::Defect(defect)) if defect.choice() == Some(ChoiceError::Short));
+    (sink, short)
+}
+
 /// A run: its bundle, manifest, draws, decisions and the turns its
 /// terminal records. The search's best has passed its fresh-process check;
 /// a candidate awaits it.
@@ -385,6 +484,81 @@ impl Best {
 
     fn whole(&self) -> Vec<u8> {
         self.splice(0..0, &[])
+    }
+
+    /// The run's turns in order, each as its event and the index of the
+    /// draw that selected it: the first draw the bundle records behind the
+    /// turn or the clock move ahead of it. `None` for a bundle that records
+    /// a turn with no draw of its own, or other draws than the run's.
+    fn turns(&self) -> Option<Vec<(Candidate, usize)>> {
+        let (records, _) = self.bundle.as_chunks::<RECORD>();
+        let (mut out, mut at, mut from) = (Vec::new(), 0, 0);
+        for record in records {
+            match Tag::from_code(record[0]) {
+                Some(Tag::Choice) => {
+                    let choice = record[4..4 + RECORD_LEN]
+                        .try_into()
+                        .expect("a choice record");
+                    at += usize::from(opens(choice) != Opens::Nothing);
+                }
+                Some(Tag::Turn) => {
+                    if from == at {
+                        return None;
+                    }
+                    let event = record[4 + 8..4 + 24].try_into().expect("sixteen bytes");
+                    out.push((Candidate(event), from));
+                    from = at;
+                }
+                Some(Tag::Clock) => from = at,
+                _ => {}
+            }
+        }
+        (at == self.draws.len()).then_some(out)
+    }
+
+    /// The schedule that keeps the turns of `turns`, this run's, outside
+    /// `skip`: each kept turn takes the draws from behind its selection to
+    /// the next turn's selection, as zeros for a turn inside `still`, and
+    /// the selections themselves stay out, since a followed run forces
+    /// them.
+    fn keeping(
+        &self,
+        turns: &[(Candidate, usize)],
+        skip: &std::ops::Range<usize>,
+        still: &std::ops::Range<usize>,
+    ) -> Kept {
+        let bytes = |range: std::ops::Range<usize>| -> Vec<u8> {
+            let draws = self.draws[range].iter();
+            draws.flat_map(|draw| &draw.bytes).copied().collect()
+        };
+        let end = self.draws.len();
+        let kept = turns.iter().enumerate();
+        let kept = kept.filter(|(index, _)| !skip.contains(index));
+        let kept = kept.map(|(index, &(event, selected))| {
+            let next = turns.get(index + 1).map_or(end, |&(_, at)| at);
+            let mut bytes = bytes(selected + 1..next);
+            if still.contains(&index) {
+                bytes.fill(0);
+            }
+            (event, bytes)
+        });
+        Kept {
+            turns: kept.collect(),
+            setup: bytes(0..turns.first().map_or(end, |&(_, at)| at)),
+        }
+    }
+
+    /// The turns of `turns`, this run's, that took a draw with a nonzero
+    /// byte behind their selection, by index.
+    fn unstill(&self, turns: &[(Candidate, usize)]) -> Vec<usize> {
+        let taken = |index: usize| {
+            let next = turns.get(index + 1).map_or(self.draws.len(), |&(_, at)| at);
+            &self.draws[turns[index].1 + 1..next]
+        };
+        let nonzero = |draw: &Draw| draw.bytes.iter().any(|&byte| byte != 0);
+        let all = 0..turns.len();
+        all.filter(|&index| taken(index).iter().any(nonzero))
+            .collect()
     }
 
     /// The draws before the zero tail: the index after the last draw that
@@ -425,6 +599,11 @@ struct Search<'a, 'v, 'r> {
     best: Best,
     verify: &'a mut Verify<'v>,
     run: &'a mut Run<'r>,
+    /// The followed run of the turn edits; a search with none holds neither.
+    followed: Option<&'a mut FollowedRun<'r>>,
+    /// Whether a followed run of every turn of the best run recorded that
+    /// run again, once the first sweep's turn edits asked.
+    follows: Option<bool>,
 }
 
 impl Search<'_, '_, '_> {
@@ -453,6 +632,19 @@ impl Search<'_, '_, '_> {
         if manifest == self.best.manifest && input == self.padded(self.best.whole()) {
             return Ok(false);
         }
+        self.candidate(change, manifest, |search, admitted| {
+            (search.run)(admitted, input)
+        })
+    }
+
+    /// [`attempt`](Self::attempt) for the candidate `run` records under
+    /// `manifest`.
+    fn candidate(
+        &mut self,
+        change: Change,
+        manifest: Manifest,
+        run: impl FnOnce(&mut Self, Admitted<'_>) -> (Vec<u8>, bool),
+    ) -> Result<bool, Stop> {
         if self.spent.candidates >= self.budget.candidates || self.spent.runs >= self.budget.runs {
             return Err(Stop::Bounded);
         }
@@ -461,7 +653,7 @@ impl Search<'_, '_, '_> {
             Err(_) => Err(Verdict::Refused),
             Ok(admitted) => {
                 self.spent.runs += 1;
-                let (bytes, short) = (self.run)(admitted, input);
+                let (bytes, short) = run(self, admitted);
                 self.judged(bytes, short, manifest.clone())
             }
         };
@@ -537,7 +729,8 @@ impl Search<'_, '_, '_> {
     /// One pass, saying whether it kept a candidate: zero a suffix by
     /// bisection over the draws before the zero tail, so every probe changes
     /// the input, delete the draws before the zero tail one at a time from
-    /// the first, then lower each index or bounded-value draw. An edit
+    /// the first, then lower each index or bounded-value draw, then the
+    /// two turn edits where the search holds a followed run. An edit
     /// inside the zero tail leaves the padded input as it is.
     fn sweep(&mut self) -> Result<bool, Stop> {
         let (manifest, mut kept) = (self.best.manifest.clone(), false);
@@ -567,6 +760,131 @@ impl Search<'_, '_, '_> {
                 let input = self.best.splice(at..at + 1, &vec![0; draw.bytes.len()]);
                 kept |= self.attempt(Change::Lower(at), input, manifest.clone())?;
             }
+        }
+        kept |= self.still()?;
+        kept |= self.skip()?;
+        Ok(kept)
+    }
+
+    /// Whether a followed run of every turn of the best run records that
+    /// run again, asked once, of the run the first sweep's other edits
+    /// left: where it does not, a turn's first draw is not its selection
+    /// and the turn edits name no run.
+    fn follows(&mut self) -> Result<bool, Stop> {
+        if let Some(follows) = self.follows {
+            return Ok(follows);
+        }
+        let Some(turns) = self.best.turns() else {
+            self.follows = Some(false);
+            return Ok(false);
+        };
+        if self.spent.runs >= self.budget.runs {
+            return Err(Stop::Bounded);
+        }
+        self.spent.runs += 1;
+        let kept = self.best.keeping(&turns, &(0..0), &(0..0));
+        let (pad, manifest) = (self.pad, self.best.manifest.clone());
+        let again = admit(&manifest).ok().map(|admitted| {
+            let run = self
+                .followed
+                .as_mut()
+                .expect("a search with the turn edits");
+            run(admitted, kept, pad)
+        });
+        let same = again.is_some_and(|(again, short)| {
+            !short && first_difference(&self.best.bundle, &again).is_none()
+        });
+        self.follows = Some(same);
+        Ok(same)
+    }
+
+    /// Tries the followed run of the best run's turns without those in
+    /// `skip` and with zeros for the draws of those in `still`, as `change`.
+    fn follow(
+        &mut self,
+        change: Change,
+        turns: &[(Candidate, usize)],
+        skip: &std::ops::Range<usize>,
+        still: &std::ops::Range<usize>,
+    ) -> Result<bool, Stop> {
+        let schedule = self.best.keeping(turns, skip, still);
+        let (pad, manifest) = (self.pad, self.best.manifest.clone());
+        self.candidate(change, manifest, |search, admitted| {
+            let run = search
+                .followed
+                .as_mut()
+                .expect("a search with the turn edits");
+            run(admitted, schedule, pad)
+        })
+    }
+
+    /// The first turn edit, saying whether it kept a candidate: zeros for
+    /// the draws of blocks of the best run's turns. The blocks are runs of
+    /// the turns that took a nonzero draw, of one size a round, tried from
+    /// the run's last such turn back to its first; the size halves from
+    /// every such turn at once down to single turns. Behind a keep the
+    /// round goes on over the kept run's turns, ahead of the block it kept.
+    fn still(&mut self) -> Result<bool, Stop> {
+        if self.followed.is_none() || !self.follows()? {
+            return Ok(false);
+        }
+        let Some(mut turns) = self.best.turns() else {
+            return Ok(false);
+        };
+        let mut unstill = self.best.unstill(&turns);
+        let (mut kept, mut size) = (false, unstill.len());
+        while size > 0 {
+            let mut end = unstill.len();
+            while end > 0 {
+                let from = end.saturating_sub(size);
+                let still = unstill[from]..unstill[end - 1] + 1;
+                let change = Change::Still(still.start, still.end);
+                end = from;
+                if self.follow(change, &turns, &(0..0), &still)? {
+                    let Some(next) = self.best.turns() else {
+                        return Ok(true);
+                    };
+                    (kept, turns) = (true, next);
+                    unstill = self.best.unstill(&turns);
+                    end = end.min(unstill.len());
+                }
+            }
+            size /= 2;
+        }
+        Ok(kept)
+    }
+
+    /// The second turn edit, saying whether it kept a candidate: the
+    /// followed run without a block of the best run's turns. The blocks
+    /// hold one size a round and are tried from the run's last turn back to
+    /// its first, since the turns behind a failure are the ones a run needs
+    /// least; the size halves from the whole run, whose followed run takes
+    /// each turn's first candidate, down to single turns. Behind a keep the
+    /// round goes on over the kept run's turns, ahead of the block it left
+    /// out.
+    fn skip(&mut self) -> Result<bool, Stop> {
+        if self.followed.is_none() || !self.follows()? {
+            return Ok(false);
+        }
+        let Some(mut turns) = self.best.turns() else {
+            return Ok(false);
+        };
+        let (mut kept, mut size) = (false, turns.len());
+        while size > 0 {
+            let mut end = turns.len();
+            while end > 0 {
+                let skip = end.saturating_sub(size)..end;
+                let change = Change::Skip(skip.start, skip.end);
+                end = skip.start;
+                if self.follow(change, &turns, &skip, &(0..0))? {
+                    let Some(next) = self.best.turns() else {
+                        return Ok(true);
+                    };
+                    (kept, turns) = (true, next);
+                    end = end.min(turns.len());
+                }
+            }
+            size /= 2;
         }
         Ok(kept)
     }
@@ -605,15 +923,27 @@ pub(crate) fn reduce(
     verify: &mut Verify<'_>,
     budget: Budget,
 ) -> Result<Reduced, Refused> {
-    reduce_with(original, verify, &mut fed, budget)
+    reduce_by(original, verify, &mut fed, Some(&mut followed), budget)
 }
 
-/// [`reduce`] with every run, the conversion check's included, made by
-/// `run`.
+/// [`reduce`] without the turn edits and with every run, the conversion
+/// check's included, made by `run`.
 pub(super) fn reduce_with(
     original: &[u8],
     verify: &mut Verify<'_>,
     run: &mut Run<'_>,
+    budget: Budget,
+) -> Result<Reduced, Refused> {
+    reduce_by(original, verify, run, None, budget)
+}
+
+/// [`reduce`] with every fed run made by `run` and every followed run by
+/// `followed`; with no `followed` the sweep holds no turn edits.
+fn reduce_by<'r>(
+    original: &[u8],
+    verify: &mut Verify<'_>,
+    run: &mut Run<'r>,
+    followed: Option<&mut FollowedRun<'r>>,
     budget: Budget,
 ) -> Result<Reduced, Refused> {
     let (loaded, manifest) = recorded(original)?;
@@ -658,6 +988,8 @@ pub(super) fn reduce_with(
         best,
         verify,
         run,
+        followed,
+        follows: None,
     };
     let stop = if search.spent.runs >= budget.runs {
         Stop::Bounded

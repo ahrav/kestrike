@@ -17,8 +17,8 @@ use super::super::replay::FailureIdentity;
 use super::super::replay::{Identity, Refused, Replayed, Stop, first_difference, replay, violated};
 use super::super::suffix::walked;
 use super::{
-    Attempt, Budget, Change, Enabling, HISTORICAL, PAD, Reduced, Verdict, fed, lost_middle, reduce,
-    reduce_with,
+    Attempt, Best, Budget, Change, Enabling, HISTORICAL, PAD, Reduced, Verdict, fed, followed,
+    lost_middle, reduce, reduce_with,
 };
 use crate::net::observe::Failure;
 use crate::oracle::Obligation;
@@ -1133,6 +1133,9 @@ fn a_pass_that_keeps_any_edit_is_not_converged() {
                 }
             }),
             Change::Turns(_) => joined(&|_, bytes| bytes.to_vec()),
+            Change::Still(..) | Change::Skip(..) => {
+                unreachable!("a reduction with a stubbed run holds no turn edit")
+            }
         };
         assert_eq!(*input, expected, "{attempt}");
     }
@@ -1289,6 +1292,123 @@ fn each_attempt_renders_its_change_and_verdict() {
         line(Change::Lower(1), Verdict::Unbudgeted),
         "rejected, no run is left for its fresh-process check: lower draw 1 to zero"
     );
+    assert_eq!(
+        line(Change::Still(3, 7), Verdict::Kept),
+        "kept zero the draws of the turns from 3 to 7"
+    );
+    assert_eq!(
+        line(Change::Skip(0, 5), Verdict::NotSmaller),
+        "rejected, it is no smaller: skip the turns from 0 to 5"
+    );
+}
+
+/// `bytes`' run as a reduction holds its best.
+fn best_of(bytes: &[u8]) -> Best {
+    let ran = loaded(bytes);
+    let manifest = super::super::replay::manifest_of(&ran).unwrap();
+    Best::of(bytes.to_vec(), &ran, manifest).unwrap()
+}
+
+/// A followed run of every turn of a run records that run again, record
+/// for record: the control, whose draws behind the setup are selections
+/// alone, and runs whose actions and clock moves draw link faults, so a
+/// turn's own draws reach the action that took them. The turns are as many
+/// as the run's terminal counts.
+#[test]
+fn a_followed_run_of_every_turn_records_its_run_again() {
+    let mut drew = 0;
+    for original in [
+        CONTROL,
+        ("acked", 1),
+        ("planted", 2),
+        ("faulted-corrupted", 1),
+    ] {
+        let bytes = recorded(original);
+        let best = best_of(&bytes);
+        let turns = best.turns().unwrap();
+        assert_eq!(
+            turns.len() as u64,
+            loaded(&bytes).work.turns,
+            "{original:?}"
+        );
+        drew += best.unstill(&turns).len();
+        let every = best.keeping(&turns, &(0..0), &(0..0));
+        let (again, short) = followed(admit(&best.manifest).unwrap(), every, PAD);
+        assert!(!short, "{original:?}");
+        assert_eq!(first_difference(&bytes, &again), None, "{original:?}");
+        assert_eq!(loaded(&again).digest, loaded(&bytes).digest, "{original:?}");
+    }
+    assert!(drew > 0, "no run's turn took a nonzero draw");
+}
+
+/// A followed run without a block of turns keeps the run up to the block,
+/// then takes the kept events in their order and fills every other turn
+/// with its first candidate: each of its turns behind the block is the
+/// next kept event or a selection of zero, and the run is another one than
+/// the original. A follower that passed over an event the turn did not
+/// offer would select a later kept event by a forced index in its place.
+#[test]
+fn a_followed_run_takes_the_kept_events_in_order_and_the_first_candidate_elsewhere() {
+    let bytes = recorded(CONTROL);
+    let best = best_of(&bytes);
+    let turns = best.turns().unwrap();
+    let block = 10..20;
+    let kept = best.keeping(&turns, &block, &(0..0));
+    let events: Vec<_> = kept.turns.iter().map(|(event, _)| *event).collect();
+    assert_eq!(events.len(), turns.len() - block.len());
+    let (ran, short) = followed(admit(&best.manifest).unwrap(), kept, PAD);
+    assert!(!short);
+    assert!(first_difference(&bytes, &ran).is_some());
+    let after = best_of(&ran);
+    let went = after.turns().unwrap();
+    for (at, turn) in went[..block.start].iter().enumerate() {
+        assert_eq!(turn.0, turns[at].0, "turn {at}");
+    }
+    let mut next = block.start;
+    for (at, &(event, selected)) in went.iter().enumerate().skip(block.start) {
+        if events.get(next) == Some(&event) {
+            next += 1;
+        } else {
+            let selection = &after.draws[selected].bytes;
+            assert!(selection.iter().all(|&byte| byte == 0), "turn {at}");
+        }
+    }
+    assert!(
+        next > block.start,
+        "no kept event behind the block was taken"
+    );
+}
+
+/// The turn edits shorten a run the draw edits leave as long. At this root
+/// the reduction without them ends with every decision of the original,
+/// and with them it keeps a run of fewer decisions and turns that leaves a
+/// block of turns out, fails under the original's identity with its
+/// premise, replays strictly, and ends exhausted within the default
+/// budget.
+#[test]
+fn the_turn_edits_shorten_a_run_the_draw_edits_leave_as_long() {
+    let root = ("s3-d-19-mutated", 1);
+    let original = recorded(root);
+    let before = loaded(&original);
+    let draws_alone = reduce_with(&original, &mut reproduced, &mut fed, Budget::DEFAULT).unwrap();
+    assert_eq!(loaded(&draws_alone.bundle).decisions, before.decisions);
+    let reduced = reduce(&original, &mut reproduced, Budget::DEFAULT).unwrap();
+    let after = loaded(&reduced.bundle);
+    assert!(
+        after.decisions < before.decisions && after.work.turns < before.work.turns,
+        "{} -> {}",
+        before.decisions,
+        after.decisions
+    );
+    assert_eq!(violated(&after), violated(&before));
+    let (_, plan, _) = super::super::bundle::named(root.0, root.1).unwrap();
+    assert!(HISTORICAL[2].holds(&reduced.bundle, plan.script));
+    assert_eq!(replay(&reduced.bundle).unwrap().0, Replayed::Reproduced);
+    assert_eq!(reduced.stop, Stop::Exhausted);
+    assert!(reduced.attempts.iter().any(|attempt| matches!(
+        (attempt.change, attempt.verdict),
+        (Change::Skip(..), Verdict::Kept)
+    )));
 }
 
 /// The schedule form belongs to the worker: the library's test binary has

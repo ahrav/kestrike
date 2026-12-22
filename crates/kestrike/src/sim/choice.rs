@@ -720,6 +720,24 @@ impl Chooser {
         self.forced = Some(index);
     }
 
+    /// Makes a fed chooser read its later values from `bytes` followed by
+    /// zeros up to `len` bytes in all, in place of what its input has left;
+    /// the decisions it recorded stay as they are. A chooser that reads no
+    /// input, one that draws from a root or replays a tape, is left as it
+    /// is.
+    pub(crate) fn refeed(&mut self, bytes: &[u8], len: usize) {
+        if let Mode::Record {
+            source: Source::Feed { input, at },
+            ..
+        } = &mut self.mode
+        {
+            input.clear();
+            input.extend_from_slice(bytes);
+            input.resize(len.max(bytes.len()), 0);
+            *at = 0;
+        }
+    }
+
     /// Decisions made so far, byte fills included.
     pub(crate) fn decisions(&self) -> u64 {
         self.decisions

@@ -402,6 +402,41 @@ fn a_fed_chooser_reads_its_input_in_decision_order() {
     assert_eq!(short.index(WORKLOAD, 0, &set), Ok(1));
 }
 
+/// A refed chooser reads its later values from the new bytes and then from
+/// zeros up to the length given, drops what its first input had left, and
+/// keeps the decisions it recorded; past that length a decision is short.
+/// A chooser that draws from a root is left as it is.
+#[test]
+fn a_refed_chooser_reads_the_new_bytes_then_zeros_to_the_length_given() {
+    let set = candidates(5);
+    let mut chooser = first_incarnations(Chooser::fed(&TOPOLOGY, vec![3, 9, 9, 9]));
+    assert_eq!(chooser.index(WORKLOAD, 0, &set), Ok(3));
+    chooser.refeed(&[4, 0x21], 4);
+    assert_eq!(chooser.index(WORKLOAD, 0, &set), Ok(4));
+    assert_eq!(chooser.bounded(DISK, 0, 256), Ok(0x21));
+    let mut fill = [7; 2];
+    chooser.bytes(SUPPLIER, 0, &mut fill).expect("a fill");
+    assert_eq!(fill, [0; 2]);
+    assert_eq!(chooser.bounded(DISK, 0, 2), Err(ChoiceError::Short));
+    chooser.refeed(&[1, 1, 1], 2);
+    let mut whole = [0; 3];
+    chooser.bytes(SUPPLIER, 0, &mut whole).expect("a fill");
+    assert_eq!(whole, [1; 3]);
+    assert_eq!(chooser.decisions(), 5);
+    let mut replayer = replaying(chooser.finish().expect("a tape"));
+    assert_eq!(replayer.index(WORKLOAD, 0, &set), Ok(3));
+    assert_eq!(replayer.index(WORKLOAD, 0, &set), Ok(4));
+    assert_eq!(replayer.bounded(DISK, 0, 256), Ok(0x21));
+    let rooted = |refed: bool| {
+        let mut chooser = first_incarnations(Chooser::record(11, &TOPOLOGY));
+        if refed {
+            chooser.refeed(&[0; 8], 8);
+        }
+        chooser.bounded(DISK, 0, 1 << 40)
+    };
+    assert_eq!(rooted(true), rooted(false));
+}
+
 /// The decisions of `chooser`, whose every actor is launched: an index
 /// among one candidate, values below `bounds` in order, a forced index
 /// among five, forced to 3 when `force` holds, and fills of 0, 30, 61 and
