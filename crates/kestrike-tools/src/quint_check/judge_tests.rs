@@ -2833,3 +2833,50 @@ fn a_format_character_is_no_text_of_a_state_and_no_part_of_the_stuttering_marker
         }
     }
 }
+
+#[test]
+fn a_report_line_behind_any_line_break_ends_the_text_of_a_label_only_state() {
+    let heading = "Error: The behavior up to this point is:\n";
+    for ahead in breaks() {
+        let under = |state: &str| {
+            let states = format!("{FIRST}State 2: <step>{state}{ahead}{heading}{COUNTS}");
+            traced(&stray(true), &states)
+        };
+        assert_eq!(under(""), empty(2), "{ahead:?}");
+        assert_eq!(under("\n/\\ x = 1"), length(2), "{ahead:?}");
+    }
+}
+
+#[test]
+fn a_header_in_another_form_below_the_stuttering_marker_is_refused() {
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let marker = "State 3: Stuttering\n";
+    let stuttering = format!("{FIRST}{second}{marker}");
+    assert_eq!(
+        traced(&stray(false), &format!("{stuttering}{COUNTS}")),
+        length(2)
+    );
+    for (header, refused) in [
+        (
+            " State 4: ",
+            "holds the state header ' State 4: ', not one of the form 'State <label>: '",
+        ),
+        (
+            "State 4 ",
+            "holds the state header 'State 4 ', not one of the form 'State <label>: '",
+        ),
+        (
+            "State bad: ",
+            "holds the state header 'State bad: ', whose label is no state number",
+        ),
+    ] {
+        let states = format!("{stuttering}{header}<step>\n/\\ x = 2\n{COUNTS}");
+        assert_eq!(
+            traced(&stray(false), &states),
+            Err(Refused::Mismatch(format!(
+                "stray: the violation's trace {refused}"
+            ))),
+            "{header}"
+        );
+    }
+}
