@@ -23,8 +23,8 @@
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
-//! - THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: no turn reads the port's counts for itself. A turn over a transport that has a port takes the note a call of the counters left and, where no read was made yet or [`PORT_READ_INTERVAL_US`] have passed since the last read began, asks a read; any other note is dropped, and no timer keeps it. The body's loop makes the loan's look at its port once a turn, directly behind the reclaim it makes behind the turn's publication, and a look that finds the port valid makes the read a turn asked, once, with neither the table's lock nor the report's held and with no answer of the turn waiting behind it. The read's six counts and its instant reach the handles in one write under the lock of the turn's report, ahead of the thread's wait, so a snapshot taken behind the turn that took the note holds them. The request driver, its counters and the transport's trait take no part: the read is the loan's second word, [`OnLoan`]'s, and its values are copied out through [`PortBoard`], which hands them to the shell.
-//! - A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds a recovery of the port begun, whether or not it left the link up, or the link other than up, writes all seven members of the port absent, in one write, over the numbers a read gave, and from then on no look reads the port, for the runtime's life. The look stands directly behind the service that runs a recovery, so it sees the recovery of its own turn, and no device call for a read is made while the link is not up.
+//! - THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: no turn reads the port's counts for itself. A turn over a transport that has a port takes the note a call of the counters left at its pickup, behind its starts and ahead of the driver's turn, and a turn that took one reads the clock there: where no read was made yet, or [`PORT_READ_INTERVAL_US`] lie between the instant of the last read and that reading, the turn asks a read, and the same reading dates it; any other note is dropped, and no timer keeps it. A note left behind a turn's pickup, during the driver's turn among them, waits for the next turn that reaches its own pickup, and a close of admission ahead of that pickup leaves it untaken. The body's loop makes the loan's look at its port once a turn, directly behind the reclaim it makes behind the turn's publication, and a look that finds the port valid makes the read a turn asked, once, with neither the table's lock nor the report's held and with no answer of the turn waiting behind it. The read's six counts and its instant reach the handles in one write under the lock of the turn's report, ahead of the thread's wait, so a snapshot taken behind that look's write holds them; a caller that a completion of the same turn woke can take its snapshot ahead of that write. The request driver, its counters and the transport's trait take no part: the read is the loan's second word, [`OnLoan`]'s, and its values are copied out through [`PortBoard`], which hands them to the shell.
+//! - A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds a recovery of the port begun, whether or not it left the link up, or the link other than up, writes all seven members of the port absent, in one write, over the numbers a read gave, and from then on no look reads the port, for the runtime's life. The look stands directly behind the service that runs a recovery, so it sees the recovery of its own turn, and no device call for a read is made while the link is not up. A snapshot taken behind that look's write reads the seven absent, and one a caller takes ahead of it, on a completion of the same turn, can still hold a read's numbers.
 
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
@@ -70,7 +70,7 @@ use crate::storage::{
 /// The longest the polling thread waits between two turns while it holds a request, in microseconds. No readiness signal tells the thread that the device holds a datagram, so a reply waits for the next turn: this period bounds that wait from the thread's side, beside the driver's own returned time, which is never later than the request's deadline.
 pub const OUTSTANDING_PERIOD_US: u64 = 100;
 
-/// The shortest time between the beginnings of two reads of the client port's counts, in microseconds: however often the counters are called, the polling thread reads the port at most once in this interval. One second is a working value; no field of the configuration sets it.
+/// The shortest time between the instants of two reads of the client port's counts, in microseconds, each instant the clock's reading where a turn took the note that asked its read: however often the counters are called, the polling thread reads the port at most once in this interval. One second is a working value; no field of the configuration sets it.
 pub const PORT_READ_INTERVAL_US: u64 = 1_000_000;
 
 /// A stage of a hosted start: the bring-up's own, and the three the runtime adds around them.
@@ -759,11 +759,11 @@ impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
 pub(crate) struct PortBoard<'s> {
     /// The shell, for the note a call of the counters leaves, for the runtime's clock and for the write of the port's seven members.
     shell: &'s Shell,
-    /// Whether a turn took a note that is due a read of the port, which no look has made yet.
-    asked: Cell<bool>,
+    /// The clock's reading where a turn took a note that is due a read of the port, which no look has made yet: the instant that dates that read.
+    asked: Cell<Option<u64>>,
     /// Whether a look found a recovery of the port begun or its link other than up; no read is made from then on.
     ended: Cell<bool>,
-    /// The instant the last read began: absent until a first read, and behind the end of the counts.
+    /// The instant of the last read, which is the clock's reading where a turn took that read's note: absent until a first read, and behind the end of the counts.
     read_us: Cell<Option<u64>>,
 }
 
@@ -772,36 +772,36 @@ impl<'s> PortBoard<'s> {
     fn new(shell: &'s Shell) -> Self {
         Self {
             shell,
-            asked: Cell::new(false),
+            asked: Cell::new(None),
             ended: Cell::new(false),
             read_us: Cell::new(None),
         }
     }
 
-    /// A turn's beginning at `now_us`. THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: the turn takes the note and asks a read where the board holds no read's instant or the interval has passed since the last read began; a note that asks none is dropped here.
-    fn begin(&self, now_us: u64) {
+    /// A turn's pickup of the note. THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: a turn that takes a note reads the clock behind taking it, so the reading is at or past every instant a caller read ahead of the call that left the note, and that one reading both judges the note and dates the read it asks: the turn asks a read where the board holds no read's instant or the interval lies between that instant and the reading, and a note that asks none is dropped here. A turn that finds no note reads no clock.
+    fn begin(&self) {
         if self.shell.take_note() {
+            let now_us = self.shell.lock.now_us();
             let due = (self.read_us.get())
                 .is_none_or(|read_us| now_us.saturating_sub(read_us) >= PORT_READ_INTERVAL_US);
-            self.asked.set(due);
+            self.asked.set(due.then_some(now_us));
         }
     }
 
-    /// The loan's look at its transport's port, directly behind the reclaim the body makes behind a turn: `valid` says whether the port's link is up and no recovery of it began, and `read` reads the port's counts. A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds the port not valid writes all seven absent, and no later look reads. A valid port is read where a turn asked, and the instant is the clock's ahead of the read's first device call.
+    /// The loan's look at its transport's port, directly behind the reclaim the body makes behind a turn: `valid` says whether the port's link is up and no recovery of it began, and `read` reads the port's counts. A RECOVERY ENDS THE PORT'S COUNTS: the first look that finds the port not valid writes all seven absent, and no later look reads. A valid port is read where a turn asked, and the instant is the clock's reading where that turn took the note, ahead of the read's first device call.
     #[inline]
     fn look(&self, valid: bool, read: impl FnOnce() -> PortCounts) {
-        if !self.ended.get() && (!valid || self.asked.get()) {
+        if !self.ended.get() && (!valid || self.asked.get().is_some()) {
             self.write(valid, read);
         }
     }
 
-    /// A look's write of the seven: the read of a valid port that a turn asked, dated ahead of its first device call, or the end of the counts of a port that is not valid. The port is read with no lock held, and the seven then go to the shell in one write under the lock of the turn's report. `look` tests two flags and calls this only for a look that writes: at most one in [`PORT_READ_INTERVAL_US`], and the one that ends the counts. It is marked cold and never inlined, which asks the compiler to keep the clock read, the port's read and the shell's write out of `look`'s body.
+    /// A look's write of the seven: the read of a valid port that a turn asked, dated by the reading that turn took with the note, or the end of the counts of a port that is not valid. The port is read with no lock held, and the seven then go to the shell in one write under the lock of the turn's report. `look` tests two words and calls this only for a look that writes: at most one in [`PORT_READ_INTERVAL_US`], and the one that ends the counts. It is marked cold and never inlined, which asks the compiler to keep the port's read and the shell's write out of `look`'s body.
     #[cold]
     #[inline(never)]
     fn write(&self, valid: bool, read: impl FnOnce() -> PortCounts) {
         let seen = if valid {
-            self.asked.set(false);
-            let read_us = Some(self.shell.lock.now_us());
+            let read_us = self.asked.take();
             let counts = read();
             PortRead { counts, read_us }
         } else {
@@ -1257,7 +1257,7 @@ impl Polling {
             + self.reports.capacity() * size_of::<Report>()
     }
 
-    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left where the lent transport has a port and so a `board`, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
+    /// One turn: takes the table's work under the lock, submits each started request to `driver` and passes each cancel on, takes the note a call of the counters left where the lent transport has a port and so a `board`, reading the clock there where it took one, turns the driver at the turn's time with the lock released, records the driver's counters as the turn left them, publishes under the lock what the turn decided, each admission, each terminal and each retirement under its start's key, and then adds the count of the reports the table refused. Returns the time the thread waits to at the latest, or `None` once admission is closed.
     ///
     /// THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: the returned time is the earlier of the driver's own returned time and this turn's time plus the thread's period, [`OUTSTANDING_PERIOD_US`] while the driver holds an operation and the idle period while it holds none. The driver's time alone is no bound: it sees no datagram behind a receive that returned none and no buffer the device returned.
     pub(crate) fn turn<'m, D: Datagrams<'m>>(
@@ -1359,7 +1359,7 @@ impl Polling {
             self.outstanding.extend(driven);
         }
         if let Some(board) = board {
-            board.begin(now_us);
+            board.begin();
         }
         let due_us = driver.turn(now_us);
         // A TURN VISITS THE REQUESTS IT DRIVES: the pass reads the record of each listed entry, in entry order, and moves down the list, in that order, each entry whose retirement it does not report. It reads the list and the records through slices of its own, whose places and lengths stand across the driver's calls, where a field's are read again at each.

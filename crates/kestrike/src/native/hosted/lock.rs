@@ -20,6 +20,12 @@ use loom::sync::{Condvar, Mutex, MutexGuard};
 use crate::net::driver::table::{Counters, Done, Lent, Started, Table, Taken, Ticket, Work};
 use crate::net::driver::{Refusal, Request, Submit, Terminal};
 
+#[cfg(all(test, not(loom)))]
+thread_local! {
+    /// A case's script of the runtime's clock on the case's own thread. While it holds a reading, [`Shared::now_us`] answers that reading there in the timer's place, so a caller's instant and the reading a turn takes with a note are the case's to set. The readings the lock's own sections take, a turn's time among them, stay the timer's.
+    pub(crate) static SCRIPTED_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(all(test, loom))]
 mod hosted_model;
 #[cfg(all(test, not(loom)))]
@@ -150,6 +156,10 @@ impl<T: Timer> Shared<T> {
 
     /// The time on the runtime's clock.
     pub(crate) fn now_us(&self) -> u64 {
+        #[cfg(all(test, not(loom)))]
+        if let Some(now_us) = SCRIPTED_US.get() {
+            return now_us;
+        }
         self.timer.now_us()
     }
 
