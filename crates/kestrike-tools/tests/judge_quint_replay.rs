@@ -5042,7 +5042,7 @@ fn at_declared_length(
         let Some(at) = fixture.cases.iter().position(|made| made.name == f.name) else {
             assert!(
                 floor || born().made(&f.name).is_some(),
-                "the fixture holds {}",
+                "the fixture holds no entry of {}, an admitted case with a trace",
                 f.name
             );
             continue;
@@ -5171,7 +5171,6 @@ fn a_case_outside_the_admitted_cases_moves_no_log_to_its_declared_length() {
 }
 
 #[test]
-#[should_panic(expected = "the fixture holds ")]
 fn an_admitted_case_with_a_trace_and_no_fixture_entry_is_refused() {
     let mut frozen = recorded();
     let admitted = &declared().admitted;
@@ -5179,7 +5178,12 @@ fn an_admitted_case_with_a_trace_and_no_fixture_entry_is_refused() {
     let twin = |(name, ..): &&(String, usize, usize)| !name.starts_with("reach-");
     let (name, _, _) = moved.iter().find(twin).expect("a twin's log moves");
     frozen.fixture.cases.retain(|made| made.name != *name);
-    at_declared_length(&frozen, admitted);
+    let moving = std::panic::AssertUnwindSafe(|| at_declared_length(&frozen, admitted));
+    let Err(refused) = std::panic::catch_unwind(moving) else {
+        panic!("a fixture without {name} moves to the declared lengths");
+    };
+    let sentence = format!("the fixture holds no entry of {name}, an admitted case with a trace");
+    assert_eq!(refused.downcast_ref::<String>(), Some(&sentence));
 }
 
 #[test]
