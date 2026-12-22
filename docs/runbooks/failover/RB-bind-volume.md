@@ -256,22 +256,35 @@ statements, and what does not:
   unprivileged user, against a scratch file of that user. Beside one process of that user that held the file
   by a descriptor it printed that descriptor's line and no other, alone and at the head of a pipeline; with
   no holder it printed no line. Those runs dropped the read's errors and printed no status. As it
-  stands here, with its errors kept and its status printed, it ran 3 times on one aarch64 host
+  stands here, with its errors kept and its status printed, it ran 6 times on aarch64 hosts
   (Linux 6.12, GNU findutils 4.8.0) as an unprivileged user, in a PID namespace of that user's
   session, against a scratch file of that user and on no host of the product: beside one process that held the file by a
   descriptor it printed that descriptor's line and `exit 0`, with no holder it printed `exit 0`
   alone, and for a file with no entry it printed an error that ends `No such file or directory`
-  and `exit 1`. It ran 0 times as root, 0 times on the lock file of a state directory and 0
+  and `exit 1`. With one more start behind the pattern, the `fd` directory of a PID that no
+  process held, it ran 3 times on one of those hosts: it printed an error of `find` that names
+  that start and ends `No such file or directory`, the holder's line where one stood, and
+  `exit 1`. No run caught a task or a descriptor that ended during a scan. With
+  `-ignore_readdir_race` ahead of its tests, in 2 runs there, `find` printed the same error and
+  `exit 1` for such a start, so the read keeps its form and the text says which error lines
+  leave it made. It ran 0 times as root, 0 times on the lock file of a state directory and 0
   times beside a process of another user. The listing ahead of it,
-  `ls /proc/[0-9]*/task > /dev/null; echo "exit $?"`, ran 2 times on that host as an
-  unprivileged user and printed `exit 0` alone, and 2 times in its form over a scratch tree of
+  `ls /proc/[0-9]*/task > /dev/null; echo "exit $?"`, ran 4 times on those hosts as an
+  unprivileged user and printed `exit 0` alone, 2 times with one more path, the task directory
+  of a PID that no process held, where it printed an error that ends
+  `No such file or directory` and `exit 2`, and 2 times in its form over a scratch tree of
   two process directories: with the task directory of one made unlistable, the pattern expanded
   to the other's descriptor directory alone, with no word, and the listing printed an error
   that ends `Permission denied` and `exit 2`; with both listable it printed `exit 0` alone. It
   ran 0 times as root.
 - The read of the lock's holder (step 3's Deviation): its three commands ran on that host as an unprivileged
   user, against a scratch file on XFS. Beside one process that held the file's lock it printed that
-  process's line, with the device's two numbers and the inode; with no holder it printed no line. It ran 0
+  process's line, with the device's two numbers and the inode; with no holder it printed no line. They
+  ran 5 times more on one aarch64 host (Linux 6.12), as an unprivileged user, against a scratch file
+  on XFS: with no holder they printed no line, beside one holder its line, which begins with a
+  number, a colon and `FLOCK`, and beside that holder and a second process that waited for the lock
+  the holder's line and a second line with `->` between the number and `FLOCK`, which bore the
+  waiter's PID. It ran 0 times beside a lock of another kind, 0
   times on the lock file of a state directory, 0 times beside a lock of a file with the same inode number
   on another file system, and 0 times on a file system that lists its locks under another device number.
 - The reads of a client (Entry conditions; step 3's Deviation and Rollback): they ran 0 times on a
@@ -840,13 +853,24 @@ What the read does not see:
   directory is another directory, that directory's lock as well. Read its holder by the lock file's device and inode,
   as `/proc/locks` lists a lock: first `lock={bind_state_dir}/bind.lock; dev=$(stat -c %d "$lock")`, then
   `key=$(printf '%02x:%02x' $(( (dev >> 8 & 0xfff) | (dev >> 32 & ~0xfff) )) $(( (dev & 0xff) | (dev >> 12 & ~0xff) )))`
-  and `grep " $key:$(stat -c %i "$lock") " /proc/locks`. The read prints a line
-  `FLOCK  ADVISORY  WRITE <pid> <major>:<minor>:<inode> 0 EOF` for each lock on that file: the two
+  and `grep " $key:$(stat -c %i "$lock") " /proc/locks`. The read prints each line of `/proc/locks`
+  that holds that device and inode: the two
   hexadecimal numbers are the major and minor numbers of the file's device, which the arithmetic takes
   out of the device number `stat` prints, so the lock of a file with the same inode number on another
-  file system does not match. `<pid>` is the
+  file system does not match. A lock that a bind, a release or a client holds prints as
+  `<n>: FLOCK  ADVISORY  WRITE <pid> <major>:<minor>:<inode> 0 EOF`, with `FLOCK` as the first word
+  behind the line's number. Keep the lines of that form alone. A line with `->` in that place is a
+  request that waits for the lock: its `<pid>` is the waiter's and names no holder. A line of another
+  kind there, as `POSIX` or `OFDLCK`, is another lock on the file and not the one the tool takes.
+  Where the read prints one line of that form, `<pid>` is the
   process that took the lock, and an open file it passed to another process keeps the lock after it has
-  ended. Read the process the listing names: `ps -ww -o pid,user,lstart,args -p <pid>` shows a bind or
+  ended. Where it prints more than one line of that form, or a line that fits none of these, the
+  holder is unknown: read no process for it, stop no process, and escalate to `{escalation_owner}`
+  with the output. Read the process the listing names, its program first:
+  `ps -o pid,user,lstart,comm -p <pid>` and `readlink /proc/<pid>/exe` print its PID, its user, its
+  start time and its program's name and path, and no argument. Read it with its arguments only
+  where that program is `kestrike-bind`, `kestrike-client` or `kestrike-soak`:
+  `ps -ww -o pid,user,lstart,args -p <pid>` then shows a bind or
   a release as `kestrike-bind`, and a client as `kestrike-client` with `serve` or `start-fail` and its
   two options, `--state` for its state directory and `--mappings` for its mappings file. The options
   print as the command wrote them and establish no directory: a path of another spelling, a relative
@@ -929,7 +953,7 @@ What the read does not see:
   file while the holder keeps the old one. Escalate to `{escalation_owner}` with the line and the output of
   `ls -ln {bind_state_dir}/bind.lock` and, of the process, what this Deviation lets an escalation
   carry. Where the read prints no
-  line, it settles nothing: the refused lock can be a device's, which the tool takes under
+  line of a held `FLOCK`, it settles nothing: the refused lock can be a device's, which the tool takes under
   `/run/kestrike-bind` behind this one, the file system can list its locks under another device number
   than `stat` reads, or the holder let go between the refusal and the read. Stop no process on it, and
   escalate to `{escalation_owner}` with the output.
@@ -968,18 +992,32 @@ What the read does not see:
   `set -- /proc/[0-9]*/task/[0-9]*/fd; find -L "$@" -maxdepth 1 -samefile {bind_state_dir}/bind.lock; echo "exit $?"`:
   it prints one line `/proc/<pid>/task/<tid>/fd/<n>` for each descriptor that a task holds on the lock file,
   and behind them the line `exit 0` where the scan read each table it listed with no error. A read
-  that prints `exit 0` alone shows no descriptor in the tables it read at its instant and
-  clears no client. A line of an error, another status or no `exit` line leaves the read unmade:
+  that prints `exit 0` alone shows no descriptor in the tables it read, each as it stood when the
+  scan reached it, and clears no client. A task or a descriptor that ends during the scan prints
+  an error line of `find` that names a path under `/proc/<pid>/task/<tid>/fd` and ends
+  `No such file or directory`, and the status is then 1. Where each error line is of that form
+  and the last line is `exit 1`, the read is made as well: what ended holds no descriptor, and
+  the lines the read printed beside those errors count. A line of another error, as one that
+  names the lock file or ends `Permission denied`, another status than 0 or 1, or no `exit`
+  line leaves the read unmade:
   run it once more, and where it ends so again, escalate to `{escalation_owner}` with the output.
   The printed status is the scan's own, and the scan covers the task directories that the shell
   could list: one that the shell cannot list drops out of the pattern with no word. So make the
   read behind `ls /proc/[0-9]*/task > /dev/null; echo "exit $?"`, which lists each process's
-  task directory and prints an error for one it cannot list. An error line or another status
-  than 0 there makes the read of the descriptors one that cannot be made, and the direction for
+  task directory and prints an error for one it cannot list. That listing shows that each task
+  directory could be listed and nothing more: a task whose own directory the shell cannot enter,
+  as under a security policy of the host, drops out of the scan's pattern with no word while
+  both commands exit 0. An error line there that names a `/proc/<pid>/task` and ends
+  `No such file or directory` is the line of a process that ended between the pattern's
+  expansion and the listing, and where each error line is of that form the listing stands, with
+  its `exit 2`. Any other error line, and another status than 0 with no error line, makes
+  the read of the descriptors one that cannot be made, and the direction for
   an unmade read applies.
   The `set` expands the pattern ahead of the read's start, so the read's own
-  `find`, which holds the file while it runs, is not among the tasks it reads. For a line, read the process
-  with `ps -ww -o pid,user,lstart,args -p <pid>` and its program with `readlink /proc/<pid>/exe`.
+  `find`, which holds the file while it runs, is not among the tasks it reads. For a line, read the
+  process's program first, with `ps -o pid,user,lstart,comm -p <pid>` and `readlink /proc/<pid>/exe`,
+  and read it with its arguments, by `ps -ww -o pid,user,lstart,args -p <pid>`, only where that
+  program is `kestrike-bind`, `kestrike-client` or `kestrike-soak`.
   This read stops no holder, whatever program it runs. Keep each line it prints, other than the
   line of a `kestrike-bind`, with what this Deviation lets an escalation carry of the process,
   and escalate to
@@ -989,9 +1027,12 @@ What the read does not see:
   memory that its device still reaches. For the line of a `kestrike-bind`, wait for its return
   within `{bind_wait}` and run the read again; where it has not returned, escalate to
   `{escalation_owner}` with the line.
-  The read sees the descriptor tables of the tasks that stand at its instant, as step 2's read does: a
-  descriptor in flight between two processes, a task the host is still starting and a ring's registered
-  file it does not see.
+  The read visits the descriptor tables of the tasks one after another, each as it stands when the
+  scan reaches it, and not all at one instant: a descriptor that moves from a table the scan has yet
+  to read into one it has read is not seen. As step 2's read, it does not see a
+  descriptor in flight between two processes, a task the host is still starting or started behind
+  the pattern's expansion, the child of a task that ended during the scan among them, and a ring's
+  registered file.
   `kestrike-bind: Lock(Custom { kind: PermissionDenied, error: ... })` with one of five texts, each ahead of
   the checks of the devices and of every driver write, and each with no lock held behind it. The first is
   `the directory of user <m> holds no lock file bind.lock, and user <n> makes none there`:
