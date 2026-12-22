@@ -197,7 +197,7 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
         host: standby,
         instance: instance_of(standby),
     }];
-    let held = client(store)
+    let held = crate::storage::store_tests::client(store)
         .read::<VolumeRecord>(Key::Volume(record.active))
         .unwrap()
         .into_value();
