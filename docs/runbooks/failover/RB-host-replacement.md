@@ -298,8 +298,10 @@ For the shard of each role, the named host:
    host's last accepted report, the planner reserves the shard's census entry for this host on no tick,
    whether or not the host is the shard's incumbent. A census entry at the shard record's target that already
    names the host takes no step while that report stands (`Zone::enroll`): the plan holds no attach record,
-   attach request or designation of the host, the shard row reads `Enrolling` with `NoEligibleHost`, and on a
-   full volume the capacity end waits (`Zone::crowded`). Count the host for the shard from its first accepted
+   attach request or designation of the host, and the shard row reads `Enrolling`, with `NoEligibleHost` where
+   no earlier blocker of the plan stands. Where the volume record closes the host's attach the row reads
+   `Closed` with `AttachClosed`, and on a full volume the capacity end for the host's new attach waits
+   (`Zone::crowded`). Count the host for the shard from its first accepted
    report that holds no such entry: the entry of an owner process that withdrew or closed reads `withdrawn` or
    `closed`, and the entry of a host in its standby wait reads no serving state (`standing` in
    `host/recover.rs`);
