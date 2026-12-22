@@ -52,8 +52,8 @@ record and exits 0, 1 for a warning, or 2 for a critical condition.
 publish stores each new head of main once, until SIGTERM or SIGINT.
 report prints the host set's totals, one row per host under hosts and one
 count per host state under host_counts, and exits 0, 1 for a flag, 2 for
-a silent or unhealthy host or a root flagged alarm, no_pass, unreached or
-no_window, or 3 when the bucket cannot be read. A host is missing (1) when its record cannot be
+a silent or unhealthy host or a root flagged alarm, no_pass, unreached,
+no_window or blocker, or 3 when the bucket cannot be read. A host is missing (1) when its record cannot be
 read or parsed or contradicts its key, or when it uploads snapshots with
 no record; silent (2) when its record has a stint length of 1 to
 4294967295 seconds and is older than two of them; stopped, with no flag,

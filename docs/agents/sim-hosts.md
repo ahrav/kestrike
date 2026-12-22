@@ -971,6 +971,16 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     lines it lists, at most eight.
   - `held` for a row of `findings.json` that carries a `held` other than
     `null`. A `held` that is not text prints `unknown`.
+  - `blocker` for a root whose `findings.json` lists at least one id
+    under `release_blockers`, with those ids as its `detail`.
+    `campaign findings` lists there each finding that blocks a release
+    and each held row, so a held row raises `held` and `blocker`. An
+    entry that is no text prints `unknown` and raises `missing` beside
+    the flag.
+  - `unresolved` for a root whose `findings.json` holds at least one row
+    with `resolved` false, with those rows' ids as its `detail`. A root
+    that no `confirm` has read stores no finding and no release blocker
+    and raises neither flag.
   - `missing` for an absent or mistyped value, which adds to no sum and
     prints `unknown` in the field the document shows for it, where a
     `stint_seconds` outside the assignment's 1 to 4294967295, an array
@@ -999,6 +1009,8 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     a whole number, one flag each with the number of keys under `keys` and
     the lowest under `first`; for a `findings.json` without an array of at
     most 65,536 findings, which lists none of its rows; for a
+    `findings.json` without an array of at most 65,536 release blockers,
+    a listing the runner's deletion rule reads as unresolved; for a
     `findings.json` row that is not an object, which the list omits; for a
     row without a text `id`, `resolved`, `dispositions` or a latest
     decision; and, with a `root` of `null`, for a build sum past 2^64 - 1.
@@ -1059,7 +1071,7 @@ objects. Deleting the prefix with credentials that allow it shortens later
 reports and takes that root out of its build's totals.
 
 `report` exits 2 when any host is `silent` or `unhealthy` or any root is
-flagged `alarm`, `no_pass`, `unreached` or `no_window`, 1 when any other
+flagged `alarm`, `no_pass`, `unreached`, `no_window` or `blocker`, 1 when any other
 flag is set, 3
 when a bucket listing fails or passes its bound, or a download, a length
 read, the creation of the scratch directory or the signal handlers fail,
@@ -1269,7 +1281,7 @@ name the alarm.
 `host_counts`, `builds` (each build's totals from the document, without
 its `failures`, `findings` and `unkeyed` lists), `failure_identities` (the
 count of known identities) and `flags` (the document's flag count by
-kind). Every UTC day with a successful cycle has one summary; a restart
+kind, `blocker` and `unresolved` among the kinds). Every UTC day with a successful cycle has one summary; a restart
 on that day finds it present and creates no second one. One watch runs,
 so a stopped watch stops the summaries, and a missing summary shows it.
 

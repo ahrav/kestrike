@@ -1363,7 +1363,11 @@ fn findings_print_their_latest_decision_and_flag_held_or_partial_rows() {
         None,
         NOW,
     );
-    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(
+        report["flags"],
+        json!([{"root": a, "flag": "unresolved", "detail": ["f2"]}])
+    );
     let findings = &report["builds"][&one]["findings"];
     assert_eq!(findings[0]["disposition"], "resolved");
     assert_eq!(findings[1]["disposition"], Value::Null);
@@ -1423,6 +1427,122 @@ fn findings_print_their_latest_decision_and_flag_held_or_partial_rows() {
         report["flags"][0]["detail"],
         object("findings.json", "holds no array of at most 65536 findings")
     );
+}
+
+#[test]
+fn a_release_blocker_and_an_unresolved_row_flag_their_root() {
+    let one = build('1');
+    let a = name('a', "a");
+    let fold_listing = |listing: Value, only: Option<&str>| {
+        let root = root_with(status('a', "a", &one, 10, 9), "", listing);
+        fold([&root], only, NOW)
+    };
+    let listing = json!({"findings": [
+        {"id": "f1", "resolved": false, "dispositions": []},
+        {"id": "f2", "resolved": true, "dispositions": [{"decision": "resolved"}]},
+        {"id": "f3", "resolved": false, "dispositions": [{"decision": "product"}]},
+    ], "release_blockers": ["f1", "corpus"]});
+    let (code, report) = fold_listing(listing.clone(), None);
+    assert_eq!(code, 2, "a release blocker is critical: {report:#}");
+    assert_eq!(
+        report["flags"],
+        json!([
+            {"root": a, "flag": "blocker", "detail": ["f1", "corpus"]},
+            {"root": a, "flag": "unresolved", "detail": ["f1", "f3"]},
+        ])
+    );
+    let (code, report) = fold_listing(listing, Some(&build('2')));
+    assert_eq!(
+        flags(&report),
+        [(Value::Null, "missing".to_owned())],
+        "a root of another build raises neither flag"
+    );
+    assert_eq!(code, 1);
+    let held = json!({"findings": [
+        {"id": "f4", "held": "the record does not parse", "held_code": "corrupt",
+         "blocker": true},
+    ], "release_blockers": ["f4"]});
+    let (code, report) = fold_listing(held, None);
+    assert_eq!(code, 2, "a held row among the release blockers: {report:#}");
+    assert_eq!(flags(&report), [on(&a, "blocker"), on(&a, "held")]);
+    let never_confirmed: Value =
+        serde_json::from_str(crate::snapshot::NO_FINDINGS).expect("the stored listing");
+    let (code, report) = fold_listing(never_confirmed, None);
+    assert_eq!((code, &report["flags"]), (0, &json!([])));
+}
+
+#[test]
+fn a_listing_without_an_array_of_text_release_blockers_is_flagged_missing() {
+    let one = build('1');
+    let a = name('a', "a");
+    let reason = "holds no array of at most 65536 release blockers";
+    for listing in [
+        json!({"findings": []}),
+        json!({"findings": [], "release_blockers": null}),
+        json!({"findings": [], "release_blockers": {"f1": true}}),
+        json!({"findings": [], "release_blockers": vec!["f"; ELEMENTS + 1]}),
+    ] {
+        let root = root_with(status('a', "a", &one, 10, 9), "", listing);
+        let (code, report) = fold([&root], None, NOW);
+        assert_eq!(code, 1, "{report:#}");
+        assert_eq!(
+            report["flags"],
+            json!([{"root": a, "flag": "missing", "detail": object("findings.json", reason)}])
+        );
+    }
+    let neither = root_with(status('a', "a", &one, 10, 9), "", json!({"error": "x"}));
+    let (_, report) = fold([&neither], None, NOW);
+    assert_eq!(
+        flags(&report),
+        [on(&a, "missing"), on(&a, "missing")],
+        "each absent array has its own reason"
+    );
+    let mistyped = json!({"findings": [], "release_blockers": [7, "f1"]});
+    let root = root_with(status('a', "a", &one, 10, 9), "", mistyped);
+    let (code, report) = fold([&root], None, NOW);
+    assert_eq!(code, 2, "an entry that is no text still blocks: {report:#}");
+    assert_eq!(
+        report["flags"],
+        json!([
+            {"root": a, "flag": "blocker", "detail": ["unknown", "f1"]},
+            {"root": a, "flag": "missing",
+             "detail": object("findings.json", "a release blocker without a text id")},
+        ])
+    );
+}
+
+#[test]
+fn a_listing_the_deletion_rule_keeps_its_root_for_raises_a_flag() {
+    let one = build('1');
+    let row = |id: &str, resolved: bool| json!({"id": id, "resolved": resolved, "dispositions": [{"decision": "resolved"}]});
+    for listing in [
+        json!({"findings": [], "release_blockers": []}),
+        json!({"findings": [row("a", true)], "release_blockers": []}),
+        json!({"findings": [row("a", false)], "release_blockers": []}),
+        json!({"findings": [{"id": "a", "triage": {"held": "x"}}], "release_blockers": []}),
+        json!({"findings": [row("a", true), {"id": "b"}], "release_blockers": []}),
+        json!({"findings": [{"id": "a", "held": "x", "held_code": "corrupt"}],
+               "release_blockers": ["a"]}),
+        json!({"findings": [], "release_blockers": ["a"]}),
+        json!({"findings": [row("a", true)], "release_blockers": ["a"]}),
+        json!({"findings": []}),
+        json!({"release_blockers": []}),
+        json!({"error": "campaign findings exited 4"}),
+        json!({"findings": {}, "release_blockers": []}),
+    ] {
+        let resolved = crate::snapshot::resolved(&listing);
+        let root = root_with(status('a', "a", &one, 10, 9), "", listing.clone());
+        let (code, report) = fold([&root], None, NOW);
+        let raised: Vec<String> = flags(&report).into_iter().map(|(_, flag)| flag).collect();
+        if resolved {
+            assert_eq!((code, raised), (0, Vec::new()), "{listing}: resolved");
+        } else {
+            assert!(
+                code > 0 && !raised.is_empty(),
+                "{listing}: the runner keeps this root: {report:#}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -121,6 +121,7 @@ struct Totals {
 #[serde(default)]
 struct Findings {
     findings: Lenient<Vec<Lenient<Row>>>,
+    release_blockers: Lenient<Vec<Lenient<String>>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -541,6 +542,8 @@ enum Flag {
     Other,
     Missing,
     Held,
+    Blocker,
+    Unresolved,
 }
 
 impl Flag {
@@ -556,6 +559,8 @@ impl Flag {
             Self::Other => "other",
             Self::Missing => "missing",
             Self::Held => "held",
+            Self::Blocker => "blocker",
+            Self::Unresolved => "unresolved",
         }
     }
 
@@ -568,6 +573,7 @@ impl Flag {
                 | Self::NoPass
                 | Self::Unreached
                 | Self::NoWindow
+                | Self::Blocker
         )
     }
 }
@@ -1359,10 +1365,30 @@ fn findings(seen: &mut Seen<'_>, entry: &mut Build, findings: &Object<Findings>)
         Ok(document) => document,
         Err(reason) => return seen.flag(Flag::Missing, object(name, reason)),
     };
+    match document.release_blockers.get() {
+        None => {
+            let reason = format!("holds no array of at most {ELEMENTS} release blockers");
+            seen.flag(Flag::Missing, object(name, &reason));
+        }
+        Some(blockers) if blockers.is_empty() => {}
+        Some(blockers) => {
+            if blockers.iter().any(|id| id.get().is_none()) {
+                seen.flag(
+                    Flag::Missing,
+                    object(name, "a release blocker without a text id"),
+                );
+            }
+            let ids = blockers
+                .iter()
+                .map(|id| id.get().map_or_else(unknown, |id| kept(id)));
+            seen.flag(Flag::Blocker, Value::Array(ids.collect()));
+        }
+    }
     let Some(rows) = document.findings.get() else {
         let reason = format!("holds no array of at most {ELEMENTS} findings");
         return seen.flag(Flag::Missing, object(name, &reason));
     };
+    let mut unresolved = Vec::new();
     for row in rows {
         let Some(row) = row.get() else {
             seen.flag(Flag::Missing, object(name, "a row is not an object"));
@@ -1394,6 +1420,9 @@ fn findings(seen: &mut Seen<'_>, entry: &mut Build, findings: &Object<Findings>)
                 );
             }
             out["resolved"] = resolved.map_or_else(unknown, Value::from);
+            if resolved == Some(false) {
+                unresolved.push(out["id"].clone());
+            }
             out["disposition"] = match decision {
                 Some(None) => Value::Null,
                 Some(Some(Some(decision))) => decision,
@@ -1416,6 +1445,9 @@ fn findings(seen: &mut Seen<'_>, entry: &mut Build, findings: &Object<Findings>)
         }
         let order = (seen.campaign.to_owned(), out["id"].to_string());
         entry.findings.push((order, out));
+    }
+    if !unresolved.is_empty() {
+        seen.flag(Flag::Unresolved, Value::Array(unresolved));
     }
 }
 

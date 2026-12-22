@@ -5438,8 +5438,11 @@ fn the_report_is_byte_equal_under_any_listing_order_and_builds_never_share_a_sum
     );
     let before = case.events("aws", "call").len();
     let (code, _, filtered, _) = report(&case, &["--build", &one]);
-    assert_eq!(code, Some(0), "{filtered:#}");
-    assert_eq!(filtered["flags"], json!([]));
+    assert_eq!(code, Some(1), "{filtered:#}");
+    assert_eq!(
+        filtered["flags"],
+        json!([{"root": "sim.i-0000000b.bb", "flag": "unresolved", "detail": ["f1"]}])
+    );
     assert_eq!(filtered["builds"].as_object().expect("builds").len(), 1);
     assert_eq!(filtered["builds"][&one], output["builds"][&one]);
     let gets: Vec<String> = case.events("aws", "call")[before..]
@@ -5533,18 +5536,52 @@ fn each_report_flag_sets_its_exit_code_and_a_missing_field_never_prints_zero() {
         .collect();
     let mut silent = host_record("i-0000000a");
     silent["written"] = json!(now - 1_201);
-    for (name, status, lines, code, flag) in [
-        ("report-good", &good, &[][..], 0, None),
-        ("report-silent", &good, &[][..], 2, Some("silent")),
-        ("report-alarm", &alarmed, &[][..], 2, Some("alarm")),
-        ("report-other", &overflow, &lines[..], 1, Some("other")),
-        ("report-missing", &missing, &[][..], 1, Some("missing")),
+    let blocked = json!({"findings": [], "release_blockers": ["corpus"]});
+    let unresolved = json!({"findings": [{"id": "f1", "resolved": false, "dispositions": []}],
+                            "release_blockers": []});
+    let clear = no_findings();
+    for (name, status, lines, findings, code, flag) in [
+        ("report-good", &good, &[][..], &clear, 0, None),
+        ("report-silent", &good, &[][..], &clear, 2, Some("silent")),
+        ("report-alarm", &alarmed, &[][..], &clear, 2, Some("alarm")),
+        (
+            "report-other",
+            &overflow,
+            &lines[..],
+            &clear,
+            1,
+            Some("other"),
+        ),
+        (
+            "report-missing",
+            &missing,
+            &[][..],
+            &clear,
+            1,
+            Some("missing"),
+        ),
+        (
+            "report-blocker",
+            &good,
+            &[][..],
+            &blocked,
+            2,
+            Some("blocker"),
+        ),
+        (
+            "report-unresolved",
+            &good,
+            &[][..],
+            &unresolved,
+            1,
+            Some("unresolved"),
+        ),
     ] {
         let case = Case::new(name);
         if name == "report-silent" {
             stored_host(&case, "i-0000000a", &silent);
         }
-        stored_root(&case, status, lines, &no_findings());
+        stored_root(&case, status, lines, findings);
         let (exit, _, output, _) = report(&case, &[]);
         assert_eq!(exit, Some(code), "{name}: {output:#}");
         let flags = output["flags"].as_array().expect("flags");
