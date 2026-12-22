@@ -3932,6 +3932,30 @@ fn a_confirmed_shard_witness_holds_the_committed_version_and_a_refused_or_lost_w
         "a confirmation at the version the first one moved is refused and returns no witness"
     );
     assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
+    let store = planted(&instance_reach(record()));
+    let commits = store.0.borrow().commit_count(&key);
+    let contender = store.clone();
+    let hook = hooked(&store, key, Point::AfterWrite, move || {
+        let mut other = client(&contender);
+        let seen = other.read::<ShardRecord>(key).unwrap();
+        other.confirm_shard(&seen).unwrap();
+    });
+    let mut confirming = Client::open(hook, MemLog::default()).unwrap();
+    let read = confirming.read::<ShardRecord>(key).unwrap();
+    let witness = confirming.confirm_shard(&read).unwrap();
+    let landed: Vec<_> = (store.0.borrow().versions(&key)[commits..].iter())
+        .map(|item| item.version)
+        .collect();
+    assert_eq!(
+        landed.len(),
+        2,
+        "premise: the contender commits behind the confirming write and ahead of its reply"
+    );
+    assert_eq!(
+        (witness.read().version(), *witness.read().value()),
+        (landed[0], *read.value()),
+        "the witness holds the version of its own commit while the store holds a later one"
+    );
     for arm in UNKNOWN {
         let store = planted(&instance_reach(record()));
         let mut confirming = client(&store);
