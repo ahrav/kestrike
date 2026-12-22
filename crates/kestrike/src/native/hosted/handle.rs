@@ -372,10 +372,9 @@ impl Handle {
     pub fn counters(&self) -> Counters {
         self.shell.noted.store(true, Ordering::Relaxed);
         let table = self.shell.lock.counters();
-        let (engine, port, recoveries) = {
-            let turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
-            (turns.engine, turns.port, turns.recoveries)
-        };
+        // The record is built under the report's lock, from a borrow of the engine's counters: copying them out of the lock first costs the call one more copy of the fetch report. Nothing below takes a lock or waits.
+        let turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
+        let (engine, port, recoveries) = (turns.engine.as_ref(), turns.port, turns.recoveries);
         let late = engine.map_or(0, |engine| engine.late_results);
         let [bw_in, bw_out, pps, conntrack, linklocal] = port.counts.allowances;
         Counters {
