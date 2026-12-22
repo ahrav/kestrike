@@ -2100,12 +2100,17 @@ change that ports a line removes its row in the same commit. The last row left w
 hardware workflow's, the reach measurement's and the GenMC recipe's lines, so the list stands with no
 row and a tree passes with no starting line. The list holds lines of the files the rule reads line
 by line: a line of a Rust source that names an interpreter as a program to start is a fault with or
-without a row.
+without a row. A listed line keeps its bytes and its path, white space included, until its port: a
+change of either leaves a row that no line takes and a line that no row takes, and the port, with
+the row's removal, is the cure of that fault.
 The list is a constant of the rule's source: no option, other file of the tree or variable adds a row,
 so a new starting line needs an edit of the rule itself, which
 [the review policy](../../REVIEW.md) has a reviewer report. A change that adds a starting line
 together with its row passes the hooks and the build script, which read one tree. The hosted step
-fails it: the port list of each commit it reads holds only rows of its first parent's list.
+fails it: a row enters the port list of a commit of the range it reads only for a line that the tree
+of the commit's first parent, read by the same tool, already holds as a starting line at that path,
+once for each occurrence. Where the base already reaches the commit, the range holds no commit and
+the step reads the commit's tree by its own list alone, with no comparison.
 
 Each entry reads the list from the tree it judges, the file's text in the index or in the commit, so
 a tree is held to its own list whatever checkout built the tool: a change that stages a new line
@@ -2131,10 +2136,23 @@ schedule and on a manual start, and reads the head each time. With `--since` it 
 well: each commit on the head's first-parent chain that the base does not reach. On a pull request
 that is the test merge, read against the base branch's tip, and on a push to `main` it is each commit
 the push adds to `main`'s first-parent chain, after the push. Each commit of the range is held to the
-rule by its own tree, so a Python file that one commit of a push adds and a later one deletes fails
-the step. Each is also held to its first parent's port list: a row of the commit's list that the
-parent's list lacks is a fault, where each occurrence in the parent's list matches one in the
-commit's, so the list only loses rows along the chain. Each is held to its first parent's shell files
+rule by its own tree and by the port list that tree holds, so a Python file that one commit of a push
+adds and a later one deletes fails the step, and an earlier commit of a range of several commits is
+judged with its own list, whatever the head's list holds. Each is also held to its first parent: a
+row of the commit's list that the parent's list lacks is the fault
+`the port list holds a row that the first parent's list lacks`, where each occurrence in the parent's
+list matches one in the commit's, unless the parent's tree holds the row's line as a starting line at
+the row's path, which admits one row for each such line. To tell, the tool reads of the parent the
+file at the row's path, by the reading it was built with, and no other file: for a commit whose list
+gains no row it asks nothing more of the parent than its port list and the shell files below, so a
+file of the parent that the tool cannot hold keeps no such commit from its verdict. So the list only
+loses rows along the chain, except
+that a row may enter for a line the first parent's tree already holds: a row for a line the parent
+lacks at that path is a fault, so is a second row for a line the parent holds once, and so is the
+row of a listed line that a commit rewrites together with its row, whose new bytes the parent neither
+lists nor holds. The condition lets a change that widens the rule's reading list the lines which the
+wider reading finds in the tree as it stood, and it stands unless a later change removes it. Each is
+held to its first parent's shell files
 as well: a shell file of the commit at a path where the parent's tree holds no shell file is the
 fault `the commit adds a shell file`. A shell file is an entry whose path ends in `.sh`, or a regular
 file whose first line opens with `#!` and a word that does not open with `[` and holds a piece that
@@ -2233,7 +2251,10 @@ names an interpreter, a workflow line that starts one, a new starting line in
 `scripts/rust-lane.sh` and a Rust source that starts one, and hold the checkout's index and head to the rule through the tool. They
 run the hosted step's command line, read from the workflow, on a range whose earlier commit adds a
 Python file that a later one deletes, on a commit that adds a starting line together with its
-row, and on a commit that adds a shell file with no Python. The cases `no_python::readers` hold
+row, on a commit that lists lines its first parent holds, lacks at the row's path or holds once
+under two rows, on a commit that rewrites a listed line together with its row, on a range whose
+rows enter against a first parent that holds a Rust source over the limit, and on a commit
+that adds a shell file with no Python. The cases `no_python::readers` hold
 the build script to the index of each build, the listings to Git's order, the ref lines to Git's
 fields and the repository's id length, the reads to the bound on one file, and each Git child to
 its limit and to no fetch. The cases `no_python::rule` hold the class on Rust sources to nine forms

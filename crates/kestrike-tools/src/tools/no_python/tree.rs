@@ -359,6 +359,9 @@ fn held_within(
 /// One entry of a listing: its path, and its object id where it is a regular file.
 pub type Entry = (Vec<u8>, Option<Vec<u8>>);
 
+/// One starting line of a tree: its path and the line without its line feed.
+pub type Line = (Vec<u8>, Vec<u8>);
+
 /// `entries` reads a listing written under `-z`. A record is `<mode> <id> <stage>`, a tab and
 /// the path for the index, and `<mode> <type> <id>`, a tab and the path for a commit. The mode
 /// is 100644 or 100755 for a regular file, 120000 for a link, 160000 for a submodule and 040000
@@ -816,6 +819,32 @@ pub fn compared(
         }
     }
     batched(start, listed, STALL, false)
+}
+
+/// `started` returns the starting lines that `tree` holds in the files at `paths`, each with
+/// its path, in the listing's order. The range check asks it of a commit's first parent for
+/// the paths of the rows that the commit's list gains: it lists the whole tree, asks Git for
+/// the regular files at those paths alone and reads each as [`read`] reads a file of a tree it
+/// judges, so a line counts where the rule takes it as a starting line in that file. It reads
+/// no other file of the tree.
+///
+/// # Errors
+///
+/// `started` returns an error in each case that [`read_within`] lists, with [`STALL`] as
+/// `limit`, where the files read are those at `paths` alone.
+pub fn started(
+    start: Start<'_>,
+    tree: Tree<'_>,
+    paths: &BTreeSet<Vec<u8>>,
+) -> Result<Vec<Line>, String> {
+    let mut listed = entered_within(start, tree, STALL)?;
+    listed.retain(|(path, _)| paths.contains(path));
+    let held = batched(start, listed, STALL, true)?;
+    let lines = held.found.into_iter().filter_map(|finding| match finding {
+        Finding::Starts(path, line) => Some((path, line)),
+        _ => None,
+    });
+    Ok(lines.collect())
 }
 
 fn batched(

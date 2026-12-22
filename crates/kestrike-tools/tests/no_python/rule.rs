@@ -1525,7 +1525,37 @@ fn a_gained_row_shows_its_path_within_the_bound_and_counts_the_bytes_it_leaves_o
         "b".repeat(4_096)
     );
     let mut room = u64::MAX;
-    assert_eq!(no_python::gained(&list, &[], &mut room), Ok(vec![fault]));
+    assert_eq!(
+        no_python::gained(&list, &[], &[], &mut room),
+        Ok(vec![fault])
+    );
+}
+
+/// Of one path and line the hosted comparison admits as many rows as the first parent lists
+/// or, where that is more, as many as its tree holds: the greater count, and not their sum. A
+/// comparison that took the list's count wherever the parent lists the row would fault the
+/// second row of a line the parent holds twice, and one that added the counts would admit a
+/// third.
+#[test]
+fn a_row_enters_up_to_the_greater_of_the_first_parent_s_rows_and_its_tree_s_lines() {
+    let (path, line) = (
+        ".github/workflows/demo.yml",
+        "      - run: python3 tools/demo",
+    );
+    let rows = |count: usize| vec![(path.to_owned(), line.to_owned()); count];
+    for (listed, held) in [(1, 2), (2, 1)] {
+        let parent = rows(listed);
+        let starting = vec![(path.as_bytes().to_vec(), line.as_bytes().to_vec()); held];
+        let faults = |count: usize| {
+            let mut room = u64::MAX;
+            no_python::gained(&rows(count), &parent, &starting, &mut room).map(|lines| lines.len())
+        };
+        assert_eq!(
+            (faults(2), faults(3)),
+            (Ok(0), Ok(1)),
+            "{listed} listed, {held} held"
+        );
+    }
 }
 
 /// The fault lines of a run are charged to one room as they are written: a line takes its

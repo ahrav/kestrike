@@ -489,10 +489,13 @@ fn the_ref_lines_name_each_pushed_tip_once_and_no_deleted_ref() {
     }
 }
 
+/// `with_rows` is the port list of [`ROWS`] and `more` rows behind them.
+fn with_rows(more: &[(&str, &str)]) -> String {
+    list(&[&ROWS[..], more].concat())
+}
+
 fn with_row(path: &str, line: &str) -> String {
-    let mut rows = ROWS.to_vec();
-    rows.push((path, line));
-    list(&rows)
+    with_rows(&[(path, line)])
 }
 
 /// A tree is held to the port list it holds itself. A row added to the tree's own list admits
@@ -1187,6 +1190,162 @@ fn a_second_copy_of_a_listed_row_fails_the_hosted_step_once() {
     assert_eq!(
         read(step(&repo, &base)),
         (Some(1), String::new(), lines(&tip, &[&gained(path, line)]))
+    );
+}
+
+/// The workflow of the cases on a row that enters the list, and its starting line.
+const WORKFLOW: &str = ".github/workflows/demo.yml";
+const START: &str = "      - run: python3 tools/demo";
+
+/// `started` is the text of a workflow that holds [`START`] `lines` times.
+fn started(lines: usize) -> String {
+    format!(
+        "jobs:\n  a:\n    steps:\n{}",
+        format!("{START}\n").repeat(lines)
+    )
+}
+
+/// The first parent's tree holds a starting line twice and lists neither, as a tree does that
+/// the rule came to read only behind it. The commit that lists both passes the hosted step: a
+/// comparison of the two lists alone faults each row.
+#[test]
+fn a_row_for_each_starting_line_the_first_parent_holds_passes_the_hosted_step() {
+    let repo = passing("no-python-range-held");
+    added(&repo, WORKFLOW, &started(2));
+    let parent = repo.commit(NOTHING);
+    let fault = format!("{WORKFLOW}: the line starts a Python interpreter: {START}");
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        (Some(1), String::new(), lines(&parent, &[&fault, &fault]))
+    );
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(WORKFLOW, START), (WORKFLOW, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(step(&repo, &parent)), passed(&tip));
+}
+
+/// The first parent holds the line in another file alone. The row of that file enters, and the
+/// row of the file that the commit adds with its line is a fault: a comparison that asks only
+/// whether the parent holds the line anywhere passes both.
+#[test]
+fn a_row_for_a_starting_line_the_first_parent_lacks_at_its_path_fails_the_hosted_step() {
+    let repo = passing("no-python-range-lacked");
+    let other = ".github/workflows/other.yml";
+    added(&repo, other, &started(1));
+    let parent = repo.commit(NOTHING);
+    added(&repo, WORKFLOW, &started(1));
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(other, START), (WORKFLOW, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (
+            Some(1),
+            String::new(),
+            lines(&tip, &[&gained(WORKFLOW, START)])
+        )
+    );
+}
+
+/// The first parent holds the line once. The commit holds it twice and lists it twice, so one
+/// row enters and the second is a fault: a comparison that asks only whether the parent holds
+/// the line passes both.
+#[test]
+fn a_second_row_for_a_starting_line_the_first_parent_holds_once_fails_the_hosted_step_once() {
+    let repo = passing("no-python-range-second");
+    added(&repo, WORKFLOW, &started(1));
+    let parent = repo.commit(NOTHING);
+    added(&repo, WORKFLOW, &started(2));
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(WORKFLOW, START), (WORKFLOW, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (
+            Some(1),
+            String::new(),
+            lines(&tip, &[&gained(WORKFLOW, START)])
+        )
+    );
+}
+
+/// The first parent holds the line once and lists it. The commit indents the line by one space
+/// more and rewrites its row to those bytes, so its own tree passes. The hosted step faults the
+/// rewritten row, whose bytes the parent neither lists nor holds: a comparison that keys a row
+/// by its path alone, or that passes over white space, admits the rewritten line with its row.
+#[test]
+fn a_listed_line_rewritten_together_with_its_row_fails_the_hosted_step() {
+    let repo = passing("no-python-range-rewritten");
+    added(&repo, WORKFLOW, &started(1));
+    added(&repo, LEFT_PATH, &with_row(WORKFLOW, START));
+    let parent = repo.commit(NOTHING);
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        passed(&parent)
+    );
+    let indented = format!(" {START}");
+    added(&repo, WORKFLOW, &started(1).replace(START, &indented));
+    added(&repo, LEFT_PATH, &with_row(WORKFLOW, &indented));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (
+            Some(1),
+            String::new(),
+            lines(&tip, &[&gained(WORKFLOW, &indented)])
+        )
+    );
+}
+
+/// For a row that enters, the comparison reads of the first parent the file at the row's path
+/// and no other. The first parent of the range here holds the starting line twice and, beside
+/// it, a Rust source of 4,000,014 pieces, more than the limit on one source holds, so the tool
+/// has no verdict on it. The first commit deletes that source and lists the line once, so its
+/// own tree fails for the line it does not list and its row enters; the second lists the line
+/// a second time, and that row enters against the first commit, which the chain holds. A
+/// comparison that reads the parent's whole tree once a row enters ends with the parent's
+/// refusal, and one that asks a first parent of the chain for its list alone faults the second
+/// commit's row.
+#[test]
+fn a_row_that_enters_has_the_first_parent_read_at_the_row_s_path_alone() {
+    let repo = passing("no-python-range-entered");
+    added(&repo, WORKFLOW, &started(2));
+    let start = "fn run() {\n    Command::new(\"python3\");\n}\n";
+    added(
+        &repo,
+        "src/wide.rs",
+        &format!("{start}{}\n", ";".repeat(4_000_000)),
+    );
+    let parent = repo.commit(NOTHING);
+    let refusal =
+        "src/wide.rs: the pieces of the Rust source and the lists read from them take more";
+    no_verdict(&repo, &["--commit", &parent], "", refusal);
+    repo.git(&["rm", "-q", "--", "src/wide.rs"]);
+    added(&repo, LEFT_PATH, &with_row(WORKFLOW, START));
+    let first = repo.commit(NOTHING);
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(WORKFLOW, START), (WORKFLOW, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    let fault = format!("{WORKFLOW}: the line starts a Python interpreter: {START}");
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (Some(1), String::new(), lines(&first, &[&fault]))
     );
 }
 
