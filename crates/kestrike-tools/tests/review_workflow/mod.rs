@@ -1312,17 +1312,19 @@ fn the_compare_of_the_base_branchs_name_is_the_jobs_first_step() {
 
 /// GitHub writes an expression's value into a body's text ahead of the shell, so a branch's name
 /// in the body would be program text. The step's `env` hands the shell the base branch's name and
-/// the default branch's name of the event, and [`commands`] refuses a body that holds an
+/// the default branch's name of the event, each as one whole line of the step: a comment line
+/// that holds an entry's text is no such line. [`commands`] refuses a body that holds an
 /// expression.
 #[test]
 fn the_first_step_reads_both_names_from_its_environment_and_its_body_holds_no_expression() {
     let step = Workflow::read().step_named(EXACT_BASE);
+    let lines = workflow::lines(&step);
     let default = "${{ github.event.repository.default_branch }}";
     for entry in [
-        format!("          BASE_BRANCH: {BASE_REF_EXPR}\n"),
-        format!("          DEFAULT_BRANCH: {default}\n"),
+        format!("          BASE_BRANCH: {BASE_REF_EXPR}"),
+        format!("          DEFAULT_BRANCH: {default}"),
     ] {
-        assert!(step.contains(&entry), "the step's `env` holds {entry:?}");
+        workflow::only(&lines, &entry);
     }
     commands(&step);
 }
