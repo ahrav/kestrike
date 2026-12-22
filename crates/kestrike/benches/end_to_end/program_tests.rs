@@ -41,6 +41,11 @@ fn pair(install: &str, commit: &str) -> Pair {
     Pair::new(Some(install), commit).expect("a pair of two digests")
 }
 
+/// The text of a pair in a samples header.
+fn stated(install: &str, commit: &str) -> String {
+    format!("{{\"install\":\"{install}\",\"commit\":\"{commit}\"}}")
+}
+
 /// A fresh directory of the case `name` under the scratch root.
 fn scratch(name: &str) -> PathBuf {
     let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
@@ -56,13 +61,14 @@ fn tape() -> Tape {
 }
 
 /// An order of the fixture's tape with the settings of the reader's cases, the samples file at
-/// `samples` and a pair of its own digests for the client and for the owner.
+/// `samples` and one patch set for the client and for the owner: one digest in each of the
+/// four places, the one form of `patches` whose file the pair program reads.
 fn ordered(load: bool, samples: &Path) -> Order {
     let mut settings = Settings::read(&text(&LINES)).expect("the lines are a settings file");
     settings.samples = samples.to_owned();
     let patches = Patches {
-        client: pair(DIGESTS[0], DIGESTS[1]),
-        owner: Some(pair(DIGESTS[2], DIGESTS[3])),
+        client: pair(DIGESTS[0], DIGESTS[0]),
+        owner: Some(pair(DIGESTS[0], DIGESTS[0])),
     };
     Order {
         load,
@@ -139,9 +145,10 @@ fn the_first_request_is_offered_behind_the_first_active_session() {
 /// for each of the three measured phases and none for the read-back, and then the SHA-256 of
 /// the file's bytes, which the case takes of the file itself. The header states each whole
 /// number of the settings file, the adapter's two members, this build's word on debug
-/// assertions and both pairs, each digest in its own place. The steady rows are the tape's: 35
-/// hits, five misses and five fills, each read back. Each of the eight phase lines states the
-/// count of the poll's turns, and no count stands under the one ahead of it.
+/// assertions and both pairs, of one patch set, as the pair program reads a file. The steady
+/// rows are the tape's: 35 hits, five misses and five fills, each read back. Each of the eight
+/// phase lines states the count of the poll's turns, and no count stands under the one ahead
+/// of it.
 ///
 /// Where `KESTRIKE_END_TO_END_KEEP` names a path, the case leaves a copy of the samples file
 /// there, for the pair program to read.
@@ -173,17 +180,11 @@ fn a_run_over_the_double_closes_a_samples_file_and_prints_its_lines() {
     for (name, value) in numbers {
         assert!(header.contains(&format!("\"{name}\":{value}")), "{name}");
     }
-    let stated = |install: &str, commit: &str| {
-        format!("{{\"install\":\"{install}\",\"commit\":\"{commit}\"}}")
-    };
-    let (client, owner) = (
-        stated(DIGESTS[0], DIGESTS[1]),
-        stated(DIGESTS[2], DIGESTS[3]),
-    );
+    let one = stated(DIGESTS[0], DIGESTS[0]);
     for member in [
         "\"put_refused_statuses\":2040".to_owned(),
         "\"put_staging_copies\":1".to_owned(),
-        format!("\"patches\":{{\"client\":{client},\"owner\":{owner}}}"),
+        format!("\"patches\":{{\"client\":{one},\"owner\":{one}}}"),
         format!("\"debug_assertions\":{}}}", cfg!(debug_assertions)),
     ] {
         assert!(header.contains(&member), "{member} in {header}");
@@ -375,8 +376,9 @@ fn a_planted_adapter_that_hands_a_failed_get_over_as_a_miss_fails_the_driver_s_c
 /// steady phase and none for the read-back, which opens no phase, none for the saturation,
 /// which was not reached, and no digest of a file that did not close. The steady line holds
 /// the phase's two failed fills, of keys 9 and 10, one under its wire status 5 and one under
-/// `none`. A program that printed an empty object, dropped a count or named a missing status
-/// otherwise fails the line.
+/// `none`. Its header states the order's four digests, each of its own digits, each in its own
+/// place. A program that printed an empty object, dropped a count, named a missing status
+/// otherwise or stated one pair in the other's place fails.
 #[test]
 fn under_load_a_read_back_that_is_no_hit_ends_the_run_at_status_0() {
     let dir = scratch("load");
@@ -392,12 +394,25 @@ fn under_load_a_read_back_that_is_no_hit_ends_the_run_at_status_0() {
             script.insert(10, [Step::Store, failed(None)].into());
         }
         let mut out = Vec::new();
-        let ended = ran(double, &ordered(load, &samples), &mut out);
+        // Four digests of their own digits, so the header shows each in its own place.
+        let mut order = ordered(load, &samples);
+        order.patches = Patches {
+            client: pair(DIGESTS[0], DIGESTS[1]),
+            owner: Some(pair(DIGESTS[2], DIGESTS[3])),
+        };
+        let ended = ran(double, &order, &mut out);
         let said = "the run stopped in read_back at the GET of key 8: miss".to_owned();
         assert_eq!(ended, (status, Some(said)));
         let printed = "statuses load {}\nstatuses steady {\"none\":1,\"5\":1}\n";
         assert_eq!(String::from_utf8(out).as_deref(), Ok(printed));
         let file = fs::read_to_string(&samples).expect("the run created its samples file");
+        let (client, owner) = (
+            stated(DIGESTS[0], DIGESTS[1]),
+            stated(DIGESTS[2], DIGESTS[3]),
+        );
+        let patches = format!("\"patches\":{{\"client\":{client},\"owner\":{owner}}}");
+        let header = file.lines().next().expect("the header");
+        assert!(header.contains(&patches), "{header}");
         let last: Vec<&str> = file.lines().rev().take(2).collect();
         let failed =
             "{\"failed\":{\"phase\":\"read_back\",\"key\":8,\"why\":\"miss\",\"offset\":null}}";
