@@ -1,6 +1,7 @@
 mod actuate;
 mod charge;
 pub(crate) mod config;
+mod confirmed_ends;
 pub(crate) mod deploy;
 mod detach_guard;
 pub(crate) mod directory;

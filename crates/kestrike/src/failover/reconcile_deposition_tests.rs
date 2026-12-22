@@ -714,11 +714,8 @@ impl Store for MovedBehindWrite {
     }
 }
 
-/// END-RECORDED-FIRST: the end write stands, and the reread behind it must still name the witness. The planted
-/// defect `end-reread` drops the reread's comparison, and the end under a record that moved behind the write
-/// then returns `Ok`.
 #[test]
-fn an_end_whose_reread_shows_another_attempt_count_returns_stale_behind_its_write() {
+fn an_end_whose_shard_record_moved_behind_its_write_returns_conflict() {
     let store = world();
     let moved = MovedBehindWrite {
         store: store.clone(),
@@ -736,7 +733,7 @@ fn an_end_whose_reread_shows_another_attempt_count_returns_stale_behind_its_writ
     let owner = read.owner();
     let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
     let live = volume_now(&store).live(owner).is_some();
-    assert_eq!((ended, live), (Err(ReconcileError::Stale), false));
+    assert_eq!((ended, live), (Err(ReconcileError::Conflict), false));
 }
 
 /// A retry behind the mark of the witness's own entry returns `Ok` and writes nothing.

@@ -917,7 +917,8 @@ fn a_designation_that_races_the_end_write_replans_and_enrolls_another_host() {
         cell.shard(1).standby.is_some_and(|named| named != third)
     });
     assert_eq!(cell.shard(1).standby, Some(standby));
-    let named = (seen.iter()).find(|(_, outcome)| outcome.reclaim == Some(Reclaim::EndedNamed));
+    let refused = Some(Reclaim::RefusedStandby);
+    let named = (seen.iter()).find(|(_, outcome)| outcome.reclaim == refused);
     assert_eq!(named.unwrap().1.verdict, Verdict::Wait(Reason::Moved));
     assert!(cell.volume(1).ended(third));
     assert!(keeps_volume(&cell, &before));
@@ -2138,7 +2139,7 @@ fn refused_end(refused: Refused, writes: u32) -> (Cell, (VolumeId, u32), Step) {
 
 /// Adds an entry of `kind` to shard 1's volume record for the highest-numbered host that holds none, bound to
 /// that host's instance with no pair, and returns the host.
-fn plant_entry(cell: &Cell, kind: EventKind) -> Host {
+pub(super) fn plant_entry(cell: &Cell, kind: EventKind) -> Host {
     let attached = hosts_of(&cell.volume(1));
     let mut hosts = (1..=cell.fixture.hosts).rev().map(host);
     let third = hosts.find(|host| !attached.contains(host)).unwrap();

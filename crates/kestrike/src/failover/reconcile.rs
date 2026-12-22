@@ -375,11 +375,6 @@ pub struct AttachEnded {
 }
 
 impl AttachEnded {
-    /// Whether the shard record read after the end names the host owner or standby, as after a designation or a
-    /// takeover computed before the end that committed before that read. A role that commits after the read shows
-    /// on a later survey: the host's takeover refuses `Local(Ended)`, and `standbys::need_of` counts a named standby
-    /// with no live attach lost. Permission to detach comes from [`Detachable`] alone.
-    ///
     /// A caller that reads `true` stops reclaiming this attach and replans from fresh records.
     pub fn named(&self) -> bool {
         self.named
@@ -1502,14 +1497,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(standing(&mut self.client, tenure.value(), read.value(), host)? == Standing::Serving)
     }
 
-    /// Ends `host`'s live attach of the shard's active volume: reads the shard record, then the volume record, and
-    /// moves the host's live entry to ended by one exact-version replace, keeping its pair recorded, then reads the
-    /// shard record again and reports in the witness whether it names the host (END-RECORDED-FIRST). The entry
-    /// leaves the live count at that write. A retry that finds the host's latest entry ended returns the witness with
-    /// no write, whatever roles the shard record names by then. The step uses the roles from its first shard read, so
-    /// a designation or takeover that commits after that read can name the ended host; the reread reports one that
-    /// committed before it. The end writes the volume record alone.
-    ///
     /// A successful call ends only the attach identified by `seq`, even if `host` later reattaches to `volume`: a
     /// retry that finds a later entry for `host` returns [`ReconcileError::Conflict`] before writing.
     ///
@@ -1563,8 +1550,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `lookup` to it. The condition of that replace is the volume record this call read, so the binding and the
     /// end commit together or not at all, and a record that moved since the read fails the write. An entry that
     /// binds an instance ends as it stands whatever `lookup` holds, and with `None` the step is
-    /// [`Reconciler::end_attach`]. Either way the end is one read of the shard record, one of the volume record,
-    /// one write and the shard reread.
+    /// [`Reconciler::end_attach`].
     ///
     /// # Errors
     ///
@@ -1582,8 +1568,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         self.end(shard, volume, host, seq, lookup, None)
     }
 
-    /// `end_deposed` checks the witness before the end step of the owner's latest entry (END-RECORDED-FIRST). A
-    /// witness mismatch on the reread returns [`ReconcileError::Stale`] after the end step. If [`mark_room`]
+    /// `end_deposed` checks the witness before ending the owner's latest entry (END-RECORDED-FIRST).
+    ///
+    /// If [`mark_room`]
     /// rejects the volume record the end step reads for a live attach, or `listing` shows an instance that no
     /// attach or ended entry of that record binds ([`unrecorded`]), `end_deposed` returns
     /// [`ReconcileError::Conflict`] before the end write. `mark_room` checks that record with `peers` and with
@@ -1609,16 +1596,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             peers,
             listing,
         };
-        let ended = self.end(shard, volume, owner, seq, lookup, Some(fenced))?;
-        match ended.named {
-            true => Err(ReconcileError::Stale),
-            false => Ok(()),
-        }
+        (self.end(shard, volume, owner, seq, lookup, Some(fenced))).map(drop)
     }
 
     /// The end step of [`Reconciler::end_attach`] and [`Reconciler::end_attach_bound`].
-    /// With `fenced`, `named` is true if the reread differs from the witness in target, standby, or active volume, or
-    /// if reach differs from `Reach::Shared`.
     // The attribute asks the compiler for the step in each of the two bodies, so the end of an entry that binds
     // its own instance passes no instance and carries no branch for one.
     #[inline(always)]
@@ -1704,17 +1685,26 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             EventKind::Ended => {}
             _ => return Err(ReconcileError::Conflict),
         }
-        let after = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        let named = match fenced {
-            Some(fenced) => !deposes(after.value(), fenced.witness),
-            None => names(after.value(), host),
-        };
+        let named = fenced.is_none() && names(tenure, host);
+        (self.client.replace(&record, *tenure)).map_err(written_back)?;
         Ok(AttachEnded {
             volume,
             host,
             seq,
             named,
         })
+    }
+
+    pub fn confirm_ends(
+        &mut self,
+        _gate: &StandbyGate,
+        shard: Shard,
+        volume: VolumeId,
+    ) -> Result<(), ReconcileError> {
+        let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        reclaims(read.value(), volume)?;
+        (self.client.replace(&read, *read.value())).map_err(written_back)?;
+        Ok(())
     }
 
     /// DETACH-AFTER-DROP: the witness a control-plane detach of `host`'s attachment of `volume` requires, from a read

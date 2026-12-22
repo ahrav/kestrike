@@ -3545,14 +3545,6 @@ impl crate::storage::store::Store for Parking {
     }
 }
 
-/// What the history of [`ended_between_the_transfer_s_requests`] left.
-struct EndedTarget {
-    /// The reclaim's witness of its end write.
-    ended: crate::failover::reconcile::AttachEnded,
-    /// The outgoing owner's tenure.
-    left: Requested,
-}
-
 /// The history the transfer's two requests admit, each write through production code but
 /// the two designations, which are the fixtures' raw designation write. B is attached and enrolled beside A and C,
 /// and the shard record names B standby. The reclaim ([`Reconciler::end_attach`]) reads the shard record, which
@@ -3562,7 +3554,7 @@ struct EndedTarget {
 /// transfer's write commits after it.
 ///
 /// [`Reconciler::end_attach`]: crate::failover::reconcile::Reconciler::end_attach
-fn ended_between_the_transfer_s_requests() -> EndedTarget {
+fn ended_between_the_transfer_s_requests() -> Requested {
     use crate::failover::reconcile::{Reconciler, StandbyGate};
     use crate::failover::takeover::tests::{b_host, c_host, designate};
     let volume = warm();
@@ -3593,17 +3585,19 @@ fn ended_between_the_transfer_s_requests() -> EndedTarget {
     let seq = volume_of(&store)
         .live(c_host())
         .expect("C holds a live attach");
-    let ended = Reconciler::new(client)
-        .end_attach(
-            &StandbyGate::qualified(),
-            crate::storage::store_tests::shard(),
-            active,
-            c_host(),
-            seq,
-        )
-        .expect("the reclaim's end write commits");
-    let left = slot.borrow_mut().take().expect("the owner's tenure ran");
-    EndedTarget { ended, left }
+    let ended = Reconciler::new(client).end_attach(
+        &StandbyGate::qualified(),
+        crate::storage::store_tests::shard(),
+        active,
+        c_host(),
+        seq,
+    );
+    assert_eq!(
+        ended,
+        Err(crate::failover::reconcile::ReconcileError::Conflict),
+        "the transfer moved the shard record ahead of the end's write-back"
+    );
+    slot.borrow_mut().take().expect("the owner's tenure ran")
 }
 
 /// The third host B's takeover of the tenure the record names, through a fencer on the reservation table the
@@ -3665,13 +3659,12 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
     use crate::host::{Refusal, recover_tests::Identity};
     let before = record_of(&warm().0);
     for dropped in [false, true] {
-        let EndedTarget { ended, left } = ended_between_the_transfer_s_requests();
+        let left = ended_between_the_transfer_s_requests();
         let store = left.volume.0.clone();
         let label = format!("pair dropped {dropped}");
 
         // The transfer committed over the end, and the reclaim's witness reports the name it read after its write.
         assert_eq!(left.exit, Exit::Stopped, "{label}");
-        assert!(ended.named(), "{label}: the reclaim read the target named");
         let kept = |record: &ShardRecord| (record.generation, record.active);
         assert_eq!(kept(&left.record), kept(&before), "{label}");
         assert_eq!(

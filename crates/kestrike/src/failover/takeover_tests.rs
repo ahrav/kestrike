@@ -946,7 +946,7 @@ fn a_stale_standby_designation_refuses_without_a_device_command() {
         ..shard_record()
     };
     assert_eq!(shard_now(&store), replaced);
-    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 2);
+    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 3);
     let designated = stored(&store);
     let refused = takeover(Target::of(&replaced), c_host())
         .run(&mut client(&store), &stored_c(), &mut card)
@@ -1029,12 +1029,7 @@ fn two_successor_requests_yield_one_tenure() {
 
 /// A's same-host restart and C's takeover condition on one version of the shard record. When C's takeover commits
 /// first, the shard-record version condition refuses A's restart bump, which `restart::disposition` classes as a
-/// hold. When A's restart reaches its bump between C's record read and C's CAS, after the fence's end and mark, the
-/// failed shard-record condition stops C's takeover before C issues a device command. The record then names A at
-/// `E + 1` and C as standby, and A's restart rereads its entry the fence ended after Report #2 and returns
-/// `Local(Ended)`, leaving both `flip` and `recovery` at `None`. If A begins its restart after the fence, between C's
-/// record read and CAS, A finds the ended entry and returns `Local(Ended)` at step 1. C's CAS then commits. Each
-/// order preserves at most one session.
+/// hold.
 #[test]
 fn a_same_host_restart_and_a_takeover_race_the_record_and_the_loser_stops() {
     let store = restart_tests::store(shard_record(), with_c());
@@ -1064,15 +1059,11 @@ fn a_same_host_restart_and_a_takeover_race_the_record_and_the_loser_stops() {
         let outcome = Rc::new(RefCell::new(None));
         let landed = outcome.clone();
         let local = hooked(stored_c(), move || *landed.borrow_mut() = Some(bump()));
-        let mut card = Card::new(c_pair(), &rs);
-        let refused = takeover_of(&st, c_host())
+        let mut card = card_after_cas(&st, c_pair(), c_host(), &rs);
+        takeover_of(&st, c_host())
             .run(&mut client(&st), &local, &mut card)
-            .unwrap_err();
-        assert_eq!(
-            (refused.check, refused.recovery),
-            (Check::TakeOver(CONDITION), None)
-        );
-        assert!(card.log.is_empty());
+            .unwrap();
+        assert_eq!(card.log, FULL);
         outcome.borrow_mut().take().unwrap()
     };
     let raced = RacedBump {
@@ -1087,20 +1078,16 @@ fn a_same_host_restart_and_a_takeover_race_the_record_and_the_loser_stops() {
             &mut restarting,
         )
         .unwrap_err();
-    let bumped = ShardRecord {
-        attempts: 5,
-        ..shard_record()
-    };
     assert_eq!(
         (refused.check, refused.flip, refused.recovery),
         (
-            crate::failover::restart::Check::Local(Local::Ended),
+            crate::failover::restart::Check::Bump(CONDITION),
             None,
-            None
+            Some(Target::of(&shard_record()))
         )
     );
-    assert_eq!(restarting.log, FULL);
-    assert_eq!(shard_now(&store), bumped);
+    assert_eq!(restarting.log, FULL[..4]);
+    assert_eq!(shard_now(&store), expected);
 
     let store = restart_tests::store(shard_record(), with_c());
     fence_owner(&store);

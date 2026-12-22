@@ -80,6 +80,8 @@ pub(crate) struct Kept {
 /// Kept listings by volume and entry sequence number.
 pub(crate) type Clean = BTreeMap<(VolumeId, u32), Kept>;
 
+pub(crate) type Confirmed = BTreeMap<(VolumeId, u32), Shard>;
+
 /// Each `(volume, seq)` entry pairs the owner-fence shard with the `Sent` value that `fence_due` consults.
 pub(crate) type Deposing = BTreeMap<(VolumeId, u32), (Shard, Sent)>;
 
@@ -360,7 +362,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 ended.map_err(|error| self.failed(error))
             });
             return match ended {
-                Ok(()) => (Verdict::Advance, Some(Reclaim::Ended)),
+                Ok(()) => {
+                    self.confirmed.insert((volume, seq), shard);
+                    (Verdict::Advance, Some(Reclaim::Ended))
+                }
                 Err(verdict) => (verdict, None),
             };
         }
@@ -369,6 +374,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(verdict) => return (verdict, None),
         };
         let ended = (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, lookup);
+        if ended.is_ok() {
+            self.confirmed.insert((volume, seq), shard);
+        }
         match ended {
             Ok(ended) if ended.named() => (Verdict::Wait(Reason::Moved), Some(Reclaim::EndedNamed)),
             Ok(_) => {
@@ -590,12 +598,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if owner && !marked && foreign(&records.active, &peers, sighted.chain(survey)) {
             return (Verdict::Alarm(Reason::Foreign), None);
         }
-        if !budget.spend_shared_call() {
+        if !budget.shared_calls_left() {
             return (
                 contradicted(self.fencing(tick, owner, entry, Reason::Budget)),
                 None,
             );
         }
+        match self.confirm_ends(gate, shard, &records.active, seq, budget) {
+            Ok(()) => {}
+            Err(Verdict::Wait(reason)) => {
+                return (contradicted(self.fencing(tick, owner, entry, reason)), None);
+            }
+            Err(verdict) => return (verdict, None),
+        }
+        budget.spend_shared_call();
         let reply = effects.detach(witness);
         let sent = Sent {
             at_us: tick.now_us,
@@ -619,6 +635,30 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             true => (Verdict::Alarm(Reason::Fence), Some(reclaim)),
             false => (verdict, Some(reclaim)),
         }
+    }
+
+    fn confirm_ends(
+        &mut self,
+        gate: &StandbyGate,
+        shard: Shard,
+        held: &VolumeRecord,
+        seq: u32,
+        budget: &mut Budget,
+    ) -> Result<(), Verdict> {
+        let volume = held.volume;
+        if self.confirmed.contains_key(&(volume, seq)) {
+            return Ok(());
+        }
+        if !budget.spend_write() {
+            return Err(Verdict::Wait(Reason::Budget));
+        }
+        let written = self.reconciler.confirm_ends(gate, shard, volume);
+        written.map_err(|error| self.failed(error))?;
+        let ended = (held.events.iter())
+            .filter(|event| matches!(event.kind, EventKind::Ended | EventKind::Gone));
+        self.confirmed
+            .extend(ended.map(|event| ((volume, event.seq), shard)));
+        Ok(())
     }
 
     pub(super) fn release_attach(

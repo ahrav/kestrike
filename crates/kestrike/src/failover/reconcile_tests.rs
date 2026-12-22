@@ -11312,6 +11312,107 @@ fn an_unknown_end_write_leaves_one_ended_entry() {
 }
 
 #[test]
+fn a_flip_parked_at_the_version_an_end_read_is_refused_behind_the_returned_end() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let third = SPARE + 1;
+    for found_ended in [false, true] {
+        let (store, _) = spared();
+        edit_volume(&store, active, |held| {
+            let mut next = held.clone();
+            next.push(EventKind::Attach, host(third), ERA).unwrap();
+            next.events.last_mut().unwrap().instance =
+                Some(crate::failover::sim::instance_of_host(host(third)));
+            next
+        });
+        if found_ended {
+            edit_volume(&store, active, |held| ended(held, third));
+        }
+        bump(&store);
+        park(&store, FLIP_WRITE, Arm::Hold);
+        assert_eq!(
+            reconciler(&store).flip(&gate, sid(), Target::of(&stored(&store).1)),
+            Err(ReconcileError::Store(StoreError::Unknown)),
+            "found ended {found_ended}: the flip's shard write is parked"
+        );
+        let volume_writes = commits(&store, Key::Volume(active));
+        let ended = reconciler(&store).end_attach(
+            &gate,
+            sid(),
+            active,
+            host(third),
+            latest_seq(&store, third),
+        );
+        assert_eq!(ended.map(|ended| ended.named()), Ok(false));
+        assert_eq!(
+            commits(&store, Key::Volume(active)),
+            volume_writes + usize::from(!found_ended),
+            "found ended {found_ended}"
+        );
+        assert_eq!(
+            store.release(),
+            [Outcome::NotCommitted(Refusal::Condition)],
+            "found ended {found_ended}: the parked flip commit"
+        );
+        assert_eq!(stored(&store).1.active, active);
+    }
+}
+
+#[test]
+fn an_end_whose_write_back_is_refused_or_unanswered_returns_no_witness() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    for found_ended in [false, true] {
+        for answer in [None, Some(false), Some(true)] {
+            let case = format!("found ended {found_ended}, unanswered write-back {answer:?}");
+            let store = standby_world(&[SPARE], &[SPARE]);
+            let seq = latest_seq(&store, SPARE);
+            if found_ended {
+                reconciler(&store)
+                    .end_attach(&gate, sid(), active, host(SPARE), seq)
+                    .unwrap();
+            }
+            let inner = store.clone();
+            let hook = hooked(
+                &store,
+                Key::Shard(sid()),
+                Point::BeforeWrite,
+                move || match answer {
+                    None => bump(&inner),
+                    Some(commit) => inner.schedule(Arm::Timeout { commit }),
+                },
+            );
+            let mut first =
+                Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
+            let refused = match answer {
+                None => ReconcileError::Conflict,
+                Some(_) => ReconcileError::Store(StoreError::Unknown),
+            };
+            assert_eq!(
+                first.end_attach(&gate, sid(), active, host(SPARE), seq),
+                Err(refused),
+                "{case}"
+            );
+            let held = stored_volume(&store, active);
+            let kind = held.event(seq).map(|event| event.kind);
+            assert_eq!(kind, Some(EventKind::Ended), "{case}: the end write stands");
+            let shard_writes = commits(&store, Key::Shard(sid()));
+            let volume_writes = commits(&store, Key::Volume(active));
+            let retried = reconciler(&store).end_attach(&gate, sid(), active, host(SPARE), seq);
+            assert_eq!(retried.map(|ended| ended.named()), Ok(false), "{case}");
+            assert_eq!(
+                (
+                    commits(&store, Key::Shard(sid())),
+                    commits(&store, Key::Volume(active))
+                ),
+                (shard_writes + 1, volume_writes),
+                "{case}: the retry writes the shard record alone"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_delayed_end_retry_keeps_the_hosts_later_attach_live() {
     let gate = StandbyGate::qualified();
     let active = record().active;
@@ -11380,26 +11481,17 @@ fn a_designation_racing_the_end_is_reported_and_retires_nothing() {
         crate::failover::takeover::tests::designate(&racing, Some(host(SPARE)));
     });
     let mut ending = Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
-    let ended = ending
-        .end_attach(
-            &gate,
-            sid(),
-            record().active,
-            host(SPARE),
-            latest_seq(&store, SPARE),
-        )
-        .unwrap();
-    assert!(ended.named(), "the reread shows the designation");
-    let written = commits(&store, Key::Volume(active));
+    let seq = latest_seq(&store, SPARE);
     assert_eq!(
-        reconciler(&store).end_attach(
-            &gate,
-            sid(),
-            record().active,
-            host(SPARE),
-            latest_seq(&store, SPARE)
-        ),
-        Ok(ended),
+        ending.end_attach(&gate, sid(), active, host(SPARE), seq),
+        Err(ReconcileError::Conflict),
+        "the designation moved the shard record ahead of the write-back"
+    );
+    let written = commits(&store, Key::Volume(active));
+    let ended = reconciler(&store).end_attach(&gate, sid(), active, host(SPARE), seq);
+    assert_eq!(
+        ended.map(|ended| ended.named()),
+        Ok(true),
         "a retry over the ended entry of a named host"
     );
     assert_eq!(commits(&store, Key::Volume(active)), written);
@@ -11449,18 +11541,16 @@ fn a_takeover_racing_the_end_is_reported() {
             .unwrap();
     });
     let mut ending = Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
-    let ended = ending
-        .end_attach(
-            &gate,
-            sid(),
-            record().active,
-            host(SPARE),
-            latest_seq(&store, SPARE),
-        )
-        .unwrap();
+    let seq = latest_seq(&store, SPARE);
+    assert_eq!(
+        ending.end_attach(&gate, sid(), active, host(SPARE), seq),
+        Err(ReconcileError::Conflict),
+        "the takeover moved the shard record ahead of the write-back"
+    );
     let (_, shard) = stored(&store);
     assert_eq!((shard.owner, shard.standby), (host(SPARE), None));
-    assert!(ended.named(), "the reread shows the takeover");
+    let ended = reconciler(&store).end_attach(&gate, sid(), active, host(SPARE), seq);
+    assert_eq!(ended.map(|ended| ended.named()), Ok(true));
     assert_eq!(
         stored_volume(&store, active)
             .latest(host(SPARE))

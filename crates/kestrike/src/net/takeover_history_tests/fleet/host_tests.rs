@@ -14596,17 +14596,17 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
     let (ticks, released, committed, [designate, end]) = parked(false);
     let waits = (vec![(designate, StepVerdict::Wait(Reason::Unknown))], 1, 1);
     let ends = |writes: u64| (vec![(end, StepVerdict::Advance)], writes, 0);
-    assert_eq!(ticks, [waits.clone(), ends(1)]);
+    assert_eq!(ticks, [waits.clone(), ends(2)]);
     assert!(
         matches!(released[..], [Outcome::Committed(_)]),
         "{released:?}"
     );
-    assert_eq!(committed, 1);
+    assert_eq!(committed, 2, "the designation and the end's write-back");
     let (ticks, released, committed, _) = parked(true);
     let retries = (vec![(designate, StepVerdict::Advance)], 2, 1);
-    assert_eq!(ticks, [waits, retries, ends(2)]);
+    assert_eq!(ticks, [waits, retries, ends(3)]);
     assert_eq!(released, [Outcome::NotCommitted(Refusal::Condition)]);
-    assert_eq!(committed, 1);
+    assert_eq!(committed, 2, "the designation and the end's write-back");
 }
 
 /// An unnamed host's period that ends its process ends the wait the process published, so the agent's turn

@@ -161,7 +161,7 @@ impl Kind {
             Self::RecordAttach => [(1, 0), (2, 1), (2, 1), (0, 0), (3, 0)],
             Self::Attach => [(1, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
             Self::Designate => [(2, 0), (1, 1), (2, 0), (0, 0), (1, 0)],
-            Self::End => [(0, 0), (2, 0), (1, 1), (0, 0), (0, 0)],
+            Self::End => [(0, 0), (1, 1), (1, 1), (0, 0), (0, 0)],
             Self::Detach => [(0, 0), (0, 0), (1, 0), (0, 0), (0, 0)],
             Self::ReleaseAttach => [(0, 0), (0, 0), (2, 1), (0, 0), (0, 0)],
             Self::Replace => return None,
@@ -175,7 +175,7 @@ impl Kind {
     /// then reads the shard record and reads and writes the volume record (`Reconciler::mark_deposed`).
     fn fence_footprint(self) -> Option<[(u64, u64); 5]> {
         Some(match self {
-            Self::End => [(0, 0), (3, 0), (2, 1), (0, 0), (0, 0)],
+            Self::End => [(0, 0), (2, 1), (2, 1), (0, 0), (0, 0)],
             Self::Detach => [(0, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
             Self::ReleaseAttach => [(0, 0), (2, 0), (2, 1), (0, 0), (0, 0)],
             _ => return None,

@@ -1674,6 +1674,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None => listed.contains(&listing.shard),
             },
         );
+        (self.confirmed).retain(|(volume, seq), shard| match by_shard.get(shard) {
+            Some(held) => held.volume == *volume && held.event(*seq).is_some(),
+            None => listed.contains(shard),
+        });
         self.deposing
             .retain(|(volume, seq), (shard, _)| match by_shard.get(shard) {
                 Some(held) => held.volume == *volume && kept(held, *seq),

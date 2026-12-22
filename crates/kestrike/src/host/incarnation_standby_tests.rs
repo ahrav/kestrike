@@ -906,8 +906,8 @@ fn a_standby_s_takeover_held_on_a_refused_warm_load_is_followed_by_exactly_one_f
     let commits = (world.store.0.borrow()).commit_count(&Key::Shard(shard()));
     assert_eq!(
         (commits, shard_now(&world.store)),
-        (3, cleared),
-        "the seed, the takeover's write and the fallback's one clear"
+        (4, cleared),
+        "the seed, the fence's write-back, the takeover's write and the fallback's one clear"
     );
     assert!(
         ending.unpublished.is_none() && !ran.events.contains(&"handed"),

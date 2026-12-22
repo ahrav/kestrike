@@ -626,7 +626,7 @@
             "failover::reconcile_deposition_tests::a_mark_behind_an_entry_that_binds_another_instance_answers_no_retry",
             "failover::reconcile_deposition_tests::a_deposition_refuses_a_record_of_single_reach_as_single_reach",
             "failover::reconcile_deposition_tests::a_deposition_refuses_a_record_of_no_attempt",
-            "failover::reconcile_deposition_tests::an_end_whose_reread_shows_another_attempt_count_returns_stale_behind_its_write",
+            "failover::reconcile_deposition_tests::an_end_whose_shard_record_moved_behind_its_write_returns_conflict",
             "failover::reconcile_deposition_tests::a_retry_behind_the_mark_of_the_witnesses_entry_writes_nothing",
             "failover::reconcile_deposition_tests::three_listings_write_no_mark",
             "failover::reconcile_deposition_tests::an_owner_with_a_later_entry_than_the_witnesses_takes_no_mark",
