@@ -839,4 +839,69 @@ mod absent_images {
             GuardedLoad::Warm(canonical(entries.clone()))
         );
     }
+
+    #[test]
+    fn a_marked_block_that_no_issue_returned_is_named_apart_and_one_an_issue_returned_is_not() {
+        use crate::storage::recovery::confirm_read_tests::{chain_decode, chunk_torn, removals};
+        use crate::storage::recovery::delta_replay_tests::suffix;
+        let (_, units, written) = removals(2);
+        let ancestry = [suffix(0, 0, 2), suffix(2, 2, 3)];
+        let torn = [
+            chunk_torn(&written[0]),
+            crate::storage::recovery::confirm_read_tests::torn_at(&written[0], UNIT_LEN - 2),
+        ];
+        let returned = |at: usize| [&torn[at % 2][..], &written[1][..]].concat();
+        let missing = |at: usize| [&torn[at % 2][..], &[0; UNIT_LEN][..]].concat();
+        for (what, once) in [("missing in every issue", None), ("returned once", Some(1))] {
+            let mut decode = chain_decode(&units, &ancestry);
+            let issue = |decode: &mut super::super::checkpoint::SlotDecode, at: usize| {
+                match once == Some(at) {
+                    true => decode.blocks_absent(0, 2, returned(at), 0),
+                    false => {
+                        decode.blocks_absent(0, 2, missing(at), 0b10);
+                        decode.unreadable(1);
+                    }
+                }
+                settle(decode, None);
+            };
+            issue(&mut decode, 0);
+            decode.blocks(2, 1, vec![0; UNIT_LEN]);
+            settle(&mut decode, None);
+            let mut issues = 1;
+            while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(|_, _| true) {
+                match (lsn, count) {
+                    (0, 2) => {
+                        issue(&mut decode, issues);
+                        issues += 1;
+                    }
+                    (2, 1) => {
+                        decode.blocks(2, 1, vec![0; UNIT_LEN]);
+                        settle(&mut decode, None);
+                    }
+                    read => panic!("{what}: a reread of {read:?}"),
+                }
+            }
+            assert_eq!(issues, 3, "{what}: the neighbour asks for three issues");
+            assert!(decode.done(), "{what}");
+            let load = decode.finish().expect("no helper failed");
+            let apart: &[u64] = if once.is_some() { &[] } else { &[1] };
+            assert_eq!(
+                (
+                    &load.suffix.followed_unreadable[..],
+                    &load.suffix.unread[..]
+                ),
+                (apart, &[1][..]),
+                "{what}"
+            );
+            let tails: Vec<u64> = load.suffix.tails.iter().map(|hole| hole.lsn).collect();
+            assert_eq!(
+                tails,
+                [0, 2],
+                "{what}: each suffix's first hole is its tail"
+            );
+            assert!(!load.installable(), "{what}");
+            let verdict = fallback(&load, load.suffix.damage_cause());
+            assert!(matches!(verdict, Verdict::Hold(_)), "{what}: {verdict:?}");
+        }
+    }
 }

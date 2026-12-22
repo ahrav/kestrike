@@ -2260,12 +2260,14 @@ impl ReplayJob {
             self.cut,
             &self.ancestry,
             |lsn, unit| match self.unit(lsn) {
+                _ if self.unreadable.binary_search(&lsn).is_ok() && self.unreturned(lsn) => {
+                    Fetch::Unreadable
+                }
                 _ if self.withheld.binary_search(&lsn).is_ok() => Fetch::Unread,
                 Some(bytes) => {
                     unit.copy_from_slice(bytes);
                     Fetch::Read
                 }
-                None if self.unreadable.binary_search(&lsn).is_ok() => Fetch::Unreadable,
                 None => Fetch::Unread,
             },
         );
@@ -2285,6 +2287,14 @@ impl ReplayJob {
             )
         });
         (live, report, Arc::new(patch), checked)
+    }
+
+    /// `unreturned(lsn)` is false exactly when at least one issue of the load returned bytes for block `lsn`.
+    fn unreturned(&self, lsn: u64) -> bool {
+        let Some((&read, &(count, ..))) = self.blocks.range(..=lsn).next_back() else {
+            return true;
+        };
+        lsn - read >= count || self.images(read, lsn).iter().all(Option::is_none)
     }
 
     fn unit(&self, lsn: u64) -> Option<&[u8]> {
