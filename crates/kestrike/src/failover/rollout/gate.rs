@@ -1349,6 +1349,7 @@ pub struct Gate {
     /// [`Gate::check_in_place`] uses the carried admission time as a spacing baseline for same-host actions with
     /// a different id.
     spaced: BTreeMap<Host, (u64, ExitOperation)>,
+    replaced_order: Vec<ExitOperation>,
 }
 
 /// [`Gate::succeeding`] carries the descriptor of the release that the replaced gate held, with that gate's
@@ -1504,6 +1505,7 @@ impl Gate {
             unkept: false,
             carried_wave: None,
             spaced: BTreeMap::new(),
+            replaced_order: Vec::new(),
         }
     }
 
@@ -1524,6 +1526,7 @@ impl Gate {
         gate.halt = earlier.halt;
         gate.carried_wave = installed.or_else(|| earlier.carried_wave.clone());
         gate.spaced = earlier.spaced.clone();
+        gate.replaced_order = earlier.replaced_order.clone();
         for admitted in &earlier.actions {
             let newest = (admitted.action.admitted_us, admitted.action.id);
             let last = gate.spaced.entry(admitted.action.host).or_insert(newest);
@@ -1533,6 +1536,9 @@ impl Gate {
             let settled = admitted.progress != Progress::Unverified;
             if settled && admitted.action.release().is_some() {
                 gate.actions.push(admitted.clone());
+            }
+            if !gate.replaced_order.contains(&admitted.action.id) {
+                gate.replaced_order.push(admitted.action.id);
             }
         }
         gate
@@ -1637,6 +1643,15 @@ impl Gate {
                     }
                 }
                 self.actions = actions;
+                // Sorting restores the replaced gate's row order after the rebuild appends new rows.
+                let order = std::mem::take(&mut self.replaced_order);
+                if !order.is_empty() {
+                    let place = |admitted: &Admitted| {
+                        let named = order.iter().position(|id| *id == admitted.action.id);
+                        named.unwrap_or(order.len())
+                    };
+                    self.actions.sort_by_cached_key(place);
+                }
                 if !self.seeded {
                     self.recovered = members;
                 }

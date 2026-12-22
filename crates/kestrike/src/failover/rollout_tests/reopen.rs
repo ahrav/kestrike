@@ -2,7 +2,7 @@
 
 use super::baseline::{TAKEOVER, read, unfinished, unreleased_rows};
 use super::gate::{admitted_pairs, solo, tick};
-use super::rules::handoff;
+use super::rules::{gate_with, handoff, two_in_flight};
 use super::*;
 use crate::net::ownership::ShardGeneration;
 
@@ -413,6 +413,105 @@ fn the_gate_of_a_reopen_charges_a_host_that_read_finished_no_slot_for_a_shard_it
         "with a host cap of one, host 2 takes its second shard beside host 1's gained shard"
     );
     assert_eq!(gate.flight(&world.observation()).hosts, [host(2)]);
+}
+
+#[test]
+fn the_gate_of_a_reopen_keeps_an_unreleased_canary_ahead_of_a_later_row_it_took() {
+    let caps = || Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
+    for chained in [false, true] {
+        let name = match chained {
+            false => "one reopen",
+            true => "a second reopen over an unrebuilt first",
+        };
+        let (mut world, [canary, later]) = two_in_flight();
+        let mut replaced = Gate::new(caps());
+        let restored = replaced.rebuild([canary, later], [], [], None, world.now_us);
+        assert_eq!(restored, Ok(()), "{name}");
+        world.later(1);
+        let abandon = Command::Abandon { id: later.id };
+        let abandoned = tick(&mut replaced, &mut world, vec![abandon]);
+        assert_eq!(abandoned.decisions, [Decision::Accepted], "{name}");
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let halted = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(read(&halted), ALARMED, "{name}");
+        world.inputs.store_alarm = false;
+        world.later(1);
+        let mut gate = match chained {
+            false => reopened(&replaced, caps(), world.now_us),
+            true => {
+                let unrebuilt = Gate::succeeding(caps(), &replaced);
+                let mut gate = Gate::succeeding(caps(), &unrebuilt);
+                let log = unreleased_rows(&replaced);
+                let kept: Vec<Kept> = replaced.kept().collect();
+                let handed = gate.rebuild(log, [], kept, replaced.members(), world.now_us);
+                assert_eq!(handed, Ok(()), "{name}");
+                gate
+            }
+        };
+        assert_eq!(
+            (gate.members(), replaced.members()),
+            (None, None),
+            "{name}: neither gate hands an abandoned canary on"
+        );
+        let renewed = rollback(A, u64::MAX - 1);
+        let installed = answered_alike(&replaced, &mut gate, &world, renewed.clone());
+        assert_eq!(installed.decisions, [Decision::Accepted], "{name}");
+        tick(&mut replaced, &mut world.clone(), vec![renewed.clone()]);
+        let observation = world.observation();
+        assert_eq!(
+            (
+                replaced.deliverable(canary.id, &observation),
+                gate.deliverable(canary.id, &observation)
+            ),
+            (Ok(()), Ok(())),
+            "{name}: the restored row stands as release 1's canary, ahead of the abandoned row"
+        );
+        world.later(20);
+        world.complete(&canary);
+        let next = answered_alike(&replaced, &mut gate, &world, renewed);
+        assert_eq!(
+            pairs_of(&next.admitted),
+            [(1, 1)],
+            "{name}: the canary's full evidence releases the wave's next restart"
+        );
+    }
+}
+
+#[test]
+fn the_gate_of_a_reopen_stands_restored_rows_in_the_replaced_gate_s_order() {
+    let caps = || Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
+    let (mut world, [restart, later]) = two_in_flight();
+    let transfer = handoff(&world, 3, 7);
+    let moved = tick(&mut gate_with(2, 2), &mut world.clone(), vec![transfer]).admitted;
+    assert_eq!(pairs_of(&moved), [(3, 3)]);
+    let mut replaced = Gate::new(caps());
+    let restored = replaced.rebuild([moved[0], restart, later], [], [], None, world.now_us);
+    assert_eq!(restored, Ok(()));
+    world.later(1);
+    let abandon = Command::Abandon { id: later.id };
+    let abandoned = tick(&mut replaced, &mut world, vec![abandon]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED);
+    world.inputs.store_alarm = false;
+    assert_eq!(unreleased_rows(&replaced), [moved[0], restart]);
+    let kept: Vec<Kept> = replaced.kept().collect();
+    let mut gate = Gate::succeeding(caps(), &replaced);
+    let handed = gate.rebuild(
+        [restart, moved[0]],
+        [],
+        kept,
+        replaced.members(),
+        world.now_us,
+    );
+    assert_eq!(
+        (handed, unreleased_rows(&gate)),
+        (Ok(()), vec![moved[0], restart]),
+        "a log in another order restores each row where the replaced gate held it"
+    );
 }
 
 #[test]

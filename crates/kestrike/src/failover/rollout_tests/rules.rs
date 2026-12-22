@@ -4247,7 +4247,7 @@ fn a_rebuilt_gate_that_holds_an_action_and_its_retry_admits_no_second_retry() {
 /// A world whose hosts 1 and 2 are color A, host 2 owning shards 2 and 6, where a gate with caps of two verified
 /// release 1's canary on shard 1 and then admitted two more restarts that stand unreleased: the world and those
 /// restarts, of shards 5 and 2, in admission order.
-fn two_in_flight() -> (World, [Action; 2]) {
+pub(super) fn two_in_flight() -> (World, [Action; 2]) {
     let mut world = World::new();
     world.put(shard_record(6, 2, Some(3)));
     let mut gate = gate_with(2, 2);
