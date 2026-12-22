@@ -241,3 +241,89 @@ fn a_host_move_reads_host_cap_for_longer_than_the_progress_bound_while_one_host_
     let first_us = refused[0].0;
     assert_eq!((first_us, accepted_us), (1_500, Some(13_000)));
 }
+
+/// The gate checks even a shardless host's fresh build report against release 1 after the color B wave reaches
+/// `Done`.
+#[test]
+fn a_first_host_move_reads_each_fresh_host_s_build_against_the_installed_release_and_no_stale_report()
+ {
+    const THIRD: [u8; 32] = [0x33; 32];
+    type Spoil = fn(&mut World);
+    let current = FormatSet::current();
+    let frame = current.versions(Family::Frame).writes.1;
+    let mut families = Family::ALL.map(|each| current.versions(each));
+    families[Family::Frame.position()] = Versions::one(frame + 1);
+    let narrow = FormatSet::new(families).unwrap();
+    let stale: Spoil = |world| world.hosts.get_mut(&host(4)).unwrap().fresh = false;
+    let fourth: Spoil = |world| world.hosts.get_mut(&host(4)).unwrap().digest = Some(THIRD);
+    let second: Spoil = |world| world.hosts.get_mut(&host(2)).unwrap().digest = Some(THIRD);
+    let both: Spoil = |world| {
+        let hosted = world.hosts.get_mut(&host(4)).unwrap();
+        hosted.digest = Some(THIRD);
+        hosted.fresh = false;
+    };
+    let digest = Decision::Refused(Reason::Digest);
+    let rows: [(&str, Spoil, bool, Decision); 6] = [
+        ("a healthy view", |_| {}, false, Decision::Accepted),
+        ("host 4's report is stale", stale, false, Decision::Accepted),
+        (
+            "host 4 reports a build with no listed set",
+            fourth,
+            false,
+            digest,
+        ),
+        (
+            "host 4 reports that build on a stale report",
+            both,
+            false,
+            Decision::Accepted,
+        ),
+        (
+            "host 2 reports a build with no listed set",
+            second,
+            false,
+            digest,
+        ),
+        (
+            "host 2 reports a build whose listed set the target cannot read",
+            second,
+            true,
+            Decision::Refused(Reason::Incompatible),
+        ),
+    ];
+    for (name, spoil, listed, decision) in rows {
+        let mut world = ownerless();
+        let mut formats = vec![(OLD, current), (NEW, current)];
+        if listed {
+            formats.push((THIRD, narrow));
+        }
+        let wave = Release {
+            colors: vec![B],
+            formats,
+            ..release(1, NEW)
+        };
+        let mut gate = gate();
+        let started = tick(&mut gate, &mut world, vec![start(B, wave)]);
+        assert_eq!(admitted_pairs(&started), [(3, 3)], "{name}");
+        world.later(20);
+        world.complete(&started.admitted[0]);
+        let mut done = tick(&mut gate, &mut world, Vec::new());
+        for _ in 0..3 {
+            if done.state == State::Done {
+                break;
+            }
+            world.later(20);
+            done = tick(&mut gate, &mut world, Vec::new());
+        }
+        assert_eq!(done.state, State::Done, "{name}");
+        world.later(1);
+        spoil(&mut world);
+        let moved = tick(&mut gate, &mut world, vec![host_move(4, 4)]);
+        assert_eq!(moved.decisions, [decision], "{name}");
+    }
+    let mut world = ownerless();
+    fourth(&mut world);
+    let mut idle = gate();
+    let moved = tick(&mut idle, &mut world, vec![host_move(4, 4)]);
+    assert_eq!(moved.decisions, [Decision::Accepted]);
+}
