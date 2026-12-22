@@ -247,6 +247,19 @@ pub(crate) fn failed(call: &str, result: libc::c_long) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, told)
 }
 
+/// `wrapped` sets the calling thread's `errno` to 0 immediately before
+/// calling `made`, so a -1 that `made` returns with `errno` unwritten
+/// leaves `errno` at 0.
+fn wrapped(call: &str, made: impl FnOnce() -> libc::c_int) -> io::Result<()> {
+    // SAFETY: `__errno_location` returns the address of the calling
+    // thread's `errno`, which lives as long as the thread.
+    unsafe { *libc::__errno_location() = 0 };
+    match made() {
+        0 => Ok(()),
+        result => Err(failed(call, libc::c_long::from(result))),
+    }
+}
+
 /// A seccomp filter's `SECCOMP_RET_ERRNO` answer can return 0 for a call
 /// that returns a descriptor number, and descriptor 0 can be one the
 /// process already holds, so `returned` rejects 0.
@@ -392,10 +405,9 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<libc::c_int> {
     // SAFETY: `waitid` takes the ID's kind, the ID and the options by
     // value and writes `state`, storage for one `siginfo_t`. The kernel
     // returns `EBADF` for an unassigned descriptor number.
-    let waited = unsafe { libc::waitid(libc::P_PIDFD, id, &raw mut state, options) };
-    if waited != 0 {
-        return Err(failed("waitid", libc::c_long::from(waited)));
-    }
+    wrapped("waitid", || unsafe {
+        libc::waitid(libc::P_PIDFD, id, &raw mut state, options)
+    })?;
     Ok(state.si_signo)
 }
 
@@ -758,10 +770,7 @@ pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
     // SAFETY: `fstatfs` takes `fd` by value and writes `found`, storage
     // for one `statfs`. The kernel returns `EBADF` for an unassigned
     // descriptor number.
-    let read = unsafe { libc::fstatfs(fd, &raw mut found) };
-    if read != 0 {
-        return Err(failed("fstatfs", libc::c_long::from(read)));
-    }
+    wrapped("fstatfs", || unsafe { libc::fstatfs(fd, &raw mut found) })?;
     if i128::from(found.f_type) != i128::from(libc::PROC_SUPER_MAGIC) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -786,10 +795,7 @@ fn status(fd: RawFd) -> io::Result<libc::stat> {
     // SAFETY: `fstat` takes `fd` by value and writes `found`, storage for
     // one `stat`. The kernel returns `EBADF` for an unassigned descriptor
     // number.
-    let read = unsafe { libc::fstat(fd, &raw mut found) };
-    if read != 0 {
-        return Err(failed("fstat", libc::c_long::from(read)));
-    }
+    wrapped("fstat", || unsafe { libc::fstat(fd, &raw mut found) })?;
     Ok(found)
 }
 

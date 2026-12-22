@@ -113,6 +113,161 @@ fn a_failed_call_carries_an_os_code_only_beside_its_own_error_number() {
     );
 }
 
+/// `NARROWED` lies outside the kernel's error range. A wrapper that narrows
+/// `NARROWED` to a C `int` returns `-1` and leaves `errno` unchanged.
+const NARROWED: i64 = 0xFFFF_FFFF;
+
+/// Each row pairs the call's result with the number of replies the
+/// listener forged for that call.
+type Forged = (Result<(), (io::ErrorKind, Option<i32>, String)>, usize);
+
+/// The module reports an OS code only when the failing call sets `errno`.
+#[test]
+fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
+    let id =
+        "child::tests::descriptor::a_forged_result_beside_a_stale_error_number_carries_no_os_code";
+    run(id, DEADLINE, || {
+        let root = proc();
+        let checked = check_proc().expect("premise: `/proc` numbers the case");
+        let own = std::process::id();
+        let (read, write) = io::pipe().expect("premise: the case makes a pipe");
+        let (held, vacant) = (read.as_raw_fd(), unopened());
+        let word = held.cast_unsigned();
+        let (first, second) = ([Arg::Low { index: 0, word }], [Arg::Low { index: 1, word }]);
+        let query = [Arg::Low {
+            index: 1,
+            word: libc::F_GETFD.cast_unsigned(),
+        }];
+        let filter = reporting(&[
+            (libc::SYS_waitid, &second),
+            (libc::SYS_fstatfs, &first),
+            (libc::SYS_fstat, &first),
+            (libc::SYS_newfstatat, &first),
+            (libc::SYS_statx, &first),
+            (libc::SYS_read, &first),
+            (libc::SYS_fcntl, &query),
+            (libc::SYS_pidfd_open, &[]),
+        ]);
+        let forged = Arc::new(Mutex::new(None::<i64>));
+        let answered = Arc::new(AtomicUsize::new(0));
+        let (forges, counts) = (Arc::clone(&forged), Arc::clone(&answered));
+        let attended = attending_after(id, filter, move |_| {
+            let forged = *forges.lock().unwrap_or_else(PoisonError::into_inner);
+            Ok(forged.map_or_else(continued, |result| {
+                let repeated = counts.fetch_add(1, Ordering::SeqCst) > 0;
+                if repeated {
+                    failure(libc::EIO)
+                } else {
+                    value(result)
+                }
+            }))
+        });
+        let row = |stale: libc::c_int, result: Option<i64>, call: &dyn Fn() -> io::Result<()>| {
+            *forged.lock().unwrap_or_else(PoisonError::into_inner) = result;
+            answered.store(0, Ordering::SeqCst);
+            // SAFETY: `__errno_location` returns the address of the calling
+            // thread's `errno`, which lives as long as the thread.
+            unsafe { *libc::__errno_location() = stale };
+            let told =
+                call().map_err(|error| (error.kind(), error.raw_os_error(), error.to_string()));
+            *forged.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            (told, answered.load(Ordering::SeqCst))
+        };
+        let invalid = |told: String| (Err((io::ErrorKind::InvalidData, None, told)), 1);
+        let undecoded = |call: &str, result: i64| {
+            invalid(format!(
+                "`{call}` returned {result} beside no error number of the kernel's"
+            ))
+        };
+        let numbered = |errno: libc::c_int| {
+            let error = io::Error::from_raw_os_error(errno);
+            (Err((error.kind(), Some(errno), error.to_string())), 0)
+        };
+        let mut rows: Vec<(String, Forged, Forged)> = Vec::new();
+        type Made = fn(RawFd) -> io::Result<()>;
+        let narrowing: [(&str, Made); 3] = [
+            ("waitid", crate::descriptor::waits),
+            ("fstatfs", in_proc),
+            ("fstat", |number| kind(number).map(drop)),
+        ];
+        for (call, made) in narrowing {
+            for (result, read) in [(NARROWED, -1), (BELOW_ERRORS, BELOW_ERRORS)] {
+                rows.push((
+                    format!("`{call}` answered {result}"),
+                    row(libc::ECHILD, Some(result), &|| made(held)),
+                    undecoded(call, read),
+                ));
+            }
+            rows.push((
+                format!("`{call}` of a number with no descriptor"),
+                row(libc::ECHILD, None, &|| made(vacant)),
+                numbered(libc::EBADF),
+            ));
+        }
+        rows.push((
+            format!("`statx` answered {BELOW_ERRORS}"),
+            row(libc::ECHILD, Some(BELOW_ERRORS), &|| {
+                seen(held, c"", libc::AT_EMPTY_PATH).map(drop)
+            }),
+            undecoded("statx", BELOW_ERRORS),
+        ));
+        rows.push((
+            "`statx` of a number with no descriptor".to_owned(),
+            row(libc::ECHILD, None, &|| {
+                seen(vacant, c"", libc::AT_EMPTY_PATH).map(drop)
+            }),
+            numbered(libc::EBADF),
+        ));
+        rows.push((
+            format!("`read` answered {BELOW_ERRORS}"),
+            row(libc::EINTR, Some(BELOW_ERRORS), &|| {
+                bounded(read.as_fd(), 64).map(drop)
+            }),
+            undecoded("read", BELOW_ERRORS),
+        ));
+        rows.push((
+            "`read` of the pipe's write end".to_owned(),
+            row(libc::EINTR, None, &|| bounded(write.as_fd(), 64).map(drop)),
+            numbered(libc::EBADF),
+        ));
+        rows.push((
+            format!("`pidfd_open` answered {BELOW_ERRORS}"),
+            row(libc::ESRCH, Some(BELOW_ERRORS), &|| {
+                checked.of_process(own).map(drop)
+            }),
+            undecoded("pidfd_open", BELOW_ERRORS),
+        ));
+        rows.push((
+            "`pidfd_open` of this process".to_owned(),
+            row(libc::ESRCH, None, &|| checked.of_process(own).map(drop)),
+            (Ok(()), 0),
+        ));
+        let taken = (0..)
+            .find(|number| closed(*number))
+            .expect("premise: a descriptor number is free");
+        rows.push((
+            format!("`F_GETFD` answered {BELOW_ERRORS}"),
+            row(libc::ECHILD, Some(BELOW_ERRORS), &|| {
+                opened(&root, c"thread-self/status").map(drop)
+            }),
+            invalid(format!(
+                "`openat2` returned {taken}, which names no open descriptor: `fcntl` returned \
+                 {BELOW_ERRORS} beside no error number of the kernel's"
+            )),
+        ));
+        assert_eq!(attended.ended(), Ok(()));
+        let wrong: Vec<_> = rows
+            .iter()
+            .filter(|(_, given, wanted)| given != wanted)
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "by the rows (call, given, wanted), each an outcome beside the calls the listener \
+             answered: {wrong:#?}"
+        );
+    });
+}
+
 const PREMISE_FLAGS: libc::c_int =
     libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY | libc::O_CLOEXEC;
 
