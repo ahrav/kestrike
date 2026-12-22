@@ -4,7 +4,7 @@ use super::baseline::{TAKEOVER, read, unfinished, unreleased_rows};
 use super::gate::{admitted_pairs, naming, solo, tick};
 use super::handover::canary_on_basic;
 use super::host_move::ownerless;
-use super::rules::{gate_with, handoff, two_in_flight};
+use super::rules::{gate_with, handoff, logged, two_in_flight};
 use super::*;
 use crate::failover::standbys::MAX_SLOTS;
 use crate::failover::zone_loop::directory::MAX_HOSTS;
@@ -1275,5 +1275,71 @@ fn the_rebuild_of_a_reopen_ends_or_restores_a_replaced_restart_with_the_retry_it
         (taken, unreleased_rows(&restored)),
         (Ok(()), first),
         "a log that holds the replaced restart and leaves out its retry restores the restart unreleased"
+    );
+}
+
+#[test]
+fn a_halted_gate_past_both_bounds_keeps_them_on_a_reopen_and_a_gate_in_a_new_process_clears_them() {
+    let refusing = Decision::Refused(Reason::Inventory);
+    let baseline = |at: u32| {
+        let record = shard_record(at, 1, Some(3));
+        Kept {
+            shard: record.shard,
+            owner: record.owner,
+            generation: record.generation,
+            attempts: record.attempts,
+            marked: true,
+        }
+    };
+    let mut world = naming(MAX_HOSTS + 1);
+    let row = logged(&world, 9, 2);
+    let handed: Vec<Kept> = (100..=100 + MAX_SLOTS as u32).map(baseline).collect();
+    let mut replaced = Gate::new(bounds());
+    let seeded = replaced.rebuild([row], [], handed, None, world.now_us);
+    assert_eq!(seeded, Ok(()));
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(
+        read(&halted),
+        ALARMED,
+        "the tick is refused at the bound of the omitted owners, reads one name past its bound and latches"
+    );
+    world.inputs.store_alarm = false;
+    world.departed.clear();
+    world.later(1);
+    let removal = Command::Removed {
+        shard: shard(100),
+        directory: world.directory,
+    };
+
+    let mut gate = reopened(&replaced, bounds(), world.now_us);
+    let kept = tick(
+        &mut gate,
+        &mut world.clone(),
+        vec![Command::Resume, removal.clone()],
+    );
+    assert_eq!(
+        (kept.decisions, gate.halt()),
+        (vec![refusing, refusing], Some(Reason::StoreRegression)),
+        "the reopened gate holds both bounds: it refuses the resume and the removal that would end them"
+    );
+
+    let mut anew = Gate::new(bounds());
+    let log = unreleased_rows(&replaced);
+    let record: Vec<Kept> = replaced.kept().collect();
+    let taken = anew.rebuild(log, [], record, replaced.members(), world.now_us);
+    assert_eq!(taken, Ok(()));
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut anew, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED);
+    world.inputs.store_alarm = false;
+    world.later(1);
+    let removed = tick(&mut anew, &mut world, vec![removal]);
+    world.later(1);
+    let resumed = tick(&mut anew, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (removed.decisions, resumed.decisions, anew.halt()),
+        (vec![Decision::Accepted], vec![Decision::Accepted], None),
+        "a gate in a new process holds no name, takes the removal and then the resume"
     );
 }
