@@ -456,7 +456,7 @@ fn item_end(item: &str) -> usize {
     for start in line_starts(item).skip(1) {
         let line = line_at(item, start);
         let text = line.trim_start_matches([' ', '\t']);
-        if text.trim_end_matches([' ', '\t']).is_empty() {
+        if text.is_empty() {
             separator.get_or_insert(start);
             continue;
         }

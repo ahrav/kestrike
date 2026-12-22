@@ -276,6 +276,14 @@ fn a_field_ends_at_a_separator_line_ahead_of_text_that_stands_outside_its_item()
     let last =
         "### Step 3: Watch\n- **Action:** read the gate\n  each tick.\n\n \n### Step 4: Hold\n";
     assert_eq!(action(last), "read the gate each tick.");
+    let twice = "### Step 3: Watch\n- **Action:** read the gate\n\n  each tick.\n\nThe order stands \
+                 here.\n- **Evidence:** the tick.\n";
+    assert_eq!(
+        action(twice),
+        "read the gate each tick.",
+        "the item keeps the indented line behind its first blank run and ends at the second, ahead of \
+         text at column one"
+    );
     let evidence = text(cut_all(&page(" ", ""), &[field("3", "Evidence")]));
     assert_eq!(evidence, "the tick.");
 }

@@ -22,7 +22,7 @@ fn run_to_done(gate: &mut Gate, world: &mut World, first: Command) -> Vec<(u64, 
     pairs(&run_every(gate, world, first, 20))
 }
 
-fn pairs(admitted: &[Action]) -> Vec<(u64, u32)> {
+pub(super) fn pairs(admitted: &[Action]) -> Vec<(u64, u32)> {
     (admitted.iter())
         .map(|action| (action.host.get(), action.shard.0.get()))
         .collect()
