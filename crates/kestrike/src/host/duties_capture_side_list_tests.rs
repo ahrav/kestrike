@@ -5,6 +5,7 @@ use super::{
     ADMIT_SIDE_LIST, CaptureDuties, Open, Pass, capture_duties_under, fresh_store, policy_sized,
     published, shard_record,
 };
+use crate::failover::report::VolumeEntry;
 use crate::host::Exit;
 use crate::host::duties::step_tests::NEVER;
 use crate::host::duties::tests::{Filling, fill_bytes_until};
@@ -54,9 +55,14 @@ fn duties_with_side<'w>(stage: &Stage<'w>, q_cap: usize) -> CaptureDuties<'w> {
     duties
 }
 
-/// The tenure's passes start on the byte trigger alone, which `judged_under` feeds: once to open the suffix log,
-/// once more where the log refuses a FILL at its bound, and once for the judged pass behind the last FILL.
 fn judged_under(q_cap: usize, removals: Removals) -> Judged {
+    tenure_under(q_cap, removals).0
+}
+
+/// The tenure's passes start on the byte trigger alone, which `tenure_under` feeds: once to open the suffix log,
+/// once more where the log refuses a FILL at its bound, and once for the judged pass behind the last FILL. The
+/// second value is the owner's report entry over the duties' values on the tenure's last turn.
+fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry>) {
     staged_fresh(fresh_store(), |mut stage| {
         let mut duties = duties_with_side(&stage, q_cap);
         let storage = stage.storage;
@@ -64,6 +70,7 @@ fn judged_under(q_cap: usize, removals: Removals) -> Judged {
         let (mut filled, mut removed, mut saved) = (0u8, 0usize, 0usize);
         let (mut asked, mut judged) = (0u64, None);
         let mut marked = Err(CaptureError::Idle);
+        let mut entry = None;
         let (mut was_idle, mut sweeping) = (true, false);
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
@@ -142,6 +149,7 @@ fn judged_under(q_cap: usize, removals: Removals) -> Judged {
                     }
                     marked = storage.capture_side_overflowed(counter);
                 } else if judged.is_some() && idle {
+                    entry = owner.report_entry(now, &duties.observed());
                     ended.set(true);
                 }
                 was_idle = idle;
@@ -158,7 +166,7 @@ fn judged_under(q_cap: usize, removals: Removals) -> Judged {
         );
         let capture = duties.capture.as_ref().unwrap();
         let named = shard_record(&stage.store).checkpoint;
-        Judged {
+        let judged = Judged {
             removed,
             marked,
             abandoned: capture.abandoned,
@@ -167,7 +175,8 @@ fn judged_under(q_cap: usize, removals: Removals) -> Judged {
             saved,
             left: residents(storage),
             named: named.is_some_and(|named| named.capture == counter),
-        }
+        };
+        (judged, entry)
     })
 }
 
@@ -241,4 +250,22 @@ fn a_pass_abandoned_by_its_budget_leaves_the_side_list_flag_clear() {
             named: false,
         }
     );
+}
+
+/// For `capture-side-list`, a burst that reaches the side-list bound and abandons the pass supplies the fault
+/// value; capture-budget abandonment supplies the clean value.
+#[test]
+fn an_overflow_gives_the_capture_side_list_row_and_a_budget_refusal_its_twin() {
+    use crate::failover::report::alarm_tests::{controls, fired_on_entries};
+    let (_, fault) = tenure_under(2, Removals::Burst);
+    let (_, clean) = tenure_under(2, Removals::Budget);
+    let fault = fault.expect("the owner's entry behind the burst");
+    let clean = clean.expect("the owner's entry behind the budget refusal");
+    let twin = controls::Twin {
+        fault: fault.captures,
+        clean: clean.captures,
+    };
+    assert_eq!(twin, controls::capture_side_list(), "capture-side-list");
+    assert_eq!(fired_on_entries("capture-side-list", &[fault; 3]), 1);
+    assert_eq!(fired_on_entries("capture-side-list", &[clean; 3]), 0);
 }

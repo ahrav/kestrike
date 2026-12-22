@@ -2295,6 +2295,7 @@
     }
    ],
    "alarms": [
+    "capture-side-list",
     "chain-at-cap",
     "first-hit-slow",
     "load-refused",
