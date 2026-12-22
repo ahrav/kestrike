@@ -1426,9 +1426,11 @@ fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
 /// whatever stands ahead of it refuses the first two, one that takes the last word it passed
 /// for the path's last refuses the next two, one that records a rename before it knows the
 /// group for a repetition refuses the fifth, and one that takes any piece for a separator
-/// refuses the sixth. The last two sources stay refused, as the reader without
+/// refuses the sixth. The last three sources stay refused, as the reader without
 /// repetitions refuses them: a parameter ahead of `as` in a `use` with no repetition, and a
-/// `use` of its own inside a group that is no repetition.
+/// `use` of its own inside a group, one that is no repetition and one that is. An inner `use`
+/// is read on its own, its parameter among its names: a reader that takes it for words of the
+/// outer path passes the last source.
 #[test]
 fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
     let source = |text: &str| format!("const PROGRAM: &str = \"python3\";\n\n{text}\n");
@@ -1461,6 +1463,7 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
     for refused in [
         ruled("$m:ident, $PROGRAM:ident", "use $m::$PROGRAM as TOOL;"),
         called("stringify!(use $(use PROGRAM as TOOL))"),
+        called("stringify!(use $(use $PROGRAM as TOOL)*)"),
     ] {
         assert_eq!(launched(&source(&refused)), [start], "{refused}");
     }

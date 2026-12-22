@@ -687,6 +687,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 let (mut brought, mut ahead) = (None, None);
                 while let Some(piece) = at(read) {
                     match (piece, at(read - 1), at(read + 1)) {
+                        // A word `use` opens an import of its own, which is read from there.
+                        (Piece::Word(b"use"), ..) => break,
                         // In a `use` with a repetition, a parameter ahead of `as` names no
                         // name that the source brings.
                         (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {
