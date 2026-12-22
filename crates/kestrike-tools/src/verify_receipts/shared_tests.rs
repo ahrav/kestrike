@@ -325,7 +325,7 @@ fn the_readers_stop_one_byte_past_the_limit() {
 }
 
 #[test]
-fn a_buffer_that_finds_no_room_is_a_crash_and_a_system_refusal() {
+fn a_buffer_that_finds_no_room_is_a_crash_and_a_refusal_of_its_own_kind() {
     let scratch = Scratch::new("read-room");
     let path = scratch.0.join("wide.json");
     fs::write(&path, format!("\"{}\"", "a".repeat(1 << 20))).unwrap();
@@ -339,8 +339,8 @@ fn a_buffer_that_finds_no_room_is_a_crash_and_a_system_refusal() {
     );
     let file = File::open(&path).unwrap();
     let bounded = crate::heap::limited(1 << 18, || bounded_read(file, 1 << 21));
-    let Err(Unread::System(text)) = bounded else {
-        panic!("a system refusal: {bounded:?}")
+    let Err(Unread::NoRoom(text)) = bounded else {
+        panic!("a refusal of the buffer's own kind: {bounded:?}")
     };
     assert!(text.ends_with("more bytes do not fit in memory"), "{text}");
 }
@@ -384,6 +384,14 @@ fn a_failed_close_outranks_every_outcome_but_a_directorys() {
     assert!(matches!(settled(Ok(7), Ok(())), Ok(7)));
     let eio = format!("[Errno {}] Input/output error", libc::EIO);
     let refused = Err::<(), _>(Unread::Refused("it is no regular file".into()));
+    let no_room = Err::<(), _>(Unread::NoRoom(
+        "8192 more bytes do not fit in memory".into(),
+    ));
+    assert_eq!(
+        closed_over(no_room.clone(), Err(os(libc::EIO))),
+        Err(Unread::System(eio.clone()))
+    );
+    assert_eq!(closed_over(no_room.clone(), Ok(())), no_room);
     assert_eq!(
         closed_over(refused.clone(), Err(os(libc::EIO))),
         Err(Unread::System(eio.clone()))

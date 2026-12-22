@@ -1379,14 +1379,19 @@ where
     let storage = match &storage {
         Ok(storage) => storage,
         Err(ending) => {
-            // `prepared` sizes a storage for each role that runs a sequence of this host, so the role read named
-            // none: an incarnation would run no sequence and touch no device, and would end as that role does.
-            let code = match role {
-                Role::Retired => exit_code(&Exit::Retired),
-                Role::Standby { .. } | Role::Unnamed => "Recovery::Waits".to_owned(),
-                Role::Fresh | Role::Restart => ending.code.clone(),
+            // `prepared` returns a refused sizing only beside a role that is no owner's. A retired role and an
+            // unnamed one run no sequence and touch no device, so the tenure ends as an incarnation of that role
+            // does. A named standby waits inside its incarnation and may take over, which needs the storage: no
+            // wait ran, and the tenure ends on the refused sizing with its reason.
+            let ending = match role {
+                Role::Retired => Ending::clean(exit_code(&Exit::Retired)),
+                Role::Unnamed => Ending::clean("Recovery::Waits"),
+                Role::Standby { .. } | Role::Fresh | Role::Restart => Ending {
+                    reason: ending.reason.clone(),
+                    ..Ending::clean(ending.code.clone())
+                },
             };
-            return Err(clocked(Ending::clean(code)));
+            return Err(clocked(ending));
         }
     };
     let endpoint = Endpoint {
