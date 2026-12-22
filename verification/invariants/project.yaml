@@ -1,0 +1,58 @@
+system: kestrike
+scope:
+  - the invariants I1 to I6 on the device kinds ebs, nvme and hdd, one row per (invariant, kind, lane) cell that an arm of the row judge judges at the row's bounds, from the one record whose text states the invariant
+  - the device supplies S1 to S4 as crates/kestrike/src/storage/device/acceptance.rs:9-14 states them, one row per (supply, kind) where a source states the supply as a checkable property, otherwise a trusted_base line
+  - the sources at the baseline commit 7f901c208b3e67ff15b8c29eb15bc25b3a170441, namely records of verification/obligations.json by id, Safety conjuncts of tla/*.tla and named invariants of quint/*.qnt
+out_of_scope:
+  - the cells on the long-running simulation lanes long-run and search-nightly, and every other record of a cell, which stay leads
+  - the cells whose candidate's lane the row judge has no arm for (kani, verus, rc11, genmc)
+  - the candidates on the loom, tlc and quint lanes, which the ledger lists under excluded as no-lane until an arm of the row judge judges each at its bounds
+  - the relation between a shipped binary and its source, every row being about source
+  - a device of the nvme or hdd kind, since every source at the baseline runs on a model, a simulated disk or a scripted driver
+fault_model: []
+tools:
+  - cargo 1.99.0
+  - rustc 1.99.0
+trusted_base:
+  - the row judge, scripts/tool.sh verify-receipts row, with its launcher scripts/tool.sh, the verifier's sources under crates/kestrike-tools/src/verify_receipts/ and the tools crate they build in; a row receipt's key holds the digest of the verifier's sources, so a change of them changes the key
+  - the workspace lane that the row judge reads, scripts/rust-lane.sh workspace with its summary and its receipt step, under the toolchains and the native install versions that .github/workflows/agent-checks.yml states, and the read-only path of credit by which the row judge takes the lane's verdict
+  - the declared test inventory scripts/test-inventory.json, by which the row judge holds a row's target to one package, and the obligation catalog verification/obligations.json, which the row judge's admission reads
+  - the crates that Cargo.lock pins
+  - the Rust toolchain 1.99.0 (cargo 1.99.0 and rustc 1.99.0) that builds the row judge and the tested crates, with the flags .cargo/config.toml gives and the dev profile values the workspace lane sets; cargo and rustc are held by version line alone
+  - the SPDK 25.05.1 install with its bundled DPDK 25.03.0 and the Kestrike native patch, which crates/spdk-sys/build.rs links into every workspace test binary; the build checks its version and header digest, and no receipt holds a digest of its archives
+  - the C compiler, ar, nm and pkg-config that build script runs, the system libraries it links, and the operating system and processor under every tool
+  - the grader that runs the row judge, writes the receipts and sets status; the validator checks that receipts agree with each other, the ledger and the tree, and authenticates no writer
+  - the statement texts, namely each row's test as its frozen file states it
+  - the supplies as crates/kestrike/src/storage/device/acceptance.rs:9-14 states them (S1 a completed write is durable; S2 a write of the atomic unit lands whole or not at all; S3 the device enforces exclusive ownership; S4 loss is reported), with one mechanism per kind and supply from that module's table of mechanisms
+  - the crate test build's assumed supplies (assume_supplies, a cfg(test) item of that module), under which the nvme and hdd rows run
+  - the supply S1 (a completed write is durable) on ebs, nvme and hdd rests on the backend service contract, in the words "A profile claims eligibility and geometry only. Its persistence claim rests on the backend service contract: that a successful write completion on a device with no volatile write cache means the backend stored the bytes. Identify data cannot show that, and the claim stays an assumption until the backend owner accepts it." of crates/kestrike/src/storage/device/profile.rs:72-76
+  - the supply S3 on ebs through its mechanism, in the words "S3: NVMe reservations under extended host identifiers." of crates/kestrike/src/storage/device/acceptance.rs
+  - the supply S4 on ebs through its mechanism, in the words "S4: the control plane's listing of the volume." of crates/kestrike/src/storage/device/acceptance.rs
+  - the claim covers neither the relation between a shipped binary and its source nor a physical device of the nvme or hdd kind, as out_of_scope states
+frozen_paths:
+  - verification/invariants/project.yaml
+  - verification/invariants/findings-policy.md
+  - scripts/tool.sh
+  - crates/kestrike/build.rs
+  - crates/spdk-sys/build.rs
+  - scripts/hardware-profiles.json
+  - scripts/recovery-package-lines.json
+  - crates/kestrike/src/host/serve_generation_tests.rs
+  - crates/kestrike/src/host/serve_label_tests.rs
+  - crates/kestrike/src/host/serve_record_tests.rs
+  - crates/kestrike/src/net/owner_tenure_tests.rs
+  - crates/kestrike/src/net/owner_tests.rs
+  - crates/kestrike/src/net/put_tests.rs
+  - crates/kestrike/src/storage/device/acceptance_tests.rs
+  - crates/kestrike/src/storage/device/identify_fixture.rs
+  - crates/kestrike/src/storage/recovery/checkpoint_tests.rs
+  - crates/kestrike/src/storage/recovery/sealed_tests.rs
+  - crates/kestrike/src/storage/recovery/sector_tests.rs
+  - crates/kestrike/src/storage/store_tests.rs
+  - crates/kestrike/src/storage/volume_fixture.rs
+  - crates/kestrike/src/storage/volume/warm_cycle_tests.rs
+  - Cargo.toml
+  - Cargo.lock
+  - .cargo/
+  - crates/kestrike/Cargo.toml
+freeze: driver-commit
