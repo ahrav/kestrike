@@ -277,18 +277,19 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   record and starts a unit only where its read shows it free of every other run's hold: no step of the restore
   returns a unit so left, and RB-control-plane step 3 applies to it only where step R1's evidence shows it free
   of every hold. Only on that showing, follow
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) with the record of the run
-  whose rollback skipped the start because another run held the unit; step 3 checks that run's `TableId` before
-  any start it would otherwise give the unit. A unit that read `inactive`, `failed` or `deactivating` stays as
-  it was unless it read `deactivating` and the jobs recorded ahead of this step's first stop showed a pending
-  `start` or `restart` job for that unit. On that showing return it as for a unit that read `activating`, but
-  only if the planned restore did not take place, `describe-table` still shows the `TableId` this run recorded
-  and the read of step R1's evidence immediately ahead of the start shows the unit free of every other run's
-  hold. For the unit's own return, `Restart=always`, the 30-second wait and the exception for exits 2, 3 and 4
-  do not tell the responder what jobs the list shows in the stop phase or during the wait. If the
-  `deactivating` unit's list showed no such job or could not be read, a return is not shown; on that record, as
-  on `inactive` or `failed`, the rollback gives no start even where a stop of this step ended a run that
-  started behind the record. On a detected entry there is
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) with the record of each run
+  whose rollback skipped the start because another run held the unit; step 3 requires each such run's reply to
+  show its recorded `TableId` before any start it would otherwise give the unit, and proceeds by exit status
+  without that check if the records show no such skip. A unit that read `inactive`, `failed` or `deactivating`
+  stays as it was unless it read `deactivating` and the jobs recorded ahead of this step's first stop showed a
+  listed `start` or `restart` job for that unit. On that showing return it as for a unit that read
+  `activating`, but only if the planned restore did not take place, `describe-table` still shows the `TableId`
+  this run recorded and the read of step R1's evidence immediately ahead of the start shows the unit free of
+  every other run's hold. For the unit's own return, `Restart=always`, the 30-second wait and the exception for
+  exits 2, 3 and 4 do not tell the responder what jobs the list shows in the stop phase or during the wait. If
+  the `deactivating` unit's list showed no such job or could not be read, a return is not shown; on that
+  record, as on `inactive` or `failed`, the rollback gives no start even where a stop of this step ended a run
+  that started behind the record. On a detected entry there is
   none: the name points at the table after the event, and the unit stays stopped.
   A run that this rollback starts prints `status_schema=<n>` ahead of the status line of the first tick whose
   sealed status it published, so the journal shows at that line that the run opened the table and published a
@@ -296,7 +297,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
   run the journal shows admitted on `{store_table}`, and the three fields with their read time. For each unit
   that read `deactivating` before the first stop, record the read time and what
-  `systemctl list-jobs kestrike-reconciler.service` showed for that unit, including whether it showed a pending
+  `systemctl list-jobs kestrike-reconciler.service` showed for that unit, including whether it showed a listed
   `start` or `restart` job; where the jobs could not be read, record that instead of an empty list. Each unit's
   state at the Action's later read with its read time and, for each unit found started at that read, the time
   of its second stop and the exit status of the stop command. Where this

@@ -423,14 +423,20 @@
   of step R1 still holds it, and a unit that such a record still holds stays held. The
   unit's own fields show neither the hold nor its end: a clean stop exits 0 and leaves a `status.json` whose
   `client` reads `Admitted`, and a unit stopped between two runs or found stopped keeps the exit status of its
-  last run. Before each intended start of a unit left stopped behind overlapping runs of step R1, find the
-  record of the run whose rollback skipped the start because another run held the unit. If that run or its
-  recorded `TableId` cannot be identified, leave the unit stopped. Otherwise, before the final read of
-  step R1's evidence for that start, read `Table.TableId` for that run's table with
+  last run. Before each intended start, find in step R1's records each run whose rollback skipped the start
+  because another run held the unit; if the records show no such skip, a unit shown free of every hold takes
+  this step by exit status without the table check. If any such run or its recorded `TableId` cannot be
+  identified, leave the unit stopped, record what could not be identified and escalate to
+  `{escalation_owner}`. Otherwise, before the final read of step R1's evidence for that start, read
+  `Table.TableId` once per such run for that run's table with
   `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
-  If the read fails or the reply does not show the `TableId` that run recorded, do not start the unit. Even on
-  a match, start only where the read of step R1's evidence immediately ahead of the start shows the unit free
-  of every hold and this step calls for a start. Read step R1's evidence again immediately ahead of each
+  If any read fails or its reply does not show the `TableId` that run recorded, do not start the unit; record
+  the run, its recorded `TableId`, the attempt's time and the returned `Table.TableId` or why none was read,
+  and escalate to `{escalation_owner}`. Even if all match, start only where the read of step R1's evidence
+  immediately ahead of the start shows the unit free of every hold and this step calls for a start; if held,
+  record the holding record, each earlier repair and that neither a repair nor a start followed; if
+  disposition is unknown, record it, the exit status and each record read and escalate to
+  `{escalation_owner}`. Read step R1's evidence again immediately ahead of each
   repair, among which the rules for making,
   acting on and recording this read count each removal of a second name of the watermark file, and of each start
   that a responder
@@ -700,10 +706,10 @@
   evidence immediately ahead of it; where that read found the unit held, the record of step R1 that holds it,
   each repair that this step made ahead of the read and the words that neither a repair nor a start followed;
   where no record that was read holds the unit but a read did not show the unit free of the hold, the words that
-  step R1's disposition of the unit is unknown, each record of step R1 that was read and the escalation; for
-  each intended start subject to the table check, the run whose rollback skipped the start and its recorded
-  `TableId` or what could not be identified, and for each `describe-table` attempt its time and the returned
-  `Table.TableId` or why none was read.
+  step R1's disposition of the unit is unknown, the exit status, each record of step R1 that was read and the
+  escalation; for each intended start subject to the table check, each run to be checked and its recorded
+  `TableId` or what could not be identified, and for each of its `describe-table` attempts the time and the
+  returned `Table.TableId` or why none was read; on refusal by that check, the escalation.
 
 ### Step 4: Reconcile provider operations left unknown
 
