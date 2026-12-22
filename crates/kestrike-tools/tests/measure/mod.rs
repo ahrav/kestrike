@@ -1000,15 +1000,16 @@ fn walked_name(package: &Path, path: &Path) -> Result<String, String> {
     Ok(format!("crates/kestrike-tools/{inside}"))
 }
 
-/// Each pair contains a walked path and its checkout-relative name. A source file's name ends in
-/// `.rs` in any ASCII letter case: a directory that folds case resolves a `mod` line to such a
-/// file.
+/// `source_named` also accepts `.rſ` and `.Rſ` because `ſ` uppercases to `S`.
+fn source_named(name: &str) -> bool {
+    name.to_uppercase().ends_with(".RS")
+}
+
 fn sources(package: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let mut files = Vec::new();
     for path in walked(&package.join("src"))? {
         let name = walked_name(package, &path)?;
-        let suffix = name.as_bytes().last_chunk::<3>();
-        if suffix.is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".rs")) {
+        if source_named(&name) {
             files.push((path, name));
         }
     }
@@ -1037,8 +1038,11 @@ fn sealed_in(dir: &Path) -> Result<Vec<String>, String> {
         if !kind.is_file() {
             return Err(format!("{name} is no regular file"));
         }
-        if name.starts_with('.') || !name.ends_with(".rs") {
+        if name.starts_with('.') || !source_named(&name) {
             continue;
+        }
+        if !name.ends_with(".rs") {
+            return Err(format!("{name} ends in .rs in another letter case"));
         }
         if !name.ends_with("_tests.rs") {
             paths.push(format!("crates/kestrike-tools/src/measure/{name}"));
@@ -2846,7 +2850,14 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     );
     let escaped = macro_use_in(&dir);
     fs::remove_file(dir.join("src/escaped.rs")).expect("the file is removed");
-    let folded = ["folded.RS", "folded.Rs", "folded.rS"].map(|name| {
+    let folded = [
+        "folded.RS",
+        "folded.Rs",
+        "folded.rS",
+        "folded.r\u{17f}",
+        "folded.R\u{17f}",
+    ]
+    .map(|name| {
         made("src", name, inner);
         let walked = macro_use_in(&dir);
         fs::remove_file(dir.join("src").join(name)).expect("the file is removed");
@@ -3378,6 +3389,12 @@ fn a_directory_beside_the_sealed_files_fails_their_listing() {
         listings.push(sealed_in(&dir));
         fs::remove_dir(dir.join(beside)).expect("the directory is removed");
     }
+    let folded = ["mod.RS", "reader.Rs", "reader.r\u{17f}"].map(|name| {
+        planted(&dir.join(name), "");
+        let listing = sealed_in(&dir);
+        fs::remove_file(dir.join(name)).expect("the file is removed");
+        (name, listing)
+    });
     std::os::unix::fs::symlink(dir.join("tape.rs"), dir.join("alias.rs"))
         .expect("the link is made");
     listings.push(sealed_in(&dir));
@@ -3390,6 +3407,10 @@ fn a_directory_beside_the_sealed_files_fails_their_listing() {
     let refused =
         ["helper", "helper.rs", "alias.rs"].map(|name| Err(format!("{name} is no regular file")));
     assert_eq!(listings, refused);
+    for (name, listing) in folded {
+        let refusal = format!("{name} ends in .rs in another letter case");
+        assert_eq!(listing, Err(refusal), "{name}");
+    }
     let mut expected = vec!["crates/kestrike-tools/src/measure/tape.rs".to_owned()];
     expected.extend(ROOTS.map(|root| format!("crates/kestrike-tools/src/tools/{root}")));
     assert_eq!(flat, Ok(expected));
