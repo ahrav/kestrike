@@ -443,14 +443,15 @@ impl Drop for ReplayScratch {
     }
 }
 
-/// `temp_base` supplies the root for test scratch trees.
+/// `temp_base` uses [`disk_base`] because the state-directory checks reject tmpfs and ramfs.
 #[cfg(test)]
 pub(crate) fn temp_base() -> PathBuf {
-    crate::scratch::temp_base(euid())
+    disk_base(crate::scratch::temp_base(euid()))
 }
 
-/// `disk_base` returns `base` for the cell's fixtures unless the filesystem check identifies `base` as tmpfs or
-/// ramfs. In that case, `disk_base` uses `$HOME/.tmp/kestrike-disk-scratch`.
+/// When the filesystem check identifies `base` as tmpfs or ramfs, `disk_base` tries
+/// `$HOME/.tmp/kestrike-disk-scratch` and panics if that path cannot serve as a disk scratch base. Otherwise,
+/// `disk_base` returns `base`.
 ///
 /// # Panics
 ///
@@ -475,7 +476,7 @@ pub(crate) fn disk_base(base: PathBuf) -> PathBuf {
     });
     made.unwrap_or_else(|| {
         panic!(
-            "the cell's fixtures need a scratch base on a file system other than tmpfs and ramfs: {} and \
+            "the state-directory cases need a scratch base on a file system other than tmpfs and ramfs: {} and \
              {fallback:?} meet none",
             base.display()
         )
