@@ -1284,10 +1284,6 @@ fn defined(
 /// `scan` admits a path whose root is in `names::ROOTS` or is a name the file binds.
 /// `scan` counts a type parameter as bound from its list to the end of its item, items nested in
 /// that item included, although Rust resolves the parameter's name afresh inside a nested item.
-/// `scan` refuses a bare call of a macro that `above::shadows` returns for the texts above the
-/// file, except `accessors` returned for `src/measure/mod.rs`. `scan` admits a bare `accessors`
-/// call only when `defined` accepts that definition and `above::shadows` returns it, or when
-/// `defined` accepts the file's own copy of `ACCESSORS` ahead of the call.
 /// A file of the module can share a tool root's file name, so `scan` classes the sealed file by
 /// its checkout-relative `path`.
 fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Result<(), String> {
@@ -1312,16 +1308,16 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
         let start = entries[index].range().start;
         copy.as_ref().is_some_and(|held| held.contains(&start))
     };
-    let own = |shadow: &above::Shadow<'_>| shadow.name == "accessors" && shadow.path == MODULE;
-    let declared_behind = above.iter().any(|text_above| {
-        let tokens = above::lexed(text_above.text).ok();
-        let line = tokens.and_then(|tokens| {
-            let entries = tokens.entries();
-            defined(text_above.text, entries, &above::top_level(entries)).map(|(_, line)| line)
-        });
-        let ahead = |shadow: &above::Shadow<'_>| own(shadow) && Some(shadow.line) == line;
-        text_above.path == MODULE && shadows.iter().any(ahead)
+    let module = above.iter().find(|text_above| text_above.path == MODULE);
+    let module_line = module.and_then(|module| {
+        let tokens = above::lexed(module.text).ok()?;
+        let entries = tokens.entries();
+        defined(module.text, entries, &above::top_level(entries)).map(|(_, line)| line)
     });
+    let own = |shadow: &above::Shadow<'_>| {
+        shadow.name == "accessors" && shadow.path == MODULE && Some(shadow.line) == module_line
+    };
+    let declared_behind = shadows.iter().any(own);
     let places: HashMap<(Option<usize>, usize), usize> = entries
         .iter()
         .enumerate()
@@ -2451,7 +2447,24 @@ fn a_bare_call_of_accessors_is_refused_outside_the_scope_of_the_module_s_definit
     assert_eq!(own(&format!("{documented}{call}\n")), Ok(()));
     assert_eq!(child(lib, &format!("{documented}pub mod tape;\n")), Ok(()));
     let gated_above = format!("#[cfg(test)]\n{ACCESSORS}pub mod tape;\n");
-    assert_eq!(child(lib, &gated_above), outside("tape.rs"));
+    let defines = |line: usize| {
+        format!("tape.rs: line 1 calls accessors, which line {line} of {MODULE} defines")
+    };
+    assert_eq!(child(lib, &gated_above), Err(defines(2)));
+    let second = "macro_rules! accessors { ($($t:tt)*) => {}; }\n";
+    let behind = format!("{ACCESSORS}{second}pub mod tape;\n");
+    let ahead = format!("{second}{ACCESSORS}pub mod tape;\n");
+    for (module, line) in [(&behind, lines + 1), (&ahead, 1)] {
+        assert!(rust_tokens::read(module).is_ok(), "{module} lexes");
+        assert_eq!(child(lib, module), Err(defines(line)), "{module}");
+    }
+    let planted = planted_scan(&[("src/measure/mod.rs", &behind)], call);
+    assert_eq!(planted, Err(defines(lines + 1)));
+    let alone = format!("{ACCESSORS}pub mod tape;\n");
+    assert_eq!(
+        planted_scan(&[("src/measure/mod.rs", &alone)], call),
+        Ok(())
+    );
 }
 
 #[test]
