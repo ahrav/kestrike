@@ -21,6 +21,7 @@ use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::EnvError;
 use super::super::hosted_tests::private_scratch;
 use super::super::mempool::mbuf_room;
+use super::super::{RegistrationError, RegistrationStep};
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
@@ -3517,14 +3518,15 @@ fn held_at(stage: ReleaseStage, ran: &[ReleaseStage]) -> bringup::Release<Infall
     })
 }
 
-/// The two endings of a held release's line: the port's stop unproven, and no leased device left to reach the memory.
+/// The three endings of a held release's line: the port's stop unproven; no leased device left to reach the memory, behind the port's stop and the registration's undo; and no device leased with no stop of a port made.
 const UNPROVEN: &str = "with the port's stop unproven: the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside";
 const OUT_OF_REACH: &str =
     "with no leased device left to reach the memory it keeps, and the process may end";
+const NO_STOP: &str = "with no device leased and no stop of a port made: this does not show that a device the environment's probe reached has lost its reach of the memory it keeps";
 
-/// A refused stage's line names its stage and its cause and ends by what the process owes, and `held_unproven` answers the same reading: a release that ran to its end; a release held with the port's stop unproven behind an attempted attach, where the process is to stay alive; and a release held with no leased device left to reach its memory, where the process may end. The rows are refusals formed here, so each reading is the case's own: the port's stop stage among the stages that ran is a proof given and none accepted, the registration's undo among them is the proof accepted, the attach counts as attempted where it is the stage that refused, and a hold behind a start refused ahead of the attach leased no device.
+/// A refused stage's line names its stage and its cause and ends by what the process owes, and `held_unproven` answers the same reading: a release that ran to its end; a release held with the port's stop unproven behind an attempted attach, where the process is to stay alive; a release held behind the port's stop and the registration's undo, with no leased device left to reach its memory, where the process may end; and a release held that shows no stop of a port, where the line says what that does not show and gives no leave to end. The rows are refusals formed here, so each reading is the case's own: the port's stop stage among the stages that ran is a proof given and none accepted, the registration's undo among them is the proof accepted, the attach counts as attempted by the stage that refused and not by the stages' times, and a hold behind a start refused ahead of the attach leased no device.
 ///
-/// The case rejects a reading that takes the port's stop stage among the stages that ran for the proof, one that reads every hold with no undo as the device's, and a line that leaves out the stage's cause.
+/// The case rejects a reading that takes the port's stop stage among the stages that ran for the proof, one that reads every hold with no undo as the device's, one that reads the attach from the stages' times, which a caller may take, a line that lets the process end behind a hold that shows no stop of a port, whether the start refused ahead of the attach or the attach took no lease and the undo ran, and a line that leaves out the stage's cause.
 #[test]
 fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process_owes() {
     let pool = Failure::Driver(DriverError::Client(ClientError::Pool {
@@ -3539,6 +3541,12 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process
     let attach = bringup::Stage::PortAttach;
     let no_interface = bringup::StartError::PortAttach(DataplaneError::NoEni);
     let initialization = bringup::StartError::Environment(EnvError::Init(-1));
+    let kept = RegistrationError {
+        step: RegistrationStep::SpdkRegister,
+        code: Some(-12),
+        page: None,
+        retained: true,
+    };
     let behind_the_driver = |release| StageRefusal {
         stage: Stage::Driver,
         cause: pool.clone(),
@@ -3573,6 +3581,14 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process
             format!("{short}; the release is held at Undo {UNPROVEN}"),
         ),
         (
+            StageRefusal {
+                times: Vec::new(),
+                ..behind_the_driver(held_at(ReleaseStage::ReceivePool, &RELEASE[..2]))
+            },
+            true,
+            format!("{short}; the release is held at ReceivePool {UNPROVEN}"),
+        ),
+        (
             behind_the_driver(held_at(ReleaseStage::PortClose, &RELEASE[..6])),
             false,
             format!("{short}; the release is held at PortClose {OUT_OF_REACH}"),
@@ -3591,6 +3607,37 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process
         ),
         (
             StageRefusal {
+                stage: Stage::Dataplane(attach),
+                cause: Failure::Dataplane(bringup::StartError::PortAttach(DataplaneError::NoEni)),
+                release: held_at(
+                    ReleaseStage::EnvironmentFinish,
+                    &[
+                        ReleaseStage::CallerStop,
+                        ReleaseStage::Undo,
+                        ReleaseStage::CallerDetach,
+                    ],
+                ),
+                times: came_up()[..4].to_vec(),
+            },
+            false,
+            format!(
+                "the stage Dataplane(PortAttach) refused: PortAttach(NoEni); the release is held at EnvironmentFinish {NO_STOP}"
+            ),
+        ),
+        (
+            StageRefusal {
+                stage: Stage::Dataplane(bringup::Stage::Registration),
+                cause: Failure::Dataplane(bringup::StartError::Registration(kept)),
+                release: held_at(ReleaseStage::EnvironmentFinish, &[]),
+                times: came_up()[..2].to_vec(),
+            },
+            false,
+            format!(
+                "the stage Dataplane(Registration) refused: Registration({kept:?}); the release is held at EnvironmentFinish {NO_STOP}"
+            ),
+        ),
+        (
+            StageRefusal {
                 stage: Stage::Dataplane(bringup::Stage::Environment),
                 cause: Failure::Dataplane(initialization),
                 release: held_at(ReleaseStage::EnvironmentFinish, &[]),
@@ -3598,7 +3645,7 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process
             },
             false,
             format!(
-                "the stage Dataplane(Environment) refused: Environment(Init(-1)); the release is held at EnvironmentFinish {OUT_OF_REACH}"
+                "the stage Dataplane(Environment) refused: Environment(Init(-1)); the release is held at EnvironmentFinish {NO_STOP}"
             ),
         ),
         (
@@ -3648,7 +3695,7 @@ fn a_refused_stage_s_line_names_its_stage_and_cause_and_ends_by_what_the_process
     assert_eq!(read, held);
 }
 
-/// A stop's report reads the same three endings and answers `held_unproven` by the same reading, behind its start's attach: a release that ran to its end, one held at the port's own stop, one held at a pool behind the port's stop stage and short of the registration's undo, and one held behind the undo.
+/// A stop's report reads the endings a refused stage's line has behind an attach, and answers `held_unproven` by the same reading: a release that ran to its end, one held at the port's own stop, one held at a pool behind the port's stop stage and short of the registration's undo, and one held behind the undo.
 ///
 /// The case rejects a report that takes the port's stop stage among the stages that ran for the proof, one that reads a hold at the port's own stop as one the process may end behind, one that reads a hold behind the port's proven stop as the device's, and one whose line of an unproven stop lets the process end.
 #[test]

@@ -22,7 +22,7 @@
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
-//! - A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: [`StartError`], [`StageRefusal`] and [`StopReport`] each print as one line for a log, and the two that hold a release end it in one of three ways, by one reading, `held_unproven`: the release ran to its end; it is held with the port's stop unproven, so the device may still reach the memory it kept and the process is to stay alive until the host or the device is confirmed contained from outside; or it is held with no leased device left to reach that memory, and the process may end. The reading is the one the client program and the C boundary park by, so a line never tells a process it may end where a start would have parked. The port's stop stage among the stages that ran shows a proof given, and only the registration's undo behind it shows the proof accepted. A hold behind a start refused ahead of the port's attach leased no device. The reading is of the registration's leases alone: it does not show that a device the environment's probe reached ahead of the attach has lost its reach of the memory a held release keeps. The line is for a reader of the log: a service's code decides by the typed value.
+//! - A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: [`StartError`], [`StageRefusal`] and [`StopReport`] each print as one line for a log, and the two that hold a release end it in one of four ways, by one reading, `held_unproven`, and the stages the held release shows: the release ran to its end; it is held with the port's stop unproven, so the device may still reach the memory it kept and the process is to stay alive until the host or the device is confirmed contained from outside; it is held behind the port's stop and the registration's undo, with no leased device left to reach that memory, and the process may end; or it is held and shows no stop of a port, behind a start refused ahead of the port's attach or an attach that took no lease, and the line says so and gives no leave to end. The reading is the one the client program and the C boundary park by, so a line never tells a process it may end where a start would have parked. The port's stop stage among the stages that ran shows a proof given, and only the registration's undo behind it shows the proof accepted. A hold behind a start refused ahead of the port's attach leased no device. The reading is of the registration's leases alone: it does not show that a device the environment's probe reached ahead of the attach has lost its reach of the memory a held release keeps, so the line of a hold that shows no stop of a port says what the release does not show. The line is for a reader of the log: a service's code decides by the typed value.
 
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
@@ -125,12 +125,17 @@ pub struct StageRefusal {
 }
 
 impl StageRefusal {
-    /// Whether the refusal's release is held with the port's stop unproven behind an attempted attach of the port, so the device may still reach the memory the release kept: the process is then to stay alive until the host or the device is confirmed contained from outside. The attach counts as attempted where its stage completed, by its time among `times`, and where it is the stage that refused. A release held behind a start refused ahead of the attach leased no device, and reads `false`, as a release that ran to its end does. The reading is of the registration's leases alone: `false` does not show that a device the environment's probe reached ahead of the attach has lost its reach of the memory a held release keeps.
+    /// Whether the refusal's release is held with the port's stop unproven behind an attempted attach of the port, so the device may still reach the memory the release kept: the process is then to stay alive until the host or the device is confirmed contained from outside. The attach counts as attempted by the stage that refused, since the bring-up runs its stages in one order: `Thread` and the bring-up's stages ahead of the port's attach stand ahead of it, and the attach itself, every later stage of the bring-up, `Memory` and `Driver` stand at or behind it. The reading does not turn on `times`. A release held behind a start refused ahead of the attach leased no device, and reads `false`, as a release that ran to its end does. The reading is of the registration's leases alone: `false` does not show that a device the environment's probe reached ahead of the attach has lost its reach of the memory a held release keeps.
     pub fn held_unproven(&self) -> bool {
-        let attach = bringup::Stage::PortAttach;
-        let attempted = self.stage == Stage::Dataplane(attach)
-            || self.times.iter().any(|(stage, _)| *stage == attach);
-        held_unproven(attempted, &self.release)
+        use bringup::Stage as Up;
+        let ahead = matches!(
+            self.stage,
+            Stage::Thread
+                | Stage::Dataplane(
+                    Up::Arena | Up::Environment | Up::Registration | Up::CallerAttach
+                )
+        );
+        held_unproven(!ahead, &self.release)
     }
 }
 
@@ -318,7 +323,7 @@ fn held_unproven(attached: bool, release: &Release<Infallible>) -> bool {
     attached && release.is_err() && !proven(release)
 }
 
-/// Writes how `release` ended, the words a refused stage's line and a stop's report's line both end with, behind the caller's `the ` or `the stop's `. A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: the release ran to its end; or it is held with the port's stop unproven, `unproven`, and the process is to stay alive; or it is held with no leased device left to reach the memory it keeps, and the process may end.
+/// Writes how `release` ended, the words a refused stage's line and a stop's report's line both end with, behind the caller's `the ` or `the stop's `. A REFUSAL'S LINE SAYS WHAT THE PROCESS OWES: the release ran to its end; or it is held with the port's stop unproven, `unproven`, and the process is to stay alive; or it is held behind the port's stop and the registration's undo, with no leased device left to reach the memory it keeps, and the process may end; or it is held and shows no stop of a port, behind a start refused ahead of the port's attach or an attach that took no lease, and the line says what that does not show. The last two are told apart by the port's stop among the stages the held release ran, not by [`proven`] alone: an attach that took no lease runs the registration's undo with no stop of a port.
 fn ended(f: &mut fmt::Formatter<'_>, release: &Release<Infallible>, unproven: bool) -> fmt::Result {
     match release {
         Ok(_) => f.write_str("release ran to its end"),
@@ -327,9 +332,14 @@ fn ended(f: &mut fmt::Formatter<'_>, release: &Release<Infallible>, unproven: bo
             "release is held at {:?} with the port's stop unproven: the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside",
             held.stage
         ),
-        Err(held) => write!(
+        Err(held) if proven(release) && held.ran.contains(&ReleaseStage::PortStop) => write!(
             f,
             "release is held at {:?} with no leased device left to reach the memory it keeps, and the process may end",
+            held.stage
+        ),
+        Err(held) => write!(
+            f,
+            "release is held at {:?} with no device leased and no stop of a port made: this does not show that a device the environment's probe reached has lost its reach of the memory it keeps",
             held.stage
         ),
     }
@@ -535,7 +545,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// Each is an error a service hands up: [`StartError`] and a handle's [`Refused`](super::Refused) implement [`std::error::Error`], so a function that returns a boxed error takes a refused start and a refused call with `?`, and each prints as one line.
 ///
-/// A service reads `held_unproven` before its process ends behind a refused stage or behind its stop: [`StageRefusal::held_unproven`] on the refusal, [`StopReport::held_unproven`] on the stop's report. Where it reads `true` the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside. A `start` that returns a refused stage has held no thread for it, and a dropped runtime discards its stop's report, so the example stops its runtime on every path and reads both.
+/// A service reads `held_unproven` before its process ends behind a refused stage or behind its stop: [`StageRefusal::held_unproven`] on the refusal, [`StopReport::held_unproven`] on the stop's report. Where it reads `true` the device may still reach the memory the release kept, and the process is to stay alive until the host or the device is confirmed contained from outside. A `start` that returns a refused stage has held no thread for it, and a dropped runtime discards its stop's report, so the example stops its runtime on every path and reads both. No print stands between a held result and its park, on the stop's path and on the refused start's: a print can fail and unwind, and the process would end where it is to stay alive. So the example keeps a refused call's error behind the stop and gives its line up where the stop holds.
 ///
 /// ```no_run
 /// use kestrike::native::hosted::{Config, Handle, StartError, start};
@@ -544,16 +554,11 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// fn serve(config: Config, key: [u8; 32]) -> Handed {
 ///     let runtime = start(config)?;
-///     // A stop whose port's stop stays unproven does not return, so a refused call is printed ahead of it.
-///     if let Err(refused) = get(&runtime.handle(), key) {
-///         eprintln!("{refused}");
-///     }
-///     let report = runtime.stop();
-///     if report.held_unproven() {
-///         eprintln!("{report}");
+///     let got = get(&runtime.handle(), key);
+///     if runtime.stop().held_unproven() {
 ///         stay_alive();
 ///     }
-///     Ok(())
+///     got
 /// }
 ///
 /// fn get(handle: &Handle, key: [u8; 32]) -> Handed {
@@ -567,12 +572,12 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     let Err(error) = serve(config, key) else {
 ///         return;
 ///     };
-///     eprintln!("{error}");
 ///     if let Some(StartError::Stage(refusal)) = error.downcast_ref::<StartError>() {
 ///         if refusal.held_unproven() {
 ///             stay_alive();
 ///         }
 ///     }
+///     eprintln!("{error}");
 /// }
 ///
 /// fn stay_alive() -> ! {
