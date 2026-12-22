@@ -7427,14 +7427,15 @@ fn named_on(store: &Shared, volume: VolumeId) -> Option<crate::net::ownership::S
         .shard
 }
 
-/// A park publishes a parked status over another shard's name for as long as the name stands, and no longer.
-/// The restart is the ended target of a handoff: this host's attach entry on the volume's record reads ended,
-/// so step 1 refuses `Local(Ended)` with no flip and no hold, under a shard record that names a standby on
-/// another host. The name lands in the caller's stop, between the refusing read and the park's first role read,
-/// so that read returns it and the park publishes a parked status with the label `refused`. The first call of
-/// `park` corrects the name: it writes back the shard the volume's record named ahead of the incarnation. A view
-/// period takes four calls of `park`, and the read behind the first period returns the two records with no
-/// name: the park ends there, though that read returns the role it waits in, and its end names a rerun.
+/// A park publishes a parked status over another shard's name until its first role read that returns the two
+/// records without the name, and ends there. The restart is the ended target of a handoff: this host's attach
+/// entry on the volume's record reads ended, so step 1 refuses `Local(Ended)` with no flip and no hold, under a
+/// shard record that names a standby on another host. The name lands in the caller's stop, between the refusing
+/// read and the park's first role read, so that read returns it and the park publishes a parked status with the
+/// label `refused`. The first call of `park` corrects the name: it writes back the shard the volume's record
+/// named ahead of the incarnation. A view period takes four calls of `park`, and the read behind the first
+/// period returns the two records with no name: the park ends there, though that read returns the role it waits
+/// in, and its end names a rerun.
 ///
 /// The process's next incarnation runs over the same records and the same link under the next run and the
 /// label of the last end, as its supervisor starts it: it publishes its `Starting` status, is refused
@@ -7580,8 +7581,9 @@ fn a_park_ends_when_the_name_it_published_for_leaves_and_the_host_reads_silent_p
 ///
 /// The host's agent turns in each of the six calls of `park`, half a restart grace apart. Each call finds the
 /// parked status, and the host reads healthy in every turn: the sixth stands two graces and a half behind the
-/// `Starting` status, and two graces behind the correction. Nothing but the first read that returns bounds
-/// that span. A park that ended at a failed read would end at its second, behind two calls.
+/// `Starting` status, and two graces behind the correction. No count and no clock bounds that span: it lasts
+/// until a read returns the two records or the park ends on its stop request, on a read that unwinds or on a
+/// withdrawn client. A park that ended at a failed read would end at its second, behind two calls.
 #[test]
 fn a_park_keeps_its_parked_status_through_failed_role_reads_and_ends_at_the_first_that_returns_the_name_gone()
  {
