@@ -315,14 +315,28 @@ struct Line<'l> {
 }
 
 /// A line ends at each break recognized by [`is_line_break`] and at the end of `log`.
+/// A CRLF pair ends one line.
 fn lines(log: &str) -> impl Iterator<Item = Line<'_>> {
     let ends = |c: char| is_line_break(u32::from(c));
     let mut at = 0;
-    log.split_inclusive(ends).map(move |whole| {
-        let text = whole.strip_suffix(ends).unwrap_or(whole);
-        let line = Line { at, text };
-        at += whole.len();
-        line
+    std::iter::from_fn(move || {
+        let rest = &log[at..];
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.find(ends).unwrap_or(rest.len());
+        let ending = &rest[end..];
+        let broken = match ending.chars().next() {
+            Some(_) if ending.starts_with("\r\n") => 2,
+            Some(ended) => ended.len_utf8(),
+            None => 0,
+        };
+        let line = Line {
+            at,
+            text: &rest[..end],
+        };
+        at += end + broken;
+        Some(line)
     })
 }
 

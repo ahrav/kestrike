@@ -2341,3 +2341,59 @@ fn a_log_whose_lines_no_allocation_holds_is_a_value_refusal() {
         Some(Refused::Value(refused))
     );
 }
+
+#[test]
+fn a_log_with_cr_lf_line_ends_is_judged_as_its_line_feed_form() {
+    let session = recorded_session();
+    let count = |count: u64| Value::Integer(Integer::from(count));
+    let passed = Value::Integer(Integer::from(0u64));
+    let failed = Value::Integer(Integer::from(1u64));
+    let undeclared = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let more = "The depth of the complete state graph search is 17 or more.";
+    let unread = format!(
+        "stray: the log's depth line is '{more}', not one of the form 'The depth of the complete \
+         state graph search is <depth>'"
+    );
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let depth = "The depth of the complete state graph search is 2.\n";
+    let violation =
+        format!("[violation] Found an issue\n{INVARIANT}\n{FIRST}{second}{COUNTS}{depth}");
+    let mut whole = members([("states", Value::Array([8, 7, 0].map(count).into()))]);
+    whole.insert("depth", count(17));
+    let mut traced = members([("states", Value::Array([4, 3, 0].map(count).into()))]);
+    traced.insert("depth", count(2));
+    traced.insert("trace", count(2));
+    let logs = [
+        (
+            &undeclared,
+            format!("{COMPLETED}{WHOLE}\n{DEEP}\n"),
+            &passed,
+        ),
+        (
+            &undeclared,
+            format!("{COMPLETED}{WHOLE}\n{more}\n"),
+            &passed,
+        ),
+        (&stray(true), violation, &failed),
+    ];
+    let wanted = [Ok(whole), Err(Refused::Mismatch(unread)), Ok(traced)];
+    for ends in ["\n", "\r\n"] {
+        let judged = logs.each_ref().map(|(case, log, status)| {
+            let log = log.replace('\n', ends);
+            verdict(case, &log, status, Ok(false), Ok(None), None, &session)
+        });
+        assert_eq!(judged, wanted, "{ends:?}");
+    }
+    let texts = |log: &'static str| {
+        let line = |line: Line<'static>| (line.at, line.text);
+        lines(log).map(line).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        texts("a\r\nb\rc\n\rd\r\n"),
+        [(0, "a"), (3, "b"), (5, "c"), (7, ""), (8, "d")]
+    );
+}
