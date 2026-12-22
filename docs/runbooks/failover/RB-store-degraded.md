@@ -284,14 +284,14 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   without that check if the records show no such skip. A unit that read `inactive`, `failed` or `deactivating`
   stays as it was unless it read `deactivating` and the jobs recorded ahead of this step's first stop showed a
   listed `start` or `restart` job for that unit. On that showing, use this step's state and jobs reads, the
-  unit's status and its journal. If the run that was stopping at the listing exited 2, 3 or 4, or a run that
+  unit's status and its journal. If the run that was stopping at the listing exited 3 or 4, or a run that
   started behind the listing ended by itself before the stop or exited 2, 3 or 4, record that run's exit and
   leave the unit stopped; for 3 take this step's Deviation. If the unit is not shown stopped, give no start
   and take the Deviation. If the reads cannot account for the listed job, the exit of the run that was
   stopping at the listing and every run started behind the listing, leave the unit stopped, record which
   outcome is unknown and escalate to `{escalation_store}` with each record of step R1 that was read. Only
   where none of those
-  refusals applies and this step's records show that its stop cancelled the listed job or ended a run started
+  refusals applies and this step's records show that its stop ended a run started
   behind the listing, and that no such run ended by itself before the stop, return it as for a unit that read
   `activating`, but only if the planned restore did not take place, `describe-table` still shows the `TableId`
   this run recorded and the read of step R1's evidence immediately ahead of the start shows the unit free of

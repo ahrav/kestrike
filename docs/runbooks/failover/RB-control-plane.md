@@ -441,8 +441,8 @@
   record the holding record, each earlier repair and that neither a repair nor a start followed; if
   disposition is unknown, record it, the exit status and each record read and escalate to
   `{escalation_owner}`. If the final read shows an outstanding skip not checked for this start or a different
-  recorded `TableId` for a checked run, do not start. Read step R1's evidence again immediately ahead of each
-  repair, among which the rules for making,
+  or no recorded `TableId` for a checked run, do not start. Read step R1's evidence again immediately ahead of
+  each repair, among which the rules for making,
   acting on and recording this read count each removal of a second name of the watermark file, and of each start
   that a responder
   issues in this step, by whatever road the responder reached the step: each repair that this step gives, the
