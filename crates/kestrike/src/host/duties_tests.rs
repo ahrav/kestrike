@@ -1137,6 +1137,43 @@ fn a_retry_view_with_another_layout_stops_the_open() {
 }
 
 #[test]
+fn a_cold_first_view_requires_the_layout_bound_at_attach() {
+    for (changed, expected) in [(true, Open::Stopped), (false, Open::Confirming)] {
+        staged_over(unnamed_volume(), |mut stage| {
+            let store = stage.store.clone();
+            let key = Key::Volume(volume_id());
+            let owner = stage.owner.as_ref().unwrap();
+            assert!(owner.warm_layout().is_none() && delta_blocks(&store) >= bounds().step);
+            rewrite::<VolumeRecord>(&store, key, |mut volume| {
+                assert!(owner.admits_layout(&volume.layout));
+                volume.layout.entries -= u32::from(changed);
+                assert!(volume.layout.check_floor().is_ok());
+                volume
+            });
+            let commits = shard_commits(&store);
+            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
+            assert!(matches!(duties.possible, super::Set::Unbuilt));
+            let mut adopted = None;
+            serve_turns(&mut stage, 100, |owner, now| {
+                let viewing = duties.open == Open::Viewing;
+                let exit = duties.turn(owner, now);
+                if viewing && duties.open != Open::Viewing {
+                    assert!(duties.viewed_tenure);
+                    assert_eq!(owner.readiness(), crate::storage::Readiness::Live);
+                    adopted = Some((duties.open, log_open(owner.storage())));
+                    return Some(Exit::Stopped);
+                }
+                exit
+            });
+            assert_eq!(adopted, Some((expected, false)));
+            if changed {
+                assert_eq!((writes(&calls), shard_commits(&store)), (vec![], commits));
+            }
+        });
+    }
+}
+
+#[test]
 fn a_first_view_with_another_layout_than_the_warm_load_read_stops_the_open() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = stage.store.clone();

@@ -146,6 +146,42 @@ fn a_log_takes_a_record_only_under_its_pair_and_one_with_a_record_and_no_pair_re
 }
 
 #[test]
+fn a_log_that_opened_and_lost_its_pair_is_foreign_even_when_idle() {
+    let pairs = [
+        (shard(), SESSION),
+        (shard(), SESSION + 2),
+        (
+            crate::net::ownership::Shard::new(shard().get() + 1).unwrap(),
+            SESSION,
+        ),
+    ];
+    let mut placed = SuffixLog::default();
+    assert!(placed.place(7));
+    assert!(pairs.into_iter().all(|pair| !placed.of_another(pair)));
+
+    for (append, close) in [(false, false), (true, false), (true, true)] {
+        let mut log = open(0, 8, 8);
+        assert!(log.of_another(pairs[2]));
+        if append {
+            log.append(0, &insert(0, 0)).unwrap();
+            log.seal_cut();
+            let (lsn, _) = take(&mut log).unwrap();
+            log.written(lsn);
+            assert_eq!(log.durable(), 1);
+        }
+        if close {
+            log.close();
+        }
+        log.drop_pair();
+        assert_eq!((log.tenure(), log.idle()), (None, true));
+        assert!(
+            pairs.into_iter().all(|pair| log.of_another(pair)),
+            "append {append}, close {close}"
+        );
+    }
+}
+
+#[test]
 fn limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_leave_the_log_closed()
 {
     for limits in [

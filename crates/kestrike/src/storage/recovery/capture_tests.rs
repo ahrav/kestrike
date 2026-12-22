@@ -2333,6 +2333,17 @@ fn a_poisoned_capture_closes_the_suffix_and_keeps_its_sealed_blocks_draining() {
 
 #[test]
 fn the_membership_try_reads_a_poisoned_capture_as_it_stands_and_settles_it_for_the_mutable_guard() {
+    let explicit = storage(4, &index_config(&[4], (1, 1), 2));
+    explicit.pool().capture_lock().unwrap().poison();
+    assert!(!explicit.pool().capture.is_poisoned());
+    assert!(
+        explicit
+            .pool()
+            .capture_membership_lock()
+            .unwrap()
+            .poisoned()
+    );
+
     let s = storage(4, &index_config(&[4], (1, 1), 2));
     {
         let mut capture = s.pool().capture_lock().unwrap();
@@ -2355,7 +2366,10 @@ fn the_membership_try_reads_a_poisoned_capture_as_it_stands_and_settles_it_for_t
     assert!(poisoned.is_err());
     for read in 0..2 {
         let found = pool.capture_membership_lock().unwrap();
-        assert!(found.poisoned(), "read {read}: the mutex reads poisoned");
+        assert!(
+            found.poisoned() && !Capture::poisoned(&found),
+            "read {read}: only the mutex is poisoned"
+        );
         assert!(
             found.suffix.is_open() && !found.suffix.idle(),
             "read {read}: the try leaves the log open with its record"

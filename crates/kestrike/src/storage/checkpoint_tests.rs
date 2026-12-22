@@ -4740,7 +4740,7 @@ fn a_suffix_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal() {
 #[test]
 fn a_suffix_read_of_a_pending_range_waits_through_the_terminals_of_every_other_pending_suffix_read()
 {
-    let count = 300;
+    let count = 600;
     let entries = entries(count);
     let mut limits = load_limits(count);
     limits.slot_count = 8 * count + 64;
@@ -4769,6 +4769,33 @@ fn a_suffix_read_of_a_pending_range_waits_through_the_terminals_of_every_other_p
         (2..READ_DEPTH).contains(&issued.len()),
         "premise: the two suffixes issue two reads or more and fewer than the depth: {issued:?}"
     );
+    let last = *ancestry.last().unwrap();
+    let aliased = *issued.last().unwrap();
+    let blocks = u64::from(aliased.byte_len()) / unit;
+    let lsn = last.end - blocks;
+    assert_eq!((aliased.start() - delta) / unit, lsn % region);
+    ancestry.push(Suffix {
+        session: last.session + 2,
+        start: lsn + region,
+        certified: lsn + region,
+        end: lsn + region + blocks,
+    });
+    let mut late_alias = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    assert!(issued.len() >= 3, "premise: three pending reads");
+    for &range in &issued {
+        assert_eq!(late_alias.next_read(), Some(range));
+    }
+    assert_eq!(late_alias.next_read(), None, "the match is last");
+    late_alias.complete(issued[0], read(issued[0]));
+    assert_eq!(late_alias.next_read(), None, "the match moved to the front");
+    late_alias.complete(aliased, read(aliased));
+    assert_eq!(
+        late_alias.next_read(),
+        Some(aliased),
+        "another read is pending"
+    );
+    ancestry.pop();
+
     let aliased = issued[0];
     let blocks = u64::from(aliased.byte_len()) / unit;
     let first = ancestry[0];

@@ -135,7 +135,10 @@ fn incarnation<R>(
             let named = risen.named.as_ref().expect("the restart's read");
             Err(then(owner, &exit, named, risen.writes, risen.given))
         }
-        _ => Ok((owner.readiness(), risen.residents, risen.writes)),
+        _ => {
+            assert!(risen.named.is_some(), "the restart's committed read");
+            Ok((owner.readiness(), risen.residents, risen.writes))
+        }
     })
 }
 
@@ -234,7 +237,7 @@ fn a_single_reach_cold_owner_reaches_live_admitting_the_layout_its_volume_record
         let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
         (World::over(store), media, "a fresh activation")
     };
-    for (world, media, arm) in [dropped, fresh] {
+    for ((world, media, arm), expect_restart) in [(dropped, true), (fresh, false)] {
         let record = shard_now(&world.store).1;
         assert_eq!(
             (record.reach, record.checkpoint),
@@ -249,6 +252,11 @@ fn a_single_reach_cold_owner_reaches_live_admitting_the_layout_its_volume_record
         };
         assert_eq!(other.check_floor(), Ok(()), "{arm}: premise");
         risen((&world, &media), |owner, rising, risen| {
+            assert_eq!(
+                risen.named.is_some(),
+                expect_restart,
+                "{arm}: recovery kind"
+            );
             assert!(
                 matches!(rising, Rising::Live) && risen.given.is_none(),
                 "{arm}: premise: the cold bring-up reaches Live: {rising:?} at {:?}",

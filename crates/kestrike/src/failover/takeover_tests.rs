@@ -3842,17 +3842,12 @@ fn a_late_register_under_an_ended_key_is_admitted_at_both_takeover_reports() {
             .run(&mut client(&store), &stored_c(), &mut card)
             .unwrap();
         assert_eq!(card.log, FULL, "at Report #1 {at_first}");
-        let crate::failover::restart::Parts {
-            fenced,
-            recorded,
-            late: ended,
-            ..
-        } = taken_over.into_parts();
-        assert_eq!(ended, 1, "at Report #1 {at_first}");
-        assert_eq!(fenced.own(), c_pair());
+        let parts = taken_over.into_parts();
+        assert_eq!(parts.late, 1, "at Report #1 {at_first}");
+        assert_eq!(parts.fenced.own(), c_pair());
         let mut expected = volume.recorded_pairs();
         expected.push(late);
-        assert_eq!(recorded, expected, "at Report #1 {at_first}");
+        assert_eq!(parts.recorded, expected, "at Report #1 {at_first}");
         assert!(
             reservation
                 .borrow()

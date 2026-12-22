@@ -2733,6 +2733,7 @@ fn a_poisoned_capture_leaves_a_log_the_drain_refuses_as_the_drain_found_it() {
         }));
         assert!(poisoned.is_err());
         dev.control.clear_capture();
+        let writes = dev.control.accepted(Operation::Write);
         for _ in 0..16 {
             tick(&mut dev.volume, &dev.control);
         }
@@ -2760,10 +2761,18 @@ fn a_poisoned_capture_leaves_a_log_the_drain_refuses_as_the_drain_found_it() {
             MetadataOutcome::MetadataFailed,
             "{arm}"
         );
+        assert!(
+            !dev.control.capture().overflow,
+            "{arm}: complete device capture"
+        );
+        assert!(
+            submitted(&dev.control, Operation::Write).is_empty(),
+            "{arm}: no write was submitted"
+        );
         assert_eq!(
-            delta_units(&dev.control),
-            Vec::<u64>::new(),
-            "{arm}: no block is written"
+            dev.control.accepted(Operation::Write),
+            writes,
+            "{arm}: no new accepted write"
         );
         assert!(storage.is_closed(), "{arm}: admission closes");
     }
@@ -3826,10 +3835,32 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
     };
     let (source, committed, derived) = committed_arms(session)[1];
     assert!(derived, "premise: a record of {source} is inherited");
-    for (paired, opening) in [(false, false), (false, true), (true, false), (true, true)] {
-        let arm = format!("paired {paired}, opening {opening}");
+    let earlier = committed_arms(session)[2].1.1.unwrap();
+    let predecessor = Suffix {
+        certified: earlier.start,
+        ..earlier
+    };
+    for (paired, opening, certify) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (false, true, true),
+        (true, true, true),
+    ] {
+        let arm = format!("paired {paired}, opening {opening}, certify {certify}");
+        let logged = if paired && certify {
+            (shard(), session + 2)
+        } else {
+            tenure
+        };
+        let committed = if certify {
+            (named(), Some(predecessor))
+        } else {
+            committed
+        };
         let (storage, records) =
-            open_below_the_cut(BlockWrite::Atomic, mine, (tenure, tenure), committed);
+            open_below_the_cut(BlockWrite::Atomic, mine, (tenure, logged), committed);
         let seeded = storage.with_suffix(|log| {
             log.inherits(false);
             log.append(1, &remove).unwrap();
@@ -3840,7 +3871,7 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
         });
         assert_eq!(
             seeded,
-            Ok((paired.then_some(tenure), false)),
+            Ok((paired.then_some(logged), false)),
             "{arm}: premise: the log's pair, and its open block holds the record"
         );
         // The capture mutex's own guard reads every field of the log.
@@ -3858,11 +3889,12 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
         let (before, sent) = (whole(), requests());
         assert!(!inherited(), "{arm}: premise: the seeded flag");
         let (returned, due) = if opening {
+            let ends = [(earlier.session, earlier.end)];
             let opened = open_suffix(
                 &mut host,
                 &mut possible,
                 (read.clone(), own),
-                (&storage, &[]),
+                (&storage, &ends[..usize::from(certify)]),
                 bounds,
             );
             let (returned, opened) = opened.unwrap_or_else(|refused| panic!("{arm}: {refused:?}"));
@@ -3881,6 +3913,21 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
                 due,
             )
         };
+        if certify {
+            assert_eq!(Some(returned.version()), read.version().next(), "{arm}");
+            assert_eq!(
+                returned.value().ancestry.as_slice(),
+                &[earlier, mine],
+                "{arm}"
+            );
+            assert_eq!(
+                requests(),
+                sent + 1,
+                "{arm}: one certification and no reservation"
+            );
+            assert_eq!(whole(), before, "{arm}: the log stays as found");
+            continue;
+        }
         if paired {
             assert!(
                 inherited(),
@@ -3900,6 +3947,110 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
         );
         assert_eq!(requests(), sent, "{arm}: no store request");
         assert_eq!(whole(), before, "{arm}: the log stays as found");
+    }
+}
+
+#[test]
+fn a_drained_foreign_log_without_its_pair_cannot_certify_the_current_suffix() {
+    use super::super::super::device::BlockWrite;
+    let session = predecessor_session().get();
+    let tenure = (shard(), session);
+    let foreign = (
+        crate::net::ownership::Shard::new(shard().get() + 1).unwrap(),
+        session,
+    );
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 2,
+        margin: 1,
+    };
+    let remove = Record::Remove {
+        identity: super::super::super::recovery::delta::Identity {
+            key: key(1),
+            allocation: 1,
+            session,
+            version: 1,
+        },
+        cause: Cause::Evict,
+    };
+    let record = super::super::super::store::Key::Shard(shard());
+    for logged in [tenure, foreign] {
+        let (storage, records) =
+            open_below_the_cut(BlockWrite::Atomic, mine, (tenure, logged), (named(), None));
+        let durable = storage
+            .with_suffix(|log| {
+                assert_eq!(log.tenure(), Some(logged));
+                log.append(1, &remove).unwrap();
+                log.seal_cut();
+                let (lsn, _) = take(log).unwrap();
+                log.written(lsn);
+                assert!(log.idle());
+                assert!(log.durable() > mine.certified && log.durable() <= mine.end);
+                if logged == foreign {
+                    log.drop_pair();
+                }
+                log.durable()
+            })
+            .unwrap();
+        let whole = || format!("{:?}", storage.pool().capture_lock().unwrap().suffix);
+        let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
+        let mut host = client(&records);
+        let read = host.read::<ShardRecord>(record).unwrap();
+        let own = Own::of(read.value());
+        assert_eq!(read.value().ancestry.as_slice(), &[mine]);
+        let requests = || records.0.borrow().requests(&record);
+        let (before, sent) = (whole(), requests());
+        let (returned, due) = suffix_step(
+            &mut host,
+            &mut possible,
+            (read.clone(), own),
+            &storage,
+            bounds,
+        );
+        let returned = returned.unwrap();
+        if logged == tenure {
+            assert!(due.is_some());
+            assert_eq!(requests(), sent + 1);
+            assert!(returned.version() > read.version());
+            assert_eq!(
+                returned.value().ancestry.as_slice(),
+                &[Suffix {
+                    certified: durable,
+                    ..mine
+                }]
+            );
+            assert_eq!(
+                storage.with_suffix(|log| log.recorded().certified),
+                Ok(durable)
+            );
+        } else {
+            assert_eq!(
+                (returned.version(), returned.value(), due),
+                (read.version(), read.value(), None)
+            );
+            assert_eq!(requests(), sent);
+            assert_eq!(whole(), before);
+            let (returned, opened) = open_suffix(
+                &mut host,
+                &mut possible,
+                (read.clone(), own),
+                (&storage, &[]),
+                bounds,
+            )
+            .unwrap();
+            assert_eq!(
+                (returned.version(), returned.value(), opened),
+                (read.version(), read.value(), false)
+            );
+            assert_eq!(requests(), sent);
+            assert_eq!(whole(), before);
+        }
     }
 }
 

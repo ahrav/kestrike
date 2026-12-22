@@ -64,13 +64,14 @@ pub(super) struct Unsettled<'a> {
 }
 
 impl<'a> Unsettled<'a> {
-    #[cfg(test)]
     pub(super) fn poisoned(&self) -> bool {
         self.poisoned
     }
 
+    /// Runs `Capture::settle_poisoned` if the try observed poison, then yields the mutable guard.
+    /// The mutex's poison flag stays set if a holder panicked.
     pub(super) fn settle(mut self) -> MutexGuard<'a, Capture> {
-        if self.poisoned {
+        if Self::poisoned(&self) {
             self.capture.settle_poisoned();
         }
         self.capture

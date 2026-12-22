@@ -235,7 +235,7 @@ impl SuffixLog {
     pub(crate) fn of_another(&self, pair: (Shard, u64)) -> bool {
         match self.tenure() {
             Some(own) => own != pair,
-            None => !self.idle(),
+            None => self.session != 0 || !self.idle(),
         }
     }
 

@@ -1232,6 +1232,7 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
 /// loads warm.
 #[test]
 fn a_slot_read_refused_for_good_at_submit_counts_as_unread_and_installs_nothing() {
+    use super::super::super::checkpoint::FAILED_READS;
     use super::super::super::device::{RefusalReason, SubmitRefusal};
     let objects = (1..=100u16).map(|n| (wide_key(n), vec![n as u8; 40]));
     let (store, entries, named, layout, _, writer) =
@@ -1263,12 +1264,14 @@ fn a_slot_read_refused_for_good_at_submit_counts_as_unread_and_installs_nothing(
             maintenance,
             source,
             |storage, volume, control| {
+                let failed = FAILED_READS.get();
                 control.refuse_next(SubmitRefusal {
                     reason: RefusalReason::InvalidRange,
                     code: None,
                 });
                 let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
                 assert!(volume.metadata.reading.is_some(), "the warm read began");
+                assert_eq!(FAILED_READS.get() - failed, 1);
                 assert_eq!(
                     volume.report.metadata_refused, 1,
                     "the slot read's submit was refused"
@@ -1525,8 +1528,10 @@ fn a_withdrawal_with_a_slot_read_in_flight_ends_the_read_helpers() {
 /// withdrawal `(Bootstrapping, Loading)`, after which the device's accepted read count stays constant.
 #[test]
 fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_installs_nothing() {
-    use super::super::super::device::sim::Origin;
-    use super::super::super::device::{RefusalReason, SubmitRefusal};
+    use super::super::super::checkpoint::{COPIES, FAILED_READS};
+    use super::super::super::device::sim::Captured;
+    use super::super::super::device::{Classification, RefusalReason, SubmitRefusal};
+    use super::super::volume_tests::refused;
     use crate::failover::serving::{Cause, Event};
     let objects = (1..=200u16).map(|n| (wide_key(n), vec![n as u8; 40]));
     let (store, entries, named, layout, _, writer) =
@@ -1585,6 +1590,8 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                         (flight, flight, staged),
                         "{cut:?}: {flight} slot reads at the device and {staged} staged over {maintenance} buffers"
                     );
+                    let failed = FAILED_READS.get();
+                    let refused_before = volume.report().metadata_refused;
                     match cut {
                         Cut::Close => _ = volume.close(),
                         Cut::Gone if late => control.refuse_next(gone),
@@ -1592,12 +1599,25 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                         _ => _ = volume.authority_event(Event::Withdraw(Cause::Planned)),
                     }
                     let submitted = control.accepted(Operation::Read);
-                    let turned_away =
-                        || control.refused(Origin::Script) + control.refused(Origin::Model);
-                    let before = turned_away();
+                    let before = refused(control);
+                    let copies = COPIES.get();
+                    if late && staged > 0 {
+                        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                        assert_eq!((control.outstanding(), volume.is_lost()), (flight, true));
+                        assert!(volume.metadata.commands.iter().all(Option::is_none));
+                    }
                     load(volume, control);
                     for _ in 0..32 {
                         super::tests::tick(volume, control);
+                    }
+                    if late && staged > 0 {
+                        let capture = control.capture();
+                        assert!(!capture.overflow);
+                        let delivered = capture.events[control.lost_at().unwrap()..].iter().filter(|event| {
+                            matches!(event, Captured::Delivered { status, .. } if status.classify(IO_UNIT as u32) == Classification::Success)
+                        });
+                        assert_eq!(delivered.count(), flight, "successful late deliveries");
+                        assert_eq!(COPIES.get(), copies, "late terminals copy nothing");
                     }
                     assert_eq!(
                         (volume.metadata_outcome(), volume.readiness()),
@@ -1610,9 +1630,14 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                         "{cut:?}: no read reaches the device behind the cut"
                     );
                     assert_eq!(
-                        (turned_away() - before, volume.is_lost()),
+                        (refused(control) - before, volume.is_lost()),
                         (usize::from(late), cut == Cut::Gone),
                         "{cut:?}, late {late}: the one late submit the device turns away shows the loss, and no submit follows it"
+                    );
+                    assert_eq!(
+                        volume.report().metadata_refused - refused_before,
+                        u64::from(late),
+                        "{cut:?}, late {late}, buffers {maintenance}: no further submit reaches the command table"
                     );
                     if cut != Cut::Withdraw {
                         let cells = volume.metadata.commands.iter();
@@ -1622,11 +1647,16 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                         );
                     }
                     assert_eq!(resident(storage), 0, "{cut:?}: nothing installed");
+                    assert_eq!(
+                        FAILED_READS.get(),
+                        failed,
+                        "{cut:?}: no failure reaches the reader"
+                    );
                     let warm = volume.recovery_report().warm;
                     assert_eq!(
                         (warm.installed, warm.unread_units, warm.suffix_unread),
                         (0, 0, 0),
-                        "{cut:?}, late {late}: the cut installs nothing and counts no read of the attempt as failed"
+                        "{cut:?}, late {late}: the interrupted attempt reports no installed or unread units"
                     );
                     assert_eq!(writes(control), 0, "{cut:?}");
                     let peak = volume.recovery_report().warm_reads_peak as usize;
@@ -2573,8 +2603,9 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
         .envelope;
         let command = size_of::<Option<super::super::metadata::Command<'static>>>();
         let cells = (maintenance as usize).min(READ_DEPTH) - 1;
+        let expected = charge(true);
         assert_eq!(
-            charge(true) - charge(false),
+            expected - charge(false),
             envelope + cells * command,
             "the envelope and {cells} more read cells are charged beside the arrays over {maintenance} free buffers of {pool}"
         );
@@ -2593,15 +2624,21 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             );
             (attached.map_err(|(error, _)| error), budget, control)
         };
-        let (refused, budget, _) = attach(charge(true) - 1);
+        let (refused, budget, _) = attach(expected - 1);
         assert!(
             matches!(refused, Err(super::super::AttachError::Envelope(_))),
             "a budget one byte short refuses"
         );
         assert_eq!(budget.used(), 0, "a refused attach charges nothing");
-        let (attached, budget, control) = attach(charge(true));
+        let (attached, budget, control) = attach(expected);
         let mut volume = attached.expect("the exact budget attaches");
-        assert_eq!(budget.used(), charge(true));
+        assert_eq!(
+            volume.metadata.commands.len(),
+            super::super::metadata::READS + 1 + cells,
+            "command cells over {maintenance} free buffers of {pool}"
+        );
+        assert_eq!(budget.used(), expected);
+        assert_eq!(charge(true), expected, "the estimate after attach");
         assert_eq!(
             volume.budget.limit(),
             envelope,

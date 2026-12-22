@@ -1348,6 +1348,7 @@ thread_local! {
     pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
     /// The reads [`SlotReader::completed_copy`] copied on this thread, for the tests that a late terminal copies none.
     pub(crate) static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAILED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1643,6 +1644,8 @@ impl SlotReader {
     /// unread, and the return and the reservation follow `completed`.
     #[must_use]
     pub fn failed(&mut self, range: DeviceRange) -> Option<Work> {
+        #[cfg(test)]
+        FAILED_READS.with(|failed| failed.set(failed.get() + 1));
         self.completed(range, Vec::new())
     }
 
