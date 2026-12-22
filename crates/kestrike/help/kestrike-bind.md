@@ -589,10 +589,12 @@ the record in place.
 
 A bind refuses with `AlreadyBound` wherever an entry other than a symbolic
 link stands at `<state-dir>/mappings`, and reads neither its contents nor
-the boot that wrote it. A reboot empties a state directory under `/run` or
-`/var/run`, whose contents the host discards at each boot; a state
-directory elsewhere keeps the record of the earlier boot through a reboot,
-and a release of that record refuses as `Mappings(Boot)`.
+the boot that wrote it. A state directory on a file system that a reboot
+clears, as a tmpfs is, loses its record with the reboot. A state
+directory on persistent storage keeps the record through a reboot: the
+record then names a bind of an earlier boot, a bind in that directory
+refuses with `AlreadyBound`, and a release of it refuses with
+`Mappings(Boot)` before any driver write and keeps the record.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: a release applies the running
