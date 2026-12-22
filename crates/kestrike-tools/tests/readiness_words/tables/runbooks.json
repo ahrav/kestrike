@@ -137,7 +137,7 @@
           "The document falls at or behind the end of that second only where its whole seconds read above the start's seconds.",
           "Both counts are readings of one clock, the wall clock of `{reconciler_host}`.",
           "Record each count with its time in UTC, which that `jq` line prints for the document and `date -u -d @<seconds>` for the start.",
-          "A time that `systemctl` or `journalctl` prints as a date stands in the time zone of the shell that asks: hold no such text against a document. Read the start again behind the document."],
+          "A date that this step's Action prints for a time, from `systemctl status` or from `journalctl`, stands in the time zone of the shell that asks: hold no such text against a document. Read the start again behind the document."],
    "out": ["ExecMainStartTimestamp kestrike-reconciler"]},
   {"case": "a_committed_runbook_holds_a_time_of_the_status_document_as_a_count_and_records_it_in_utc",
    "document": "docs/runbooks/failover/RB-control-plane.md",

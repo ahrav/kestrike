@@ -82,8 +82,9 @@
   next line, its time in UTC. The document falls at or behind the end of that second only where its whole
   seconds read above the start's seconds. Both counts are readings of one clock, the wall clock of
   `{reconciler_host}`. Record each count with its time in UTC, which that `jq` line prints for the document
-  and `date -u -d @<seconds>` for the start. A time that `systemctl` or `journalctl` prints as a date stands
-  in the time zone of the shell that asks: hold no such text against a document. Read the start
+  and `date -u -d @<seconds>` for the start. A date that this step's Action prints for a time, from
+  `systemctl status` or from `journalctl`, stands in the time zone of the shell that asks: hold no such text
+  against a document. Read the start
   again behind the document. The first reply holds the `InvocationID` to record, and the second the
   `InvocationID` and the state to hold it to. The document counts only while the unit reads
   `active` and its `InvocationID` equals the one recorded ahead of the document. An `InvocationID` that
