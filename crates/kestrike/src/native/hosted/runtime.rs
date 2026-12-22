@@ -100,6 +100,37 @@ pub enum Failure {
 }
 
 /// Why a start gave no runtime.
+///
+/// It is an [`Error`](std::error::Error), as a refused call's [`Refused`](super::Refused) is, so a service's `?` takes each into its own error, and a start's result takes `unwrap_err`:
+///
+/// ```
+/// use kestrike::native::hosted::{Config, ConfigError, Refusal, Refused, StartError, Taken, start};
+///
+/// fn serve(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+///     let runtime = start(config)?;
+///     let handle = runtime.handle();
+///     let now = handle.now_us();
+///     let deadline = now.checked_add(1_000_000).ok_or("no instant on the runtime's clock")?;
+///     let submitted = handle.get([0x11; 32], now, deadline)?;
+///     if let Taken::Done(completion) = handle.wait(submitted.ticket) {
+///         println!("{:?}", completion.outcome());
+///     }
+///     println!("{:?}", runtime.stop());
+///     Ok(())
+/// }
+///
+/// fn refusal(config: Config) -> StartError {
+///     start(config).unwrap_err()
+/// }
+///
+/// assert_eq!(StartError::Started.to_string(), "the process already started a runtime");
+/// assert_eq!(
+///     StartError::Config(ConfigError::Recovery).to_string(),
+///     "the configuration was refused: dataplane.recovery: Recovery",
+/// );
+/// let refused = Refused { cause: Refusal::Busy, attempted_us: 7 };
+/// assert_eq!(refused.to_string(), "the call was refused as Busy at 7 microseconds");
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError {
     /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, because the mappings are no client's inventory, which record a storage controller or no network interface, or because they record another host's or another boot's devices. The start may be corrected and tried again in this process.
@@ -137,6 +168,26 @@ impl StartError {
         }))
     }
 }
+
+/// The refusal for a service's log: a refused configuration as [`ConfigError`] prints it, the second start, or the stage that refused with its cause. A refused stage's `release` and `times` are read from the value and not printed.
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Config(refused) => write!(f, "the configuration was refused: {refused}"),
+            Self::Started => f.write_str("the process already started a runtime"),
+            Self::Stage(refusal) => {
+                write!(
+                    f,
+                    "the stage {:?} refused: {:?}",
+                    refusal.stage, refusal.cause
+                )
+            }
+        }
+    }
+}
+
+/// The text holds the refusal's cause, a refused configuration's among them, so the error names no source.
+impl std::error::Error for StartError {}
 
 /// What a stop left.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,6 +283,13 @@ impl Runtime {
                 release,
             }
         }))
+    }
+}
+
+/// Prints the type's name and no field: the shell and the polling thread are the runtime's own.
+impl std::fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runtime").finish_non_exhaustive()
     }
 }
 

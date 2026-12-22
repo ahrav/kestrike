@@ -318,6 +318,16 @@ impl ConfigError {
     }
 }
 
+/// The field [`field`](Self::field) names, then the case: a refusal of the mappings by its own text, every other case as `Debug` prints it.
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Mappings(cause) => write!(f, "{}: {cause}", self.field()),
+            other => write!(f, "{}: {other:?}", other.field()),
+        }
+    }
+}
+
 /// A configuration that passed every check, with the endpoint's validated shape and the start's budget, which holds the one debit of the completion table's entries and nothing else. ONE DEBIT, ONE TABLE: the three fields are this module's alone and the value is not `Clone`, so nothing changes or copies it between the debit and the build, and [`table`](Self::table), the one way to a table from it, consumes it. The table's own constructor stays callable in the crate; what is held is that a validated value pays for one table of its own entries and caps.
 #[derive(Debug)]
 pub(crate) struct Valid {

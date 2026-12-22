@@ -88,6 +88,19 @@ pub struct Refused {
     pub attempted_us: u64,
 }
 
+/// The cause, and the time of the call's entry on the runtime's clock.
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the call was refused as {:?} at {} microseconds",
+            self.cause, self.attempted_us
+        )
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// What the polling thread publishes at the end of a turn, for the request it holds under `started`, the key the request's start carried.
 #[derive(Debug)]
 pub(crate) enum Report {
