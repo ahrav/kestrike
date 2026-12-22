@@ -1455,7 +1455,7 @@ fn misread_of_a_drop_behind_a_warm_boot() -> Vec<(String, Judgment)> {
     let failed = (unbacked(4).0, exited);
     let (at, warm_boot, cold) = (hosts::FAULTED, (hosts::FAULTED, 0), (hosts::FAULTED, 1));
     misread(
-        &cleared,
+        cleared,
         &[
             (
                 "an unserved object listed under the warm boot tenure ahead of a recorded drop, beside its full sweep",
