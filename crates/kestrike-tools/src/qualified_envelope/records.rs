@@ -5,6 +5,7 @@
 //! pure form, which drops empty and `.` components and keeps `..`, and writes the path into its
 //! sentence as its caller gave it.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -66,6 +67,9 @@ static MEASUREMENT_LINE: LazyLock<Regex> =
 
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 const OUTPUTS: &str = "crates/spdk-sys/src/generated/outputs";
+
+/// The member of an artifact reference that holds the SHA-256 of its install's archive rows.
+const ARCHIVE_ROWS_DIGEST: &str = "archives_sha256";
 
 /// The target and header digest an install record records, and the generator digest and generator
 /// line its output's bindings file records.
@@ -577,6 +581,95 @@ pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Re
         record,
         bindings,
     })
+}
+
+fn is_sha256(digest: &[u8]) -> bool {
+    digest.len() == 64
+        && digest
+            .iter()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `document` supplies the artifact reference; `path` identifies it in diagnostics.
+///
+/// # Errors
+///
+/// `rows_digest` refuses with
+/// `the artifact reference <path> holds an archives_sha256 that is no SHA-256 digest` when
+/// `archives_sha256` is present and its value fails the 64-digit lowercase hexadecimal check.
+fn rows_digest(document: &Object, path: &Text) -> Result<Option<Text>, Refusal> {
+    match document.get(ARCHIVE_ROWS_DIGEST) {
+        None => Ok(None),
+        Some(Value::String(digest)) if is_sha256(digest.as_bytes()) => Ok(Some(digest.clone())),
+        Some(_) => Err(Refusal::Sentence(text!(
+            "the artifact reference ",
+            path,
+            " holds an archives_sha256 that is no SHA-256 digest"
+        ))),
+    }
+}
+
+/// # Errors
+///
+/// `reference_rows_digest` propagates errors from `read_json` and [`rows_digest`], and faults if
+/// the JSON root is an array or a scalar.
+pub(super) fn reference_rows_digest(path: &Text) -> Result<Option<Text>, Refusal> {
+    match read_json(path, "artifact reference")? {
+        Value::Object(document) => rows_digest(&document, path),
+        other => Err(WriterFault::Reference {
+            path: path.clone(),
+            found: type_name(&other),
+        }
+        .into()),
+    }
+}
+
+/// `row_name` returns the archive name of a row: `Archive: `, an optional backslash, a SHA-256
+/// digest, two spaces and a nonempty name that holds no carriage return.
+fn row_name(line: &[u8]) -> Option<&[u8]> {
+    let sum = line.strip_prefix(b"Archive: ")?;
+    let sum = sum.strip_prefix(b"\\").unwrap_or(sum);
+    let (digest, rest) = sum.split_at_checked(64)?;
+    let name = rest.strip_prefix(b"  ")?;
+    (is_sha256(digest) && !name.is_empty() && !name.contains(&b'\r')).then_some(name)
+}
+
+/// `archive_rows` hashes the entire archive-rows file at `path`, including line feeds. Each line is
+/// a row of [`row_name`]'s form ended by one line feed, and each row names a distinct archive.
+///
+/// # Errors
+///
+/// `archive_rows` refuses with `unreadable archive rows <path>: <error>` where the read fails, with
+/// `<path> holds no Archive row` for an empty file, with
+/// `<path> ends in a line without its line feed`, with `line <n> of <path> is no Archive row` and with
+/// `line <n> of <path> names an archive that an earlier row names`. It faults for a path the file
+/// system cannot encode and for a buffer it could not allocate.
+pub(super) fn archive_rows(path: &Text) -> Result<Text, Refusal> {
+    let bytes = read_bytes(path).map_err(|unread| unread.refusal(path, Some("archive rows")))?;
+    let refused = |words: Text| Err(Refusal::Sentence(words));
+    if bytes.is_empty() {
+        return refused(text!(path, " holds no Archive row"));
+    }
+    let Some(rows) = bytes.strip_suffix(b"\n") else {
+        return refused(text!(path, " ends in a line without its line feed"));
+    };
+    let mut names = HashSet::new();
+    for (index, line) in rows.split(|byte| *byte == b'\n').enumerate() {
+        let at = index.saturating_add(1).to_string();
+        let Some(name) = row_name(line) else {
+            return refused(text!("line ", at, " of ", path, " is no Archive row"));
+        };
+        if !names.insert(name) {
+            return refused(text!(
+                "line ",
+                at,
+                " of ",
+                path,
+                " names an archive that an earlier row names"
+            ));
+        }
+    }
+    Ok(Text::from(hexdigest(&bytes)))
 }
 
 fn field<'a>(document: &'a Object, name: &str) -> Option<&'a Text> {

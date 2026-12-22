@@ -26,6 +26,7 @@ const COPIED: &[&str] = &[
     GENERATED,
 ];
 pub(super) const ARCHIVES: [&str; 2] = ["libspdk_nvme.a", "librte_eal.a"];
+pub(super) const BUNDLED: [&str; 3] = [ARCHIVES[0], ARCHIVES[1], "libisal.a"];
 
 pub(super) struct Fixture {
     pub lane: Lane,
@@ -208,6 +209,38 @@ impl Fixture {
         let ran = self.lane.run(sum);
         success(&ran);
         hexdigest(ran.stdout.as_bytes())
+    }
+
+    pub fn rows_digest(&self) -> String {
+        let lib = self.lane.path("install/lib");
+        let mut names: Vec<String> = fs::read_dir(&lib)
+            .unwrap_or_else(|error| panic!("{}: {error}", lib.display()))
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".a"))
+            .collect();
+        names.sort_unstable();
+        let mut sum = self.lane.command("sha256sum");
+        sum.args(&names).env("LC_ALL", "C").current_dir(&lib);
+        let ran = self.lane.run(sum);
+        success(&ran);
+        let rows: String = ran
+            .stdout
+            .lines()
+            .map(|line| format!("Archive: {line}\n"))
+            .collect();
+        hexdigest(rows.as_bytes())
+    }
+
+    pub fn rebuild(&self, name: &str) {
+        write_at(&self.lane, "install/y.c", "int y;\n");
+        let mut cc = self.lane.command("cc");
+        cc.current_dir(self.lane.path("install"));
+        cc.args(["-c", "y.c", "-o", "y.o"]);
+        success(&self.lane.run(cc));
+        let mut ar = self.lane.command("ar");
+        ar.current_dir(self.lane.path("install"));
+        ar.args(["rcs", &format!("lib/{name}"), "y.o"]);
+        success(&self.lane.run(ar));
     }
 
     pub fn command(&self, args: &[&str]) -> Command {

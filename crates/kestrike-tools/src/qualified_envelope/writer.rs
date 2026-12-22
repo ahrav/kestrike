@@ -12,8 +12,8 @@ use super::deadline::{deadline_gaps, factor};
 use super::host::{guest_resource_gaps, host_gaps};
 use super::measurement::{Basis, Domain};
 use super::records::{
-    artifact_reference, checkout_path, is_file, lineage, parent, pure, read_json, read_whole,
-    recorded, sha256,
+    archive_rows, artifact_reference, checkout_path, is_file, lineage, parent, pure, read_json,
+    read_whole, recorded, reference_rows_digest, sha256,
 };
 use super::refusal::Refusal;
 
@@ -171,6 +171,32 @@ fn native(compilers: &Text, configure: &Text, archives: &Text, lineage: Text) ->
         ("archives", string(archives)),
         ("lineage", Value::String(lineage)),
     ])
+}
+
+/// `reference_rows` returns the `archives_sha256` of the artifact reference at `reference` once it
+/// equals the SHA-256 of the archive-rows file at `rows`, and `None` for a reference that holds no
+/// `archives_sha256`.
+///
+/// # Errors
+///
+/// `reference_rows` returns a `Refusal` if [`reference_rows_digest`] fails or, when the reference
+/// contains `archives_sha256`, if [`archive_rows`] fails or returns a different digest.
+pub fn reference_rows(reference: &Text, rows: &Text) -> Result<Option<Text>, Refusal> {
+    let Some(named) = reference_rows_digest(reference)? else {
+        return Ok(None);
+    };
+    let digest = archive_rows(rows)?;
+    if digest != named {
+        return Err(Refusal::Sentence(text!(
+            "the artifact's archives_sha256 ",
+            named,
+            " differs from ",
+            digest,
+            ", the SHA-256 of the archive rows in ",
+            rows
+        )));
+    }
+    Ok(Some(digest))
 }
 
 fn named(variable: Option<&Text>) -> Value {

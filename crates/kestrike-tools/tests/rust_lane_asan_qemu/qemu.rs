@@ -4,7 +4,7 @@ use kestrike_tools::guest_binder::TEST;
 use kestrike_tools::json::Object;
 use kestrike_tools::python::{hexdigest, repr_3_9};
 
-use super::fixture::{Fixture, made, refusal_codes, success};
+use super::fixture::{BUNDLED, Fixture, made, refusal_codes, success};
 use super::*;
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
@@ -37,6 +37,7 @@ enum Case {
     CarriageReturn,
     ForeignInstall,
     ForeignArchives,
+    Unprotected,
     Unbound,
     Unreleased,
     Crash,
@@ -108,6 +109,9 @@ fn artifact(fx: &Fixture, case: Case) -> Value {
     ] {
         reference.insert(key, Value::String(value.into()));
     }
+    if case != Case::Unprotected {
+        reference.insert("archives_sha256", Value::String(fx.rows_digest().into()));
+    }
     Value::Object(reference)
 }
 
@@ -124,7 +128,7 @@ fn measured(fx: &Fixture, case: Case) -> Value {
     let measurement = parsed(&text);
     let guest_starts = matches!(
         case,
-        Case::Pass | Case::Unbound | Case::Unreleased | Case::Crash
+        Case::Pass | Case::Unprotected | Case::Unbound | Case::Unreleased | Case::Crash
     );
     let text = if guest_starts
         && string(member(&measurement, "host"), "accel") == "kvm"
@@ -224,7 +228,7 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value, Value, Option<Vec<u8>>) {
 }
 
 fn setup(fx: &Fixture, case: Case) -> (Env, Value, Option<Vec<u8>>) {
-    fx.native(false, false);
+    fx.native_with("x86-64-v2", &BUNDLED, false, false, None);
     let measured = measured(fx, case);
     let host = member(&measured, "host");
     let mut env = guest_inputs(fx, case, string(host, "accel"));
@@ -431,6 +435,14 @@ fn the_qemu_lane_credits_the_guest_domain_from_the_harness_record_and_the_envelo
     );
     let pins = fx.lane.read("evidence/pins.txt");
     contains(&pins, "- RUSTFLAGS=-Ctarget-cpu=x86-64-v2");
+    contains(
+        &pins,
+        &format!(
+            "- artifact reference archives_sha256 {}: the SHA-256 of its install's archive rows\n",
+            fx.rows_digest()
+        ),
+    );
+    assert!(!pins.contains("unprotected"), "{pins}");
     let id = strings(guest)[0];
     contains(
         &output,
@@ -481,6 +493,85 @@ fn the_qemu_lane_credits_the_guest_domain_from_the_harness_record_and_the_envelo
 
 fn seconds(minutes: u64) -> u64 {
     minutes.checked_mul(60).unwrap()
+}
+
+const FOREIGN_ROWS: &str = "the artifact reference's archives_sha256 was refused: lane-read: ";
+
+/// A reference that holds `archives_sha256` binds the row of each archive of its install. A
+/// `libisal.a` rebuilt behind such a reference ends the lane before any build, while the
+/// reference's `archives` still equals the digest of the SPDK and DPDK rows.
+#[test]
+fn the_qemu_lane_refuses_a_bundled_archive_rebuilt_under_a_reference_that_holds_archives_sha256() {
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Pass);
+    let published = (fx.archives_digest(), fx.rows_digest());
+    fx.rebuild("libisal.a");
+    assert_eq!(fx.archives_digest(), published.0);
+    assert_ne!(fx.rows_digest(), published.1);
+    let (lane, _) = attempt(&fx, &env, 1);
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    let failure = fx.lane.read("evidence/failure.txt");
+    contains(
+        &failure,
+        &format!(
+            "{FOREIGN_ROWS}the artifact's archives_sha256 {} differs from {}, the SHA-256 of the archive rows in ",
+            published.1,
+            fx.rows_digest()
+        ),
+    );
+    assert!(
+        !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
+        "the refusal came before any build"
+    );
+}
+
+#[test]
+fn the_qemu_lane_names_a_reference_that_omits_archives_sha256_unprotected_and_goes_on() {
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Unprotected);
+    fx.rebuild("libisal.a");
+    let (lane, credit) = attempt(&fx, &env, 0);
+    success(&lane);
+    refusal_codes(&credit, &[], "a reference that omits archives_sha256");
+    let pins = fx.lane.read("evidence/pins.txt");
+    contains(
+        &pins,
+        "- artifact reference holds no archives_sha256: unprotected, an archive of its install outside native-archives.txt can change under it\n",
+    );
+    assert!(
+        !pins.contains("artifact reference archives_sha256"),
+        "{pins}"
+    );
+}
+
+/// The lane treats a present `archives_sha256` value of `null`, `""`, or `7` as a row-digest
+/// mismatch and ends before any build.
+#[test]
+fn the_qemu_lane_refuses_an_archives_sha256_that_is_null_empty_or_a_number() {
+    for member in [
+        "\"archives_sha256\": null",
+        "\"archives_sha256\": \"\"",
+        "\"archives_sha256\": 7",
+    ] {
+        let fx = Fixture::new();
+        let (env, _, _) = setup(&fx, Case::Unprotected);
+        let reference = fx.lane.read("artifact.json");
+        let edited = reference.replacen('{', &format!("{{{member}, "), 1);
+        replaced(&fx.lane.path("artifact.json"), edited.as_bytes());
+        let (lane, _) = attempt(&fx, &env, 1);
+        assert_eq!(lane.code, Some(1), "{member}: {lane:?}");
+        contains(
+            &fx.lane.read("evidence/failure.txt"),
+            &format!(
+                "{FOREIGN_ROWS}the artifact reference {} holds an archives_sha256 that is no SHA-256 digest",
+                fx.lane.path("artifact.json").display()
+            ),
+        );
+        assert!(
+            !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
+            "{member}: the refusal came before any build"
+        );
+    }
 }
 
 #[test]

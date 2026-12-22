@@ -1674,7 +1674,8 @@ guest_inputs() {
 # disposable QEMU guest the tool guest-binder (scripts/tool.sh) starts from the provisioned
 # inputs. The lane builds the kestrike library tests at this revision
 # against the portable install the artifact reference names (its install
-# record and archives must be the ones the reference names), with its
+# record and archives must be the ones the reference names, and its archive
+# rows the ones a reference with `archives_sha256` digests), with its
 # rustflags, appends that executable to the provisioned initrd as a newc
 # archive at GUEST_EXECUTABLE, and the guest runs it; the envelope binds the
 # executable's and the combined initrd's digests, and the verifier requires
@@ -1683,7 +1684,7 @@ guest_inputs() {
 # console is the run output the qemu cfg judges, and the harness's
 # guest.json joins the receipt.
 qemu() {
-  local code=0 record install executable overlay initrd envelope size
+  local code=0 record install executable overlay initrd envelope size bound
   rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
     "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json}
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
@@ -1698,11 +1699,14 @@ qemu() {
     || fail "the artifact's install selects $NATIVE_RECORD, not the install record its reference names"
   [ "$NATIVE_ARCHIVES" = "$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" archives)" ] \
     || fail "the artifact's install holds archives $NATIVE_ARCHIVES, not the archives its reference names"
+  bound=$(bash scripts/tool.sh lane-read artifact-rows "$GUEST_ARTIFACT" "$EVIDENCE/native-archive-rows.txt" \
+    2> "$EVIDENCE/artifact-rows.txt") \
+    || fail "the artifact reference's archives_sha256 was refused: $(cat "$EVIDENCE/artifact-rows.txt")"
   target_dir qemu
   unset CARGO_ENCODED_RUSTFLAGS
   RUSTFLAGS=$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" rustflags)
   export RUSTFLAGS
-  printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS" \
+  printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS" "$bound" \
     "- guest inputs $KESTRIKE_GUEST_INPUTS; accel $GUEST_ACCEL; memory $GUEST_MEMORY_MIB MiB; cpus $GUEST_CPUS; backing $GUEST_BACKING_MIB MiB" \
     > "$EVIDENCE/pins.txt"
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib)

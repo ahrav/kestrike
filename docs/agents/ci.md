@@ -1413,7 +1413,17 @@ when the step's test selection or the nightly pin changes.
   `Archive: ` row for each static archive of the install's libdir, in the
   byte order of the archives' names, each row ended by one line feed. The
   reference's `archives` is the SHA-256 of `native-archives.txt`, which
-  holds the rows of the `libspdk_` and `librte_` archives. The provisioned initrd holds the guest's init as
+  holds the rows of the `libspdk_` and `librte_` archives. The lane
+  measures the install the reference names and starts the word
+  `artifact-rows` of the tool `lane-read` on the reference and the
+  `native-archive-rows.txt` it measured: it ends before any build where the
+  SHA-256 of that file differs from the reference's `archives_sha256`. A
+  reference without the member reads as unprotected: the lane compares
+  `archives` alone, goes on, and writes into its `pins.txt` that the
+  reference holds no `archives_sha256`, so an archive of the install outside
+  `native-archives.txt`, ISA-L's among them, can change under such a
+  reference. The protection holds for a reference that carries the member
+  and for no other. The provisioned initrd holds the guest's init as
   `/init`, and the lane appends the library test executable at
   `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
   `KESTRIKE_GUEST_*` inputs and the case's exact ID

@@ -30,7 +30,7 @@ pub use measurement::{
     measured_host, measurement_gaps, positive,
 };
 pub use refusal::{Refusal, WriterFault};
-pub use writer::{Accel, Args, AsanArgs, QemuArgs, Run, envelope, envelope_text};
+pub use writer::{Accel, Args, AsanArgs, QemuArgs, Run, envelope, envelope_text, reference_rows};
 
 #[cfg(test)]
 #[path = "gaps_tests.rs"]
