@@ -167,17 +167,18 @@ hold:
 - The bind tool runs in the network namespace whose devices its `/sys`
   shows. A release finds the returned ENI and its interface index
   under `/sys` and names it to `ip` by that index. In another network
-  namespace than the one its `/sys` shows, the release holds the link
-  line of that index to the recorded MAC, as the item on the ENI's
-  interface index below
+  namespace than the one its `/sys` shows, the release holds the
+  link-type field of that index's line to the recorded MAC, as the item
+  on the ENI's interface index below
   states, in the listing ahead of its first command and in its route
   read behind the address commands: where no line or two lines lead
-  with the index there, or the line names another MAC, the replay
+  with the index there, or the line's link-type field is not
+  `link/ether` with the recorded MAC as its next word, the replay
   fails before its first command or before its first route command,
   and the release fails at its `network` step with the mappings file
-  kept. A device there that holds the index and shows the recorded MAC
-  passes the index and MAC checks of both reads: where every other check
-  passes, the release sets the MTU, the link state, the
+  kept. An Ethernet device there that holds the index and the recorded
+  MAC passes the index and MAC checks of both reads: where every other
+  check passes, the release sets the MTU, the link state, the
   addresses and the routes on it, and removes the mappings file where
   its commands succeed.
 - The host's `ip` is iproute2 5.5 or newer: from that release its link
@@ -198,10 +199,11 @@ hold:
   command the ENI stays registered in its network namespace, so the
   index stays the ENI's. A rename keeps the index and fails no
   command. Where the ENI leaves and another device takes the freed
-  index, the release holds the link line of that index to the recorded
-  MAC in the listing ahead of its first command and in its route read,
-  and fails at its `network` step where the line holds another; a
-  device that takes the index behind the route read, or holds the
+  index, the release holds the link-type field of that index's line to
+  the recorded MAC in the listing ahead of its first command and in its
+  route read, and fails at its `network` step where the field names
+  another link type or another MAC; a device that takes the index
+  behind the route read, or an Ethernet device that holds the
   recorded MAC, takes the commands that follow, and the release removes
   the mappings file where they succeed.
 - No address of the ENI, no policy rule and no link of the host holds
@@ -483,9 +485,9 @@ that fails, a line of
 either route listing that release cannot read, a line behind the first
 link line that no index opens, as a link whose alias holds a newline
 prints one, a line that an index opens with no device name closed by a
-colon, a second link line at the ENI's index, or a link line at
-the ENI's index with another MAC than
-the recorded one, fails the
+colon, a second link line at the ENI's index, or a line at
+the ENI's index whose link-type field is not `link/ether` with
+the recorded MAC, fails the
 release at its
 `network` step before any route command, with the mappings file kept;
 run the release again, behind the change of the host's state where the
