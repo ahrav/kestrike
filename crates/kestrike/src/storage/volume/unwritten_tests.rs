@@ -10,7 +10,7 @@ use crate::storage::device::sim::{Media, media};
 use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
 use crate::storage::recovery::unwritten_tests::armed;
-use crate::storage::recovery::{Layout, session_at};
+use crate::storage::recovery::{Layout, LoadCause, LoadRefusal, session_at};
 use crate::storage::store_tests::client;
 use crate::storage::volume_fixture::{
     MEDIA, attach_under, decoded_roots, fixture_format, seeded_media,
@@ -28,6 +28,10 @@ use super::helpers::PARK;
 const ARBITRARY: u64 = 0xA70A_1CDE_5EED_0001;
 const COUNT: u8 = 4;
 const REMOVED: u8 = 2;
+const REFUSED: (MetadataOutcome, Option<LoadCause>) = (
+    MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
+    Some(LoadCause::Saved),
+);
 const ROOTS: Layout = Layout {
     unit: IO_UNIT as u32,
     metadata_units: PREFIX,
@@ -93,7 +97,11 @@ impl Drop for Parked {
     }
 }
 
-fn reopens_warm(name: &str, store: &Media) -> Reopened {
+fn reopens_warm(
+    name: &str,
+    store: &Media,
+    refused: Option<(MetadataOutcome, Option<LoadCause>)>,
+) -> Reopened {
     let a = tenure_a_over(Rc::clone(store), COUNT, content);
     let records = shard_store(a.named, false);
     let entry = |n: u8| {
@@ -134,6 +142,13 @@ fn reopens_warm(name: &str, store: &Media) -> Reopened {
         tick(&mut volume, &control);
     }
     let (warm, reason) = (volume.metadata_outcome(), volume.open_reason().to_string());
+    if let Some(refused) = refused {
+        assert_eq!(
+            (warm, volume.recovery_report().warm.cause),
+            refused,
+            "seed {ARBITRARY:#x}: the {name} medium's warm load ends in the refusal its control names: {reason}"
+        );
+    }
     assert_eq!(
         warm,
         MetadataOutcome::Open,
@@ -170,7 +185,7 @@ fn a_never_formatted_atomic_device_waits_formats_on_request_and_reopens_warm_wha
     let mut reopened = Vec::new();
     for (name, store) in [("zeroed", media(MEDIA)), ("arbitrary", arbitrary())] {
         waits_and_formats(name, &store);
-        reopened.push(reopens_warm(name, &store));
+        reopened.push(reopens_warm(name, &store, None));
     }
     let over_zeros = Reopened {
         warm: MetadataOutcome::Open,
@@ -190,7 +205,7 @@ fn a_never_formatted_atomic_device_waits_formats_on_request_and_reopens_warm_wha
     let formatted = arbitrary();
     waits_and_formats("arbitrary", &formatted);
     let failed = armed(|| {
-        reopens_warm("arbitrary", &formatted);
+        reopens_warm("arbitrary", &formatted, Some(REFUSED));
     });
     assert!(
         failed.contains("the arbitrary medium reopens warm past the never-written tail of its suffix (Plant::MagicAlone fails here)"),
