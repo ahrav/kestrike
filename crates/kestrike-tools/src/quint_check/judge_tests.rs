@@ -544,6 +544,18 @@ fn the_rows_hold_the_recording_to_its_own_head() {
     ] {
         assert!(blobs.iter().any(|(name, _)| name == path), "{path}");
     }
+    let (_, note) = DOCUMENT
+        .split_once("\"note\": \"")
+        .expect("the head's note");
+    let (note, _) = note.split_once("\", \"blobs\"").expect("the note's end");
+    for path in ["quint/loss.qnt", "verification/quint/expected.json"] {
+        let listed = blobs.iter().find(|(name, _)| name == path);
+        let (_, blob) = listed.expect("a path the note names");
+        assert!(
+            note.contains(path) && note.contains(blob.as_str()),
+            "{path}"
+        );
+    }
 }
 
 const MADE: Family = Family {
