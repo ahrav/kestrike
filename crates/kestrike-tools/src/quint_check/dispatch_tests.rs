@@ -1245,3 +1245,30 @@ fn a_bare_name_that_the_committed_models_leave_unlisted_reads_the_session_model_
         }
     }
 }
+
+/// A read leaves the thread's note only where it returns its refused reservation. Under the
+/// thread's limit the buffer is refused the room for the file's second chunk. With a close
+/// that succeeds the read returns the out-of-memory error and leaves the note, which one call
+/// takes. Where the file's close fails, the same read returns the close's error and leaves no
+/// note, so a listing reads that error as what it is; a reader that sets the note at the
+/// reservation leaves it behind the failed close.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_that_finds_no_room_leaves_its_note_only_behind_a_good_close() {
+    const CHUNK: usize = 1 << 16;
+    let scratch = Scratch::new("dispatch-note-close");
+    let path = scratch.0.join("model.qnt");
+    std::fs::write(&path, " ".repeat(2 * CHUNK)).unwrap();
+    let failing = |file: File| {
+        crate::fixtures::close(file)?;
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    unreserved();
+    let read = crate::heap::limited(CHUNK, || read_model_closing(&path, crate::fixtures::close));
+    assert_eq!(read.unwrap_err().kind(), io::ErrorKind::OutOfMemory);
+    assert!(unreserved(), "the refused reservation leaves the note");
+    assert!(!unreserved(), "taking the note clears it");
+    let read = crate::heap::limited(CHUNK, || read_model_closing(&path, failing));
+    assert_eq!(read.unwrap_err().raw_os_error(), Some(libc::EIO));
+    assert!(!unreserved(), "a failed close leaves no note");
+}

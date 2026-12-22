@@ -396,3 +396,26 @@ fn a_model_read_that_finds_no_room_ends_the_listing_with_a_status_of_its_own() {
     std::fs::remove_file(joins).expect("the model is removed");
     assert_eq!(run(&scratch.0, &named), 2);
 }
+
+/// A note that an earlier read left on its thread says nothing of a later listing, whichever
+/// entry gathers it. The fields listing of a tree that holds no model is the runner's
+/// refusal of the absent model. A read outside any listing then finds no room and leaves the
+/// note, and the same listing is that refusal still. The fields listing reaches `gathered`
+/// without `run`, as the Quint judge's roster does, so a listing that takes the note in `run`
+/// alone reads the refusal behind that read as a read that found no room.
+#[test]
+fn a_note_an_earlier_read_left_says_nothing_of_a_later_listing() {
+    use crate::heap::limited;
+    use crate::paths::tests::Scratch;
+    const CHUNK: usize = 1 << 16;
+    let scratch = Scratch::new("listing-earlier-note");
+    let refused =
+        |listed: &Result<Vec<Value>, Unlisted>| matches!(listed, Err(Unlisted::Refused(_)));
+    assert!(refused(&listed_fields(&scratch.0)), "no note stands");
+    let long = scratch.0.join("long.qnt");
+    std::fs::write(&long, " ".repeat(2 * CHUNK)).expect("the model is written");
+    let unread = limited(CHUNK, || crate::quint_check::read_model(&long));
+    assert!(unread.is_err(), "the read finds no room");
+    let listed = listed_fields(&scratch.0);
+    assert!(refused(&listed), "behind the read: {listed:?}");
+}

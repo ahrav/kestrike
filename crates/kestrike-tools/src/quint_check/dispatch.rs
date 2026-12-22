@@ -482,13 +482,14 @@ pub(super) fn read_sized(
 thread_local! {
     /// Whether a read on this thread was refused a reservation of its buffer since the note
     /// was last taken. [`lacked_room`] sets it, for [`read_between`], which reads a model's
-    /// text for [`read_opened`] and [`read_sized`], and for the reader of a replay's fixtures
-    /// in `traces.rs`, which reads a replay's models and traces into a buffer of its own. The
-    /// listing
-    /// takes it through [`unreserved`] at its start and where it turns a [`Refusal`] into its
-    /// own error, so the note is read on the thread that made the read, inside the same call
-    /// of the listing's `run`. The kind does not travel in the `Refusal`: that is one
-    /// sentence, which each family's own reader words from the read's error.
+    /// text for [`read_opened`] and [`read_sized`] and leaves the note only where it returns
+    /// that refused reservation, behind a close that succeeded, and for the reader of a
+    /// replay's fixtures in `traces.rs`, which reads a replay's models and traces into a
+    /// buffer of its own. The listing takes it through [`unreserved`] where it starts to
+    /// gather its cases and where it turns a [`Refusal`] into its own error, so the note is
+    /// read on the thread that made the read, inside the same listing. The kind does not
+    /// travel in the `Refusal`: that is one sentence, which each family's own reader words
+    /// from the read's error.
     static UNRESERVED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -515,6 +516,7 @@ fn read_between(
 ) -> io::Result<String> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 1 << 16];
+    let mut lacked = false;
     let past = |held: usize, n: usize| {
         let read = held
             .checked_add(n)
@@ -533,7 +535,7 @@ fn read_between(
                 break Err(io::Error::new(io::ErrorKind::FileTooLarge, grown));
             }
             Ok(n) if bytes.try_reserve(n).is_err() => {
-                lacked_room();
+                lacked = true;
                 break Err(io::ErrorKind::OutOfMemory.into());
             }
             Ok(n) => bytes.extend_from_slice(&chunk[..n]),
@@ -542,6 +544,9 @@ fn read_between(
         }
     };
     close(file)?;
+    if lacked {
+        lacked_room();
+    }
     read?;
     let undecodable = |_| {
         io::Error::new(

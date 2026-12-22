@@ -113,10 +113,8 @@ fn chosen(operands: &[OsString]) -> Result<Listing<'_>, Unlisted> {
 /// includes operands of another form, a name given twice and a name that no case holds, it
 /// prefixes the reason with `quint-check: error:` there; both return 2. For
 /// `Unlisted::NoRoom` it writes the text on standard error and returns [`NO_ROOM`]. A failed
-/// write returns 120. A note that an earlier read left on this thread says nothing of this
-/// listing, so `run` takes it first.
+/// write returns 120.
 pub fn run(top: &Path, operands: &[OsString]) -> u8 {
-    unreserved();
     let listed = chosen(operands).and_then(|listing| gathered(top, RUN_TABLE, &listing));
     let (line, code) = match listed {
         Ok(cases) => {
@@ -144,16 +142,19 @@ pub(crate) fn listed_fields(top: &Path) -> Result<Vec<Value>, Unlisted> {
 
 /// `gathered` checks the family of every case against `run_table` in the cases' order. Behind a
 /// case's own check it reads that case's input texts where `listing` holds the case with them.
+/// A note that an earlier read left on this thread says nothing of this listing, so `gathered`
+/// takes it at its entry, for each form and for each caller.
 ///
 /// # Errors
 ///
 /// `gathered` returns `Unlisted::Refused` with the library's sentence for cases it cannot load
 /// and for input texts it refuses, `Unlisted::NoRoom` with that sentence where the thread's
 /// note says that a read of a model's text or of a replay's trace found no room, which
-/// `gathered` takes at that one place, and `Unlisted::Failed` for a name of `Listing::Named`
-/// that no case holds, for a family the run table leaves out and for a case that
-/// [`case_value`] or [`case_fields`] rejects.
+/// `gathered` takes again where it turns a refusal into its error, and `Unlisted::Failed` for
+/// a name of `Listing::Named` that no case holds, for a family the run table leaves out and
+/// for a case that [`case_value`] or [`case_fields`] rejects.
 fn gathered(top: &Path, run_table: &[&str], listing: &Listing<'_>) -> Result<Vec<Value>, Unlisted> {
+    unreserved();
     let source = top.join("quint");
     let refused = |refusal: super::Refusal| match unreserved() {
         true => Unlisted::NoRoom(refusal.to_string()),

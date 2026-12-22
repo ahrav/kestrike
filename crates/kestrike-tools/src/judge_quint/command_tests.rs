@@ -366,3 +366,36 @@ fn a_failed_read_of_head_is_a_refusal_in_place_of_a_default_revision() {
         "{refused}"
     );
 }
+
+/// A roster whose listing a read of a model ended for want of room is no word on the
+/// registry or the runner's cases. The tree holds the checkout's models with one witness
+/// model padded past the thread's limit: with room it gives the shard its cases at exit 0,
+/// and under the limit `shard` ends at 2, the status of a tool failure, with the reader's
+/// line, and prints no case. A roster that gives that end the error of a listing the runner
+/// refuses ends `shard` at 1, the status of a value the judge rejects.
+#[test]
+fn a_roster_whose_model_read_finds_no_room_ends_shard_as_a_tool_failure() {
+    const ROOM: usize = 1 << 23;
+    let scratch = Scratch::new("judge-quint-roster-no-room");
+    let models = scratch.0.join("quint");
+    fs::create_dir(&models).expect("the models' directory is made");
+    for entry in fs::read_dir(top().join("quint")).expect("the models list") {
+        let entry = entry.expect("the models list");
+        fs::copy(entry.path(), models.join(entry.file_name())).expect("a model is copied");
+    }
+    let padded = fs::read_to_string(models.join("mint.qnt")).expect("the model reads");
+    fs::write(models.join("mint.qnt"), padded + &" ".repeat(ROOM)).expect("the model is written");
+    let shard = || {
+        started(
+            &scratch.0,
+            Declared::new(&|_| true, top()),
+            &["shard", "--shard", "0"],
+        )
+    };
+    let (code, out, err) = shard();
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(!out.is_empty(), "with room the shard lists its cases");
+    let (code, out, err) = crate::heap::limited(ROOM, shard);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(err.ends_with("mint.qnt: out of memory\n"), "{err}");
+}
