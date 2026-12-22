@@ -736,6 +736,29 @@ fn a_quint_lane_leaves_out_a_record_that_a_control_s_test_alone_ties_to_a_blocke
     assert_eq!(judged, ["open"]);
 }
 
+/// A Quint lane holds the declaration's `blocked` mapping to the declaration's rule: a mapping
+/// that names a case the declaration's `tests` do not hold is the lane's refusal of the
+/// declaration, and `credit` returns it as its fault and judges no record. The mapping here
+/// names `q3` beside the tests `q1` and `q2`, and no record of the catalog cites `q3`, so a
+/// rule that read the mapping and did not validate it would withhold nothing and judge all
+/// three Quint records.
+#[test]
+fn a_quint_lane_is_a_fault_where_the_blocked_mapping_names_an_undeclared_case() {
+    let world = World::new("credit-quint-undeclared");
+    fs::write(
+        world.top.0.join("verification/quint/expected.json"),
+        r#"{"tests": ["q1", "q2"], "blocked": {"q3": "gate 15"}}"#,
+    )
+    .unwrap();
+    let receipt = honest("quint", "null", "null");
+    let fault = judge(&world, ("quint", None), &receipt, None, &Cell::new(0))
+        .expect_err("the lane refuses the mapping");
+    assert_eq!(
+        fault.to_string(),
+        "Crash: the blocked mapping names an undeclared case or empty gate"
+    );
+}
+
 #[test]
 fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld_run() {
     let world = World::new("credit-workspace");
