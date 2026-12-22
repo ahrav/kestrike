@@ -1,13 +1,14 @@
 ------------------------------ MODULE LossFenceMC ------------------------------
 (* The inverted properties whose violations witness the loss fence model's *)
 (* named states and steps: a flip that commits, a commit that lands while  *)
-(* the relisted owner's instance is attached, a binder and a flip that      *)
-(* both commit at two shard versions, a parked commit the barrier refuses,  *)
+(* the relisted owner's instance is attached, a binder and a flip that     *)
+(* both commit at two shard versions, a parked commit the barrier refuses, *)
 (* a barrier whose receipt write-back a hold refuses, a Wait behind a      *)
 (* restart that raises Fence, a flip that commits on the attempt after an  *)
-(* abandon, and the three windows of the split steps: a commit behind a    *)
-(* listing or a return whose barrier has yet to run, and a detach request  *)
-(* behind a hold.                                                          *)
+(* abandon, and the windows of the split steps: a commit behind a listing  *)
+(* or a return whose barrier has yet to run, a commit between a hold's two *)
+(* writes, and a detach request behind a hold that latched behind its      *)
+(* barrier or its reread.                                                  *)
 EXTENDS LossFence
 
 LfNoFlip == ~flipped
