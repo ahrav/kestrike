@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Grace, Kernel, Mark, REAP, Request, TIMED_OUT, UNREAD, cleared, flagged, pinned,
-    piped, probed, reporting, run, settled, stated, stopped, supervised,
+    Cleared, End, Grace, Kernel, Mark, REAP, Request, TIMED_OUT, UNREAD, clear, cleared, flagged,
+    pinned, piped, probed, reporting, run, settled, stated, stopped, supervised,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -415,7 +415,7 @@ fn held_behind_the_kill(drain: bool) -> HeldLine {
         lines.borrow_mut().push(line);
         if refused {
             held.set(last.get());
-            thread::sleep(LATE);
+            thread::sleep(LINE_HOLD);
         }
     };
     let kernel = Kernel {
@@ -1302,8 +1302,9 @@ const SHORT: Duration = Duration::from_secs(2);
 /// [`Held::Running`] and for the group's other members to end.
 const DIES: Duration = Duration::from_secs(5);
 
-/// `LATE` is the timing tolerance of a case's assertion on a deadline.
-const LATE: Duration = Duration::from_secs(3);
+const LINE_HOLD: Duration = Duration::from_secs(3);
+
+const MEMBER: &str = "KESTRIKE_LANE_SUPERVISE_MEMBER";
 
 struct Overtaken {
     code: u8,
@@ -1313,12 +1314,11 @@ struct Overtaken {
     /// When the start stays held, `before` records the child's state at the last pause of the
     /// wait for the start's return.
     before: Option<Held>,
-    /// The time from the cut to the tool's return.
-    took: Duration,
+    from_the_last_pause_ahead_of_the_cut_to_the_return: Duration,
+    pauses_of_the_cut: Vec<Duration>,
     /// The child's state after the run, read while the start is still held.
     state: Held,
-    /// Whether a scan after the run still found a running member of the child's group.
-    member: bool,
+    member_runs: bool,
     trapped: bool,
     stated: String,
     /// The signal recorded in the run's `Interrupt`.
@@ -1350,14 +1350,21 @@ const PLAIN: Placed = Placed {
 
 /// `overtaken` tests a launch that is cut after the child runs `trap <trap> TERM` but before
 /// `held_start` returns. The cut is the pause that records SIGTERM; for [`Cause::Bound`] it is
-/// the `say` call with the bound's line. The shell starts `sleep 40` as a member of its group
-/// before it creates its mark file.
+/// the `say` call with the bound's line. The shell creates its mark file once a member of its
+/// group, which becomes `sleep 600`, has written its own stat record.
 fn overtaken(placed: Placed) -> Overtaken {
+    use crate::process_support::{Pinned, records};
     let scratch = Scratch::new("lane-supervise");
     let path = |name: &str| scratch.0.join(name);
     let (mark, trapped, end) = (path("ran"), path("trapped"), path("end"));
+    let record = path("member");
     let trap = placed.trap;
-    let script = format!("trap {trap} TERM; sleep 40 & : > \"$1\"; while :; do sleep 0.05; done");
+    let member = "read -r s < /proc/$$/stat; printf \"%s\\n\" \"$s\" > \"$0.tmp\" && \
+                  mv \"$0.tmp\" \"$0\"; exec sleep 600";
+    let script = format!(
+        "trap {trap} TERM; {MEMBER}=\"$4\" sh -c '{member}' \"$3\" </dev/null >/dev/null 2>&1 & \
+         until [ -e \"$3\" ]; do sleep 0.01; done; : > \"$1\"; while :; do sleep 0.05; done"
+    );
     let command = words(&[
         "sh",
         "-c",
@@ -1365,17 +1372,39 @@ fn overtaken(placed: Placed) -> Overtaken {
         "sh",
         mark.to_str().expect("UTF-8"),
         trapped.to_str().expect("UTF-8"),
+        record.to_str().expect("UTF-8"),
+        scratch.0.to_str().expect("UTF-8"),
     ]);
     let interrupt = Interrupt::new();
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::<String>::new()));
     let (report, child) = (OnceCell::new(), Cell::new(None));
     let (cut, before) = (Cell::new(None::<Instant>), Cell::new(None));
+    let (ahead, read) = (Cell::new(Instant::now()), Cell::new(None::<Instant>));
+    let (pauses, member) = (RefCell::new(Vec::new()), OnceCell::new());
     // The tool says `said` lines at the cut, before it waits for the start's return.
     let said = usize::from(placed.cause != Cause::Signal);
+    let marked = || {
+        let began = Instant::now();
+        while !mark.exists() && began.elapsed() < HANG {
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
     let begin = || {
         assert!(mark.exists(), "premise: the program made its mark");
         let released = RELEASED.load(Ordering::SeqCst);
         assert!(!released, "premise: the start is held at the cut");
+        let named = records(&record).expect("premise: the member's record reads");
+        let [named] = named.as_slice() else {
+            panic!("premise: the member's record names one process: {named:?}");
+        };
+        let pinned = Pinned::carrying(named.pid, MEMBER, scratch.0.as_os_str());
+        let pinned = pinned.expect("premise: the record names this run's member");
+        let own = pinned
+            .wrote(named)
+            .expect("premise: the member's record reads again");
+        let grouped = own && named.group == named.parent;
+        assert!(grouped, "premise: the member runs in its parent's group");
+        assert!(member.set(pinned).is_ok(), "premise: one cut");
         cut.set(Some(Instant::now()));
     };
     let signal = |to: libc::pid_t, signal: libc::c_int| {
@@ -1387,15 +1416,15 @@ fn overtaken(placed: Placed) -> Overtaken {
         (Kernel::REAL.signal)(to, signal)
     };
     let pause = |time: Duration| {
+        let entered = Instant::now();
         if child.get().is_none() {
             child.set(report.get().and_then(reported));
         }
         let Some(began) = cut.get() else {
+            ahead.set(entered);
             if placed.cause == Cause::Bound {
-                let held_for_the_mark = Instant::now();
-                let prepared = report.get().is_some();
-                while prepared && !mark.exists() && held_for_the_mark.elapsed() < HANG {
-                    thread::sleep(Duration::from_millis(1));
+                if report.get().is_some() {
+                    marked();
                 }
             } else if mark.exists() {
                 begin();
@@ -1406,6 +1435,12 @@ fn overtaken(placed: Placed) -> Overtaken {
             }
             return (Kernel::REAL.pause)(time);
         };
+        let follows = read.get().unwrap_or(entered);
+        read.set(Some(follows));
+        let killed = sends.borrow().iter().any(|send| send.0 == libc::SIGKILL);
+        if lines.borrow().len() == said && !killed {
+            pauses.borrow_mut().push(entered.duration_since(follows));
+        }
         match (placed.release, child.get()) {
             (Some(held), _) if began.elapsed() >= held => RELEASED.store(true, Ordering::SeqCst),
             // The tool blocks in this pause, so the read precedes the tool's next signal.
@@ -1419,7 +1454,9 @@ fn overtaken(placed: Placed) -> Overtaken {
     let say = |line: String| {
         let cuts = placed.cause == Cause::Bound && cut.get().is_none();
         if cuts {
+            marked();
             begin();
+            read.set(cut.get());
         }
         lines.borrow_mut().push(line);
         if cuts {
@@ -1450,18 +1487,18 @@ fn overtaken(placed: Placed) -> Overtaken {
         ..requested(Duration::from_secs(600), "600", &command)
     };
     let code = supervised(&request, &kernel, &interrupt);
-    let took = cut.get().expect("the launch was cut").elapsed();
+    let out = ahead.get().elapsed();
+    assert!(cut.get().is_some(), "the launch was cut");
     let child: u32 = child.get().expect("the child reported");
+    let pinned = member.get().expect("the member was pinned at the cut");
     // The test executable's fork handler requests SIGKILL as the child's parent-death signal.
     // Holding the start keeps the forking thread alive while `overtaken` polls the child's state.
     let behind = Instant::now();
-    let (state, member) = loop {
+    let (state, member_runs) = loop {
         let state = process::held(child).expect("the child's state reads");
-        // A process group outlives its reaped leader while a member runs, so the scan covers a
-        // reaped leader's group.
-        let member = (Kernel::REAL.live)(child).expect("the group's members read");
-        if (state != Held::Running && !member) || behind.elapsed() >= DIES {
-            break (state, member);
+        let member_runs = !pinned.ended();
+        if (state != Held::Running && !member_runs) || behind.elapsed() >= DIES {
+            break (state, member_runs);
         }
         thread::sleep(Duration::from_millis(5));
     };
@@ -1475,9 +1512,10 @@ fn overtaken(placed: Placed) -> Overtaken {
         sends: sends.into_inner(),
         lines: lines.into_inner(),
         before: before.get(),
-        took,
+        from_the_last_pause_ahead_of_the_cut_to_the_return: out,
+        pauses_of_the_cut: pauses.into_inner(),
         state,
-        member,
+        member_runs,
         trapped: trapped.try_exists().expect("the trap file's entry reads"),
         stated: std::fs::read_to_string(&end).expect("the end file reads"),
         recorded: interrupt.recorded(),
@@ -1517,6 +1555,14 @@ fn signals(left: &Overtaken) -> Vec<libc::c_int> {
     left.sends.iter().map(|send| send.0).collect()
 }
 
+fn pauses_behind(left: &Overtaken, bound: Duration) -> usize {
+    let late = |at: &&Duration| **at >= bound;
+    left.pauses_of_the_cut.iter().filter(late).count()
+}
+
+const ONE_PAUSE: &str = "a wait that ends at its bound makes one such pause, behind a clock \
+                         reading ahead of the deadline";
+
 #[test]
 fn a_stop_recorded_while_the_program_runs_ahead_of_the_start_s_return_gives_the_group_its_term() {
     if !alone(
@@ -1530,7 +1576,7 @@ fn a_stop_recorded_while_the_program_runs_ahead_of_the_start_s_return_gives_the_
     assert!(left.trapped, "the program's TERM trap did not run");
     assert_eq!(left.stated, "exit 7\n");
     assert_eq!(left.state, Held::Gone, "the child stays unreaped");
-    assert!(!left.member, "a member of the group runs on");
+    assert!(!left.member_runs, "a member of the group runs on");
 }
 
 #[test]
@@ -1566,16 +1612,18 @@ fn a_start_that_stays_out_behind_such_a_stop_ends_the_running_program_and_its_gr
     assert_eq!(left.sends, []);
     let early = "the child ended ahead of the reap's bound";
     assert_eq!(left.before, Some(Held::Running), "{early}");
+    let out = left.from_the_last_pause_ahead_of_the_cut_to_the_return;
+    assert!(out >= REAP, "{out:?}");
+    let late = pauses_behind(&left, REAP);
     assert!(
-        left.took >= REAP && left.took < REAP + LATE,
-        "{:?}",
-        left.took
+        late <= 1,
+        "{late} pauses began {REAP:?} behind the cut; {ONE_PAUSE}"
     );
     assert_eq!(left.state, Held::Ended(-libc::SIGKILL));
     assert!(!left.trapped, "the program's TERM trap ran");
     assert_eq!(left.stated, "");
     if kernel_takes_the_group_flag() {
-        assert!(!left.member, "a member of the group runs on");
+        assert!(!left.member_runs, "a member of the group runs on");
     }
 }
 
@@ -1599,13 +1647,16 @@ fn the_grace_of_a_child_handed_back_behind_a_cut_counts_from_the_cut() {
         panic!("the group gets one TERM and one KILL: {:?}", left.sends);
     };
     assert!(term >= HOLD, "{term:?}");
+    assert!(kill >= super::GRACE, "{kill:?}");
+    let late = pauses_behind(&left, super::GRACE);
+    let grace = super::GRACE;
     assert!(
-        kill >= super::GRACE && kill < super::GRACE + HOLD,
-        "{kill:?}"
+        late <= 1,
+        "{late} pauses began {grace:?} behind the cut; {ONE_PAUSE}"
     );
     assert_eq!(left.stated, "signal 9\n");
     assert_eq!(left.state, Held::Gone, "the child stays unreaped");
-    assert!(!left.member, "a member of the group runs on");
+    assert!(!left.member_runs, "a member of the group runs on");
 }
 
 #[test]
@@ -1648,7 +1699,7 @@ fn a_launch_cut_at_its_bound_stops_a_running_program_by_term_and_gives_an_unread
     assert_eq!(left.state, Held::Gone, "the child stays unreaped");
 }
 
-/// The cut starts the [`REAP`] wait for the start to return, so the [`LATE`] delay in `say`
+/// The cut starts the [`REAP`] wait for the start to return, so the [`LINE_HOLD`] delay in `say`
 /// consumes part of that wait.
 #[test]
 fn a_cut_whose_line_is_held_ends_its_wait_for_the_start_at_the_reap_s_bound_behind_the_cut() {
@@ -1660,7 +1711,7 @@ fn a_cut_whose_line_is_held_ends_its_wait_for_the_start_at_the_reap_s_bound_behi
     let left = overtaken(Placed {
         cause: Cause::Bound,
         release: None,
-        line: LATE,
+        line: LINE_HOLD,
         ..PLAIN
     });
     let said = [
@@ -1673,7 +1724,13 @@ fn a_cut_whose_line_is_held_ends_its_wait_for_the_start_at_the_reap_s_bound_behi
     );
     let early = "the child ended ahead of the reap's bound";
     assert_eq!(left.before, Some(Held::Running), "{early}");
-    assert!(left.took < REAP + LATE, "{:?}", left.took);
+    let out = left.from_the_last_pause_ahead_of_the_cut_to_the_return;
+    assert!(out >= REAP, "{out:?}");
+    let late = pauses_behind(&left, REAP);
+    assert!(
+        late <= 1,
+        "{late} pauses began {REAP:?} behind the cut; {ONE_PAUSE}"
+    );
     assert_eq!(left.state, Held::Ended(-libc::SIGKILL));
 }
 
@@ -1895,41 +1952,129 @@ fn a_pipe_with_an_end_that_lacks_a_flag_is_refused_and_both_its_ends_are_closed(
     assert_eq!(ends.map(open), [false; 2], "an end of the unread pipe");
 }
 
+struct Graced {
+    pid: u32,
+    /// `sends` records each signal at entry to `signal`.
+    sends: Vec<(libc::c_int, Instant)>,
+    first_reading_behind_the_term: Instant,
+    passes: Vec<Instant>,
+    lines: Vec<String>,
+    returned: Instant,
+}
+
+/// The leader has ended and every pass fails with `EIO`, so the wait between the two signals
+/// runs to its deadline.
+fn graced<T>(clear: impl FnOnce(&Kernel<'_>, &Child) -> T) -> (T, Graced) {
+    let mut child = leader("sh", &["-c", "exit 0"]);
+    let pid = child.id();
+    assert_eq!(ended(pid), Held::Ended(0), "premise: the leader has ended");
+    let (sends, passes) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let (lines, first) = (RefCell::new(Vec::new()), Cell::new(None));
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        sends.borrow_mut().push((signal, Instant::now()));
+        (Kernel::REAL.signal)(to, signal)
+    };
+    let held = |pid: u32| {
+        if first.get().is_none() && !sends.borrow().is_empty() {
+            first.set(Some(Instant::now()));
+        }
+        (Kernel::REAL.held)(pid)
+    };
+    let live = |_| {
+        passes.borrow_mut().push(Instant::now());
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let kernel = Kernel {
+        held: &held,
+        signal: &signal,
+        live: &live,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let cleared = clear(&kernel, &child);
+    let returned = Instant::now();
+    child.wait().expect("the leader is reaped");
+    let left = Graced {
+        pid,
+        sends: sends.into_inner(),
+        first_reading_behind_the_term: first.get().expect("a reading behind the TERM"),
+        passes: passes.into_inner(),
+        lines: lines.into_inner(),
+        returned,
+    };
+    (cleared, left)
+}
+
+const TWO_PASSES: &str = "a wait that ends at its bound takes two such passes, one behind a \
+                          clock reading ahead of the deadline and the last";
+
 #[test]
 fn a_grace_shorter_than_the_tool_s_own_bounds_the_wait_and_reports_unread_members() {
     let grace = Duration::from_secs(1);
-    for anchored in [false, true] {
-        let mut child = leader("sleep", &["600"]);
-        let sends = RefCell::new(Vec::new());
-        let signal = |to: libc::pid_t, signal: libc::c_int| {
-            sends.borrow_mut().push(signal);
-            (Kernel::REAL.signal)(to, signal)
-        };
-        let kernel = Kernel {
-            signal: &signal,
-            live: &|_| Err(io::Error::from_raw_os_error(libc::EIO)),
-            ..Kernel::REAL
-        };
-        let began = Instant::now();
-        let bound = if anchored {
-            Grace::From(began, grace)
-        } else {
-            Grace::Behind(grace)
-        };
-        let read = cleared(&kernel, child.id(), bound, &|| false);
-        let took = began.elapsed();
-        let Ok(Cleared::Unread(error, waited)) = &read else {
-            panic!("the grace ran to its bound with its members unread: {read:?}");
-        };
-        assert!(error.contains("os error 5"), "{error}");
-        assert!(
-            *waited <= took && (anchored || *waited >= grace),
-            "{waited:?} of {took:?}"
-        );
-        assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
-        assert!(took >= grace && took < super::GRACE, "{took:?}");
-        child.wait().expect("the leader is reaped");
-    }
+    let (read, left) =
+        graced(|kernel, child| cleared(kernel, child.id(), Grace::Behind(grace), &|| false));
+    let Ok(Cleared::Unread(error, waited)) = &read else {
+        panic!("the grace ran to its bound with its members unread: {read:?}");
+    };
+    assert!(error.contains("os error 5"), "{error}");
+    let [(libc::SIGTERM, termed), (libc::SIGKILL, killed)] = left.sends[..] else {
+        panic!("the group gets one TERM and one KILL: {:?}", left.sends);
+    };
+    let between = killed.duration_since(termed);
+    assert!(between >= grace, "{between:?} from the TERM to the KILL");
+    let first = left.first_reading_behind_the_term;
+    let late = late(&left.passes, first + grace);
+    assert!(
+        late <= 2,
+        "{late} passes began {grace:?} behind the TERM; {TWO_PASSES}"
+    );
+    let (least, most) = (
+        killed.duration_since(first),
+        left.returned.duration_since(termed),
+    );
+    assert!(
+        least <= *waited && *waited <= most,
+        "{waited:?} where the case measured {least:?} to {most:?}"
+    );
+}
+
+/// The deadline falls 2.5 seconds after `anchor`; at least one second of that grace elapses
+/// before SIGTERM.
+#[test]
+fn a_grace_anchored_ahead_of_the_term_ends_at_its_anchor_s_bound_and_states_its_own_length() {
+    let length = Duration::from_millis(2500);
+    let anchor = Instant::now();
+    thread::sleep(Duration::from_secs(1));
+    let (_, left) =
+        graced(|kernel, child| clear(kernel, child, "sh", Grace::From(anchor, length), &|| false));
+    let [(libc::SIGTERM, termed), (libc::SIGKILL, killed)] = left.sends[..] else {
+        panic!("the group gets one TERM and one KILL: {:?}", left.sends);
+    };
+    let bound = anchor + length;
+    assert!(killed >= bound, "the KILL came ahead of the bound");
+    let late = late(&left.passes, bound);
+    assert!(
+        late <= 2,
+        "{late} passes began at or behind the bound; {TWO_PASSES}"
+    );
+    let least = killed.duration_since(left.first_reading_behind_the_term);
+    let most = left.returned.duration_since(termed);
+    let said: Vec<String> = (least.as_secs()..=most.as_secs())
+        .map(|seconds| {
+            format!(
+                "deadline: the group of sh ({}) got its KILL {seconds} seconds behind its TERM \
+                 with its members unread: Input/output error (os error 5)",
+                left.pid
+            )
+        })
+        .collect();
+    let [line] = left.lines.as_slice() else {
+        panic!("the tool says one line: {:?}", left.lines);
+    };
+    assert!(
+        said.contains(line),
+        "{line}, where the case measured {least:?} to {most:?}"
+    );
 }
 
 #[test]
