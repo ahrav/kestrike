@@ -510,6 +510,14 @@ Apply these rules to every commit and PR.
   without that record is unverified. A warm-recovery change also needs the
   measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
+  While `measurement-frame check` lists an open item, or the frame's judge
+  derives no control's outcome from evidence on the platform row a change is
+  measured on, a warm-recovery change made for performance, and a diff that
+  adds a read, a device command or a suffix pass to a recovery, lands on a
+  before-and-after pair (the two commits on the same device kind and workload,
+  each restart row with its noise floor) whose receipt reads INCONCLUSIVE, as
+  its pull request states; an INCONCLUSIVE receipt is no PASS and no waiver,
+  and a change that claims a gain the frame has not read waits.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
