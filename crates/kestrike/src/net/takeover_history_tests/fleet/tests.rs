@@ -1295,6 +1295,8 @@ fn misread_of_a_damaged_cold_fallback() -> Vec<(String, Judgment)> {
     assert_eq!(dropped.shard, faulted.placement.shard);
     assert!(dropped.tenure < reopened.tenure);
     assert_eq!(reopened.sweep, Some((0, 0)));
+    let lines = &cold.duties.lines;
+    assert!(!lines.contains(&(dropped.shard.get(), reopened.tenure)));
     let refused = (dropped.shard, dropped.tenure, reopened.host);
     assert!(cold.evidence.activations.contains(&refused));
     assert!(Tenure::INITIAL < own.tenure);
@@ -1588,6 +1590,14 @@ fn misread_of_a_drop_behind_a_warm_boot() -> Vec<(String, Judgment)> {
                 failed.clone(),
             ),
             (
+                "the cold recovery behind a recorded drop, whose tenure has no recovery line, refiled under the warm boot tenure and host",
+                &|report| {
+                    let refiled = &mut report.shards[at].recoveries[1];
+                    (refiled.tenure, refiled.host) = (warm.tenure, warm.host);
+                },
+                failed.clone(),
+            ),
+            (
                 "a warm boot recovery whose line a serving turn read left out, with its sweep, of a row that counts one activation fewer",
                 &|report| {
                     report.shards[at].recoveries.remove(0);
@@ -1646,6 +1656,11 @@ fn misread_of_a_host_loss() -> Vec<(String, Judgment)> {
             (
                 "a host loss's retention row with its two sweeps in the other order",
                 &|report| report.evidence.retention[0].sweeps.reverse(),
+                unbacked(1),
+            ),
+            (
+                "a host loss's retention row that counts one activation fewer than its shard's two recoveries",
+                &|report| report.evidence.retention[0].activations = 1,
                 unbacked(1),
             ),
             (
