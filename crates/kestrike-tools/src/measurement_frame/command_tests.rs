@@ -542,6 +542,41 @@ fn check_over_the_recorded_inputs_prints_its_open_items_whole() {
     assert!(!items(members(&open).get("open").expect("an open list")).is_empty());
 }
 
+/// `request_tail` and `hit_latency` each anchor a file that the recorded frame names once, so that
+/// field's lookup alone reads the file's reply. The replay of `check` leaves neither reply unread.
+/// A check that resolves neither field's source leaves both unread; it passes each case that asks
+/// for no unread reply where a third field anchors the same file.
+#[test]
+fn check_reads_the_reply_of_each_file_that_request_tail_or_hit_latency_alone_anchors() {
+    let text = input("frame");
+    let frame = json::parse_unique(&text).expect("the recorded frame is JSON");
+    let tree = tree(&[]);
+    let replies: Vec<String> = ["request_tail", "hit_latency"]
+        .into_iter()
+        .map(|field| {
+            let source = at(at(at(at(&frame, "fields"), field), "sources"), "hardware");
+            let path = string(at(source, "path")).to_string();
+            let mention = format!("\"path\": \"{path}\"");
+            assert_eq!(text.matches(&mention).count(), 1, "{field}");
+            hexdigest(&std::fs::read(tree.root().join(&path)).expect("the anchor's file reads"))
+        })
+        .collect();
+    let unread = tree.unread();
+    assert!(
+        replies.iter().all(|reply| unread.contains(reply)),
+        "{replies:?}"
+    );
+    replayed("check", &mut tree.sources(), "");
+    let unread = tree.unread();
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|reply| unread.contains(reply))
+            .collect::<Vec<_>>(),
+        Vec::<&String>::new()
+    );
+}
+
 #[test]
 fn a_count_of_zero_and_the_largest_print_their_floors_and_one_above_is_refused_ahead_of_the_check()
 {
