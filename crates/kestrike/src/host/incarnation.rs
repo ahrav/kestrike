@@ -34,8 +34,10 @@
 //!   pair: a sequence can meet a name that landed behind its role read, and a name can land behind the stop. A
 //!   read that fails on a usable client takes nothing and closes nothing: the park reads its role again a period
 //!   later, and that read is judged as every other. A park that publishes on this ground ends at the first of
-//!   its role reads that returns the two records with no such pair, also where that read returns the role the
-//!   park waits in: it ends [`Rerun::Records`], hands no parked status back and runs no second recovery, so no
+//!   its role reads that returns the two records with no such pair: with [`Rerun::Records`] where that read
+//!   returns a role that keeps the park, the role the park waits in among them, and with
+//!   [`Rerun::RoleChanged`] where it returns any other role. Either way it hands no parked status back and runs
+//!   no second recovery, so no
 //!   parked status outlives its ground. The process's next incarnation publishes its `Starting` status, which
 //!   takes the parked status's place in the agent's row, and the agent's silence rule counts from it: where
 //!   that incarnation is refused again and parks under no name, the host reads silent past the restart grace,
@@ -1287,7 +1289,8 @@ pub struct Ending<S, L, Z, T> {
     /// How the park behind an exit that parks ended: [`Rerun::RoleChanged`], [`Rerun::Records`], [`Exit::Stopped`],
     /// or [`Rerun::Unwound`] where a role read of the park unwound. [`Rerun::Records`] has two uses here: a role
     /// read that failed on a withdrawn store client, and a park that published over another shard's name and
-    /// read the name gone (ONE-EXIT); behind either the next incarnation rereads the records. `None` where the
+    /// read the name gone under a role that keeps the park (ONE-EXIT); behind either the next incarnation
+    /// rereads the records. `None` where the
     /// incarnation did not park:
     /// its exit does not park, its stop was not proven, or its exit parks and the lane's end lost the store
     /// client ([`Ending::client`] reads `None`), so no role could be read. That last end publishes no parked
@@ -2043,7 +2046,11 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// The custody for the caller's stop, or the transport where the phases took none.
     held: Result<Held<'s, 'a, 'm, P, D, T>, T>,
     store: Kept<'l, S, L, P>,
-    /// What a park behind this end publishes as its parked status. `None` for an end whose exit does not park.
+    /// What a park behind this end publishes as its parked status. Every end of [`begin`] hands one, whatever
+    /// its exit, and so does a served tenure; it is read only where the exit parks. `None` at the ends that hand
+    /// none, no exit of which parks: serving periods that pass their window, an uncalled vetting step whose drop
+    /// unwound, a bring-up short of `Live` with no request to retire, duties that were not built, and a report
+    /// of the open that unwound.
     parks: Option<Parks>,
     /// The role a park behind this end waits in. `None` for an end ahead of [`begin`] and for an end of [`begin`]
     /// that carries none ([`Unbegun::parking`]), whose exits do not park.
