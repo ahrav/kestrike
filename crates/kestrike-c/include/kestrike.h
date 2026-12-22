@@ -30,19 +30,26 @@
  * thread uses it meanwhile: the library's lock guards its tokens, not a
  * caller's memory. The library writes to the process's error stream from its
  * polling thread (the native log of the port driver's re-initialization, in
- * a port's recovery; the log of the environment's initialization at the
- * start is kept, and no line of it is written) and from the thread of a
- * call that panics (the panic's report, ahead of the guard's return). Under
+ * a port's recovery; the start does not replay the log it captured of the
+ * environment's initialization, which is no promise of silence there: the
+ * capture takes the environment's log stream and no other sink, and where
+ * it cannot be set up the initialization runs with that stream as it stood)
+ * and from the thread of a call that panics (the panic's report, ahead of
+ * the guard's return). Under
  * the default action of SIGPIPE a write to an error stream whose reader is
  * gone ends the process, so a host keeps that stream readable or sets the
  * action of SIGPIPE to ignore ahead of kestrike_start; the notice of a start
  * that holds is safe either way. A write to an error stream that is a
- * regular file at the process's file size limit raises SIGXFSZ, whose
- * default action ends the process, with the device as it stood. So a host
- * gives the library an error stream that cannot reach that limit, or sets
- * the action of SIGXFSZ to ignore ahead of kestrike_start. The two signals
- * bind every write of the library to the error stream but the notice of a
- * start that holds, whose thread blocks both. The polling thread writes
+ * regular file raises SIGXFSZ where it starts at or past the process's file
+ * size limit: the write's position counts, not the file's length alone. The
+ * signal's default action ends the process, with the device as it stood. So
+ * a host gives the library an error stream that cannot reach that limit, or
+ * sets the action of SIGXFSZ to ignore ahead of kestrike_start. The two
+ * signals bind every write of the library to the error stream but the
+ * notices written through the hold, whose thread first blocks both: the
+ * notice of a start that holds, and the notice of a containment, which the
+ * hosted client writes where a stop of the client's dataplane stays unproven
+ * or passes its deadline. The polling thread writes
  * under the C library's lock of the stream, and a stop waits for that
  * thread: a host holds no lock of its error stream across a call of the
  * library, and keeps that stream drained. The guide
