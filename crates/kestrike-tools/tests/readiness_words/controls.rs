@@ -196,6 +196,45 @@ fn a_step_runs_from_its_heading_to_the_next_line_that_opens_with_a_hash_joined()
 }
 
 #[test]
+fn a_step_ends_at_a_section_or_a_step_and_its_items_open_with_a_hyphen_and_one_blank() {
+    let at = "- **Action:** send";
+    let planted = |line: &str| RUNBOOK.replacen(at, &format!("{line}\n{at}"), 1);
+    let item = "opens a list item with no `- ` directly ahead of its text";
+    for line in [
+        "*  **Exception:** sign.",
+        "-  sign.",
+        " - sign.",
+        "+\tsign.",
+        "10) sign.",
+    ] {
+        assert_eq!(
+            refused(cut_all(&planted(line), &[field("7", "Target proof")])),
+            format!("cut step \"7\" field \"Target proof\": its line {line:?} {item}"),
+        );
+    }
+    let end = "which opens no section and no step";
+    for line in ["# Exception", "#### Exception", "#"] {
+        assert_eq!(
+            refused(cut_all(&planted(line), &[step("7")])),
+            format!("cut step \"7\": it ends at the line {line:?}, {end}"),
+        );
+    }
+    for line in [
+        "- an item",
+        "  * a nested item",
+        "*proof* and more",
+        "---",
+        "1.5 s",
+    ] {
+        let cut = text(cut_all(&planted(line), &[step("7")]));
+        assert!(
+            cut.contains(&format!("more. {} {at}", line.trim())),
+            "{cut}"
+        );
+    }
+}
+
+#[test]
 fn a_field_runs_to_the_next_field_of_its_step_or_the_step_s_end_joined() {
     assert_eq!(
         text(cut_all(RUNBOOK, &[field("7", "Target proof")])),
@@ -389,7 +428,7 @@ fn a_decision_row_gives_one_of_its_five_stripped_cells() {
 const LEADS: &str = "text ### Step 7: inline
 ### Step 7: Real # not a heading - **Action:** inline
 - **Action:** go # on - **x
-# Single
+## Single
 after
 x | Row | mid |
 | Row | value |
@@ -404,7 +443,7 @@ end
 ";
 
 #[test]
-fn each_cut_by_a_line_opens_at_a_line_s_start_and_a_step_ends_at_a_single_hash() {
+fn each_cut_by_a_line_opens_at_a_line_s_start_and_a_step_ends_at_a_heading_s_line() {
     let cuts = |form: &str| cut(LEADS, &json::parse(form).expect("the cuts read"));
     for (form, cut_text) in [
         (
