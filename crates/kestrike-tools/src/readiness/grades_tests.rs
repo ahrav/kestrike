@@ -913,70 +913,30 @@ fn coverage_holds(rows: &[(Option<&str>, &str, &str, &str, &str, &str, Option<&s
 }
 
 const DAY: &str = r#""2026-12-01""#;
+const V: &str = "VERIFIED";
+const U: &str = "UNVERIFIED";
+const M: &str = "MISSING";
+const N: &str = "null";
 
 /// Each row: the catalog's rows, the entries in index order, the item's age, the judging day, and
-/// the grade, the reason and the receipt's last day, each worked by hand from the rules of
-/// `runbook_grade`. A grader that reads the index alone verifies the rows of an absent catalog
-/// and of the alarm `t3`, whose runbook has no entry, and one that reads every entry gives the
-/// first row the draft entry's grade.
+/// the grade (`V`, `U` and `M` for its three words), the reason and the receipt's last day, each
+/// worked by hand from the rules of `runbook_grade`. A grader that reads the index alone verifies
+/// the rows of an absent catalog and of the alarm `t3`, whose runbook has no entry, and one that
+/// reads every entry gives the first row the draft entry's grade.
 #[test]
 fn the_runbooks_source_grades_coverage_over_the_runbooks_the_catalog_s_rows_name() {
-    let draft = "runbook RB-draft is DRAFT";
+    let (a, draft) = ("runbook RB-a is VERIFIED", "runbook RB-draft is DRAFT");
+    let none = "alarm t3 names runbook RB-none, which has no index entry";
+    let absent = "the alarm catalog is absent, so no row names a runbook for item runbook-coverage";
+    let empty = "the alarm catalog holds no row, so item runbook-coverage names no runbook";
+    let (ad, da) = ("RB-a RB-draft", "RB-draft RB-a");
     coverage_holds(&[
-        (
-            Some("t1:RB-a"),
-            "RB-a RB-draft",
-            "null",
-            DAY,
-            "VERIFIED",
-            "runbook RB-a is VERIFIED",
-            None,
-        ),
-        (
-            Some("t1:RB-a t2:RB-draft"),
-            "RB-a RB-draft",
-            "null",
-            DAY,
-            "UNVERIFIED",
-            draft,
-            None,
-        ),
-        (
-            Some("t2:RB-draft t1:RB-a"),
-            "RB-draft RB-a",
-            "null",
-            DAY,
-            "UNVERIFIED",
-            draft,
-            None,
-        ),
-        (
-            Some("t1:RB-a t3:RB-none"),
-            "RB-a",
-            "null",
-            DAY,
-            "MISSING",
-            "alarm t3 names runbook RB-none, which has no index entry",
-            None,
-        ),
-        (
-            None,
-            "RB-a",
-            "null",
-            DAY,
-            "MISSING",
-            "the alarm catalog is absent, so no row names a runbook for item runbook-coverage",
-            None,
-        ),
-        (
-            Some(""),
-            "RB-a",
-            "null",
-            DAY,
-            "MISSING",
-            "the alarm catalog holds no row, so item runbook-coverage names no runbook",
-            None,
-        ),
+        (Some("t1:RB-a"), ad, N, DAY, V, a, None),
+        (Some("t1:RB-a t2:RB-draft"), ad, N, DAY, U, draft, None),
+        (Some("t2:RB-draft t1:RB-a"), da, N, DAY, U, draft, None),
+        (Some("t1:RB-a t3:RB-none"), "RB-a", N, DAY, M, none, None),
+        (None, "RB-a", N, DAY, M, absent, None),
+        (Some(""), "RB-a", N, DAY, M, empty, None),
     ]);
 }
 
@@ -985,52 +945,18 @@ fn the_runbooks_source_grades_coverage_over_the_runbooks_the_catalog_s_rows_name
 /// one that bounds the receipt by the entry it shows gives 2026-12-20 where `RB-a` stands first.
 #[test]
 fn the_runbooks_source_ages_each_entry_and_bounds_the_receipt_by_the_oldest_rehearsal() {
-    let (both, a, b) = (
-        Some("t1:RB-a t2:RB-b"),
-        "runbook RB-a is VERIFIED",
-        "runbook RB-b is VERIFIED",
-    );
+    let (a, b) = ("runbook RB-a is VERIFIED", "runbook RB-b is VERIFIED");
+    let (both, one) = (Some("t1:RB-a t2:RB-b"), Some("t1:RB-a"));
+    let (ab, ba, last) = ("RB-a RB-b", "RB-b RB-a", Some("2026-12-10"));
     let expired = "the evidence of 2026-11-10 is older than 15 days";
     let undated = "the inputs or the evidence name no date to age it by";
     let ahead = "the evidence is dated 2026-11-20, after the judging day 2026-11-15";
     coverage_holds(&[
-        (both, "RB-a RB-b", "15", DAY, "STALE", expired, None),
-        (both, "RB-b RB-a", "15", DAY, "STALE", expired, None),
-        (
-            both,
-            "RB-a RB-b",
-            "30",
-            DAY,
-            "VERIFIED",
-            a,
-            Some("2026-12-10"),
-        ),
-        (
-            both,
-            "RB-b RB-a",
-            "30",
-            DAY,
-            "VERIFIED",
-            b,
-            Some("2026-12-10"),
-        ),
-        (
-            Some("t1:RB-a"),
-            "RB-a",
-            "30",
-            "null",
-            "UNVERIFIED",
-            undated,
-            None,
-        ),
-        (
-            Some("t1:RB-a"),
-            "RB-a",
-            "30",
-            r#""2026-11-15""#,
-            "UNVERIFIED",
-            ahead,
-            None,
-        ),
+        (both, ab, "15", DAY, "STALE", expired, None),
+        (both, ba, "15", DAY, "STALE", expired, None),
+        (both, ab, "30", DAY, V, a, last),
+        (both, ba, "30", DAY, V, b, last),
+        (one, "RB-a", "30", N, U, undated, None),
+        (one, "RB-a", "30", r#""2026-11-15""#, U, ahead, None),
     ]);
 }
