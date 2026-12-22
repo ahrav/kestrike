@@ -414,6 +414,7 @@ Decisions that change what this repository holds, each with its reason. A new de
 - **2026-12-19. A helper path through an alias of a module that imports the helper's name, or a glob, fails the scan, unless that module declares a definite function of the name.**
 - **2026-12-19. A type parameter named `Option`, and a const parameter named `Some` or `None`, shadows the prelude's name for its file.**
 - **2026-12-19. Block functions are registered by the identity of their signature node.**
+- **2026-12-22. The rule catalog's syntax scan reads a `cfg` or `cfg_attr` attribute by what its predicate decides (`truth` and `Attributes::apply` in `crates/kestrike/src/net/world_tests/narrate/rules/tests/syntax/config.rs`): a block constant under a predicate the scan cannot decide binds a failing value, one under a predicate it reads as false is left out as an inactive item, and one under a predicate it reads as true keeps its text.** The scan decides `true`, `false` and a `not`, `all` or `any` whose terms decide it; a name such as `test` and a name with a string value, such as a feature, stay undecided. This narrows the sentence "A block constant under a `cfg` or `cfg_attr` attribute binds a failing value" of the entry of 2026-12-16 on the rule catalog's syntax scan to an undecided predicate, as the entry of 2026-12-19 on a conditional rule constant states it for a file and an enclosing inline item. Reason: only an undecided predicate leaves open whether a build holds another item in the constant's place.
 
 ## What is committed
 
