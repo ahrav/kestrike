@@ -199,10 +199,17 @@ pub(crate) fn payload_pool(arena: &'static BufferArena<TestPlatform>, count: u32
 /// the arena's release or drop. The descriptors lie in leaked memory of
 /// their own.
 pub(super) unsafe fn payload_pool_over(arena: &BufferArena<TestPlatform>, count: u32) -> MockPool {
-    let stride = (64 + size_of::<sys::rte_mbuf>() + PRIVATE).next_power_of_two();
+    // Each descriptor stands at a multiple of the mbuf's alignment, which the install's cache line sets, behind
+    // room of that size.
+    let align = align_of::<sys::rte_mbuf>();
+    let stride = (align + size_of::<sys::rte_mbuf>() + PRIVATE).next_power_of_two();
     let memory: &'static mut [u64] =
-        Box::leak(vec![0u64; stride / 8 * count as usize + 8].into_boxed_slice());
-    let base = memory.as_mut_ptr().expose_provenance().next_multiple_of(64) + 64;
+        Box::leak(vec![0u64; stride / 8 * count as usize + align / 8].into_boxed_slice());
+    let base = memory
+        .as_mut_ptr()
+        .expose_provenance()
+        .next_multiple_of(align)
+        + align;
     // SAFETY: the caller keeps the arena live while the state is read.
     let state: &'static OpsState = Box::leak(Box::new(unsafe {
         OpsState::new(
