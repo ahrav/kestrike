@@ -232,6 +232,8 @@ enum Answer {
     /// `NoInformation::TimedOut`, `NoInformation::Cancelled` and `NoInformation::Dropped`, respectively.
     /// `Serving::record` maps `Failed(TooLarge)` to `Refused` regardless of `accepted`: the client ends that GET
     /// when a START manifest exceeds the metadata cap or the body cap.
+    /// A GET whose START bound a manifest before `Decider::Wait` or `Decider::Cancel` ended it with zero bytes
+    /// joins the history as `Unanswered(decided_by)`, which records only the decider.
     Unanswered(Decider),
     /// `Receipt` is the owner's ERROR that `Serving::record` appends behind an `Incomplete` read in a reserved row.
     Receipt,
