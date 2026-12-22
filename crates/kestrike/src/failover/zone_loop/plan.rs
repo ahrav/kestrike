@@ -3240,7 +3240,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let overdue = self.overdue(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
-        let lapsed = self.lapsed(started_us, now_us);
+        let lapsed = self.lapsed(observation.zone.as_ref().ok(), started_us, now_us);
         let config = self.bounds.config();
         let memory = &mut self.survey;
         memory.tick += 1;
