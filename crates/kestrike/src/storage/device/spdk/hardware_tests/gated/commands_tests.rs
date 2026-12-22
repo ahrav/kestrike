@@ -3169,20 +3169,25 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
 /// tenure places the arena of the serial exercise shape at every width: 2 read operations at a read-ahead of 0
 /// give `max(2 * 1, 4) + 4 = 8` read-response buffers and twice that, 16, receive-write buffers, and a width
 /// needs its fill records and one. So a width of 15 starts on 16 of 16, 16 is the least width refused, at 17,
-/// and 32 needs 33. A preflight that sizes the storage and reads no pool plan launches at 16 and at 32. At 15,
-/// the greatest width that passes, the preflight hands on the file's width beside the pattern counted from the
-/// shaped acts, where a handoff of the exercise shape's concurrency would hand on 1. The refusal's text and the
-/// handoff are read on every host; the start's exit and its launches are read in the host's PID namespace,
-/// which a start needs.
+/// and 32 needs 33. A preflight that sizes the storage and reads no pool plan launches at 16 and at 32. The
+/// owner's command runs the same preflight with its CPU pair, and refuses the same widths with the same line.
+/// At 15, the greatest width that passes, the preflight hands on the file's width beside the pattern counted
+/// from the shaped acts, where a handoff of the exercise shape's concurrency would hand on 1. The refusal's text
+/// and the handoff are read on every host; the start's exit and its launches are read in the host's PID
+/// namespace, which a start needs.
 #[test]
 fn a_gated_start_exits_2_ahead_of_its_launch_where_the_tenure_s_arena_cannot_hold_the_workload_s_put_width()
  {
     let host = super::super::cell::binding::Host::system();
     let hosted = host.in_initial_pid_namespace().ok() == Some(true);
     let cycle = custody::Cycle::new();
-    cycle.manifested();
+    if hosted {
+        cycle.manifested();
+    }
     let stated = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
     let crash = super::instants::Given::default();
+    let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+    let pair = super::super::cell::owner::cpus_of(Ok(set), Ok(7)).unwrap();
     for (width, needed) in [(15, None), (16, Some(17)), (32, Some(33))] {
         let wide = stated.replace("\"concurrency\": 2,", &format!("\"concurrency\": {width},"));
         assert_ne!(wide, stated, "the fixture states a concurrency of 2");
@@ -3200,6 +3205,11 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_tenure_s_arena_cannot_hol
             super::commands::ahead_of_launch(&exercise, &digest, &crash).err(),
             refused,
             "a width of {width}: the refusal the start prints ahead of its launch"
+        );
+        assert_eq!(
+            super::commands::carried(&exercise, &digest, &crash, Some(pair)).err(),
+            refused,
+            "a width of {width}: the owner's form of the preflight, with its CPU pair"
         );
         if needed.is_none() {
             let (acts, _) = exercise.shaped(wide.as_bytes(), None).unwrap();
@@ -3312,11 +3322,14 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
 }
 
 /// A workload file whose `rates.concurrency` reads 32 ends at the command's preflight: [`super::commands::carried`]
-/// refuses the width on the pool plan of the exercise shape, which stays serial. The tenure's own check stands
-/// behind the preflight for an arena that differs from its plan: over the arena the command places for that
-/// shape, 8 response buffers and 16 receive-write buffers, a tenure handed a width of 32 is refused `bounds` with
-/// both figures, the 16 buffers below the 33 that 32 fill records and one need. Over an arena of 33
-/// receive-write buffers the endpoint's PUT cap is 32 beside the 2 slots a read backs, and a tenure opens fresh.
+/// refuses the width on the pool plan of the exercise shape, which stays serial. The tenure's own check stays
+/// behind the preflight. Handed a width of 32 directly, a tenure over the arena the command places for that
+/// shape, 8 response buffers and 16 receive-write buffers, is refused `bounds` with both figures, the 16 buffers
+/// below the 33 that 32 fill records and one need; over an arena of 33 receive-write buffers the endpoint's PUT
+/// cap is 32 beside the 2 slots a read backs, and a tenure opens fresh. At 15, the greatest width the preflight
+/// passes, a tenure over the placed arena opens fresh on 16 of 16, and over a placed arena that has retired one
+/// receive-write buffer it is refused `bounds` at 15 against 16: the tenure's check reads the buffers the arena
+/// can still hand out, where the preflight reads its plan.
 #[test]
 fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_handed_that_width_is_refused_bounds()
  {
@@ -3327,18 +3340,17 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
     assert_ne!(wide, stated, "the fixture states a concurrency of 2");
     std::fs::write(cycle.root.join("workload.json"), &wide).unwrap();
     let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
-    let workload = std::fs::read(&exercise.workload).unwrap();
-    let digest = super::super::cell::tools::sha256_of(&workload);
+    let digest = super::super::cell::tools::sha256_of(wide.as_bytes());
     let crash = super::instants::Given::default();
     let refused = super::commands::carried(&exercise, &digest, &crash, None).unwrap_err();
     assert!(
         refused.contains("the arena's 16 receive-write buffers fall below the 33"),
         "{refused}"
     );
-    let (acts, shape) = exercise.shaped(&workload, None).unwrap();
+    let (acts, shape) = exercise.shaped(wide.as_bytes(), None).unwrap();
     let (pattern, width) = (super::commands::counted(&acts), 32);
     assert_eq!(shape.concurrency, 1, "the exercise shape stays serial");
-    let tenured_over = |arena: &crate::storage::BufferArena<TestPlatform>| {
+    let tenured_over = |arena: &crate::storage::BufferArena<TestPlatform>, width: u32| {
         let setup = owner_setup();
         let mut rig = Sim::shaped(arena, &shape);
         let run = Run {
@@ -3360,7 +3372,7 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
         (8, 16),
         "the arena the command places for the serial shape"
     );
-    let tenured = tenured_over(&placed);
+    let tenured = tenured_over(&placed, width);
     assert_eq!(
         (
             tenured.open,
@@ -3374,6 +3386,40 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
         ),
         "{tenured:?}"
     );
+    let tenured = tenured_over(&placed, 15);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "15 fill records and one on the placed arena's 16 buffers: {tenured:?}"
+    );
+    let worn = shape.arena(TestPlatform::heap(4096));
+    for index in 0..16 {
+        (worn.pools()).set_incarnation(PoolKind::ReceiveWrite, index, u64::MAX);
+    }
+    drop(worn.acquire(PoolKind::ReceiveWrite).unwrap());
+    for index in 0..16 {
+        (worn.pools()).set_incarnation(PoolKind::ReceiveWrite, index, 1);
+    }
+    let pool = worn.report(PoolKind::ReceiveWrite);
+    assert_eq!(
+        (pool.retired, pool.free),
+        (1, 15),
+        "premise: a buffer dropped at its last incarnation retires"
+    );
+    let tenured = tenured_over(&worn, 15);
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "bounds",
+            Some("the arena's 15 receive-write buffers fall below the 16 the storage's fills need")
+        ),
+        "{tenured:?}"
+    );
     let bytes = shape.values().buffer_bytes;
     let roomy = super::owner_tests::arena_of((8, bytes), (33, bytes), 1);
     let handed = sizing::Wide {
@@ -3384,9 +3430,9 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
     assert_eq!(
         (config.put.puts, config.get_reserve, config.request_slots),
         (32, 2, 34),
-        "the endpoint a tenure of the handoff starts"
+        "the endpoint a tenure handed that width starts"
     );
-    let tenured = tenured_over(&roomy);
+    let tenured = tenured_over(&roomy, width);
     assert_eq!(
         (tenured.open, tenured.code.as_str(), &tenured.ended),
         (Opened::Cold, "opened fresh", &None),

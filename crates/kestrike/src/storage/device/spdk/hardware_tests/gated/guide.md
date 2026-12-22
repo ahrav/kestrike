@@ -129,7 +129,8 @@ the cache's own owner.
   2048, which a gated `start` refuses with 2.
 - The workload file's `rates.concurrency` is the tenure's PUT width, and `start` exits 2 for a width above 15,
   ahead of its launch and of the device's bind, as the owner does ahead of its tenure: the arena a gated tenure
-  places holds 16 receive-write buffers at every width, and a width needs one for each of its PUTs and one more.
+  places holds 16 receive-write buffers at every width, and a width needs one for each PUT of its cap, the width
+  and 2 at the least, and one more.
 
 ## The two words
 

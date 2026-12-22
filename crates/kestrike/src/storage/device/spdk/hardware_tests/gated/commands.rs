@@ -1331,7 +1331,8 @@ fn start_command(var: Var<'_>) -> i32 {
 
 /// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
 /// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the crash. The start observes the
+/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the workload or the crash. The start
+/// observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
 /// reader takes ends the start with that reader's line and the writes record's text beside it
@@ -1372,13 +1373,15 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     )
 }
 
-/// `ahead_of_launch` is the start's own refusal of `crash` ahead of its launch.
+/// `ahead_of_launch` is the start's own refusal of its workload and of `crash` ahead of its launch.
 ///
 /// # Errors
 ///
-/// `ahead_of_launch` returns [`carried`]'s refusal, where the sizing refuses the pattern with the stream's
-/// refills or the tenure's arena cannot hold the workload's PUT width, and [`instants::same_stream`]'s, where the
-/// start stands behind an earlier start of its cycle that was armed with another stream.
+/// `ahead_of_launch` returns [`carried`]'s errors: an exercise the composition does not take, the workload's
+/// admission, a digest that changed behind its first read, the sizing's refusals, among them the pattern with the
+/// stream's refills, a pool plan that does not validate and a PUT width the tenure's arena cannot hold. Behind
+/// them it returns [`instants::same_stream`]'s, as that function states them, among them a start that stands
+/// behind an earlier start of its cycle that was armed with another stream.
 pub(super) fn ahead_of_launch(
     exercise: &Exercise,
     workload_sha256: &str,
