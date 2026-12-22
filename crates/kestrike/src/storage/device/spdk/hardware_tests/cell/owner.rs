@@ -41,6 +41,35 @@ pub(crate) const BUFFER_BYTES: u32 = 16_384;
 /// The record chunk length of the rig's volume. The attach admits a shape whose buffer length is a multiple of it.
 pub(crate) const CHUNK_LEN: u32 = 8192;
 
+#[cfg(test)]
+thread_local! {
+    /// At plan creation, `Some((promises, allowance))` sizes the headroom watermark for `promises` fills and measures the retired allowance in multiples of the largest object's unit charge.
+    pub(super) static HEADROOM: std::cell::Cell<Option<(u32, u64)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn watermarked(
+    config: &mut StorageConfig,
+    (promises, allowance): (u32, u64),
+) -> Result<(), String> {
+    let refused = |error| format!("storage config: {error:?}");
+    let bare = config.validate().map_err(refused)?;
+    let marks = crate::storage::VolumeWatermarks {
+        low_units: bare.placeable_ceiling(),
+        min_free_slots: 1,
+        retired_units: bare.largest_geometry().total_units() * allowance,
+    };
+    config.volume.maintenance = Some(marks);
+    let floor = (config.validate().map_err(refused)?)
+        .structural_floor(promises)
+        .map_err(refused)?;
+    config.volume.maintenance = Some(crate::storage::VolumeWatermarks {
+        low_units: floor,
+        ..marks
+    });
+    Ok(())
+}
+
 /// `code` identifies the open or attach refusal; `stop` names the teardown step that failed while handling it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refused {
@@ -390,7 +419,11 @@ impl Shape {
             recovery.input_bytes = recovery.input_bytes.max(input);
             recovery.output_bytes = recovery.output_bytes.max(output.saturating_mul(reads));
         }
-        let config = StorageConfig {
+        #[cfg_attr(
+            not(test),
+            expect(unused_mut, reason = "a test build sets the watermark")
+        )]
+        let mut config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
             body_cap: (self.classes.iter())
@@ -408,6 +441,10 @@ impl Shape {
             reader_limit: 2,
             volume,
         };
+        #[cfg(test)]
+        if let Some(headroom) = HEADROOM.with(std::cell::Cell::get) {
+            watermarked(&mut config, headroom)?;
+        }
         let validated = config
             .validate()
             .map_err(|error| format!("storage config: {error:?}"))?;
