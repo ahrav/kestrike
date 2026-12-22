@@ -2,8 +2,8 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - THE HANDLE ANSWERS: each call resolves its handle's token and makes the handle's call of its name, with the tables' lock released, and writes what the handle answered: a ticket or a refusal's cause, a loan, a completion, each as its record states it. The boundary refuses only an argument: a null or misplaced pointer, and a token or a ticket that names nothing where the call needs one.
-//! - A REFUSED ARGUMENT CHANGES NOTHING: every check of a call's arguments stands ahead of the first step that changes the handle or the tables, so a call that returns [`REFUSED`] started no request, lent, wrote and spent no loan and took no completion.
+//! - THE HANDLE ANSWERS: each call resolves its handle's token and makes the handle's call of its name, with the tables' lock released, and writes what the handle answered: a ticket or a refusal's cause, a loan, a completion, each as its record states it. The boundary refuses only an argument: a null or misplaced pointer, a token or a ticket that names nothing where the call needs one, a loan that another call is writing, and for a write bytes that pass the loan's room left. The calls that name one loan are made one at a time, and a loan refused to a call because another call is writing it, or because the bytes do not fit, is not spent: it stands as it stood and still owes its put or its release.
+//! - A REFUSED ARGUMENT CHANGES NOTHING: every check of a call's arguments stands ahead of the first step that changes the handle or the tables, so a call that returns [`REFUSED`] started no request, lent, wrote and spent no loan and took no completion. One refusal is found behind a step: a write whose bytes do not fit takes its loan out of its place, is refused by the loan itself and puts the loan back, so the tables end as they stood, and a second call that names the loan inside that span is refused as beside any write.
 //! - ONE COPY OF A PUT: [`lent_write`] is the one call that copies a caller's bytes, into the loan's own buffer, with the loan out of the tables and their lock released; a get's bytes are read where the entry's buffer holds them, and no call copies them.
 //! - A COMPLETION'S BYTES LIVE UNTIL ITS RELEASE: a take or a wait that finds a completion keeps it in the tables under its ticket and writes a pointer into the entry's buffer it holds. The buffer stands until [`completion_release`] names that ticket, behind a stop too, and the pointer is read from the completion where the tables keep it.
 
@@ -58,7 +58,7 @@ fn submitted(answered: Result<Submitted, Refused>) -> abi::SubmitResult {
 ///
 /// # Safety
 ///
-/// `key` is null or valid for reads of 32 bytes, and `result` is null or valid for the write of a result.
+/// `key` is null or points to 32 initialized bytes that nothing writes while the call runs; `result` is null, off its record's alignment, which is refused ahead of any write, or valid for the write of a result.
 pub unsafe fn get(
     handle: abi::HandleToken,
     key: *const u8,
@@ -112,7 +112,7 @@ pub unsafe fn invalidate(
 ///
 /// # Safety
 ///
-/// `result` is null or valid for the write of a result.
+/// `result` is null, off its record's alignment, which is refused ahead of any write, or valid for the write of a result.
 pub unsafe fn lend(handle: abi::HandleToken, result: *mut abi::LendResult) -> i32 {
     let lend = || {
         let lent = match tables::resolve(handle).ok_or(REFUSED)?.lend() {
@@ -132,7 +132,7 @@ pub unsafe fn lend(handle: abi::HandleToken, result: *mut abi::LendResult) -> i3
                 });
             }
         };
-        // BOUNDED BY THE ENTRIES, the tables' invariant: a loan holds an entry of its table, and the loans' places are as many. The loan that found none drops here, behind the lock's release.
+        // BOUNDED BY THE ENTRIES, the tables' invariant: a loan holds an entry of its table, and the loans' places are as many; a place retires only behind 2^64 - 2 loans of its own, which no run reaches. The loan that found none drops here, behind the lock's release.
         let loan = tables::lend(handle, lent)
             .unwrap_or_else(|_unheld| panic!("the handle's loans have a place for each entry"));
         Ok(abi::LendResult {
@@ -148,11 +148,11 @@ pub unsafe fn lend(handle: abi::HandleToken, result: *mut abi::LendResult) -> i3
 
 /// Copies the `len` bytes at `bytes` into the loan's buffer behind what the loan already holds, and writes through `written` the bytes the loan then holds: the count its put's two lengths sum to.
 ///
-/// Returns [`OK`], or [`REFUSED`], with nothing copied, for bytes that pass the room left of the two caps, for a null `bytes` beside a `len` above zero, for a null or misplaced `written` and for a loan's or a handle's token that names nothing, a spent loan's among them.
+/// Returns [`OK`], or [`REFUSED`], with nothing copied, for bytes that pass the room left of the two caps, for a null `bytes` beside a `len` above zero, for a null or misplaced `written`, for a loan's or a handle's token that names nothing, a spent loan's among them, and for a loan that another call is writing: the calls that name one loan are made one at a time. A refused write spends nothing: the loan stands as it stood and still owes its put or its release.
 ///
 /// # Safety
 ///
-/// `bytes` is null or valid for reads of `len` bytes that nothing writes while the call runs, and `written` is null or valid for the write of a `u64`.
+/// `bytes` is null or points to `len` initialized bytes in one allocation that nothing writes while the call runs: the call forms its slice over the whole `len` ahead of the loan's lookup, whatever room the loan has left. `written` is null, off a `u64`'s alignment, which is refused ahead of any write, or valid for the write of a `u64`.
 pub unsafe fn lent_write(
     handle: abi::HandleToken,
     loan: abi::LoanToken,
@@ -165,7 +165,8 @@ pub unsafe fn lent_write(
         let bytes = unsafe { reads::list(bytes, len, u32::MAX) }.ok_or(REFUSED)?;
         let mut lent = tables::loan_out(handle, loan).ok_or(REFUSED)?;
         // ONE COPY OF A PUT: the loan is out of the tables and their lock is released.
-        let (fit, count) = (lent.write(bytes), lent.written() as u64);
+        let fit = lent.write(bytes);
+        let count = lent.written() as u64;
         // Nothing spends a loan that is out, so its place still waits for it. The loan that found none drops here, behind the lock's release.
         tables::loan_back(handle, loan, lent)
             .unwrap_or_else(|_unplaced| panic!("a loan that is out keeps its place"));
@@ -177,11 +178,11 @@ pub unsafe fn lent_write(
 
 /// Submits a put of the bytes written on `loan` as the record at `put` states it, which spends the loan, and writes the put's ticket, or its refusal's cause, through `result`. A put the handle refuses has spent its loan and returned its entry.
 ///
-/// Returns [`OK`], or [`REFUSED`], with the loan as it stood, for a null or misplaced `put` or `result`, a null key and a loan's or a handle's token that names nothing.
+/// Returns [`OK`], or [`REFUSED`], with the loan as it stood, for a null or misplaced `put` or `result`, a null key, a loan's or a handle's token that names nothing, and a loan that another call is writing.
 ///
 /// # Safety
 ///
-/// `put` is null or valid for reads of a record whose key is null or valid for reads of 32 bytes, and `result` is null or valid for the write of a result.
+/// `put` is null, off the record's alignment, which is refused ahead of any read, or points to an initialized record that nothing writes while the call runs, whose key is null or points to 32 initialized bytes that nothing writes meanwhile; `result` is as [`get`]'s.
 pub unsafe fn lent_put(
     handle: abi::HandleToken,
     loan: abi::LoanToken,
@@ -221,7 +222,7 @@ pub unsafe fn lent_put(
 
 /// Returns a loan that was never put, which spends its token and frees its entry.
 ///
-/// Returns [`OK`], or [`REFUSED`] for a loan's or a handle's token that names nothing, a spent loan's among them.
+/// Returns [`OK`], or [`REFUSED`] for a loan's or a handle's token that names nothing, a spent loan's among them, and for a loan that another call is writing, which this refusal does not spend: it still owes its put or its release.
 pub fn lent_release(handle: abi::HandleToken, loan: abi::LoanToken) -> i32 {
     match tables::loan_spend(handle, loan) {
         // The loan drops here, behind the lock's release, and returns its entry.
@@ -233,6 +234,11 @@ pub fn lent_release(handle: abi::HandleToken, loan: abi::LoanToken) -> i32 {
 /// The record of a completion, read where the tables keep it.
 fn completed(completion: &Completion) -> abi::Completion {
     let bytes = completion.bytes();
+    // The two lengths stand beside the pointer they sum to: a completion that gives no bytes reads both as zero, whatever object its terminal names.
+    let (metadata_len, body_len) = match bytes.is_empty() {
+        true => (0, 0),
+        false => (completion.metadata_len(), completion.body_len()),
+    };
     let (status, endpoint) = (completion.status(), completion.endpoint());
     let (allocation, admitted_us) = (completion.allocation(), completion.admitted_us());
     abi::Completion {
@@ -246,8 +252,8 @@ fn completed(completion: &Completion) -> abi::Completion {
         admitted_us: admitted_us.unwrap_or(0),
         decided_us: completion.decided_us(),
         end_us: completion.end_us(),
-        metadata_len: completion.metadata_len(),
-        body_len: completion.body_len(),
+        metadata_len,
+        body_len,
         endpoint: endpoint.unwrap_or(0),
         status_present: abi::presence(status.is_some()),
         endpoint_present: abi::presence(endpoint.is_some()),
@@ -295,7 +301,7 @@ fn taken(
     Ok(abi::Taken { completion, state })
 }
 
-/// Reads and removes the completion of `ticket`'s request without waiting, and writes what it found through `taken`. A completion it found is kept until [`completion_release`] names `ticket`, and its bytes stand as long.
+/// Reads and removes the completion of `ticket`'s request without waiting, and writes what it found through `taken`. A completion it found is kept until [`completion_release`] names `ticket`, and its bytes stand as long. The calls that name one ticket are the caller's to order: a release beside a take or a wait of the same ticket can end the bytes that call's record names, and gone from a take says nothing of whether a release would answer at that moment.
 ///
 /// Returns [`OK`], or [`REFUSED`] for a null or misplaced `taken` and a token that names no handle. A ticket that names no request is the handle's to answer: it reads gone.
 ///
@@ -307,7 +313,7 @@ pub unsafe fn take(handle: abi::HandleToken, ticket: abi::Ticket, taken: *mut ab
     unsafe { answer(taken, || self::taken(handle, ticket, Handle::take)) }
 }
 
-/// Blocks until `ticket`'s request has its terminal or reaches its deadline, then answers as [`take`] does. The wait runs with the tables' lock released.
+/// Blocks until `ticket`'s request has its terminal or reaches its deadline, then answers as [`take`] does, under the same rule for the calls that name one ticket. The wait runs with the tables' lock released.
 ///
 /// # Safety
 ///
@@ -317,7 +323,7 @@ pub unsafe fn wait(handle: abi::HandleToken, ticket: abi::Ticket, taken: *mut ab
     unsafe { answer(taken, || self::taken(handle, ticket, Handle::wait)) }
 }
 
-/// Cancels `ticket`'s request and writes through `ended` whether this call ended it.
+/// Cancels `ticket`'s request and writes through `ended` whether this call gave up the ticket's answer, as [`abi::cancelled`] numbers it. A cancel that did discards an unread completion, so a later take or wait reads gone. It says nothing of the request's effect at the owner: a cancelled put may still publish or have published, and an invalidate that was sent may have applied.
 ///
 /// Returns [`OK`], or [`REFUSED`] for a null or misplaced `ended` and a token that names no handle.
 ///
@@ -333,7 +339,7 @@ pub unsafe fn cancel(handle: abi::HandleToken, ticket: abi::Ticket, ended: *mut 
     unsafe { answer(ended, cancel) }
 }
 
-/// Releases the completion a take or a wait kept under `ticket`: its entry returns to the handle's table, and the pointer to its bytes is dead from this call on.
+/// Releases the completion a take or a wait kept under `ticket`: its entry returns to the handle's table, and the pointer to its bytes is dead from this call on. The caller orders it behind the take or the wait that wrote the record and behind its last read of the bytes: a release beside that take or wait can end the bytes its record names.
 ///
 /// Returns [`OK`], or [`REFUSED`] for a ticket that keeps no completion, a released one among them, and a token that names no handle.
 pub fn completion_release(handle: abi::HandleToken, ticket: abi::Ticket) -> i32 {

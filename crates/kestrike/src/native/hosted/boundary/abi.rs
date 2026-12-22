@@ -31,12 +31,15 @@ pub const PRESENT: u32 = 2;
 pub const LIST_CAP: u32 = u16::MAX as u32;
 /// The most bytes a path of the configuration holds.
 pub const PATH_CAP: u32 = 4096;
-/// What a take or a wait found: no terminal yet, the request's one completion, or no request under the ticket.
+/// A take or a wait found no terminal yet: the request still runs.
 pub const TAKEN_PENDING: u32 = 1;
+/// A take or a wait found the request's one completion, which the tables keep under its ticket until its release.
 pub const TAKEN_DONE: u32 = 2;
+/// A take or a wait found no request under the ticket: its completion was taken, it was cancelled, or its entry holds a later request.
 pub const TAKEN_GONE: u32 = 3;
-/// Whether a cancel ended its request: it ended none, or this call ended it.
+/// A cancel ended nothing: its ticket named no request, as one whose completion was taken or that an earlier cancel ended.
 pub const CANCEL_NOTHING: u32 = 1;
+/// This cancel gave up its ticket's answer: an unread completion is discarded, and a later take or wait reads gone. It says nothing of what the request did at the owner: a cancelled put may still publish or have published, and an invalidate that was sent may have applied.
 pub const CANCEL_ENDED: u32 = 2;
 
 /// One pool of the arena: `kestrike_pool`.
@@ -194,7 +197,7 @@ pub struct CountersRecord {
     pub refusals_present: u32,
 }
 
-/// The name of one request, the handle's own ticket member for member: `kestrike_ticket`. It is compared by its members, never by its bytes.
+/// The name of one request, the handle's own ticket member for member: `kestrike_ticket`. It is compared by its members, never by its bytes. It names a request within the handle it came from and holds no mark of that handle: a pair kept across a restart of the process, or passed beside another handle's token, can name another request.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ticket {
@@ -202,7 +205,7 @@ pub struct Ticket {
     pub generation: u64,
 }
 
-/// The name of one lent buffer of a handle, until its put or its release spends it: `kestrike_loan_token`.
+/// The name of one lent buffer of a handle, until its put or its release spends it: `kestrike_loan_token`. It names a loan within the handle it came from and holds no mark of that handle: a pair kept across a restart of the process, or passed beside another handle's token, can name another loan.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoanToken {
@@ -210,7 +213,7 @@ pub struct LoanToken {
     pub generation: u64,
 }
 
-/// What a get, an invalidate and a put answer: `kestrike_submit_result`. The ticket stands under `ticket_present`; absent, the call was refused for `cause`, which reads zero beside a ticket. `attempted_us` is the time of the call's entry, for a put its lend's.
+/// What a get, an invalidate and a put answer: `kestrike_submit_result`. The ticket stands under `ticket_present`; absent, the call was refused for `cause`, which reads zero beside a ticket. `attempted_us` is the handle's read of its clock for the call, for a put its lend's: the read stands behind the boundary's checks of the call's arguments and its lookup of the token, which may wait on the tables' lock, and the deadline is judged at that read.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubmitResult {
@@ -220,7 +223,7 @@ pub struct SubmitResult {
     pub cause: u8,
 }
 
-/// What a lend answers: `kestrike_lend_result`. The loan stands under `loan_present`; absent, the lend was refused for `cause` at `attempted_us`, the time of the call's entry, and both read zero beside a loan.
+/// What a lend answers: `kestrike_lend_result`. The loan stands under `loan_present`; absent, the lend was refused for `cause` at `attempted_us`, and both read zero beside a loan. `attempted_us` is the handle's read of its clock for the lend, which stands behind the boundary's check of the out-parameter and its lookup of the token, as a submit's does.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LendResult {
@@ -243,7 +246,7 @@ pub struct Put {
     pub ttl_ms: u32,
 }
 
-/// One request's completion: `kestrike_completion`. `bytes` points to `metadata_len + body_len` bytes and is null where that sum is zero; the status, the endpoint, the allocation and the admission's time each stand under a presence member, and an absent one reads zero and says nothing.
+/// One request's completion: `kestrike_completion`. `bytes` points to `metadata_len + body_len` bytes and is null where that sum is zero; the status, the endpoint, the allocation and the admission's time each stand under a presence member, and an absent one reads zero and says nothing. `bytes` points into the entry's buffer that the kept completion holds: it is valid from the take or the wait that wrote the record until `completion_release` names the request's ticket, and no longer, and a copy of the record keeps nothing alive.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Completion {
@@ -482,7 +485,7 @@ pub fn taken(found: &Found) -> u32 {
     }
 }
 
-/// What a cancel writes: whether this call ended its request.
+/// What a cancel writes: [`CANCEL_ENDED`] where this call gave up its ticket's answer, which says nothing of the request's effect at the owner, and [`CANCEL_NOTHING`] where the ticket named no request.
 pub fn cancelled(ended: bool) -> u32 {
     match ended {
         false => CANCEL_NOTHING,
