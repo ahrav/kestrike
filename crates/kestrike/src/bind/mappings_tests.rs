@@ -158,6 +158,89 @@ fn incomplete_sections_are_refused() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// The next hops read from a valid owner file whose `eni.next_hops` value is `hops` in place of the two next
+/// hops the writer recorded, every other line as the writer left it.
+fn read_with_next_hops(
+    name: &str,
+    hops: &str,
+) -> Result<Vec<(std::net::Ipv4Addr, [u8; 6])>, MappingsError> {
+    let dir = scratch(name);
+    let path = dir.join("mappings");
+    let mut owner = sample(None);
+    owner.eni = Some(eni(2));
+    owner.write(&path).unwrap();
+    let good = fs::read_to_string(&path).unwrap();
+    let written = "eni.next_hops=10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:01";
+    assert!(
+        good.contains(written),
+        "premise: the valid text records its two next hops: {good}"
+    );
+    fs::write(
+        &path,
+        good.replace(written, &format!("eni.next_hops={hops}")),
+    )
+    .unwrap();
+    let read = Mappings::read(&path);
+    fs::remove_dir_all(dir).unwrap();
+    read.map(|read| read.eni.expect("the file records its ENI").next_hops)
+}
+
+/// The all-zero MAC names no station. A file that records it as a peer's next hop is refused naming the field:
+/// the start's stations would address every datagram to that peer to it.
+#[test]
+fn a_next_hop_under_the_all_zero_mac_is_refused_naming_the_field() {
+    let hops = "10.0.1.9@00:00:00:00:00:00;10.0.1.10@0a:00:00:00:01:01";
+    let read = read_with_next_hops("zero-mac", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// A group MAC names every station of its group. `0b:00:00:00:01:00` differs from the valid text's
+/// `0a:00:00:00:01:00` in the group bit alone, the lowest bit of the first byte, and the file that records it
+/// is refused naming the field.
+#[test]
+fn a_next_hop_under_a_group_mac_is_refused_naming_the_field() {
+    let hops = "10.0.1.9@0b:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:01";
+    let read = read_with_next_hops("group-mac", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// One peer address recorded under two MACs names two stations for one peer, and the start's stations would
+/// take the first in the file's order with no line said. The second entry of `10.0.1.9` stands behind another
+/// peer's entry, and the file is refused naming the field.
+#[test]
+fn a_peer_address_under_two_macs_is_refused_naming_the_field() {
+    let hops = "10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:01;10.0.1.9@0a:00:00:00:01:02";
+    let read = read_with_next_hops("two-macs", hops);
+    assert!(
+        matches!(read, Err(MappingsError::Format("eni.next_hops"))),
+        "{read:?}"
+    );
+}
+
+/// The read admits what the writer returns: a pair that repeats with its MAC, as for a peer requested twice,
+/// and one MAC under two addresses, as for two peers behind one gateway. The entries are read in the file's
+/// order, the repeated pair twice.
+#[test]
+fn a_repeated_pair_and_one_mac_under_two_addresses_are_read_in_the_file_s_order() {
+    let hops = "10.0.1.9@0a:00:00:00:01:00;10.0.1.10@0a:00:00:00:01:00;10.0.1.9@0a:00:00:00:01:00";
+    let read = read_with_next_hops("admitted-hops", hops).unwrap();
+    let gateway = [0x0a, 0, 0, 0, 1, 0];
+    assert_eq!(
+        read,
+        [
+            ([10, 0, 1, 9].into(), gateway),
+            ([10, 0, 1, 10].into(), gateway),
+            ([10, 0, 1, 9].into(), gateway),
+        ]
+    );
+}
+
 fn scratch(name: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(
         &super::fixture::temp_base(),
@@ -675,7 +758,7 @@ fn the_lock_reads_the_next_hops_of_the_longest_peer_list() {
             let octet = |place: usize| 100 + (at / place % 156) as u8;
             (
                 [octet(1), octet(156), octet(156 * 156), 255].into(),
-                [0xff; 6],
+                [0xfe; 6],
             )
         })
         .collect();
