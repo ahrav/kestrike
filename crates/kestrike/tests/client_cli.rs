@@ -69,6 +69,16 @@ fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_e
             stderr.contains("usage: kestrike-client serve|start-fail"),
             "{words:?}: {stderr}"
         );
+        assert!(
+            stderr.contains("\n       kestrike-client --version\n"),
+            "{words:?}: {stderr}"
+        );
+        assert!(
+            stderr.ends_with(
+                "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command\n"
+            ),
+            "{words:?}: {stderr}"
+        );
     }
     // `stop` passes `--version` and `-V` after `--` to the child command and evaluates the records after the child exits.
     let root = scratch("version");
