@@ -1314,7 +1314,7 @@ file under such a name, as a staging name.
   reread reads for each owner process's executable. The record covers the daemon executable whose digest it names
   alone.
   The owner reader's own observation is the warm stage's deciding reading: the reading that `recovery_sample`
-  (`storage/volume/clock.rs`) takes from the provider at a load, with the monotonic sample that call takes ahead
+  takes from the provider at a load, with the monotonic sample that call takes ahead
   of it, the two that `Recovery::verdict` judges. A later reading of the same reader, or a sample taken behind
   the reading, is another observation: it passes nothing of this one, and the record holds how the sample was
   shown to precede the reading. A retake of this step keeps one reading from the record: the reading of the
