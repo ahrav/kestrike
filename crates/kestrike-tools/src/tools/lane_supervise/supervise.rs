@@ -453,16 +453,19 @@ enum Clearing {
     Unsent,
 }
 
+/// Time spent writing the diagnostic counts toward [`emptied`]'s [`REAP`] budget.
 fn clear(
     kernel: &Kernel<'_>,
     child: &Child,
     name: &str,
     grace: Grace,
     early: &dyn Fn() -> bool,
-) -> Clearing {
+) -> (Clearing, Instant) {
     let pid = child.id();
-    let (line, clearing) = match cleared(kernel, pid, grace, early) {
-        Ok(Cleared::Signalled) => return Clearing::Complete,
+    let cleared = cleared(kernel, pid, grace, early);
+    let killed = Instant::now();
+    let (line, clearing) = match cleared {
+        Ok(Cleared::Signalled) => return (Clearing::Complete, killed),
         Ok(Cleared::Unread(error, waited)) => (
             format!(
                 "deadline: the group of {name} ({pid}) got its KILL {} seconds behind its TERM with its members unread: {error}",
@@ -494,7 +497,7 @@ fn clear(
         ),
     };
     (kernel.say)(line);
-    clearing
+    (clearing, killed)
 }
 
 /// [`Emptied`] distinguishes child-state failures from group-membership failures so `stopped` can
@@ -514,9 +517,10 @@ enum Emptied {
 /// `Held::Ended` and either `members` is false or `live(pid)` returns `Ok(false)`. A `live(pid)`
 /// error keeps `emptied` polling. `emptied` writes one diagnostic line when it returns
 /// [`Emptied::Member`] or [`Emptied::Unread`].
-fn emptied(kernel: &Kernel<'_>, pid: u32, name: &str, members: bool) -> Emptied {
+fn emptied(kernel: &Kernel<'_>, pid: u32, name: &str, members: bool, killed: Instant) -> Emptied {
     let mut member = None;
-    let waited = polled(REAP, PAUSE, &|| false, &unbroken(kernel), || {
+    let bound = killed.checked_add(REAP);
+    let waited = polled_until(bound, PAUSE, &|| false, &unbroken(kernel), || {
         member = None;
         let held = (kernel.held)(pid)?;
         if members && matches!(held, Held::Ended(_)) {
@@ -579,8 +583,9 @@ fn halted(
     grace: Grace,
     early: &dyn Fn() -> bool,
 ) -> bool {
-    let clearing = clear(kernel, child, name, grace, early);
-    match emptied(kernel, child.id(), name, clearing != Clearing::Unsent) {
+    let (clearing, killed) = clear(kernel, child, name, grace, early);
+    let members = clearing != Clearing::Unsent;
+    match emptied(kernel, child.id(), name, members, killed) {
         Emptied::Unread => false,
         read => {
             let reaped = reaped(kernel, end, child, name).is_some();
@@ -1092,9 +1097,10 @@ fn ran(
     match settled(&|| interrupt.recorded(), waited, || (kernel.held)(pid)) {
         End::Exited => {
             let cleared = !request.drain || {
-                let clearing = clear(kernel, &child, name, Grace::Behind(GRACE), &interrupted);
+                let (clearing, killed) =
+                    clear(kernel, &child, name, Grace::Behind(GRACE), &interrupted);
                 let emptied = clearing != Clearing::Unsent
-                    && emptied(kernel, pid, name, true) == Emptied::Empty;
+                    && emptied(kernel, pid, name, true, killed) == Emptied::Empty;
                 emptied && clearing == Clearing::Complete
             };
             let code = reaped(kernel, end, &mut child, name);

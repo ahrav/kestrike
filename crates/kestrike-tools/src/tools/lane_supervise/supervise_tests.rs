@@ -382,6 +382,115 @@ fn a_member_that_a_pass_reads_behind_the_kill_gives_the_code_of_an_unread_exit()
     }
 }
 
+fn late(at: &[Instant], bound: Instant) -> usize {
+    at.iter().filter(|at| **at >= bound).count()
+}
+
+struct HeldLine {
+    code: u8,
+    lines: Vec<String>,
+    passes_behind_the_bound: usize,
+    from_the_kill_to_the_last_line: Duration,
+}
+
+fn held_behind_the_kill(drain: bool) -> HeldLine {
+    let (lines, passes) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let (group, killed) = (Cell::new(0), Cell::new(None));
+    let (held, last) = (Cell::new(None), Cell::new(None));
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        group.set(to);
+        if signal == libc::SIGTERM {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        killed.set(Some(Instant::now()));
+        (Kernel::REAL.signal)(to, signal)
+    };
+    let live = |_| {
+        passes.borrow_mut().push(Instant::now());
+        Ok(true)
+    };
+    let say = |line: String| {
+        last.set(Some(Instant::now()));
+        let refused = line.contains("was refused");
+        lines.borrow_mut().push(line);
+        if refused {
+            held.set(last.get());
+            thread::sleep(LATE);
+        }
+    };
+    let kernel = Kernel {
+        signal: &signal,
+        live: &live,
+        say: &say,
+        ..Kernel::REAL
+    };
+    let command: &[&str] = if drain {
+        &["sh", "-c", "exit 5"]
+    } else {
+        &["sleep", "600"]
+    };
+    let command = words(command);
+    let limit = Duration::from_secs(if drain { 30 } else { 0 });
+    let request = Request {
+        drain,
+        ..requested(limit, "0", &command)
+    };
+    let code = supervised(&request, &kernel, &Interrupt::new());
+    let held: Instant = held.get().expect("the tool said that the TERM was refused");
+    let killed: Instant = killed.get().expect("the tool sent the KILL");
+    let last: Instant = last.get().expect("the tool said a line");
+    let named = format!("({})", group.get());
+    let lines = lines.into_inner();
+    HeldLine {
+        code,
+        lines: lines
+            .iter()
+            .map(|line| line.replace(&named, "(ID)"))
+            .collect(),
+        passes_behind_the_bound: late(&passes.into_inner(), held + REAP),
+        from_the_kill_to_the_last_line: last.duration_since(killed),
+    }
+}
+
+/// The [`REAP`] interval starts at SIGKILL and includes time spent reporting the SIGTERM refusal.
+#[test]
+fn a_line_held_behind_the_kill_counts_inside_the_wait_behind_the_kill() {
+    let ends = thread::scope(|scope| {
+        let runs = [false, true].map(|drain| scope.spawn(move || held_behind_the_kill(drain)));
+        runs.map(|run| run.join().expect("the row returns"))
+    });
+    let refused = |name: &str| {
+        format!(
+            "deadline: the TERM to the group of {name} (ID) was refused: Operation not \
+             permitted (os error 1); the group got its KILL"
+        )
+    };
+    let member = |name: &str| {
+        let behind = format!("{} seconds behind its KILL", REAP.as_secs());
+        format!("deadline: a member of the group of {name} (ID) runs {behind}")
+    };
+    let said = [
+        vec![
+            "deadline: sleep passed 0; stopping it".to_owned(),
+            refused("sleep"),
+            member("sleep"),
+        ],
+        vec![refused("sh"), member("sh")],
+    ];
+    for (left, said) in ends.into_iter().zip(said) {
+        assert_eq!((left.code, &left.lines), (UNREAD, &said));
+        let late = left.passes_behind_the_bound;
+        assert!(
+            late <= 2,
+            "{late} passes began {REAP:?} or more behind the held line's start, where a wait \
+             that ends at that bound takes two, one reading ahead of the deadline and the \
+             last: {said:?}"
+        );
+        let behind = left.from_the_kill_to_the_last_line;
+        assert!(behind >= REAP, "{behind:?}: {said:?}");
+    }
+}
+
 #[test]
 fn a_signal_comes_ahead_of_an_ended_child_and_a_last_reading_decides_an_expired_clock() {
     let never = || -> io::Result<Held> { panic!("the last reading is taken") };
