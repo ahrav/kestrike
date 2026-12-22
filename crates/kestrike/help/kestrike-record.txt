@@ -1,8 +1,8 @@
 kestrike-record <key> < value
 kestrike-record --help
 
-Decodes one record of the off-volume store and prints its fields, one a
-line. <key> is the pk of the record's item in the store table, spelled as
+Decodes one record of the off-volume store and prints labeled lines for
+its fields. <key> is the pk of the record's item in the store table, spelled as
 the store writes it, each number in decimal with no leading zero:
 
   shard#<shard>          a shard record
@@ -93,8 +93,9 @@ so a conversion that fails there ends the example with a status other than
 runs no part of the read, and sets LC_ALL=C with nocasematch off, so its
 checks of the reply match ASCII characters alone and in their case.
 
-It prints `key:` and the key, then `format:` and the format version the
-value carries behind its 4-byte magic, then each field under its name:
+It prints `key:` and the key, then `format:` and the 2-byte big-endian
+version that follows the 4-byte magic, then labeled lines for the fields.
+Compound values can share a line. Collections print a count and item lines:
 
 - a shard record: `shard`, `generation` (g), `active`, `owner`, `attempts`
   (E), `spare` (a volume and its host, or none), `checkpoint`, `cut`,
@@ -109,7 +110,7 @@ value carries behind its 4-byte magic, then each field under its name:
   attach entry it pins) and `events` with one `event` line for each
   attachment event (its number, kind, host, era and instance).
 - a coverage page: `fence`, `saturated` and `entries`, the count of entry
-  bytes, with one `bytes` line for each 32 of them in hexadecimal.
+  bytes, with up to 32 bytes in hexadecimal on each `bytes` line.
 - a census: `zone` and `slots` with one `slot` line for each reserved
   slot: its shard, the generation, owner and attempt counter it was
   reserved for, and its host.

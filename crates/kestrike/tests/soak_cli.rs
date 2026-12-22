@@ -451,7 +451,7 @@ fn capped(command: &mut Command, dir: &Path, name: &str) -> (std::process::ExitS
 }
 
 #[test]
-fn a_final_line_past_the_file_size_limit_of_standard_error_leaves_each_run_its_exit_status() {
+fn usage_and_setup_errors_still_exit_2_when_standard_error_hits_the_file_size_limit() {
     use std::os::unix::process::ExitStatusExt;
     let dir = scratch("capped-standard-error");
     let mut shell = Command::new("/bin/sh");
