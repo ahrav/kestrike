@@ -2054,8 +2054,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 - a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
   here-document that writes a helper, which the rule reads as a comment line;
 - a start of Python in a Rust source in a form the rule does not read: a name the source spells in
-  pieces or builds at run time, a constant of another file that no constant of this file shares
-  its name with, a program that a function looks up on
+  pieces or builds at run time, a name that a `let`, a parameter or a field holds, as in
+  `let python = "python3"; Command::new(python)`, a constant of another file that no constant of
+  this file shares its name with, a program that a function looks up on
   the `PATH`, a start behind another program or through a function other than `Command::new`, an
   `exec` of the bare name in a script's text, which the `PATH` resolves, a script's text with no
   `#!` line, a line of a script's text that the shell itself joins with the next, the code of a

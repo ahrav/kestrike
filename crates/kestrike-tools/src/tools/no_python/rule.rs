@@ -432,8 +432,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// A comment and a char literal hold no form. A literal of the first two forms counts by the
 /// bytes the source spells between its quotes, and a script's text by the bytes [`spelled`]
 /// gives for it. The function reads one source by its text, so these pass it: a name the source
-/// spells in pieces, with an escape or builds at run time, a constant of another source that
-/// no constant of this source shares its name with, a
+/// spells in pieces, with an escape or builds at run time, a name that a `let`, a parameter or
+/// a field holds, as in `let python = "python3"; Command::new(python)`, a constant of another
+/// source that no constant of this source shares its name with, a
 /// program that a function looks up on the `PATH`, a start behind another program or through a
 /// function other than `Command::new`, an `exec` of the bare name, which the `PATH` resolves,
 /// a script's text with no `#!` line, a line of a script's text that the shell itself joins
