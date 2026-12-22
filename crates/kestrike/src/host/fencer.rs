@@ -9,8 +9,14 @@
 //! - HOST-GATE: building a [`Fencer`] requires a [`HostGate`].
 //! - RecordsBeforeDevice, CAS-BEFORE-DEVICE: the connect closure runs at the sequence's first device call:
 //!   `Device::start` of the restart and the takeover, and the fresh path's host-ID step, which follows its
-//!   acknowledged `E` bump. A sequence that refuses before that call leaves the device untouched; the takeover
-//!   starts only after its acknowledged compare-and-swap.
+//!   acknowledged `E` bump. A sequence that refuses before that call issued no device command through its fencer; the
+//!   takeover starts only after its acknowledged compare-and-swap. Where the caller's stage attached the controller
+//!   ahead of the records, that withheld attach is the one device work ahead of the call (the WITHHELD invariant
+//!   of `storage::device::spdk::withheld`): it resets and connects this host's own controller, with no host
+//!   identifier, no reservation command and no read or write, so a sequence that refused ahead of its connect
+//!   sent that controller no command through the fencer, and the controller may have been reset and connected
+//!   ahead of the refusal.
+//!   The connect closure of such a caller installs the authority on that attachment and makes no second attach.
 //! - The connect closure carries the device work before the first reservation command (see [`Connected`]): the
 //!   fencer builds its table over the driver the closure returned ready, and the host-ID step compares the supplied
 //!   host ID with the host ID of the pair the closure returned. A closure that attached and then failed a readiness
@@ -65,7 +71,7 @@ use crate::storage::device::{Mechanism, Supply, attaches_kind, mechanism};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceRange, Disk, EngineBudget,
     Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReportError, ReservationCommand,
-    ReservationLimits, SelfPreempt, ServingClock, Terminal,
+    ReservationLimits, SelfPreempt, ServingClock, Terminal, contain,
 };
 
 #[cfg(test)]
@@ -258,23 +264,35 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// `Some(Mechanism::NvmeReservations)`. The ownership mechanism match's fallback arm returns
     /// `SingleReachCheck::Statement(Statement::Neither)`. Under single-reach ownership, it then returns
     /// `SingleReachCheck::Unsupplied` when `attaches_kind(mapped.kind, mapped.pci)` is false for the build.
+    ///
+    /// A refused construction built no fencer, so the constructor still owns both closures and called neither.
+    /// Ahead of its check's return it drops `connect` and then `admit`, each inside an unwind boundary of its own:
+    /// a capture whose drop unwinds reaches neither the other closure nor the check. That cleanup is the
+    /// constructor's alone. A fencer that was built keeps both closures, and its release is another frame's:
+    /// the host's recovery drops them as LENT-DROPS of [`host`](crate::host) states, and [`Fencer::release`]
+    /// contains nothing.
     pub fn single_reach(
         _gate: &HostGate,
         mapped: &NvmeBinding,
         (connect, admit): (C, Admit<'a>),
         arena: &'a BufferArena<P>,
     ) -> Result<Self, SingleReachCheck> {
-        match mechanism(mapped.kind, mapped.pci, Supply::Ownership) {
-            Some(Mechanism::SingleReach) => {}
+        let refused = match mechanism(mapped.kind, mapped.pci, Supply::Ownership) {
+            Some(Mechanism::SingleReach) if attaches_kind(mapped.kind, mapped.pci) => None,
+            Some(Mechanism::SingleReach) => Some(SingleReachCheck::Unsupplied),
             Some(Mechanism::NvmeReservations) => {
-                return Err(SingleReachCheck::Statement(Statement::Limits));
+                Some(SingleReachCheck::Statement(Statement::Limits))
             }
-            _ => return Err(SingleReachCheck::Statement(Statement::Neither)),
+            _ => Some(SingleReachCheck::Statement(Statement::Neither)),
+        };
+        if let Some(check) = refused {
+            // The check is saved ahead of the two drops, each in a boundary of its own: a drop that unwinds
+            // reaches neither the other closure nor the check.
+            let _ = contain(move || drop(connect));
+            let _ = contain(move || drop(admit));
+            return Err(check);
         }
         let reach = identity_reach(mapped.kind, mapped.pci);
-        if !attaches_kind(mapped.kind, mapped.pci) {
-            return Err(SingleReachCheck::Unsupplied);
-        }
         Ok(Self {
             arena,
             mode: Mode::SingleReach { reach },
@@ -314,6 +332,25 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             State::Refused(error) => Some(error),
             _ => None,
         }
+    }
+
+    /// Hands out the connect closure where it was never called, and `None` behind a connect that ran. The closure
+    /// is the caller's value, whose drop may unwind: the host's recovery takes it ahead of [`Fencer::release`] and
+    /// drops it inside an unwind boundary of its own. A fencer whose closure was handed out releases as
+    /// unconnected, as one whose closure it drops itself.
+    pub(super) fn uncalled(&mut self) -> Option<C> {
+        match &mut self.state {
+            State::Unconnected(connect) => connect.take(),
+            _ => None,
+        }
+    }
+
+    /// Hands out the admission closure of a single-reach fencer, whether or not a sequence called it, and `None`
+    /// for a reserving fencer. The closure is the caller's value, as the connect closure is: the host's recovery
+    /// takes it as the fencer's sequence ended, ahead of [`Fencer::release`], and drops it inside an unwind
+    /// boundary of its own.
+    pub(super) fn admission(&mut self) -> Option<Admit<'a>> {
+        self.admit.take()
     }
 
     /// Ends the fencer after its sequence succeeded or refused, before a volume attaches over the driver. Only a
@@ -397,26 +434,27 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             .checked_add(1)
             .and_then(|depth| u16::try_from(depth).ok())
             .ok_or(Failed(None))?;
-        // The budget covers exactly the metadata charge of this one `CommandTable::new` call.
+        // The budget covers exactly the metadata charge of this one table.
         let mut budget = EngineBudget::new(
             CommandTable::<D>::metadata_bytes(depth)
                 .saturating_add(CommandTable::<D>::reservation_metadata_bytes(disk)),
         );
+        // Everything the table's build reads of the driver and takes of the arena runs here, through a borrow,
+        // while the state still holds the driver: where a call of the driver unwinds, the state is as it was, the
+        // release returns the driver and the caller's stop still runs. The driver then leaves the state for the
+        // table's assembly alone, which calls no method of it: once the driver has left the state, no call can
+        // unwind before the table holds it, so the caller's stop runs for every controller the fencer acquired.
+        let Ok(planned) = CommandTable::<D>::planned(disk, self.arena, depth, &mut budget) else {
+            return Err(Failed(None));
+        };
         let State::Connected { disk, pair } =
             std::mem::replace(&mut self.state, State::Unconnected(None))
         else {
             unreachable!("the state was connected above")
         };
-        match CommandTable::new(disk, self.arena, depth, &mut budget) {
-            Ok(table) => {
-                self.state = State::Ready { table, pair };
-                Ok(())
-            }
-            Err((_, disk)) => {
-                self.state = State::Connected { disk, pair };
-                Err(Failed(None))
-            }
-        }
+        let table = CommandTable::assembled(disk, self.arena, depth, planned);
+        self.state = State::Ready { table, pair };
+        Ok(())
     }
 
     /// Confirms that the controller connected with `exhid`, the host ID of the local record's pair.

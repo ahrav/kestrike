@@ -21,7 +21,7 @@ use super::test_support::{items, members};
 use super::tracked_tree::{environ, tracked_tree};
 use super::vocabulary::FIXED;
 pub(super) use super::vocabulary::string as text_value;
-use crate::environ::remove;
+
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{Form, Kind, MANIFEST, Refusal, read_document};
 use crate::json::{self, Integer, Object, Value};
@@ -262,10 +262,10 @@ fn declared_as(symbol: &str) -> &'static str {
 impl Tree {
     /// `new` writes, below the directory `tree` of a fresh scratch directory, one file at each
     /// path that an anchor of `frame` or a member of `rows` names, whose text holds the path and the
-    /// anchors' symbols, and a `Cargo.toml` beside each Rust file. The replies of the replaying
-    /// stand-ins to that text declare each symbol and append the matching `rows`; only Rust replies
-    /// label symbols matching `VARIANT` as `variant`. `new` then writes `files` and has Git track
-    /// every file of the tree.
+    /// anchors' symbols, and a `Cargo.toml` beside each Rust file. The replaying lister's reply to a
+    /// Rust file's text declares each symbol, labelling one that matches `VARIANT` as `variant`, and
+    /// appends the matching `rows`. A file whose path ends in `.py` gets no reply, since no child
+    /// reads it. `new` then writes `files` and has Git track every file of the tree.
     pub(crate) fn new(frame: &Value, rows: &[(&str, &str)], files: &[(&str, &[u8])]) -> Self {
         let mut anchored = anchors(frame);
         for (path, _) in rows {
@@ -296,19 +296,12 @@ impl Tree {
                 content.push('\n');
             }
             let digest = hexdigest(content.as_bytes());
-            replied.push(digest.clone());
             let extra = rows
                 .iter()
                 .filter(|(at, _)| *at == path)
                 .map(|(_, row)| *row);
-            if path.ends_with(".py") {
-                let mut reply = String::from("declared\n");
-                for row in symbols.iter().map(String::as_str).chain(extra) {
-                    reply.push_str(row);
-                    reply.push('\n');
-                }
-                written(&scratch.0.join("python").join(&digest), reply.as_bytes());
-            } else {
+            if !path.ends_with(".py") {
+                replied.push(digest.clone());
                 let mut reply = String::new();
                 for symbol in &symbols {
                     reply.push_str(&format!("production\t{}\t{symbol}\n", declared_as(symbol)));
@@ -343,14 +336,11 @@ impl Tree {
     }
 
     pub(crate) fn unread(&self) -> Vec<String> {
-        let mut listed = String::new();
-        for log in [&self.stand_ins.rust_log, &self.stand_ins.python_log] {
-            match std::fs::read_to_string(log) {
-                Ok(text) => listed.push_str(&text),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => panic!("{}: {error}", log.display()),
-            }
-        }
+        let listed = match std::fs::read_to_string(&self.stand_ins.rust_log) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("{}: {error}", self.stand_ins.rust_log.display()),
+        };
         self.replied
             .iter()
             .filter(|digest| !listed.lines().any(|line| line == digest.as_str()))
@@ -366,17 +356,11 @@ impl Tree {
         &self.root
     }
 
-    /// `sources` configures `Sources` to use the Cargo and Python stand-ins, with the root as the
-    /// build directory. It removes `PYTHONEXECUTABLE` and `__PYVENV_LAUNCHER__` from the
-    /// environment.
+    /// `sources` configures `Sources` to use the Cargo stand-in, with the root as the build
+    /// directory.
     pub(crate) fn sources(&self) -> Sources {
-        let mut environ = environ();
-        for name in ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"] {
-            remove(&mut environ, name);
-        }
-        Sources::new(self.root.clone(), self.root.clone(), environ)
+        Sources::new(self.root.clone(), self.root.clone(), environ())
             .with_cargo(self.stand_ins.cargo.clone().into_os_string())
-            .with_python(self.stand_ins.python.clone().into_os_string())
     }
 }
 
