@@ -649,6 +649,12 @@ fn replied(
             true => bounded(path, bytes.as_deref(), &mut room),
             false => shells(path, first, &mut room),
         };
+        // The room for the entry's findings among the tree's stands behind a reservation that
+        // can fail, as the copies of a line do.
+        let found = found.and_then(|found| {
+            let reserved = held.found.try_reserve(found.len());
+            reserved.map(|()| found).map_err(|_| Spent::Room)
+        });
         let found = found.map_err(|spent| match spent {
             Spent::Room => {
                 format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
@@ -785,7 +791,8 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 /// - A listed id differs in length from the commit id that `tree` names.
 /// - The entry at [`LEFT_PATH`] is a link or a submodule.
 /// - A file read whole, or a first line, exceeds [`WHOLE`] bytes, or its allocation fails.
-/// - The charges for the findings exceed [`FOUND`] bytes.
+/// - The charges for the findings exceed [`FOUND`] bytes, or the allocator refuses the copy
+///   of a line or the room for an entry's findings.
 /// - The batch's reply for an id departs from that blob's header and bytes.
 /// - The batch writes a byte after its last reply.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {

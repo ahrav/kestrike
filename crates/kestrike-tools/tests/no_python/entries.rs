@@ -1469,3 +1469,40 @@ fn a_first_parent_whose_rust_source_passes_a_limit_keeps_no_commit_from_its_verd
     assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
     assert_eq!(read(step(&repo, &parent)), passed(&tip));
 }
+
+/// A finding of a line copies the line, which can be as long as the bound on one file allows.
+/// Where the memory for the copy is refused the tool ends with no verdict in one line, the
+/// sentence of a tree whose findings pass their bound, and where it is granted with the line's
+/// fault. The file here is one starting line of 64 MiB, and the tool runs under a limit on its
+/// address space that rises by 16 MiB a run from 120 MiB, so some limits hold the file and
+/// refuse its copy, whatever the process takes beside the two. A reader that copies a line
+/// through an allocation that aborts on a refusal ends such a run by a signal.
+#[test]
+fn a_line_whose_copy_the_memory_refuses_has_no_verdict_in_one_line() {
+    let repo = passing("no-python-long-line");
+    repo.git(&["config", "core.bigFileThreshold", "1m"]);
+    let line = format!("python3 {}", "x".repeat(64 << 20));
+    added(&repo, "scripts/long", &line);
+    let refusal = format!(
+        "{NAME}: the findings of the tree take more than the {} bytes the rule holds\n",
+        kestrike_tools::tools::no_python::FOUND
+    );
+    let mut refused = 0;
+    for step in 0..28 {
+        let kilobytes = (122_880 + step * 16_384).to_string();
+        let mut command = repo.command("sh");
+        let limited = "ulimit -S -v \"$0\" && exec \"$@\"";
+        command.args(["-c", limited, &kilobytes, BINARY]);
+        command.arg(&repo.temp).args([NAME, "--staged"]);
+        let run = finished(spawn_with_input(&mut command, ""));
+        let ended = (run.code, run.stdout.as_str());
+        assert!(
+            matches!(ended, (Some(1 | 2), "")),
+            "{kilobytes}: {ended:?}: {}",
+            run.stderr
+        );
+        assert_eq!(run.stderr.matches('\n').count(), 1, "{kilobytes}");
+        refused += usize::from(run.stderr == refusal);
+    }
+    assert!(refused > 0, "no limit held the file and refused its copy");
+}

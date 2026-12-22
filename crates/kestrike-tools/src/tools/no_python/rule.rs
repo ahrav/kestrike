@@ -723,7 +723,8 @@ pub const SCRATCH: usize = 1 << 27;
 /// Why [`bounded`] gives no findings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spent {
-    /// The findings take more than the room given.
+    /// The findings take more than the room given, or the allocator refuses the place of a
+    /// finding of a line or a copy of its bytes.
     Room,
     /// The pieces of a Rust source and the lists read from them take more than [`SCRATCH`]
     /// bytes, or their memory is refused.
@@ -937,6 +938,16 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     Some(lines)
 }
 
+/// `copied` returns a copy of `bytes`, and [`Spent::Room`] where the allocator refuses the
+/// copy's reservation.
+fn copied(bytes: &[u8]) -> Result<Vec<u8>, Spent> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len())
+        .map_err(|_| Spent::Room)?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
+}
+
 /// `findings` reads the entry at `path`. `held` is the bytes of a regular file and `None` for a
 /// link, a submodule and every other entry, which the rule reads by its path alone. It charges
 /// the findings to no room and gives the cause where [`bounded`] gives one: a Rust source whose
@@ -955,7 +966,10 @@ const ALLOCATION: usize = 32;
 /// A charge is the size of a `Finding`, twice [`ALLOCATION`], and the bytes the finding copies.
 /// The copied bytes are the path and, for `Finding::Starts` and `Finding::Launches`, the
 /// matching line.
-/// `bounded` returns [`Spent::Room`] at the first finding whose charge exceeds `room`, and
+/// `bounded` returns [`Spent::Room`] at the first finding whose charge exceeds `room`, and at
+/// the first finding of a line for whose two copies or whose place among the findings the
+/// allocator refuses the reservation: such a finding takes its place and its copies ahead of
+/// its charge. It returns
 /// [`Spent::Scratch`] for a Rust source whose pieces or lists [`launches`] or [`invokes`] does
 /// not hold.
 /// On failure, `room` retains only the deductions for earlier findings.
@@ -987,19 +1001,29 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
         charged(path.len())?;
         found.push(Finding::Interpreter(path.to_vec()));
     }
+    // A line of a file read whole can be as long as the file, so the finding's place and its
+    // two copies stand behind reservations that can fail, and its charge comes last.
+    let mut lined = |found: &mut Vec<Finding>,
+                     line: &[u8],
+                     class: fn(Vec<u8>, Vec<u8>) -> Finding|
+     -> Result<(), Spent> {
+        found.try_reserve(1).map_err(|_| Spent::Room)?;
+        let (place, text) = (copied(path)?, copied(line)?);
+        charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
+        found.push(class(place, text));
+        Ok(())
+    };
     if scanned(path, first) {
         for line in std::iter::once(first).chain(lines) {
             if starts(line) {
-                charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
-                found.push(Finding::Starts(path.to_vec(), line.to_vec()));
+                lined(&mut found, line, Finding::Starts)?;
             }
         }
     }
     if source(path) {
         let launched = launches(held, SCRATCH).ok_or(Spent::Scratch)?;
         for line in &launched {
-            charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
-            found.push(Finding::Launches(path.to_vec(), line.to_vec()));
+            lined(&mut found, line, Finding::Launches)?;
         }
         // A line that names an interpreter as a program to start is a finding of that class
         // alone, so one line gives one fault. Both readings give their lines in the source's
@@ -1011,8 +1035,7 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
         if !OWN.iter().any(|own| path.starts_with(own)) {
             for line in invokes(held, SCRATCH).ok_or(Spent::Scratch)? {
                 if !classed(line) {
-                    charged(path.len().checked_add(line.len()).ok_or(Spent::Room)?)?;
-                    found.push(Finding::Starts(path.to_vec(), line.to_vec()));
+                    lined(&mut found, line, Finding::Starts)?;
                 }
             }
         }
