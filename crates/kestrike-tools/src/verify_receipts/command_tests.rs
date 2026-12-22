@@ -166,8 +166,6 @@ fn the_second_judgment_names_a_failing_record_by_256_characters_of_its_id_at_mos
     assert_eq!(reason, cut(line.chars().count() - 256));
 }
 
-/// `receipt` and `credit` take the last of two modules, and `admit` takes a line with two:
-/// the reader keeps each occurrence of the option, which `row` reads to refuse a second.
 #[test]
 fn the_lane_script_s_read_waits_for_no_writer_and_stops_at_the_read_limit() {
     let scratch = Scratch::new("verify-receipts-bounds");
@@ -198,6 +196,8 @@ fn the_lane_script_s_read_waits_for_no_writer_and_stops_at_the_read_limit() {
     );
 }
 
+/// `receipt` and `credit` take the last of two modules, and `admit` takes a line with two:
+/// the reader keeps each occurrence of the option, which `row` reads to refuse a second.
 #[test]
 fn receipt_and_credit_take_the_last_of_two_modules_and_admit_a_line_with_two() {
     let read = |words: &[&str]| {
