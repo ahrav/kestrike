@@ -215,12 +215,12 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   or another instance. The soak needs the instance metadata service on, session tokens (IMDSv2) and a response
   hop limit that reaches its process.
 - Beside a gate's refusal `ForeignRegistrant` or `CommandFailed(Acquire)`, a run prints one line on standard error
-  for each other registrant that the serving authority's last Report lists, whether or
-  not it holds the reservation, as `kestrike-soak: the serving authority's last Report beside ForeignRegistrant
-  lists another registrant: host ID 0123456789abcdeffedcba9876543210, key 0x0000000300000009`, whose two values
-  are made up. The host ID is the registrant's 128-bit host identifier and the key its reservation key: keep
-  both with the line and escalate. No such line shows no absence: a Report that did not parse, or that had not
-  come back by the run's end, prints none. The receipt holds neither value.
+  for each other registrant that the serving authority's last Report lists, whether or not it holds the
+  reservation, in this form with made-up values:
+  `kestrike-soak: the serving authority's last Report beside ForeignRegistrant lists another registrant: host ID 0123456789abcdeffedcba9876543210, key 0x0000000300000009`.
+  The host ID is the registrant's 128-bit host identifier and the key its reservation key: keep both with the
+  line and escalate to `{escalation_owner}`. No such line shows no absence: a Report that did not parse, or that
+  had not come back by the run's end, prints none. The receipt holds neither value.
 - The soak store's lines name the volume IDs, a regression below the watermark's mark, a record or a
   watermark that opens and has another owner or mode, a record that is a FIFO or another file that is not
   regular, a record cut short, zeroed or too long, and a store directory that is not private, each with its
