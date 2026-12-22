@@ -27,10 +27,13 @@ const HELP: Opt = Opt {
 };
 macro_rules! option {
     ($name:literal, $check:ident) => {
+        option!($name, $check, true)
+    };
+    ($name:literal, $check:ident, $required:literal) => {
         Opt {
             names: &[$name],
             kind: Kind::Value {
-                required: true,
+                required: $required,
                 check: $check,
             },
         }
@@ -52,6 +55,7 @@ const ASAN: &[Opt] = &[
     option!("--llvm", any),
     option!("--build-minutes", integer_check),
     option!("--run-minutes", integer_check),
+    option!("--archive-rows", any, false),
 ];
 const QEMU: &[Opt] = &[
     HELP,
@@ -71,6 +75,7 @@ const QEMU: &[Opt] = &[
     option!("--backing-mib", integer_check),
     option!("--handshake-minutes", integer_check),
     option!("--run-minutes", integer_check),
+    option!("--archive-rows", any, false),
 ];
 
 fn accel(value: &Text) -> Result<(), String> {
@@ -90,6 +95,7 @@ fn accel(value: &Text) -> Result<(), String> {
 fn arguments(domain: Domain, values: Values) -> Args {
     let field = |name| Text::from_os(values.get(name).expect("each envelope option is required"));
     let number = |name| integer(&field(name)).expect("the option reader checked the integer");
+    let archive_rows = values.get("--archive-rows").map(Text::from_os);
     match domain {
         Domain::Asan => Args::Asan(AsanArgs {
             record: field("--record"),
@@ -100,6 +106,7 @@ fn arguments(domain: Domain, values: Values) -> Args {
             compilers: field("--compilers"),
             configure: field("--configure"),
             archives: field("--archives"),
+            archive_rows,
             lineage: field("--lineage"),
             runtime: field("--runtime"),
             rustc: field("--rustc"),
@@ -109,6 +116,7 @@ fn arguments(domain: Domain, values: Values) -> Args {
         }),
         Domain::Qemu => Args::Qemu(QemuArgs {
             artifact: field("--artifact"),
+            archive_rows,
             compilers: field("--compilers"),
             configure: field("--configure"),
             lineage: field("--lineage"),
@@ -142,9 +150,9 @@ fn measurement(top: &Path, lane: Domain) -> Text {
 fn usage(word: &str, options: &[Opt]) -> String {
     let mut usage = format!("usage: {TOOL} {word} [-h]");
     for opt in &options[1..] {
-        usage.push(' ');
-        usage.push_str(opt.names[0]);
-        usage.push_str(" VALUE");
+        let required = matches!(opt.kind, Kind::Value { required: true, .. });
+        let (open, close) = if required { ("", "") } else { ("[", "]") };
+        usage.push_str(&format!(" {open}{} VALUE{close}", opt.names[0]));
     }
     usage
 }

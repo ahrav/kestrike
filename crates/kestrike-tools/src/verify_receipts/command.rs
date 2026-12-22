@@ -739,6 +739,10 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
         if let Some(blocked) = &blocked {
             extra.insert("blocked", Value::Object(blocked.clone()));
         }
+        let unprotected = super::envelope::unprotected(&judged.receipt);
+        if let Some(sentence) = unprotected {
+            extra.insert("unprotected", Value::String(sentence.into()));
+        }
         if read_only {
             return Ok(Ok(emitted("credit", &judged.refusals, extra)));
         }
@@ -769,6 +773,9 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
             )
         };
         let mut lines = vec![text!("- obligations for ", lane, ": ", verdict)];
+        if let Some(sentence) = unprotected {
+            lines.push(text!("- ", lane, ": ", sentence));
+        }
         if let Some(blocked) = &blocked {
             lines.extend(blocked_lines(blocked)?);
         }

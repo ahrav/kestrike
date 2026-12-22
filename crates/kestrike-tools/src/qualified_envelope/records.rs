@@ -84,12 +84,14 @@ pub(super) struct Recorded {
 /// An artifact reference whose members are each a nonempty text, with the committed install record it
 /// names under the top's installs directory and the bindings file of the output that record's
 /// `Output` line names, both as pure paths. The output's name joins the outputs directory as written,
-/// so an absolute name or a `..` step can place the bindings file outside the top.
+/// so an absolute name or a `..` step can place the bindings file outside the top. `rows` holds the
+/// reference's optional `archives_sha256` digest.
 #[derive(Clone, Debug)]
 pub(super) struct Artifact {
     reference: Object,
     record: Text,
     bindings: Text,
+    rows: Option<Text>,
 }
 
 impl Artifact {
@@ -104,6 +106,10 @@ impl Artifact {
 
     pub(super) fn bindings(&self) -> &Text {
         &self.bindings
+    }
+
+    pub(super) fn archive_rows_digest(&self) -> Option<&Text> {
+        self.rows.as_ref()
     }
 
     /// # Panics
@@ -503,6 +509,8 @@ fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Refusal> {
 /// 3. `the artifact reference names install record <name>, which <installs> lacks`.
 /// 4. The refusals of [`output_bindings`] and then of [`recorded`].
 /// 5. `the artifact's <member> <value> differs from the committed <digest> in <file>`.
+/// 6. `the artifact reference <path> holds an archives_sha256 that is no SHA-256 digest` when
+///    `archives_sha256` is present and its value fails the 64-digit lowercase hexadecimal check.
 ///
 /// `artifact_reference` faults if the JSON root is an array, a string, a number, a boolean or null,
 /// and propagates the faults of the readers it calls.
@@ -569,6 +577,7 @@ pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Re
             )));
         }
     }
+    let rows = rows_digest(&document, path)?;
     let mut reference = Object::new();
     for name in ARTIFACT_FIELDS {
         let member = document
@@ -580,6 +589,7 @@ pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Re
         reference,
         record,
         bindings,
+        rows,
     })
 }
 

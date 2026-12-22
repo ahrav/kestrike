@@ -134,6 +134,11 @@ const LINEAGE_LINES: [&str; 2] = ["Source: ", "Patches: "];
 /// Each matching line measures a single build.
 const MEASUREMENT_LINES: [&str; 4] = ["Build inputs: ", "Compilers: ", "Configure: ", "Archive: "];
 
+/// A lane's receipt binds the SHA-256 of its archive rows file under this key in `inputs`.
+pub(super) const ARCHIVE_ROWS: &str = "native-archive-rows.txt";
+
+const UNPROTECTED: &str = "the envelope holds no native.archives_sha256: unprotected, an archive of its install outside native-archives.txt can change under it";
+
 pub(super) fn get<'a>(members: &'a Object, name: &str) -> &'a Value {
     members.get(name).unwrap_or(&Value::Null)
 }
@@ -537,6 +542,62 @@ pub(super) fn lineage_gaps_with(
     )])
 }
 
+/// `rows_gaps` compares the envelope's `native.archives_sha256` with the SHA-256 that `receipt`
+/// binds for [`ARCHIVE_ROWS`] in its `inputs`. It returns a gap when `archives_sha256` fails the
+/// 64-digit lowercase hexadecimal check, when the receipt binds no digest of the file, and when
+/// the two digests differ. An envelope whose `native` record holds no `archives_sha256` gives no
+/// gap.
+fn rows_gaps(receipt: &Object, envelope: &Object) -> Vec<Text> {
+    let native = dict_of(get(envelope, "native"));
+    let Some(named) = native.get("archives_sha256") else {
+        return Vec::new();
+    };
+    let digest = |byte: &u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    if !matches!(named, Value::String(named) if named.as_bytes().len() == 64 && named.as_bytes().iter().all(digest))
+    {
+        return vec![text!(
+            "the envelope's archives_sha256 ",
+            shown(named),
+            " is no SHA-256 digest"
+        )];
+    }
+    let inputs = dict_of(get(receipt, "inputs"));
+    match inputs.get(ARCHIVE_ROWS) {
+        None => vec![text!(
+            "the envelope names archives_sha256 ",
+            said(named),
+            ", and the receipt binds no digest of ",
+            *ARCHIVE_ROWS
+        )],
+        Some(bound) if python::equal(named, bound) => Vec::new(),
+        Some(bound) => vec![text!(
+            "the envelope's archives_sha256 ",
+            said(named),
+            " is not ",
+            said(bound),
+            ", the SHA-256 of the ",
+            *ARCHIVE_ROWS,
+            " the receipt binds"
+        )],
+    }
+}
+
+/// `unprotected` returns [`UNPROTECTED`] for a receipt whose `qualified` envelope is an object
+/// with no `native.archives_sha256`, and `None` for every other receipt.
+pub fn unprotected(receipt: &Value) -> Option<&'static str> {
+    let Value::Object(receipt) = receipt else {
+        return None;
+    };
+    let Some(Value::Object(envelope)) = receipt.get("qualified") else {
+        return None;
+    };
+    let native = dict_of(get(envelope, "native"));
+    native
+        .get("archives_sha256")
+        .is_none()
+        .then_some(UNPROTECTED)
+}
+
 /// `run_gap` returns why the envelope's `field` does not name the run or the attempt that `ran`
 /// is in the receipt's `ci`: `absent` for a Python-falsy `field`, and a sentence that names
 /// both values where `ran` is present, is not null and differs from the field as a text.
@@ -569,8 +630,8 @@ fn run_gap(
 /// `attempt`, or one other than the receipt's `ci.GITHUB_RUN_ATTEMPT`; no `run`, or one other
 /// than the receipt's `ci.GITHUB_RUN_ID`; the Python-falsy fields of [`ENVELOPE`] and of the
 /// domain, in one sentence; each filled field that is off its one admissible value or whose
-/// record leaves a member unfilled; the gaps of [`basis_gaps`] and of
-/// [`lineage_gaps`]; and each target under the inventory's `required` of the domain for which
+/// record leaves a member unfilled; the gaps of [`basis_gaps`], [`lineage_gaps`] and
+/// [`rows_gaps`]; and each target under the inventory's `required` of the domain for which
 /// the receipt's `bounds.targets` attribute no executed test to a required module.
 ///
 /// # Errors
@@ -660,6 +721,7 @@ pub fn envelope_gaps(
     }
     gaps.extend(basis_gaps(domain, envelope, &missing, inventory)?);
     gaps.extend(lineage_gaps(envelope, top)?);
+    gaps.extend(rows_gaps(receipt, envelope));
     gaps.extend(unattributed(receipt, member(inventory, job)?)?);
     Ok(gaps)
 }

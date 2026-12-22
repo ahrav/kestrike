@@ -260,6 +260,21 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
             .unwrap()
             .is_match(string(member(envelope, "native"), "compilers"))
     );
+    assert_eq!(
+        [
+            string(member(envelope, "native"), "archives_sha256"),
+            string(member(&receipt, "inputs"), "native-archive-rows.txt"),
+        ],
+        [fx.rows_digest(), fx.rows_digest()]
+    );
+    assert_eq!(
+        string(member(envelope, "native"), "archives"),
+        fx.archives_digest()
+    );
+    assert!(
+        matches!(&credit, Value::Object(credit) if credit.get("unprotected").is_none()),
+        "{credit:?}"
+    );
     let runtime = member(envelope, "runtime");
     assert_eq!(string(runtime, "sha256"), hexdigest(ARCHIVE));
     assert_eq!(

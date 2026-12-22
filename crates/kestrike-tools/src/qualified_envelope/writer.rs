@@ -30,6 +30,8 @@ pub struct AsanArgs {
     pub compilers: Text,
     pub configure: Text,
     pub archives: Text,
+    /// With `Some(path)`, the envelope records the file's SHA-256 in `native.archives_sha256`.
+    pub archive_rows: Option<Text>,
     pub lineage: Text,
     pub runtime: Text,
     pub rustc: Text,
@@ -65,6 +67,9 @@ impl Accel {
 #[derive(Clone, Debug)]
 pub struct QemuArgs {
     pub artifact: Text,
+    /// If the reference contains `archives_sha256`, the envelope requires `Some(path)` and checks
+    /// the file's SHA-256 against that digest.
+    pub archive_rows: Option<Text>,
     pub compilers: Text,
     pub configure: Text,
     pub lineage: Text,
@@ -114,9 +119,10 @@ pub struct Run {
 ///
 /// `envelope` returns the sentence of the first check the run fails, or the fault of the check at
 /// which an input prevents evaluation. The order for `asan`: the measurement, the runtime archive, the
-/// lineage, the record's and the bindings' lines, the target, the resolution of the record's path, the
-/// deadlines, the runtime's digest. For `qemu`: the measurement, the artifact reference, the lineage,
-/// the record's and the bindings' lines, the target, the resolution of the record's path, the
+/// lineage, the archive rows, the record's and the bindings' lines, the target, the resolution of the
+/// record's path, the deadlines, the runtime's digest. For `qemu`: the measurement, the artifact
+/// reference, the lineage, the archive rows, the record's and the bindings' lines, the target, the
+/// resolution of the record's path, the
 /// deadlines, the host and then the guest settings, and the digests of the inputs file, the executable
 /// and the initrd. A `qemu` run whose run minutes are a positive integer reads the inventory, and a
 /// fault of the deadline rule stands in place of the deadline gaps found ahead of it.
@@ -164,13 +170,60 @@ fn record(members: impl IntoIterator<Item = (&'static str, Value)>) -> Object {
     record
 }
 
-fn native(compilers: &Text, configure: &Text, archives: &Text, lineage: Text) -> Object {
-    record([
+fn native(
+    compilers: &Text,
+    configure: &Text,
+    archives: &Text,
+    rows: Option<Text>,
+    lineage: Text,
+) -> Object {
+    let mut native = record([
         ("compilers", string(compilers)),
         ("configure", string(configure)),
         ("archives", string(archives)),
         ("lineage", Value::String(lineage)),
-    ])
+    ]);
+    if let Some(rows) = rows {
+        native.insert("archives_sha256", Value::String(rows));
+    }
+    native
+}
+
+/// `bound_rows` checks the reference's `archives_sha256` against the SHA-256 of the archive-rows
+/// file at `rows` and returns the shared digest. It returns `None` for a reference that holds no
+/// `archives_sha256`.
+///
+/// # Errors
+///
+/// If the reference contains `archives_sha256`, `bound_rows` requires `Some(path)` and a matching
+/// file digest. It returns the refusals of [`archive_rows`].
+fn bound_rows(
+    named: Option<&Text>,
+    reference: &Text,
+    rows: Option<&Text>,
+) -> Result<Option<Text>, Refusal> {
+    let Some(named) = named else {
+        return Ok(None);
+    };
+    let Some(rows) = rows else {
+        return Err(Refusal::Sentence(text!(
+            "the artifact reference ",
+            reference,
+            " holds archives_sha256, and the run names no archive rows to read it against"
+        )));
+    };
+    let digest = archive_rows(rows)?;
+    if digest != *named {
+        return Err(Refusal::Sentence(text!(
+            "the artifact's archives_sha256 ",
+            named,
+            " differs from ",
+            digest,
+            ", the SHA-256 of the archive rows in ",
+            rows
+        )));
+    }
+    Ok(Some(digest))
 }
 
 /// `reference_rows` returns the `archives_sha256` of the artifact reference at `reference` once it
@@ -182,21 +235,8 @@ fn native(compilers: &Text, configure: &Text, archives: &Text, lineage: Text) ->
 /// `reference_rows` returns a `Refusal` if [`reference_rows_digest`] fails or, when the reference
 /// contains `archives_sha256`, if [`archive_rows`] fails or returns a different digest.
 pub fn reference_rows(reference: &Text, rows: &Text) -> Result<Option<Text>, Refusal> {
-    let Some(named) = reference_rows_digest(reference)? else {
-        return Ok(None);
-    };
-    let digest = archive_rows(rows)?;
-    if digest != named {
-        return Err(Refusal::Sentence(text!(
-            "the artifact's archives_sha256 ",
-            named,
-            " differs from ",
-            digest,
-            ", the SHA-256 of the archive rows in ",
-            rows
-        )));
-    }
-    Ok(Some(digest))
+    let named = reference_rows_digest(reference)?;
+    bound_rows(named.as_ref(), reference, Some(rows))
 }
 
 fn named(variable: Option<&Text>) -> Value {
@@ -297,12 +337,19 @@ fn asan_envelope(
         )));
     }
     let identity = lineage(&args.record, &args.lineage)?;
+    let rows = args.archive_rows.as_ref().map(archive_rows).transpose()?;
     let shared = Shared {
         record: &args.record,
         bindings: &args.bindings,
         target: &args.target,
         rustflags: &args.rustflags,
-        native: native(&args.compilers, &args.configure, &args.archives, identity),
+        native: native(
+            &args.compilers,
+            &args.configure,
+            &args.archives,
+            rows,
+            identity,
+        ),
         minutes: [&args.build_minutes, &args.run_minutes],
     };
     let mut envelope = core(shared, top, run, basis)?;
@@ -329,6 +376,11 @@ fn qemu_envelope(
 ) -> Result<Object, Refusal> {
     let artifact = artifact_reference(&args.artifact, top)?;
     let identity = lineage(artifact.record(), &args.lineage)?;
+    let rows = bound_rows(
+        artifact.archive_rows_digest(),
+        &args.artifact,
+        args.archive_rows.as_ref(),
+    )?;
     let shared = Shared {
         record: artifact.record(),
         bindings: artifact.bindings(),
@@ -338,6 +390,7 @@ fn qemu_envelope(
             &args.compilers,
             &args.configure,
             artifact.member("archives"),
+            rows,
             identity,
         ),
         minutes: [&args.handshake_minutes, &args.run_minutes],

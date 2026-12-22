@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use super::completion::{Completion, interrupted};
 use super::controls::control_runs;
+use super::envelope::ARCHIVE_ROWS;
 use super::evidence::{named, opened, read_committed, read_open};
 use super::fault::Fault;
 use super::fuzz::{Logs, count, fuzz_completion_through};
@@ -23,7 +24,7 @@ use crate::text::{newlines, text};
 use crate::{ownership, python, selector};
 
 /// The receipt binds the digest of each listed file present in the lane's evidence directory.
-const INPUTS: [&str; 16] = [
+const INPUTS: [&str; 17] = [
     "list.txt",
     "ignored.txt",
     "run.txt",
@@ -40,6 +41,7 @@ const INPUTS: [&str; 16] = [
     "unheld.txt",
     "contract.txt",
     "peak-rss.txt",
+    ARCHIVE_ROWS,
 ];
 
 /// The members of a selection report in which a saved report can differ from the judged one.

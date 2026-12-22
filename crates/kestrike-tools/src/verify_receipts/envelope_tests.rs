@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::envelope::{
     Calls, console_gaps, console_gaps_with, evidence_text, lineage_gaps, lineage_gaps_with,
-    namespace_ids, qualification_gaps, required_controls,
+    namespace_ids, qualification_gaps, required_controls, unprotected,
 };
 use super::fault::Fault;
 use crate::guest_binder::{CONSOLE_BYTES, console_lines};
@@ -239,6 +239,90 @@ fn an_asan_envelope_off_its_rules_leaves_the_receipt_unqualified() {
         gaps.expect("the receipt is read").len()
     };
     assert_eq!((counted("[7.0]"), counted("[8]")), (0, 1));
+}
+
+/// An envelope's `native.archives_sha256` equals the SHA-256 the receipt binds for
+/// `native-archive-rows.txt`, or the receipt is unqualified.
+#[test]
+fn an_envelope_s_archives_sha256_is_held_to_the_archive_rows_the_receipt_binds() {
+    let top = top("envelope-rows");
+    let rows = "c29ef44cad096418b69678c7cf30e18e97d03939e56c7bcf22a35c02271349f1";
+    let rebuilt = "8c87ed3101484b76bbf52a0f5843a4721a86349ae15b9f8cd5a1cab85e48e2ff";
+    let member = "qualified.native.archives_sha256";
+    let quoted = |digest: &str| format!("\"{digest}\"");
+    let bound = |digest: &str| format!(r#"{{"native-archive-rows.txt": {digest}}}"#);
+    for (domain, honest) in [(Domain::Asan, ASAN), (Domain::Qemu, QEMU)] {
+        let gaps = |edits: Edits<'_>| refusals(domain, &planted(honest, edits), &top.0);
+        let named = quoted(rows);
+        assert_eq!(
+            gaps(&[(member, &named), ("inputs", &bound(&named))]),
+            [],
+            "{domain:?}"
+        );
+        assert_eq!(
+            gaps(&[(member, &named), ("inputs", &bound(&quoted(rebuilt)))]),
+            unqualified(&format!(
+                "the envelope's archives_sha256 {rows} is not {rebuilt}, the SHA-256 of the \
+                 native-archive-rows.txt the receipt binds"
+            )),
+            "{domain:?}"
+        );
+        assert_eq!(
+            gaps(&[(member, &named), ("inputs", &bound("null"))]),
+            unqualified(&format!(
+                "the envelope's archives_sha256 {rows} is not None, the SHA-256 of the \
+                 native-archive-rows.txt the receipt binds"
+            )),
+            "{domain:?}"
+        );
+        let unbound = format!(
+            "the envelope names archives_sha256 {rows}, and the receipt binds no digest of \
+             native-archive-rows.txt"
+        );
+        assert_eq!(gaps(&[(member, &named)]), unqualified(&unbound));
+        assert_eq!(
+            gaps(&[(member, &named), ("inputs", "7")]),
+            unqualified(&unbound)
+        );
+        let upper = rows.to_uppercase();
+        for (value, shown) in [
+            ("null".to_owned(), "None".to_owned()),
+            ("7".to_owned(), "7".to_owned()),
+            (quoted(""), "''".to_owned()),
+            (quoted(&rows[1..]), format!("'{}'", &rows[1..])),
+            (quoted(&upper), format!("'{upper}'")),
+        ] {
+            assert_eq!(
+                gaps(&[(member, &value), ("inputs", &bound(&value))]),
+                unqualified(&format!(
+                    "the envelope's archives_sha256 {shown} is no SHA-256 digest"
+                )),
+                "{domain:?}"
+            );
+        }
+    }
+}
+
+/// The verifier accepts an envelope whose `native` record omits `archives_sha256` and marks the
+/// envelope unprotected.
+#[test]
+fn an_envelope_that_omits_archives_sha256_is_read_and_named_unprotected() {
+    let top = top("envelope-unprotected");
+    let sentence = "the envelope holds no native.archives_sha256: unprotected, an archive of its \
+                    install outside native-archives.txt can change under it";
+    let digest = r#""c29ef44cad096418b69678c7cf30e18e97d03939e56c7bcf22a35c02271349f1""#;
+    for (domain, honest) in [(Domain::Asan, ASAN), (Domain::Qemu, QEMU)] {
+        let older = planted(honest, &[]);
+        assert_eq!(refusals(domain, &older, &top.0), [], "{domain:?}");
+        assert_eq!(unprotected(&older), Some(sentence), "{domain:?}");
+        let bound = planted(honest, &[("qualified.native.archives_sha256", digest)]);
+        assert_eq!(unprotected(&bound), None, "{domain:?}");
+        for edit in ["", "[]", "null"] {
+            let bare = planted(honest, &[("qualified", edit)]);
+            assert_eq!(unprotected(&bare), None, "{domain:?}: {edit:?}");
+        }
+    }
+    assert_eq!(unprotected(&parsed("[]")), None);
 }
 
 #[test]

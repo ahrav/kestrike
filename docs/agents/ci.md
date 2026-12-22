@@ -1423,7 +1423,18 @@ when the step's test selection or the nightly pin changes.
   reference holds no `archives_sha256`, so an archive of the install outside
   `native-archives.txt`, ISA-L's among them, can change under such a
   reference. The protection holds for a reference that carries the member
-  and for no other. The provisioned initrd holds the guest's init as
+  and for no other. The envelopes of the QEMU and ASan lanes carry the
+  digest as `native.archives_sha256` beside `native.archives`: the envelope
+  writer takes the file as `--archive-rows`, holds each of its lines to the
+  form of an `Archive: ` row, writes the file's SHA-256 for the ASan lane,
+  and for the QEMU lane writes the reference's member once it equals that
+  SHA-256 and no member for a reference without one. A receipt binds the
+  SHA-256 of `native-archive-rows.txt` in its `inputs`, and the receipt
+  verifier refuses, as `unqualified`, an envelope whose
+  `native.archives_sha256` is another value. An envelope without the member,
+  an older one or one over a reference without `archives_sha256`, is read
+  and named unprotected: the credit's report carries the member
+  `unprotected` and its summary a line of the same words. The provisioned initrd holds the guest's init as
   `/init`, and the lane appends the library test executable at
   `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
   `KESTRIKE_GUEST_*` inputs and the case's exact ID
