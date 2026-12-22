@@ -45,9 +45,11 @@
 //! The mode maps one 2 MiB hugepage on NUMA node 0 for its DMA arena, which holds its two reservation buffers of 4 KiB.
 //!
 //! Neither run reads an argument. A command line that holds one, `--help` among them, starts no run: it exits 2
-//! with one line that names the variables each run starts with, ahead of the owner lock, the receipt and the
-//! mappings record. A run that dropped the word would start behind it, and a soak run empties the receipt its
-//! environment names ahead of its refusal of a mappings record that does not read.
+//! with three lines, ahead of the owner lock, the receipt and the mappings record: the refusal, the line of a
+//! soak run's environment in the form above, and the acceptance mode's usage line. A run that dropped the word
+//! would start behind it, and a soak run empties the receipt its environment names ahead of its refusal of a
+//! mappings record that does not read. A soak run's own usage error prints its line and, behind it, the same
+//! line of a soak run's environment, which names every variable the run requires.
 
 use std::env::VarError;
 use std::path::Path;
@@ -61,11 +63,18 @@ use kestrike::soak::{
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
 
-const ARGUMENT_USAGE: &str = "kestrike-soak: the command line holds an argument, and neither run reads one: a soak run takes KESTRIKE_MAPPINGS, KESTRIKE_SOAK_RECEIPT and its numbers from the environment, and the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS; no run started";
+const SOAK_USAGE: &str = "kestrike-soak: set KESTRIKE_MAPPINGS and KESTRIKE_SOAK_RECEIPT, and give numbers, KESTRIKE_SOAK_SECONDS above zero";
 
-/// `argued` writes [`ARGUMENT_USAGE`] and returns the usage status, in the place of either run.
+/// The first form of the header on one line: a soak run's environment.
+const SOAK_FORM: &str = "kestrike-soak: a soak run starts as KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> KESTRIKE_N_REG=<registrants> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<positive owner-clock units> KESTRIKE_T_PA=<positive owner-clock units> KESTRIKE_N_RETRY=<positive count> KESTRIKE_SERVING_WINDOW_US=<microseconds> KESTRIKE_REPORT_PERIOD_US=<positive microseconds> KESTRIKE_CLOCK_ERROR_US=<microseconds> [KESTRIKE_SOAK_SECONDS=<n>] [KESTRIKE_SOAK_SEED=<n>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak";
+
+const ARGUMENT: &str =
+    "kestrike-soak: the command line holds an argument, and neither run reads one; no run started";
+
+/// `argued` writes [`ARGUMENT`] with both runs' usage behind it and returns the usage status, in the place of
+/// either run.
 fn argued() -> ExitCode {
-    complain(ARGUMENT_USAGE);
+    complain(format_args!("{ARGUMENT}\n{SOAK_FORM}\n{ACCEPTANCE_USAGE}"));
     ExitCode::from(2)
 }
 
@@ -117,9 +126,7 @@ fn soak() -> ExitCode {
         number("KESTRIKE_SOAK_SECONDS", 60).filter(|&seconds| seconds > 0),
         number("KESTRIKE_SOAK_SEED", 1),
     ) else {
-        complain(
-            "kestrike-soak: set KESTRIKE_MAPPINGS and KESTRIKE_SOAK_RECEIPT, and give numbers, KESTRIKE_SOAK_SECONDS above zero",
-        );
+        complain(format_args!("{SOAK_USAGE}\n{SOAK_FORM}"));
         return ExitCode::from(2);
     };
     if !names_mappings(Path::new(&mappings)) {

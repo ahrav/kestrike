@@ -693,11 +693,11 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
     let mappings = soak_command(Path::new("notes"), Path::new("receipt"), "1");
     let mut error = soak_command(Path::new("mappings"), Path::new("receipt"), "1");
     error.env_remove("KESTRIKE_N_REG");
+    let usage_lines = format!(
+        "kestrike-soak: set KESTRIKE_MAPPINGS and KESTRIKE_SOAK_RECEIPT, and give numbers, KESTRIKE_SOAK_SECONDS above zero\n{SOAK_FORM}"
+    );
     let lines = [
-        (
-            usage,
-            "kestrike-soak: set KESTRIKE_MAPPINGS and KESTRIKE_SOAK_RECEIPT, and give numbers, KESTRIKE_SOAK_SECONDS above zero\n",
-        ),
+        (usage, usage_lines.as_str()),
         (
             mappings,
             "kestrike-soak: KESTRIKE_MAPPINGS names the state directory's `mappings` file\n",
@@ -894,7 +894,7 @@ fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
     assert!(entries(&dir).is_empty(), "a refused run created a file");
 }
 
-const ARGUMENT_USAGE: &str = "kestrike-soak: the command line holds an argument, and neither run reads one: a soak run takes KESTRIKE_MAPPINGS, KESTRIKE_SOAK_RECEIPT and its numbers from the environment, and the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS; no run started\n";
+const SOAK_FORM: &str = "kestrike-soak: a soak run starts as KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> KESTRIKE_N_REG=<registrants> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<positive owner-clock units> KESTRIKE_T_PA=<positive owner-clock units> KESTRIKE_N_RETRY=<positive count> KESTRIKE_SERVING_WINDOW_US=<microseconds> KESTRIKE_REPORT_PERIOD_US=<positive microseconds> KESTRIKE_CLOCK_ERROR_US=<microseconds> [KESTRIKE_SOAK_SECONDS=<n>] [KESTRIKE_SOAK_SEED=<n>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak\n";
 
 /// The rows hold a help word, a word that reads as an option with its value, and an empty word, so a refusal of
 /// the help words alone fails; each row runs in both modes under an environment that starts a run. The last
@@ -909,6 +909,9 @@ fn a_command_line_that_holds_an_argument_starts_neither_run_and_keeps_the_receip
     fs::write(&mappings, b"not a mappings record").unwrap();
     fs::write(&receipt, b"the previous receipt").unwrap();
     let before = entries(&dir);
+    let refusal = format!(
+        "kestrike-soak: the command line holds an argument, and neither run reads one; no run started\n{SOAK_FORM}{ACCEPTANCE_USAGE}"
+    );
     for words in [&["--help"][..], &["-h"], &["--seconds", "600"], &[""]] {
         for (mode, mut command) in [
             ("soak", soak_command(&mappings, &receipt, "1")),
@@ -918,7 +921,7 @@ fn a_command_line_that_holds_an_argument_starts_neither_run_and_keeps_the_receip
             assert_eq!(output.status.code(), Some(2), "{mode} {words:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
-                ARGUMENT_USAGE,
+                refusal,
                 "{mode} {words:?}"
             );
             assert!(output.stdout.is_empty(), "{mode} {words:?}");
@@ -942,6 +945,51 @@ fn a_command_line_that_holds_an_argument_starts_neither_run_and_keeps_the_receip
         fs::read(&receipt).unwrap(),
         b"",
         "the premise: the run this environment starts empties the receipt"
+    );
+}
+
+/// The premise of each row holds its name to the run's own reads: a run that is whole but for that variable is
+/// refused ahead of the owner lock. A usage that left such a variable out fails the row.
+#[test]
+fn a_soak_run_s_usage_names_each_variable_whose_absence_alone_refuses_the_run() {
+    let dir = scratch("usage-names");
+    let mappings = dir.join("mappings");
+    fs::write(&mappings, b"not a mappings record").unwrap();
+    let usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(usage.status.code(), Some(2), "{usage:?}");
+    let usage = String::from_utf8_lossy(&usage.stderr);
+    for name in [
+        "KESTRIKE_MAPPINGS",
+        "KESTRIKE_SOAK_RECEIPT",
+        "KESTRIKE_N_REG",
+        "KESTRIKE_N_RESV",
+        "KESTRIKE_T_REPORT",
+        "KESTRIKE_T_PA",
+        "KESTRIKE_N_RETRY",
+        "KESTRIKE_SERVING_WINDOW_US",
+        "KESTRIKE_REPORT_PERIOD_US",
+        "KESTRIKE_CLOCK_ERROR_US",
+    ] {
+        let output = soak_command(&mappings, &dir.join("receipt"), "1")
+            .env_remove(name)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{name}: {output:?}");
+        assert_eq!(
+            entries(&dir),
+            ["mappings"],
+            "{name}: the premise: a run without it stops ahead of the lock"
+        );
+        assert!(usage.contains(&format!(" {name}=")), "{name}: {usage}");
+    }
+    let whole = soak(&mappings, &dir.join("receipt"), "1");
+    assert_eq!(whole.status.code(), Some(2), "{whole:?}");
+    assert!(
+        entries(&dir).contains(&"bind.lock".into()),
+        "the premise: the run with every variable goes on to the lock"
     );
 }
 
