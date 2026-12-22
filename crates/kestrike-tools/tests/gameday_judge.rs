@@ -349,6 +349,8 @@ fn the_identity_line_and_named_inputs_leave_the_judgment_as_the_tracked_inputs_g
 
 /// The hard file size limit, in bytes, of a forked child. It holds the judge's record and is one
 /// byte above a multiple of a shell's 512-byte block.
+/// [`Limit::ceiling`] caps the requested file size limit at the test process's hard file size
+/// limit.
 const CEILING: u64 = (1 << 20) + 1;
 
 /// A forked child applies one `Step` to its soft file size limit.
@@ -509,10 +511,6 @@ fn a_refused_command_line_the_help_and_a_file_size_limit_end_with_the_tools_code
     assert_eq!(fs::read_dir(&out).expect("the directory lists").count(), 0);
 }
 
-fn ceiling() -> u64 {
-    Limit::FileSize.ceiling(CEILING)
-}
-
 /// `limits_behind` gives the soft and the hard file size limit that a `cat` behind the limit step
 /// reads from its own `/proc/self/limits`.
 ///
@@ -535,7 +533,7 @@ fn limits_behind(step: Step, start: Option<(u64, u64)>) -> [Option<u64>; 2] {
 #[test]
 fn a_raised_start_below_a_finite_hard_file_size_limit_runs_the_judge_at_that_limit() {
     let scratch = Scratch::new("gameday-judge");
-    let ceiling = ceiling();
+    let ceiling = Limit::FileSize.ceiling(CEILING);
     let no_room_for_a_record = Some((0, ceiling));
     assert_eq!(
         limits_behind(Step::Raised, no_room_for_a_record),
@@ -570,7 +568,7 @@ fn a_raised_start_below_a_finite_hard_file_size_limit_runs_the_judge_at_that_lim
 #[test]
 fn a_limit_step_above_the_hard_file_size_limit_is_refused_and_starts_no_judge() {
     let scratch = Scratch::new("gameday-judge");
-    let ceiling = ceiling();
+    let ceiling = Limit::FileSize.ceiling(CEILING);
     let record = scratch.0.join("record.json");
     let room_for_a_record = Some((ceiling, ceiling));
     assert_eq!(

@@ -103,8 +103,9 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 /// The replay treats a tool still running after 120 seconds as hung.
 const LIMIT: Duration = Duration::from_secs(120);
 
-/// The shell exits with `REFUSED` when `ulimit -v` fails. The replay fails a start that ends
-/// with this status.
+/// The shell of a limited start exits with `REFUSED` when its `ulimit` step fails, and the replay
+/// fails a limited start that returns `REFUSED`. The shell of an unlimited start executes the
+/// tool directly, so the replay compares `REFUSED` as the tool's exit status.
 const REFUSED: i32 = 125;
 
 /// The count of the rows for which [`conditional`] gives `false`.
@@ -1214,6 +1215,9 @@ fn a_start_whose_shell_cannot_set_the_limit_fails_and_gives_no_result() {
     }
 }
 
+/// The hard address space limit, in bytes, that a case sets in a forked child: 2^40 + 1, one byte
+/// above a multiple of the shell's kibibyte, capped by [`Limit::ceiling`] at the test process's
+/// own hard limit.
 fn finite_ceiling() -> u64 {
     const CEILING: u64 = (1 << 40) + 1;
     Limit::AddressSpace.ceiling(CEILING)
