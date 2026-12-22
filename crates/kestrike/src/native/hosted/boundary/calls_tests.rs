@@ -4,6 +4,7 @@
 
 use std::convert::Infallible;
 use std::mem::MaybeUninit;
+use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -687,6 +688,34 @@ fn a_refused_start_returns_its_stage_s_number_but_for_a_release_held_in_the_devi
         let held = Err((HELD_NOTICE.to_owned(), true));
         assert_eq!(refused_with(stage, times, unproven()), held, "{form}");
     }
+}
+
+/// The case below by its whole name: it runs in a process of its own.
+const HELD_ON_A_CLOSED_PIPE: &str = "native::hosted::boundary::calls_tests::a_start_that_holds_outlives_its_notice_on_a_pipe_nobody_reads";
+
+/// A start that holds is alive behind its notice's one attempt, also under a C host's signals. Such a host keeps the default action of `SIGPIPE`, which ends the process, where a program Rust starts ignores the signal; so the case runs in a process of its own, sets the signal back to its default action, and makes its standard error a pipe whose read end is closed. A notice written there raises the signal on the thread that writes. The start is refused behind the port's attach with its release held and unproven, and the parking function's hook answers behind the attempt, with the notice and the result untouched: the process lives. A hold that leaves the signal unblocked dies of it ahead of the hook, which ends the child and fails the case.
+#[test]
+fn a_start_that_holds_outlives_its_notice_on_a_pipe_nobody_reads() {
+    crate::exact_child::run(HELD_ON_A_CLOSED_PIPE, PROMPT, || {
+        let (read, write) = std::io::pipe().expect("a pipe");
+        drop(read);
+        // SAFETY: the default action is a valid one for `SIGPIPE`, and this process runs this case alone.
+        let ignored = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        assert_ne!(ignored, libc::SIG_ERR, "the signal's action is set");
+        let held = crate::exact_child::on_standard_error(write.as_fd(), || {
+            let attached = vec![(bringup::Stage::Arena, 1), (bringup::Stage::PortAttach, 2)];
+            let unproven = Err(Held {
+                stage: ReleaseStage::PortBack,
+                cause: Cause::Expired,
+                ran: Vec::new(),
+            });
+            refused_with(Stage::Driver, attached, unproven)
+        });
+        // SAFETY: `ignored` is the action the process held for the signal before the case set it.
+        unsafe { libc::signal(libc::SIGPIPE, ignored) };
+        let alive = Some(Err((HELD_NOTICE.to_owned(), true)));
+        assert_eq!(held.ok(), alive, "the hold answers behind its notice");
+    });
 }
 
 /// Through the hosted client's start over the scripted stages: a record at another size, and one at another version, read as the record's error with no start called, a configuration the handle refuses as its field's number with no stage reached, and the corrected record then starts in the same process; a second start reads the started number; a refused stage reads its stage's number. Each refusal leaves the result as it stood, and the start that came up writes a token its stop then spends. The counters read through the token are the handle's own, ahead of the stop and behind it.
