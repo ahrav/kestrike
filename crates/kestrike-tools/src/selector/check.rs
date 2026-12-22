@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -2563,8 +2564,8 @@ fn listed_path(file: &str) -> String {
 }
 
 /// `TestPrefixes` answers which target builds a test of a split's module, from the split's lists alone:
-/// the one statement of that rule, which [`Split::routing`], [`failover_unit_cited`] and
-/// [`plant_targets`] ask.
+/// the one statement of that rule, which [`Split::routing`], [`Split::built`],
+/// [`failover_unit_cited`] and [`plant_targets`] ask.
 struct TestPrefixes {
     /// The module's name followed by `::`.
     module: Text,
@@ -2633,6 +2634,24 @@ impl Routing {
     fn library_lacks(&self, module: &Text) -> bool {
         self.prefixes.library_lacks(module)
     }
+}
+
+/// `Built` names the targets of the kernel package that build a test in a lane outside Loom. It is
+/// what [`Split::built`] reads from the trees' lists.
+struct Built {
+    /// The module of the innermost tree that holds the name.
+    module: &'static str,
+    /// The name by which a keeper that the ordinary build compiles keeps it in the library's
+    /// target: the name itself or, for a filter that is such a keeper's module whole, the name
+    /// closed with `::`. A filter in a tree of commands holds none: the lists name the files of
+    /// commands and cannot tell a command's name from a module that its file declares, so such a
+    /// filter answers for no keeper.
+    kept: Option<Text>,
+    /// True where the library's target builds the name: where such a keeper keeps it and, for a
+    /// filter, where such a keeper keeps a test below it.
+    library: bool,
+    /// The dedicated targets that build the name or, for a filter, a test below it.
+    targets: Vec<&'static str>,
 }
 
 fn other_build(counted: Build) -> &'static str {
@@ -3208,6 +3227,58 @@ impl Split {
         }
     }
 
+    /// `built` returns the targets that build `name` in a lane outside Loom: a test of this tree,
+    /// or, where `exact` is false, a filter, which this check reads as selecting each test whose
+    /// name it opens; the test executable selects each test whose name holds it. The
+    /// innermost tree that holds the name answers, from its own lists. The library's target builds
+    /// what a keeper of the ordinary build keeps, and for a filter what such a keeper keeps below
+    /// it; a keeper that the Loom build alone compiles builds in no target of such a lane. The
+    /// tree's own target builds each test of a tree of commands and, of any other tree, each test
+    /// that no keeper keeps. For a filter, the target of each inner tree below it builds a test as
+    /// well. A filter that is a keeper's module whole, without the closing `::`, is judged as
+    /// that module's filter. Any other filter that ends inside a
+    /// module's name is judged by its text: the lists name no module that a target builds, so the
+    /// tree's own target counts as building a test below it. For the same reason a filter above
+    /// a keeper counts as built by the tree's own target, also where each test below it is the
+    /// keeper's, and a name one segment below a file of commands counts as a command of that
+    /// file, also where it is a module that the file declares. A filter in that place is placed
+    /// in the library's target and kept by no keeper: it stands merely above whatever opens with
+    /// it, and the lists show no command among that.
+    fn built(&self, name: &Text, exact: bool) -> Built {
+        let holds = |tree: &&&Split| name.starts_with(&tree.prefixes().module);
+        if let Some(tree) = self.inner.iter().find(holds) {
+            return tree.built(name, exact);
+        }
+        let every = self.prefixes();
+        let compiled = |(file, _): &&(&str, &str)| self.counted(file) == Build::Ordinary;
+        let keepers = self.library.iter().filter(compiled);
+        let ordinary = TestPrefixes {
+            library: keepers.map(|(_, prefix)| Text::from(*prefix)).collect(),
+            ..self.prefixes()
+        };
+        let above = |keeper: &Text| !exact && keeper.starts_with(name);
+        let module = text!(name, "::");
+        let whole = !exact && every.library.contains(&module);
+        let judged = if whole { &module } else { name };
+        let keeps = ordinary.kept(judged);
+        let kept = (keeps && (exact || !self.commands)).then(|| judged.clone());
+        let mut targets = Vec::new();
+        if self.commands || every.builds(judged) {
+            targets.push(self.target);
+        }
+        if !exact {
+            let below = |tree: &&&Split| tree.prefixes().module.starts_with(name);
+            targets.extend(self.inner.iter().filter(below).map(|tree| tree.target));
+            targets.dedup();
+        }
+        Built {
+            module: self.module,
+            library: keeps || ordinary.library.iter().any(above),
+            kept,
+            targets,
+        }
+    }
+
     /// [`chain`] checks `mod` declarations starting at the split's `mod.rs`. `chained` passes
     /// `chain` the stem of `file` by default. When `prefix` has the form
     /// `<self.module>::<below>::` and starts outside the stem's module path, `chained` passes
@@ -3277,15 +3348,13 @@ impl Split {
 
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
     ///   before all module declarations.
-    /// - Each module test in `named`, the names a lane selects in the library target, starts with a
-    ///   `library` prefix.
-    /// - Each `library` prefix starts a test in `named` that the library target builds.
-    fn routing(
-        &self,
-        loaded: &Loaded,
-        named: &BTreeSet<Text>,
-        loom: &BTreeSet<Text>,
-    ) -> Result<Result<Routing, Text>, Error> {
+    /// - Each module test in `placed.named`, the names a lane selects in the library target, starts
+    ///   with a `library` prefix.
+    /// - Each `library` prefix starts a test in `placed.named` that the library target builds.
+    /// - A test in `placed.named` under a keeper that the Loom build alone compiles is one that a
+    ///   `loom` entry of the kernel library names and no source outside Loom places.
+    fn routing(&self, loaded: &Loaded, placed: &Placed) -> Result<Result<Routing, Text>, Error> {
+        let (named, loom, outside) = (&placed.named, &placed.loom, &placed.outside);
         let directory = loaded
             .top
             .join("crates/kestrike/src")
@@ -3356,10 +3425,10 @@ impl Split {
             }
             if counted == Build::Loom {
                 let prefix = Text::from(*prefix);
-                for test in named
-                    .iter()
-                    .filter(|test| test.starts_with(&prefix) && !loom.contains(*test))
-                {
+                let refused = |test: &&Text| {
+                    test.starts_with(&prefix) && (!loom.contains(*test) || outside.contains(*test))
+                };
+                for test in named.iter().filter(refused) {
                     problems.push(text!(
                         "the test ",
                         test,
@@ -3703,8 +3772,7 @@ fn loom_named(loaded: &Loaded) -> BTreeSet<Text> {
 }
 
 fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let named = library_placed(loaded)?.named;
-    let routing = match FAILOVER.routing(loaded, &named, &loom_named(loaded))? {
+    let routing = match FAILOVER.routing(loaded, &library_placed(loaded)?)? {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
     };
@@ -3722,13 +3790,12 @@ fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 fn routed(
     loaded: &Loaded,
     trees: &[&Split],
-    named: &BTreeSet<Text>,
+    placed: &Placed,
 ) -> Result<(Vec<Text>, Vec<Routing>), Error> {
-    let loom = loom_named(loaded);
     let mut problems = Vec::new();
     let mut routings = Vec::new();
     for tree in trees {
-        match tree.routing(loaded, named, &loom)? {
+        match tree.routing(loaded, placed)? {
             Ok(mut routing) => {
                 problems.append(&mut routing.problems);
                 routings.push(routing);
@@ -3785,10 +3852,10 @@ fn entry_problems(target: &str, routing: &Routing, builds: impl Fn(&Text) -> boo
 /// [`library_placed`], in a registry row that binds it to the library's target and in the
 /// library's lists of the inventory. [`failover_unit_cited`] holds the entry's names to the two
 /// trees, and [`storage_unit_cited`] reports the records whose shape [`library_placed`] does not
-/// read and judges the barrier scan's callers, so this rule takes the names alone.
+/// read and the names that [`place`] refuses by itself, and judges the barrier scan's callers, so
+/// this rule takes the names alone.
 fn host_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let named = library_placed(loaded)?.named;
-    let routing = match HOST.routing(loaded, &named, &loom_named(loaded))? {
+    let routing = match HOST.routing(loaded, &library_placed(loaded)?)? {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
     };
@@ -3904,17 +3971,14 @@ fn continuing() -> String {
 /// whose rules read the names of [`script_names`]. Its left edge and its segments follow Rust's
 /// identifier rule by [`continuing`]: a path starts at the text's start or behind a character that
 /// is no `:` and continues no identifier, and a segment is one or more characters that continue
-/// one, behind an optional `r#`. A path of `storage` holds two segments or more behind that one.
-/// That depth is a limit of the scan: a shorter path of `storage`, a module filter or a test
-/// directly under `storage`, is captured by neither alternative and reaches no rule.
-/// The library's target builds no test of `host`, so a path of `host` is captured at every depth:
-/// the root filter `host::`, a module, a module filter that ends in `::`, a test directly under
-/// `host` and every longer name. [`script_names`] leaves out a path that [`documented`] holds.
+/// one, behind an optional `r#`. A path is captured at every depth: the root filter `storage::` or
+/// `host::`, a module, a module filter that ends in `::`, a test directly under the tree and every
+/// longer name. [`script_names`] leaves out a path that [`documented`] holds.
 static PLACED_TEST: LazyLock<Regex> = LazyLock::new(|| {
     let word = continuing();
     let segment = format!("(?:r#)?[{word}]+");
     compiled(&format!(
-        r"(?:^|[^:{word}])(storage::{segment}(?:::{segment})+|host::(?:{segment}(?:::{segment})*(?:::)?)?)"
+        r"(?:^|[^:{word}])((?:storage|host)::(?:{segment}(?:::{segment})*(?:::)?)?)"
     ))
 });
 
@@ -4137,42 +4201,503 @@ fn shell_scan(line: &str) -> (usize, Option<char>) {
     (line.len(), quote)
 }
 
+/// `Word` is one word of a shell line's code as [`shell_words`] splits it.
+struct Word {
+    /// The word's bytes in the code, its quotes and backslashes among them.
+    range: Range<usize>,
+    /// The word's text with its quotes and backslashes taken off, which is the word that Bash
+    /// hands on where it holds no expansion; an expansion stays in the text as it is written,
+    /// and `shell` marks it. Inside double
+    /// quotes a backslash stays where it stands ahead of another character than `$`, a backquote,
+    /// `"` and `\`, as Bash keeps it there.
+    text: String,
+    /// Each character that makes the word more than text: `$` and a backquote outside single
+    /// quotes, one of `;&|<>()` outside quotes, one of `{}*?[~` outside quotes, which can open a
+    /// brace, pathname or tilde expansion, and a quote or a backslash that the line leaves open.
+    /// The reader follows no expansion, so it marks each such character, also in a word that
+    /// Bash would leave as it stands.
+    shell: String,
+}
+
+/// `shell_words` splits `code`, the code of one line of a shell script, at each blank that stands
+/// outside quotes and behind no backslash. It ends a word where [`shell_scan`] reads the same
+/// quotes and backslashes, and judges the line alone.
+fn shell_words(code: &str) -> Vec<Word> {
+    let mut words = Vec::new();
+    let mut open: Option<Word> = None;
+    let (mut quote, mut escaped) = (None, false);
+    for (at, character) in code.char_indices() {
+        if quote.is_none() && !escaped && matches!(character, ' ' | '\t') {
+            words.extend(open.take());
+            continue;
+        }
+        let word = open.get_or_insert_with(|| Word {
+            range: at..at,
+            text: String::new(),
+            shell: String::new(),
+        });
+        word.range.end = at + character.len_utf8();
+        match (quote, character) {
+            _ if escaped => {
+                escaped = false;
+                if quote == Some('"') && !"$`\"\\".contains(character) {
+                    word.text.push('\\');
+                }
+                word.text.push(character);
+            }
+            (Some(closing), _) if character == closing => quote = None,
+            (Some('\''), _) => word.text.push(character),
+            (_, '\\') => escaped = true,
+            (None, '\'' | '"') => quote = Some(character),
+            _ => {
+                let unquoted = quote.is_none() && ";&|<>(){}*?[~".contains(character);
+                if unquoted || "$`".contains(character) {
+                    word.shell.push(character);
+                }
+                word.text.push(character);
+            }
+        }
+    }
+    if let Some(word) = &mut open
+        && (quote.is_some() || escaped)
+    {
+        word.shell.push(quote.unwrap_or('\\'));
+    }
+    words.extend(open);
+    words
+}
+
+/// `Reach` is what the script readers take of the command that a name stands in.
+#[derive(Clone)]
+enum Reach {
+    /// A command of another package than the kernel crate's, which places no test of that crate.
+    Elsewhere,
+    /// A command of the kernel package. `library` is true where it selects the library's target,
+    /// `tests` holds each test target that it names, and `every` is true where it selects every
+    /// test target of the package.
+    Kernel {
+        library: bool,
+        tests: Vec<String>,
+        every: bool,
+    },
+    /// A search of the report of a test that the library's executable runs. The step hands the
+    /// name to no test command: the name is held to the library's target as a filter and stands
+    /// for no test that a lane runs.
+    Searched,
+    /// No command: neither [`DECLARED`], the keyops driver's constant nor a Cargo test command
+    /// explains where the name stands.
+    Unread,
+}
+
+impl Reach {
+    /// The reach of a row of [`DECLARED`] or of the replay constant: a command of the kernel
+    /// package that selects the library's target and each of `tests`, or [`Reach::Searched`]
+    /// where `tests` is [`SEARCHED`] alone.
+    fn library(tests: &[&str]) -> Self {
+        if tests == [SEARCHED] {
+            return Self::Searched;
+        }
+        let tests = tests.iter().map(|test| (*test).to_owned()).collect();
+        Self::Kernel {
+            library: true,
+            tests,
+            every: false,
+        }
+    }
+}
+
+/// `ScriptName` is one path of the lane script or the keyops driver as [`script_names`] reads it.
+struct ScriptName {
+    /// The file that holds the path, below the checkout's top.
+    file: &'static str,
+    name: Text,
+    /// True where the name is read as a test's whole name: its command takes it under `--exact`,
+    /// or its row of [`DECLARED`] says so. A name that is not exact is a filter, which this check
+    /// reads as selecting each test whose name it opens.
+    exact: bool,
+    reach: Reach,
+}
+
+/// A row of [`DECLARED`]: the declaration's name, the test targets that its command selects beside
+/// the library's target, or [`SEARCHED`] alone where the step hands the name to no test command,
+/// whether each name is a test's whole name, one that the command takes
+/// under `--exact` or one whose own line the step requires of a run's output, and whether the
+/// declaration is a list in parentheses, where the step reads its value as an array, or one
+/// plain word.
+type Declared = (&'static str, &'static [&'static str], bool, bool);
+
+/// `SEARCHED` stands in a row of [`DECLARED`] in the place of its test targets, and is no target:
+/// the step searches a report for the row's name and hands the name to no test command.
+const SEARCHED: &str = "a report";
+
+/// `DECLARED` is the table of the lane script's declarations whose names the reader takes. The
+/// command of each row but the frame's is one of the kernel package that selects the library's
+/// target.
+/// - `TSAN_FILTERS` holds the filters of the ThreadSanitizer step's run, a command of the
+///   library's target and `storage_unit`.
+/// - `TSAN_POSITIVE` is the test whose passing line the step requires of that run's output.
+/// - `TSAN_CONTROL` is the control. It stands on that run behind `--skip`, where it selects
+///   nothing, and the step runs it under `--exact` in the library's executable alone.
+/// - `TSAN_FRAME` opens the frame that the step requires of the control's report. The step
+///   searches that report for it and hands it to no test command, so it stands as a filter on
+///   the control's executable and answers for no keeper.
+/// - `LITMUS_TESTS` holds the litmus step's loops, which a command of the library's target runs
+///   under `--exact`.
+///
+/// The table holds no row for a target that the lane script hands no name to.
+const DECLARED: [Declared; 5] = [
+    ("TSAN_FILTERS", &["storage_unit"], false, true),
+    ("TSAN_POSITIVE", &["storage_unit"], true, false),
+    ("TSAN_CONTROL", &[], true, false),
+    ("TSAN_FRAME", &[SEARCHED], false, false),
+    ("LITMUS_TESTS", &[], true, true),
+];
+
+/// `REPLAY` names the constant of the keyops driver whose value the driver's replay runs: a
+/// command of the kernel package that selects the library's target and takes the name under
+/// `--exact`.
+const REPLAY: &str = "REPLAY_TEST";
+
+/// `declared` returns the row of [`DECLARED`] whose declaration holds words of `code`, one line's
+/// code, with the offset at which those words end. A declaration is an assignment that Bash
+/// keeps, in the form of its row, with the row's name as the line's first word. Every such
+/// assignment is read, wherever it stands in the script: the reader follows no order of the
+/// script's lines.
+/// - A row of one plain word takes `=` and a word that is text alone, with no expansion, no
+///   operator, no parenthesis and no quote left open, and every later word of the line is an
+///   assignment that is text alone. Ahead of a command's word Bash sets the value for that
+///   command alone; a later assignment that holds an operator or an expansion leaves the line
+///   unread as well, also where Bash would keep the values, since the reader does not tell
+///   those forms apart.
+/// - A row of a list takes `=` or `+=` and a value that opens with `(`. The list runs to the
+///   first word whose one mark is a closing `)`, on that line or a later one: with the `)` at
+///   the word's end and such assignments alone behind it on the line the list is a declaration,
+///   and with text glued behind the `)` the line declares nothing; `open` carries a list that
+///   its line leaves
+///   open to the next line. The reader cuts no word and follows no expansion and no quote into
+///   the next line: a word that holds another mark, an operator, a `$`, a backquote, a brace or
+///   glob character or a quote or backslash left open, ends the list
+///   ahead of itself, so each path of that word and behind it stands in no declaration.
+///
+/// Any other form of a row's name declares nothing.
+fn declared(code: &str, words: &[Word], open: &mut Option<Declared>) -> Option<(Declared, usize)> {
+    let assigns = |word: &Word| {
+        let (name, _) = code[word.range.clone()].split_once('=').unwrap_or_default();
+        let name = name.strip_suffix('+').unwrap_or(name);
+        let plain = |character: char| character.is_ascii_alphanumeric() || character == '_';
+        let named =
+            name.chars().all(plain) && name.starts_with(|first: char| !first.is_ascii_digit());
+        named && word.shell.is_empty()
+    };
+    let (row, opened) = match open.take() {
+        Some(row) => (row, false),
+        None => {
+            let first = words.first()?;
+            let assigned = &code[first.range.clone()];
+            let (row, value) = DECLARED.iter().find_map(|row| {
+                let rest = assigned.strip_prefix(row.0)?;
+                let added = rest.strip_prefix("+=").filter(|_| row.3);
+                let value = added.or_else(|| rest.strip_prefix('='))?;
+                Some((*row, value))
+            })?;
+            if value.starts_with('(') != row.3 {
+                return None;
+            }
+            if !row.3 {
+                let alone = first.shell.is_empty() && words[1..].iter().all(assigns);
+                return alone.then_some((row, first.range.end));
+            }
+            (row, true)
+        }
+    };
+    for (at, word) in words.iter().enumerate() {
+        let marks = match word.shell.strip_prefix('(') {
+            Some(marks) if opened && at == 0 => marks,
+            _ => word.shell.as_str(),
+        };
+        if marks.is_empty() {
+            continue;
+        }
+        if marks != ")" {
+            return Some((row, word.range.start));
+        }
+        let written = &code[word.range.clone()];
+        let closed = written.ends_with(')') && !written.ends_with("\\)");
+        let alone = closed && words[at + 1..].iter().all(assigns);
+        return alone.then_some((row, word.range.end));
+    }
+    *open = Some(row);
+    Some((row, code.len()))
+}
+
+/// `CargoTest` is a Cargo test command that [`cargo_test`] read. `names` is the index of the
+/// first word behind the command's `--`, and the count of the line's words where it holds none.
+struct CargoTest {
+    reach: Reach,
+    exact: bool,
+    names: usize,
+}
+
+/// `VALUED` lists the options of the test executable that take the next word as their value where
+/// the option's own word holds no `=`.
+const VALUED: [&str; 7] = [
+    "--skip",
+    "--logfile",
+    "--test-threads",
+    "--color",
+    "--format",
+    "--shuffle-seed",
+    "-Z",
+];
+
+/// `cargo_test` reads `words`, the words of one line's code, as a Cargo test command that is
+/// written out on the line, and returns `None` for any other line. The command starts at the
+/// first word `cargo`, and the reader takes no word ahead of it. The word `test` stands directly
+/// behind that word, or behind one toolchain word, which opens with `+`: where another word
+/// stands between them, `cargo` can be an operand of the command the shell runs, as in
+/// `env -u cargo -u test`, and the reader takes no command. Every word from `cargo` on is text
+/// alone: a word that holds a brace, `*`, `?`, `[` or `~` outside quotes, which Bash can expand
+/// into other words, leaves the command unread as `$`, a backquote, an operator and a quote or a
+/// backslash that the line leaves open do: the reader joins no lines. One `-p` or
+/// `--package` names a package by a plain name. Cargo reads a package from `-pNAME` and from a
+/// group of short options that ends in `p` as well, as in `-qp NAME`, where the options ahead of
+/// `p` are of `q`, `r` and `v`, which take no value: the reader takes no command with such a
+/// word, so it counts no package short. A command with `--workspace` or
+/// `--all` tests
+/// every package whatever `-p` names, and behind a second `--` the test executable takes each
+/// word as a filter, an option's name among them: the reader takes neither command. A command
+/// with `--no-run` ahead of its `--` builds the test executables and runs none, and one with
+/// Cargo's `--help` there, or with `-h` alone or behind `q`, `r` and `v` in a group of short
+/// options, prints Cargo's usage. Behind its `--`,
+/// `--list` prints the tests' names, `--bench` runs benchmarks in the tests' place, and `--help`,
+/// `--h`, `-h` or a group of short options that holds `h` prints the test executable's usage:
+/// the reader takes none of these commands, so a
+/// line that runs no test explains no name and stands for no keeper's run. A command with
+/// `--config`, `--target` or `--manifest-path` builds with other settings, for another target
+/// or from another workspace than the one whose lists judge the name: the reader takes no such
+/// command. Nor does it take one with Cargo's `-Z` ahead of the `--`, as a word of its own with
+/// its value as the next word, glued to its value, or behind `q`, `r` and `v` in a group of
+/// short options: an unstable flag builds with other settings than the ones whose lists judge
+/// the name, and `-Z help` prints the flags and runs no test. Behind the
+/// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
+/// is: the reader takes no command in which such an option stands directly ahead of a word that
+/// opens with `-`, so it reads no option's value as `--skip` or `--exact`, and none in which
+/// such an option other than `--skip` stands directly ahead of a word that holds `::`, so it
+/// reads no option's value as a name of the command. A `--skip` leaves out each test whose name
+/// holds its value, which is its next word: the reader takes no command in which that value
+/// equals a name of the same command or is held in one, or, where the command has no `--exact`,
+/// in the name closed with `::`, by which a module's filter answers for its keeper; a name is a
+/// word behind the `--`
+/// that opens with no `-` and is no option's value, and such a command runs no test of that
+/// name. The test executable reads a skip from one word `--skip=VALUE` as well, and the reader
+/// compares no such value with a name: it takes no command in which a word behind the `--`
+/// opens with `--skip=`, so a line whose command can leave out the name it holds stands for no
+/// keeper's run. The command
+/// selects the library's target by `--lib` or by naming no target, a test target by a `--test`
+/// of its own, and the library's target with every test target of the package by `--tests` or
+/// by `--all-targets`. The reader lists no default targets of a package: on a command that names
+/// no target, a name that another unit-test target alone builds is refused, though Cargo would
+/// run it there.
+fn cargo_test(words: &[Word]) -> Option<CargoTest> {
+    let cargo = words.iter().position(|word| word.text == "cargo")?;
+    if words[cargo..].iter().any(|word| !word.shell.is_empty()) {
+        return None;
+    }
+    let toolchain = |word: &Word| word.text.starts_with('+');
+    let test = cargo + 1 + usize::from(words.get(cargo + 1).is_some_and(toolchain));
+    if words.get(test).is_none_or(|word| word.text != "test") {
+        return None;
+    }
+    let (mut packages, mut tests) = (Vec::new(), Vec::new());
+    let (mut library, mut every, mut others) = (false, false, false);
+    let mut names = words.len();
+    let mut rest = (test + 1..words.len()).map(|at| (at, words[at].text.as_str()));
+    while let Some((at, word)) = rest.next() {
+        let (option, value) = word
+            .split_once('=')
+            .map_or((word, None), |(option, value)| {
+                (option, Some(value.to_owned()))
+            });
+        match option {
+            "--" => {
+                names = at + 1;
+                break;
+            }
+            "-p" | "--package" | "--test" => {
+                let value = value.or_else(|| rest.next().map(|(_, next)| next.to_owned()))?;
+                if option == "--test" {
+                    tests.push(value);
+                } else {
+                    packages.push(value);
+                }
+            }
+            "--lib" => library = true,
+            "--tests" | "--all-targets" => every = true,
+            "--workspace" | "--all" => return None,
+            "--no-run" | "--help" => return None,
+            "--config" | "--target" | "--manifest-path" => return None,
+            "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--benches" | "--bench" => {
+                others = true
+            }
+            glued
+                if glued.strip_prefix('-').is_some_and(|flags| {
+                    flags
+                        .trim_start_matches(['q', 'r', 'v'])
+                        .starts_with(['p', 'h', 'Z'])
+                }) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    let [package] = &packages[..] else {
+        return None;
+    };
+    let plain = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
+    if package.is_empty() || !package.chars().all(plain) {
+        return None;
+    }
+    if words[names..].iter().any(|word| word.text == "--") {
+        return None;
+    }
+    let unrun = |word: &Word| {
+        let text = word.text.as_str();
+        let group = text.starts_with('-') && !text.starts_with("--") && text.contains('h');
+        matches!(text, "--list" | "--bench" | "--help" | "--h") || group
+    };
+    if words[names..].iter().any(unrun) {
+        return None;
+    }
+    let valued = |word: &Word| VALUED.contains(&word.text.as_str());
+    let taken = |pair: &[Word]| {
+        let path = pair[0].text != "--skip" && pair[1].text.contains("::");
+        valued(&pair[0]) && (pair[1].text.starts_with('-') || path)
+    };
+    if words[names..].windows(2).any(taken) {
+        return None;
+    }
+    let exact = words[names..].iter().any(|word| word.text == "--exact");
+    let named = |at: usize| !words[at].text.starts_with('-') && !valued(&words[at - 1]);
+    let left_out = |pair: &[Word]| {
+        let skipped = |name: &str| {
+            name.contains(&pair[1].text) || (!exact && format!("{name}::").contains(&pair[1].text))
+        };
+        pair[0].text == "--skip"
+            && (names..words.len()).any(|at| named(at) && skipped(&words[at].text))
+    };
+    if words[names..].windows(2).any(left_out) {
+        return None;
+    }
+    if words[names..]
+        .iter()
+        .any(|word| word.text.starts_with("--skip="))
+    {
+        return None;
+    }
+    let reach = if package == "kestrike" {
+        let library = library || every || (tests.is_empty() && !others);
+        Reach::Kernel {
+            library,
+            tests,
+            every,
+        }
+    } else {
+        Reach::Elsewhere
+    };
+    Some(CargoTest {
+        reach,
+        exact,
+        names,
+    })
+}
+
 /// `script_names` returns each path that [`PLACED_TEST`] captures in the lane script, outside the
-/// comment of each line by [`shell_code`], and in the string literals of the keyops driver. Of
+/// comment of each line by [`shell_code`], and in the string literals of the keyops driver, with
+/// what the reader takes of the path's command. Of
 /// the lane script it returns no path that [`documented`] holds to a documentation case: a filter
 /// behind the word `--doc`, and the path of a counted entry of the lane's list of such cases. The
 /// reader follows no expansion, so a path that a later line cuts out of an entry's text is not
 /// read. It reads the lane script through [`read`] and ends a line at a line feed alone, as Bash
 /// does: a carriage return is a character of its line, so it closes no quote and a `#` behind it
 /// starts no comment.
-fn script_names(top: &Path) -> Result<Vec<Text>, Error> {
-    let found = |text: &str| -> Vec<Text> {
-        PLACED_TEST
-            .captures_iter(text)
-            .map(|found| Text::from(&found[1]))
-            .collect()
-    };
+///
+/// A path of the lane script takes its command from one of two places, asked in this order: the
+/// row of [`DECLARED`] whose declaration holds the path ([`declared`]), and the Cargo test command
+/// written out on the path's line, read by [`cargo_test`], where the path is a whole word behind
+/// the command's `--`. Such a word directly behind `--skip` is a name the command leaves out, and
+/// the reader returns no path for it. A string of the keyops driver takes its
+/// command where it is the value of the constant [`REPLAY`], written `const REPLAY_TEST: &str =`
+/// at the file's top level. Every other path is [`Reach::Unread`].
+fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
     let mut names = Vec::new();
+    let mut open = None;
     for line in read(&top.join(LANE_SCRIPT))?.split('\n') {
         let code = shell_code(line);
-        names.extend(
-            PLACED_TEST
-                .captures_iter(code)
-                .filter_map(|found| found.get(1))
-                .filter(|path| !documented(code, path))
-                .map(|path| Text::from(path.as_str())),
-        );
+        let words = shell_words(code);
+        let row = declared(code, &words, &mut open);
+        let paths: Vec<regex::Match<'_>> = PLACED_TEST
+            .captures_iter(code)
+            .filter_map(|found| found.get(1))
+            .filter(|path| !documented(code, path))
+            .collect();
+        let command = paths.first().and_then(|_| cargo_test(&words));
+        for path in paths {
+            let name = command.as_ref().and_then(|command| {
+                let whole = |at: &usize| {
+                    let word = &words[*at];
+                    let within = word.range.start <= path.start() && path.end() <= word.range.end;
+                    within && word.text == path.as_str()
+                };
+                let at = (command.names..words.len()).find(whole)?;
+                Some((command, words[at - 1].text.as_str()))
+            });
+            let (reach, exact) = match (row, name) {
+                (Some((row, end)), _) if path.end() <= end => (Reach::library(row.1), row.2),
+                (_, Some((_, "--skip"))) => continue,
+                (_, Some((command, _))) => (command.reach.clone(), command.exact),
+                _ => (Reach::Unread, false),
+            };
+            names.push(ScriptName {
+                file: LANE_SCRIPT,
+                name: Text::from(path.as_str()),
+                exact,
+                reach,
+            });
+        }
     }
     let path = top.join(KEYOPS_DRIVER);
     let driver = rust_source(&path)?;
     let tokens = tokens_of(&path, &driver)?;
+    let top_level = siblings(&tokens, None);
+    let declaration = ["const", REPLAY, ":", "&", "str", "="];
     for entry in tokens.entries() {
-        if let Token::Literal {
+        let Token::Literal {
             content: Some(content),
             ..
         } = entry.kind()
-        {
-            names.extend(found(&driver[content.clone()]));
+        else {
+            continue;
+        };
+        let ahead = entry.place().checked_sub(declaration.len());
+        let replay = entry.group().is_none()
+            && ahead.is_some_and(|ahead| {
+                top_level[ahead..entry.place()]
+                    .iter()
+                    .map(|(_, before)| word(&driver, before))
+                    .eq(declaration)
+            });
+        for found in PLACED_TEST.captures_iter(&driver[content.clone()]) {
+            names.push(ScriptName {
+                file: KEYOPS_DRIVER,
+                name: Text::from(&found[1]),
+                exact: replay,
+                reach: if replay {
+                    Reach::library(&[])
+                } else {
+                    Reach::Unread
+                },
+            });
         }
     }
     Ok(names)
@@ -4191,10 +4716,11 @@ fn texts(value: Option<&Value>) -> Option<Vec<Text>> {
         .collect()
 }
 
-/// `ordering_tests` returns the tests named by the lane entries of the orderings record. It reads
+/// `ordering_tests` returns the tests named by the lane entries of the orderings record, each with
+/// whether its entry's `lane` is `loom`. It reads
 /// `test` from each entry of a row's `twin` and `tests` from each entry of `kill`, `survives.passed`
 /// and `unrun.needs`. A list, entry, `test` or `tests` of another shape gives `None`.
-fn ordering_tests(record: &Value) -> Option<Vec<Text>> {
+fn ordering_tests(record: &Value) -> Option<Vec<(bool, Text)>> {
     let Some(Value::Array(rows)) = at(record, &["rows"]) else {
         return None;
     };
@@ -4222,13 +4748,16 @@ fn ordering_tests(record: &Value) -> Option<Vec<Text>> {
                 let Value::Object(entry) = entry else {
                     return None;
                 };
+                let loom =
+                    matches!(entry.get("lane"), Some(Value::String(lane)) if *lane == "loom");
                 if disposition == "twin" {
                     match entry.get("test") {
-                        Some(Value::String(test)) => tests.push(test.clone()),
+                        Some(Value::String(test)) => tests.push((loom, test.clone())),
                         _ => return None,
                     }
                 } else {
-                    tests.extend(texts(entry.get("tests"))?);
+                    let named = texts(entry.get("tests"))?;
+                    tests.extend(named.into_iter().map(|test| (loom, test)));
                 }
             }
         }
@@ -4239,28 +4768,129 @@ fn ordering_tests(record: &Value) -> Option<Vec<Text>> {
 const STORAGE_WITNESSES: [&str; 2] = ["storage", "storage::oracle_custody_tests"];
 
 /// `Placed` is what [`library_placed`] reads.
+#[derive(Default)]
 struct Placed {
     /// The names a lane, a record or a hardware profile places in the library's test target.
     named: BTreeSet<Text>,
-    /// The problem of each record whose shape the reading does not take.
+    /// The names of `named` that a source outside Loom places: every source of `named` but the
+    /// inventory's `loom` entries and the orderings record's entries of the lane `loom`. The
+    /// lists that [`library_lists`] reads and the registry's rows that [`bound_rows`] reads are
+    /// no source of `named`, so a test there that the Loom build alone compiles takes no refusal
+    /// by this set.
+    outside: BTreeSet<Text>,
+    /// The names of [`loom_named`].
+    loom: BTreeSet<Text>,
+    /// The problem of each record whose shape the reading does not take, and of each name of the
+    /// lane script or the keyops driver that [`place`] refuses by itself.
     shapes: Vec<Text>,
     /// The callers of the barrier scan's record, for the rule that judges them.
     callers: Vec<Text>,
+}
+
+/// `place` judges `script`, one name of the lane script or the keyops driver, by the targets that
+/// its command selects, in a lane outside Loom. A name on a command of another package places
+/// nothing. A name of the kernel package is placed where a selected target builds it by
+/// [`Split::built`], and it is refused where none does. A command of every test target selects
+/// each dedicated target that the trees name.
+/// - Placed in the library's target, a name that a keeper keeps joins `outside`, where it answers
+///   for its keeper, a filter that is a keeper's module whole joins it closed with `::`, and a
+///   filter above the keepers or in a tree of commands joins nothing. A name that the step searches a report for
+///   ([`Reach::Searched`]) is held to the library's target the same way and joins nothing: no
+///   test command takes it, so it answers for no keeper.
+/// - Refused on a command that selects the library's target, the name joins `outside`, and the
+///   rule of its tree refuses it as a placement in that target.
+/// - Refused on a command that does not select the library's target, the name is a problem of
+///   `shapes` that names the targets the command selects and the ones that build the name.
+///
+/// A name that no command explains is read as a filter that its line places in the library's
+/// target. Where that target builds no test at or below it, the rule of its tree refuses it;
+/// where the target builds one, nothing shows that the line's command selects the target, and the
+/// name is a problem of `shapes`.
+///
+/// A name of the kernel package that ends in `::` where its command takes a test's whole name is
+/// a problem of `shapes` ahead of every other judgment of such a name: no test's name ends so,
+/// and the trees' lists would read it by its module's prefix.
+fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
+    let searched = matches!(script.reach, Reach::Searched);
+    let (selected, tests, every, read) = match script.reach {
+        Reach::Elsewhere => return,
+        Reach::Kernel {
+            library,
+            tests,
+            every,
+        } => (library, tests, every, true),
+        Reach::Searched => (true, Vec::new(), false, true),
+        Reach::Unread => (true, Vec::new(), false, false),
+    };
+    let name = script.name;
+    if script.exact && name.ends_with(&Text::from("::")) {
+        shapes.push(text!(
+            script.file,
+            " names the filter ",
+            name,
+            " where its command takes a test's whole name"
+        ));
+        return;
+    }
+    let tree = if name.starts_with(&HOST.prefixes().module) {
+        &HOST
+    } else {
+        &STORAGE
+    };
+    let held = tree.built(&name, script.exact);
+    let dedicated = (every && !held.targets.is_empty())
+        || tests
+            .iter()
+            .any(|test| held.targets.contains(&test.as_str()));
+    if selected && held.library {
+        if !read {
+            shapes.push(text!(
+                script.file,
+                " names ",
+                name,
+                " outside a Cargo test command and a declaration that this check reads"
+            ));
+        } else if let Some(kept) = held.kept.filter(|_| !searched) {
+            outside.insert(kept);
+        }
+    } else if selected && !dedicated {
+        outside.insert(name);
+    } else if !dedicated {
+        let mut builders = Vec::from_iter(held.library.then_some("the library's target"));
+        builders.extend(held.targets);
+        let or = |listed: &[&str], none: &str| match listed {
+            [] => none.to_owned(),
+            _ => listed.join(" and "),
+        };
+        let ran: Vec<&str> = tests.iter().map(String::as_str).collect();
+        shapes.push(text!(
+            "the test ",
+            name,
+            " of ",
+            held.module,
+            " that a lane runs in ",
+            or(&ran, "no test target"),
+            " by name builds in ",
+            or(&builders, "the Loom build alone")
+        ));
+    }
 }
 
 /// `library_placed` returns the names a lane, a record or a hardware profile places in the kernel
 /// library's test target: the names of [`library_named`] and of [`loom_named`], the tests of the
 /// inventory's `miri` entry with its controls and of `miri_sweep`,
 /// the cases of the hardware profiles, the callers of the barrier scan's record, the tests of the
-/// orderings record and the names of `storage` and of `host` in the lane script and the keyops
-/// driver, less the paths of the lane script that [`documented`] holds to a documentation case.
+/// orderings record and the names of `storage` and of `host` that [`place`] takes from the lane
+/// script and the keyops driver, less the paths of the lane script that [`documented`] holds to a
+/// documentation case.
 fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
     let inventory = &loaded.committed;
-    let mut named = library_named(loaded);
+    let loom = loom_named(loaded);
+    let mut named = loom.clone();
+    let mut outside = library_named(loaded);
     let mut shapes = Vec::new();
     let mut callers = Vec::new();
-    named.extend(loom_named(loaded));
-    named.extend(text_list(at(inventory, &["miri", "tests"])));
+    outside.extend(text_list(at(inventory, &["miri", "tests"])));
     match at(inventory, &["miri", "controls"]) {
         Some(Value::Array(controls)) => {
             if controls.is_empty() {
@@ -4276,7 +4906,7 @@ fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
                 }
                 match at(control, &["test"]) {
                     Some(Value::String(test)) => {
-                        named.insert(test.clone());
+                        outside.insert(test.clone());
                     }
                     _ => shapes.push(Text::from(
                         "a control of miri in scripts/test-inventory.json names a test that is no text",
@@ -4288,27 +4918,40 @@ fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
             "miri in scripts/test-inventory.json holds no list of controls",
         )),
     }
-    named.extend(text_list(at(inventory, &["miri_sweep", "tests"])));
+    outside.extend(text_list(at(inventory, &["miri_sweep", "tests"])));
     let (cases, misshaped) = hardware_cases(loaded.top)?;
-    named.extend(cases);
+    outside.extend(cases);
     shapes.extend(misshaped);
     match texts(at(&document(&loaded.top.join(BARRIERS))?, &["callers"])) {
         Some(listed) => {
-            named.extend(listed.iter().cloned());
+            outside.extend(listed.iter().cloned());
             callers = listed;
         }
         None => shapes.push(text!(BARRIERS, " holds no list of callers that are text")),
     }
     match ordering_tests(&document(&loaded.top.join(ORDERINGS))?) {
-        Some(tests) => named.extend(tests),
+        Some(tests) => {
+            for (of_loom, test) in tests {
+                if of_loom {
+                    named.insert(test);
+                } else {
+                    outside.insert(test);
+                }
+            }
+        }
         None => shapes.push(text!(
             ORDERINGS,
             " holds no list of rows whose lane entries name their tests as text"
         )),
     }
-    named.extend(script_names(loaded.top)?);
+    for script in script_names(loaded.top)? {
+        place(script, &mut outside, &mut shapes);
+    }
+    named.extend(outside.iter().cloned());
     Ok(Placed {
         named,
+        outside,
+        loom,
         shapes,
         callers,
     })
@@ -4389,14 +5032,10 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
 /// `storage_unit`'s entry to hold a test beyond the cited ones.
 fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let inventory = &loaded.committed;
-    let Placed {
-        named,
-        mut shapes,
-        callers,
-    } = library_placed(loaded)?;
-    for caller in &callers {
+    let mut placed = library_placed(loaded)?;
+    for caller in &placed.callers {
         if !keeper_test(loaded.top, caller)? {
-            shapes.push(text!(
+            placed.shapes.push(text!(
                 BARRIERS,
                 " names the caller ",
                 caller.repr(),
@@ -4404,7 +5043,7 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             ));
         }
     }
-    let routing = match STORAGE.routing(loaded, &named, &loom_named(loaded))? {
+    let routing = match STORAGE.routing(loaded, &placed)? {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
     };
@@ -4448,17 +5087,17 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     ));
     let uncited = uncited("storage_unit", std::slice::from_ref(&routing));
     let uncited: Vec<Text> = uncited.into_iter().collect();
-    Ok([routing.problems, uncited, shapes, problems].concat())
+    Ok([routing.problems, uncited, placed.shapes, problems].concat())
 }
 
 fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let inventory = &loaded.committed;
-    let named = library_placed(loaded)?.named;
+    let placed = library_placed(loaded)?;
     let mut problems = Vec::new();
     for tree in CELL_UNIT {
         problems.extend(tree.mount(&STORAGE, loaded.top)?);
     }
-    let (found, routings) = routed(loaded, &CELL_UNIT, &named)?;
+    let (found, routings) = routed(loaded, &CELL_UNIT, &placed)?;
     problems.extend(found);
     let [first, ..] = &routings[..] else {
         return Ok(problems);
