@@ -997,7 +997,7 @@ object's absence is accounted to it.
   "The pure checkpoint-slot placement check, which refuses a capture before any unit is submitted when every slot is unavailable or the entry count exceeds `N_max`.").
   One refusal covers three causes, and the limit is the third
   (`crates/kestrike/src/storage/recovery/capture.rs`, `CaptureError::NoFreeCheckpointSlot`:
-  "a stage holds the reservation, the layout fails its" "floor, or every slot is possibly named or quarantined.").
+  "a stage holds the reservation, the layout" fails its "floor, or every slot is possibly named or quarantined.").
   The duties count the refused start and report it to the roll, the owner-raised same-host restart at a
   tenure bound (`crates/kestrike/src/host/duties_capture.rs`, `Duties::captures`:
   "`refused` counts refused starts"; `bound_refused`:
