@@ -344,15 +344,25 @@ impl Activated {
 
     /// The session, the fencing-boundary value, the fencing, the recorded pairs with those of ended attaches, and
     /// the volume record's layout.
-    pub(crate) fn into_parts(self) -> (Session, Fenced, Fencing, (Vec<Pair>, Vec<Pair>), Layout) {
-        (
-            self.session,
-            self.fenced,
-            self.fencing,
-            (self.recorded, self.ended),
-            self.layout,
-        )
+    pub(crate) fn into_parts(self) -> Parts {
+        Parts {
+            session: self.session,
+            fenced: self.fenced,
+            fencing: self.fencing,
+            recorded: self.recorded,
+            ended: self.ended,
+            layout: self.layout,
+        }
     }
+}
+
+pub(crate) struct Parts {
+    pub(crate) session: Session,
+    pub(crate) fenced: Fenced,
+    pub(crate) fencing: Fencing,
+    pub(crate) recorded: Vec<Pair>,
+    pub(crate) ended: Vec<Pair>,
+    pub(crate) layout: Layout,
 }
 
 /// `Refusals` tracks fresh-activation refusals by the refusing check's phase, refusals that requested a flip, and

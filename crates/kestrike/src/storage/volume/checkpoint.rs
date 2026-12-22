@@ -451,7 +451,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(pool) = self.storage.live_pool() else {
             return;
         };
-        let Ok((mut capture, poisoned)) = pool.capture_membership_lock() else {
+        let Ok(found) = pool.capture_membership_lock() else {
             return;
         };
         #[cfg(test)]
@@ -460,19 +460,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A log opened under another pair, or over a layout the volume does not admit, maps its blocks for another
         // volume. A log with no pair never opened, so it holds no record; one that holds a record maps it for no
         // tenure. The metadata ends before the log is closed, a block's result reaches it or a block is taken.
-        let of_another = match capture.suffix.tenure() {
-            Some(pair) => pair != self.tenure_pair(),
-            None => !capture.suffix.idle(),
-        };
-        let layout = capture.suffix.layout();
+        let of_another = found.suffix.of_another(self.tenure_pair());
+        let layout = found.suffix.layout();
         if of_another || layout.is_some_and(|layout| !self.admits_layout(&layout)) {
-            drop(capture);
+            drop(found);
             self.end(super::super::recovery::MetadataOutcome::MetadataFailed);
             return;
         }
-        if poisoned {
-            capture.settle_poisoned();
-        }
+        let mut capture = found.settle();
         let log = &mut capture.suffix;
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {

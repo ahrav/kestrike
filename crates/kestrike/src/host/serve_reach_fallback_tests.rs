@@ -130,10 +130,34 @@ fn incarnation<R>(
         Option<NamedCheckpoint>,
     ) -> R,
 ) -> Result<(Readiness, usize, usize), R> {
+    risen((world, media), |owner, rising, risen| match rising {
+        Rising::Short(exit) => {
+            let named = risen.named.as_ref().expect("the restart's read");
+            Err(then(owner, &exit, named, risen.writes, risen.given))
+        }
+        _ => Ok((owner.readiness(), risen.residents, risen.writes)),
+    })
+}
+
+/// What one incarnation's recovery and bring-up left beside its owner: the restart's committed read, the
+/// checkpoint its warm source named, the storage's residents and the device's accepted writes.
+struct Risen {
+    named: Option<Read<ShardRecord>>,
+    given: Option<NamedCheckpoint>,
+    residents: usize,
+    writes: usize,
+}
+
+/// Runs one incarnation over `world`'s store and `media`: the recovery of the role the store's records give, the
+/// start and the bring-up's turns, and hands `then` the owner with what the bring-up rose to.
+fn risen<R>(
+    (world, media): (&World, &Media),
+    then: impl FnOnce(&mut Serving<'_, '_, '_>, Rising, Risen) -> R,
+) -> R {
     let arena = arena_with(16, 9);
     let (recovery, control) = recovered(&world.store, (media, true), &arena);
     let tenure = tenure(recovery);
-    let named = tenure.named().cloned().expect("the restart's read");
+    let named = tenure.named().cloned();
     let given = tenure.warm().map(WarmSource::named);
     let mut records = world.client();
     let mut renewal = Renewal::new(&mut records);
@@ -161,10 +185,85 @@ fn incarnation<R>(
             }
         }
     });
-    let writes = control.accepted(Operation::Write);
-    match rising {
-        Rising::Short(exit) => Err(then(&mut owner, &exit, &named, writes, given)),
-        _ => Ok((owner.readiness(), residents(&storage), writes)),
+    let risen = Risen {
+        named,
+        given,
+        residents: residents(&storage),
+        writes: control.accepted(Operation::Write),
+    };
+    then(&mut owner, rising, risen)
+}
+
+#[test]
+fn a_single_reach_cold_owner_reaches_live_admitting_the_layout_its_volume_record_carried() {
+    use crate::failover::fresh::tests as fresh_tests;
+    use crate::failover::records::VolumeRecord;
+    use crate::failover::single_reach::tests::{created, instance, single};
+    use crate::storage::store::Key;
+    let layout_of = |world: &World| {
+        let record = shard_now(&world.store).1;
+        client(&world.store)
+            .read::<VolumeRecord>(Key::Volume(record.active))
+            .expect("premise: the active volume's record")
+            .value()
+            .layout
+    };
+    let dropped = {
+        let (store, media, _) = warm_volume_with(true);
+        let world = World::over(store);
+        let id = format_id(&world, &media);
+        labeled(&world, committed(id));
+        rewrite(&world.store, |record| {
+            (record.checkpoint, record.cut, record.ancestry) = (None, 0, Ancestry::default());
+        });
+        (
+            world,
+            media,
+            "a restart over a record that names no checkpoint",
+        )
+    };
+    // The fresh volume's record holds the layout of the restart's, which spans the storage's metadata units.
+    let spanning = layout_of(&dropped.0);
+    let fresh = {
+        let volume = VolumeRecord {
+            layout: spanning,
+            ..fresh_tests::volume_record()
+        };
+        let record = single(fresh_tests::shard_record(0), instance());
+        let store = created(record, |shared| fresh_tests::store(shared, volume));
+        let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
+        (World::over(store), media, "a fresh activation")
+    };
+    for (world, media, arm) in [dropped, fresh] {
+        let record = shard_now(&world.store).1;
+        assert_eq!(
+            (record.reach, record.checkpoint),
+            (Reach::Instance, None),
+            "{arm}: premise: a single-reach record that names no checkpoint"
+        );
+        let stored = layout_of(&world);
+        assert_eq!(stored, spanning, "{arm}: premise");
+        let other = crate::failover::records::Layout {
+            entries: stored.entries - 1,
+            ..stored
+        };
+        assert_eq!(other.check_floor(), Ok(()), "{arm}: premise");
+        risen((&world, &media), |owner, rising, risen| {
+            assert!(
+                matches!(rising, Rising::Live) && risen.given.is_none(),
+                "{arm}: premise: the cold bring-up reaches Live: {rising:?} at {:?}",
+                owner.volume_metadata_outcome()
+            );
+            assert_eq!(owner.readiness(), Readiness::Live, "{arm}");
+            assert!(
+                owner.admits_layout(&stored),
+                "{arm}: the volume record's layout"
+            );
+            assert!(
+                !owner.admits_layout(&other),
+                "{arm}: a layout of another entry cap over the same units"
+            );
+        });
     }
 }
 

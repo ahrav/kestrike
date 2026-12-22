@@ -2474,7 +2474,8 @@ fn a_bound_standby_attach_before_its_enrollment_keeps_the_restart() {
     .unwrap();
     assert_eq!(card.log, FULL);
     assert_eq!(shard_now(&store).attempts, 5);
-    assert_eq!(restarted.into_parts().2, (vec![own()], 0));
+    let parts = restarted.into_parts();
+    assert_eq!((parts.recorded, parts.late), (vec![own()], 0));
     refuses_before_commands(
         restart_holder(),
         pending,
@@ -3619,8 +3620,8 @@ fn both_restart_reports_admit_a_registrant_under_an_ended_key() {
         .run(&mut client(&store), &sample(), &mut card)
         .unwrap();
     assert_eq!(card.log, FULL);
-    let (_, _, admitted, _, _, _) = restarted.into_parts();
-    assert_eq!(admitted, (vec![own(), late], 1));
+    let parts = restarted.into_parts();
+    assert_eq!((parts.recorded, parts.late), (vec![own(), late], 1));
     let stranger = Pair {
         key: crate::failover::records::attachment_key(3).unwrap(),
         ..late
@@ -3806,7 +3807,7 @@ fn the_restart_holds_admit_a_late_register_under_an_ended_key() {
                 assert_eq!(card.log, ARM, "{registrant:?}");
                 assert_eq!(card.preempted, [third.key], "{registrant:?}");
                 assert_eq!(shard_now(&store).attempts, 5, "{registrant:?}");
-                let (_, _, (admitted, _), _, _, _) = restarted.into_parts();
+                let admitted = restarted.into_parts().recorded;
                 assert!(admitted.contains(&registrant), "{admitted:?}");
                 continue;
             };
@@ -3962,7 +3963,7 @@ fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
             assert_eq!(card.log, ARM, "{class:?}");
             assert_eq!(card.preempted, [late.key], "{class:?}");
             assert_eq!(shard_now(&store).attempts, 5, "{class:?}");
-            let (_, _, _, _, _, ended) = restarted.into_parts();
+            let ended = restarted.into_parts().ended;
             assert_eq!(&ended[..], [late], "{class:?}");
             continue;
         };

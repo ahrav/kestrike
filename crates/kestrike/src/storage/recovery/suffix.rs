@@ -232,6 +232,13 @@ impl SuffixLog {
         self.identity.map(|(_, shard)| (shard, self.session))
     }
 
+    pub(crate) fn of_another(&self, pair: (Shard, u64)) -> bool {
+        match self.tenure() {
+            Some(own) => own != pair,
+            None => !self.idle(),
+        }
+    }
+
     /// The layout the log opened over; `None` for a log that never opened, which maps no block to a unit.
     pub(crate) fn layout(&self) -> Option<Layout> {
         self.layout

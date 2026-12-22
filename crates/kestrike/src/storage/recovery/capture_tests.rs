@@ -2331,6 +2331,43 @@ fn a_poisoned_capture_closes_the_suffix_and_keeps_its_sealed_blocks_draining() {
     assert_eq!(capture.suffix.seal_cut(), 7);
 }
 
+#[test]
+fn the_membership_try_reads_a_poisoned_capture_as_it_stands_and_settles_it_for_the_mutable_guard() {
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    {
+        let mut capture = s.pool().capture_lock().unwrap();
+        open_suffix(&mut capture.suffix);
+        capture.suffix.append(0, &insert(0)).unwrap();
+    }
+    let pool = s.pool();
+    let sound = pool.capture_membership_lock().unwrap();
+    assert!(!sound.poisoned(), "premise: a sound mutex");
+    let capture = sound.settle();
+    assert!(
+        capture.suffix.is_open() && !capture.suffix.idle(),
+        "a sound mutex settles to its guard as it stood"
+    );
+    drop(capture);
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _held = pool.capture_lock().unwrap();
+        panic!("poison the capture mutex");
+    }));
+    assert!(poisoned.is_err());
+    for read in 0..2 {
+        let found = pool.capture_membership_lock().unwrap();
+        assert!(found.poisoned(), "read {read}: the mutex reads poisoned");
+        assert!(
+            found.suffix.is_open() && !found.suffix.idle(),
+            "read {read}: the try leaves the log open with its record"
+        );
+    }
+    let capture = pool.capture_membership_lock().unwrap().settle();
+    assert!(
+        !capture.suffix.is_open() && capture.suffix.idle(),
+        "the settle closes the log and drops its open block"
+    );
+}
+
 /// A capture with a pass in flight whose suffix holds block 5, sealed by the pass's start, block 6, sealed after it,
 /// and a record in the open block 7. Returns it with the bytes block 5 hands its writer, taken once and given back
 /// as a failed write.

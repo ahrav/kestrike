@@ -480,6 +480,38 @@ fn fresh_bumps_before_its_connect() {
     );
 }
 
+#[test]
+fn a_single_reach_fresh_activation_carries_a_volume_records_layout_that_differs_from_the_fixtures()
+{
+    use crate::failover::records::Layout;
+    let stored = Layout {
+        units: 96,
+        slots: 4,
+        slot_units: 4,
+        entries: 100,
+    };
+    assert_eq!(stored.check_floor(), Ok(()), "premise: a valid layout");
+    let fixture = fresh_fixture::volume_record().layout;
+    assert!(
+        (stored.units != fixture.units && stored.slots != fixture.slots)
+            && (stored.slot_units != fixture.slot_units && stored.entries != fixture.entries),
+        "premise: {fixture:?} differs in every field"
+    );
+    let volume = VolumeRecord {
+        layout: stored,
+        ..fresh_fixture::volume_record()
+    };
+    let record = single(fresh_fixture::shard_record(0), instance());
+    let store = created(record, |shared| fresh_fixture::store(shared, volume));
+    let mut local = Locals::default();
+    let (activated, _) = activated(&store, &mut local, &mut fresh_script()).expect("activates");
+    assert_eq!(
+        activated.layout(),
+        stored,
+        "the capability carries the stored layout"
+    );
+}
+
 pub(crate) fn reaches() -> [Reach; 3] {
     [
         instance(),

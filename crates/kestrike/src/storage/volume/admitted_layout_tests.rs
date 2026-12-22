@@ -500,6 +500,8 @@ struct Opening {
     open: bool,
     /// Whether the log left the place of a log that never opened: session 0 at LSN 0.
     placed: bool,
+    /// Whether the capture mutex's own guard reads the log, its packer included, as it read ahead of the opening.
+    kept: bool,
 }
 
 /// Opens the suffix of `dev`'s tenure on `storage` under a set of that tenure over `over`, whose record in
@@ -528,6 +530,13 @@ fn opening_on(
         (store.current(&key).unwrap().version, store.requests(&key))
     };
     let before = state();
+    let whole = || {
+        let capture = (storage.pool().capture_lock()).expect("premise: the capture mutex is free");
+        let log = &capture.suffix;
+        let read = (log.is_open(), log.recorded());
+        (read, log.block_write(), format!("{log:?}"))
+    };
+    let found = whole();
     let mut possible = PossiblyNamed::new(dev.pair(), over, Some(named));
     let opened = open_suffix(
         &mut host,
@@ -536,9 +545,7 @@ fn opening_on(
         (storage, &ends),
         BOUNDS,
     );
-    let log = storage
-        .with_suffix(|log| (log.is_open(), log.recorded()))
-        .expect("premise: the capture mutex is free");
+    let left = whole();
     let unplaced = Suffix {
         session: 0,
         start: 0,
@@ -548,8 +555,9 @@ fn opening_on(
     Opening {
         opened: opened.map(|(_, opened)| opened),
         requested: state() != before,
-        open: log.0,
-        placed: log.1 != unplaced,
+        open: left.0.0,
+        placed: left.0.1 != unplaced,
+        kept: left == found,
     }
 }
 
@@ -580,6 +588,7 @@ fn an_opening_under_another_layout_than_the_attach_bound_sends_no_request_and_pl
                 requested: false,
                 open: false,
                 placed: false,
+                kept: true,
             },
             "{attach:?}: the opening under the two-unit layout"
         );
@@ -590,6 +599,7 @@ fn an_opening_under_another_layout_than_the_attach_bound_sends_no_request_and_pl
                 requested: true,
                 open: true,
                 placed: true,
+                kept: false,
             },
             "{attach:?}: the control, the same opening under the bound layout"
         );
@@ -657,6 +667,7 @@ fn an_attach_admits_the_layout_it_bound_alone_before_its_first_poll() {
             requested: false,
             open: false,
             placed: false,
+            kept: true,
         },
         "the opening under the other layout before the warm volume's first poll"
     );
@@ -750,6 +761,7 @@ fn a_cold_attach_that_carried_no_layout_stages_no_unit_opens_no_suffix_and_drain
             requested: false,
             open: false,
             placed: false,
+            kept: true,
         },
         "the opening"
     );
@@ -973,6 +985,93 @@ fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_
                 "{arm}: the signals and the two requests"
             );
             assert_eq!(stored(&mut host).1.ancestry.as_slice(), [extended], "{arm}");
+        }
+    }
+}
+
+#[test]
+fn an_opening_refused_for_its_layout_leaves_an_unused_logs_packer_as_the_guard_read_it() {
+    use super::{Own, named, restart_tests};
+    use crate::failover::records::Ancestry;
+    use crate::storage::checkpoint::SuffixBounds;
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume::warm::sim_tests::{SUFFIX_LIMITS, predecessor_session};
+    let (bound, other) = layouts();
+    let session = predecessor_session().get();
+    let tenure = (shard(), session);
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 2,
+        margin: 1,
+    };
+    let rows = [
+        ("the control", Some(bound), bound),
+        ("a set of another layout", Some(bound), other),
+        ("an attach that bound no layout", None, bound),
+    ];
+    let record = StoreKey::Shard(shard());
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (name, attached, set) in rows {
+            let arm = format!("{write:?}, {name}");
+            let storage = storage(1);
+            storage.set_attached_pair(tenure).unwrap();
+            if let Some(attached) = attached {
+                storage.set_attached_layout(attached).unwrap();
+            }
+            storage.set_block_write(write).unwrap();
+            let records = restart_tests::store(
+                ShardRecord {
+                    checkpoint: Some(named()),
+                    cut: 4,
+                    ancestry: Ancestry::new(&[mine]).unwrap(),
+                    ..restart_tests::shard_record(4)
+                },
+                restart_tests::volume_record(),
+            );
+            // The capture mutex's own guard reads the log with no change of an unused log's packer.
+            let whole = || {
+                let capture = storage.pool().capture_lock().unwrap();
+                let log = &capture.suffix;
+                (log.block_write(), log.is_open(), format!("{log:?}"))
+            };
+            let mut host = client(&records);
+            let mut possible = PossiblyNamed::new(tenure, set, Some(named()));
+            let read = host.read::<ShardRecord>(record).unwrap();
+            let own = Own::of(read.value());
+            let requests = || records.0.borrow().requests(&record);
+            let (before, sent) = (whole(), requests());
+            assert_eq!(
+                (before.0, before.1),
+                (BlockWrite::Atomic, false),
+                "{arm}: premise: an unused log packs under `Atomic`"
+            );
+            let opened = open_suffix(
+                &mut host,
+                &mut possible,
+                (read, own),
+                (&storage, &[]),
+                bounds,
+            );
+            let opened = opened.map(|(_, opened)| opened);
+            if attached == Some(set) {
+                assert_eq!(opened, Ok(true), "{arm}: the control opens the log");
+                let after = whole();
+                assert_eq!(
+                    (after.0, after.1),
+                    (write, true),
+                    "{arm}: the opened log packs under the storage's verdict"
+                );
+                continue;
+            }
+            assert_eq!(opened, Err(WriteRefused::Layout), "{arm}");
+            assert_eq!(requests(), sent, "{arm}: no store request");
+            assert_eq!(whole(), before, "{arm}: the log and its packer stay");
         }
     }
 }

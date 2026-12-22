@@ -446,11 +446,23 @@ impl ServingAuthority {
         restarted: crate::failover::restart::Restarted,
     ) -> (Self, crate::storage::page_coverage::Fencing) {
         let attach = restarted.attach();
-        let (session, fenced, (recorded, ended), fencing, (layout, warm), ended_pairs) =
-            restarted.into_parts();
-        let mut authority = Self::crossed(bounds, clock, session, fenced, (recorded, ended_pairs));
+        let crate::failover::restart::Parts {
+            session,
+            fenced,
+            recorded,
+            late,
+            fencing,
+            layout,
+            warm,
+            ended,
+        } = restarted.into_parts();
+        debug_assert!(
+            (warm.as_ref()).is_none_or(|source| *source.layout() == layout),
+            "the warm source reads under the carried layout"
+        );
+        let mut authority = Self::crossed(bounds, clock, session, fenced, (recorded, ended));
         authority.attach = attach;
-        authority.ended_admitted = ended;
+        authority.ended_admitted = late;
         authority.warm = warm.map(Box::new);
         authority.layout = Some(layout);
         (authority, fencing)
@@ -464,7 +476,14 @@ impl ServingAuthority {
         activated: crate::failover::fresh::Activated,
     ) -> (Self, crate::storage::page_coverage::Fencing) {
         let attach = activated.attach();
-        let (session, fenced, fencing, (recorded, ended), layout) = activated.into_parts();
+        let crate::failover::fresh::Parts {
+            session,
+            fenced,
+            fencing,
+            recorded,
+            ended,
+            layout,
+        } = activated.into_parts();
         let authority = Self {
             attach,
             layout: Some(layout),

@@ -281,7 +281,7 @@ pub(in super::super) fn restart() {
             tapped(&side, &pace, &mut trial, &taps);
             match (restarted, released) {
                 (Ok(restarted), Release::Driver(mut disk)) => {
-                    let fenced = restarted.into_parts().1;
+                    let fenced = restarted.into_parts().fenced;
                     // SAFETY: `guard` aborts the process on an unwind; the fencer released the driver from its idle table; a failed scan reads `failure`, which ends the trials, and the driver then ends through its proven stop.
                     unsafe { watch(&side, &mut disk, &arena, &mut trial, &fenced) };
                     successor = Some((disk, registration));
