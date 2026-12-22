@@ -652,6 +652,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.requests.fetch(id).map(|fetch| fetch.wire())
     }
 
+    /// `Fetch::started` of GET `id`; a retired request and a PUT read false.
+    #[cfg(test)]
+    pub(super) fn started(&self, id: RequestId) -> bool {
+        self.requests.fetch(id).is_some_and(|fetch| fetch.started())
+    }
+
     /// RESULT frames this client's uploads have accepted.
     #[cfg(test)]
     pub(super) fn put_results(&self) -> u64 {

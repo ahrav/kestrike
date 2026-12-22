@@ -15481,7 +15481,7 @@ fn a_whole_read_that_ends_failed_stamps_its_tenure_s_admission_and_settles_unser
         flight.surface(serving.unrouted, world.high_water(), &mut world.events);
         let settled = fleet.neighbours.len();
         let failed = Fetched::Incomplete(Status::IntegrityError);
-        fleet.land(serving, flight, (failed, Decider::Owner));
+        fleet.land(serving, flight, (failed, Decider::Owner, true));
         let [
             Event::Read {
                 answer: Answer::Failed(label, bytes),
@@ -15546,8 +15546,12 @@ fn a_sweep_get_cut_behind_an_invalidated_object_s_whole_bytes_counts_a_stale_hit
             "premise: an acknowledged INVALIDATE covers object 1 alone"
         );
         let serving = live[at].as_ref().expect("the boot tenure");
-        let cut_short = (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait);
-        let complete = (Fetched::Complete, Decider::Owner);
+        let cut_short = (
+            Fetched::Incomplete(Status::OwnerUnavailable),
+            Decider::Wait,
+            true,
+        );
+        let complete = (Fetched::Complete, Decider::Owner, true);
         let arms = [
             (1, 0, 0, cut_short, 1),
             (1, 0, 1, cut_short, 1),
@@ -15611,7 +15615,11 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
             g: tenure.g,
             a: tenure.a + 2,
         };
-        let cut_short = (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait);
+        let cut_short = (
+            Fetched::Incomplete(Status::OwnerUnavailable),
+            Decider::Wait,
+            true,
+        );
         for deposed in [false, true] {
             let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
             let world = &mut fleet.cells[at].world;

@@ -5011,19 +5011,18 @@ impl<'c> Fleet<'c> {
             collect(&mut serving.client, flight.id, &mut flight.bytes);
             let world = &mut self.cells[flight.at].world;
             flight.surface(serving.unrouted, world.high_water(), &mut world.events);
-            let Some(ended) = serving.client.terminal(flight.id) else {
+            let Some(ended) = serving.ended(flight.id) else {
                 self.flights.push(flight);
                 continue;
             };
-            let _ = serving.client.retire(flight.id);
-            self.land(serving, flight, (ended.outcome, ended.decided_by));
+            self.land(serving, flight, ended);
         }
     }
 
     /// A `Fetched::Incomplete(_)` flight can earn `Admitted::Hit` for its tenure while `settle` counts the flight
     /// as unserved.
-    fn land(&mut self, serving: &Serving<'_>, flight: Flight, ended: (Fetched, Decider)) {
-        let (outcome, decided_by) = ended;
+    fn land(&mut self, serving: &Serving<'_>, flight: Flight, ended: (Fetched, Decider, bool)) {
+        let (outcome, decided_by, started) = ended;
         let accepted = serving.unrouted == flight.unrouted;
         let whole = flight.bytes == content(flight.n, first(flight.n));
         let exact = outcome == Fetched::Complete && whole;
@@ -5039,7 +5038,7 @@ impl<'c> Fleet<'c> {
             ..
         } = flight;
         let world = &mut self.cells[at].world;
-        let got = (outcome, flight.bytes, accepted, decided_by);
+        let got = (outcome, flight.bytes, accepted, decided_by, started);
         serving.record(world, n, &[first(n)], got, flight.surfaced);
         if stamped {
             assert_eq!(

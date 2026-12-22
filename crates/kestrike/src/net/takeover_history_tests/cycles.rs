@@ -2138,12 +2138,10 @@ impl Phase<'_> {
         while at < self.flights.len() {
             let flight = &mut self.flights[at];
             collect(&mut serving.client, flight.id, &mut flight.bytes);
-            let Some(ended) = serving.client.terminal(flight.id) else {
+            let Some((outcome, decided_by, started)) = serving.ended(flight.id) else {
                 at += 1;
                 continue;
             };
-            let outcome = ended.outcome;
-            let _ = serving.client.retire(flight.id);
             let flight = self.flights.swap_remove(at);
             let accepted = serving.unrouted == flight.unrouted;
             let buckets = &mut self.report.buckets;
@@ -2179,7 +2177,7 @@ impl Phase<'_> {
                 world,
                 flight.n,
                 &flight.labels,
-                (outcome, flight.bytes, accepted, ended.decided_by),
+                (outcome, flight.bytes, accepted, decided_by, started),
                 None,
             );
         }

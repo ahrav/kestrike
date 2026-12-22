@@ -969,9 +969,8 @@ impl Fleet<'_> {
                 super::collect(&mut serving.client, flight.id, &mut flight.bytes);
                 let world = &mut self.cells[flight.at].world;
                 flight.surface(serving.unrouted, world.high_water(), &mut world.events);
-                if let Some(ended) = serving.client.terminal(flight.id) {
-                    let _ = serving.client.retire(flight.id);
-                    self.land(serving, flight, (ended.outcome, ended.decided_by));
+                if let Some(ended) = serving.ended(flight.id) {
+                    self.land(serving, flight, ended);
                     continue;
                 }
             }

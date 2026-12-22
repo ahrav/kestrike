@@ -523,6 +523,12 @@ impl Fetch {
         self.handed
     }
 
+    /// Whether the request's reply started: a START bound its manifest, or its window accepted a DATA fragment.
+    #[cfg(test)]
+    pub(super) fn started(&self) -> bool {
+        self.manifest.is_some() || self.seen_to > 0
+    }
+
     /// Fragments of the bound manifest are still owed.
     fn owed(&self) -> bool {
         self.manifest
