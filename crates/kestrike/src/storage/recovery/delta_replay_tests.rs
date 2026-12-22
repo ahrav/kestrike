@@ -2782,3 +2782,31 @@ fn control_inserts_dropped_behind_a_hole_and_not_named_fail_the_replay_table_s_d
         "the report names other dropped inserts than the reference: 0 named, 3 dropped behind the hole"
     );
 }
+
+#[test]
+fn a_record_of_three_blocks_that_fails_its_check_names_each_of_its_blocks() {
+    let past = wide(limits().slot_count, 8, 1400);
+    let units = packed(0, &[Record::Insert(past)]);
+    assert_eq!(units.len(), 3, "the insert spans three blocks");
+    let content = |lsn: u64| Hole {
+        lsn,
+        cause: BlockHole::Content,
+    };
+    let mut medium = Medium::default();
+    medium.write(0, units.clone());
+    let (report, checked) = medium.checked(0, &[suffix(0, 0, 3)]);
+    assert_eq!(
+        (&report.damage[..], &checked[..]),
+        (&[content(2)][..], &[(0, 2)][..]),
+        "the insert past the limits completes in block 2 and opened in block 0"
+    );
+
+    let mut medium = Medium::default();
+    medium.write(0, units[..2].to_vec());
+    let (report, checked) = medium.checked(0, &[suffix(0, 0, 2)]);
+    assert_eq!(
+        (&report.damage[..], &checked[..]),
+        (&[content(1)][..], &[(0, 1)][..]),
+        "the suffix ends with the insert open behind its second part"
+    );
+}

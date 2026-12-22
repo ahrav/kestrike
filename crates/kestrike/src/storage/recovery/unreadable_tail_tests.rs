@@ -373,19 +373,11 @@ fn the_decode_gives_the_replay_a_marked_block_as_unreadable_and_any_other_failed
 }
 
 #[test]
-fn a_block_that_a_completed_read_returned_stays_unread_behind_an_unreadable_second_read_unless_the_third_returns_the_first_s_bytes()
- {
+fn a_block_that_a_completed_read_returned_stays_unread_behind_an_unreadable_second_read() {
     let (_, units, written) = removals(2);
     let followed = [suffix(0, 0, 5), suffix(5, 5, 6)];
     let torn = chunk_torn(&written[1]).to_vec();
-    for (first, third) in [
-        (zeros(), torn.clone()),
-        (torn.clone(), zeros()),
-        (zeros(), zeros()),
-        (torn.clone(), torn.clone()),
-    ] {
-        let returned = first == third;
-        let what = format!("the third read returns the first's bytes: {returned}");
+    for (what, first) in [("unwritten", zeros()), ("torn", torn)] {
         let mut decode = chain_decode(&units, &followed);
         feed(&mut decode, 0, &written[0][..]);
         feed(&mut decode, 1, &first);
@@ -399,40 +391,38 @@ fn a_block_that_a_completed_read_returned_stays_unread_behind_an_unreadable_seco
         let (mut rounds, mut thirds) = (0, 0);
         while let Some(Reread::Blocks { lsn, count }) = decode.take_reread(|_, _| true) {
             assert_eq!(count, 1, "each block is its own read");
-            let bytes = if lsn == 1 { third.clone() } else { zeros() };
             thirds += usize::from(lsn == 1);
-            feed(&mut decode, lsn, &bytes);
+            feed(&mut decode, lsn, &zeros());
             rounds += 1;
         }
         assert!(rounds <= CONFIRM_ROUNDS, "{what}: {rounds}");
-        assert_eq!(thirds, 1, "{what}: the load reads block 1 a third time");
+        assert_eq!(thirds, 0, "{what}: block 1 is unread with no third read");
         assert!(decode.done(), "{what}");
         let load = decode.finish().expect("no helper failed");
-        let unread: &[u64] = if returned { &[] } else { &[1] };
         assert_eq!(
             (
                 &load.suffix.unread[..],
                 &load.suffix.followed_unreadable[..]
             ),
-            (unread, &[][..]),
-            "{what}"
+            (&[1][..], &[][..]),
+            "{what}: a completed read returned block 1"
         );
         let tail = load.suffix.tails.iter().any(|hole| hole.lsn == 1);
         assert!(
             tail,
             "{what}: block 1 is the first hole of its suffix and its class is the tail"
         );
-        assert_eq!(load.installable(), returned, "{what}");
+        assert!(!load.installable(), "{what}");
     }
 }
 
 #[test]
-fn a_unit_absent_from_the_first_issue_gives_a_third_read_no_bytes_to_agree_with() {
+fn a_unit_absent_from_the_first_issue_leaves_its_block_unread_with_no_third_read() {
     let (_, units, written) = removals(2);
     let ancestry = [suffix(0, 0, 2)];
     let (torn, later) = (chunk_torn(&written[0]), chunk_torn(&written[1]));
     let read = Reread::Blocks { lsn: 0, count: 2 };
-    for (absent, unread) in [(0b10, &[1][..]), (0, &[][..])] {
+    for (absent, unread, count) in [(0b10, &[1][..], 2), (0, &[][..], 3)] {
         let what = format!("absent mask {absent:#b} in the first issue");
         let mut decode = chain_decode(&units, &ancestry);
         let issues = [
@@ -440,7 +430,7 @@ fn a_unit_absent_from_the_first_issue_gives_a_third_read_no_bytes_to_agree_with(
             ([&torn[..], &later[..]].concat(), 0),
             ([&torn[..], &zeros()[..]].concat(), 0),
         ];
-        for (at, (bytes, absent)) in issues.into_iter().enumerate() {
+        for (at, (bytes, absent)) in issues.into_iter().take(count).enumerate() {
             if at > 0 {
                 assert_eq!(
                     decode.take_reread(|_, _| true),
@@ -454,7 +444,7 @@ fn a_unit_absent_from_the_first_issue_gives_a_third_read_no_bytes_to_agree_with(
         assert_eq!(
             decode.take_reread(|_, _| true),
             None,
-            "{what}: three issues settle"
+            "{what}: {count} issues settle"
         );
         assert!(decode.done(), "{what}");
         let load = decode.finish().expect("no helper failed");
@@ -491,14 +481,29 @@ fn blocks_marked_unreadable_in_any_order_each_reach_the_replay_as_unreadable() {
 }
 
 mod absent_images {
-    use crate::host::fallback::Verdict;
-    use crate::storage::recovery::CaptureEntry;
+    use crate::failover::serving::State;
+    use crate::host::fallback::{Account, Verdict, decide};
+    use crate::storage::MetadataOutcome;
     use crate::storage::recovery::checkpoint::{Reread, SlotLoad};
     use crate::storage::recovery::checkpoint_tests::{canonical, loaded, settle};
-    use crate::storage::recovery::confirm_read_tests::{Unit, fallback, suffix_decode};
-    use crate::storage::recovery::confirm_rule_tests::{ANOTHER, bank, small};
+    use crate::storage::recovery::confirm_read_tests::{Unit, chunk_torn, suffix_decode, torn_at};
+    use crate::storage::recovery::confirm_rule_tests::{ANOTHER, removal, small};
     use crate::storage::recovery::delta::{BlockHole, UNIT_LEN};
     use crate::storage::recovery::delta_replay::Hole;
+    use crate::storage::recovery::{CaptureEntry, LoadCause, LoadRefusal};
+
+    fn fallback(load: &SlotLoad, cause: Option<LoadCause>) -> Verdict {
+        decide(&Account {
+            outcome: MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
+            cause,
+            unread_units: 0,
+            unread_blocks: load.suffix.missed,
+            authority: State::Serving,
+            identity: true,
+            covered: true,
+            cold_root: true,
+        })
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Seen {
@@ -607,6 +612,16 @@ mod absent_images {
                 })
                 .collect(),
         }
+    }
+
+    fn bank(entries: &[CaptureEntry], blocks: u64) -> Vec<[Unit; 4]> {
+        let images = |lsn: u64| {
+            let right = removal(entries, lsn, lsn, lsn as usize);
+            let another = removal(entries, lsn, lsn, ANOTHER + lsn as usize);
+            let (torn, elsewhere) = (chunk_torn(&right), torn_at(&right, UNIT_LEN - 2));
+            [right, torn, elsewhere, another]
+        };
+        (0..blocks).map(images).collect()
     }
 
     fn issue_of(bank: &[[Unit; 4]], issue: &[Seen]) -> (Vec<u8>, u64) {

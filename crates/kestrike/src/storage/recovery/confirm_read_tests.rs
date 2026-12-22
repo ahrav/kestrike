@@ -10,9 +10,6 @@ use super::delta_replay::Hole;
 use super::delta_tests::{block, packed_at, packed_sectored_at};
 use super::{GuardedLoad, LoadCause, LoadRefusal};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
-use crate::failover::serving::State;
-use crate::host::fallback::{Account, Held, Verdict, decide};
-use crate::storage::MetadataOutcome;
 use crate::storage::device::BlockWrite;
 use crate::storage::record::Crc32c;
 
@@ -417,7 +414,7 @@ fn a_first_hole_takes_its_class_from_the_reads_of_its_block_that_agree() {
 }
 
 #[test]
-fn a_misread_of_the_read_that_holds_the_suffix_end_loads_at_its_third_issue() {
+fn a_misread_of_the_read_that_holds_the_suffix_end_loads_at_a_later_issue() {
     let (entries, units, written) = removals(1);
     let kept: Vec<_> = entries[1..].to_vec();
     let read_of = |behind: &[u8]| [&written[0][..], behind].concat();
@@ -429,12 +426,15 @@ fn a_misread_of_the_read_that_holds_the_suffix_end_loads_at_its_third_issue() {
         "block 0's bytes at LSN 1, a block of an earlier lap, fail another header check than their misread"
     );
     for certified in [0, 1] {
-        for (what, behind) in [("unwritten", &unwritten), ("an earlier lap", &earlier_lap)] {
+        for (what, behind, issues) in [
+            ("unwritten", &unwritten, 2),
+            ("an earlier lap", &earlier_lap, 3),
+        ] {
             let medium = read_of(behind);
             let ended = issued(
                 &units,
                 (certified, 2),
-                &[&misread(&medium), &medium, &medium],
+                &[&misread(&medium)[..], &medium[..], &medium[..]][..issues],
             );
             let tail = Hole {
                 lsn: 1,
@@ -455,36 +455,36 @@ fn a_misread_of_the_read_that_holds_the_suffix_end_loads_at_its_third_issue() {
             );
         }
 
-        let (second, third) = (read_of(&[0x11; UNIT_LEN]), read_of(&[0x22; UNIT_LEN]));
+        let second = read_of(&[0x11; UNIT_LEN]);
         let unstable = issued(
             &units,
             (certified, 2),
-            &[&misread(&read_of(&unwritten)), &second, &third],
+            &[&misread(&read_of(&unwritten)), &second],
         );
         let tail = Hole {
             lsn: 1,
-            cause: BlockHole::Header(header_of(&[0x22; UNIT_LEN], 1)),
+            cause: BlockHole::Header(header_of(&[0x11; UNIT_LEN], 1)),
         };
         assert_eq!(unstable.suffix.tails, [tail], "certified {certified}");
         assert_eq!(
             whole(unstable),
             GuardedLoad::Warm(canonical(kept.clone())),
-            "certified {certified}: a second and a third read of a block that was never written fail the magic check on other bytes and agree"
+            "certified {certified}: a first and a second read of a block that was never written fail the magic check on other bytes and agree"
         );
 
         let disputed = issued(
             &units,
             (certified, 2),
             &[
-                &misread(&read_of(&unwritten)),
-                &read_of(&unwritten),
                 &read_of(&earlier_lap),
+                &read_of(&unwritten),
+                &read_of(&chunk_torn(&written[0])[..]),
             ],
         );
         assert_eq!(
             (&disputed.suffix.unread[..], disputed.suffix.missed),
             (&[1][..], 1),
-            "certified {certified}: a third read that fails another check than the second leaves the block unread"
+            "certified {certified}: a third read that returns other bytes than the first and fails another check than the second leaves the block unread"
         );
         assert!(!disputed.installable(), "certified {certified}");
     }
@@ -537,19 +537,6 @@ fn a_misread_of_the_second_issue_of_the_read_that_holds_the_suffix_end_loads_at_
     );
 }
 
-pub(super) fn fallback(load: &SlotLoad, cause: Option<LoadCause>) -> Verdict {
-    decide(&Account {
-        outcome: MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
-        cause,
-        unread_units: 0,
-        unread_blocks: load.suffix.missed,
-        authority: State::Serving,
-        identity: true,
-        covered: true,
-        cold_root: true,
-    })
-}
-
 #[test]
 fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_records_is_unread()
 {
@@ -563,7 +550,6 @@ fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_
         lsn: 0,
         cause: BlockHole::Content,
     };
-    let verdict = fallback;
     for certified in [0, 1] {
         let alike = issued(&units, (certified, 2), &[&replaced, &replaced]);
         let cause = alike.suffix.damage_cause();
@@ -573,9 +559,9 @@ fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_
             "certified {certified}, control: two reads that return the same bytes fail the insert's limits"
         );
         assert_eq!(
-            verdict(&alike, cause),
-            Verdict::Drop,
-            "certified {certified}, control: a limits failure that two equal reads confirm drops the checkpoint"
+            (alike.verdict, alike.installable()),
+            (Ok(()), false),
+            "certified {certified}, control: a limits failure that two equal reads confirm does not install"
         );
 
         let disputed = issued(&units, (certified, 2), &[&medium, &replaced]);
@@ -584,19 +570,15 @@ fn a_block_that_its_first_read_verified_and_its_later_reads_open_and_fail_their_
             (&[0][..], 1),
             "certified {certified}: a block that two reads opened with different bytes is unread after its second read"
         );
-        assert!(!disputed.installable(), "certified {certified}");
-        let cause = disputed.suffix.damage_cause();
         assert_eq!(
-            cause, None,
-            "certified {certified}: no damage of a read block"
+            (disputed.verdict, disputed.installable()),
+            (Ok(()), false),
+            "certified {certified}: the slot passes its rules and the load does not install"
         );
         assert_eq!(
-            (
-                verdict(&disputed, cause),
-                verdict(&disputed, Some(LoadCause::Limit))
-            ),
-            (Verdict::Hold(Held::Cause), Verdict::Hold(Held::Unread)),
-            "certified {certified}: the fallback holds on the load's cause and on its unread block"
+            disputed.suffix.damage_cause(),
+            None,
+            "certified {certified}: no damage of a read block"
         );
     }
 }
@@ -615,17 +597,13 @@ pub(super) fn unread_and_held(load: &SlotLoad, what: &str) {
         (&[1][..], 1),
         "{what}: a block that one read verified takes no class from two reads that fail its records"
     );
-    assert!(!load.installable(), "{what}");
+    assert_eq!(
+        (load.verdict, load.installable()),
+        (Ok(()), false),
+        "{what}: the slot passes its rules and the load does not install"
+    );
     let cause = load.suffix.damage_cause();
     assert_eq!(cause, None, "{what}: no damage of a read block");
-    assert_eq!(
-        (
-            fallback(load, cause),
-            fallback(load, Some(LoadCause::Limit))
-        ),
-        (Verdict::Hold(Held::Cause), Verdict::Hold(Held::Unread)),
-        "{what}: the fallback holds on the load's cause and on its unread block"
-    );
 }
 
 #[test]
@@ -991,16 +969,13 @@ fn a_block_of_the_other_encoding_that_its_later_reads_dispute_is_unread() {
         "both reads fail the same header check"
     );
     let agreed = issued(&units, (0, 1), &[&sealed, &torn, &torn]);
-    let tail = Hole {
-        lsn: 0,
-        cause: BlockHole::Header(header_of(&torn, 0)),
-    };
     assert_eq!(
-        (&agreed.suffix.tails[..], &agreed.suffix.other[..]),
-        (&[tail][..], &[][..]),
-        "the second and third reads agree that the block fails both encodings"
+        (&agreed.suffix.unread[..], agreed.suffix.missed),
+        (&[0][..], 1),
+        "a block that one read returned whole under the other encoding takes no class from two later reads that fail both encodings alike"
     );
-    assert_eq!(agreed.suffix.missed, 0);
+    assert_eq!(agreed.suffix.other, Vec::<u64>::new());
+    assert!(!agreed.installable());
 
     let returned = issued(&units, (0, 1), &[&sealed, &torn, &sealed]);
     assert_eq!(

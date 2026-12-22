@@ -222,8 +222,8 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
                 "{what}: a read of written blocks alone settles at its second issue"
             );
             assert!(
-                thrice || !(tail && matches!(bad, Bad::Lying)),
-                "{what}: a lie that changes the first unwritten block's bytes is settled by a third issue"
+                !(thrice && matches!(bad, Bad::Lying)),
+                "{what}: a lie that fails the magic check, as the first unwritten block does, is settled by the second issue"
             );
             for block in &read {
                 assert_eq!(
@@ -276,10 +276,12 @@ fn one_misread_of_the_second_issue_of_the_read_that_holds_the_log_s_end_costs_no
             let incs = with_reads(units, || recover(&mut world, lied, [2, 0]));
             let what = format!("reads of {units} blocks, {bad:?}");
             let first = &incs[0];
-            assert_eq!(
-                (first.applied, issues(first, base.unwritten)),
-                (1, 3),
-                "{what}: the second issue lied, and the read is issued a third time"
+            let asked = issues(first, base.unwritten);
+            let alike = asked == 2;
+            assert_eq!(first.applied, 1, "{what}");
+            assert!(
+                asked == 3 || (alike && matches!(bad, Bad::Lying)),
+                "{what}: the second issue lied, and the read is issued a third time unless each of its blocks fails the magic check in both issues: {asked}"
             );
             assert_eq!(first.after.checkpoint, first.before.checkpoint, "{what}");
             assert!(
@@ -295,7 +297,7 @@ fn one_misread_of_the_second_issue_of_the_read_that_holds_the_log_s_end_costs_no
                     warm.suffix_tails,
                     warm.reread_tails
                 ),
-                (0, 0, 1, 0),
+                (0, 0, 1, u32::from(alike)),
                 "{what}"
             );
             assert_eq!(firing(&first.ran().entries), NONE, "{what}");

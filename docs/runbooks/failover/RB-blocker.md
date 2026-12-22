@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 85 |
+| Revision | 86 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -797,23 +797,31 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   in both. Every other pair of reads leaves the unit unread and holds: two reads that open it with different
   checksums, a second read that fails another check or fails with another checksum of the unit, and a second read
   that returns fewer bytes. A contradiction between decoded units (a short unit ahead of the last one, a broken
-  entry, two forms, unit 0's counts) counts as the slot's damage only where no unit of the slot needed its second
-  read to open; where one did, those units count as unread and hold. For a suffix, the read that held a first
-  hole, each read that held a block that verifies under the other block-write encoding, and each read issued once
-  that holds a block a failed record check read are issued once more; a failed block behind its suffix's first
-  hole is read once. The medium holds one image of a block, and a read that opens the block returned that image; a
-  read opens a block where the block's header, its chunk and the decoding of its parts pass. A block that two reads
-  opened with different bytes counts as unread and holds. A block whose latest read does not open takes its class
-  when no read opened it, and two of its reads returned the same bytes or its second and third reads both fail the
-  header's magic check, as reads of a block that was never written do. A failure of a suffix's records counts as
-  damage when each block that the failed check read has returned its latest bytes twice, and so has each other
-  block of that suffix that was read more than once. The failed check read the blocks from the one that holds the
-  record's first part, or from the one ahead where the sequence does not continue, up to the block where it fails.
+  entry, two forms, unit 0's counts against the rows, the charge) and a refusal of the guard over the units' rows
+  count as the slot's damage only where no unit of the slot needed its second read to open; where one did, each
+  unit that opened on its second read alone counts as unread, and the load holds with the refusal `Unreadable`
+  and no cause. A row or an insert with a malformed expiry pair is the content of one image that passed its
+  checks. It contradicts no other unit, so it keeps its class whichever read opened it. For a suffix, these reads
+  are asked for again: the read that held a first hole, each read that held a block that verifies under the other
+  block-write encoding, and the read of each block that the failed check of the first hole's records read. Each
+  block of such a read is judged by all its issues. A block behind the first hole in a read that is not asked for
+  again is read once. The device is taken to hold one image of a block, and a read that passes both of the
+  block's checksums is taken to have returned it. Two such reads with different bytes contradict that, and the
+  block counts as unread and holds; the checksums count under either block-write encoding. A block that any issue
+  of its read left without bytes is unread for this load. A read opens a block where the block's header, its
+  chunk and the decoding of its parts pass, and a block whose latest read opens it loads. The latest read's image
+  has its class where another read returned the same bytes, or where the latest and another read both fail the
+  header's magic check, as reads of a block that was never written do; where an earlier read passed both
+  checksums with other bytes, the block counts as unread and holds. A block that was read again stays unread
+  where the check of its suffix's records needs its latest bytes a second time and does not get them: a failure
+  of a suffix's records counts as damage when each block that the failed check read has returned its latest bytes
+  twice, and so has each other block of that suffix that was read more than once. The failed check read the
+  blocks from the one that holds the open record's first part, or from the one ahead where no record is open, up
+  to the block where it fails.
   A record still open at the suffix's end is such a failure, up to the last block. In every other case the
   block's read is issued a third time, and a block that is then still not settled counts as unread and holds, as
   does a block that needs a further read where no round of `CONFIRM_ROUNDS` is left; a first hole in a read
-  issued once behind the last round counts as unread as well. A block whose latest read opens, and that no read
-  opened with other bytes, loads
+  issued once behind the last round counts as unread as well
   (CONFIRM-BEFORE-COUNT in `storage/recovery/checkpoint.rs`). The class of a first hole at or above its
   suffix's certified end, damage or tail, rests on one read of each block behind it. The tenure's recovery line
   carries the counts of a load that went on behind such reads:
@@ -1377,7 +1385,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   suffix longer than this build's delta region of `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`),
   the replay lists the region's end unread (`records` in `storage/recovery/delta_replay.rs`). The stage takes the
   slot's own verdict first (`stage_warm` in `storage/volume/warm.rs`), and a slot whose verdict refuses ends the
-  load with that refusal: `StaleWrite` for an inconsistency among its decoded units, or its guard's refusal. Where
+  load with that refusal: `StaleWrite` for an inconsistency among its decoded units, or its guard's refusal, where
+  each unit opened on its first read, and `Unreadable` with no cause for either where a unit opened on its second
+  read alone. Where
   the verdict refuses nothing, the load ends `Unloadable(Unreadable)` ahead of both stale-write checks of the stage,
   with a data unit or without: the entry reads `unloadable` with `unreadable`, the bring-up holds, and step 3 sends
   the entry to [step K1](#step-k1-read-the-hold-and-escalate), which reads the suffix's length against the region

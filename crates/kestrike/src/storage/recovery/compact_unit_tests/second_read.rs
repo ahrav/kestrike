@@ -1,10 +1,10 @@
-use super::super::checkpoint::{Damage, HELD, Reread};
+use super::super::checkpoint::{HELD, Reread};
 use super::super::checkpoint_tests::{no_suffix, routing};
 use super::super::{LoadCause, LoadRefusal};
 use super::*;
 use crate::failover::records::Layout;
 use crate::failover::serving::State;
-use crate::host::fallback::{Account, Held, Verdict, decide};
+use crate::host::fallback::{Account, Verdict, decide};
 use crate::storage::MetadataOutcome;
 
 type Unit = Box<[u8; UNIT_LEN]>;
@@ -68,19 +68,6 @@ fn chunk_torn(unit: &Unit) -> Unit {
 
 fn header_torn(unit: &Unit) -> Unit {
     torn_at(unit, 0)
-}
-
-fn fallback(damage: &Damage) -> Verdict {
-    decide(&Account {
-        outcome: MetadataOutcome::Unloadable(damage.alarm()),
-        cause: Some(damage.cause()),
-        unread_units: damage.unread.len() as u32,
-        unread_blocks: 0,
-        authority: State::Serving,
-        identity: true,
-        covered: true,
-        cold_root: true,
-    })
 }
 
 fn wide(write: BlockWrite) -> Slot {
@@ -177,6 +164,8 @@ fn every_pair_of_reads_of_a_compact_unit_past_its_window_s_room_ends_as_the_unit
             match ruled {
                 Ruled::Loads(_) => {
                     assert_eq!(load.reread_units, reread, "{case}");
+                    let stands = (load.verdict, load.installable());
+                    assert_eq!(stands, (Ok(()), true), "{case}");
                     assert_eq!(
                         rest,
                         [&(2, room - least, 2 * least - room)],
@@ -191,6 +180,8 @@ fn every_pair_of_reads_of_a_compact_unit_past_its_window_s_room_ends_as_the_unit
                         "{case}: the unit adds no row in either window"
                     );
                     assert_eq!(load.reread_units, 1, "{case}");
+                    let stands = (load.verdict, load.installable());
+                    assert_eq!(stands, (Ok(()), true), "{case}");
                     let (damage, load) = damaged(load);
                     let first = UnitDamage::Chunk { unit: 2 };
                     assert_eq!(
@@ -199,7 +190,6 @@ fn every_pair_of_reads_of_a_compact_unit_past_its_window_s_room_ends_as_the_unit
                         "{case}: the unit counts as failed once"
                     );
                     assert_eq!(load, GuardedLoad::Warm(canonical(kept)), "{case}");
-                    assert_eq!(fallback(&damage), Verdict::Drop, "{case}");
                 }
                 Ruled::Unread => {
                     assert_eq!(
@@ -208,6 +198,8 @@ fn every_pair_of_reads_of_a_compact_unit_past_its_window_s_room_ends_as_the_unit
                         "{case}: the unit adds no row in either window"
                     );
                     assert_eq!(load.reread_units, 1, "{case}");
+                    let stands = (load.verdict, load.installable());
+                    assert_eq!(stands, (Ok(()), false), "{case}");
                     let (damage, load) = damaged(load);
                     assert_eq!(damage.alarm(), LoadRefusal::Unreadable, "{case}");
                     assert_eq!(
@@ -216,7 +208,6 @@ fn every_pair_of_reads_of_a_compact_unit_past_its_window_s_room_ends_as_the_unit
                         "{case}"
                     );
                     assert_eq!(load, GuardedLoad::Warm(canonical(kept)), "{case}");
-                    assert_eq!(fallback(&damage), Verdict::Hold(Held::Unread), "{case}");
                 }
             }
         }
@@ -490,8 +481,8 @@ fn a_contradiction_between_decoded_units_counts_as_damage_only_where_each_unit_o
         let (damage, _) = damaged(twice);
         assert_eq!(
             (damage.first, &damage.failed[..], &damage.unread[..]),
-            (UnitDamage::Unread { unit: 2 }, &[][..], &[2][..]),
-            "{write:?}: the short unit counts as unread"
+            (UnitDamage::Unread { unit: 1 }, &[][..], &[1][..]),
+            "{write:?}: the unit that opened on its second read alone counts as unread"
         );
     }
 }
@@ -583,6 +574,197 @@ fn a_window_that_waits_for_its_second_read_beside_a_window_that_holds_its_rest_p
         assert!(
             peak <= charged,
             "{write:?}: {peak} heap bytes at the peak beside {charged} charged for two held windows"
+        );
+    }
+}
+
+#[test]
+fn a_unit_behind_the_rows_past_its_window_s_room_that_is_unread_adds_no_row_in_the_pass_over_the_rest()
+ {
+    for write in BOTH {
+        let full = capacity(write, ALL);
+        let room = 3 * CHARGED;
+        let entries = one_tenure(2 * full + 1, |_| 2048);
+        let plan = [(ALL, full), (ALL, full), (ALL, 1)];
+        let slot = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
+            if at == 0 {
+                set(payload, 0, room as u64);
+                set(payload, 8, room as u64);
+            }
+        });
+        let clash = rows_of(&entries[..1]);
+        let another = sealed(write, CAPTURE, 3, &data_payload(&clash, ALL));
+        let misread = [
+            chunk_torn(&slot.units[1]),
+            slot.units[2].clone(),
+            slot.units[3].clone(),
+        ];
+        for (what, last, rows, unread) in [
+            ("opens with other bytes", &another, 0, vec![1, 3]),
+            ("opens alike", &slot.units[3], 1, vec![1]),
+        ] {
+            let case = format!("{write:?}, unit 3 {what} on the second read");
+            let settled = [slot.units[1].clone(), slot.units[2].clone(), last.clone()];
+            HELD.set(Some(Vec::new()));
+            let mut decode = decode_in(write, 4, 4);
+            land(&mut decode, 0, &slot.units[..1]);
+            land_twice(&mut decode, 1, &misread, &settled);
+            let load = finish(decode);
+            let held = HELD.take().unwrap();
+            let rest = (2, room - full, 2 * full - room + rows);
+            assert_eq!(held[3], rest, "{case}: the rows of the pass over the rest");
+            assert_eq!(load.slot_found as usize, 2 * full + rows, "{case}");
+            assert_eq!(
+                (load.verdict, load.cause, load.reread_units),
+                (Err(LoadRefusal::Unreadable), None, 1),
+                "{case}: unit 1 opened on its second read alone, and the slot passes its charge"
+            );
+            let (damage, _) = damaged(load);
+            assert_eq!((damage.failed, damage.unread), (vec![], unread), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_unit_that_opened_on_its_second_read_alone_is_unread_beside_a_unit_0_that_fails_its_counts() {
+    for write in BOTH {
+        let entries = one_tenure(3 * CHARGED, sized);
+        let present = twin(write, &entries);
+        let compact = Slot::whole(write, &entries, &fixed(write, entries.len(), 0));
+        assert_eq!((present.len(), compact.units.len()), (4, 4), "{write:?}");
+        let mut payload = logical(write, &compact.units[0]);
+        payload[16..20].copy_from_slice(&9u32.to_le_bytes());
+        let counts = sealed(write, CAPTURE, 0, &payload);
+        let read = |first: &Unit| {
+            let mut decode = decode_of(&compact);
+            let counts = std::slice::from_ref(&counts);
+            land_twice(&mut decode, 0, counts, counts);
+            land(&mut decode, 1, std::slice::from_ref(first));
+            if let Some(again) = decode.take_reread(|_, _| true) {
+                assert_eq!(again, Reread::Units { first: 1, count: 1 }, "{write:?}");
+                land(&mut decode, 1, &present[1..2]);
+            }
+            land(&mut decode, 2, &compact.units[2..3]);
+            land(&mut decode, 3, &compact.units[3..]);
+            finish(decode)
+        };
+        let twice = read(&chunk_torn(&present[1]));
+        assert_eq!(
+            (twice.verdict, twice.cause, twice.reread_units),
+            (Err(LoadRefusal::Unreadable), None, 1),
+            "{write:?}: unit 1 opens in form 0 on its second read alone"
+        );
+        assert!(held_by(&twice), "{write:?}: the load is held");
+        let (damage, _) = damaged(twice);
+        assert_eq!(
+            (&damage.failed[..], &damage.unread[..]),
+            (&[0][..], &[1][..]),
+            "{write:?}: unit 0 stays failed and unit 1 counts as unread"
+        );
+
+        let once = read(&present[1]);
+        assert_eq!(
+            (once.verdict, once.cause, once.reread_units),
+            (Err(LoadRefusal::StaleWrite), Some(LoadCause::Saved), 0),
+            "{write:?}, control: each data unit opens on its first read"
+        );
+        let (damage, _) = damaged(once);
+        assert_eq!(
+            (&damage.failed[..], &damage.unread[..]),
+            (&[0][..], &[][..]),
+            "{write:?}, control"
+        );
+    }
+}
+
+#[test]
+fn two_units_that_claim_one_slot_hold_the_load_where_one_of_them_opened_on_its_second_read_alone() {
+    for write in BOTH {
+        let least = capacity(write, 0);
+        let mut entries = one_tenure(least + 1, sized);
+        let mut twin = entries[0].clone();
+        twin.key[9] ^= 1;
+        entries.push(twin);
+        let slot = Slot::whole(write, &entries, &[(0, least), (0, 2)]);
+        assert_eq!(slot.units.len(), 3, "{write:?}");
+        let read = |first: &Unit| {
+            let mut decode = decode_of(&slot);
+            land(&mut decode, 0, &slot.units[..1]);
+            land(&mut decode, 1, std::slice::from_ref(first));
+            if let Some(again) = decode.take_reread(|_, _| true) {
+                assert_eq!(again, Reread::Units { first: 1, count: 1 }, "{write:?}");
+                land(&mut decode, 1, &slot.units[1..2]);
+            }
+            land(&mut decode, 2, &slot.units[2..]);
+            finish(decode)
+        };
+        let once = read(&slot.units[1]);
+        assert_eq!(
+            (once.verdict, once.cause, once.reread_units),
+            (Err(LoadRefusal::Slot), Some(LoadCause::Saved), 0),
+            "{write:?}, control: each unit opens on its first read"
+        );
+        assert_eq!(once.damage, None, "{write:?}, control");
+
+        let twice = read(&chunk_torn(&slot.units[1]));
+        assert_eq!(
+            (twice.verdict, twice.cause, twice.reread_units),
+            (Err(LoadRefusal::Unreadable), None, 1),
+            "{write:?}: unit 1 opens on its second read alone"
+        );
+        assert!(held_by(&twice), "{write:?}: the load is held");
+        let (damage, _) = damaged(twice);
+        assert_eq!(
+            (damage.first, &damage.failed[..], &damage.unread[..]),
+            (UnitDamage::Unread { unit: 1 }, &[][..], &[1][..]),
+            "{write:?}"
+        );
+    }
+}
+
+#[test]
+fn a_compact_slot_past_its_charge_whose_unit_0_never_decoded_names_the_unit_that_opened_on_its_second_read_alone()
+ {
+    for write in BOTH {
+        let full = capacity(write, ALL);
+        let entries = one_tenure(2 * full + 1, |_| 2048);
+        let plan = [(ALL, full), (ALL, full), (ALL, 1)];
+        let slot = Slot::whole(write, &entries, &plan);
+        let counts = [chunk_torn(&slot.units[0])];
+        let misread = [
+            chunk_torn(&slot.units[1]),
+            slot.units[2].clone(),
+            slot.units[3].clone(),
+        ];
+        let read = |first: &[Unit]| {
+            let mut decode = decode_in(write, 4, 4);
+            land_twice(&mut decode, 0, &counts, &counts);
+            land(&mut decode, 1, first);
+            if let Some(again) = decode.take_reread(|_, _| true) {
+                assert_eq!(again, Reread::Units { first: 1, count: 3 }, "{write:?}");
+                land(&mut decode, 1, &slot.units[1..]);
+            }
+            finish(decode)
+        };
+        let twice = read(&misread);
+        assert_eq!(
+            (twice.verdict, twice.cause, twice.reread_units),
+            (Err(LoadRefusal::Unreadable), None, 1),
+            "{write:?}: unit 1 opens on its second read alone"
+        );
+        assert!(held_by(&twice), "{write:?}: the load is held");
+        let (damage, _) = damaged(twice);
+        assert_eq!(
+            (&damage.failed[..], &damage.unread[..]),
+            (&[0][..], &[1][..]),
+            "{write:?}: the refusal names unit 1"
+        );
+
+        let once = read(&slot.units[1..]);
+        assert_eq!(
+            (once.verdict, once.reread_units),
+            (Err(LoadRefusal::StaleWrite), 0),
+            "{write:?}, control: each data unit opens on its first read"
         );
     }
 }
