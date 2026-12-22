@@ -1075,6 +1075,7 @@ fn a_slot_of_the_present_form_loads_with_the_same_counts_at_both_strides() {
             let mut decode =
                 SlotDecode::new(crc, checkpoint(5), named, SESSION, limits(), routing, slot)
                     .unwrap();
+            REPLAYS.with(|replays| replays.set(0));
             let mut windows = 0;
             for (at, unit) in units.iter().enumerate() {
                 let unit = if at == 2 { first } else { unit };
@@ -1094,29 +1095,30 @@ fn a_slot_of_the_present_form_loads_with_the_same_counts_at_both_strides() {
             let lost = lost.map_or((0, 0), |damage| (damage.failed.len(), damage.unread.len()));
             let held: usize = load.shards.iter().flatten().map(Chunk::len).sum();
             let counts = (load.slot_found, held, load.reread_units, load.reread_tails);
-            (counts, lost, (windows, released), load.verdict)
+            let replays = REPLAYS.with(std::cell::Cell::get);
+            (counts, lost, (windows, released, replays), load.verdict)
         };
         let torn = chunk_torn(&units[2]);
         let other = torn_at(&units[2], UNIT_LEN - 2);
         assert_eq!(units.len(), 6, "{write:?}");
         assert_eq!(
             read(&units[2], &units[2]),
-            ((100, 100, 0, 0), (0, 0), (6, 6), Ok(())),
+            ((100, 100, 0, 0), (0, 0), (6, 6, 1), Ok(())),
             "{write:?}: each unit read once"
         );
         assert_eq!(
             read(&torn, &units[2]),
-            ((100, 100, 1, 0), (0, 0), (7, 6), Ok(())),
+            ((100, 100, 1, 0), (0, 0), (7, 6, 1), Ok(())),
             "{write:?}: unit 2 misread once"
         );
         assert_eq!(
             read(&torn, &torn),
-            ((78, 78, 0, 0), (1, 0), (7, 6), Ok(())),
+            ((78, 78, 0, 0), (1, 0), (7, 6, 1), Ok(())),
             "{write:?}: unit 2 fails two reads alike"
         );
         assert_eq!(
             read(&torn, &other),
-            ((78, 78, 0, 0), (0, 1), (7, 6), Ok(())),
+            ((78, 78, 0, 0), (0, 1), (7, 6, 1), Ok(())),
             "{write:?}: unit 2 fails two reads on other bytes"
         );
     }

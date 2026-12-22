@@ -616,3 +616,27 @@ fn a_block_that_opens_and_fails_its_records_on_its_first_and_third_read_takes_it
         no_hole_at(&opened, 0, &what);
     }
 }
+
+#[test]
+fn a_third_read_that_returns_the_second_read_s_bytes_starts_no_further_replay() {
+    let (entries, units) = small();
+    let right = removal(&entries, 0, 0, 0);
+    let torn = [chunk_torn(&right), torn_at(&right, UNIT_LEN - 2)];
+    let read = |block: &[u8]| read_of(&[block, &UNWRITTEN]);
+    let replays = |third: &[u8]| {
+        REPLAYS.with(|replays| replays.set(0));
+        let issues = [read(&torn[0][..]), read(&torn[1][..]), read(third)];
+        let load = issued(&units, (0, 2), &[&issues[0], &issues[1], &issues[2]]);
+        (REPLAYS.with(std::cell::Cell::get), load.suffix.unread.len())
+    };
+    assert_eq!(
+        replays(&torn[1][..]),
+        (2, 0),
+        "the third read returns the second read's bytes"
+    );
+    assert_eq!(
+        replays(&right[..]),
+        (3, 0),
+        "control: a third read that opens the block is replayed"
+    );
+}
