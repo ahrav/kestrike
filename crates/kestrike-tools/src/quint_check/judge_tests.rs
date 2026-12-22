@@ -2819,8 +2819,55 @@ fn a_lasso_s_event_is_the_record_of_its_state_outside_the_record_s_strings() {
     }
     let bracket = "note |-> \"] \\\" [\", pendingForeign |-> TRUE ]\n";
     assert_eq!(lasso(&log.replace(foreign, bracket)), looped);
-    let named = "note |-> \"peer |-> \"c9\" \", peer |-> \"c1\", verdict |-> \"confirm\" ]\n";
+    let named = "note |-> \"peer |-> \\\"c9\\\" \", peer |-> \"c1\", verdict |-> \"confirm\" ]\n";
     assert_eq!(lasso(&log.replace(repeated, named)), looped);
+    let last = "verdict |-> \"confirm\", peer |-> \"c1\" ]\n";
+    assert_eq!(lasso(&log.replace(repeated, last)), looped);
+    let third = "State 3: <deliverToOwner>\n";
+    assert_eq!(log.matches(third).count(), 1);
+    let quoted =
+        format!("{third}/\\ q1case_note = \"session_last = [ pendingForeign |-> FALSE ]\"\n");
+    assert_eq!(lasso(&log.replace(third, &quoted)), looped);
+    for open in [
+        "pendingForeign |-> FALSE\nnote: pendingForeign |-> TRUE\n",
+        "pendingForeign |-> TRUE\n",
+    ] {
+        assert_eq!(
+            lasso(&log.replace(foreign, open)),
+            refused("['c1']", "['c1']", "[]"),
+            "{open}"
+        );
+    }
+    let padded = log.replacen("q1case_session_last = [", "q1case_session_last =  [", 3);
+    assert_eq!(padded.matches("=  [").count(), 3);
+    assert_eq!(lasso(&padded), refused("[]", "[]", "[]"));
+    for field in [
+        "pendingForeign |-> FALSE, xpendingForeign |-> TRUE ]\n",
+        "pendingForeign |-> FALSE, frame |-> [ pendingForeign |-> TRUE ] ]\n",
+        "pendingForeign |-> TRUEX ]\n",
+    ] {
+        assert_eq!(
+            lasso(&log.replace(foreign, field)),
+            refused("['c1']", "['c1']", "[]"),
+            "{field}"
+        );
+    }
+    let event = "/\\ q1case_session_last = [ act |-> \"deliverToOwner\", peer |-> \"c1\",\n  frame";
+    assert_eq!(log.matches(event).count(), 1);
+    let framed = "/\\ q1case_session_last = [ frame |-> [ peer |-> \"c1\" ], act |-> \
+                  \"deliverToOwner\", peer |-> \"c9\",\n  frame";
+    assert_eq!(
+        lasso(&log.replace(event, framed)),
+        refused("['c1']", "['c1']", "['c9']")
+    );
+    let printed = "/\\ q1case_session_last = [ act |-> \"deliverToOwner\",\n  peer |-> \"c1\",\n  \
+                   frame |->\n      [ Some |->\n            [ epoch |-> 1,\n              peer |-> \
+                   \"c9\",\n              kind |-> \"confirm\",\n              seq |-> 1 ] ],\n  \
+                   verdict |-> \"mismatch\",\n  pendingDisplaced |-> FALSE,\n  pendingForeign |-> \
+                   TRUE,\n  behindRepeat |-> FALSE ]\n";
+    let (ahead, rest) = log.split_once(event).unwrap();
+    let (_, behind) = rest.split_once(foreign).unwrap();
+    assert_eq!(lasso(&format!("{ahead}{printed}{behind}")), looped);
 }
 
 #[test]

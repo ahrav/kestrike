@@ -135,7 +135,7 @@ patterns! {
     CALL = r"\([^()]*\)";
     NAME = r"\w+";
     HEADER = r"\AState (\d+): ";
-    LAST = r"(?s)session_last = (.*?)(?:\n/\\ |\n\n|\z)";
+    LAST = r"(?ms)^(?:/\\ )?\w*session_last = (.*?)(?:\n/\\ |\n\n|\z)";
     BACK = r"\ABack to state (\d+)(?:\.|: <.+>)?\z";
     EDGE = &format!(r"\A\s*{EDGE_OPENS}");
     PEER = r#"peer \|-> "(\w+)""#;
@@ -448,18 +448,20 @@ fn events<'l>(
     Ok(found)
 }
 
-const MISMATCH: [&str; 4] = [
+const MISMATCH: [&str; 3] = [
     r#"act |-> "deliverToOwner""#,
-    r#"kind |-> "confirm""#,
     r#"verdict |-> "mismatch""#,
     "pendingForeign |-> TRUE",
 ];
+const CONFIRM: &str = r#"kind |-> "confirm""#;
 
 struct Strings<'t> {
     bytes: &'t [u8],
     at: usize,
     open: bool,
     escaped: bool,
+    depth: usize,
+    last: u8,
 }
 
 impl<'t> Strings<'t> {
@@ -469,57 +471,66 @@ impl<'t> Strings<'t> {
             at: 0,
             open: false,
             escaped: false,
+            depth: 0,
+            last: 0,
         }
     }
 
     fn hold(&mut self, offset: usize) -> bool {
+        debug_assert!(self.at <= offset);
         while self.at < offset.min(self.bytes.len()) {
-            match self.bytes[self.at] {
+            let byte = self.bytes[self.at];
+            match byte {
                 _ if self.escaped => self.escaped = false,
                 b'\\' if self.open => self.escaped = true,
-                b'"' => self.open = !self.open,
-                _ => {}
+                b'"' => (self.open, self.last) = (!self.open, byte),
+                _ if self.open || byte.is_ascii_whitespace() => {}
+                b'[' => (self.depth, self.last) = (self.depth.saturating_add(1), byte),
+                b']' => (self.depth, self.last) = (self.depth.saturating_sub(1), byte),
+                _ => self.last = byte,
             }
             self.at += 1;
         }
         self.open
     }
+
+    fn field(&mut self, offset: usize) -> Option<usize> {
+        let starts = !self.hold(offset) && matches!(self.last, b'[' | b',');
+        starts.then_some(self.depth)
+    }
 }
 
 fn record(value: &str) -> &str {
-    if !value.starts_with('[') {
-        return value;
-    }
     let mut strings = Strings::new(value);
-    let mut depth = 0_usize;
-    for (at, byte) in value.bytes().enumerate() {
-        if strings.hold(at) {
-            continue;
-        }
-        match byte {
-            b'[' => depth = depth.saturating_add(1),
-            b']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return &value[..=at];
-                }
-            }
-            _ => {}
-        }
+    let closes = |at: &usize| {
+        strings.hold(at + 1);
+        strings.depth == 0
+    };
+    match (0..value.len()).find(closes) {
+        Some(end) if value.starts_with('[') => &value[..=end],
+        _ => "",
     }
-    value
 }
 
-fn peers<'e>(events: &[&'e str], marks: &[&str]) -> BTreeSet<&'e str> {
-    let stands = |event: &str, mark: &str| {
+fn peers<'e>(events: &[&'e str], own: &[&str], framed: &[&str]) -> BTreeSet<&'e str> {
+    let stands = |event: &str, mark: &str, nested: bool| {
         let mut strings = Strings::new(event);
-        event.match_indices(mark).any(|(at, _)| !strings.hold(at))
+        event.match_indices(mark).any(|(at, found)| {
+            let behind = event[at + found.len()..].chars().next();
+            let depth = strings
+                .field(at)
+                .filter(|_| !behind.is_some_and(python::is_word));
+            depth.is_some_and(|depth| depth == 1 || (nested && depth > 1))
+        })
     };
-    let marked = |event: &&&str| marks.iter().all(|mark| stands(event, mark));
+    let marked = |event: &&&str| {
+        let own = own.iter().all(|mark| stands(event, mark, false));
+        own && framed.iter().all(|mark| stands(event, mark, true))
+    };
     let peer = |event: &&'e str| {
         let mut strings = Strings::new(event);
         let mut named = PEER.captures_iter(event);
-        named.find(|peer| !strings.hold(peer.get_match().start()))
+        named.find(|peer| strings.field(peer.get_match().start()) == Some(1))
     };
     let events = events.iter().filter(marked);
     events.filter_map(peer).map(first).collect()
@@ -549,10 +560,11 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
     let start = number(to)?;
     let cycle = events(states, start.clone(), |at| at <= end)?;
     let mut reached = events(states, Integer::from(1u64), |at| at < &start)?;
-    let mismatch = peers(&cycle, &MISMATCH);
-    let repeat = peers(&cycle, &[r#"act |-> "retry""#, r#"verdict |-> "confirm""#]);
+    let mismatch = peers(&cycle, &MISMATCH, &[CONFIRM]);
+    let retried = [r#"act |-> "retry""#, r#"verdict |-> "confirm""#];
+    let repeat = peers(&cycle, &retried, &[]);
     reached.extend(&cycle);
-    let displaced = peers(&reached, &["pendingDisplaced |-> TRUE"]);
+    let displaced = peers(&reached, &["pendingDisplaced |-> TRUE"], &[]);
     let shown = |peer: &&str| repeat.contains(peer) && displaced.contains(peer);
     if !mismatch.iter().any(shown) {
         let [displaced, repeat, mismatch] = [displaced, repeat, mismatch].map(|set| listed(&set));
