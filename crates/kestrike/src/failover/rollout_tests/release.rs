@@ -967,8 +967,9 @@ fn second_host_onto_third(world: &mut World, action: &Action) {
     }
 }
 
-#[test]
-fn a_resume_while_the_offending_report_is_stale_clears_a_digest_halt_and_the_wave_admits_again() {
+/// Halts a wave on the build its third restart returns on, turns that host's report stale and resumes. The wave
+/// starts under the list `first` and meets the halt `reason`.
+fn resume_on_a_stale_report(first: Vec<([u8; 32], FormatSet)>, reason: Reason) {
     let current = FormatSet::current();
     let whole = vec![(OLD, current), (NEW, current), (THIRD, current)];
     let mut world = World::new();
@@ -982,12 +983,12 @@ fn a_resume_while_the_offending_report_is_stale_clears_a_digest_halt_and_the_wav
     let shown = run(
         &mut gate,
         &mut world,
-        vec![start(A, release(1, NEW))],
+        vec![start(A, listed(1, NEW, first))],
         4,
         second_host_onto_third,
     );
     assert_eq!(shown.restarts(), [(1, 1), (1, 5), (2, 2)]);
-    assert_eq!(shown.last(), (State::Halted, Some(Reason::Digest)));
+    assert_eq!(shown.last(), (State::Halted, Some(reason)));
 
     world.hosts.get_mut(&host(2)).unwrap().fresh = false;
     let rows = [
@@ -1010,12 +1011,28 @@ fn a_resume_while_the_offending_report_is_stale_clears_a_digest_halt_and_the_wav
         assert_eq!(
             resumed.restarts(),
             [(5, 6)],
-            "{row}: a host restarts beside the build the list lacks"
+            "{row}: a host restarts beside the build the release refuses"
         );
         world.hosts.get_mut(&host(2)).unwrap().fresh = true;
         let fresh = run(&mut gate, &mut world, vec![], 1, World::complete);
-        assert_eq!(fresh.last(), (State::Halted, Some(Reason::Digest)), "{row}");
+        assert_eq!(fresh.last(), (State::Halted, Some(reason)), "{row}");
     }
+}
+
+#[test]
+fn a_resume_while_the_offending_report_is_stale_clears_a_digest_halt_and_the_wave_admits_again() {
+    let current = FormatSet::current();
+    resume_on_a_stale_report(vec![(OLD, current), (NEW, current)], Reason::Digest);
+}
+
+#[test]
+fn a_resume_while_the_offending_report_is_stale_clears_an_incompatible_halt_and_the_wave_admits_again()
+ {
+    let current = FormatSet::current();
+    let frame = current.versions(Family::Frame).writes.1;
+    let apart = set_with(Family::Frame, Versions::one(frame + 1));
+    let first = vec![(OLD, current), (NEW, current), (THIRD, apart)];
+    resume_on_a_stale_report(first, Reason::Incompatible);
 }
 
 #[test]
