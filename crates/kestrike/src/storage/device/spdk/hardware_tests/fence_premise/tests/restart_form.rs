@@ -383,8 +383,8 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
 }
 
 /// A trial of the restart's form that would read `counted` over a table that read a loss reads `failure`.
-/// Each history runs a ready writer over the scripted driver through the earlier incarnation's end, with two
-/// writes outstanding unless it says otherwise, and each stop is proven.
+/// Each history runs a writer over the scripted driver through the earlier incarnation's end, ready in a
+/// round ahead of the stop and with two writes outstanding unless it says otherwise, and each stop is proven.
 ///
 /// In the first two the stop's first poll runs one write's callback, under generic status 0x05, an abort for
 /// a power loss notification, or under 0x08, a submission queue's deletion, and answers an error: the driver
@@ -403,18 +403,34 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
 /// reads `counted`. A stop that did not read its table would count the first three, and one that gave every
 /// table that read a loss the fault would fail the fourth. The abort request of the third history, which a
 /// round ahead of the stop delivered, is in no veto.
+///
+/// The seventh and the eighth stand on the second history's stop: its first poll runs one write's callback
+/// under 0x08 and answers an error, so the table read the loss, the meeting holds two writes with no end and
+/// the veto is empty. In the seventh no round ran ahead of the stop, so the writer was not ready in an
+/// earlier round and the trial's first two writes are the ones outstanding: the meeting reads `apart` by
+/// itself, and the trial takes no fault from the loss and reads `apart`. In the eighth the trial enters the
+/// end with a fault of its writing, a deadline its writer passed: it reads `failure`, and its fault is that
+/// earlier one and not the loss. An end that read the veto alone, and not the writer's reading of the
+/// trial as apart, would give the seventh the loss as its fault, and one that set the loss over a fault the
+/// trial held would name the loss in the eighth.
 #[test]
 fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure() {
     let lost = "the earlier incarnation's table read a loss of its device behind its proven stop";
-    // A history's name; the status that a round ahead of the stop delivers for one write; and the status of
-    // the one callback the stop's first poll runs, with whether that poll then answers an error.
+    // The fault of a writing that passed its deadline.
+    let passed = "the writer passed its deadline";
+    // A history's name; whether a round ahead of the stop left the writer ready, and whether the trial holds
+    // that fault of its writing as it enters the end; the status that a round ahead of the stop delivers for
+    // one write; and the status of the one callback the stop's first poll runs, with whether that poll then
+    // answers an error.
     let histories = [
-        ("failed-0x05", None, Some((0x05, true))),
-        ("failed-0x08", None, Some((0x08, true))),
-        ("earlier-0x07", Some(0x07), None),
-        ("delivered-0x08", None, Some((0x08, false))),
-        ("delivered-0x05", None, Some((0x05, false))),
-        ("quiet", None, None),
+        ("failed-0x05", (true, false), None, Some((0x05, true))),
+        ("failed-0x08", (true, false), None, Some((0x08, true))),
+        ("earlier-0x07", (true, false), Some(0x07), None),
+        ("delivered-0x08", (true, false), None, Some((0x08, false))),
+        ("delivered-0x05", (true, false), None, Some((0x05, false))),
+        ("quiet", (true, false), None, None),
+        ("unready-0x08", (false, false), None, Some((0x08, true))),
+        ("faulted-0x08", (true, true), None, Some((0x08, true))),
     ];
     // What each history's line holds: its word, its fault, whether its side ended at status 0, and its
     // meeting's count in flight with its endings under `event`, `none` and `other` and the trial's veto.
@@ -425,9 +441,11 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
         ["delivered-0x08", "apart", null, true, [1, [0, 1, 0], [2]]],
         ["delivered-0x05", "apart", null, true, [1, [0, 1, 0], [2]]],
         ["quiet", "counted", null, true, [2, [0, 2, 0], []]],
+        ["unready-0x08", "apart", null, true, [2, [0, 2, 0], []]],
+        ["faulted-0x08", "failure", passed, false, [2, [0, 2, 0], []]],
     ]);
     let mut read = Vec::new();
-    for (history, ahead, first) in histories {
+    for (history, (ready, faulted), ahead, first) in histories {
         let (env, arena) = (
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),
@@ -441,13 +459,15 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
         let mut trial = Trial::new(0, side.inputs.region_of(0));
         let mut writer = side.writer(0, 2);
         writer.start(&mut table, &arena, &rig.pace);
-        let rounded = writer.round(&mut table, &arena, &rig.pace);
-        assert_eq!(
-            rounded,
-            Ok(2),
-            "{history}: the first round ends both writes"
-        );
-        assert_eq!(writer.tokens().len(), 2, "{history}: two more are set up");
+        if ready {
+            let rounded = writer.round(&mut table, &arena, &rig.pace);
+            assert_eq!(
+                rounded,
+                Ok(2),
+                "{history}: the first round ends both writes"
+            );
+            assert_eq!(writer.tokens().len(), 2, "{history}: two more are set up");
+        }
         if let Some(code) = ahead {
             SCRIPT.with_borrow_mut(|script| {
                 script.finished.push_back(1);
@@ -470,6 +490,8 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
             None if ahead.is_some() => {}
             None => script.poll.push_back((0, false)),
         });
+        // A fault of the writing stands on the trial as it enters the end.
+        trial.fault = faulted.then(|| passed.to_owned());
         let stop = ended(&mut side, (registration, table), &arena, &mut trial, writer);
         assert_eq!(stop, None, "{history}: the stop and the detach are clean");
         side.record.trial(&trial);
