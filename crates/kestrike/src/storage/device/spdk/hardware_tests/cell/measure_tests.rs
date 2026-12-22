@@ -948,19 +948,17 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         "\n        targets_sha256: targets.as_ref().map(|targets| targets.sha256().to_owned()),\n";
     assert_eq!(command.matches(keyed).count(), 1);
     assert_eq!(command.matches("targets_sha256").count(), 1);
-    let words = logged(&scratch.path().join("words"));
-    let handed = format!(
-        "measure-judge samples --workload {} --samples {}",
-        inputs.workload.display(),
-        samples.display()
-    );
-    assert_eq!(words, format!("{handed}\n"));
-    let unflagged_calls = |log: &Path| {
-        let calls = invocations(log);
-        let flags = calls.iter().flatten().filter(|word| *word == "--gets");
-        assert_eq!(flags.count(), 0, "{calls:?}");
-    };
-    unflagged_calls(&scratch.path().join("words"));
+    let calls = invocations(&scratch.path().join("words"));
+    let handed = [
+        "measure-judge",
+        "samples",
+        "--workload",
+        inputs.workload.to_str().unwrap(),
+        "--samples",
+        samples.to_str().unwrap(),
+    ]
+    .map(str::to_owned);
+    assert_eq!(calls, [handed.to_vec()]);
     assert_eq!(state::read(scratch.path(), "cell-measures").unwrap(), None);
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end, true, &mut printed), 0);
@@ -988,10 +986,11 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let end = ended((&candidate, "made"), Ok(&ran), released(), judge, run);
     assert_eq!((end.exit, end.measures.len()), (0, 0));
     assert_eq!(end.record["verdict"], "none");
-    let words = logged(&scratch.path().join("words"));
-    let targets = format!("--targets {}/targets.json", scratch.path().display());
-    assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
-    unflagged_calls(&scratch.path().join("words"));
+    let calls = invocations(&scratch.path().join("words"));
+    let targets = scratch.path().join("targets.json");
+    let targets = ["--targets", targets.to_str().unwrap()].map(str::to_owned);
+    let judged_under_targets = [handed.as_slice(), targets.as_slice()].concat();
+    assert_eq!(calls, [handed.to_vec(), judged_under_targets]);
 }
 
 /// `ended` checks `generator` after five uncut phases and before judging, including for shed runs. A generator object of exactly the probe's six members, each a `u64`, passes even with `share_ppm` 0, with `hit_bytes` and `compared_bytes` 0, or with `hit_bytes` above `i64::MAX`. When the judge returns a `MEASURE` line, `ended` returns the line in `measures`, leaves `cut` null and returns exit 0. For any other JSON value, `ended` sets `cut` to `generator`, skips the judge and returns exit 1 with zero measures. The record retains `release`, `teardown`, `limit` and `unstopped` alongside the generator cut, and with a generator of that form those fields leave `cut` null. An earlier cut, drained hit or run refusal takes precedence; an open phase with no prior cut leaves `cut` null. In these four cases, changing `generator` changes only that field. Each record that skips the judge holds the samples digest it is given.
@@ -1744,13 +1743,25 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
 
     let samples = scratch.path().join("samples");
     let line = "MEASURE {\"target\": \"made.origin-load\", \"value\": 1, \"low\": 1, \"high\": 1}";
-    for body in [
-        format!("echo '{line}'; exit 1"),
-        format!("echo '{line}'; echo other"),
-        format!("echo '{line}'; echo 'MEASURE {{'"),
-        format!("echo '{line} x'"),
-        format!("echo '{line}'; echo '{line}'"),
-        format!("echo '{line}'; head -c 65536 /dev/zero"),
+    let counts = |phase| {
+        format!("GETS {{\"phase\": \"{phase}\", \"gets\": 0, \"refused\": 0, \"error\": 0}}")
+    };
+    let gets = super::phases::PHASES.map(counts);
+    assert_eq!(gets[0], GETS_OF_LOAD);
+    let behind = gets.map(|gets| format!("; echo '{gets}'")).concat();
+    let refused = format!("measure-judge printed {GETS_OF_LOAD:?}");
+    for (body, reason) in [
+        (format!("echo '{line}'; exit 1"), None),
+        (format!("echo '{line}'; echo other"), None),
+        (format!("echo '{line}'; echo 'MEASURE {{'"), None),
+        (format!("echo '{line} x'"), None),
+        (format!("echo '{line}'; echo '{line}'"), None),
+        (format!("echo '{line}'; head -c 65536 /dev/zero"), None),
+        (format!("echo '{line}'{behind}"), Some(&refused)),
+        (
+            format!("echo '{GETS_OF_LOAD}'; echo '{line}'"),
+            Some(&refused),
+        ),
     ] {
         stand_in(&inputs, &body);
         let judge = || {
@@ -1768,38 +1779,11 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
             (&end.record["exit"], &end.record["measures"]),
             (&1.into(), &0.into())
         );
-        assert!(end.record["judge"].is_string());
+        match reason {
+            Some(reason) => assert_eq!(end.record["judge"], reason.as_str(), "{body}"),
+            None => assert!(end.record["judge"].is_string()),
+        }
     }
-    let counts = |phase| {
-        format!("GETS {{\"phase\": \"{phase}\", \"gets\": 0, \"refused\": 0, \"error\": 0}}")
-    };
-    let gets = super::phases::PHASES.map(counts);
-    assert_eq!(gets[0], GETS_OF_LOAD);
-    let behind = gets.map(|gets| format!("; echo '{gets}'")).concat();
-    let bodies = [
-        format!("echo '{line}'{behind}"),
-        format!("echo '{GETS_OF_LOAD}'; echo '{line}'"),
-    ];
-    let ends = bodies.map(|body| {
-        stand_in(&inputs, &body);
-        let judge = || {
-            judged(
-                (&inputs, &sh()),
-                "made",
-                &samples,
-                (&mut clock_us, deadline(&inputs)),
-            )
-            .map_err(unjudged)
-        };
-        let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
-        (end.exit, end.measures.len(), end.record["judge"].clone())
-    });
-    let refused = serde_json::Value::from(format!("measure-judge printed {GETS_OF_LOAD:?}"));
-    assert_eq!(
-        ends,
-        [(1, 0, refused.clone()), (1, 0, refused)],
-        "the GETS line of each phase behind a MEASURE line, and one GETS line ahead of it"
-    );
 
     let judged_by = |body: &str| {
         stand_in(&inputs, body);
