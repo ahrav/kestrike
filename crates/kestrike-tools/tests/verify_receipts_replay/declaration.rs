@@ -319,7 +319,8 @@ fn unreadable((code, crashes): &(u8, Vec<String>)) -> bool {
     *code == 2 && matches!(crashes.as_slice(), [crash] if crash.starts_with(UNREADABLE))
 }
 
-/// The admission reads the declaration through no link: a link at the file or at its
+/// The admission reads the declaration through no link below the checkout's top: a link at
+/// the file or at its
 /// directory is the crash of an unreadable declaration, whether the link leads to a readable
 /// declaration outside the checkout, to no entry or to itself, under both answers of the
 /// upload, and over a catalog that holds a Quint record as over one that holds none. These

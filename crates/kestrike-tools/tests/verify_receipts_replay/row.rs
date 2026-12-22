@@ -1596,7 +1596,8 @@ pub(super) fn ran(case: &Case) -> Ran {
     let receipt = within("receipt.json");
     if case.standin == "linked-pins" {
         // The admission ahead of a credit reads the Quint declaration through no link: over a
-        // commit that holds a link there, `credit` ends in the crash that names the link and
+        // commit that holds a link there and this fixture's catalog, whose Quint record is
+        // well-formed, `credit` ends in the crash that names the link and
         // leaves no entry at the receipt's name, so the evidence directory holds no receipt.
         let said = String::from_utf8_lossy(&credited.stdout);
         let link = "'verification/quint/expected.json' is a symbolic link";

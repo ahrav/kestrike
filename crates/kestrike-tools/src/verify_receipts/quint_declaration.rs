@@ -109,7 +109,7 @@ impl<'a> QuintDeclaration<'a> {
             let file = opened.map_err(|failed| unwalked(&path, failed))?;
             let found = file
                 .metadata()
-                .map_err(|error| stands(unopened(&path, &error)))?;
+                .map_err(|error| unwalked(&path, Unopened::Status(error)))?;
             if !found.is_file() {
                 return Err(stands(unreadable(&path, "it is no regular file")));
             }

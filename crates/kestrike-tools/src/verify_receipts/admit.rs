@@ -379,9 +379,9 @@ fn withheld<'a>(
 }
 
 /// `quint_withheld` is the ids of the Quint records of `catalog` that an external gate
-/// withholds: the ids under which [`quint_blocks`] holds a mapping, from the same read of the
-/// declaration at its path under `top`, for a caller that asks only whether a gate withholds
-/// an id.
+/// withholds: the ids under which [`quint_blocks`] holds a mapping over the same file, from a
+/// read of its own of the declaration at its path under `top`, made as [`quint_blocks`] makes
+/// its read, for a caller that asks only whether a gate withholds an id.
 ///
 /// # Errors
 ///

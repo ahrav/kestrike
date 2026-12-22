@@ -68,9 +68,9 @@ fn an_entry_that_is_no_regular_file_is_unreadable_and_not_absent() {
             .expect("the read returns within 30 seconds");
         assert_eq!(ended, crash, "{kind:?}");
     }
-    let folder = Scratch::new("verify-receipts-quint-declaration");
-    fs::create_dir_all(folder.0.join(QUINT_DECLARATION)).expect("a directory at the path");
-    assert_eq!(read(&folder.0), crash);
+    let held = Scratch::new("verify-receipts-quint-declaration");
+    fs::create_dir_all(held.0.join(QUINT_DECLARATION)).expect("a directory at the path");
+    assert_eq!(read(&held.0), crash);
 }
 
 /// `read` is what a new [`QuintDeclaration`] of the checkout at `top` says: whether a
