@@ -2412,9 +2412,30 @@ fn a_depth_line_with_other_white_space_among_its_words_is_a_damaged_depth_line()
 #[test]
 fn a_stuttering_marker_s_line_ends_at_its_own_break() {
     let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let held = "stray: the trace's stuttering marker of state 3 holds text below it";
     for ahead in breaks() {
         let states = format!("{FIRST}{second}State 3: Stuttering{ahead}foo\n{COUNTS}");
-        assert_eq!(traced(&stray(false), &states), length(2), "{ahead:?}");
+        assert_eq!(
+            traced(&stray(false), &states),
+            Err(Refused::Mismatch(held.into())),
+            "{ahead:?}"
+        );
+        let ended = format!("{FIRST}{second}State 3: Stuttering{ahead}{COUNTS}");
+        assert_eq!(traced(&stray(false), &ended), length(2), "{ahead:?}");
+    }
+    let finished = "Finished checking temporal properties in 00s at 2026-01-01 00:00:00\n";
+    for format in ["", "\u{200b}"] {
+        let marker = format!("{FIRST}{second}State 3: Stuttering{format}\n");
+        for below in ["", "\n", " \u{200b}\n\n", finished] {
+            let states = format!("{marker}{below}{COUNTS}");
+            assert_eq!(traced(&stray_of(false, 2), &states), length(2), "{below:?}");
+        }
+        let hidden = format!("{marker}/\\ x = 2\n{COUNTS}");
+        assert_eq!(
+            traced(&stray_of(false, 2), &hidden),
+            Err(Refused::Mismatch(held.into())),
+            "{format:?}"
+        );
     }
 }
 
@@ -2770,10 +2791,51 @@ fn a_line_of_the_run_s_end_between_two_states_of_a_trace_is_refused() {
         "Progress(3) at 2026-01-01 00:00:00: 9 states generated, 9 distinct states found, 0 states left on queue.",
         "Error: The behavior up to this point is:",
         "Finished checking temporal properties in 00s at 2026-01-01 00:00:00",
+        "The coverage statistics at 2026-01-01 00:00:00",
+        "<step line 4, col 3 to line 6, col 9 of module session>: 1:2",
+        "End of statistics.",
     ] {
         let states = format!("{FIRST}{second}{kept}\n{third}{COUNTS}");
         assert_eq!(traced(&stray(false), &states), length(3), "{kept}");
+        let behind = format!("{FIRST}{kept}\n{counts}\n{second}{COUNTS}");
+        assert_eq!(
+            traced(&stray(false), &behind),
+            between(counts, 1, 2),
+            "{kept}"
+        );
     }
+    for indented in [format!("  {counts}"), format!("\t{depth}")] {
+        for invariant in [true, false] {
+            let case = stray(invariant);
+            let first = format!("{FIRST}{indented}\n{second}{COUNTS}");
+            assert_eq!(
+                traced(&case, &first),
+                between(&indented, 1, 2),
+                "{indented}"
+            );
+            let last = format!("{FIRST}{second}{indented}\n{third}{COUNTS}");
+            assert_eq!(traced(&case, &last), between(&indented, 2, 3), "{indented}");
+            let below = format!("{FIRST}{second}{indented}\n{COUNTS}");
+            assert_eq!(traced(&case, &below), length(2), "{indented}");
+        }
+        let heading = "Error: The behavior up to this point is:";
+        let unread = format!("{FIRST}{heading}\n{indented}\n{second}{COUNTS}");
+        assert_eq!(traced(&stray(true), &unread), between(&indented, 1, 2));
+        let marker = format!("{FIRST}{second}{indented}\nState 3: Stuttering\n{COUNTS}");
+        assert_eq!(traced(&stray(false), &marker), between(&indented, 2, 3));
+    }
+    let nines = "9".repeat(5000);
+    let long = format!("9{} and 4800 more digits", "9".repeat(199));
+    let cut = |above: &str, below: &str| {
+        Err(Refused::Mismatch(format!(
+            "stray: the violation's trace holds the line {} between its states {above} and {below}",
+            shown(counts)
+        )))
+    };
+    let above = format!("State {nines}: <step>\n/\\ x = 0\n\n{counts}\n{second}{COUNTS}");
+    assert_eq!(traced(&stray(false), &above), cut(&long, "2"));
+    let below = format!("{FIRST}{counts}\nState {nines}: <step>\n/\\ x = 1\n\n{COUNTS}");
+    assert_eq!(traced(&stray(false), &below), cut("1", &long));
 }
 
 #[test]

@@ -122,6 +122,7 @@ const EDGE_OPENS: &str = r"Back\s+to\s+state(?:\p{N}|[^\w]|\z)";
 const SUMMARY_OPENS: &str = r"(?:[^\s]+\s+)?states\s+generated";
 const DEPTH_OPENS: &str = r"The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search(?:[^\w]|\z)";
 const LABEL_OPENS: &str = r"State ([^\s:]+): ";
+const RUN_END_OPENS: &str = r"Finished in |\[(?:ok|violation)\]|Trace exploration spec path:";
 
 macro_rules! patterns {
     ($($name:ident = $text:expr;)*) => {
@@ -148,8 +149,8 @@ patterns! {
     SUMMARY = &format!(r"\A\s*{SUMMARY_OPENS}");
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
     SEARCHED = &format!(r"\A\s*{DEPTH_OPENS}");
-    TRAILER = &format!(r"\A(?:{EDGE_OPENS}|Error:|Finished (?:in|checking) |\[(?:ok|violation)\]|Progress\(|Trace exploration spec path:|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|{DEPTH_OPENS}|{SUMMARY_OPENS}|{LABEL_OPENS})");
-    ENDED = &format!(r"\A(?:Finished in |\[(?:ok|violation)\]|Trace exploration spec path:|{DEPTH_OPENS}|{SUMMARY_OPENS})");
+    TRAILER = &format!(r"\A(?:{EDGE_OPENS}|Error:|Finished checking |Progress\(|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|{RUN_END_OPENS}|{DEPTH_OPENS}|{SUMMARY_OPENS}|{LABEL_OPENS})");
+    ENDED = &format!(r"\A(?:{RUN_END_OPENS}|{DEPTH_OPENS}|{SUMMARY_OPENS})");
     LABEL = &format!(r"\A{LABEL_OPENS}");
     HEADING = r"\A\s*State\s+(?:[^\s:]+\s*:.?|:(?:\s|\z)|\d+(?:[^:]|\z))";
 }
@@ -207,13 +208,25 @@ fn first<'h>(found: regex::Captures<'h>) -> &'h str {
     found.get(1).map_or("", |group| group.as_str())
 }
 
+fn cut(text: &str) -> (&str, usize) {
+    let end = text.char_indices().nth(QUOTED);
+    let (shown, rest) = text.split_at(end.map_or(text.len(), |(at, _)| at));
+    (shown, rest.chars().count())
+}
+
 fn quoted(line: &str) -> String {
-    let cut = line.char_indices().nth(QUOTED);
-    let (shown, rest) = line.split_at(cut.map_or(line.len(), |(at, _)| at));
+    let (shown, more) = cut(line);
     let shown = python::repr(&Value::String(shown.into()));
-    match rest.chars().count() {
+    match more {
         0 => shown,
         more => format!("{shown} and {more} more characters"),
+    }
+}
+
+fn numbered(digits: &str) -> String {
+    match cut(digits) {
+        (shown, 0) => shown.to_owned(),
+        (shown, more) => format!("{shown} and {more} more digits"),
     }
 }
 
@@ -283,6 +296,9 @@ fn blocks<'l>(
             if wanted != Some(number(&header[1])?) {
                 refuse! { Mismatch, name, "the trace's stuttering marker is numbered {}, not one past the state before it", &header[1] }
             }
+            if !bare(below).is_empty() {
+                refuse! { Mismatch, name, "the trace's stuttering marker of state {} holds text below it", numbered(&header[1]) }
+            }
             ending = Ending::Stuttering;
             break;
         }
@@ -295,10 +311,15 @@ fn blocks<'l>(
         if bare(held).is_empty() {
             refuse! { Mismatch, name, "the trace's state {} holds no state under its header", &header[1] }
         }
-        let unread = &lines[end..limit];
-        let ended = unread.iter().find(|line| ENDED.is_match(line.text));
-        if let (Some(ended), Some((_, next))) = (ended, next) {
-            refuse! { Mismatch, name, "the violation's trace holds the line {} between its states {} and {}", quoted(ended.text), &header[1], &next[1] }
+        if let Some((_, next)) = next {
+            let ended = |line: &&Line<'l>| {
+                let openers = [&ENDED, &SUMMARY, &SEARCHED];
+                openers.iter().any(|opener| opener.is_match(line.text))
+            };
+            if let Some(ended) = lines[line + 1..limit].iter().find(ended) {
+                let (above, below) = (numbered(&header[1]), numbered(&next[1]));
+                refuse! { Mismatch, name, "the violation's trace holds the line {} between its states {above} and {below}", quoted(ended.text) }
+            }
         }
         let state = number(&header[1])?;
         states.insert(state.clone(), text);
