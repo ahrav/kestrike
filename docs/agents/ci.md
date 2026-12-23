@@ -1535,12 +1535,18 @@ when the step's test selection or the nightly pin changes.
   the cold fallback's cases, which those runs do not hold: 22 suffix cases,
   13 preserve cases and 2 join cases, which bring those families to 120, 95
   and 26 cases and have no measurement here, and the watermark family at its
-  133 cases, which took 1,279 case-seconds at four workers six cases at a
+  133 recorded cases, which took 1,279 case-seconds at four workers six cases at a
   time on a 32-vCPU Graviton4 (Neoverse V2) host of its own under Quint
   0.33.0 and Apalache 0.62.1 with the 32-vCPU host's aarch64 builds of
   Node.js v24.22.3 and Temurin 21.0.12.1, `watermark-safety` 57 seconds
   there for 3,659,341 distinct states, where the entries behind this one
-  name the 16-vCPU host again as that host,
+  name the 16-vCPU host again as that host, and the 17 watermark cases of
+  `added_cases.json`, which that run does not hold and which took 97
+  case-seconds, 5 to 9 each, in one run of the family's 150 cases at eight
+  workers one case at a time on such a 32-vCPU host under those builds,
+  beside other work on the host, a run whose 1,075 case-seconds are the 97
+  and the 978 that the 133 recorded cases took in it, each a sum of
+  case-seconds on a development host and no shard's elapsed time,
   the 225 standbys
   cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
@@ -1613,8 +1619,9 @@ when the step's test selection or the nightly pin changes.
   Node.js 26: the `watermark-run-timeout-after-other` run, its reachability
   case, `watermark-uncommitted-timeout-is-unwitnessed` and
   `custody-mutant-FailedRestartReturnsEvery-charged`. The watermark
-  family's measurement above covers all 133 of its cases, those among the
-  407 and among the four included, so its seconds overlap both figures.
+  family's measurements above cover all 133 of its recorded cases, those among the
+  407 and among the four included, so the 1,279 and the 978 are two
+  measurements of the same cases and overlap both figures.
 - The architecture lanes `isa-x86-64` and `isa-aarch64` require native hosts
   labelled `kestrike-isa-x86-64` and `kestrike-isa-aarch64`. Each lane's
   inventory entry declares its `arch` and the `/proc/cpuinfo` features its
@@ -2257,7 +2264,14 @@ no row names and no `unmapped` entry explains, and a failure class whose every
 row excludes every kind. It prints every unlifted gate, the open items of each
 gate whose lift it contradicts, the failure-class map, the `unmapped` reasons,
 each row's open and excluded kinds (with the acceptance record's unrun kinds
-for a row delegated to it) and the line `NOT READY`.
+for a row delegated to it) and the verdict, as one JSON document on standard
+output whose `verdict` member reads `NOT READY`. It refuses a runbook whose
+page holds, in a `Status` row of its header table, a cell that is whole one
+of the plain words `DRAFT`, `VERIFIED` and `VERIFIED WITH LIMITATIONS` and is
+not the status its index entry stores. It compares no other cell: a word
+inside backticks or emphasis, another letter case, a page with another opening
+and a table with no `Status` row pass this rule, and a pass of it shows no
+rehearsal.
 A gate without open items stays open while it reads `lifted: false`; its lift
 is a reviewed diff of the record. CI runs `bash scripts/tool.sh readiness check`,
 and `cargo test -p kestrike-tools` runs the readiness cases of the tools crate. `check` runs the
@@ -2500,7 +2514,8 @@ keeps other writers off that path for the run. `judge` grades every item
 VERIFIED, FAILED, STALE, MISSING, UNVERIFIED or NOT APPLICABLE and writes a
 receipt with each
 grade, the unresolved items per domain, each class's cells by evidence kind,
-the open gates, the exception register, `recommended_verdict` and `ready`. On
+each open gate with its owner, its lifting condition and its reasons, the
+exception register, `recommended_verdict` and `ready`. On
 the committed record with no evidence every applicable item reads MISSING and
 the verdict NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
