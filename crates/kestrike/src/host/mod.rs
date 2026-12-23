@@ -170,6 +170,8 @@ mod recover_reach_tests;
 #[cfg(test)]
 mod recover_tests;
 #[cfg(test)]
+mod refused_restart_key_tests;
+#[cfg(test)]
 mod standby_tests;
 #[cfg(test)]
 mod starting_replay_tests;
