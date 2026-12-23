@@ -29,7 +29,8 @@
    "k": "the rows of an absent campaign or receipt hold the script's output, which writes [Errno 2], the system's text and the path behind is unreadable; beside them the entry writes the system's text alone",
    "l": "the rows of a campaign that is no JSON hold the script's output, whose reason behind is not JSON is the interpreter's decoder's; beside them the entry writes the Rust reader's reason",
    "m": "the row of a campaign nested past the interpreter's recursion limit holds the script's output, which refuses the campaign at its parse; beside it the entry reads the campaign, within json::MAX_DEPTH levels, and reports it",
-   "n": "the rows that write an output hold the script's output, which prints nothing beside the file it wrote; beside them the entry prints on standard output one line that names the file and the receipt's verdict"
+   "n": "the rows that write an output hold the script's output, which prints nothing beside the file it wrote; beside them the entry prints on standard output one line that names the file and the receipt's verdict",
+   "o": "the row ticket over a receipt one byte longer holds the script's output, whose sentence names this script as the receipt's judge; beside it the entry names this tool and the command that writes the bytes it derives"
   }
  },
  "edits": [
@@ -1624,6 +1625,7 @@
    "appended": {
     "receipt": "\n"
    },
+   "differs": "o",
    "exit": 2,
    "stdout": "",
    "stderr": "measurement-frame: refused: receipt {inputs}/receipt.json is not the bytes campaign {inputs}/campaign.json derives under this script, the hit gate, the committed records, the manifest and the evidence files\n"

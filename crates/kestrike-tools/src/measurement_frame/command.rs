@@ -375,9 +375,9 @@ fn noted(output: &OsStr, receipt: &Value) -> String {
 
 /// `ticketed` refuses a gate head that `COMMIT` does not match whole, then reads the receipt file,
 /// both ahead of the campaign file. It refuses receipt bytes that differ from the text of the
-/// receipt the campaign derives, and returns the ticket block of the derived receipt with exit 0 for
-/// a `PASS` verdict and 1 for another. The comparison and the block's digest read the one buffer of
-/// the receipt file's one read.
+/// receipt the campaign derives, with the command that writes that text, and returns the ticket
+/// block of the derived receipt with exit 0 for a `PASS` verdict and 1 for another. The comparison
+/// and the block's digest read the one buffer of the receipt file's one read.
 fn ticketed(
     values: &Values,
     sources: &mut Sources,
@@ -403,8 +403,8 @@ fn ticketed(
             path,
             " is not the bytes campaign ",
             campaign,
-            " derives under this script, the hit gate, the committed records, the manifest and the \
-             evidence files"
+            " derives under this tool, the hit gate, the committed records, the manifest and the \
+             evidence files; report with --output writes those bytes"
         )));
     }
     let block = ticket(&receipt, &Text::from(python::hexdigest(&bytes)), &head)?;

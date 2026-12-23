@@ -1976,7 +1976,7 @@ fn every_row_the_entry_takes_as_the_script_gives_it_is_replayed_byte_for_byte() 
         }
         count
     });
-    assert_eq!(count, 79);
+    assert_eq!(count, 78);
     assert_eq!(names(&scratch.0), Vec::<String>::new());
 }
 
@@ -2183,17 +2183,29 @@ fn ticket_refuses_the_receipt_the_script_wrote_for_the_same_campaign() {
     let receipt = input("receipt").replace("{judge_sha256}", &script);
     replaced(&inputs.0.0.join("receipt.json"), receipt.as_bytes());
     let found = ran(&recorded_args(row, &inputs.path(), ""), &mut sources);
-    let longer = expected(
-        self::row("ticket over a receipt one byte longer"),
-        &inputs.path(),
-        "",
-    );
-    assert_eq!(found, longer);
+    let longer = self::row("ticket over a receipt one byte longer");
+    let own = |inputs: &Inputs| {
+        let script = expected(longer, &inputs.path(), "");
+        let err = script.err.replace(
+            "derives under this script, the hit gate, the committed records, the manifest and the \
+             evidence files",
+            "derives under this tool, the hit gate, the committed records, the manifest and the \
+             evidence files; report with --output writes those bytes",
+        );
+        assert_ne!(err, script.err);
+        Ran { err, ..script }
+    };
+    assert_eq!(found, own(&inputs));
     assert!(
-        found.err.contains("is not the bytes campaign"),
+        found
+            .err
+            .ends_with("; report with --output writes those bytes\n"),
         "{}",
         found.err
     );
+    let inputs = Inputs::of(longer);
+    let found = ran(&recorded_args(longer, &inputs.path(), ""), &mut sources);
+    assert_eq!(found, own(&inputs));
 }
 
 #[test]

@@ -412,7 +412,8 @@
 //!
 //! `ticket` refuses a gate head that is no 40-hex commit, reads the receipt file once, reports the
 //! campaign again under the records and the manifest it reads, as `report` does, and refuses a
-//! receipt file whose bytes differ from the text of the receipt it derives. That text depends on
+//! receipt file whose bytes differ from the text of the receipt it derives, naming `report` with
+//! `--output` as the command that writes that text. That text depends on
 //! the frame judge's build-time digest, the hit gate judge's where the gate judges the campaign's
 //! `hit_gate` file, the manifest, the records with their policy and the evidence files the
 //! report reads.
