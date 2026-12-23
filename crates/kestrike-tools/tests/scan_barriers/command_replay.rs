@@ -95,6 +95,10 @@ fn launched(row: &Object, top_files: &Object) -> (std::process::Output, Object) 
     (output, after)
 }
 
+/// Each of the four commands holds one passing and one refusing case among the launcher's, told by
+/// the case's first word and its exit code. A fixture in which one command's refusing case is
+/// replaced by a copy of another command's keeps eight cases and four exits of zero, and holds no
+/// refusal of the first command through the launcher.
 #[test]
 fn each_launcher_case_gives_the_script_s_streams_exit_code_and_files_through_tool_sh() {
     let top_files = object(document().get("top"));
@@ -103,16 +107,23 @@ fn each_launcher_case_gives_the_script_s_streams_exit_code_and_files_through_too
         .map(|row| object(Some(row)))
         .filter(|row| string(row.get("source")) == "launcher")
         .collect();
+    let mut held: Vec<(String, bool)> = rows
+        .iter()
+        .map(|row| {
+            let command = words(row).swap_remove(0);
+            let passing = row.get("exit") == Some(&Value::Integer(Integer::from(0u64)));
+            (command, passing)
+        })
+        .collect();
+    held.sort();
+    let expected: Vec<(String, bool)> = ["identity", "limits", "scan", "select"]
+        .into_iter()
+        .flat_map(|command| [(command.to_owned(), false), (command.to_owned(), true)])
+        .collect();
     assert_eq!(
-        rows.len(),
-        8,
+        held, expected,
         "a passing and a refusing case for each of the four commands"
     );
-    let exits: Vec<bool> = rows
-        .iter()
-        .map(|row| row.get("exit") == Some(&Value::Integer(Integer::from(0u64))))
-        .collect();
-    assert_eq!(exits.iter().filter(|passing| **passing).count(), 4);
     let mut failed = Vec::new();
     for row in rows {
         let (output, after) = launched(row, top_files);
