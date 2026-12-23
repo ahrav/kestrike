@@ -92,23 +92,42 @@ extern "C" fn write_own() {
     let digits = &bytes[first..];
     // SAFETY: `place` is `arrange`'s NUL-terminated copy. `write` reads
     // `digits.len()` bytes of `digits`. `close` takes the descriptor `open`
-    // returned.
+    // returned. `sigemptyset` initializes `limit` before `sigaddset` uses it.
+    // `held` provides storage for the previous signal mask.
     unsafe {
-        let file = libc::open(place, libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW);
+        let mut limit = MaybeUninit::<libc::sigset_t>::zeroed();
+        let mut held = MaybeUninit::<libc::sigset_t>::zeroed();
+        if libc::sigemptyset(limit.as_mut_ptr()) != 0
+            || libc::sigaddset(limit.as_mut_ptr(), libc::SIGXFSZ) != 0
+            || libc::pthread_sigmask(libc::SIG_BLOCK, limit.as_ptr(), held.as_mut_ptr()) != 0
+        {
+            return;
+        }
+        let flags = libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        let file = libc::open(place, flags);
         if file >= 0 {
-            // A short `write` leaves the record incomplete because the line
-            // feed is its final byte.
-            let _ = libc::write(file, digits.as_ptr().cast(), digits.len());
+            let mut status = MaybeUninit::<libc::stat>::zeroed();
+            let regular = libc::fstat(file, status.as_mut_ptr()) == 0
+                && status.assume_init().st_mode & libc::S_IFMT == libc::S_IFREG;
+            if regular {
+                // A short `write` leaves the record incomplete because the line
+                // feed is its final byte.
+                let _ = libc::write(file, digits.as_ptr().cast(), digits.len());
+            }
             libc::close(file);
+        }
+        if libc::sigismember(held.as_ptr(), libc::SIGXFSZ) == 0 {
+            let none = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            libc::sigtimedwait(limit.as_ptr(), std::ptr::null_mut(), &raw const none);
+            libc::pthread_sigmask(libc::SIG_SETMASK, held.as_ptr(), std::ptr::null_mut());
         }
     }
 }
 
 extern "C" fn arrange() {
-    #[cfg(target_env = "gnu")]
-    unsafe {
-        libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM_THRESHOLD);
-    }
     // SAFETY: each name is a NUL-terminated literal. `.init_array` functions
     // run on the process's first thread, ahead of `main`.
     let (place, runner) = unsafe {
@@ -125,6 +144,10 @@ extern "C" fn arrange() {
     // SAFETY: `getppid` has no caller-side preconditions.
     if runner != Some(unsafe { libc::getppid() }) {
         return;
+    }
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM_THRESHOLD);
     }
     // SAFETY: `place` is non-null and NUL-terminated.
     let copy = unsafe { libc::strdup(place) };

@@ -2585,9 +2585,11 @@ writes its own peak there, as 1 to 19 decimal digits of KiB and a line feed, get
 `<basename>\t<exit N | signal N>\t<peak KiB>\t<own peak KiB>`. The test executables of the `kestrike`
 crate write it from an exit handler, as the `ru_maxrss` of `getrusage(RUSAGE_SELF)`, which counts no
 child, where the runner is their parent (`crates/kestrike/src/own_peak.rs`); a child that inherits the
-two variables has another parent and writes nothing. A BINARY that a signal ends, that ends without
-running its exit handlers or that carries no such handler leaves the file empty and gets a row of three
-fields. `run` reads the file through the descriptor it made it with and removes it; content of another
+two variables has another parent and writes nothing. The figure is the process's own statement of its
+high-water mark when the handler runs: memory it takes behind the handler shows in the first figure
+alone, and the runner holds no second reading of the process without its children. A BINARY that ends without running its exit
+handlers or that carries no such handler leaves the file empty and gets a row of three fields, and a
+BINARY that a signal ends gets a row of three fields whatever the file holds. `run` reads the file through the descriptor it made it with and removes it; content of another
 form gives a row of three fields behind one line on standard error, and so does a temporary directory
 that takes no file. It ends as BINARY
 ended, with its exit code or by its signal, so a BINARY that exits 127 makes the tool exit 127, which is

@@ -294,7 +294,10 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
     if refused {
         return Ok(1);
     }
-    let own = place.ok().and_then(|place| left(&place));
+    let own = place
+        .ok()
+        .and_then(|place| left(&place))
+        .filter(|_| ended.0 >= 0);
     // If opening the record fails, the runner skips the UTF-8 check of `name`, reports the
     // recording error, and preserves the child's exit status.
     let opened = open_record(record.as_deref().unwrap_or_default());

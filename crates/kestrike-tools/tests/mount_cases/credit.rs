@@ -135,7 +135,8 @@ impl Bench {
         let lane = checkout.join(LANE);
         let script = fs::read_to_string(&lane).expect("the stand-in lane script reads");
         assert_eq!(script.matches(ONE).count(), 1, "{script}");
-        fs::write(&lane, script.replacen(ONE, &format!("{declared}\n"), 1))
+        let declared = format!("{declared}\nCOMPILER_PEAK_MIB=128\n");
+        fs::write(&lane, script.replacen(ONE, &declared, 1))
             .expect("the stand-in lane script is written");
         let Value::Array(rows) = member(&self.recorded, "rows") else {
             panic!("the recorded rows are a list");
@@ -145,6 +146,11 @@ impl Bench {
             .find(|row| string(member(row, "name")) == ROW)
             .expect("the recorded rows hold the complete workspace lane");
         plant(&work, members(member(row, "work"), "work"));
+        let peak = work.join("e/peak-rss.txt");
+        let recorded = fs::read_to_string(&peak).expect("the recorded peak record reads");
+        assert_eq!(recorded, "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\n");
+        fs::write(&peak, "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\t32768\n")
+            .expect("the peak record takes its own figure");
         Copy {
             checkout,
             evidence: work.join("e"),

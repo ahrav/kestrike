@@ -55,7 +55,8 @@ fn matching<'a, R>(
     name: &OsStr,
     (row, shape): (impl Fn(&'a str) -> Option<R>, &str),
     binary: impl Fn(&R) -> &'a str,
-) -> Result<Vec<R>, (u8, Text)> {
+    mut matched: impl FnMut(R),
+) -> Result<(), (u8, Text)> {
     let pattern = pattern::compile(name).map_err(|reason| (2, Text::from(reason)))?;
     let rows = str::from_utf8(data)
         .map_err(|e| (1, text!(record, " is not UTF-8 text: ", e.to_string())))?;
@@ -70,17 +71,18 @@ fn matching<'a, R>(
         );
         return Err((1, refusal));
     }
-    let mut matched = Vec::new();
+    let mut any = false;
     for (index, line) in lines.enumerate() {
         let Some(row) = row(line) else {
             let refusal = text!(record, " line ", index + 1, shape, Text::from(line).repr());
             return Err((1, refusal));
         };
         if pattern.is_match(binary(&row)) {
-            matched.push(row);
+            any = true;
+            matched(row);
         }
     }
-    if matched.is_empty() {
+    if !any {
         let refusal = text!(
             "no peak resident memory recorded for a test process named ",
             name,
@@ -89,7 +91,7 @@ fn matching<'a, R>(
         );
         return Err((1, refusal));
     }
-    Ok(matched)
+    Ok(())
 }
 
 /// `record` supplies a basename for diagnostics. NAME admits literal characters and positive
@@ -107,14 +109,19 @@ pub fn verdict(
     bound: &Integer,
     what: Option<&OsStr>,
 ) -> (u8, Text) {
-    let matched = match matching(data, record, name, (fields, ONE_PEAK), |row| row.1) {
-        Ok(matched) => matched,
-        Err(refusal) => return refusal,
-    };
-    let (kib, binary, end) = matched
-        .into_iter()
-        .max()
-        .expect("a match stands in a nonempty list");
+    let mut largest = None;
+    let scanned = matching(
+        data,
+        record,
+        name,
+        (fields, ONE_PEAK),
+        |row| row.1,
+        |row| largest = largest.max(Some(row)),
+    );
+    if let Err(refusal) = scanned {
+        return refusal;
+    }
+    let (kib, binary, end) = largest.expect("a passed scan holds a match");
     let (above, peak) = resident(kib, bound);
     (
         u8::from(above),
@@ -141,20 +148,31 @@ pub fn own_verdict(
     bound: &Integer,
     tree_bound: &Integer,
 ) -> (u8, Text) {
-    let matched = match matching(data, record, name, (both, TWO_PEAKS), |row| row.2) {
-        Ok(matched) => matched,
-        Err(refusal) => return refusal,
-    };
-    let largest = matched
-        .iter()
-        .max()
-        .expect("a match stands in a nonempty list");
-    if let Some((tree, _, binary, end)) = matched.iter().filter(|row| row.1.is_none()).max() {
+    let (mut largest, mut missing, mut owned) = (None, None, None);
+    let scanned = matching(
+        data,
+        record,
+        name,
+        (both, TWO_PEAKS),
+        |row| row.2,
+        |row| {
+            largest = largest.max(Some(row));
+            match row.1 {
+                None => missing = missing.max(Some(row)),
+                Some(own) => owned = owned.max(Some((own, row.0, row.2, row.3))),
+            }
+        },
+    );
+    if let Err(refusal) = scanned {
+        return refusal;
+    }
+    let largest = largest.expect("a passed scan holds a match");
+    if let Some((tree, _, binary, end)) = missing {
         let refusal = text!(
             "the library's test process ",
-            *binary,
+            binary,
             " (",
-            *end,
+            end,
             ") left no peak of its own beside the ",
             Integer::from(tree.div_ceil(1024)),
             " MiB resident of its tree's largest process: a signal ended it, or it ended without \
@@ -162,13 +180,10 @@ pub fn own_verdict(
         );
         return (1, refusal);
     }
-    let (_, own, binary, end) = matched
-        .iter()
-        .max_by_key(|row| (row.1, row.0, row.2, row.3))
-        .expect("a match stands in a nonempty list");
-    let (over, own) = resident(own.expect("each match holds an own peak"), bound);
+    let (own, _, binary, end) = owned.expect("each match holds an own peak");
+    let (over, own) = resident(own, bound);
     let (tree_over, tree) = resident(largest.0, tree_bound);
-    let of = if (largest.2, largest.3) == (*binary, *end) {
+    let of = if (largest.2, largest.3) == (binary, end) {
         text!("its tree")
     } else {
         text!("the tree of ", largest.2, " (", largest.3, ")")
@@ -177,9 +192,9 @@ pub fn own_verdict(
         u8::from(over || tree_over),
         text!(
             "the library's test process ",
-            *binary,
+            binary,
             " (",
-            *end,
+            end,
             ") peaked at ",
             own,
             " its bound of ",

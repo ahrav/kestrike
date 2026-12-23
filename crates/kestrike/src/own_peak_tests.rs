@@ -11,6 +11,19 @@ const CHILD: &str = "own_peak_tests::only_a_child_of_the_named_runner_writes_its
 const DEADLINE: Duration = Duration::from_secs(60);
 const HELD: usize = 64 << 20;
 const REPORT: &str = "high water ";
+const OWN: &str = "own peak ";
+const LIMITED: &str = "KESTRIKE_OWN_PEAK_FILE_SIZE_LIMIT";
+
+fn own_kib() -> u64 {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `getrusage` writes one `rusage` through a pointer to `usage`.
+    assert_eq!(
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) },
+        0
+    );
+    // SAFETY: `getrusage` returned 0, so it filled `usage`.
+    u64::try_from(unsafe { usage.assume_init() }.ru_maxrss).expect("a count of KiB")
+}
 
 fn high_water_kib() -> u64 {
     let status = fs::read_to_string("/proc/self/status").expect("the status reads");
@@ -64,7 +77,19 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
         exact_child::report(&entered(CHILD));
         let held = vec![1u8; HELD];
         exact_child::report(&format!("{REPORT}{}", high_water_kib()));
+        exact_child::report(&format!("{OWN}{}", own_kib()));
         drop(std::hint::black_box(held));
+        if std::env::var_os(LIMITED).is_some() {
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: libc::RLIM_INFINITY,
+            };
+            // SAFETY: `setrlimit` reads one `rlimit` through a pointer to `none`.
+            assert_eq!(
+                unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const none) },
+                0
+            );
+        }
         return;
     }
     let scratch = own_dir(&std::env::temp_dir(), "own-peak", 0o700);
@@ -81,12 +106,15 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
         let Outcome::Completed { reports } = outcome else {
             panic!("a credited child completed");
         };
-        let sampled: u64 = reports
-            .iter()
-            .find_map(|report| report.strip_prefix(REPORT))
-            .expect("the child's sample")
-            .parse()
-            .expect("a count of KiB");
+        let stated = |prefix: &str| -> u64 {
+            reports
+                .iter()
+                .find_map(|report| report.strip_prefix(prefix))
+                .expect("the child's sample")
+                .parse()
+                .expect("a count of KiB")
+        };
+        let (sampled, own) = (stated(REPORT), stated(OWN));
         let text = fs::read_to_string(&place).expect("the file reads");
         if writes {
             let peak: u64 = text
@@ -95,13 +123,35 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
                 .parse()
                 .expect("a count of KiB");
             assert!(sampled >= (HELD >> 10) as u64, "{sampled}");
-            assert!(
-                peak >= sampled && peak - sampled < 32 << 10,
-                "{peak} against {sampled}"
-            );
+            assert!(peak >= own && peak - own < 32 << 10, "{peak} against {own}");
         } else {
             assert_eq!(text, "", "runner {runner}");
         }
     }
-    fs::remove_dir_all(&scratch).expect("the scratch is removed");
+    let pipe = scratch.join("own-pipe");
+    let named = std::ffi::CString::new(pipe.to_str().expect("a UTF-8 path")).expect("no NUL");
+    // SAFETY: `named` is a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    let variables = [
+        ("PEAK_RSS_OWN", pipe.to_str().expect("a UTF-8 path")),
+        ("PEAK_RSS_RUNNER", parent.as_str()),
+    ];
+    let child = ExactChild::spawn(CHILD, &variables).expect("the child starts");
+    let outcome = child.finish(Instant::now() + DEADLINE);
+    assert!(credited(CHILD, &outcome), "{outcome:?}");
+    let limited = scratch.join("own-limited");
+    File::create_new(&limited).expect("the file is made");
+    let variables = [
+        ("PEAK_RSS_OWN", limited.to_str().expect("a UTF-8 path")),
+        ("PEAK_RSS_RUNNER", parent.as_str()),
+        (LIMITED, "0"),
+    ];
+    let child = ExactChild::spawn(CHILD, &variables).expect("the child starts");
+    let outcome = child.finish(Instant::now() + DEADLINE);
+    assert!(credited(CHILD, &outcome), "{outcome:?}");
+    assert_eq!(fs::read(&limited).expect("the file reads"), b"");
+    for name in ["own-true", "own-false", "own-pipe", "own-limited"] {
+        fs::remove_file(scratch.join(name)).expect("the file is removed");
+    }
+    fs::remove_dir(&scratch).expect("the scratch is removed");
 }

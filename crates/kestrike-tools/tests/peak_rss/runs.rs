@@ -250,6 +250,10 @@ fn a_binary_that_leaves_no_own_peak_is_refused_by_name() {
     let dir = files();
     executable(&dir.0.join("net_unit-4567"), "#!/bin/sh\nkill -KILL $$\n");
     executable(
+        &dir.0.join("storage_unit-cdef"),
+        &format!("{OWN_WRITER}kill -KILL $$\n"),
+    );
+    executable(
         &dir.0.join("cell_unit-89ab"),
         "#!/bin/sh\nprintf '12x\\n' > \"$PEAK_RSS_OWN\"\n",
     );
@@ -264,6 +268,8 @@ fn a_binary_that_leaves_no_own_peak_is_refused_by_name() {
         .and_then(|rest| rest.strip_suffix("': holds '12x\\n'\n"))
         .unwrap_or_else(|| panic!("{said}"));
     assert_eq!(place.len(), 8, "{said}");
+    let written = run(command(&dir.0, &["run", "storage_unit-cdef"]));
+    assert_eq!(written.status.signal(), Some(libc::SIGKILL), "{written:?}");
     let rows = own_record(&dir.0);
     let ends: Vec<_> = rows
         .iter()
@@ -275,12 +281,14 @@ fn a_binary_that_leaves_no_own_peak_is_refused_by_name() {
             ("kestrike-0123abcd", "exit 0", None),
             ("net_unit-4567", "signal 9", None),
             ("cell_unit-89ab", "exit 0", None),
+            ("storage_unit-cdef", "signal 9", None),
         ]
     );
     for ((name, end, tree, _), pattern) in rows.iter().zip([
         "kestrike-[0-9a-f]+",
         "net_unit-[0-9a-f]+",
         "cell_unit-[0-9a-f]+",
+        "storage_unit-[0-9a-f]+",
     ]) {
         let line = format!(
             "the library's test process {name} ({end}) left no peak of its own beside the {} MiB \

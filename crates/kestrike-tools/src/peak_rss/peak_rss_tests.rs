@@ -486,6 +486,23 @@ fn a_matching_row_with_no_own_peak_is_refused_by_name_whatever_the_other_rows_ho
 }
 
 #[test]
+fn a_row_of_another_form_behind_a_match_with_no_own_peak_is_the_refusal() {
+    let record = "kestrike-0a\texit 0\t2048\nother-1\texit 0\t5\t6\n";
+    let (code, line) = judged(record, "kestrike-[0-9a-f]+", 4096, 11264);
+    assert_eq!(code, 1);
+    assert!(
+        line.starts_with("peak-rss.txt line 2 is not a file name"),
+        "{line}"
+    );
+    let record = "kestrike-0a\texit 0\t2048\t1024\nkestrike-0b\texit 0\t4096\t512\nkestrike-0c\tsignal 9\t3000\n";
+    assert!(
+        judged(record, "kestrike-[0-9a-f]+", 4096, 11264)
+            .1
+            .starts_with("the library's test process kestrike-0c (signal 9) left no peak of its own beside the 3 MiB"),
+    );
+}
+
+#[test]
 fn each_bound_is_held_over_every_matching_row() {
     let record = "kestrike-0a\texit 0\t2048\t2048\nkestrike-0b\texit 0\t8192\t1024\n";
     assert_eq!(
