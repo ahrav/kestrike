@@ -1285,7 +1285,7 @@
   {"case": "the_committed_blocker_runbook_retains_the_roots_of_a_single_reach_device_and_escalates",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"row": "Applies to / excludes"}],
-   "in": ["No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page."],
+   "in": ["No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page."],
    "out": ["on a host report with no alarm"]},
   {"case": "the_committed_blocker_runbook_retains_the_roots_of_a_single_reach_device_and_escalates",
    "document": "docs/runbooks/failover/RB-blocker.md",
