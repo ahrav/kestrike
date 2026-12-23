@@ -380,11 +380,18 @@ statements, and what does not:
   runs across a power cut.
   It records 0 runs of the guard on the system manager of a host, 0 runs of it as root, 0 runs of its reads on a
   unit of `{lock_units}`, and 0 runs of it across a boot or a power cut. What a mask does to a unit in a stop state
-  is a reading of systemd 252's source, with 0 runs. That the system manager reads `/etc/systemd/system.control`
-  ahead of `/etc/systemd/system`, that `systemctl mask` refuses a name at which a file stands in the directory it
-  writes, and that `systemctl unmask` removes the links of that directory that lead to the unit's name there are a
-  reading of systemd 252's source (`lookup_paths_init` in `src/basic/path-lookup.c`; `unit_file_mask`,
-  `create_symlink`, `unit_file_unmask` and `remove_marked_symlinks_fd` in `src/shared/install.c`).
+  is a reading of systemd 252's source, with 0 runs. That the system manager's default search path opens with
+  `/etc/systemd/system.control`, ahead of `/etc/systemd/system`, that the manager takes a unit's file from the first
+  directory of its path that holds the unit's name, that `systemctl mask` refuses a name at which a file stands in
+  the directory it writes, and that `systemctl unmask` reads a unit's name in `/etc/systemd/system` alone and
+  removes, with a mask that stands there, the links of that directory that lead to it are a reading of systemd 252's
+  source (`lookup_paths_init` in `src/basic/path-lookup.c`; `unit_file_build_name_map` in `src/basic/unit-file.c`;
+  `unit_file_mask`, `create_symlink`, `unit_file_unmask` and `remove_marked_symlinks_fd` in `src/shared/install.c`).
+  By the same reading a manager whose environment sets `SYSTEMD_UNIT_PATH` searches the directories that variable
+  names in the place of the default path, or ahead of it where the variable ends in a colon.
+  One read of a system manager stands beside that reading, and it is no run of the guard:
+  `systemctl show -p UnitPath --value` ran once, as an unprivileged user, on one aarch64 host (Linux 6.12,
+  systemd 252), and printed twelve directories, `/etc/systemd/system.control` first and `/etc/systemd/system` fifth.
   The guard's forms ran 3 times, in one session, on the user manager of one aarch64 host (Linux 6.12, systemd 252,
   coreutils 8.32, findutils 4.8), as an unprivileged user, on scratch units that start none of those processes; that
   manager's directories `user.control` and `user` under the user's configuration directory stood for
@@ -416,6 +423,31 @@ statements, and what does not:
   `/proc/1/ns/mnt` as its second word it printed one line and exited 1, as an unprivileged user. The read of the
   file system ran on that host: for a directory that stood it printed one line whose type read `xfs`, and for a path
   with no entry it printed nothing and exited 1.
+  In a second session the guard's present forms ran 3 more times, on the user manager of a second aarch64 host of
+  those versions, as an unprivileged user, on scratch units of its own under the same three directories, and the
+  three runs printed the same lines.
+  The record's read printed the lines stated above for each kind of unit, and `LoadState=loaded` beside
+  `ActiveState=inactive` for a service whose file stood in the data directory.
+  `ln -sT` exited 0 for four names, those of that service, of the service whose file stood in the configuration
+  directory, of the failed service and of a timer, and for a name that held a link it printed an error that ends
+  `File exists` and exited 1. The second read printed each unit's record again.
+  Behind the reload the read-back printed `LoadState=masked` beside the recorded `ActiveState` under each of the
+  four, with `MainPID=0` and an empty `ControlGroup=` line for each service, and a start of each was refused with
+  `is masked`. Under the alias the read-back printed the unit's own `Id` beside `LoadState=masked`, where the first
+  session read `LoadState=error`, and a start under the alias was refused.
+  Behind the hand-back's removals and its reload the read-back printed `LoadState=loaded` and the recorded
+  `ActiveState` for each `Id`, the read of the links printed the two lines it had printed ahead of the first mask,
+  an alias link and a dependency link of the configuration directory, and `exit 0`, and each `sync -f` of the
+  control directory exited 0.
+  The first session's single probes ran once more on that manager and printed what is stated above.
+  Three more probes there showed what `systemctl unmask` by another hand does to the guard's link.
+  With the link in the control directory and no mask in the configuration directory, in 2 runs, one for a unit
+  whose file stood in the configuration directory and one for a unit whose file stood in the data directory,
+  `systemctl unmask` printed no line, exited 0 and removed no link, the unit read `LoadState=masked` behind it and a
+  start of the unit was refused.
+  With a mask of `systemctl mask` in the configuration directory beside the guard's link, in 1 run, it removed that
+  mask, a dependency link and an alias link that led to it, and left the guard's link, and the unit read
+  `LoadState=masked` behind it.
   The read of an entry's mode, `LC_ALL=C stat -c '%f %u %h %s %d %i'`, ran once on each of 8 entries on one aarch64
   host (Linux 6.12, coreutils 8.32), as an unprivileged user: its line opened with `81a4` for an empty regular file
   and for one that held 2 bytes, with `11a4` for a FIFO, `a1ff` for a symbolic link, `41ed` for a directory and
@@ -1240,12 +1272,15 @@ What the read does not see:
     run inside a container.
     A mask of this guard is a link to `/dev/null` at `/etc/systemd/system.control/<Id>`, under the unit's `Id`.
     systemd 252 reads that directory ahead of `/etc/systemd/system` and of each directory behind it in the manager's
-    search path. So the link masks a unit whose file stands in `/etc/systemd/system`, for which `systemctl mask` exits
+    default search path. So the link masks a unit whose file stands in `/etc/systemd/system`, for which `systemctl mask` exits
     1 with a line that ends `already exists.`, as it masks a unit whose file stands in `/usr/lib/systemd/system`, and
     it outlasts a boot.
-    The hand-back lifts a mask by the removal of that one link. `systemctl unmask` also removes each link of
-    `/etc/systemd/system` that leads to the unit's name in that directory, an alias and a dependency link among them,
-    and this item runs neither `systemctl mask` nor `systemctl unmask`.
+    The hand-back lifts a mask by the removal of that one link, and this item runs neither `systemctl mask` nor
+    `systemctl unmask`.
+    A `systemctl unmask <Id>` by another hand leaves this guard's link in place: on systemd 252 it reads the entry at
+    `/etc/systemd/system/<Id>` alone, removes a mask that stands there with each link of `/etc/systemd/system` that
+    leads to it, an alias and a dependency link among them, and removes no entry of `/etc/systemd/system.control`.
+    It prints no line for this guard's link and exits 0, and the unit stays masked until the hand-back.
     Make the directory where the host has none, and hold its file system to the Entry conditions' reads of the state
     directory's file system, made with `/etc/systemd/system.control` in the place of `{bind_state_dir}`:
     `mkdir -p -m 0755 -- /etc/systemd/system.control` exits 0;
@@ -1312,6 +1347,8 @@ What the read does not see:
     `{escalation_owner}`'s word. That word rests on one of two states, each shown by reads made afresh: no entry moved
     in this pass; or each entry this pass moved stands under its `.legacy` name and under no staging name, behind a
     sync of its directory that returned 0. Where it ends ahead of the first mask, no mask is left to hand back.
+    The directory `/etc/systemd/system.control`, where this item made it, stays behind every end and behind the
+    hand-back: with no link of this pass in it, it masks no unit.
     Behind the read-back of each unit and ahead of the first listing, read or move, make the masks durable:
     `sync -f -- /etc/systemd/system.control` exits 0.
     A mask is a link in that directory and stands across a power cut only behind that sync of the directory's file
