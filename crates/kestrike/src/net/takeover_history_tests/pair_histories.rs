@@ -1,19 +1,19 @@
-//! A FILL of the version an acknowledged INVALIDATE covers, sent to the standby's owner behind a warm load that
-//! installed without the INVALIDATE's suffix record.
-//!
 //! A's record names a checkpoint of six objects and a suffix whose first block A certified. Block 0 holds the
 //! REMOVE of object 5, block 1 the INVALIDATE's REMOVE of object 3, and in a three-block row block 2 holds the
 //! REMOVE of object 6. A acknowledged the INVALIDATE on its coverage page and is lost. C takes the shard over, and
 //! the device answers each bootstrap read of a suffix block by the count of that block's reads ([`Returned`]); the
 //! media hold A's blocks before and after the load. C's owner holds the fencing of its takeover.
 //!
-//! - Block 1 returns the same failing bytes on both of its reads: the replay takes it for the tail.
-//! - Block 1 fails on its first read and returns a whole block with another record on its second: the replay
-//!   applies that record.
+//! - A block that the load read twice returns two different images: the load holds. The attach ends
+//!   `Unloadable(Unreadable)`, nothing installs, the record's manifest stays, and no block is read a third time.
+//! - Block 1 returns the same failing bytes on both of its reads and block 0 its bytes at rest: the replay takes
+//!   block 1 for the tail, and the load installs without the INVALIDATE's record.
+//! - Block 1's one read returns a whole block with another record: the replay applies that record.
 //!
-//! In both rows the conversion omits object 3's captured entry, its GET misses, `Owner::receive_fill` refuses a
-//! FILL of its key at version 0 with `Revoked` and `Owner::publish_fill` with `Superseded`, and the GET behind the
-//! FILL misses. A FILL of the evicted object 5, whose key the coverage leaves out, publishes and is served.
+//! Behind each load that opens, the conversion omits object 3's captured entry, its GET misses,
+//! `Owner::receive_fill` refuses a FILL of its key at version 0 with `Revoked` and `Owner::publish_fill` with
+//! `Superseded`, and the GET behind the FILL misses. A FILL of the evicted object 5, whose key the coverage leaves
+//! out, publishes and is served.
 
 use super::*;
 use crate::storage::device::BlockWrite;
@@ -38,6 +38,7 @@ enum Returned {
     Other,
 }
 
+/// What a load that opened shows.
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
     /// `issues[n]` counts the bootstrap's read submissions that held block `n`.
@@ -52,6 +53,17 @@ struct Seen {
     published: Option<FillPublishError>,
     /// `bystander` holds whether the FILL of [`BYSTANDER`] published and whether its GET completed.
     bystander: (bool, bool),
+}
+
+/// What a load that did not open shows.
+#[derive(Debug, PartialEq, Eq)]
+struct Held {
+    outcome: MetadataOutcome,
+    installed: u64,
+    /// `named` is true when the record's manifest after the load equals its manifest behind the takeover.
+    named: bool,
+    /// `thrice` is true when the bootstrap submitted a third read of a block.
+    thrice: bool,
 }
 
 fn reads_of(control: &SimControl, lsn: u64) -> usize {
@@ -72,7 +84,7 @@ fn misses(world: &World) -> usize {
     world.events.iter().filter(missed).count()
 }
 
-fn filled_behind(later: bool, returned: fn(u64, usize) -> Returned) -> Seen {
+fn filled_behind(later: bool, returned: fn(u64, usize) -> Returned) -> Result<Seen, Held> {
     let mut world = World::new(COUNT, false);
     let captured = |n: u8| {
         let entry = world
@@ -116,6 +128,7 @@ fn filled_behind(later: bool, returned: fn(u64, usize) -> Returned) -> Seen {
     world.invalidate(NAMED);
     let (taken, _) = world.takeover(c_host());
     let taken = taken.expect("the takeover");
+    let taken_over = world.evidence().0;
     let round = |world: &mut World, serving: &mut Serving<'_>| {
         for (lsn, rest) in (0..).zip(&rest) {
             let Some(issue) = reads_of(&serving.control, lsn).checked_sub(1) else {
@@ -141,14 +154,21 @@ fn filled_behind(later: bool, returned: fn(u64, usize) -> Returned) -> Seen {
         Source::Named,
         round,
         |world, serving, outcome| {
-            assert_eq!(outcome, MetadataOutcome::Open, "premise: the load opens");
+            let warm = serving.owner.recovery_report().warm;
+            let issues = (0..rest.len() as u64).map(|lsn| reads_of(&serving.control, lsn));
+            let issues: Vec<usize> = issues.collect();
+            if outcome != MetadataOutcome::Open {
+                return Err(Held {
+                    outcome,
+                    installed: warm.installed,
+                    named: world.evidence().0 == taken_over,
+                    thrice: issues.iter().any(|issues| *issues > 2),
+                });
+            }
             assert!(
                 serving.open_suffix(&world.records),
                 "premise: C's suffix opens, so a publication's record has its log"
             );
-            let warm = serving.owner.recovery_report().warm;
-            let issues = (0..rest.len() as u64).map(|lsn| reads_of(&serving.control, lsn));
-            let issues = issues.collect();
             assert!(
                 !serving.read(world, NAMED, &[first(NAMED)]),
                 "the GET ahead of the FILL completes"
@@ -174,7 +194,7 @@ fn filled_behind(later: bool, returned: fn(u64, usize) -> Returned) -> Seen {
             );
             let filled = serving.fill(world, BYSTANDER);
             let served = serving.read(world, BYSTANDER, &[first(BYSTANDER)]);
-            Seen {
+            Ok(Seen {
                 issues,
                 tails: warm.suffix_tails,
                 damage: warm.suffix_damage,
@@ -184,15 +204,15 @@ fn filled_behind(later: bool, returned: fn(u64, usize) -> Returned) -> Seen {
                 received,
                 published,
                 bystander: (filled, served),
-            }
+            })
         },
     )
 }
 
-/// `refused` is the row every history shares: no damage, both GETs miss, the FILL is refused at its receive and at
+/// `refused` is the row of a load that opens: no damage, both GETs miss, the FILL is refused at its receive and at
 /// its publication, and the uncovered FILL publishes and is served.
-fn refused(issues: &[usize], tails: u32, omitted: u64, installed: u64) -> Seen {
-    Seen {
+fn refused(issues: &[usize], tails: u32, omitted: u64, installed: u64) -> Result<Seen, Held> {
+    Ok(Seen {
         issues: issues.to_vec(),
         tails,
         damage: 0,
@@ -202,35 +222,97 @@ fn refused(issues: &[usize], tails: u32, omitted: u64, installed: u64) -> Seen {
         received: Err(ReceiveError::Revoked),
         published: Some(FillPublishError::Superseded),
         bystander: (true, true),
-    }
+    })
+}
+
+/// `held` is the row of a load that holds.
+fn held() -> Result<Seen, Held> {
+    Err(Held {
+        outcome: MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+        installed: 0,
+        named: true,
+        thrice: false,
+    })
 }
 
 #[test]
-fn a_fill_of_the_covered_version_is_refused_behind_a_load_that_lost_the_invalidate_s_record() {
-    let twice = |lsn: u64, issue: usize| match (lsn, issue) {
-        (0, 0) | (1, 0 | 1) => Returned::Misread,
-        _ => Returned::Rest,
-    };
-    assert_eq!(
-        filled_behind(false, twice),
-        refused(&[2, 2], 1, 1, 4),
-        "block 1 returns the same failing bytes twice"
-    );
-    let other = |lsn: u64, issue: usize| match (lsn, issue) {
-        (1, 0) => Returned::Misread,
-        (1, 1) => Returned::Other,
-        _ => Returned::Rest,
-    };
-    assert_eq!(
-        filled_behind(true, other),
-        refused(&[1, 2, 1], 0, 1, 2),
-        "block 1 returns another record on its second read"
-    );
-    for (later, issues, installed) in [(false, &[1, 1][..], 4), (true, &[1, 1, 1][..], 3)] {
-        assert_eq!(
-            filled_behind(later, |_, _| Returned::Rest),
-            refused(issues, 0, 0, installed),
-            "control, a third block {later}: every read returns the bytes at rest"
-        );
+fn a_block_read_twice_with_two_images_holds_and_a_lost_invalidate_s_fill_is_refused() {
+    let rows: [(&str, bool, fn(u64, usize) -> Returned, Result<Seen, Held>); 8] = [
+        (
+            "block 1 misread alike twice, block 0 misread once",
+            false,
+            |lsn, issue| match (lsn, issue) {
+                (0, 0) | (1, 0 | 1) => Returned::Misread,
+                _ => Returned::Rest,
+            },
+            held(),
+        ),
+        (
+            "block 1 misread alike twice, block 0 right",
+            false,
+            |lsn, issue| match (lsn, issue) {
+                (1, 0 | 1) => Returned::Misread,
+                _ => Returned::Rest,
+            },
+            refused(&[1, 2], 1, 1, 4),
+        ),
+        (
+            "the last block misread once",
+            false,
+            |lsn, issue| match (lsn, issue) {
+                (1, 0) => Returned::Misread,
+                _ => Returned::Rest,
+            },
+            held(),
+        ),
+        (
+            "block 1 fails, then returns another record",
+            true,
+            |lsn, issue| match (lsn, issue) {
+                (1, 0) => Returned::Misread,
+                (1, 1) => Returned::Other,
+                _ => Returned::Rest,
+            },
+            held(),
+        ),
+        (
+            "block 1 fails, then returns another record on every later read",
+            true,
+            |lsn, issue| match (lsn, issue) {
+                (1, 0) => Returned::Misread,
+                (1, _) => Returned::Other,
+                _ => Returned::Rest,
+            },
+            held(),
+        ),
+        (
+            "block 1 returns another record on its one read",
+            true,
+            |lsn, issue| match (lsn, issue) {
+                (1, 0) => Returned::Other,
+                _ => Returned::Rest,
+            },
+            refused(&[1, 1, 1], 0, 1, 2),
+        ),
+        (
+            "control, two blocks",
+            false,
+            |_, _| Returned::Rest,
+            refused(&[1, 1], 0, 0, 4),
+        ),
+        (
+            "control, three blocks",
+            true,
+            |_, _| Returned::Rest,
+            refused(&[1, 1, 1], 0, 0, 3),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (what, later, returned, wanted) in rows {
+        let seen = filled_behind(later, returned);
+        if seen != wanted {
+            failures.push(format!("{what}: {seen:?}"));
+        }
     }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

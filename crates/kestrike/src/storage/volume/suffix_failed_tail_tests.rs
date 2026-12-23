@@ -34,7 +34,7 @@ use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{MAINTENANCE_LEN, read_back};
 use crate::storage::warm_sim::{
     acknowledged_invalidation, append_suffix_to, attach_successor, block_unit, invalidation_of,
-    object_key, removal_of, shard_store, storage, tenure_replacing, tick,
+    manifest, object_key, removal_of, shard_store, storage, tenure_replacing, tick,
 };
 use crate::storage::{
     CacheVersion, IO_UNIT, MetadataOutcome, ReadStatus, Readiness, ServingAuthority,
@@ -158,6 +158,8 @@ struct Seen {
     unread: u64,
     omitted: u64,
     installed: u64,
+    /// `named` is true when the post-load manifest matches the manifest captured at takeover.
+    named: bool,
     live: bool,
     answers: Vec<(u8, Answer)>,
 }
@@ -247,6 +249,7 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");
     let own = taken.fenced().own();
+    let taken_over = manifest(&records);
     let (authority, fencing) =
         ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
     let reader = authority.session().get();
@@ -351,6 +354,7 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
         unread: warm.suffix_unread,
         omitted: warm.omitted,
         installed: warm.installed,
+        named: manifest(&records) == taken_over,
         live,
         answers,
     }
