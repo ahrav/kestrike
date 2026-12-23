@@ -3667,3 +3667,33 @@ fn a_quoted_string_with_the_summary_s_words_in_a_wrapped_value_is_no_summary() {
         )))
     );
 }
+
+#[test]
+fn tlc_s_warning_below_the_stuttering_marker_is_report_output() {
+    let temporal = stray(false);
+    let trace = "\nError: The following behavior constitutes a counter-example:\n\nState 1: <Initial \
+                 predicate>\nx = 0\n\nState 2: <q_step line 5, col 11 to line 5, col 29 of module \
+                 Stutter>\nx = 1\n\nState 3: Stuttering\n";
+    let warning = "Warning: The stuttering counterexample above may be caused by the absence of a \
+                   behavior specification (SPECIFICATION). Only INIT and NEXT have been provided, so \
+                   TLC permits infinite stuttering. To rule out such counterexamples, use \
+                   SPECIFICATION Spec, with Spec asserting a suitable fairness constraint (compare \
+                   Chapter 8, page 87ff of Specifying Systems at \
+                   https://lamport.azurewebsites.net/tla/book.html).\n";
+    let end = "Finished checking temporal properties in 00s at 2026-12-23 03:48:16\n2 states \
+               generated, 2 distinct states found, 0 states left on queue.\nThe depth of the \
+               complete state graph search is 2.\nFinished in 00s at (2026-12-23 03:48:16)\nTrace \
+               exploration spec path: ./Stutter_TTrace_1797997695.tla\n";
+    assert_eq!(warning.len(), 408);
+    let written = format!("{trace}{warning}{end}");
+    assert_eq!(traced(&temporal, &written), length(2));
+    let hidden = Err(Refused::Mismatch(
+        "stray: the trace's stuttering marker of state 3 holds text below it".into(),
+    ));
+    let below = format!("{trace}{warning}/\\ x = 2\n{end}");
+    assert_eq!(traced(&temporal, &below), hidden);
+    let other = "Warning: The counterexample above may be caused by the absence of a state.\n";
+    assert_eq!(traced(&temporal, &format!("{trace}{other}{end}")), hidden);
+    let indented = format!("{trace} {warning}{end}");
+    assert_eq!(traced(&temporal, &indented), hidden);
+}
