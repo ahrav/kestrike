@@ -16,7 +16,7 @@ status to its take of that run's final status.
 
 | Refusal, reached by a run | Sequence time | Report period | Reports | With an entry of the shard | Rows that fire |
 | --- | --- | --- | --- | --- | --- |
-| `Check::FirstReport`, held | 0 s, 2 s, 5 s | 1 s, 5 s, 10 s | 5 to 88 | 0 in each of 9 | `producer-missing` 1; `hold-device` 0 |
+| `Check::FirstReport`, `Check::Ready` behind a connect that refuses, `Check::Driver` behind a kernel binding, each held | 0 s, 2 s, 5 s | 1 s, 5 s, 10 s | 5 to 88 | 0 in each of 27 | `producer-missing` 1; `hold-device` 0 |
 | `Check::Bump`, reply lost, held | 0 s | 1 s, 5 s, 10 s | 48, 10, 5 | 47, 9, 4 | `unknown-recovery-write` 1, 1, 1 |
 | the same | 2 s | 1 s, 5 s, 10 s | 64, 13, 7 | 47, 6, 6 | `unknown-recovery-write` 8, 6, 1 |
 | the same | 5 s | 1 s, 5 s, 10 s | 88, 18, 9 | 47, 9, 5 | `unknown-recovery-write` 8, 6, 2 |

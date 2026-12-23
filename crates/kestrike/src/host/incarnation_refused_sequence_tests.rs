@@ -1,6 +1,6 @@
 use super::*;
 use crate::failover::report::alarm_tests::{Deltas, catalog, controls, evaluate};
-use crate::failover::report::{HostState, VolumeEntry};
+use crate::failover::report::{HostState, RecoveryCheck, VolumeEntry};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
 
 const STEP_US: u64 = 250_000;
@@ -101,6 +101,8 @@ struct Sequence {
     sequence_us: u64,
     period_us: u64,
     arm: fn(&World),
+    refused: Option<SpdkAttachError>,
+    check: RecoveryCheck,
     code: &'static str,
 }
 
@@ -137,6 +139,7 @@ fn refused_in_sequence(sequence: &Sequence) -> (Watcher, Vec<Exit>) {
         let drive = Drive {
             run: run(2 + at),
             ended: label,
+            refused: sequence.refused.clone(),
             connecting: Box::new(move || {
                 let starting: Vec<Status> = link.status.take().into_iter().collect();
                 taking.borrow_mut().turn(&starting);
@@ -146,6 +149,11 @@ fn refused_in_sequence(sequence: &Sequence) -> (Watcher, Vec<Exit>) {
         let ran = incarnation(&world, link, drive);
         let ending = ran.ending.expect("a restart role runs its sequence");
         assert_eq!(first_word(&ending.open), sequence.code, "run {at}");
+        assert_eq!(
+            ran.status.recovery(0).check,
+            Some(sequence.check),
+            "run {at}"
+        );
         assert!(ending.unpublished.is_none(), "run {at}");
         label = Some(Label::from(&ending.exit));
         exits.push(ending.exit.clone());
@@ -159,6 +167,8 @@ fn refused_in_sequence(sequence: &Sequence) -> (Watcher, Vec<Exit>) {
     let watcher = Rc::try_unwrap(watcher).ok().expect("the last hook dropped");
     (watcher.into_inner(), exits)
 }
+
+fn no_fault(_: &World) {}
 
 fn first_report_fails(world: &World) {
     world.registry.borrow_mut().budget = Some(0);
@@ -181,16 +191,47 @@ fn part(entry: &VolumeEntry) -> String {
 
 #[test]
 fn a_restart_refused_run_after_run_seals_what_its_page_reads_only_behind_an_unknown_bump() {
-    let sequences = [
+    use RecoveryCheck as C;
+    use SpdkAttachError as Attach;
+    type Row = (
+        &'static str,
+        &'static str,
+        RecoveryCheck,
+        fn(&World),
+        Option<SpdkAttachError>,
+    );
+    let sequences: [Row; 4] = [
         (
             "first-report",
             "restart::Check::FirstReport",
-            first_report_fails as fn(&World),
+            C::FirstReport,
+            first_report_fails,
+            None,
         ),
-        ("bump-unknown", "restart::Check::Bump", bump_reply_is_lost),
+        (
+            "ready",
+            "SpdkAttachError::Connect",
+            C::Ready,
+            no_fault,
+            Some(Attach::Connect),
+        ),
+        (
+            "driver",
+            "restart::Check::Driver",
+            C::Driver,
+            no_fault,
+            Some(Attach::KernelBinding),
+        ),
+        (
+            "bump-unknown",
+            "restart::Check::Bump",
+            C::Bump,
+            bump_reply_is_lost,
+            None,
+        ),
     ];
     let mut summaries = Vec::new();
-    for (name, code, arm) in sequences {
+    for (name, code, check, arm, refused) in sequences {
         for standby in [true, false] {
             for sequence_us in [0, 2_000_000, 5_000_000] {
                 for period_us in [1_000_000, 5_000_000, 10_000_000] {
@@ -201,6 +242,8 @@ fn a_restart_refused_run_after_run_seals_what_its_page_reads_only_behind_an_unkn
                         sequence_us,
                         period_us,
                         arm,
+                        refused: refused.clone(),
+                        check,
                         code,
                     };
                     let (watcher, exits) = refused_in_sequence(&sequence);
@@ -257,7 +300,7 @@ fn a_restart_refused_run_after_run_seals_what_its_page_reads_only_behind_an_unkn
     }
     for (name, _, sequence_us, period_us, with_entry, pages) in &summaries {
         let seconds = (sequence_us / 1_000_000, period_us / 1_000_000);
-        if *name == "first-report" {
+        if *name != "bump-unknown" {
             assert_eq!((*with_entry, pages[0], pages[1]), (0, 0, 0));
             continue;
         }
