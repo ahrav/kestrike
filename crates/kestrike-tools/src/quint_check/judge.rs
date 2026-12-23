@@ -317,11 +317,15 @@ fn blocks<'l>(
             break;
         }
         let label = bare(rest);
-        let labelled = label.starts_with('<') && !label.starts_with("<<") && label.ends_with('>');
-        if labelled && !one_label(label) {
+        let opens = label.starts_with('<') && !label.starts_with("<<");
+        if opens && !one_label(label) {
             refuse! { Mismatch, name, "the trace's state {} is headed {}, not by one action label", numbered(&header[1]), quoted(label) }
         }
-        let held = if labelled { below } else { text };
+        let marker = label.strip_prefix("Stuttering");
+        if marker.is_some_and(|more| !more.starts_with(python::is_word)) {
+            refuse! { Mismatch, name, "the trace's state {} is headed {}, not by the stuttering marker alone", numbered(&header[1]), quoted(label) }
+        }
+        let held = if opens { below } else { text };
         if bare(held).is_empty() {
             refuse! { Mismatch, name, "the trace's state {} holds no state under its header", &header[1] }
         }

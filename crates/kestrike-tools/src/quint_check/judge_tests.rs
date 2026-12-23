@@ -3532,6 +3532,31 @@ fn a_back_edge_and_a_state_header_hold_one_label() {
         let alone = format!("{FIRST}State 2: {label}\n\n{COUNTS}");
         assert_eq!(traced(&temporal, &alone), empty(2), "{label}");
     }
+    for label in ["<step>Back to state 99.", "<step> x = 1", "<step"] {
+        let states = format!("{FIRST}State 2: {label}\n{COUNTS}");
+        assert_eq!(
+            traced(&temporal, &states),
+            Err(Refused::Mismatch(format!(
+                "stray: the trace's state 2 is headed {}, not by one action label",
+                shown(label)
+            ))),
+            "{label}"
+        );
+    }
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    for marker in ["Stuttering foo", "Stuttering.", "Stuttering /\\ x = 2"] {
+        let states = format!("{FIRST}{second}State 3: {marker}\n{COUNTS}");
+        assert_eq!(
+            traced(&temporal, &states),
+            Err(Refused::Mismatch(format!(
+                "stray: the trace's state 3 is headed {}, not by the stuttering marker alone",
+                shown(marker)
+            ))),
+            "{marker}"
+        );
+    }
+    let named = format!("{FIRST}{second}State 3: Stuttering_x = 2\n{COUNTS}");
+    assert_eq!(traced(&temporal, &named), length(3));
 }
 
 #[test]
