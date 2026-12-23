@@ -35,7 +35,7 @@ the text, the tool exits 1, and writes `kestrike-bind: the help text:
 included, answers ahead of `--help` and of every other argument and check.
 It prints `kestrike-bind <revision>` on standard output, then one line for
 each format this build of the tool reads or writes, `format <family> reads
-<versions> writes <versions>`, and exits 0. Every shipped binary answers in
+<versions> writes <versions>`, and exits 0. Every shipped binary but `kestrike-owner` answers in
 this form with its own lines, and either word is absent from a line: `reads`
 for a format the binary only writes, `writes` for one it only reads.
 `<versions>` is one version or a range, `<low>-<high>`. `<revision>` is the
@@ -53,6 +53,13 @@ if [ -n "$revision" ]; then
 fi
 KESTRIKE_SOURCE_REVISION="$revision" cargo build --locked --release -p kestrike --bin kestrike-bind
 ```
+
+The revision is the builder's statement, and the tool does not check it.
+The command reads the checkout once, ahead of the build, through the index:
+it does not see a file that changes while Cargo runs, an entry marked
+assume-unchanged or skip-worktree, an edit that a clean filter maps back to
+the committed bytes, or a work tree or an index that a Git variable of the
+builder's environment names in the checkout's place.
 
 A build given no value or the empty one, as in a source archive with no
 `.git`, succeeds and prints `kestrike-bind unrecorded` with the same format
