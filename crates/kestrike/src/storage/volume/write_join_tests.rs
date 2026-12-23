@@ -2651,7 +2651,7 @@ fn offered_behind_a_caught_unwind(longer: bool) {
 #[test]
 fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volume_lost_and_the_run_unsubmitted()
  {
-    for unwinds in [false, true] {
+    for (unwinds, flush_first) in [(false, false), (true, false), (true, true)] {
         let storage = joined_storage(2 * UNIT);
         let arena = arena_with(4, 8);
         let (mut volume, control) = attach(&storage, &arena, TICK);
@@ -2688,23 +2688,34 @@ fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volu
             "unwinds {unwinds}: the flush that returns submits the run"
         );
         let mut out = Vec::with_capacity(8);
-        poll(&mut volume, &mut out);
+        if flush_first {
+            volume.flush_writes();
+        } else {
+            poll(&mut volume, &mut out);
+        }
+        if unwinds {
+            let step = if flush_first {
+                "the flush first behind the unwound flush"
+            } else {
+                "the tick first behind the unwound flush"
+            };
+            assert_eq!(volume.open_runs.len(), 0, "{step} ends the run");
+            every_member_failed(&storage, &volume, &sets, step);
+            for (index, (_, set)) in sets.iter().enumerate() {
+                assert_eq!(
+                    volume.write_terminal_failed(*set),
+                    Some(true),
+                    "{step}: set {index} ends as a device failure"
+                );
+            }
+        }
         volume.flush_writes();
         poll(&mut volume, &mut out);
         assert_eq!(
             accepted_writes(&control).len(),
             usize::from(!unwinds),
-            "unwinds {unwinds}: no later call submits the run"
+            "unwinds {unwinds}, flush first {flush_first}: no later call submits the run"
         );
-        if unwinds {
-            assert_eq!(volume.open_runs.len(), 0, "the next tick ends the run");
-            every_member_failed(
-                &storage,
-                &volume,
-                &sets,
-                "the tick behind the unwound flush",
-            );
-        }
         control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
         let mut progress = volume.close();
         for _ in 0..4 {
