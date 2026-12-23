@@ -1960,3 +1960,69 @@ fn the_first_rebuild_of_a_reopen_reads_its_log_to_the_cursor_s_first_end() {
         "the rebuild takes the rows ahead of the cursor's first end and no row behind it"
     );
 }
+
+#[test]
+fn an_abandoned_retry_with_no_row_of_its_parent_holds_its_shard_s_tenure() {
+    for reopen in [false, true] {
+        let name = match reopen {
+            false => "an abandon on the gate",
+            true => "a first rebuild behind a reopen that leaves the retry out",
+        };
+        let (mut world, _, retry) = retried();
+        world.entry(1).exit = None;
+        let canary = logged(&world, 9, 5);
+        let mut gate = Gate::new(bounds());
+        let taken = gate.rebuild([canary, retry], [], [], None, world.now_us);
+        assert_eq!(taken, Ok(()), "{name}");
+        world.later(20);
+        world.complete(&canary);
+        let installed = tick(&mut gate, &mut world, vec![rollback(A, u64::MAX)]);
+        assert_eq!(
+            (installed.decisions, unreleased_rows(&gate)),
+            (vec![Decision::Accepted], vec![retry]),
+            "{name}: the canary of shard 5 verifies, and the retry of shard 1 stands with no row of its parent"
+        );
+        let ended = match reopen {
+            false => {
+                world.later(1);
+                let abandon = Command::Abandon { id: retry.id };
+                tick(&mut gate, &mut world, vec![abandon])
+            }
+            true => {
+                alarmed(&mut gate, &mut world);
+                let mut kept = Gate::succeeding(bounds(), &gate);
+                let rebuilt = kept.rebuild([], [], [], None, world.now_us);
+                assert_eq!(rebuilt, Ok(()), "{name}");
+                gate = kept;
+                tick(&mut gate, &mut world, vec![Command::Resume])
+            }
+        };
+        world.later(1);
+        let same = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (
+                ended.decisions.clone(),
+                pairs(&ended.admitted),
+                pairs(&same.admitted),
+                gate.unreleased().count()
+            ),
+            (vec![Decision::Accepted], vec![], vec![], 0),
+            "{name}: the wave proposes no restart of shard 1 at the tenure of the abandoned retry"
+        );
+        let mut record = world.records[&shard(1)];
+        record.attempts += 1;
+        world.put(record);
+        let tenure = (record.shard, record.generation, record.attempts);
+        world.later(1);
+        let after = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            after
+                .admitted
+                .iter()
+                .map(|action| action.shard)
+                .collect::<Vec<_>>(),
+            [tenure],
+            "{name}: the wave restarts shard 1 at its next tenure"
+        );
+    }
+}

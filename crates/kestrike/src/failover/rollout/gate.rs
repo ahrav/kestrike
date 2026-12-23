@@ -3683,7 +3683,10 @@ impl Gate {
                     admitted_us: observation.now_us,
                     retry: 0,
                 })
-                .find(|action| self.find(action.id).is_none());
+                .find(|action| {
+                    let retry = retry_identity(action.id, 1);
+                    self.find(action.id).is_none() && self.find(retry).is_none()
+                });
             out.extend(next);
         }
         let begun: BTreeSet<Host> = (self.actions.iter())
