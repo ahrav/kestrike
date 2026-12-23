@@ -584,87 +584,55 @@ fn named(text: &str) -> std::collections::BTreeSet<&str> {
         .collect()
 }
 
-/// `<command> --help` alone exits 0 for each of the 17 commands, and the
-/// text it prints opens with the usage of that command and names exactly
-/// the keys the command's parser takes.
+/// `<command> --help` alone exits 0 for each of the 17 commands, the
+/// parser's table holds exactly the keys written out above, and the usage
+/// line of a command names each key of that table with what it takes.
 #[test]
 fn each_command_answers_help_and_names_each_key_of_its_table() {
-    use super::super::usage::{COMMANDS, help};
+    use super::super::usage::{COMMANDS, line};
+    use std::collections::BTreeSet;
     assert_eq!(
-        COMMANDS.iter().collect::<std::collections::BTreeSet<_>>(),
+        COMMANDS.iter().collect::<BTreeSet<_>>(),
         TABLE.iter().map(|(command, _)| command).collect()
     );
     let asked = ["--help".into()];
     for (command, keys) in TABLE {
         assert_eq!(run(command, &asked), Supervisor::Success, "{command}");
-        let text = help(command, &asked).expect("the command prints its usage");
-        assert!(
-            text.starts_with(&format!("usage: campaign {command} ")),
-            "{command}: {text}"
-        );
-        assert_eq!(named(&text), keys.iter().copied().collect(), "{command}");
-        let words: Vec<OsString> = keys
-            .iter()
-            .filter(|key| !["--explore", "--dry-run", "--summary"].contains(key))
-            .flat_map(|key| {
-                let value = if *key == "--set" { "slots=1" } else { "1" };
-                [OsString::from(key), value.into()]
-            })
-            .collect();
         let forms: &[&str] = match command {
             "corpus" => &["corpus-add", "corpus-remove"],
             command => &[command],
         };
-        let taken = |form: &str, key: &OsString| {
-            !matches!(
-                Args::parse(form, &[key.clone(), "1=1".into()]),
-                Err(Error::Rejected(reason)) if reason.contains("unknown or repeated option")
-            )
-        };
-        for pair in words.chunks(2) {
+        let mut parsed = BTreeSet::new();
+        for form in forms {
+            let table = Args::keys(form).expect("the form has a table");
+            parsed.extend(table.iter().copied());
+            let usage = line(form, table);
             assert!(
-                forms.iter().any(|form| taken(form, &pair[0])),
-                "{command} takes {:?}",
-                pair[0]
+                usage.starts_with(&format!("usage: campaign {form} --")),
+                "{usage}"
             );
+            assert_eq!(named(&usage), table.iter().copied().collect(), "{usage}");
         }
-        assert!(help(command, &["--help".into(), "--help".into()]).is_none());
-        assert!(help(command, &[]).is_none());
+        assert_eq!(parsed, keys.iter().copied().collect(), "{command}");
+        for more in [&["--help", "--help"][..], &["--help", "1"], &[]] {
+            let words: Vec<OsString> = more.iter().map(OsString::from).collect();
+            assert_eq!(run(command, &words), Supervisor::Rejected, "{command}");
+        }
     }
-    assert!(help("sim", &asked).is_none());
-}
-
-/// The three texts written out for `corpus`, `admit` and `triage` keep
-/// the sentences their custody cases read.
-#[test]
-fn the_three_written_help_texts_keep_their_sentences() {
-    use super::super::usage::help;
-    let asked = ["--help".into()];
-    let corpus = help("corpus", &asked).unwrap();
-    assert!(corpus.starts_with("usage: campaign corpus add"));
-    for sentence in [
-        "corpus_bytes",
-        "frees one corpus_count slot",
-        "four 1 MiB stream bounds",
+    for (command, usage) in [
+        ("collect", "usage: campaign collect --state VALUE --dry-run"),
+        (
+            "configure",
+            "usage: campaign configure --state VALUE --set KEY=COUNT",
+        ),
+        (
+            "sweep-status",
+            "usage: campaign sweep-status --root VALUE --summary",
+        ),
     ] {
-        assert!(corpus.contains(sentence), "{sentence}");
+        assert_eq!(line(command, Args::keys(command).unwrap()), usage);
     }
-    for form in ["add", "remove"] {
-        assert_eq!(
-            help("corpus", &[form.into(), "--help".into()]),
-            Some(corpus.clone())
-        );
-    }
-    let admit = help("admit", &asked).unwrap();
-    for sentence in [
-        "--target ASSET",
-        "--watchdog SECONDS",
-        "corpus version current at admission",
-    ] {
-        assert!(admit.contains(sentence), "{sentence}");
-    }
-    let triage = help("triage", &asked).unwrap();
-    assert!(triage.contains("explicit reduce may repeat"));
+    assert!(Args::keys("corpus").is_none() && Args::keys("sim").is_none());
 }
 
 /// The command list names each of the 17 commands once.

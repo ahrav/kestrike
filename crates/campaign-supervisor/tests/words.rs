@@ -368,3 +368,59 @@ fn a_command_that_ends_nonzero_keeps_its_status_and_still_names_the_stream() {
     );
     assert_eq!(ended.status.code(), Some(2));
 }
+
+#[test]
+fn each_command_prints_its_usage_for_help_alone_at_exit_0() {
+    for command in COMMANDS {
+        let help = campaign(&[command, "--help"]);
+        assert_eq!(help.status.code(), Some(0), "{command}");
+        assert_eq!(text(&help.stderr), "", "{command}");
+        let usage = text(&help.stdout);
+        assert!(
+            usage.starts_with(&format!("usage: campaign {command} ")) && usage.ends_with('\n'),
+            "{command}: {usage}"
+        );
+        let more = campaign(&[command, "--help", "--help"]);
+        assert_eq!(more.status.code(), Some(2), "{command}");
+        assert_eq!(text(&more.stdout), "", "{command}");
+    }
+    for (command, sentences) in [
+        (
+            "corpus",
+            &[
+                "campaign corpus add --state DIR --archive DIR --bundle FILE --milestone NAME",
+                "campaign corpus remove --state DIR --asset DIGEST",
+                "corpus_bytes",
+                "frees one corpus_count slot",
+                "four 1 MiB stream bounds",
+            ][..],
+        ),
+        (
+            "admit",
+            &[
+                "--target ASSET (--suffixes N [--siblings M] | --explore)",
+                "[--set KEY=COUNT] [--watchdog SECONDS] [--cgroup-root DIR]",
+                "corpus version current at admission",
+            ],
+        ),
+        (
+            "triage",
+            &[
+                "--from-run FINDING_ID --step replay|rerun|reduce [--archive DIR]",
+                "explicit reduce may repeat",
+            ],
+        ),
+    ] {
+        let help = campaign(&[command, "--help"]);
+        let usage = text(&help.stdout);
+        for sentence in sentences {
+            assert!(usage.contains(sentence), "{command}: {sentence}");
+        }
+    }
+    for form in ["add", "remove"] {
+        assert_eq!(
+            campaign(&["corpus", form, "--help"]).stdout,
+            campaign(&["corpus", "--help"]).stdout
+        );
+    }
+}

@@ -54,8 +54,96 @@ enum Action {
 }
 
 impl Args {
+    fn keys(command: &str) -> Option<&'static [&'static str]> {
+        Some(match command {
+            "corpus-add" => &[
+                "--state",
+                "--archive",
+                "--bundle",
+                "--milestone",
+                "--cgroup-root",
+            ],
+            "corpus-remove" => &["--state", "--asset"],
+            "calibrate" => &[
+                "--state",
+                "--archive",
+                "--profile",
+                "--run",
+                "--watchdog",
+                "--cgroup-root",
+                "--set",
+            ],
+            "admit" => &[
+                "--target",
+                "--suffixes",
+                "--siblings",
+                "--explore",
+                "--state",
+                "--archive",
+                "--profile",
+                "--campaign",
+                "--run",
+                "--attempts",
+                "--watchdog",
+                "--cgroup-root",
+                "--set",
+            ],
+            "dispatch" => &[
+                "--state",
+                "--archive",
+                "--cgroup-root",
+                "--for",
+                "--max-attempts",
+                "--poll",
+                "--kill-wait",
+            ],
+            "triage" => &[
+                "--state",
+                "--from-run",
+                "--step",
+                "--archive",
+                "--cgroup-root",
+            ],
+            "sweep" => &[
+                "--root",
+                "--archive",
+                "--campaign",
+                "--profiles",
+                "--workers",
+                "--batch",
+                "--wall",
+                "--for",
+                "--memory",
+                "--processes",
+                "--cgroup-root",
+                "--scope",
+                "--verdict",
+                "--set",
+            ],
+            "sweep-status" => &["--root", "--summary"],
+            "fuzz" => &[
+                "--root",
+                "--archive",
+                "--for",
+                "--workers",
+                "--memory",
+                "--processes",
+                "--cgroup-root",
+                "--scope",
+                "--verdict",
+            ],
+            "fuzz-status" => &["--root"],
+            "confirm" => &["--root", "--archive", "--slots", "--cgroup-root", "--scope"],
+            "configure" => &["--state", "--set"],
+            "collect" => &["--state", "--dry-run"],
+            "show" | "findings" | "status" | "report" => &["--state"],
+            "dispose" => &["--state", "--finding", "--disposition", "--evidence"],
+            _ => return None,
+        })
+    }
+
     fn parse(command: &str, args: &[OsString]) -> Result<Self, Error> {
-        let keys = super::usage::keys(command)
+        let keys = Self::keys(command)
             .ok_or_else(|| Error::Rejected("unknown campaign command".into()))?;
         let flag = super::usage::FLAGS
             .into_iter()
@@ -871,8 +959,34 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
 }
 
 pub fn run(command: &str, args: &[OsString]) -> Supervisor {
-    if let Some(text) = super::usage::help(command, args) {
-        crate::output::line(text);
+    if command == "corpus"
+        && ((args.len() == 1 && args[0] == "--help")
+            || (args.len() == 2
+                && (args[0] == "add" || args[0] == "remove")
+                && args[1] == "--help"))
+    {
+        crate::output::line(
+            "usage: campaign corpus add --state DIR --archive DIR --bundle FILE --milestone NAME [--cgroup-root DIR]\n       campaign corpus remove --state DIR --asset DIGEST\nConfigure corpus_count and corpus_bytes before registration. Registration requires a verified one-suffix probe under custody. A probe's attempt_output holds two bundle copies, four 1 MiB stream bounds and controller-record bytes; its attempt_inodes hold two bundle files, the fixed branch files and controller inodes. Every probe directory stays in probes/ and the census charges it the running-attempt charge against artifact_bytes and artifact_inodes. Retirement keeps probe bytes counted toward corpus_bytes and frees one corpus_count slot. The cgroup root defaults to CAMPAIGN_CGROUP_ROOT.",
+        );
+        return Supervisor::Success;
+    }
+    if command == "admit" && args.len() == 1 && args[0] == "--help" {
+        crate::output::line(
+            "usage: campaign admit --state DIR --archive DIR --campaign NAME --profile NAME [--run N] [--attempts N] [--set KEY=COUNT] [--watchdog SECONDS] [--cgroup-root DIR]\n       campaign admit --state DIR --archive DIR --campaign NAME --target ASSET (--suffixes N [--siblings M] | --explore) [--run N] [--attempts N] [--watchdog SECONDS] [--cgroup-root DIR]\nTargeted admission freezes an active corpus asset and the corpus version current at admission. Branch suffixes range from 1 to 16 and siblings from 1 to 4. Exploration uses the asset's manifest bounds. Retired assets exit 2 before a probe or job write. Admitted jobs keep their own replay inputs through retirement. The cgroup root defaults to CAMPAIGN_CGROUP_ROOT; --cgroup-root supplies an explicit root.",
+        );
+        return Supervisor::Success;
+    }
+    if command == "triage" && args.len() == 1 && args[0] == "--help" {
+        crate::output::line(
+            "usage: campaign triage --state DIR --from-run FINDING_ID --step replay|rerun|reduce [--archive DIR] [--cgroup-root DIR]\nTargeted findings support explicit replay. Child finding IDs append a child label to the parent attempt. Explicit commands may repeat a bounded step under the triage reserve. Each repeat creates a new step and preserves earlier records. A reduced or unreducible result ends automatic reduction for the finding; explicit reduce may repeat. Triage preserves the finding's disposition. A drain exits 0 and prints its drained or interrupted state. The cgroup root defaults to CAMPAIGN_CGROUP_ROOT. The archive option validates the recorded build; execution uses the recorded archive.",
+        );
+        return Supervisor::Success;
+    }
+    if args.len() == 1
+        && args[0] == "--help"
+        && let Some(keys) = Args::keys(command)
+    {
+        crate::output::line(super::usage::line(command, keys));
         return Supervisor::Success;
     }
     match execute(command, args) {
