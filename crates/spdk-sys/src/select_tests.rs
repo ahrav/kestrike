@@ -4644,7 +4644,9 @@ fn the_copy_of_an_install_refuses_a_destination_that_stands_or_lies_in_its_sourc
     std::os::unix::fs::symlink("nowhere", root.join("dangling")).unwrap();
     let held = [installed.clone(), inner.clone(), header.clone()];
     let removable = Removable(&held);
-    for (entry, mode) in held.iter().zip([0o555, 0o555, 0o444]).rev() {
+    // Mode `0o755` gives the owner permission to create `inner/copy`.
+    // The containment check of `copied_tree` refuses that destination ahead of `mkdir`.
+    for (entry, mode) in held.iter().zip([0o555, 0o755, 0o444]).rev() {
         set_mode(entry, mode);
     }
     let stood = || {
@@ -4784,6 +4786,11 @@ fn the_copy_of_an_install_refuses_a_loop_an_output_in_its_source_and_an_entry_th
     std::fs::remove_file(installed.join("generic/up")).unwrap();
     let inside = copied_headers(&installed, "/usr", &installed.join("generic/copy"), "/copy");
     assert!(inside.is_err(), "a copy inside its source passed");
+    assert_eq!(
+        entries(&installed.join("generic")),
+        ["own.h"],
+        "the refused copy inside its source made an entry there"
+    );
     let whole = copied_headers(&installed, "/usr", &root.join("whole"), "/copy");
     assert_eq!(
         whole,
