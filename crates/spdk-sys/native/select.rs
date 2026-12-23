@@ -407,6 +407,14 @@ pub fn install_patches(opened: fs::File) -> Option<Recorded> {
     })
 }
 
+/// Whether `rows`, a record's [`Recorded::archives`], state the SHA-256 `digest` for the archive
+/// of the installed file name `name`: one line that is `Archive: `, the digest, two spaces and
+/// the name, as `native/install.sh measure` writes one for each archive of a library directory.
+pub fn states(rows: &str, name: &str, digest: &str) -> bool {
+    let row = std::format!("{}{digest}  {name}", MEASUREMENT[3]);
+    rows.lines().any(|line| line == row)
+}
+
 /// The install's digest as the build hands it to the library: `patches`,
 /// the record's, where the record describes the archives the build links,
 /// and `None` where it does not. `measured` is the value of
