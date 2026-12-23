@@ -1843,6 +1843,18 @@ impl<'a> Zone<'a> {
         let mut inflight = read()
             .filter(|records| pending(records).is_some_and(unit))
             .count();
+        #[cfg(test)]
+        if cures::FREES.get() {
+            let gone = |records: &&ShardRecords| {
+                let view = attacher(records).and_then(|host| self.hosts.get(&host).copied());
+                view.is_some_and(|view| {
+                    view.entry.state == DirectoryState::Retired
+                        || view.verdict == HostEvidence::Lost
+                })
+            };
+            let units = read().filter(|records| pending(records).is_some_and(unit));
+            inflight -= units.filter(gone).count();
+        }
         let held = holds.operator || holds.zone_host;
         let mut picked: BTreeMap<Host, usize> = BTreeMap::new();
         for step in steps {
@@ -3304,6 +3316,7 @@ pub(crate) mod cures {
         /// when the host is a shard's named standby, and skips the host in `Zone::choose`.
         pub(crate) static DECLARING: RefCell<BTreeSet<Host>> = const { RefCell::new(BTreeSet::new()) };
         pub(crate) static ABANDONS: Cell<bool> = const { Cell::new(false) };
+        pub(crate) static FREES: Cell<bool> = const { Cell::new(false) };
     }
 
     pub(crate) fn reset() {

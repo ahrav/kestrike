@@ -37,6 +37,7 @@ struct Script {
     second_after: usize,
     holds: bool,
     abandons: bool,
+    frees: bool,
     releases_after: Option<usize>,
     restarts_after: Option<usize>,
     lands_after: Option<usize>,
@@ -84,6 +85,7 @@ impl Road {
         assert_eq!(lab.figures.bare.last(), Some(&0));
         lab.restart_counts();
         cures::ABANDONS.set(script.abandons);
+        cures::FREES.set(script.frees);
         let mut road = Self {
             lab,
             script,
@@ -334,6 +336,7 @@ impl Road {
             road.round();
         }
         cures::ABANDONS.set(false);
+        cures::FREES.set(false);
         let world = &road.lab.cell.fixture.world;
         assert!(
             road.lab.cell.breaks.is_empty(),
@@ -447,6 +450,7 @@ fn script(size: (u64, u32), stage: Stage, fault: Fault) -> Script {
         second_after: 300,
         holds: false,
         abandons: false,
+        frees: false,
         releases_after: None,
         restarts_after: None,
         lands_after: None,
@@ -693,4 +697,29 @@ fn an_attach_host_that_ends_behind_a_request_with_no_answer_stops_the_road_wheth
     assert_eq!(flip, 188);
     assert_eq!(back.lab.cell.shard(1).owner, host(2));
     assert_eq!(back.attempt(1), 1);
+}
+
+#[test]
+fn a_prototype_that_frees_the_unit_of_a_receipt_whose_attach_host_ended_serves_the_released_shard()
+{
+    let released = Script {
+        frees: true,
+        releases_after: Some(30),
+        ..script(SMALL, Stage::Recorded, Fault::HostEnds)
+    };
+    let released = Road::run(released);
+    released.show("prototype, the stopped receipt holds no unit, both holds released");
+    assert_eq!(released.flipped(1), None);
+    let flip = released.flipped(2).expect("the released shard flips");
+    assert_eq!(flip, 96);
+    assert_eq!(released.served(2), Some(flip));
+
+    let held = Script {
+        frees: true,
+        ..script(SMALL, Stage::Recorded, Fault::HostEnds)
+    };
+    let held = Road::run(held);
+    held.show("prototype, the stopped receipt holds no unit, no release");
+    assert_eq!((held.flipped(1), held.flipped(2)), (None, None));
+    assert!(held.rows(2, "ReplacementHeld, Some(CorrelatedHold)") >= 590);
 }
