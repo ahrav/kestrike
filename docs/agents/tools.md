@@ -4409,9 +4409,9 @@ mode 000 register is skipped with a line where the process opens such a file, as
 The two decoder cases give `decoded` byte strings, and the case of a read that fails gives
 `head` a reader of its own in the place of the opened file: it yields its bytes and then fails
 each read with `EIO`, at the start of the text and behind a whole register text. The cases of
-`prefix_tests.rs` stand on directories of their own as well, and four of them also read a path
-of the host: the case of the byte list looks up `/x<byte>y` under `/` for each of the 67 listed
-bytes; the case of the names the kernel resolves per process reads `/proc/self/root`,
+`prefix_tests.rs` stand on directories of their own as well, and four of them take a path of
+the host as their input: the case of the byte list looks up `/x<byte>y` under `/` for each of
+the 67 listed bytes; the case of the names the kernel resolves per process reads `/proc/self/root`,
 `/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`; the case
 of an entry on procfs reads `/proc`, `/proc/self`, `/proc/self/cwd`, `/proc/self/status/under`
 and `/`; and the case of an absent PREFIX under the root directory looks up a name under `/`
