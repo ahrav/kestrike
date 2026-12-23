@@ -317,10 +317,19 @@ pub(in crate::tla_check) fn hold_clock(
     gate: impl Fn() -> bool + Send + Sync + 'static,
     shifts: [Duration; 2],
 ) -> Hold {
+    hold_clock_for(GATE_BUDGET, gate, shifts)
+}
+
+/// [`hold_clock`] with `budget` in the place of [`GATE_BUDGET`].
+fn hold_clock_for(
+    budget: Duration,
+    gate: impl Fn() -> bool + Send + Sync + 'static,
+    shifts: [Duration; 2],
+) -> Hold {
     let clock = Arc::new(HeldClock {
         gate: Box::new(gate),
         shifts,
-        budget: Instant::now() + GATE_BUDGET,
+        budget: Instant::now() + budget,
         state: Mutex::default(),
     });
     HELD.with(|slot| *slot.borrow_mut() = Some((Arc::clone(&clock), Reader::Supervisor)));
@@ -1043,10 +1052,17 @@ fn an_invalid_kill_outcome_or_empty_action_set_stops_before_java() {
     }
 }
 
+/// The wait for a stalled stand-in's mark. The mark follows the stand-in's install and the starts of
+/// the steps ahead of it, and a start beside other cases returns only once the children that their
+/// threads forked meanwhile have run their programs or ended, so the wait runs far past their lives.
+const STARTED: Duration = Duration::from_secs(600);
+
 /// The held clock returns its first reading until a read observes the stalled stand-in's `java.pid`
-/// or records expiry. If the read observes `java.pid` before expiry, the stalled step's 500 ms
-/// timeout runs from that observation. The stand-in sleeps 30 seconds, and the case requires the run
-/// to return within four seconds of that observation.
+/// or records expiry, [`STARTED`] behind the hold's making. If the read observes `java.pid` before
+/// expiry, the stalled step's 500 ms timeout runs from that observation. The stand-in sleeps an
+/// hour, so that no held start outlasts it, and the case requires the run to return within four
+/// seconds of that observation: the stalled step's start stands ahead of the observation, and the
+/// run starts nothing behind it.
 #[test]
 fn a_java_deadline_retains_only_the_files_reached_before_it() {
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
@@ -1054,7 +1070,7 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
         let (source, output) = made_source(&scratch.0);
         let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
         let program = format!(
-            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 30; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
+            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 3600; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
             stalled.unwrap_or("control"),
             super::super::COMPLETED
         );
@@ -1075,8 +1091,13 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
         let mut out = Vec::new();
         let case_dir = output.join("bounded");
         let stamp = case_dir.join("java.pid");
-        let hold =
-            stalled.map(|_| hold_clock(move || java_pid(&stamp).is_some(), [Duration::ZERO; 2]));
+        let hold = stalled.map(|_| {
+            hold_clock_for(
+                STARTED,
+                move || java_pid(&stamp).is_some(),
+                [Duration::ZERO; 2],
+            )
+        });
         let result = run_with(
             &case,
             Paths {
@@ -1135,6 +1156,14 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
     }
 }
 
+/// The bound on the run's return behind the record of a stalled step's signal. The record can stand
+/// ahead of the return of that step's start, which other cases' forks hold, so the bound outlasts a
+/// held start; a run that waits the stand-in out returns no sooner than the rest of its hour.
+const RETURNED: Duration = Duration::from_secs(600);
+
+/// A stalled step's signal is recorded once its stand-in's `java.pid` stands, or [`STARTED`] behind
+/// the case's start. The stand-in sleeps an hour, and the case requires the run to return within
+/// [`RETURNED`] of the record.
 #[test]
 fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
@@ -1142,7 +1171,7 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
         let (source, output) = made_source(&scratch.0);
         let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
         let program = format!(
-            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 30; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
+            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 3600; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
             stalled.unwrap_or("control"),
             super::super::COMPLETED
         );
@@ -1157,16 +1186,17 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
         };
         let mut out = Vec::new();
         let began = Instant::now();
-        let result = thread::scope(|scope| {
-            if stalled.is_some() {
+        let (result, recorded) = thread::scope(|scope| {
+            let recording = stalled.map(|_| {
                 scope.spawn(|| {
-                    while java_pid(&marker).is_none() && began.elapsed() < Duration::from_secs(10) {
+                    while java_pid(&marker).is_none() && began.elapsed() < STARTED {
                         thread::sleep(Duration::from_millis(5));
                     }
                     interrupt.record(signal);
-                });
-            }
-            run_with(
+                    Instant::now()
+                })
+            });
+            let result = run_with(
                 &case,
                 Paths {
                     source: &source,
@@ -1178,9 +1208,11 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
                 &mut out,
                 LIMITS,
                 Some(&interrupt),
-            )
+            );
+            let recorded = recording.map_or(began, |recording| recording.join().unwrap());
+            (result, recorded)
         });
-        assert!(began.elapsed() < Duration::from_secs(20));
+        assert!(recorded.elapsed() < RETURNED);
         assert!(
             matches!(result, Err(RunFailure::Interrupted(found)) if found == signal),
             "{result:?}"
