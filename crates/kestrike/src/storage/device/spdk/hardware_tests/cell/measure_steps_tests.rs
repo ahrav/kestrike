@@ -630,6 +630,7 @@ fn an_unproven_driver_stop_skips_the_release_and_tells_the_operator_to_reboot() 
 
 #[test]
 fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
+    use super::binding::RecordStep;
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let end = passing_end(&scratch);
@@ -672,53 +673,64 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     assert_eq!((calls.get(), retired.get(), refused.exit), (1, true, 1));
     assert!(foreign.path().join("record.tmp").is_dir());
 
-    if include_str!("binding.rs") != include_str!("binding_start.rs") {
-        use super::binding::RecordStep;
-        for (row, at) in [
-            (
-                "a file at the staging name",
-                super::owner_tests::link_step(),
-            ),
-            ("a file installed at the record's name", RecordStep::Rename),
-        ] {
-            let typed = Scratch::new();
-            let dir = typed.path();
-            state::publish(&typed.anchored(), "record", b"one\n").unwrap();
-            let staging = dir.join("record.tmp");
-            let (calls, name) = (Cell::new(0), staging.clone());
-            let planting = |line: &[u8]| {
-                calls.set(calls.get() + 1);
-                let (name, mut planted) = (name.clone(), false);
-                let observe = Box::new(move |step| {
-                    if step == at && !std::mem::replace(&mut planted, true) {
-                        if at == RecordStep::Rename {
-                            std::fs::remove_file(&name).unwrap();
-                        }
-                        std::fs::write(&name, b"another writer's file").unwrap();
+    // Another writer's act inside the one publication, at a step that the record's writer takes in the head form
+    // and in the start form alike. A directory made at the staging name at the writer's create refuses the
+    // staging file under either writer, and no unlink of a file removes it: a staging conflict. A file put in
+    // the staged file's place at the writer's rename is installed by that rename, and a file renamed onto the
+    // record's name at the writer's directory sync stands behind the writer's own look: the name then holds
+    // another file than the one written, a replaced publication.
+    let refused_at = |row: &str, at: RecordStep| {
+        let typed = Scratch::new();
+        let dir = typed.path();
+        state::publish(&typed.anchored(), "record", b"one\n").unwrap();
+        let (staging, named) = (dir.join("record.tmp"), dir.join("record"));
+        let calls = Cell::new(0);
+        let planting = |line: &[u8]| {
+            calls.set(calls.get() + 1);
+            let (staging, named, mut planted) = (staging.clone(), named.clone(), false);
+            let observe = Box::new(move |step| {
+                if step != at || std::mem::replace(&mut planted, true) {
+                    return;
+                }
+                match at {
+                    RecordStep::Create => std::fs::create_dir(&staging).unwrap(),
+                    RecordStep::Rename => {
+                        std::fs::remove_file(&staging).unwrap();
+                        std::fs::write(&staging, b"another writer's file").unwrap();
                     }
-                });
-                let publish = || state::publish(dir, "record", line);
-                super::owner_tests::scripted(vec![], observe, publish).0
-            };
-            let retire = || {
-                let _ = state::remove(dir, "record");
-            };
-            let refused = sealed_by(end.clone(), planting, retire);
-            assert_eq!((calls.get(), refused.exit), (1, 1), "{row}");
-            // A staging conflict retires the record at its name, and a replaced publication leaves the entry
-            // that stands there.
-            let kept = at == super::owner_tests::link_step();
-            let record = state::read(dir, "record").unwrap();
-            let left = (!kept).then_some("another writer's file");
-            assert_eq!(record.as_deref(), left, "{row}");
-            let staged = std::fs::read(&staging).ok();
-            assert_eq!(
-                staged.as_deref() == Some(&b"another writer's file"[..]),
-                kept,
-                "{row}"
-            );
-        }
-    }
+                    _ => {
+                        let side = named.with_file_name("side");
+                        std::fs::write(&side, b"another writer's file").unwrap();
+                        std::fs::rename(&side, &named).unwrap();
+                    }
+                }
+            });
+            let publish = || state::publish(dir, "record", line);
+            super::owner_tests::scripted(vec![], observe, publish).0
+        };
+        let retire = || {
+            let _ = state::remove(dir, "record");
+        };
+        let refused = sealed_by(end.clone(), planting, retire);
+        assert_eq!((calls.get(), refused.exit), (1, 1), "{row}");
+        // A staging conflict retires the record at its name, and a replaced publication leaves the entry
+        // that stands there.
+        let conflict = at == RecordStep::Create;
+        let record = state::read(dir, "record").unwrap();
+        let left = (!conflict).then_some("another writer's file");
+        assert_eq!(record.as_deref(), left, "{row}");
+        assert_eq!(staging.is_dir(), conflict, "{row}");
+        assert_eq!(staging.symlink_metadata().is_ok(), conflict, "{row}");
+    };
+    refused_at("a directory at the staging name", RecordStep::Create);
+    refused_at(
+        "a file that the writer's rename installed at the record's name",
+        RecordStep::Rename,
+    );
+    refused_at(
+        "a file renamed onto the record's name",
+        RecordStep::DirectorySync,
+    );
 
     let entry = scratch.path().join("cell-record");
     symlink("/nonexistent/record", &entry).unwrap();
@@ -806,9 +818,6 @@ fn a_seal_refused_by_a_staging_conflict_retires_the_record_at_its_name() {
 #[test]
 fn a_seal_whose_publication_was_replaced_leaves_the_entry_at_the_record_s_name_with_its_inode_and_bytes()
  {
-    if include_str!("binding.rs") == include_str!("binding_start.rs") {
-        return;
-    }
     // The end holds a measure, so the returned end shows that the failure cleared it.
     let mut end = passing_end(&Scratch::new());
     end.measures.push("MEASURE a row".to_owned());
@@ -855,9 +864,6 @@ fn a_seal_whose_publication_was_replaced_leaves_the_entry_at_the_record_s_name_w
 fn a_seal_whose_amended_publication_was_replaced_leaves_the_entry_at_the_record_s_name_with_its_inode_and_bytes()
  {
     use super::binding::{RecordStep, Scripted};
-    if include_str!("binding.rs") == include_str!("binding_start.rs") {
-        return;
-    }
     let end = passing_end(&Scratch::new());
     let held = Scratch::new();
     let dir = held.path();
