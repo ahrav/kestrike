@@ -321,3 +321,47 @@ fn the_ipv6_listings_and_the_altnames_feed_the_classes() {
         }
     );
 }
+
+#[test]
+fn the_classes_of_a_bind_are_those_of_the_capture_whose_refusal_stands() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let first = std::collections::VecDeque::from([Some(HOST_RULES.to_owned())]);
+    binder
+        .kernel
+        .queued
+        .borrow_mut()
+        .insert(RULES.into(), first);
+    set(
+        &binder.kernel,
+        RULES,
+        Some(format!("{HOST_RULES}{POLICY_RULE}")),
+    );
+    let metadata = FakeMetadata::new();
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = BindRequest {
+        device: None,
+        eni: Some(EniRequest {
+            id: ENI,
+            peers: &PEERS,
+            metadata: &metadata,
+        }),
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let (bound, _, classes) = binder.bind_listed(&request);
+    assert!(
+        matches!(bound, Err(BindError::Eni(EniError::Unverifiable("rules")))),
+        "{bound:?}"
+    );
+    let captures = (binder.kernel.runs.borrow().iter())
+        .filter(|run| *run == RULES)
+        .count();
+    assert_eq!(captures, 2, "premise: the second check's capture refused");
+    assert_eq!(
+        classes.rules,
+        listed(&["32765: from 10.0.1.5 lookup 10001"])
+    );
+    assert!(!fixture.state_dir().join("mappings").exists());
+}
