@@ -953,13 +953,13 @@ A key `libfuzzer: crash in FUNCTION: ERROR` or
 `libfuzzer: timeout in FUNCTION: ERROR` names the place and the error
 type that intake read from the report at the end of `stderr.tail`:
 FUNCTION is the first frame of the failing trace outside the sanitizer,
-libFuzzer, C library and Rust standard library frames, and the report
-holds the whole trace. A timeout's place is the function the alarm
-found the run in, so one slow input can be filed under more than one
-function. A crash or a timeout under the bare key `libfuzzer: crash` or
-`libfuzzer: timeout` had no named frame in its output, lay beside
-another failing input in a merge's directory, or was filed by an earlier
-`campaign`.
+libFuzzer, C library, allocator and Rust standard library frames, and
+the report holds the whole trace. A timeout's place is the function the
+alarm found the run in, so one slow input can be filed under more than
+one function. A crash or a timeout under the bare key `libfuzzer: crash`
+or `libfuzzer: timeout` had no named frame in the bytes read from its
+output, lay beside another failing input in a merge's directory, or was
+filed by an earlier `campaign`.
 The key `worker: input without a claim` is the exception: the worker
 kept the input as a failure and its claim file is missing, and
 `stderr.tail` can hold the worker's line for it.
@@ -1023,7 +1023,8 @@ kept the input as a failure and its claim file is missing, and
    the agreed property it breaks, before you call it a bug. Its fix is a
    separate change.
 
-Read the rerun result of a `libfuzzer: timeout` or `libfuzzer: oom` key as
+Read the rerun result of a `libfuzzer: timeout` key, with or without a
+place, or a `libfuzzer: oom` key as
 weak evidence. The rerun passes the input alone, so libFuzzer's defaults
 apply in place of the run's `-timeout=60` and `-rss_limit_mb`, which
 `worker` in `record.json` lists (6144 under the default `--memory`): 1,200

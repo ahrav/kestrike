@@ -1243,8 +1243,8 @@ for each kept run directory, oldest first. From the run's `run.json` an
 entry gives `ended`, `ending`, `failed`, `merge` (the merge's `adopted`,
 `null` for a run with no merge) and `keys`: for each key a worker of the
 run failed under, `failures`, the count of those workers, and `rerun`,
-the result where the run filed that key's first failure and `null` for a
-key an earlier run filed. A run directory with no `run.json` reads
+the rerun's result where one of them was the key's first failure and
+`null` where each was a repeat. A run directory with no `run.json` reads
 `"record": "absent"`: a run in flight, a killed run and a run that ended
 ahead of its record leave one. A `run.json` that the command cannot read
 or decode, one that lacks a member an entry reads among them, reads
@@ -1587,8 +1587,9 @@ and a `[HEX]` behind a crate's name taken off, so one function has one
 key across builds. The key is cut at 256 bytes of its JSON form, as a
 claim's key is.
 
-The failure keeps its kind key where the output holds no `ERROR: ` line,
-no error type, no trace or no named frame outside the runtimes. The
+The failure keeps its kind key where the bytes read hold no `ERROR: `
+line, as with a report longer than the read, no error type, no trace or
+no named frame outside the runtimes. The
 sanitizer names frames through `llvm-symbolizer` on the run's `PATH`;
 without it a frame prints as a module and an offset, and every crash
 and timeout keeps its kind key. An `oom-` file keeps `libfuzzer: oom`:
