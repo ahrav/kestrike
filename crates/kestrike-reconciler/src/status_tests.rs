@@ -155,6 +155,7 @@ fn status() -> ZoneStatus {
         },
         unnamed: None,
         gate: None,
+        owed: 0,
         tick: 5,
         started_us: 10,
     }

@@ -1971,6 +1971,7 @@ const UNJUDGED: [&str; 42] = [
     "replacement-exhausted",
     "report-schema",
     "stale-serving",
+    "shard-recovering",
     "sources-unread",
     "attach-failed",
     "status-absent",
