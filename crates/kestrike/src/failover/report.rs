@@ -8,11 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 5 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] 6 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the schema-5 field set and sealed fixtures:
+//! label tables, the unavailable encodings, the schema-6 field set and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
@@ -80,8 +80,11 @@
 //! - CLOSED-LABELS: every label is a byte that selects from a closed table, code 0 naming an absent or unavailable
 //!   value, and the decoder refuses any other byte. The conversions from the owner's withdrawal and refusal causes
 //!   match exhaustively over their top-level variants, so a new top-level cause compiles only with a label or an
-//!   aggregation into one; the registrant, metadata and store-class conversions match the same way. `Report` and
-//!   `Admission` aggregate their inner causes, and the recorded-holder hold, the no-holder hold and a lapsed
+//!   aggregation into one; the registrant, metadata, store-class and clock-class conversions match the same way.
+//!   An entry names a clock class exactly beside the load cause `clock`: one code holds the cause and the class, and
+//!   the encoder writes that cause with no class, and a class beside another cause or none, as the one code the
+//!   decoder refuses. `Report` and `Admission` aggregate their inner causes, and the recorded-holder hold, the
+//!   no-holder hold and a lapsed
 //!   deferral's withdrawal read `recorded-holder`, `unheld` and `unverified` with no flip request; the decoder refuses
 //!   `unverified` beside a flip request or a serving state other than `Withdrawn` or `Closed`. A hold after a deposing status keeps `conflict` or
 //!   `preempt-aborted` with no flip request, which a pending STATUS-REJUDGE and a status withdrawal followed by a
@@ -137,6 +140,7 @@ use crate::failover::records::{
 use crate::failover::retire::{Stale, Target};
 use crate::failover::serving::{self, Cause, Deposing};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
+use crate::storage::portable::ClockReason;
 use crate::storage::store::StoreError;
 use crate::storage::{
     AuthorityRefusal, AuthorityReport, LoadCause, LoadRefusal, MetadataOutcome, Readiness,
@@ -153,7 +157,7 @@ pub use observed::{Observed, read_defects};
 pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 5;
+pub const SCHEMA: u16 = 6;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -452,6 +456,12 @@ labels! {
 }
 
 labels! {
+    /// The class of the recovery clock's reason for a warm load refused with the cause `Clock`, one label per
+    /// variant of [`ClockReason`].
+    ClockClass, CLOCK_CLASSES, [MissingInput, WriterOrder, Contract, Other]
+}
+
+labels! {
     /// The sequence the last recovery attempt ran: a same-host restart, a takeover, a fresh first acquisition, or
     /// a restart that took the lineage arm and completed through it, or that the arm refused at its full-table check,
     /// its Register, its preempt, its Report #2 command or a Report #2 it refused as unreadable
@@ -709,6 +719,11 @@ pub struct VolumeEntry {
     pub load_refusal: Option<LoadRefusal>,
     /// `load_cause` classifies the refusal recorded in `load_refusal`.
     pub load_cause: Option<LoadCause>,
+    /// The class of the clock's reason beside the cause `Clock`, and `None` beside every other cause and beside
+    /// none. Bits 3, 4 and 7 of the flags byte hold the cause and the class as one code, which has no value for the
+    /// cause `Clock` with no class or for a class beside another cause or none: the encoder refuses both with
+    /// [`ReportError::Flag`].
+    pub clock_class: Option<ClockClass>,
     pub recovery: Recovery,
     /// The owner process's phase.
     pub phase: Option<Phase>,
@@ -1073,6 +1088,17 @@ impl From<&MetadataOutcome> for Metadata {
     }
 }
 
+impl From<ClockReason> for ClockClass {
+    fn from(reason: ClockReason) -> Self {
+        match reason {
+            ClockReason::MissingInput(_) => Self::MissingInput,
+            ClockReason::WriterOrder => Self::WriterOrder,
+            ClockReason::Contract(_) => Self::Contract,
+            ClockReason::Other(_) => Self::Other,
+        }
+    }
+}
+
 impl From<&StoreError> for StoreClass {
     fn from(error: &StoreError) -> Self {
         match error {
@@ -1266,6 +1292,19 @@ const _: () = assert!(
     "cause codes 1 to 3 fill bits 3 and 4 of the flags byte; a fourth code would land on the spent bit, bit 5"
 );
 
+/// The first code of the cause `Clock` in the three-bit code that bits 3, 4 and 7 of the flags byte hold, bit 7 its
+/// high bit: 0 is no cause, 1 and 2 are `Saved` and `Limit`, [`CLOCK`] to 6 are the cause `Clock` with the class at
+/// each position of [`CLOCK_CLASSES`], and [`REFUSED`] names no pair.
+const CLOCK: u8 = 3;
+/// The one value of the three-bit code that names no cause and no class; the decoder refuses it.
+const REFUSED: u8 = 7;
+
+const _: () = assert!(
+    matches!(LOAD_CAUSES[CLOCK as usize - 1], LoadCause::Clock)
+        && CLOCK as usize + CLOCK_CLASSES.len() == REFUSED as usize,
+    "the cause `Clock` with its four classes fills codes 3 to 6, and code 7 stays refused"
+);
+
 /// The code of an optional label: 0 for `None`, else one past its position in `table`, or 255, which no table
 /// reaches, for a value `table` lacks.
 fn code<T: PartialEq>(table: &[T], value: Option<&T>) -> u8 {
@@ -1370,6 +1409,8 @@ pub fn held_tenure(read: Target) -> Option<(ShardGeneration, ActivatedEpoch)> {
 pub struct RefusedLoad {
     pub refusal: LoadRefusal,
     pub cause: Option<LoadCause>,
+    /// The class of the reason the load recorded beside the cause `Clock`; `None` beside every other cause.
+    pub class: Option<ClockClass>,
     pub retention: Option<Retention>,
     pub served: u64,
 }
@@ -1416,6 +1457,7 @@ impl VolumeEntry {
             metadata: None,
             load_refusal: None,
             load_cause: None,
+            clock_class: None,
             recovery: Recovery::UNAVAILABLE,
             phase: None,
             ended: None,
@@ -1497,6 +1539,7 @@ impl VolumeEntry {
             metadata: Some(Metadata::Unloadable),
             load_refusal: self.load_refusal,
             load_cause: self.load_cause,
+            clock_class: self.clock_class,
             retention: self.retention,
             recovery: self.recovery,
             served: Some(0),
@@ -1553,11 +1596,10 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
     w.u32(a);
     w.label(&STATES, e.volume_state);
     w.label(SERVING, e.serving);
-    let cause = code(LOAD_CAUSES, e.load_cause.as_ref()) << 3;
     w.u8(u8::from(e.withheld)
         | u8::from(e.quarantine) << 1
         | u8::from(e.flip) << 2
-        | cause
+        | cause_bits(e.load_cause, e.clock_class)
         | u8::from(e.spent) << 5
         | u8::from(e.captures.side_list) << 6);
     w.label(WITHDRAWALS, e.withdrawal);
@@ -1628,6 +1670,19 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
     w.count(e.read_defects);
     w.count(e.served);
     debug_assert!(w.at == ENTRY_LEN, "the fields cover the entry");
+}
+
+/// Bits 3, 4 and 7 of the flags byte: the three-bit code of `cause` and `class`, its low two bits in bits 3 and 4
+/// and its high bit in bit 7. The cause `Clock` with no class and a class beside another cause or none have no
+/// code of their own: each writes [`REFUSED`].
+#[inline(always)]
+fn cause_bits(cause: Option<LoadCause>, class: Option<ClockClass>) -> u8 {
+    let code = match (cause, class) {
+        (Some(LoadCause::Clock), Some(class)) => CLOCK + index(CLOCK_CLASSES, &class),
+        (Some(LoadCause::Clock), None) | (_, Some(_)) => REFUSED,
+        (cause, None) => code(LOAD_CAUSES, cause.as_ref()),
+    };
+    (code & 3) << 3 | (code >> 2) << 7
 }
 
 /// For `Some(value)` at index `i`, bit `i` stores `value` and bit `i + 4` marks the flag as known. `None` encodes both
@@ -2017,10 +2072,15 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     let serving = f.label(SERVING)?;
     out.serving = serving;
     let flags = f.u8();
-    flag((flags >> 7 == 0) & (serving.is_some() | (flags & 0x27 == 0)))?;
-    out.load_cause = match (flags >> 3) & 3 {
-        0 => None,
-        code => Some(LOAD_CAUSES[usize::from(code) - 1]),
+    let cause = (flags >> 3) & 3 | (flags >> 7) << 2;
+    flag((cause != REFUSED) & (serving.is_some() | (flags & 0x27 == 0)))?;
+    (out.load_cause, out.clock_class) = match cause {
+        0 => (None, None),
+        code if code < CLOCK => (Some(LOAD_CAUSES[usize::from(code) - 1]), None),
+        code => (
+            Some(LoadCause::Clock),
+            Some(CLOCK_CLASSES[usize::from(code - CLOCK)]),
+        ),
     };
     out.withheld = flags & 1 != 0;
     out.quarantine = flags & 2 != 0;
