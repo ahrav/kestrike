@@ -2453,7 +2453,8 @@ records none, a record it cannot read and a record whose bytes' SHA-256 is
 not the digest the entry records, with both digests. The item
 `runbook-coverage` cites the source `runbooks`: `judge` grades it MISSING
 while the alarm catalog is absent, holds no row or holds a row whose runbook
-has no index entry, naming each such row, and otherwise as the worst of the
+has no index entry, naming each such row and, behind them, each runbook of
+the other rows that reads another grade than VERIFIED, and otherwise as the worst of the
 index entries the catalog's rows name, each aged by the item's `max_age_days`,
 with every other runbook that keeps the item down named behind the worst
 one's reason. `operator-procedures` cites no source

@@ -934,11 +934,14 @@ const N: &str = "null";
 /// the grade (`V`, `U` and `M` for its three words), the reason and the receipt's last day, each
 /// worked by hand from the rules of `runbook_grade`. A grader that reads the index alone verifies
 /// the rows of an absent catalog and of the alarm `t3`, whose runbook has no entry, and one that
-/// reads every entry gives the first row the draft entry's grade.
+/// reads every entry gives the first row the draft entry's grade. The row of `t3` beside a row
+/// of the draft entry names both: a grader that stops at the absent runbook names it alone.
 #[test]
 fn the_runbooks_source_grades_coverage_over_the_runbooks_the_catalog_s_rows_name() {
     let (a, draft) = ("runbook RB-a is VERIFIED", "runbook RB-draft is DRAFT");
     let none = "alarm t3 names runbook RB-none, which has no index entry";
+    let both =
+        "alarm t3 names runbook RB-none, which has no index entry; also unresolved: RB-draft";
     let absent = "the alarm catalog is absent, so no row names a runbook for item runbook-coverage";
     let empty = "the alarm catalog holds no row, so item runbook-coverage names no runbook";
     let (ad, da) = ("RB-a RB-draft", "RB-draft RB-a");
@@ -947,6 +950,15 @@ fn the_runbooks_source_grades_coverage_over_the_runbooks_the_catalog_s_rows_name
         (Some("t1:RB-a t2:RB-draft"), ad, N, DAY, U, draft, None),
         (Some("t2:RB-draft t1:RB-a"), da, N, DAY, U, draft, None),
         (Some("t1:RB-a t3:RB-none"), "RB-a", N, DAY, M, none, None),
+        (
+            Some("t2:RB-draft t3:RB-none t1:RB-a"),
+            ad,
+            N,
+            DAY,
+            M,
+            both,
+            None,
+        ),
         (None, "RB-a", N, DAY, M, absent, None),
         (Some(""), "RB-a", N, DAY, M, empty, None),
     ]);
@@ -957,6 +969,8 @@ fn the_runbooks_source_grades_coverage_over_the_runbooks_the_catalog_s_rows_name
 /// one that bounds the receipt by the entry it shows gives 2026-12-20 where `RB-a` stands first.
 /// Each aged reason names its runbook, and the row of three names the draft entry behind the
 /// stale one it shows; a grader that takes the first unresolved entry shows the draft there.
+/// The row of `t9`, whose runbook has no entry, names the entry past its age behind that row: a
+/// grader that reads the unaged grades there names the absent runbook alone.
 #[test]
 fn the_runbooks_source_ages_each_entry_and_bounds_the_receipt_by_the_oldest_rehearsal() {
     let (a, b) = ("runbook RB-a is VERIFIED", "runbook RB-b is VERIFIED");
@@ -966,12 +980,22 @@ fn the_runbooks_source_ages_each_entry_and_bounds_the_receipt_by_the_oldest_rehe
     let undated = "runbook RB-a: the inputs or the evidence name no date to age it by";
     let ahead = "runbook RB-a: the evidence is dated 2026-11-20, after the judging day 2026-11-15";
     let three = Some("t1:RB-a t2:RB-b t3:RB-draft");
+    let gone = "alarm t9 names runbook RB-none, which has no index entry; also unresolved: RB-b";
     let two = "runbook RB-b: the evidence of 2026-11-10 is older than 15 days; also unresolved: \
                RB-draft";
     coverage_holds(&[
         (both, ab, "15", DAY, "STALE", expired, None),
         (both, ba, "15", DAY, "STALE", expired, None),
         (three, "RB-draft RB-b RB-a", "15", DAY, "STALE", two, None),
+        (
+            Some("t1:RB-a t2:RB-b t9:RB-none"),
+            ab,
+            "15",
+            DAY,
+            M,
+            gone,
+            None,
+        ),
         (both, ab, "30", DAY, V, a, last),
         (both, ba, "30", DAY, V, b, last),
         (one, "RB-a", "30", N, U, undated, None),

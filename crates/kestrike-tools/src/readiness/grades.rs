@@ -357,7 +357,8 @@ pub const OLDEST: &str = "oldest_rehearsal";
 ///
 /// 1. an absent catalog gives `MISSING`;
 /// 2. catalog rows whose runbook no entry of `entries` names give `MISSING`, with each such row in
-///    the reason, in the catalog's order;
+///    the reason, in the catalog's order, and behind them every entry the other rows name that
+///    reads another grade than `VERIFIED`, graded as rule 4 grades it, in the order of `entries`;
 /// 3. a catalog of no row gives `MISSING`;
 /// 4. otherwise the worst grade, by [`ORDER`], over the entries the rows name, the first of them
 ///    in the order of `entries`: each entry's [`runbook_grade`], aged where `ageing` holds the
@@ -412,9 +413,6 @@ fn runbooks_grade(
             ));
         }
     }
-    if !uncovered.is_empty() {
-        return missing(Text::join("; ", &uncovered));
-    }
     let mut worst: Option<(usize, Object, &Text)> = None;
     let mut oldest: Option<Text> = None;
     let mut open = Vec::new();
@@ -440,6 +438,13 @@ fn runbooks_grade(
         if worst.as_ref().is_none_or(|(held, ..)| place > *held) {
             worst = Some((place, grade, id));
         }
+    }
+    if !uncovered.is_empty() {
+        let mut reason = Text::join("; ", &uncovered);
+        if !open.is_empty() {
+            reason = text!(reason, "; also unresolved: ", Text::join(", ", open));
+        }
+        return missing(reason);
     }
     match (worst, oldest) {
         (None, _) => missing(text!(
