@@ -541,6 +541,7 @@ fn missing_and_invalid_model_or_replay_text_names_the_unreadable_file() {
     for row in selected("read", 4) {
         let dir = Scratch::new("session-unreadable");
         let name = text(get(&row, "name"));
+        assert!(crate::paths::single(name.as_ref()), "{row:?}");
         let state = text(get(&row, "state"));
         let path = dir.0.join(name);
         assert_eq!(text(get(&row, "difference")), "file read error");

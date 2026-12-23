@@ -105,20 +105,68 @@ fn traces(case: &Case) -> Result<Declaration, Refusal> {
     let [directory, key, entries] = array(item) else {
         panic!("replay declaration")
     };
-    let traces = object(entries)
+    declared(text(directory), text(key), object(entries))
+}
+
+fn declared(directory: &str, key: &str, entries: &Object) -> Result<Declaration, Refusal> {
+    let single = |name: &&str| crate::paths::single(OsStr::new(name));
+    if !directory.split('/').all(|part| single(&part)) {
+        let refusal = format!("{directory:?} is no relative directory of file names");
+        return Err(Refusal(refusal));
+    }
+    let traces = entries
         .iter()
         .map(|(name, value)| {
             let [model, metadata] = array(value) else {
                 panic!("trace declaration")
             };
-            Trace::new(
-                name.to_str().unwrap(),
-                text(model),
-                object(metadata).clone(),
-            )
+            let (name, model) = (name.to_str().unwrap(), text(model));
+            if let Some(bad) = [name, model].into_iter().find(|leaf| !single(leaf)) {
+                return Err(Refusal(format!("{bad:?} is no single file name")));
+            }
+            Trace::new(name, model, object(metadata).clone())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Declaration::new(text(directory), text(key), traces)
+    Declaration::new(directory, key, traces)
+}
+
+#[test]
+fn a_recorded_directory_or_name_that_is_no_path_of_file_names_is_refused() {
+    let entries = |name: &str, model: &str| {
+        let text = format!(r#"{{"{name}": ["{model}", {{"steps": 1}}]}}"#);
+        object(&json::parse_unique(&text).unwrap()).clone()
+    };
+    let nested = "crates/kestrike/src/failover/tenure_replay_fixtures";
+    let built = declared(nested, "tenure", &entries("t", "tenure.qnt")).unwrap();
+    assert_eq!(built.directory(), nested);
+    let refusal = |built: Result<Declaration, Refusal>| built.map(|_| ()).unwrap_err().to_string();
+    for directory in [
+        "",
+        "/outside",
+        "../outside",
+        "crates/../../outside",
+        "crates//fixtures",
+        "crates/./fixtures",
+        "crates/fixtures/",
+    ] {
+        assert_eq!(
+            refusal(declared(directory, "k", &entries("t", "m.qnt"))),
+            format!("{directory:?} is no relative directory of file names")
+        );
+    }
+    for (name, model, bad) in [
+        ("../t", "m.qnt", "../t"),
+        ("a/t", "m.qnt", "a/t"),
+        ("", "m.qnt", ""),
+        ("t", "../m.qnt", "../m.qnt"),
+        ("t", "/m.qnt", "/m.qnt"),
+        ("t", "..", ".."),
+    ] {
+        assert_eq!(
+            refusal(declared(nested, "k", &entries(name, model))),
+            format!("{bad:?} is no single file name")
+        );
+    }
 }
 pub(super) fn dispatch_for(case: &Case, active: &Dispatch) -> Option<&'static Dispatch> {
     let unregistered = active.family_checks(case).is_err();

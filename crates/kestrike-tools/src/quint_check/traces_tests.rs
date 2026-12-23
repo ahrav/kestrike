@@ -262,6 +262,7 @@ fn a_directory_binds_or_is_refused_at_its_first_fault() {
             }
         }
         let trace = text(get(row, "trace"));
+        assert!(crate::paths::single(trace.as_ref()), "{row:?}");
         let path = directory.join(format!("{trace}{ENDING}"));
         let original = fs::read_to_string(&path).unwrap();
         let extra = directory.join(format!("extra{ENDING}"));
