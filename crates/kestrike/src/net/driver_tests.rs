@@ -3803,7 +3803,7 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
     });
 }
 
-/// A put admitted while the owner's log stands required and closed is taken whole and refused at its publication. The owner reserves its storage (PUT READY), takes and acknowledges its fragments (PUT ACK) and answers PUT ERROR under `ObjectPressure`, the status of a full index; no frame ahead of that one carries a status, so none tells the client of the log. The control: with the log free, a put of the same bytes publishes.
+/// A put admitted while the owner's log stands required and closed is taken whole and refused at its publication. The owner reserves its storage (PUT READY), takes and acknowledges its fragments (PUT ACK) and answers PUT ERROR under `ObjectPressure`, the status of a full index; no frame ahead of that one carries a status, so none tells the client of the log. The refusal publishes nothing: behind the lift a get of the refused key is a miss. The control: with the log free, a put of the same bytes publishes.
 #[test]
 fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index() {
     let sent = payload(20_000, 4);
@@ -3853,6 +3853,13 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
             "the refusal on the wire"
         );
         hold_log(&scene, false);
+        let absent = scene.submit(key(2), Request::Get, &[], 10_000);
+        let missed = scene.end(absent, 100);
+        assert_eq!(
+            (missed.outcome, missed.endpoint),
+            (Outcome::Missing, Some(0)),
+            "the refused put left no object under its key"
+        );
         let published = scene.submit(key(3), put, &sent, 80_000);
         assert_eq!(scene.end(published, 700).outcome, Outcome::Published);
         scene.drain();
