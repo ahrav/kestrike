@@ -1507,6 +1507,7 @@
           "behind the soak store's spent attempt, refuses a Report above the driver's largest usable transfer, at most 262,144 bytes, which holds 4,094 registrants",
           "A run refused before its first receipt write leaves an earlier receipt as it stood. That write empties a regular file ahead of its first line",
           "Each receipt line has 30 seconds from the start of its own write. The emptying, the `inputs` line and the first record share one such bound, which does not cover the open",
+          "the run's second line names the receipt: it lacks lines of the run, and where the run could not empty the file it still holds an earlier run's",
           "The soak polls the volume while a cut's line is being written, so a slow receipt takes no time from a read's or a fill's patience",
           "A write that outlasts its bound keeps the state directory's owner lock until the write ends, and a next run is refused until then",
           "a run on another state directory that names the same file exits 2 with `another run holds this receipt`",

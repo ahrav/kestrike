@@ -183,7 +183,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   fails leaves the file empty or cut short: give each run a receipt path of its own where an earlier receipt
   is evidence to keep. Each receipt line has 30 seconds from the start of its own write. The emptying, the
   `inputs` line and the first record share one such bound, which does not cover the open. A line that fails or
-  outlasts its bound is a failed receipt write, exit 1. The soak polls the volume while a cut's line is being
+  outlasts its bound is a failed receipt write, exit 1, and the run's second line names the receipt: it lacks
+  lines of the run, and where the run could not empty the file it still holds an earlier run's. The soak polls
+  the volume while a cut's line is being
   written, so a slow receipt takes no time from a read's or a fill's patience. A write that outlasts its bound
   keeps the state directory's owner lock until the write ends, and a next run is refused until then.
   A receipt that is a regular file is locked for its run, so a run on another state directory that names the
