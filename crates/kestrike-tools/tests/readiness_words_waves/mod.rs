@@ -6,6 +6,7 @@
 
 mod bind_read;
 mod kept_listing;
+mod kept_sequence;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;

@@ -514,9 +514,9 @@ statements, and what does not:
   for a file of 2 bytes and for an empty file, the digest of no bytes and `exit 0` at once for a FIFO with no
   writer, and an error of `dd` and `exit 1` for a link. The three runs of the sequence recorded above used the
   item's forms of their time, the first read by `stat -c %F` and the digest by `sha256sum` among them, and the first
-  of them moved an entry that the present item gives no `.legacy` name: the sequence has run 0 times in its present
-  form.
-  Seven cases take commands from this runbook as they stand, the listing's two in each, and run them with `bash`
+  of them moved an entry that the present item gives no `.legacy` name: outside the cases named below, the sequence
+  has run 0 times in its present form.
+  Eight cases take commands from this runbook as they stand, the listing's two in each, and run them with `bash`
   over scratch directories (`crates/kestrike-tools/tests/readiness_words_waves/kept_listing.rs`).
   On one aarch64 host (Linux 6.12, bash 5.2, findutils 4.8, coreutils 8.32), as an unprivileged user, they printed
   `0 1` and the name `mappings.tmp` in a directory that held three more names that open with it, one with a byte
@@ -528,7 +528,33 @@ statements, and what does not:
   link, with that line feed kept; and, with the Entry conditions' builder run under an empty `IFS`, `512` and then
   `0 1` with the one name of 64 lowercase hexadecimal digits for each of the two authority families, beside names of
   63 and of 65 digits, one with a capital letter, one with a letter outside hexadecimal and one with `.legacy`
-  behind it.
+  behind it; and, behind the pattern's builder, which left `n` unset, the names of the two entries of a family for
+  `n=0` and `n=1`, and an empty line for `n=2`.
+  Ten more cases take the other commands of the item, of the upgrade's move and of RB-activation's lab recovery
+  as the runbooks hold them (`crates/kestrike-tools/tests/readiness_words_waves/kept_sequence.rs`). A command that
+  names `/etc/systemd/` runs there with a scratch directory's path ahead of that name and no other byte changed, and
+  no case runs a `systemctl` form.
+  On one aarch64 host (Linux 6.12, bash 5.2, findutils 4.8, coreutils 8.32, util-linux 2.37), as an unprivileged
+  user, the sequence from the read of the path to the directory's `sync` moved an empty stage and one of 3 bytes to
+  their `.legacy` names, in a directory whose name holds a blank, a line feed and a byte 0xFF, and each read printed
+  what the item states.
+  The first read opened with `8` for an empty file and for one of 3 bytes, with `1` for a FIFO, `a` for a link, `4`
+  for a directory and `2` for `/dev/null`.
+  The digest read printed the digest of no bytes and `exit 0` inside 20 seconds for a FIFO with no writer, and an
+  error of `dd` and `exit 1` for a link.
+  `mv -nT` left a file, a directory and a link to a directory that stood at the `.legacy` name as they stood, and the
+  move to the `.2.legacy` name then took the entry.
+  The read of the path printed `absolute` for 2 words that open with `/` and `relative` for 5 others.
+  `LC_ALL=C ls -lab` printed six names with their bytes outside printable ASCII behind a backslash, on the directory
+  and through a link to it.
+  The mask's `ln -sT` exited 0 for a name with no entry and printed an error that ends `File exists` for its own
+  link and for a directory at the name, and the hand-back's `readlink`, `rm` and `stat` and the two reads of the
+  links printed what the item states.
+  The read of the file system printed one line of four values for a directory that stood, and nothing with exit 1
+  for a path with no entry. The read of the mount view printed the shell's own view and exited 1.
+  The lab recovery's `name` was the key file's last component with `.tmp` behind it, for a name with a blank, a line
+  feed and a byte 0xFF and for one of 251 bytes, and the read of that name's `.legacy` name printed an error that
+  ends `File name too long`.
   The repository records 0 runs
   of an install of upgraded binaries behind the masks' sync and the move. The cases of the kept line hold the
   line that `kestrike-bind`, `kestrike-soak` and

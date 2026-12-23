@@ -15,12 +15,12 @@ use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 use crate::stand_in::executable_private;
 
-const RUNBOOK: &str = "docs/runbooks/failover/RB-bind-volume.md";
+pub(super) const RUNBOOK: &str = "docs/runbooks/failover/RB-bind-volume.md";
 
 /// `LIMIT` applies to the entire listing shell.
-const LIMIT: Duration = Duration::from_secs(120);
+pub(super) const LIMIT: Duration = Duration::from_secs(120);
 
-fn item() -> String {
+pub(super) fn item() -> String {
     let runbook = read(RUNBOOK);
     let (_, step) = runbook
         .split_once("### Step 3: Bind")
@@ -33,7 +33,7 @@ fn item() -> String {
     item.to_owned()
 }
 
-fn entry_conditions() -> String {
+pub(super) fn entry_conditions() -> String {
     let runbook = read(RUNBOOK);
     let rows: Vec<&str> = runbook
         .lines()
@@ -64,12 +64,12 @@ fn span(text: &str, first: &str) -> String {
 
 /// `commands` returns the item's code spans that open with `mapfile ` and with `printf '%s %s`.
 /// It panics unless each occurs once in the item and on one line.
-fn commands() -> (String, String) {
+pub(super) fn commands() -> (String, String) {
     let item = item();
     (span(&item, "mapfile "), span(&item, "printf '%s %s"))
 }
 
-fn bash(script: &str, words: &[&OsStr], path: &OsStr) -> Output {
+pub(super) fn bash(script: &str, words: &[&OsStr], path: &OsStr) -> Output {
     let mut command = Command::new("/bin/bash");
     command
         .args(["-c", script, "bash"])
@@ -109,7 +109,7 @@ fn listed(dir: &Path, pattern: &str, path: &OsStr) -> Listed {
     }
 }
 
-fn host_path() -> OsString {
+pub(super) fn host_path() -> OsString {
     std::env::var_os("PATH").expect("the test process has a PATH")
 }
 
@@ -121,11 +121,11 @@ fn before_host_path(directory: &Path) -> OsString {
     .expect("the path joins")
 }
 
-fn empty(path: &Path) {
+pub(super) fn empty(path: &Path) {
     fs::write(path, b"").expect("the entry is written");
 }
 
-fn state(scratch: &Scratch) -> std::path::PathBuf {
+pub(super) fn state(scratch: &Scratch) -> std::path::PathBuf {
     let dir = scratch.0.join("state");
     fs::create_dir(&dir).expect("the directory is made");
     dir
