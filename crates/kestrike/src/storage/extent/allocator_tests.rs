@@ -2444,6 +2444,7 @@ fn a_full_hold_set_refuses_with_the_tables_unchanged() {
             Ok(false),
             "{units} {len}"
         );
+        assert_eq!(allocator.visits(), 0, "{units} {len}: no table read");
         assert_eq!(
             snapshot(&allocator),
             before,
@@ -2485,6 +2486,7 @@ fn a_hold_below_its_floor_refuses_with_the_tables_unchanged() {
                 Ok(false),
                 "{extent:?} {floor:?}"
             );
+            assert_eq!(allocator.visits(), 0, "{floor:?}: no table read");
             assert_eq!(snapshot(&allocator), before, "{floor:?}: nothing written");
         }
         assert_eq!(

@@ -522,8 +522,21 @@ fn service_reports_as_reclaimed_only_the_units_that_rejoin_the_free_set() {
 
 #[test]
 fn a_failed_sequence_under_the_hold_caps_holds_the_extent_its_failed_command_wrote() {
-    let units = 2304;
     for failed in 0..3 {
+        failed_sequence(failed, false);
+    }
+}
+
+#[test]
+fn a_failed_sequence_whose_range_was_dropped_holds_each_of_its_extents() {
+    for failed in 0..3 {
+        failed_sequence(failed, true);
+    }
+}
+
+fn failed_sequence(failed: usize, dropped: bool) {
+    let units = 2304;
+    {
         let storage = storage_admitting(units, 3);
         let buffers = arena_with(4, 4);
         let (volume, control) = attach_sized(&storage, &buffers, DEPTH, BUFFER, 16 << 20)
@@ -540,6 +553,16 @@ fn a_failed_sequence_under_the_hold_caps_holds_the_extent_its_failed_command_wro
             extents.len() == 3 && total <= hold_unit_limit(units as u64),
             "premise: the caps admit each of the three extents: {extents:?}"
         );
+        if dropped {
+            let ranges = &storage.live_pool().expect("a live storage").failed_writes;
+            for at in 1..=super::failed_writes::FAILED_WRITE_LIMIT as u64 {
+                let span = super::extent::ExtentLocator::new(units as u64 - at, 1);
+                assert!(
+                    ranges.record(span.expect("a locator")),
+                    "premise: a range on a free unit takes entry {at}"
+                );
+            }
+        }
         stream(&mut dev, &mut fill, &replacement, |dev, count, token| {
             if count == target {
                 dev.control
@@ -559,28 +582,36 @@ fn a_failed_sequence_under_the_hold_caps_holds_the_extent_its_failed_command_wro
                 .service(&mut budget())
                 .map_or(0, |report| report.reclaimed_bytes);
         }
-        let held = extents[failed];
+        let case = format!("extent {failed}, dropped {dropped}");
+        let mut held = match dropped {
+            true => extents.clone(),
+            false => vec![extents[failed]],
+        };
+        held.sort_unstable();
+        let held_units: u64 = held.iter().map(|extent| extent.1).sum();
+        let (mut holds, units_held) = write_holds(&storage);
+        holds.sort_unstable();
         assert_eq!(
-            write_holds(&storage),
-            (vec![held], held.1),
-            "extent {failed}: the hold set holds the extent the failed command wrote and no other"
+            (holds, units_held),
+            (held.clone(), held_units),
+            "{case}: the hold set holds the extent the failed command wrote, or each extent where its range was dropped"
         );
         assert_eq!(
             pool(&storage).0.free / IO_UNIT,
-            free - held.1 as usize,
-            "extent {failed}: every other unit of the sequence is free again"
+            free - held_units as usize,
+            "{case}: every other unit of the sequence is free again"
         );
         for (index, extent) in extents.iter().enumerate() {
             assert_eq!(
                 units_free(&storage, (extent.0, extent.1 as u32)),
-                index != failed,
-                "extent {failed}: extent {index} is free exactly when its writes did not fail"
+                !held.contains(extent),
+                "{case}: extent {index} is free exactly when the hold set left it"
             );
         }
         assert_eq!(
             reclaimed,
-            (total - held.1) as usize * IO_UNIT,
-            "extent {failed}: service reports the bytes it freed and none of the held extent"
+            (total - held_units) as usize * IO_UNIT,
+            "{case}: service reports the bytes it freed and none of a held extent"
         );
     }
 }
