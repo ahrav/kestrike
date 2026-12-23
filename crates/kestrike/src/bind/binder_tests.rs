@@ -10,7 +10,7 @@ use std::path::Path;
 
 use super::binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, VfioPosture, held_elsewhere,
-    mappings_path, prepare_state_dir, private_state_dir, sole_member,
+    index_holds_mac, mappings_path, prepare_state_dir, private_state_dir, sole_member,
 };
 use super::eni::EniError;
 use super::fixture::{
@@ -6045,6 +6045,55 @@ fn an_index_word_counts_as_held_by_a_vlan_whose_lower_device_s_name_holds_other_
     assert!(held_elsewhere(&spaced, "if2", 2));
     // The VLAN's own line holds the word for no other device.
     assert!(!held_elsewhere(&spaced, "if2", 4));
+}
+
+/// `LISTING_ALIASED` uses the `ip -o link show` format.
+const LISTING_ALIASED: &str = "\
+1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
+3: d0: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 06:b0:67:b3:41:07 brd ff:ff:ff:ff:ff:ff\\    alias link/ether 0a:11:22:33:44:55
+4: tun0: <POINTOPOINT,MULTICAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 500\\    link/none \\    alias link/ether 0a:11:22:33:44:55
+5: t0@NONE: <POINTOPOINT,NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ipip 10.0.0.1 peer 10.0.0.2\\    alias link/ether 0a:11:22:33:44:55
+6: d1: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group link/uplink qlen 1000\\    link/ether c2:20:cc:0b:d3:59 brd ff:ff:ff:ff:ff:ff\\    alias link/ether 0a:11:22:33:44:55
+7: sit0@NONE: <NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/sit 0.0.0.0 brd 0.0.0.0\\    altname link/ether 0a:11:22:33:44:55
+";
+
+/// `ip -o` prints the link-type field after the backslash that separates
+/// the link header from the address fields. When the link-type field is
+/// `link/ether`, the next word gives the MAC. `ip` prints the alias text
+/// after the link-layer address information.
+#[test]
+fn an_index_holds_a_mac_only_right_behind_the_ethernet_link_type_field_of_its_line() {
+    const ALIASED: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
+    const OWN: [u8; 6] = [0x06, 0xb0, 0x67, 0xb3, 0x41, 0x07];
+    const GROUPED: [u8; 6] = [0xc2, 0x20, 0xcc, 0x0b, 0xd3, 0x59];
+    assert_eq!(
+        (LISTING_ALIASED.lines())
+            .filter(|line| line.ends_with("\\    alias link/ether 0a:11:22:33:44:55"))
+            .filter_map(|line| line.split_once(':'))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>(),
+        ["3", "4", "5", "6"],
+        "premise: the indexes of the lines whose alias holds the words"
+    );
+    let holds = |index, mac| index_holds_mac(LISTING_ALIASED, index, mac);
+    assert_eq!(
+        [
+            holds(3, OWN),
+            holds(3, ALIASED),
+            holds(4, ALIASED),
+            holds(5, ALIASED),
+            holds(4, OWN),
+            holds(1, [0; 6]),
+            holds(6, GROUPED),
+            holds(6, ALIASED),
+            holds(7, ALIASED),
+        ],
+        [true, false, false, false, false, false, true, false, false],
+        "whether the line of an index names a MAC: the dummy's its own address and the alias's, the TUN \
+         device's and the tunnel's the alias's, the TUN device's the dummy's address, the loopback's its \
+         all-zero address, the dummy's in the group link/uplink its own address and the alias's, and the \
+         SIT tunnel's the words of its altname"
+    );
 }
 
 /// The VFIO no-IOMMU parameter is read at the fixed sysfs path

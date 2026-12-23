@@ -333,6 +333,53 @@ fn a_failed_run_fails_whole_and_its_retry_rewrites_every_unit() {
     assert_eq!(finish(&mut dev), later);
 }
 
+/// An `InvalidRange` refusal produces one `UnitDone::Failed` for all four units and leaves the slot unchanged. The retry writes all four units together.
+#[test]
+fn a_run_whose_submit_the_device_refuses_fails_whole_with_no_write_and_its_retry_writes_every_unit()
+{
+    use crate::storage::{RefusalReason, SubmitRefusal};
+    let storage = storage(JOIN);
+    let buffers = arena_maintaining(2, JOIN);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
+    published(&storage, &mut dev, 1..=3);
+    let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
+    let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
+    let slot = stage.slot();
+    let start = slot_start(slot) as usize;
+    let before = dev.control.device(start, JOIN as usize);
+    dev.control.clear_capture();
+    dev.volume
+        .stage_unit_run(&possible, &mut stage, (0, RUN))
+        .unwrap();
+    dev.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    });
+    let failed = UnitDone::Failed {
+        slot,
+        unit: 0,
+        count: RUN,
+    };
+    assert_eq!(finish(&mut dev), failed);
+    assert_eq!(slot_writes(&dev, slot), [], "the refused run");
+    assert!(dev.control.device(start, JOIN as usize) == before);
+    assert!(
+        !dev.volume.is_lost(),
+        "premise: the refusal leaves the device live"
+    );
+    dev.volume
+        .stage_unit_run(&possible, &mut stage, (0, RUN))
+        .unwrap();
+    let written = UnitDone::Written {
+        slot,
+        unit: 0,
+        count: RUN,
+    };
+    assert_eq!(finish(&mut dev), written);
+    assert_eq!(slot_writes(&dev, slot), [(start as u64, JOIN)]);
+    assert!(dev.control.device(start, JOIN as usize) == joined(&stage, 0..4));
+}
+
 /// When driver submission of a run unwinds, closing the volume with `QuiesceMode::Reset` yields one
 /// `UnitDone::Failed` covering all four units, and abandoning the stage quarantines its slot.
 #[test]
@@ -805,9 +852,7 @@ fn a_run_above_a_nonzero_join_inside_the_stage_and_the_slot_is_refused_and_a_lat
     assert!(dev.control.device(start as usize, JOIN as usize) == joined(&stage, 0..4));
 }
 
-/// A run's write, or a read-back of one unit, held until after a planned withdrawal, a storage withdrawal, a loss
-/// or a close fails the test if it yields `Written` or `Read`. The serving control accepts `Written` for a write and
-/// `Read` for a read-back.
+/// A run's write, or a read-back of one unit, whose success lands after a planned withdrawal, a storage withdrawal, a loss, a close or the serving window's expiry ends `Failed`. The serving control ends `Written` for a write and `Read` for a read-back.
 #[test]
 fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lost_fails_whole() {
     use crate::failover::serving::{Cause, Event as Serving};
@@ -819,6 +864,8 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
             "lost",
             "lost at pick",
             "closed",
+            "window expired",
+            "expired ahead",
         ] {
             let storage = storage(JOIN);
             let buffers = arena_maintaining(2, JOIN);
@@ -869,6 +916,40 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
                     let _ = dev.volume.close();
                 }
                 "lost at pick" => dev.control.latch_gone_at_pick(),
+                "window expired" => {
+                    let _ = (dev.volume).authority_event(Serving::Expire { now: 0 });
+                    assert_eq!(
+                        (dev.volume.authority_state(), dev.volume.is_lost()),
+                        (crate::failover::serving::State::Serving, false),
+                        "{case}: premise: the expiry leaves the volume serving and present"
+                    );
+                }
+                "expired ahead" => {
+                    let own = dev.volume.serving_sample();
+                    let (start, end, _) = dev.volume.serving_window();
+                    assert!(
+                        end.is_some_and(|end| own + 1 < end),
+                        "{case}: premise: the stamp lies inside the open window {start:?} to {end:?}"
+                    );
+                    let _ = (dev.volume).authority_event(Serving::Expire { now: own + 1 });
+                    assert_eq!(
+                        (
+                            dev.volume.window_basis(),
+                            dev.volume.serving_window().2,
+                            dev.volume.serving_sample(),
+                            dev.volume.authority_state(),
+                            dev.volume.is_lost()
+                        ),
+                        (
+                            Some(crate::storage::Basis::Report),
+                            Some(own + 1),
+                            own,
+                            crate::failover::serving::State::Serving,
+                            false
+                        ),
+                        "{case}: premise: a Report-basis close is recorded one tick ahead of the sample, which stays"
+                    );
+                }
                 _ => {}
             }
             assert_eq!(
@@ -910,6 +991,17 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
                         "{case}, read {read}: the turn that picked the success ended it, emptied the journal cell, latched the loss and withdrew readiness"
                     );
                 }
+            }
+            if case == "expired ahead" {
+                let len = if read { UNIT_LEN as u32 } else { JOIN };
+                let delivered = (dev.control.capture().events.iter()).any(|event| {
+                    matches!(event, Captured::Delivered { token: at, status }
+                        if *at == token && status.classify(len) == Classification::Success)
+                });
+                assert!(
+                    delivered,
+                    "{case}, read {read}: the device delivered the held command's success"
+                );
             }
             let expected = match (case, read) {
                 ("serving", false) => UnitDone::Written {

@@ -205,7 +205,7 @@ pub fn barrier_receipt(
     }
     passed.sort();
     let digest = python::hexdigest(&declaration);
-    let declaration = json_of(&declared, &declaration, NUMBER_BYTES)?;
+    let declaration = json_of(&declared, &declaration, NUMBER_BYTES, json::try_parse)?;
     let Value::Array(names) = member(&declaration, "callers")? else {
         return Err(Fault::new("TypeError", "the declared callers are no list"));
     };
