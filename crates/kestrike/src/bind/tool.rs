@@ -1015,15 +1015,16 @@ fn poll<const N: usize>(
     // nonnegative descriptor is owned by the `Input`, a `Pipe` or an
     // `OwnedFd` the caller holds across the call; `poll` skips a negative
     // one.
-    let count = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, millis) };
-    if count < 0 {
-        let error = io::Error::last_os_error();
-        return match error.kind() {
-            io::ErrorKind::Interrupted => Ok([false; N]),
-            _ => Err(error),
-        };
+    // `poll` returns a count of ready entries, and `wrapped` takes 0 as
+    // success: `min(0)` maps each count to 0 and keeps a negative result.
+    let count = kept_threads::descriptor::wrapped("poll", || unsafe {
+        libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, millis).min(0)
+    });
+    match count {
+        Ok(()) => Ok(polled.map(|fd| fd.fd >= 0 && fd.revents != 0)),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok([false; N]),
+        Err(error) => Err(error),
     }
-    Ok(polled.map(|fd| fd.fd >= 0 && fd.revents != 0))
 }
 
 /// `confirm` calls [`pidfd`], then performs one nonblocking wait by PID.
@@ -1150,7 +1151,7 @@ pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     // descriptor, the signal, a null `info` pointer, which it reads as
     // absent, and zero flags. The borrow keeps `descriptor` open across the
     // call, and the signal goes to the process `descriptor` names.
-    let sent = unsafe {
+    kept_threads::descriptor::wrapped("pidfd_send_signal", || unsafe {
         raw(
             libc::SYS_pidfd_send_signal,
             [
@@ -1162,11 +1163,7 @@ pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
                 0,
             ],
         )
-    };
-    if sent < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    })
 }
 
 fn wait(

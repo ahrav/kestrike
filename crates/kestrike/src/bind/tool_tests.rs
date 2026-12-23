@@ -2465,27 +2465,7 @@ impl Answers {
 }
 
 fn under_answers<T: Send>(answers: &Mutex<Answers>, body: impl FnOnce() -> T + Send) -> T {
-    let statement = |code: u32, k: u32| libc::sock_filter {
-        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
-        jt: 0,
-        jf: 0,
-        k,
-    };
-    let reported = |call: libc::c_long, jt: u8| libc::sock_filter {
-        jt,
-        ..statement(
-            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-            u32::try_from(call).expect("a system call number"),
-        )
-    };
-    // The system call's number is the first word of `seccomp_data`.
-    let filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
-        reported(libc::SYS_pidfd_open, 2),
-        reported(libc::SYS_waitid, 1),
-        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
-    ];
+    let filter = reporting(&[libc::SYS_pidfd_open, libc::SYS_waitid]);
     answered(&filter, body, |call| {
         let mut answers = answers.lock().unwrap_or_else(PoisonError::into_inner);
         if libc::c_long::from(call.nr) == libc::SYS_waitid {
@@ -2495,6 +2475,31 @@ fn under_answers<T: Send>(answers: &Mutex<Answers>, body: impl FnOnce() -> T + S
             answers.open
         }
     })
+}
+
+fn reporting(calls: &[libc::c_long]) -> Vec<libc::sock_filter> {
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    // The system call's number is the first word of `seccomp_data`.
+    let mut filter = vec![statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0)];
+    for (behind, call) in calls.iter().rev().enumerate().rev() {
+        filter.push(libc::sock_filter {
+            jt: u8::try_from(behind + 1).expect("a jump over the calls behind"),
+            ..statement(
+                libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+                u32::try_from(*call).expect("a system call number"),
+            )
+        });
+    }
+    filter.extend([
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+    ]);
+    filter
 }
 
 #[test]
@@ -2618,6 +2623,96 @@ fn a_blocking_wait_repeats_only_behind_an_eintr_of_its_own() {
                         "the drop's wait answered {answer:?}"
                     );
                 }
+            });
+        },
+    );
+}
+
+#[test]
+fn a_tool_settles_as_released_only_on_an_esrch_of_its_own_signal() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_settles_as_released_only_on_an_esrch_of_its_own_signal",
+        CHILD_DEADLINE,
+        || {
+            let killed = [
+                BY_DESCRIPTOR,
+                polled(By::Descriptor, Found::Running),
+                BY_PID,
+                blocked(By::Descriptor, Found::Exited),
+            ];
+            let rows = [
+                (Ok(-4096), killed.to_vec(), false),
+                (Err(libc::ESRCH), vec![BY_DESCRIPTOR], true),
+            ];
+            let tools = rows.map(|row| (spawn_sh("exec sleep 20"), row));
+            let answers = Mutex::new(VecDeque::new());
+            let queued = || answers.lock().unwrap_or_else(PoisonError::into_inner);
+            let body = || {
+                for (tool, (answer, acts, unreaped)) in tools {
+                    let pid = tool.id();
+                    let running = Running::new(tool);
+                    assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+                    queued().push_back(answer);
+                    // SAFETY: `__errno_location` returns the address of the
+                    // calling thread's `errno`, which lives as long as the
+                    // thread.
+                    unsafe { *libc::__errno_location() = libc::ESRCH };
+                    drop(running);
+                    assert_eq!(
+                        (tool::acts(), is_child(pid)),
+                        (acts, unreaped),
+                        "the drop of a live tool whose signal was answered {answer:?} beside a \
+                         stale `ESRCH`"
+                    );
+                }
+            };
+            let signals = reporting(&[libc::SYS_pidfd_send_signal]);
+            answered(&signals, body, |_| queued().pop_front());
+        },
+    );
+}
+
+#[test]
+fn a_poll_repeats_only_behind_an_eintr_of_its_own() {
+    exact_child::run(
+        "bind::tool_tests::a_poll_repeats_only_behind_an_eintr_of_its_own",
+        CHILD_DEADLINE,
+        || {
+            let undecoded = (
+                ErrorKind::InvalidData,
+                "`poll` returned -1 beside no error number of the kernel's".to_owned(),
+            );
+            let rows = [
+                (Ok(NARROWED), Err(undecoded), false),
+                (Err(libc::EINTR), Ok(()), true),
+            ];
+            let answers = Mutex::new((VecDeque::new(), 0));
+            let queued = || answers.lock().unwrap_or_else(PoisonError::into_inner);
+            let body = || {
+                for (answer, waited, repeated) in rows {
+                    *queued() = (VecDeque::from([answer]), 0);
+                    // SAFETY: `__errno_location` returns the address of the
+                    // calling thread's `errno`, which lives as long as the
+                    // thread.
+                    unsafe { *libc::__errno_location() = libc::EINTR };
+                    let ended = tool::idle(Duration::from_millis(200))
+                        .map_err(|error| (error.kind(), error.to_string()));
+                    assert_eq!(
+                        (ended, queued().1 > 1),
+                        (waited, repeated),
+                        "a wait whose first `poll` was answered {answer:?} beside a stale `EINTR`, \
+                         and whether it made a second `poll`"
+                    );
+                }
+            };
+            #[cfg(target_arch = "x86_64")]
+            let polls = reporting(&[libc::SYS_poll, libc::SYS_ppoll]);
+            #[cfg(not(target_arch = "x86_64"))]
+            let polls = reporting(&[libc::SYS_ppoll]);
+            answered(&polls, body, |_| {
+                let mut answers = queued();
+                answers.1 += 1;
+                answers.0.pop_front()
             });
         },
     );
