@@ -3743,6 +3743,50 @@ fn a_replay_s_action_that_the_session_model_does_not_list_is_refused() {
 }
 
 #[test]
+fn a_witness_line_is_read_to_its_end_and_opens_behind_any_word() {
+    let simulation = recorded_row("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let log = text(get(simulation, "log"));
+    let whole = rejudged(simulation, log);
+    assert!(whole.is_ok(), "{whole:?}");
+    let witness = "witnessHello was witnessed in 400 trace(s) out of 400 explored (100.00%)\n";
+    assert_eq!(log.matches(witness).count(), 1);
+    let unread = Err(Refused::Mismatch(
+        "simulation: the simulation reported no trace lengths or other witnesses".into(),
+    ));
+    let line = witness.trim_end();
+    let counts = "witnessHello was witnessed in 400 trace(s) out of 400 explored";
+    for longer in [
+        format!("{counts} but not really\n"),
+        format!("{line} witnessHello was witnessed in 0 trace(s) out of 400 explored (0.00%)\n"),
+        format!("{line} and more\n"),
+        format!("{counts} (100.00%\n"),
+        format!("{counts} (many)\n"),
+        format!("{counts}.\n"),
+    ] {
+        assert_eq!(
+            rejudged(simulation, &log.replace(witness, &longer)),
+            unread,
+            "{longer}"
+        );
+    }
+    for kept in [format!("{counts}\n"), format!("{counts} (7.25%)\n")] {
+        assert_eq!(
+            rejudged(simulation, &log.replace(witness, &kept)),
+            whole,
+            "{kept}"
+        );
+    }
+    for name in ["\"witnessHello\"", "witness-Hello", "witnessHello:"] {
+        let ahead = format!("{name} was witnessed in 401 trace(s) out of 400 explored\n{witness}");
+        assert_eq!(
+            rejudged(simulation, &log.replace(witness, &ahead)),
+            unread,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn a_quoted_string_with_the_summary_s_words_in_a_wrapped_value_is_no_summary() {
     let temporal = stray(false);
     let wrapped = "State 2: <step>\n/\\ x = << \"a\",\n\"no states generated\" >>\n\n";

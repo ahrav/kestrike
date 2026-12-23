@@ -146,8 +146,8 @@ patterns! {
     CORE = r"\Acore replay: traces=(\d+) actions=(\d+) agreement=all\z";
     CONNECT = r"\Aq1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all\z";
     LENGTHS = r"\ATrace length statistics: max=(\d+), min=(\d+), average=([\d.]+)\z";
-    WITNESSED = r"\A(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
-    WITNESS = r"\A\w+ was witnessed in";
+    WITNESSED = r"\A(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored(?: \(\d+\.\d+%\))?\z";
+    WITNESS = r"\A[^\s]+ was witnessed in";
     RESULT = r"\Atest result: ok\. 1 passed;(?: 0 failed(?:; \d+ ignored(?:; \d+ measured(?:; \d+ filtered out(?:; finished in [\d.]+s)?)?)?)?;?)?\z";
     STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\z";
     SUMMARY = &format!(r"\A\s*{SUMMARY_OPENS}");
