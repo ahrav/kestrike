@@ -152,8 +152,8 @@ line, written behind the teardown under the owner lock, reads
 refused ahead of its run line writes nothing, and a run that parks writes no
 `concluded` line. Read a receipt by its last line and the exit status
 together: no file means no run wrote at that path; a file with no run line
-comes from an earlier build or an earlier run; a run line with no
-`concluded` line means a park, a kill or a power cut, which concluded
+comes from an earlier build, or from a first write that failed; a run line
+with no `concluded` line means a park, a kill or a power cut, which concluded
 nothing; `passed` goes with status 0, `failed` with status 1 and `error`
 with status 2.
 
