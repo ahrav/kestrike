@@ -2074,6 +2074,61 @@ fn each_single_reach_row_ends_by_its_reach_code(
 
 const EARLIER_RECEIPT: &[u8] = b"an earlier run's receipt\n";
 
+pub(super) fn another_boot(state: &Path) -> String {
+    let state = fs::canonicalize(state).unwrap();
+    format!(
+        "mappings: Boot\nkestrike-soak: remedy: run kestrike-bind --release --state-dir {}, with each \
+         --other-state-dir the bind gave, which clears a record of an earlier boot of this instance whose \
+         devices are on their kernel drivers; once it prints that it cleared the record, run the bind again \
+         and then the soak",
+        state.display()
+    )
+}
+
+#[test]
+fn the_remedy_of_a_record_of_another_boot_names_its_directory_as_one_shell_word_or_in_words() {
+    use crate::bind::authority_tests::Setup;
+    use std::os::unix::fs::DirBuilderExt;
+    let setup = Setup::new();
+    let mut record = setup.lock.mappings().unwrap();
+    record.boot = "6f2a9a1c-0000-4000-8000-00000000000f".to_owned();
+    let state = fs::canonicalize(&setup.state).unwrap();
+    let refused = |name: &str| {
+        let dir = state.join(name);
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        record.write(&dir.join("mappings")).unwrap();
+        let lock = OwnerLock::acquire(&dir).unwrap();
+        let refused = super::bound::recorded(setup.host(), &lock).map(drop);
+        drop(lock);
+        fs::remove_dir_all(&dir).unwrap();
+        refused.unwrap_err()
+    };
+    assert_eq!(
+        refused("plain"),
+        another_boot(&state).replacen(", with each", "/plain, with each", 1),
+        "a name of letters stands as it is"
+    );
+    let quoted = refused("a $HOME `b` it's");
+    let word = format!(
+        " --state-dir '{}/a $HOME `b` it'\\''s', with each",
+        state.display()
+    );
+    assert!(quoted.contains(&word), "{quoted}");
+    assert_eq!(quoted.lines().count(), 2, "{quoted}");
+    let worded = refused("a\nkestrike-soak: remedy: forged");
+    assert_eq!(
+        worded.lines().collect::<Vec<_>>(),
+        [
+            "mappings: Boot",
+            "kestrike-soak: remedy: run kestrike-bind --release with --state-dir naming the directory of \
+             KESTRIKE_MAPPINGS, with each --other-state-dir the bind gave, which clears a record of an \
+             earlier boot of this instance whose devices are on their kernel drivers; once it prints that it \
+             cleared the record, run the bind again and then the soak",
+        ],
+        "a name with a control character prints in no line"
+    );
+}
+
 #[test]
 fn a_single_reach_mapping_ends_by_its_reach_code_ahead_of_the_receipt_s_callback() {
     each_single_reach_row_ends_by_its_reach_code("", |setup| setup.host().clone());
@@ -2106,8 +2161,11 @@ fn a_single_reach_mapping_of_another_boot_or_instance_ends_by_its_reach_code_wit
             called.set(true);
             Ok(())
         });
-        let refusal = if boot { "Boot" } else { "Instance" };
-        assert_eq!(ended.map(drop), Err(format!("mappings: {refusal}")));
+        let refusal = match boot {
+            true => another_boot(&setup.state),
+            false => "mappings: Instance".to_owned(),
+        };
+        assert_eq!(ended.map(drop), Err(refusal));
         assert!(
             called.get(),
             "control: an ebs mapping reaches the receipt first"
