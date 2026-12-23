@@ -1411,7 +1411,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   two halts. The first is a noted change: a tick under the earlier halt, the tick that latched it included,
   read a listed shard with no kept baseline under another owner with no transfer of the gate behind it, the
   gate noted it and recorded the new owner, and it halts one time, however many shards changed, ahead of any
-  admission (`Gate::note`, `Gate::latch`, `Gate::open`). The gate names no shard for that halt. The second is
+  admission (`Gate::note`, `Gate::latch`, `Gate::open`). The gate names no shard for that halt. The note also stands for a takeover that a report showed: a
+  tick under the earlier halt graded the entry of a watched action's shard a takeover, and the record can name
+  the same owner again by the `Resume`. The second is
   a fresh change that the tick of the `Resume` read, such as a watched restart that reads a takeover. Read
   each shard record ([reading a store record](README.md#reading-a-store-record)) against the owners that the
   controller's record holds from ahead of the tick that latched the earlier halt, since that tick's own change
