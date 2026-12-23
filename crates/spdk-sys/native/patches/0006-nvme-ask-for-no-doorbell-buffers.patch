@@ -20,7 +20,8 @@ The patch removes the request. The state SET_DB_BUF_CFG moves to SET_HOST_ID
 for every controller, as the pinned commit moves it for a controller that
 does not offer the command, so the attach allocates neither page and sends
 no Doorbell Buffer Config. ctrlr->shadow_doorbell and ctrlr->eventidx stay
-null and each free finds nothing. Every queue pair writes its doorbell
+null and each free finds nothing. The states keep their names, and
+WAIT_FOR_DB_BUF_CFG is no longer entered. Every queue pair writes its doorbell
 registers: nvme_completion_create_sq_cb sets has_shadow_doorbell on an I/O
 queue pair only where ctrlr->shadow_doorbell is set (nvme_pcie_common.c
 lines 504 to 516), the shadow update runs under that flag alone
@@ -107,8 +108,8 @@ diff --git a/lib/nvme/nvme_ctrlr.c b/lib/nvme/nvme_ctrlr.c
 -	nvme_ctrlr_set_state(ctrlr, NVME_CTRLR_STATE_WAIT_FOR_DB_BUF_CFG,
 +	/*
 +	 * The attach requests no doorbell buffers: every queue pair writes its doorbell
-+	 * registers, and the controller holds no address of host memory that a disconnect
-+	 * or a detach frees while CC.EN reads 1.
++	 * registers, and the controller holds no address of a shadow doorbell or event index
++	 * page, which a disconnect or a detach can free while CC.EN reads 1.
 +	 */
 +	nvme_ctrlr_set_state(ctrlr, NVME_CTRLR_STATE_SET_HOST_ID,
  			     ctrlr->opts.admin_timeout_ms);
