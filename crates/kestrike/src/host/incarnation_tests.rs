@@ -3789,11 +3789,11 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
     let unwound = Exit::Rerun(Rerun::Unwound);
     let (failed, rerun) = ("Exit::Fault lane WouldBlock", "Exit::Rerun rerun=Unwound");
     assert!(served.charged > 0, "the bring-up charges the engine budget");
-    let held = format!(
+    let memory = format!(
         "capture Memory(EngineBudgetExceeded {{ limit: 67108864, used: {}, requested: 67108864 }})",
         served.charged
     );
-    let uncharged = format!("Exit::Fault {held}");
+    let over = format!("Exit::Fault {memory}");
     for (start, serving, exit, events, cause) in [
         (
             Start::Fails,
@@ -3819,9 +3819,9 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
         (
             Start::Starts,
             whole_engine(),
-            fault(&held),
+            fault(&memory),
             started,
-            &uncharged,
+            &over,
         ),
         (Start::Unwinds, linked(), unwound.clone(), unstarted, rerun),
         (Start::Loses, linked(), unwound.clone(), unstarted, rerun),
