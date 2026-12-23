@@ -7875,6 +7875,18 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
     let mut counted = report.clone();
     counted.evidence.retention[0].activations += 1;
     assert_eq!(counted.judged().retained, Verdict::Unrun(oracles::UNSWEPT));
+    assert_eq!(
+        s0.activated[1..],
+        [(dropped, H3), (recovered[1], H3)].map(|(t, h)| (t, Host::new(h).unwrap()))
+    );
+    let mut refiled = report.clone();
+    refiled.shards[0].recoveries[1].tenure = dropped;
+    let served = (s0.placement.shard.get(), recovered[1]);
+    assert!(report.duties.lines.contains(&served));
+    let unbacked = Verdict::Fail(oracles::RETENTION_BACKING, "shard 1".to_string());
+    assert_eq!(refiled.judged().retained, unbacked);
+    refiled.duties.lines.retain(|line| *line != served);
+    assert_eq!(refiled.judged().retained, Verdict::Pass);
 }
 
 /// The control of the dropped tenure's clause "before its client session opened". The host-loss script as above,

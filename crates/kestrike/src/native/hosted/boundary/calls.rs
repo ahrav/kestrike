@@ -1,4 +1,4 @@
-//! One function for each call of `kestrike.h`, and the one guard every exported item runs it under.
+//! One function for each lifecycle call of `kestrike.h` (the version, the start, the stop, the handle, the clock and the counters), the one guard every exported item runs its call under, and the one write of an out-record, which the request calls of `requests` share.
 //!
 //! Invariants owned by this module:
 //!
@@ -6,10 +6,11 @@
 //! - A REFUSAL WRITES NOTHING: every out-parameter is written by [`answer`] alone, once, behind every check and every call of the handle, so a call that returns anything but [`OK`] has written no byte through it.
 //! - HELD IN REACH, NO RETURN: a start returns a refused stage's number only where the hosted client's own rule does not read the release behind it as held in the device's reach, which is held behind the port's attach with the port's stop unproven. Where the rule reads it so, the start holds its calling thread for the life of the process and returns nothing, as the client program's start does.
 //! - THE HEAD WORDS ARE READ FIRST AND ALONE: a start reads the record's size and then its version, and nothing else of the record, until both are the library's own, and it compares them ahead of every other refusal but one, a record pointer that cannot hold the two words. A start refused there has read no other byte, formed no reference to the record, called no start of the handle and written nothing, and it spends no start of the process.
+//! - THE PLACES STAND AHEAD OF THE NATIVE BRING-UP: a start prepares the places of its runtime's loans and kept completions, and the room of its slot, behind the hosted start's checks and its one reservation and ahead of the completion table, the polling thread and every stage, in the call that holds the reservation. A preparation the allocator refuses returns the number of `entries` with nothing written and nothing kept, and gives the reservation back: no port was started and the process's start is unspent.
 
-use super::super::runtime::{HELD_IN_REACH, held_in_reach};
+use super::super::runtime::{HELD_IN_REACH, held_in_reach, start_launched, start_reserved};
 use super::super::{Config, Counters, Runtime, StartError, StopReport};
-use super::abi::{self, OK, PANICKED, REFUSED, START_CONFIG_RECORD};
+use super::abi::{self, OK, PANICKED, REFUSED, START_CONFIG_ENTRIES, START_CONFIG_RECORD};
 use super::{checks, configuration, tables};
 use crate::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
 use crate::storage::device::connect::hold;
@@ -41,7 +42,7 @@ pub fn guarded<T: Guarded>(call: impl FnOnce() -> T) -> T {
 /// # Safety
 ///
 /// `out` is null or, where `call` answers, valid for the write of a `T`.
-unsafe fn answer<T>(out: *mut T, call: impl FnOnce() -> Result<T, i32>) -> i32 {
+pub(super) unsafe fn answer<T>(out: *mut T, call: impl FnOnce() -> Result<T, i32>) -> i32 {
     if !checks::placed(out.cast_const()) {
         return REFUSED;
     }
@@ -64,7 +65,9 @@ pub fn version() -> u32 {
 ///
 /// The process that calls this owns the runtime, as the hosted client's own start states it: every other process the service needs is created before this call, and from it until the process exits the process is not to be forked. A refusal ahead of any native step begins no such rule: each [`REFUSED`], [`START_CONFIG_RECORD`] and a configuration the handle refuses. A start that failed behind a native step, a stop that returned and a containment each leave the rule standing. Where the port's stop stays unproven behind a refused stage, the hosted start holds the polling thread and this call does not return. Nor does it return where a refused stage's release is held in the device's reach, by the hosted client's own reading of the refusal: the port's attach was attempted, the release is held, and it shows no proven stop of the port. The call then holds the calling thread for the life of the process, behind one notice on the error stream, and writes nothing: the device may still reach the memory that release kept, so the process is to stay alive until the host or the device is confirmed contained from outside.
 ///
-/// Returns [`OK`]; [`REFUSED`] for a `config` that is null or off a word's alignment; [`START_CONFIG_RECORD`] for head words that are not the library's own, whatever else the call was passed; behind matching head words [`REFUSED`] for a null or misplaced `result`, for a `config` off the record's alignment and for a record no configuration can be formed from; else the start error's number. Anything but [`OK`] wrote nothing. A stage's number that this returns says that the release behind it is not held behind the port's attach with the port's stop unproven; it does not say whether the release kept memory.
+/// The places of the runtime's loans and kept completions, one for each entry, and the room of its slot are prepared ahead of the native bring-up, under the start's reservation: behind the hosted start's checks and its one reservation, by the call that won it, and ahead of the completion table, the polling thread and every stage. A preparation the allocator refuses keeps nothing and gives the reservation back, so the start is refused with no port started and the process's start unspent, under the number of `entries`. A start that finds the process's start taken returns ahead of the preparation.
+///
+/// Returns [`OK`]; [`REFUSED`] for a `config` that is null or off a word's alignment; [`START_CONFIG_RECORD`] for head words that are not the library's own, whatever else the call was passed; behind matching head words [`REFUSED`] for a null or misplaced `result`, for a `config` off the record's alignment and for a record no configuration can be formed from; the number of `entries` also where the places could not be reserved; else the start error's number. Anything but [`OK`] wrote nothing. A stage's number that this returns says that the release behind it is not held behind the port's attach with the port's stop unproven; it does not say whether the release kept memory.
 ///
 /// # Safety
 ///
@@ -75,18 +78,30 @@ pub fn version() -> u32 {
 /// With a panic of the hosted start, the polling thread's own among them where it unwound during the bring-up: nothing was written and no token was given. An exported item runs this under [`guarded`], which returns [`PANICKED`] for it.
 pub unsafe fn start(config: *const abi::Config, result: *mut abi::StartResult) -> i32 {
     // SAFETY: the caller's contract.
-    unsafe { start_over(config, result, super::super::start) }
+    unsafe {
+        start_over(
+            config,
+            result,
+            start_reserved,
+            tables::prepare,
+            start_launched,
+        )
+    }
 }
 
-/// [`start`] over `start`, the hosted start the runtime comes from: the public one, or the crate's own over the scripted stages.
+/// [`start`] over the two halves of the hosted start the runtime comes from, `reserve` and `launch`, and over `prepare`, which makes the runtime's places between them: the public start's halves and the tables' own preparation, or the crate's own over the scripted stages.
+///
+/// THE PLACES STAND AHEAD OF THE NATIVE BRING-UP: `reserve` runs the hosted start's checks and takes its one reservation, and what it returns holds that reservation; `prepare` runs next, in the call that holds it, so a start that reads the process's start taken never reaches it; `launch` then builds the table, the shell and the thread and runs the stages. A `prepare` that gives nothing returns [`START_CONFIG_ENTRIES`] with `launch` not called, and what `reserve` returned is dropped there, which gives the reservation back.
 ///
 /// # Safety
 ///
 /// As [`start`].
-pub(super) unsafe fn start_over(
+pub(super) unsafe fn start_over<H>(
     config: *const abi::Config,
     result: *mut abi::StartResult,
-    start: impl FnOnce(Config) -> Result<Runtime, StartError>,
+    reserve: impl FnOnce(Config) -> Result<H, StartError>,
+    prepare: impl FnOnce(u32) -> Option<tables::Places>,
+    launch: impl FnOnce(H) -> Result<Runtime, StartError>,
 ) -> i32 {
     let head = config.cast::<u32>();
     if !checks::placed(head) {
@@ -103,9 +118,12 @@ pub(super) unsafe fn start_over(
         }
         // SAFETY: both head words are the library's own and `config` stands on the record's alignment, so by the caller's contract it points to a whole record of this build's layout with every member initialized, whose lists, paths and credential are readable as the build reads them.
         let config = unsafe { configuration::build(&*config) }.ok_or(REFUSED)?;
-        let runtime = start(config).map_err(|error| refused(&error))?;
+        let entries = config.entries;
+        let held = reserve(config).map_err(|error| refused(&error))?;
+        let places = prepare(entries).ok_or(START_CONFIG_ENTRIES)?;
+        let runtime = launch(held).map_err(|error| refused(&error))?;
         Ok(abi::StartResult {
-            runtime: tables::admit(runtime),
+            runtime: tables::admit(runtime, places),
         })
     };
     // SAFETY: the caller's contract.
