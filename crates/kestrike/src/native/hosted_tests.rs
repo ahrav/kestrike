@@ -386,7 +386,10 @@ fn run_over(
 
 /// A start's words give every field of the bring-up cases' configuration,
 /// and each step refuses a missing, repeated, unknown or malformed word and
-/// a state directory or mappings file that is no absolute path.
+/// a state directory or mappings file that is no absolute path. The rows of
+/// [`named_rows`] hold three refusals to the word they name: a word whose
+/// value was left out, every word a line lacks, and the word whose value the
+/// arena's validator refuses.
 #[test]
 fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     let state = Path::new("/var/lib/kestrike/client/state");
@@ -499,6 +502,109 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     assert_eq!(stop, Ok(stopped));
     let state = PathBuf::from("/s");
     assert_eq!(line(&["check", "--state", "/s"]), Ok(Step::Check { state }));
+    names_each(parse);
+}
+
+/// The command lines the parse refuses by a word's name, each with what the
+/// row shows and the sentence its refusal reads. A word of the step where a
+/// value belongs, at the line's first word, in its middle and ahead of its
+/// last word: the refusal names the word that lacks its value, where a
+/// reader that took the next word as the value names a value the line gave
+/// rightly. A line that lacks thirteen words, given in another order than
+/// the usage's: one refusal names each, in the usage's order. And one line
+/// for each refusal of the arena's validator that a word can cause, which
+/// reads the validator's own line behind `--pool`.
+fn named_rows() -> Vec<(&'static str, Vec<OsString>, &'static str)> {
+    let state = Path::new("/var/lib/kestrike/client/state");
+    let good = words("serve", state, ROUTED);
+    // The cases' line with the value of `name` left out, so the word behind it stands where that value belongs.
+    let left_out = |name: &str| {
+        let mut words = good.clone();
+        let at = words.iter().position(|word| word == name).unwrap();
+        words.remove(at + 1);
+        words
+    };
+    // The cases' line over `pools` on pages of `page`.
+    let sized = |page: &str, pools: &[&str]| {
+        let mut words = words_over("serve", state, ROUTED, pools);
+        let at = words.iter().position(|word| word == "--page").unwrap();
+        words[at + 1] = page.into();
+        words
+    };
+    let lacking = ["serve", "--port", "7000", "--state", "/s", "--page", "2M"];
+    // 4,294,967,295 buffers of 1 GiB are 2^62 - 2^30 bytes. Three such pools are 13,835,058,052,060,938,240 bytes, above the 2^63 - 1 one mapping spans and inside a count of bytes; the fifth passes 2^64.
+    let huge = [
+        "read-response:4294967295x1073741824",
+        "receive-write:4294967295x1073741824",
+        "maintenance:4294967295x1073741824",
+        "packet-receive:4294967295x1073741824",
+        "packet-header:4294967295x1073741824",
+    ];
+    vec![
+        (
+            "--state with no value, ahead of --mappings",
+            left_out("--state"),
+            "--state takes a value, not the word --mappings",
+        ),
+        (
+            "--page with no value, ahead of --node",
+            left_out("--page"),
+            "--page takes a value, not the word --node",
+        ),
+        (
+            "--teardown-ms with no value, ahead of --no-iommu",
+            left_out("--teardown-ms"),
+            "--teardown-ms takes a value, not the word --no-iommu",
+        ),
+        (
+            "a line that lacks thirteen words",
+            lacking.map(OsString::from).to_vec(),
+            "--mappings, --peer, --shard, --pool, --node, --reserve, --descriptors, --batch, --hugepage-dir, --engine-bytes, --recovery-ms, --teardown-ms, --no-iommu are required",
+        ),
+        (
+            "a pool kind given twice",
+            sized("2M", &[POOLS[0], POOLS[1], POOLS[2], POOLS[0]]),
+            "--pool: the list holds the `ReadResponse` pool more than once",
+        ),
+        (
+            "a pool of no buffer",
+            sized("2M", &["packet-receive:0x16384"]),
+            "--pool: the `PacketReceive` pool holds no buffer",
+        ),
+        (
+            "a pool whose buffers hold no byte",
+            sized("2M", &["packet-header:8x0"]),
+            "--pool: the `PacketHeader` pool's buffers hold no byte",
+        ),
+        (
+            "a pool whose buffers of 4 MiB do not divide a page of 2 MiB",
+            sized("2M", &["read-response:1x4194304"]),
+            "--pool: the `ReadResponse` pool's buffers of 4194304 bytes are no power of two of at least 4096 bytes that divides the page size, `dataplane.page`",
+        ),
+        (
+            "five pools whose bytes pass a count of bytes",
+            sized("1G", &huge),
+            "--pool: the pools' bytes, with their padding and rounded up to the page size, `dataplane.page`, overflow",
+        ),
+        (
+            "three pools whose backing passes one mapping",
+            sized("1G", &huge[..3]),
+            "--pool: the pools' backing of 13835058052060938240 bytes passes the largest extent of one mapping, 9223372036854775807 bytes",
+        ),
+    ]
+}
+
+/// Holds `read`, a reader of a command line, to each row of [`named_rows`]:
+/// the row's line is refused with the row's sentence. A failure names every
+/// row that reads otherwise, with what it read, so one run shows each.
+fn names_each(read: impl Fn(Vec<OsString>) -> Result<Step, String>) {
+    let otherwise = |(what, words, sentence): (&str, Vec<OsString>, &str)| {
+        let refusal = read(words).err();
+        let found = refusal.as_deref().unwrap_or("the line is admitted");
+        (found != sentence).then(|| format!("{what}: {found}"))
+    };
+    let unnamed: Vec<String> = named_rows().into_iter().filter_map(otherwise).collect();
+    assert!(unnamed.is_empty(), "{}", unnamed.join("\n"));
 }
 
 /// Each value a word admits gives its own field: the largest batch, the
