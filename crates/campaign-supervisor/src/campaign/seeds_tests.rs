@@ -3223,6 +3223,36 @@ fn a_read_syncs_and_measures_the_list_under_its_lock_and_scans_it_free() {
 }
 
 #[test]
+fn a_read_refuses_a_tail_past_the_line_bound_under_its_lock_and_reads_no_byte() {
+    use crate::step::Step;
+    let case = Case::new();
+    let file = case.root.join("suspects.jsonl");
+    let line = json!({"campaign": "host", "profile": "upload", "run": 4, "counts": {"turns": 64}, "seed": 104, "build": "b0"});
+    crate::store::append_host(&file, format!("{line}\n").as_bytes()).unwrap();
+    let whole = std::fs::metadata(&file).unwrap().len();
+    let list = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    std::io::Write::write_all(&mut &list, &vec![b'x'; LINE_BOUND as usize + 1]).unwrap();
+    let read = || suspects(&case.root, 0).map(|(listed, lines)| (listed.len(), lines));
+    let (refused, reached) = crate::store::fixture::traced(|_| {}, read);
+    assert!(
+        matches!(&refused, Err(Error::Held(reason)) if reason.contains("no newline")),
+        "{refused:?}"
+    );
+    assert!(!reached.contains(&Step::Read), "{reached:?}");
+    let other = std::fs::File::open(&file).unwrap();
+    assert!(other.try_lock().is_ok(), "the refused read left its lock");
+    drop(other);
+    list.set_len(whole + LINE_BOUND).unwrap();
+    assert!(
+        matches!(read(), Ok((1, 1))),
+        "a tail at the bound is passed over"
+    );
+}
+
+#[test]
 fn a_read_whose_sync_of_the_list_fails_counts_no_line() {
     use crate::step::{Outcome, Script, Step};
     let case = Case::new();

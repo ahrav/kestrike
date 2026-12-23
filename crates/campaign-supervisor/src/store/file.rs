@@ -154,11 +154,14 @@ impl Opened {
         let measured = step::call(Step::Sync, || self.file.sync_all()).and_then(|()| {
             let length = step::call(Step::Stat, || self.file.metadata())?.len();
             let newline = super::host::last_newline(&self.file, length, bound)?;
-            Ok(match newline {
-                Some(at) => at.saturating_add(1),
-                None if length <= bound => 0,
-                None => length,
-            })
+            match newline {
+                Some(at) => Ok(at.saturating_add(1)),
+                None if length <= bound => Ok(0),
+                None => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the list ends in a record past the line bound with no newline",
+                )),
+            }
         });
         let released = self.file.unlock();
         measured.and_then(|end| released.map(|()| end))
