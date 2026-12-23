@@ -541,7 +541,29 @@ impl Fetch {
 
     /// The advertised grant admits at most one burst beyond the highest fragment received, so the owner's next burst can reach its credit limit.
     fn credit_low(&self) -> bool {
-        self.advertised.saturating_sub(self.seen_to) <= self.burst
+        let credit = self.advertised.saturating_sub(self.seen_to);
+        #[cfg(test)]
+        if super::cadence::strict() {
+            return credit < self.burst;
+        }
+        credit <= self.burst
+    }
+
+    #[cfg(test)]
+    fn receipt_due(&self) -> bool {
+        let every = super::cadence::every();
+        every <= 1
+            || self.base - self.acked_base >= every
+            || self.base >= self.advertised
+            || self
+                .manifest
+                .is_some_and(|manifest| self.base >= manifest.count())
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    fn receipt_due(&self) -> bool {
+        true
     }
 
     /// The time [`FetchCore::tick`] next acts on an undecided request: its deadline while every granted fragment awaits the application's release, and otherwise the earliest of its deadline, its retry and its next gap ACK.
@@ -1086,7 +1108,7 @@ impl<'p> FetchCore<'p> {
         {
             fetch.base += 1;
             fetch.base_at = wrap(fetch.base_at + 1, window);
-            fetch.ack_due = true;
+            fetch.ack_due |= fetch.receipt_due();
             fetch.attempts = 0;
             self.marked.set(id.slot());
         } else {
@@ -1600,6 +1622,12 @@ impl<'p> FetchCore<'p> {
                     fetch.advertised = ask.header.grant;
                 }
                 Due::Ack(_) => {
+                    #[cfg(all(test, debug_assertions))]
+                    super::cadence::sent(
+                        ask.header.index > fetch.acked_base,
+                        ask.header.grant > fetch.advertised,
+                        ask.header.offset != 0,
+                    );
                     fetch.ack_due = false;
                     fetch.gap_ack_due = false;
                     fetch.advertised = ask.header.grant;
@@ -1740,7 +1768,7 @@ fn advance(fetch: &mut Fetch, window: &[Option<Held<'_>>], marked: &Marks, id: R
         fetch.base_at = wrap(fetch.base_at + 1, window.len() as u32);
     }
     if fetch.base > start {
-        fetch.ack_due = true;
+        fetch.ack_due |= fetch.receipt_due();
         fetch.attempts = 0;
         marked.set(id.slot());
     }

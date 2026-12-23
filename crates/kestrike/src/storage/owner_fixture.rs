@@ -422,11 +422,11 @@ pub(crate) fn storage_for_puts(read_ops: u32, puts: u32) -> Storage<TestPlatform
 /// `low_units` sets the structural floor for [`PUTS`] promises at the largest object charge.
 pub(crate) fn storage_for_hits(
     body_cap: usize,
-    (read_ops, read_commands): (u32, u32),
+    (read_ops, read_commands, read_ahead): (u32, u32, u8),
     object_rights: usize,
     shape: Shape,
 ) -> Storage<TestPlatform> {
-    let mut config = sized_config((object_rights, CHUNK_LEN, 0, 64), read_ops, shape);
+    let mut config = sized_config((object_rights, CHUNK_LEN, read_ahead, 64), read_ops, shape);
     config.body_cap = body_cap;
     config.volume.read_commands = read_commands;
     config.lease_limit = config.lease_limit.max(2 * read_ops as usize + 16);

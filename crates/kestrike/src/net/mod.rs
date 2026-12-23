@@ -73,6 +73,8 @@ mod frame_tests;
 #[cfg(test)]
 mod host_pair_tests;
 #[cfg(test)]
+mod outside_ack_cadence_tests;
+#[cfg(test)]
 mod outside_hit_path_tests;
 #[cfg(test)]
 mod q1_replay_tests;
@@ -110,6 +112,8 @@ pub(crate) mod audit;
 mod auth;
 pub(crate) use auth::SHA256_IV;
 pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
+#[cfg(test)]
+pub(crate) mod cadence;
 #[cfg(test)]
 mod campaign_tests;
 #[cfg(test)]

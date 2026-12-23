@@ -1388,6 +1388,8 @@ impl ServeCore {
                 self.digest_valid[at] = valid;
                 *free = Some(Held { range, chunk, row });
                 serve.held += 1;
+                #[cfg(all(test, debug_assertions))]
+                super::cadence::holds(u32::from(serve.held));
             }
             _ => debug_assert!(
                 false,
@@ -1553,6 +1555,8 @@ impl ServeCore {
             report.stale_acks += 1;
             return;
         }
+        #[cfg(all(test, debug_assertions))]
+        super::cadence::taken(header.index > serve.base, header.grant > serve.granted);
         let progressed =
             header.index > serve.base || !serve.start_acked || header.grant > serve.granted;
         // Progress at a time earlier than the last, or after retries that lengthened the wait, moves the retry earlier, possibly before the current due time, so the due time is lowered to it.

@@ -18,7 +18,7 @@ use super::owner_tests::{Mux, OWNER, PRINCIPALS, client_config, entries, key, pa
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
 
-const CLASSES: [(usize, usize); 5] = [
+pub(super) const CLASSES: [(usize, usize); 5] = [
     (8_192, 48),
     (15_743, 48),
     (241_011, 48),
@@ -26,17 +26,17 @@ const CLASSES: [(usize, usize); 5] = [
     (3_900, 48),
 ];
 
-const READ_BUFFERS: u32 = 16;
+pub(super) const READ_BUFFERS: u32 = 16;
 
-fn kind_bit(frame: &[u8]) -> u32 {
+pub(super) fn kind_bit(frame: &[u8]) -> u32 {
     frame.get(KIND_AT).map_or(0, |kind| 1 << (kind & 31))
 }
 
-fn bit(kind: Kind) -> u32 {
+pub(super) fn bit(kind: Kind) -> u32 {
     1 << (kind as u8 & 31)
 }
 
-struct Stamped<'a>(Mux<'a>);
+pub(super) struct Stamped<'a>(pub(super) Mux<'a>);
 
 impl<'a> Datagrams<'a> for Stamped<'a> {
     fn receive<'p>(
@@ -196,18 +196,18 @@ fn clocks(trace: &[Stamp]) -> Vec<u64> {
 /// Sums over traces: each cell holds the segments from one edge to the next, their count and their ticks of the
 /// owner's clock; `passes` holds each kernel's calls and bytes.
 #[derive(Debug, Default, Clone)]
-struct Tally {
-    cells: [[(u64, u64); 9]; 9],
+pub(super) struct Tally {
+    pub(super) cells: [[(u64, u64); 9]; 9],
     passes: [(u64, u64); 5],
     doubles: u64,
-    commands: u64,
+    pub(super) commands: u64,
     command_bytes: u64,
     received: u64,
     sent: u64,
 }
 
 impl Tally {
-    fn add(&mut self, trace: &[Stamp]) {
+    pub(super) fn add(&mut self, trace: &[Stamp]) {
         let clocks = clocks(trace);
         let mut last: Option<(usize, u64)> = None;
         let (mut inside, mut digested) = (false, false);
@@ -248,7 +248,7 @@ impl Tally {
     }
 
     /// Ticks of the owner's clock in turns that carried something.
-    fn busy(&self) -> u64 {
+    pub(super) fn busy(&self) -> u64 {
         let all: u64 = self.cells.iter().flatten().map(|cell| cell.1).sum();
         all - self.cells[0][8].1
     }
@@ -261,7 +261,7 @@ fn stack(flight: u32, commands: u32) -> (Storage<TestPlatform>, BufferArena<Test
         units: 512,
         slots: 8,
     };
-    let storage = storage_for_hits(body, (ops, commands), flight.max(8) as usize, shape);
+    let storage = storage_for_hits(body, (ops, commands, 0), flight.max(8) as usize, shape);
     let receive = shape.slots as u32 + 1;
     let buffers = crate::storage::volume_fixture::arena_sized(READ_BUFFERS, 16_384, receive);
     (storage, buffers)
