@@ -2592,3 +2592,47 @@ fn an_abandon_on_the_tick_that_first_reads_a_handoff_s_target_as_owner_leaves_no
         assert_eq!(sending.halt(), None, "{name}: {after:?}");
     }
 }
+
+#[test]
+fn an_install_on_the_tick_that_reads_an_owner_change_leaves_its_note_behind_another_halt() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![first_rollback()]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.halt(), Some(Reason::StoreRegression));
+    world.inputs.store_alarm = false;
+    world.later(1);
+    take(&mut world, 2);
+    held_at(&mut world, 1, true);
+    let renewed = Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us: u64::MAX - 1,
+        },
+        release: release(1, NEW),
+    };
+    let installed = tick(&mut gate, &mut world, vec![renewed]);
+    assert_eq!(
+        (read(&installed), installed.decisions),
+        (
+            (State::Halted, Some(Reason::ReplacementHeld)),
+            vec![Decision::Accepted]
+        ),
+        "the install ends the store halt, and the latch behind it stops at shard 1 ahead of shard 2's new owner"
+    );
+    held_at(&mut world, 1, false);
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (read(&resumed), resumed.admitted.len()),
+        (TAKEOVER, 0),
+        "the tick of the install noted shard 2's owner change behind its second latch"
+    );
+}

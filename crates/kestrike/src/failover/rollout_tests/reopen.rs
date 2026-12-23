@@ -2133,3 +2133,25 @@ fn a_row_of_another_shard_under_a_retry_identity_stands_for_no_missing_parent() 
         "the wave restarts shard 1 at its tenure under the first identity, which the gate holds no row of"
     );
 }
+
+#[test]
+fn a_halted_gate_names_the_one_cap_that_a_reopen_lowers() {
+    let caps = |hosts: u32, handoffs: u32| {
+        Bounds::new(hosts, handoffs, 10, 10_000, 5_000, 100, 0).unwrap()
+    };
+    let mut world = solo();
+    let mut gate = rebuilt(caps(3, 2));
+    let first = tick(&mut gate, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs(&first), [(1, 1)]);
+    alarmed(&mut gate, &mut world);
+    assert_eq!(
+        [caps(2, 2), caps(3, 1), caps(3, 2), caps(4, 3)].map(|to| gate.fits(&to)),
+        [
+            Err(Reason::HostCap),
+            Err(Reason::HandoffCap),
+            Ok(()),
+            Ok(())
+        ],
+        "a host cap of two under the gate's three, a handoff cap of one under its two, its own caps, higher caps"
+    );
+}
