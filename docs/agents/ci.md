@@ -2202,7 +2202,7 @@ gate whose lift it contradicts, the failure-class map, the `unmapped` reasons,
 each row's open and excluded kinds (with the acceptance record's unrun kinds
 for a row delegated to it) and the verdict, as one JSON document on standard
 output whose `verdict` member reads `NOT READY`. It refuses a runbook whose
-page holds, in the `Status` row of its header table, a cell that is whole one
+page holds, in a `Status` row of its header table, a cell that is whole one
 of the plain words `DRAFT`, `VERIFIED` and `VERIFIED WITH LIMITATIONS` and is
 not the status its index entry stores. It compares no other cell: a word
 inside backticks or emphasis, another letter case, a page with another opening

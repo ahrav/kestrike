@@ -7,8 +7,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::{
-    CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, decoded, inset, is_slug, lines, unescape, unled,
-    unlinked, unspanned, visible,
+    CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, blocked, decoded, inset, is_slug, lines,
+    unescape, unled, unlinked, unspanned, visible,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -24,6 +24,7 @@ macro_rules! effect {
 pub const EFFECT: &str = effect!();
 
 pub const HEADER: [&str; 2] = ["| Row | Content |", "| --- | --- |"];
+const HEADER_CELLS: [&str; 2] = ["Row", "Content"];
 
 pub const HEADER_ROWS: [&str; 15] = [
     "Owner",
@@ -185,22 +186,56 @@ fn header_rows<'l, 'c>(lines: &'l [&'c str]) -> Option<&'l [&'c str]> {
     )
 }
 
-/// `stated_status` returns the cell of the first `Status` row of the header table of `content`:
-/// the [`header_rows`] up to the first line that does not start with `|`, so a fence or a
-/// paragraph that follows the table with no empty line between ends it. The cell is the text
-/// behind `| Status |` without the spaces and tabs at the row's end, without one closing `|`
-/// where the row holds it, and without the spaces and tabs around what remains.
-pub fn stated_status(content: &str) -> Option<&str> {
+fn row_cells(line: &str) -> Vec<&str> {
     let blank = [' ', '\t'];
-    let lines = lines(content);
-    header_rows(&lines)?
+    let line = line
+        .trim_start_matches(blank)
+        .trim_end_matches([' ', '\t', '\x0b', '\x0c']);
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let mut cells = Vec::new();
+    let mut from = 0;
+    for (at, _) in line.match_indices('|') {
+        if !line[..at].ends_with('\\') {
+            cells.push(line[from..at].trim_matches(blank));
+            from = at + 1;
+        }
+    }
+    if from < line.len() || cells.is_empty() {
+        cells.push(line[from..].trim_matches(blank));
+    }
+    cells
+}
+
+/// `stated_status` returns the second cell of each header-table row whose first cell is `Status`, in
+/// row order. Blank lines contain only spaces or tabs. The table opens when the input has at least
+/// five lines, the first line starts with `# `, the second line is blank, the third line's cells are
+/// `Row` and `Content`, and the fourth line holds two delimiter cells: hyphens with an optional colon
+/// on either side. Its rows run from the fifth line to the first blank line or the first line that
+/// [`blocked`] assigns a block.
+pub fn stated_status(content: &str) -> Vec<&str> {
+    let empty = |line: &str| line.trim_matches([' ', '\t']).is_empty();
+    let ruled = |cell: &str| {
+        let cell = cell.strip_prefix(':').unwrap_or(cell);
+        let cell = cell.strip_suffix(':').unwrap_or(cell);
+        !cell.is_empty() && cell.bytes().all(|byte| byte == b'-')
+    };
+    let lines = blocked(content);
+    let opens = lines.len() > 4
+        && lines[0].1.starts_with("# ")
+        && empty(lines[1].1)
+        && row_cells(lines[2].1) == HEADER_CELLS
+        && matches!(row_cells(lines[3].1)[..], [left, right] if ruled(left) && ruled(right));
+    if !opens {
+        return Vec::new();
+    }
+    lines[4..]
         .iter()
-        .take_while(|row| row.starts_with('|'))
-        .find_map(|row| row.strip_prefix("| Status |"))
-        .map(|cell| {
-            let cell = cell.trim_end_matches(blank);
-            cell.strip_suffix('|').unwrap_or(cell).trim_matches(blank)
+        .take_while(|(_, line, block)| block.is_none() && !empty(line))
+        .filter_map(|(_, line, _)| match row_cells(line)[..] {
+            ["Status", cell, ..] => Some(cell),
+            _ => None,
         })
+        .collect()
 }
 
 /// `lines` holds the lines of `content` in order. `plainly` returns false when `content` holds a
