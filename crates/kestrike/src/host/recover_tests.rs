@@ -1763,9 +1763,11 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Coverage(FenceRefused::Fence(absent)),
         Check::Coverage(FenceRefused::Fencing(page_cap)),
         Check::Named,
+        Check::PastLimit(crate::failover::restart::tests::past_limit(4)),
     ];
     for check in restart_parks {
-        let recovery = (!matches!(check, Check::Local(_) | Check::Named)).then_some(at);
+        let unbumped = matches!(check, Check::Local(_) | Check::Named | Check::PastLimit(_));
+        let recovery = (!unbumped).then_some(at);
         let refused = restart_seq::Refused {
             check: check.clone(),
             flip: None,
@@ -1841,6 +1843,10 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         fresh::Check::PageCap,
         wrapped(fresh::Check::Fence(malformed)),
         wrapped(fresh::Check::Fencing(page_cap)),
+        fresh::Check::PastLimit(crate::failover::restart::tests::past_limit(0)),
+        wrapped(fresh::Check::PastLimit(
+            crate::failover::restart::tests::past_limit(0),
+        )),
     ];
     for check in fresh_parks {
         let refused = fresh::Refused {

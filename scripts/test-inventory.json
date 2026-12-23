@@ -825,6 +825,7 @@
             "failover::records::width_tests::the_encoder_writes_a_wide_record_under_its_length_s_version_and_those_bytes_refuse_field",
             "failover::records::width_tests::two_to_the_32_less_one_stays_under_its_length_s_version_and_one_past_it_takes_version_5",
             "failover::records::width_tests::version_5_refuses_each_corrupted_byte_as_the_length_s_own_version_does",
+            "failover::records::width_tests::version_5_keeps_the_cross_field_refusals_of_its_length",
             "failover::report::alarm_tests::a_counter_keeps_its_high_water_across_boots_and_a_new_status_boot_rises_from_zero",
             "failover::report::alarm_tests::a_delta_counts_from_each_reset_and_a_reset_blind_evaluator_misses_it",
             "failover::report::alarm_tests::a_duplicate_report_counts_once",

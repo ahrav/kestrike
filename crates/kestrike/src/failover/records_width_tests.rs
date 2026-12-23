@@ -268,3 +268,42 @@ fn a_record_is_within_the_limit_up_to_two_to_the_32_less_one_and_past_it_from_tw
         "shard=7 generation=3 session=12884901898 version=5 limit=4294967294"
     );
 }
+
+#[test]
+fn version_5_keeps_the_cross_field_refusals_of_its_length() {
+    const WIDE_CUT: u64 = 1 << 32;
+    const ATTEMPTS_AT: usize = 44;
+    const CHECKPOINT_AT: usize = 79;
+    const LABEL_AT: usize = SHARD_MAX + 1;
+    for (golden, narrow) in goldens() {
+        let wide = planted(&golden, 5, WIDE_CUT, &[]);
+        let decoded = ShardRecord::decode(&wide).expect("a wide cut with no suffix decodes");
+        assert_eq!(
+            (decoded.cut, decoded.ancestry.as_slice().len()),
+            (WIDE_CUT, 0)
+        );
+        let mut unnamed = wide.clone();
+        unnamed[CHECKPOINT_AT..CUT_AT].fill(0);
+        assert_eq!(
+            ShardRecord::decode(&unnamed),
+            Err(CodecError::Field),
+            "a wide cut with no checkpoint at {} bytes",
+            golden.len()
+        );
+        if narrow != 4 {
+            continue;
+        }
+        assert_ne!(wide[LABEL_AT], 0, "premise: the golden holds a label");
+        let mut unattempted = wide.clone();
+        unattempted[ATTEMPTS_AT..ATTEMPTS_AT + 4].fill(0);
+        assert_eq!(
+            ShardRecord::decode(&unattempted),
+            Err(CodecError::Field),
+            "a label at attempt zero"
+        );
+        unattempted[LABEL_AT..LABEL_AT + 1 + LABEL_ID].fill(0);
+        let unlabelled =
+            ShardRecord::decode(&unattempted).expect("no label at attempt zero decodes");
+        assert_eq!((unlabelled.attempts, unlabelled.label), (0, None));
+    }
+}
