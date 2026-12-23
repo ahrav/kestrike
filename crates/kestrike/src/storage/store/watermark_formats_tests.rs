@@ -2092,3 +2092,101 @@ fn the_sweep_keeps_a_stage_in_a_converted_table_s_layout_beside_a_log_of_other_m
         );
     }
 }
+
+/// The removal cases model `mark.tmp` left by an interrupted format 3 record or conversion.
+#[test]
+fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_any_other() {
+    use std::os::fd::AsFd;
+
+    use crate::bind::record_step::{RecordStep, scripted_run};
+
+    let marks: Vec<_> = (1..=40).map(numbered).collect();
+    let earlier = &marks[..38];
+    let reversed: Vec<_> = marks.iter().rev().cloned().collect();
+    let (recorded, converted) = (encoded3(&marks, 80), encoded3(&marks, 70));
+    let mut torn = recorded.clone();
+    torn[WIDE + 20] ^= 1;
+    let mut later = recorded.clone();
+    later[..SLOT].copy_from_slice(&header(4, 80)[..SLOT]);
+    let rows = [
+        (
+            "a stopped record's table beside a format 3 log of earlier marks",
+            recorded.clone(),
+            encoded3(earlier, 76),
+            true,
+        ),
+        (
+            "a stopped record's table beside a format 2 log of earlier marks",
+            recorded,
+            watermark(earlier).encode().unwrap(),
+            true,
+        ),
+        (
+            "a stopped conversion's seventy slots beside the format 2 log of these marks in seventy slots",
+            converted.clone(),
+            watermark(&marks).encoded(70),
+            true,
+        ),
+        (
+            "seventy slots beside a format 2 log of other marks in seventy slots",
+            converted.clone(),
+            watermark(earlier).encoded(70),
+            false,
+        ),
+        (
+            "seventy slots beside the format 2 log of these marks in seventy-two slots",
+            converted,
+            watermark(&marks).encoded(72),
+            false,
+        ),
+        (
+            "a record's table with its marks against key order",
+            encoded3(&reversed, 80),
+            watermark(earlier).encode().unwrap(),
+            false,
+        ),
+        (
+            "a record's table with one changed byte in its first slot",
+            torn,
+            watermark(earlier).encode().unwrap(),
+            false,
+        ),
+        (
+            "a record's table under a header of version 4",
+            later,
+            watermark(earlier).encode().unwrap(),
+            false,
+        ),
+    ];
+    for (case, stage, beside, removed) in rows {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-other", 0o700);
+        let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+        put(&path, &beside);
+        put(&staged, &stage);
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(path.clone()).unwrap();
+        let (kept, reached) = scripted_run(&[], |_| (), || log.swept(held.as_fd()));
+        let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+        let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        let stands = std::fs::read(&staged).ok().map(|bytes| bytes == stage);
+        let left = (stands, std::fs::read(&path).unwrap() == beside);
+        std::fs::remove_dir_all(&directory).unwrap();
+        let named = "kept the staging entry \"mark.tmp\": bytes its record's proof refuses";
+        let written_back = vec![
+            RecordStep::Write,
+            RecordStep::FileSync,
+            RecordStep::Unlink,
+            RecordStep::DirectoryOpen,
+            RecordStep::DirectorySync,
+        ];
+        let expected = match removed {
+            true => (Vec::new(), written_back, (None, true)),
+            false => (vec![named.to_owned()], Vec::new(), (Some(true), true)),
+        };
+        assert_eq!(
+            (kept, reached, left),
+            expected,
+            "(the reports, the steps in order, (the stage holds its bytes, the log holds its bytes)): {case}"
+        );
+    }
+}

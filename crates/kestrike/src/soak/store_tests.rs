@@ -5012,6 +5012,23 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
     }
 }
 
+/// A format 3 slot's digest binds its 116 body bytes to its index, so each exchanged body is sealed at its new
+/// index and the file still decodes.
+fn first_marks_exchanged(file: &[u8]) -> Vec<u8> {
+    let mut out = file.to_vec();
+    for (index, from) in [(0u32, 1), (1, 0)] {
+        let body = &file[128 * (1 + from)..][..116];
+        let digest = Sha256::new()
+            .chain_update(index.to_be_bytes())
+            .chain_update(body)
+            .finalize();
+        let slot = &mut out[128 * (1 + index as usize)..][..128];
+        slot[..116].copy_from_slice(body);
+        slot[116..].copy_from_slice(&digest[..12]);
+    }
+    out
+}
+
 #[test]
 fn the_reset_s_look_refuses_a_plan_over_a_marked_stage_whose_layout_the_sweep_keeps_beside_a_log_that_loads()
  {
@@ -5023,8 +5040,14 @@ fn the_reset_s_look_refuses_a_plan_over_a_marked_stage_whose_layout_the_sweep_ke
         &directory.join("watermark"),
         &Watermark::default().encode().unwrap(),
     );
-    let stage = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
-    staged(&directory.join("watermark.tmp"), stage);
+    let committed = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    let stage = first_marks_exchanged(committed);
+    assert_eq!(
+        (Watermark::decode(&stage), stage.len()),
+        (Watermark::decode(committed), committed.len()),
+        "control: the stage decodes to the committed file's marks"
+    );
+    staged(&directory.join("watermark.tmp"), &stage);
     let store = LocalStore::over(dir.clone(), owner).unwrap();
     let file = |name: &str| {
         let entry = fs::symlink_metadata(dir.at(name)).ok()?;

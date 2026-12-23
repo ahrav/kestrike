@@ -1353,7 +1353,11 @@ What the read does not see:
     `{evidence_store}`; the entry's bytes stay in the directory. Where the cause reads
     `bytes its record's proof refuses` or `<n> bytes, past its record's bound` and the first read's line starts
     with `regular file`, the number of the user the binary runs as (`0` for `kestrike-bind`) and `1`, the entry
-    is a file of that user with one name, which a write cut by a power loss under an earlier build leaves. Every
+    is a file of that user with one name, which a write cut by a power loss under an earlier build leaves. A
+    `watermark.tmp` of `soak-store` with the first cause is such a cut file, a file of a watermark format that
+    the binary does not read, or a whole watermark whose layout or whose `watermark` beside it the sweep's proof
+    refuses. A whole `watermark.tmp` that a build of either watermark format the binary reads left between its
+    link and its rename prints no kept line: the sweep removes it beside a `watermark` that loads. Every
     other cause or read (a file of another user or of two names, a symbolic link, a directory, a FIFO, a socket,
     a special file, another spelling of a staging name) is an entry that no write of the tool leaves: send the
     evidence to `{escalation_owner}` as well, and go on. `kestrike-soak` prints the same line behind

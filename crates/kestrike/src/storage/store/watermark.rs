@@ -550,6 +550,24 @@ impl Watermark {
     fn decode_slots(
         bytes: &[u8],
     ) -> Result<(Self, BTreeMap<Entry, usize>, usize, u16), CodecError> {
+        Self::decode_indexed(bytes, false)
+    }
+
+    /// Decodes as [`Watermark::decode_slots`] does and returns each mark's slot index for a file of every format
+    /// this build reads. [`FileLog`]'s sweep reads a staged file's slot order from the indices, whichever build
+    /// staged the file.
+    fn decode_staged(
+        bytes: &[u8],
+    ) -> Result<(Self, BTreeMap<Entry, usize>, usize, u16), CodecError> {
+        Self::decode_indexed(bytes, true)
+    }
+
+    /// The map holds each mark's slot index when the file's version is [`FORMAT`] or `every` is true, and is
+    /// empty otherwise.
+    fn decode_indexed(
+        bytes: &[u8],
+        every: bool,
+    ) -> Result<(Self, BTreeMap<Entry, usize>, usize, u16), CodecError> {
         let (header, rest) = bytes.split_at_checked(SLOT).ok_or(CodecError::Length)?;
         let (body, digest) = header.split_at(HEAD_BODY);
         if Sha256::digest(body).as_slice() != digest {
@@ -561,10 +579,10 @@ impl Watermark {
         }
         let version = r.u16()?;
         // Each format's table is read at its own slot length, fixed at compile time, so the slot loop's splits,
-        // digest input and zero checks run over constant lengths. A length with no arm here is a version this
-        // build does not read. The slot indices are kept for a file of the written format alone: no caller
-        // reads the indices of a file a reload replaces whole.
-        let indexed = version == FORMAT;
+        // digest input and zero checks run over constant lengths. Each length arm is a format this build reads,
+        // and the decoder rejects a header version outside `READS`. A reload reads the slot indices of a
+        // `FORMAT` file, which it rewrites in place, and the sweep reads the indices of a stage of each format.
+        let indexed = every || version == FORMAT;
         let (mark, indices, count) = match width(version) {
             Some(SLOT) => Self::table::<SLOT>(r, rest, indexed)?,
             Some(WIDE) => Self::table::<WIDE>(r, rest, indexed)?,
@@ -791,17 +809,26 @@ struct Table {
 }
 
 /// `Staged` classifies the bytes of a staged watermark for [`FileLog`]'s sweep before the sweep reads the log
-/// beside the stage.
+/// beside the stage. A writer stages a file in the format its build writes, and a state directory keeps its
+/// entries across a change of build, so the sweep classifies a stage of each format this build reads
+/// ([`READS`]).
+///
+/// For [`FORMAT`], the sweep checks that the staged bytes equal [`Watermark::encoded`] for the decoded marks and
+/// slot count. For each other format in [`READS`], the sweep requires successful decoding and marks in key
+/// order starting at slot 0.
 enum Staged {
-    /// The bytes fail to decode, or they hold marks outside the layouts that this build's writers stage: a
-    /// format other than `FORMAT`, marks out of key order, or bytes that differ from [`Watermark::encoded`] over
-    /// the table's slot count.
+    /// The bytes fail to decode, or they hold marks outside the layouts that a writer stages: marks out of key
+    /// order, or, in format `FORMAT`, bytes that differ from [`Watermark::encoded`] over the table's slot count.
+    /// For the other format, the decoder verifies each slot's digest against its index and bytes and requires
+    /// zero bytes in unused fields.
     Unproved,
     Unmarked,
     /// The bytes hold marks in the table that a record writes for them, with [`Watermark::doubled`] slots.
     Recorded,
     /// The bytes hold marks in a table of another slot count, which a converting reload stages. The sweep
-    /// requires the log beside the stage to hold these marks in this slot count.
+    /// requires the log beside the stage to hold these marks in this slot count. The comparison reads each
+    /// key's version, value and adopted checkpoint, the fields every format this build reads holds; the decode
+    /// drops a format 3 slot's checkpoint presence on both sides.
     Converted(Watermark, usize),
 }
 
@@ -809,14 +836,15 @@ type Live = (File, Vec<u8>);
 
 impl Staged {
     fn of(bytes: &[u8]) -> Self {
-        let Ok((staged, indices, slots, version)) = Watermark::decode_slots(bytes) else {
+        let Ok((staged, indices, slots, version)) = Watermark::decode_staged(bytes) else {
             return Self::Unproved;
         };
         if staged == Watermark::default() {
             return Self::Unmarked;
         }
         let ordered = indices.values().copied().eq(0..indices.len());
-        if version != FORMAT || !ordered || !staged.encodes(slots, bytes) {
+        let laid = version != FORMAT || staged.encodes(slots, bytes);
+        if !ordered || !laid {
             return Self::Unproved;
         }
         match slots == staged.doubled() {
@@ -843,10 +871,12 @@ impl FileLog {
     }
 
     /// `directory` must be the directory that holds the log's file. The caller must exclude all log writers during
-    /// the call. For a staged watermark containing a mark, the sweep requires format `FORMAT`, slot indices in key
-    /// order and bytes equal to [`Watermark::encoded`] over the stage's slot count. Where that count differs from
-    /// [`Watermark::doubled`], the log in `directory` must hold the same marks in the same slot count. Removal
-    /// requires `beside` to open and decode the log in `directory` before the unlink. Otherwise, the sweep retains
+    /// the call. For a staged watermark containing a mark, the sweep requires a format this build reads, slot
+    /// indices in key order and, in format `FORMAT`, bytes equal to [`Watermark::encoded`] over the stage's slot
+    /// count. Where that count differs from [`Watermark::doubled`], the log in `directory` must hold the same
+    /// marks, by each key's version, value and adopted checkpoint, in the same slot count. Removal
+    /// requires `beside` to open and decode the log in `directory` before the unlink, and the sweep writes the
+    /// log's bytes back and syncs them ahead of the unlink. Otherwise, the sweep retains
     /// the staged watermark. The sweep drops the staged-file buffer before reading the log.
     #[must_use]
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
