@@ -11,6 +11,10 @@
 //!   that passes its own checks, are named as dropped. A hole below the certified end, in a block that passed its
 //!   identity and crc checks, or followed by such a block of its suffix, which the one-outstanding writer wrote only
 //!   after it, is damage; any other hole is the tail.
+//! - CLOSED-TAIL: if a later suffix in the ancestry belongs to a different session, replay stops at the first LSN in
+//!   the earlier suffix's range at or above its certified end. The stop is that suffix's first hole when no earlier
+//!   hole stands, and it is a tail: the report stays installable. Replay reads the ancestry's last suffix, and a
+//!   suffix followed by suffixes of its own session alone, over its whole range.
 //! - ONE-OWNER: the checkpoint is level 0 and suffix `k` level `k + 1`. A later entry of a key supersedes earlier
 //!   ones; an entry sharing a payload unit or a slot with an entry of a later level, superseded or not, is
 //!   superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner; two
@@ -572,12 +576,24 @@ fn records(
     let mut load = SuffixReport::default();
     let mut levels = vec![entries.len()];
     let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
-    for suffix in ancestry {
+    for (level, suffix) in ancestry.iter().enumerate() {
         let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);
         let (session, region) = (suffix.session, suffix.start.saturating_add(blocks(layout)));
         load.unread.extend((suffix.end > region).then_some(region));
         load.overlong += u64::from(suffix.end > region);
+        // CLOSED-TAIL: a later suffix of another session closes this suffix at its certified end.
+        let later = &ancestry[level + 1..];
+        let closed = later.iter().any(|later| later.session != session);
         for lsn in lsns(suffix, cut, layout) {
+            if closed && lsn >= suffix.certified {
+                let cause = BlockHole::Closed;
+                first.get_or_insert(FirstHole {
+                    hole: Hole { lsn, cause },
+                    damaged: false,
+                    limited: false,
+                });
+                break;
+            }
             let block = Block {
                 shard,
                 session,

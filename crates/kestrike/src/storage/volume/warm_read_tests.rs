@@ -7530,7 +7530,7 @@ fn hole_is(shown: &Shown, lsn: u64, cause: BlockHole) -> bool {
 /// is walked on a checkpoint unit, and the rows `block-header` to `suffix-dropped` walk the delta block. The sealed
 /// clauses of `unit-chunk` and `block-chunk` are not walked: every case runs the atomic layout, and the standing
 /// sealed tests hold them. No case makes its hole by a REPLACE whose new entry fails its check.
-const CASES: [Case; 26] = [
+const CASES: [Case; 27] = [
     Case {
         row: "header-framing",
         mark: Mark::Damage(Walk {
@@ -7785,6 +7785,12 @@ const CASES: [Case; 26] = [
             shows: (OPEN, [51, 1, 51, 0], Form::Installs),
             class: |shown| holes(shown) == (0, 1, 0, 0) && hole_is(shown, 3, BlockHole::Chunk),
         }),
+    },
+    Case {
+        row: "suffix-closed",
+        mark: Mark::NotWalked(
+            "an ancestry class: the table's record names one suffix, and the stop needs a later suffix of another session",
+        ),
     },
     // The suffix's first block is the hole, and the two inserts behind it are dropped and named.
     Case {
