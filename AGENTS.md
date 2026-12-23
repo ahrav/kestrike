@@ -119,6 +119,16 @@ Beside the section, three rules hold:
   environment they are given. To reproduce a CI failure use the failing lane's
   own recipe (`docs/agents/ci.md`), and use the plain dev profile when
   debugging needs full symbols.
+- On a host with 16 CPUs or more and 64 GiB of memory free, give the
+  `cargo check` and `cargo clippy` commands of the rule on Rust changes the
+  option `--target-dir target/lint` and start them behind `rustfmt`, beside
+  the change's `cargo test` commands; read both results before the push. Cargo
+  holds one lock for a build directory, so in `target/debug` alone each
+  command waits for the one before it, and for most of that time each of its
+  compilers runs on one CPU. Give every `cargo check` and `cargo clippy` of
+  the change the option, so that the two directories hold nothing twice but
+  the build scripts and the procedural macros; `cargo clean` removes
+  `target/lint` with the rest.
 - Before pushing changes to the test inventory, test registry, test selector
   (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or
