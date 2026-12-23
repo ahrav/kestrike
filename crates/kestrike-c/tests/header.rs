@@ -13,7 +13,9 @@
 //! guard around the boundary function of its own name with its own
 //! parameters, and the exported names are the ones the header declares. The
 //! control case plants a defect for each check and shows that it then
-//! fails.
+//! fails. As C++ the compiler's words also warn of a zero in a pointer's
+//! place, so the probe's records hold the header's initializer to a build
+//! that makes that warning an error.
 //!
 //! The cases need `cc` and `c++` beside the native install, and have no
 //! skip: a host without one of them fails the case that starts it, with
@@ -26,10 +28,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The two languages the header is valid as: the host's compiler for each,
-/// and the words that select the language and its standard.
-const LANGUAGES: [(&str, [&str; 3]); 2] = [
-    ("cc", ["-x", "c", "-std=c11"]),
-    ("c++", ["-x", "c++", "-std=c++17"]),
+/// and the words that select the language and its standard. The C++ words
+/// also warn of a zero in a pointer's place, a warning outside the ones
+/// [`STRICT`] turns on.
+const LANGUAGES: [(&str, &[&str]); 2] = [
+    ("cc", &["-x", "c", "-std=c11"]),
+    (
+        "c++",
+        &["-x", "c++", "-std=c++17", "-Wzero-as-null-pointer-constant"],
+    ),
 ];
 
 /// The words under which a warning, a pedantic one among them, is an error.
@@ -216,7 +223,7 @@ mod interface {
     fn the_header_alone_compiles_as_c11_and_as_cpp17_with_warnings_as_errors() {
         let header = include().join("kestrike.h");
         for (compiler, language) in LANGUAGES {
-            assert_eq!(compiled(compiler, &language, &header), Ok(()), "{compiler}");
+            assert_eq!(compiled(compiler, language, &header), Ok(()), "{compiler}");
         }
     }
 
@@ -233,7 +240,7 @@ mod interface {
     fn a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back() {
         let library = shipped::library();
         for (compiler, language) in LANGUAGES {
-            let printed = probe(library, compiler, &language);
+            let printed = probe(library, compiler, language);
             assert_eq!(agreed(&printed), Ok(()), "{compiler} printed {printed:?}");
         }
     }
@@ -252,7 +259,9 @@ mod interface {
     /// Each check fails on its planted defect. A header with a member named
     /// by a C++ keyword is refused as C++ and taken as C; one with a C++
     /// namespace is refused as C and taken as C++; one with an array of no
-    /// element is refused as both, for the pedantic warning alone. A
+    /// element is refused as both, for the pedantic warning alone; one with
+    /// a pointer initialized from a zero is refused as C++, for the warning
+    /// of a zero in a pointer's place, and taken as C. A
     /// probe's output with one number off, a line short or a line of
     /// another name is not agreed. A root whose item calls the boundary
     /// unguarded, runs a second statement, calls a function of another name
@@ -270,12 +279,13 @@ mod interface {
             ("struct planted { int new; };", [true, false]),
             ("namespace planted {}", [false, true]),
             ("typedef int planted[0];", [false, false]),
+            ("const int *const planted = 0;", [true, false]),
         ];
         for (plant, taken) in plants {
             let planted = own.join("planted.h");
             fs::write(&planted, format!("{header}\n{plant}\n")).expect("the planted header");
             for ((compiler, language), taken) in LANGUAGES.into_iter().zip(taken) {
-                let compiled = compiled(compiler, &language, &planted);
+                let compiled = compiled(compiler, language, &planted);
                 assert_eq!(
                     compiled.is_ok(),
                     taken,

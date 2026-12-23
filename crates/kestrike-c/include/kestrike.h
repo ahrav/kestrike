@@ -387,14 +387,29 @@ typedef struct kestrike_config {
 } kestrike_config;
 
 /*
+ * The null pointer KESTRIKE_CONFIG_INIT writes: `nullptr` as C++, where a
+ * build may refuse a zero in a pointer's place, and zero as C.
+ */
+#ifdef __cplusplus
+#define KESTRIKE_CONFIG_NULL nullptr
+#else
+#define KESTRIKE_CONFIG_NULL 0
+#endif
+
+/*
  * The one initializer of a configuration record: it writes the two head
- * words and zero into every other member.
+ * words, a null pointer into each of the eight pointers behind them and
+ * zero into every other member.
  */
 #define KESTRIKE_CONFIG_INIT                                                   \
 	{                                                                      \
-		sizeof(kestrike_config), KESTRIKE_ABI_VERSION, 0, 0, 0, 0, 0,  \
+		sizeof(kestrike_config), KESTRIKE_ABI_VERSION,                 \
+			KESTRIKE_CONFIG_NULL, KESTRIKE_CONFIG_NULL,            \
+			KESTRIKE_CONFIG_NULL, KESTRIKE_CONFIG_NULL,            \
+			KESTRIKE_CONFIG_NULL, KESTRIKE_CONFIG_NULL,            \
+			KESTRIKE_CONFIG_NULL, KESTRIKE_CONFIG_NULL, 0, 0, 0,   \
 			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  \
-			0, 0, 0, 0, 0, 0, 0, 0, 0                              \
+			0, 0, 0                                                \
 	}
 
 /*
