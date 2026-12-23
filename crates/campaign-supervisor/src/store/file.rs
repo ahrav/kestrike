@@ -151,7 +151,9 @@ impl Opened {
         bound: u64,
     ) -> io::Result<u64> {
         self.shared(wait, path)?;
-        let measured = step::call(Step::Sync, || self.file.sync_all()).and_then(|()| {
+        let synced = step::call(Step::Sync, || self.file.sync_all());
+        let synced = synced.and_then(|()| super::host::sync_parent(path));
+        let measured = synced.and_then(|()| {
             let length = step::call(Step::Stat, || self.file.metadata())?.len();
             let newline = super::host::last_newline(&self.file, length, bound)?;
             match newline {

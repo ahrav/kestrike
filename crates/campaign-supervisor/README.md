@@ -282,6 +282,7 @@ removes it before it lists anything. A sweep appends a line under the
 list's exclusive lock, which it holds until the line is synced or cut
 away again. Where the cut fails as well, the sweep ends held and its
 error says that the partial line may stay. `confirm` takes the list's shared lock, syncs the list and
+the directory that holds it and
 measures its whole lines, then releases the lock and reads those lines,
 so `confirm` counts only lines that outlasted their append and are
 synced, and its read of a long list keeps no sweep's append waiting. Each waits up

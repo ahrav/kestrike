@@ -3198,7 +3198,7 @@ fn a_read_syncs_and_measures_the_list_under_its_lock_and_scans_it_free() {
     let file = case.root.join("suspects.jsonl");
     let line = json!({"campaign": "host", "profile": "upload", "run": 4, "counts": {"turns": 64}, "seed": 104, "build": "b0"});
     crate::store::append_host(&file, format!("{line}\n").as_bytes()).unwrap();
-    let order = [Step::Sync, Step::Stat, Step::Read];
+    let order = [Step::Sync, Step::Sync, Step::Stat, Step::Read];
     let (probed, probes) = std::sync::mpsc::channel();
     let (list, mut next) = (file.clone(), 0);
     let observe = move |step| {
@@ -3218,7 +3218,12 @@ fn a_read_syncs_and_measures_the_list_under_its_lock_and_scans_it_free() {
         crate::store::fixture::observed(observe, || suspects(&case.root, 0)).unwrap();
     assert_eq!((listed.len(), lines), (1, 1));
     let probes: Vec<_> = probes.try_iter().collect();
-    let expected = [(Step::Sync, false), (Step::Stat, false), (Step::Read, true)];
+    let expected = [
+        (Step::Sync, false),
+        (Step::Sync, false),
+        (Step::Stat, false),
+        (Step::Read, true),
+    ];
     assert_eq!(probes, expected);
 }
 
@@ -3268,6 +3273,32 @@ fn a_read_whose_sync_of_the_list_fails_counts_no_line() {
     assert!(matches!(&read, Err(Error::Held(_))), "{read:?}");
     assert_eq!(reached.last(), Some(&Step::Sync), "{reached:?}");
     assert!(!reached.contains(&Step::Read), "{reached:?}");
+    let read = suspects(&case.root, 0).map(|(listed, lines)| (listed.len(), lines));
+    assert!(matches!(read, Ok((1, 1))), "{read:?}");
+}
+
+#[test]
+fn a_read_whose_sync_of_the_list_s_directory_fails_counts_no_line() {
+    use crate::step::{Outcome, Script, Step};
+    let case = Case::new();
+    let file = case.root.join("suspects.jsonl");
+    let line = json!({"campaign": "host", "profile": "upload", "run": 4, "counts": {"turns": 64}, "seed": 104, "build": "b0"});
+    crate::store::append_host(&file, format!("{line}\n").as_bytes()).unwrap();
+    crate::step::install(Some(Script {
+        nth: Some((Step::Sync, 1, Outcome::Errno(libc::EIO))),
+        ..Default::default()
+    }));
+    let read = suspects(&case.root, 0).map(|(listed, lines)| (listed.len(), lines));
+    let reached = crate::step::install(None).unwrap().reached;
+    assert!(matches!(&read, Err(Error::Held(_))), "{read:?}");
+    assert!(
+        reached.ends_with(&[Step::Sync, Step::Open, Step::Sync]),
+        "premise: the failed sync is the directory's, behind the list's own: {reached:?}"
+    );
+    assert!(!reached.contains(&Step::Read), "{reached:?}");
+    let other = std::fs::File::open(&file).unwrap();
+    assert!(other.try_lock().is_ok(), "the refused read left its lock");
+    drop(other);
     let read = suspects(&case.root, 0).map(|(listed, lines)| (listed.len(), lines));
     assert!(matches!(read, Ok((1, 1))), "{read:?}");
 }
