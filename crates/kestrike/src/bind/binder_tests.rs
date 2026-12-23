@@ -5242,8 +5242,6 @@ fn assert_exited_children_wait() {
     );
 }
 
-/// In the child, where [`RELEASE_BASE`] is set, runs `body` on that base. In the parent, makes a scratch base, runs
-/// [`one_test_child`] on it and removes it once the child is reaped, whatever the child's verdict.
 fn in_a_child_with_its_base(id: &str, deadline: std::time::Duration, body: impl FnOnce(&Path)) {
     child_or_parent(id, "release-case", body, |base| {
         one_test_child(id, base, deadline)
