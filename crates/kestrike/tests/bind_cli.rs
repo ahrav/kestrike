@@ -87,7 +87,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "A bare kind or operating system error names none: `Lock(Kind(PermissionDenied))` stands, among others, for a device lock directory that its group or other users can reach.",
         "A remedy that gives a release command names `--other-state-dir` for each other owner's state directory beside the binding's own `--state-dir`",
         "a symbolic link or behind more links than the kernel follows, a directory, below an entry that is no directory or named with a trailing separator,",
-        "RB-bind-volume step 3 routes the line of a kept entry, which names the step; the line of a failed sweep names no entry and no step.",
+        "RB-bind-volume step 3 routes the line of a kept entry, which names the step unless its cause is that the mount of the entry or of its directory could not be read: that line ends at its cause. The line of a failed sweep names no entry and no step.",
         "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
         "while another error of its open, `fstat` or read prints `Manifest(\"file\")` alone",
         "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",
