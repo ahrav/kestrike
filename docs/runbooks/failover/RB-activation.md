@@ -841,7 +841,7 @@ the deployment runs on AArch64.
   against the set the release lists for the build of a host with a fresh report (`failover/rollout/gate.rs`). So
   where the release lists each build's own set, the deploy gate admits no wave between host builds of two report
   schemas. The question opens with the change that ships such a build: the first report a production build seals
-  freezes schema 4, and from then on a change to its layout, its label tables, its unavailable encodings, its
+  freezes schema 5, and from then on a change to its layout, its label tables, its unavailable encodings, its
   decoder's field rules or its units, an appended label included, uses a new schema (the module documentation of
   `failover/report.rs`). A reader accepts its own schema alone. `authenticated` refuses other bytes at the schema
   field, before it reads the writer or verifies the tag, so the zone's loop counts the refusal under

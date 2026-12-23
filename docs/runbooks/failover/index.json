@@ -2308,6 +2308,16 @@
      "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
      "symbol": "pub(crate) fn run",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/portable/reason.rs",
+     "symbol": "pub enum ClockReason",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report.rs",
+     "symbol": "pub struct VolumeEntry",
+     "sha256": null
     }
    ],
    "alarms": [

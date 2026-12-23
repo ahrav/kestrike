@@ -1241,6 +1241,7 @@ pub fn held_load_status(
         metadata: Some(Metadata::Unloadable),
         load_refusal: Some(load.refusal),
         load_cause: load.cause,
+        clock_class: load.class,
         retention: load.retention,
         recovery: recovery.recovery(now_us),
         served: Some(load.served),
