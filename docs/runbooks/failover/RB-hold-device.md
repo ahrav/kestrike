@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -627,9 +627,9 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   reads `flip` with `entries.ended` `retire`: a restart or a fresh acquisition parked on its request, and its
   `entries.flip` reads false, since a refused sequence builds no serving authority. `entries.metadata` reads
   `foreign-format` with `entries.ended` `retire`: the bring-up parked on a whole root of another encoding version
-  (`short_of_live` in `host/serve.rs`). RB-blocker's step M1 reads the root version first: it holds a root of this
-  build's sealed encoding (`0x8005`) on a device whose attach now admits it as atomic, and a root whose version is
-  unread, with the request standing and the volume retained, and sends no such entry to retirement.
+  (`short_of_live` in `host/serve.rs`). [RB-blocker's step M1](RB-blocker.md#step-m1-recognise-the-refusal) reads the
+  root version first and sends to retirement no entry its rule holds: such an entry keeps its request standing
+  and the volume retained.
   `entries.metadata` reads `foreign-format` beside an `entries.serving` state other than `withdrawn` or `closed`
   on a shard whose record states single reach, with `entries.flip` false: the bring-up ended as a fault and
   raised no request, and the zone loop reads none on single reach. It is no impairment hold: route it by
@@ -654,7 +654,8 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 ### Step V3: Open the provider case
 
 - **Effect:** READ-ONLY
-- **Precondition:** step V1 shows the impairment.
+- **Precondition:** step V1 shows the impairment, or step D2's read of the volume's EC2 status, made with
+  step V1's two reads, shows it.
 - **Target proof:** the volume id and `{region}`.
 - **Action:** open a case with `{escalation_provider}` naming the volume id and the EC2 status events.
 - **Expected invariant:** no state of the volume changes.
