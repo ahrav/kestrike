@@ -187,13 +187,23 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
         let checked = check_proc().expect("premise: `/proc` numbers the case");
         let own = std::process::id();
         let (read, write) = io::pipe().expect("premise: the case makes a pipe");
-        let (held, vacant) = (read.as_raw_fd(), unopened());
+        let (held, vacant) = (read.as_raw_fd(), RawFd::MAX);
+        let reserved = read
+            .try_clone()
+            .expect("premise: the case duplicates the pipe");
+        let taken = reserved.as_raw_fd();
         let word = held.cast_unsigned();
         let (first, second) = ([Arg::Low { index: 0, word }], [Arg::Low { index: 1, word }]);
-        let query = [Arg::Low {
-            index: 1,
-            word: libc::F_GETFD.cast_unsigned(),
-        }];
+        let query = [
+            Arg::Low {
+                index: 0,
+                word: taken.cast_unsigned(),
+            },
+            Arg::Low {
+                index: 1,
+                word: libc::F_GETFD.cast_unsigned(),
+            },
+        ];
         let filter = reporting(&[
             (libc::SYS_waitid, &second),
             (libc::SYS_fstatfs, &first),
@@ -252,6 +262,11 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
                 numbered(libc::EBADF, 0),
             ));
         }
+        rows.push((
+            "`fstatfs` answered 5".to_owned(),
+            row(libc::ECHILD, Some(value(5)), &|| in_proc(held)),
+            invalid("`fstatfs` returned 5, and its one success result is 0".to_owned()),
+        ));
         let below = Some(value(BELOW_ERRORS));
         rows.push((
             format!("`statx` answered {NARROWED}"),
@@ -299,9 +314,12 @@ fn a_forged_result_beside_a_stale_error_number_carries_no_os_code() {
             row(libc::ESRCH, None, &|| checked.of_process(own).map(drop)),
             (Ok(()), 0),
         ));
-        let taken = (0..)
-            .find(|number| closed(*number))
-            .expect("premise: a descriptor number is free");
+        drop(reserved);
+        assert_eq!(
+            free_number(),
+            Some(taken),
+            "premise: the next open takes the number the case reserved"
+        );
         rows.push((
             format!("`F_GETFD` answered {BELOW_ERRORS}"),
             row(libc::ECHILD, below, &|| {
@@ -2778,6 +2796,11 @@ fn same_pipe(held: RawFd, write: &mut io::PipeWriter, was: (u64, u64)) -> bool {
     read == 0 && (found.st_dev, found.st_ino) == was && sent && got == 1 && byte == *b"p"
 }
 
+fn free_number() -> Option<RawFd> {
+    let limit = RawFd::try_from(descriptor_limit().rlim_cur).unwrap_or(RawFd::MAX);
+    (0..limit).find(|number| closed(*number))
+}
+
 /// Whether no descriptor stands at `number`.
 fn closed(number: RawFd) -> bool {
     // SAFETY: `F_GETFD` takes a descriptor number by value and returns
@@ -3088,7 +3111,7 @@ fn a_refused_second_status_of_the_name_leaves_no_descriptor_open() {
         let mut free = None;
         let answer = move |_: &libc::seccomp_notif| match free.take() {
             None => {
-                free = (0..).find(|number| closed(*number));
+                free = free_number();
                 Ok(Some(continued()))
             }
             Some(taken) if closed(taken) => Err(format!(
