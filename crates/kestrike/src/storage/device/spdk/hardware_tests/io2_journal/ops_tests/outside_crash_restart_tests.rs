@@ -5,23 +5,27 @@ use std::time::{Duration, Instant};
 
 use super::super::super::cell::binding::{begin_replay, planned_record, window_open};
 use super::super::super::cell::owner::{CellRig, EVENTS, idle};
+use super::super::layout::HEADROOM;
 use super::*;
 use crate::failover::records::ShardRecord;
 use crate::storage::os::clock_ticks;
 use crate::storage::recovery::delta_replay::SPAN_CHECK;
 use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::warmed;
-use crate::storage::{CONVERTED, LATE_ORDER, RAN, Readiness, WarmSource};
+use crate::storage::{CONVERTED, LATE_ORDER, Maintained, RAN, Readiness, WarmSource, WorkBudget};
 
 const UNIT: u64 = IO_UNIT as u64;
 const POLLS: usize = 1 << 26;
 const RAISED_BUDGET: usize = 1 << 40;
 const SPARE_SLOTS: u64 = 256;
+const FULL_POOL_SPARE_SLOTS: u64 = 4096;
+const RETIRED_OBJECTS: u64 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
     NewKeys,
     CheckpointKeysAtVersionTwo,
+    NewKeysOnAFullPool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -54,7 +58,7 @@ struct Restarted {
     thread_and_process_cpu_ns: [u64; 2],
     converted: [u64; 5],
     ran: [u64; 8],
-    hits_at_one_hits_at_two_and_other_ends: [u64; 3],
+    hits_at_one_hits_at_two_misses_and_other_ends: [u64; 4],
 }
 
 fn shape_of(scene: &Scene) -> Shape {
@@ -62,17 +66,23 @@ fn shape_of(scene: &Scene) -> Shape {
         metadata: 64,
         body: 3072,
     };
+    let full = scene.source == Source::NewKeysOnAFullPool;
+    let spare = if full {
+        FULL_POOL_SPARE_SLOTS
+    } else {
+        SPARE_SLOTS
+    };
     let mut shape = Shape {
         bytes: UNIT,
-        keys: scene
-            .members
-            .checked_add(SPARE_SLOTS)
-            .expect("the scene's keys"),
+        keys: scene.members.checked_add(spare).expect("the scene's keys"),
         classes: vec![class],
         ..shape()
     };
     let prefix = shape.layout().expect("a layout").units;
-    let payload = (shape.keys.checked_add(64)).and_then(|units| units.checked_mul(2));
+    let payload = match full {
+        true => scene.members.checked_add(64),
+        false => (shape.keys.checked_add(64)).and_then(|units| units.checked_mul(2)),
+    };
     let units = (prefix.checked_add(scene.journal_blocks_asked))
         .and_then(|units| units.checked_add(64))
         .and_then(|units| units.checked_add(payload?));
@@ -89,14 +99,40 @@ fn small(op: Op, key: u64, version: u64) -> Request {
     }
 }
 
-fn acknowledged<'a, R: Rig<'a>>(ops: &mut Journaled<'_, '_, 'a, R>, request: Request) {
+fn acknowledged<'a, R: Rig<'a>>(
+    ops: &mut Journaled<'_, '_, 'a, R>,
+    request: Request,
+    evicting: Option<&Storage<TestPlatform>>,
+) {
     for _ in 0..4096 {
+        if let Some(storage) = evicting {
+            let maintained = storage.maintain(&mut WorkBudget::new(1 << 20));
+            assert!(
+                matches!(maintained, Ok(Maintained::Open(_))),
+                "{maintained:?}"
+            );
+        }
         if acked(&sent(ops, &[request])) {
             return;
         }
         idled(ops);
     }
     panic!("{request:?} stays refused");
+}
+
+struct Headroom;
+
+impl Headroom {
+    fn set(allowance: Option<u64>) -> Self {
+        HEADROOM.set(allowance);
+        Self
+    }
+}
+
+impl Drop for Headroom {
+    fn drop(&mut self) {
+        HEADROOM.set(None);
+    }
 }
 
 fn cpu_ns() -> [u64; 2] {
@@ -108,6 +144,8 @@ fn cpu_ns() -> [u64; 2] {
 }
 
 fn restart(scene: &Scene) -> Restarted {
+    let full = scene.source == Source::NewKeysOnAFullPool;
+    let _headroom = Headroom::set(full.then_some(RETIRED_OBJECTS));
     let shape = shape_of(scene);
     let plan = Planned::new(&shape, scene.journal_blocks_asked).expect("a plan");
     let arena = shape.cell_arena(TestPlatform::heap(4096));
@@ -120,12 +158,13 @@ fn restart(scene: &Scene) -> Restarted {
     let fills = scene.fills_behind_the_opening;
     let checkpointed = match scene.source {
         Source::NewKeys => scene.members.checked_sub(fills).expect("the members"),
-        Source::CheckpointKeysAtVersionTwo => scene.members,
+        Source::CheckpointKeysAtVersionTwo | Source::NewKeysOnAFullPool => scene.members,
     };
+    let evicting = full.then_some(storage);
     {
         let mut ops = Journaled::new(&mut rig, &mut tenure, SEED).expect("the operations");
         for key in 0..checkpointed {
-            acknowledged(&mut ops, small(Op::Fill, key, 1));
+            acknowledged(&mut ops, small(Op::Fill, key, 1), evicting);
         }
     }
     tenure.log(&mut rig, &mut || Ok(())).expect("the log opens");
@@ -135,10 +174,12 @@ fn restart(scene: &Scene) -> Restarted {
         let stride = scene.members.checked_div(fills).unwrap_or(1).max(1);
         for nth in 0..fills {
             let request = match scene.source {
-                Source::NewKeys => small(Op::Fill, checkpointed + nth, 1),
+                Source::NewKeys | Source::NewKeysOnAFullPool => {
+                    small(Op::Fill, checkpointed + nth, 1)
+                }
                 Source::CheckpointKeysAtVersionTwo => small(Op::Fill, nth * stride, 2),
             };
-            acknowledged(&mut ops, request);
+            acknowledged(&mut ops, request, evicting);
         }
         storage.with_suffix(|log| log.seal_cut()).expect("the log");
         let logged = until(&mut ops, |log| log.written == log.sealed);
@@ -247,15 +288,20 @@ fn reopened(
         let mut ops = Journaled::new(rig, &mut tenure, SEED).expect("the operations");
         assert!(ops.keeping(true), "the retention");
         let every = scene.read_back_every as usize;
-        for key in (0..scene.members).step_by(every) {
+        let asked = match scene.source {
+            Source::NewKeysOnAFullPool => scene.members + scene.fills_behind_the_opening,
+            _ => scene.members,
+        };
+        for key in (0..asked).step_by(every) {
             let outcome = sent(&mut ops, &[small(Op::Get, key, 1)]);
             let version = ops.verified.take().map(|verified| verified.version);
             let at = match (outcome.as_slice(), version) {
                 ([Outcome::Hit], Some(1)) => 0,
                 ([Outcome::Hit], Some(2)) => 1,
-                _ => 2,
+                ([Outcome::Miss], None) => 2,
+                _ => 3,
             };
-            read.hits_at_one_hits_at_two_and_other_ends[at] += 1;
+            read.hits_at_one_hits_at_two_misses_and_other_ends[at] += 1;
         }
     }
     shut(rig, tenure.volume).expect("the second shut");
@@ -289,11 +335,26 @@ fn a_warm_open_behind_a_crash_restores_every_member_at_its_newest_version() {
             assert_eq!(logged.records, 500, "{read:?}");
             assert!((1..read.journal_blocks).contains(&logged.written));
         }
-        assert_eq!(new.hits_at_one_hits_at_two_and_other_ends, [2000, 0, 0]);
         assert_eq!(
-            replaced.hits_at_one_hits_at_two_and_other_ends,
-            [1500, 500, 0]
+            new.hits_at_one_hits_at_two_misses_and_other_ends,
+            [2000, 0, 0, 0]
         );
+        assert_eq!(
+            replaced.hits_at_one_hits_at_two_misses_and_other_ends,
+            [1500, 500, 0, 0]
+        );
+        let full = restart(&scene(Source::NewKeysOnAFullPool, readers));
+        assert_eq!(
+            (full.attach_refusal.as_deref(), full.live),
+            (None, true),
+            "{full:?}"
+        );
+        assert_eq!(full.outcome, Some(MetadataOutcome::Open), "{full:?}");
+        assert_eq!((full.damage, full.unread), (0, 0), "{full:?}");
+        let [hits, at_two, misses, other] = full.hits_at_one_hits_at_two_misses_and_other_ends;
+        assert_eq!((hits, at_two, other), (full.installed, 0, 0), "{full:?}");
+        assert_eq!(hits + misses, 2500, "{full:?}");
+        assert!((1000..2100).contains(&full.installed), "{full:?}");
     }
 }
 
@@ -311,6 +372,7 @@ fn outside_probe_prints_the_warm_open_behind_a_crash() {
     let source = match setting::<String>("OUTSIDE_CR_SOURCE", "new").as_str() {
         "new" => Source::NewKeys,
         "replaced" => Source::CheckpointKeysAtVersionTwo,
+        "full" => Source::NewKeysOnAFullPool,
         other => panic!("OUTSIDE_CR_SOURCE: {other:?}"),
     };
     let scene = Scene {
@@ -354,7 +416,7 @@ fn outside_probe_prints_the_warm_open_behind_a_crash() {
             read.thread_and_process_cpu_ns[1] / 1000,
             read.converted,
             read.ran,
-            read.hits_at_one_hits_at_two_and_other_ends,
+            read.hits_at_one_hits_at_two_misses_and_other_ends,
         );
     }
 }

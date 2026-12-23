@@ -79,6 +79,27 @@ pub(crate) struct Planned {
 thread_local! {
     /// While `WARM_LIMITS` is true, [`Planned::configs`] raises the recovery limits to the cell's warm plan: `warm_reads` read windows and two destination guards.
     pub(super) static WARM_LIMITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// While `HEADROOM` holds an allowance, [`Planned::configs`] gives the volume a headroom watermark for one promise, one free slot and that many largest objects of retired units.
+    pub(super) static HEADROOM: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn watermarked(mut config: StorageConfig, allowance: u64) -> Result<StorageConfig, String> {
+    let refused = |error| format!("storage config: {error:?}");
+    let bare = config.validate().map_err(refused)?;
+    let marks = crate::storage::VolumeWatermarks {
+        low_units: bare.placeable_ceiling(),
+        min_free_slots: 1,
+        retired_units: bare.largest_geometry().total_units() * allowance,
+    };
+    config.volume.maintenance = Some(marks);
+    let floor = config.validate().map_err(refused)?;
+    let floor = floor.structural_floor(1).map_err(refused)?;
+    config.volume.maintenance = Some(crate::storage::VolumeWatermarks {
+        low_units: floor,
+        ..marks
+    });
+    Ok(config)
 }
 
 impl Planned {
@@ -183,6 +204,11 @@ impl Planned {
             object_rights: (shape.concurrency as usize + 1).max(8),
             reader_limit: 2,
             volume,
+        };
+        #[cfg(test)]
+        let config = match HEADROOM.with(std::cell::Cell::get) {
+            Some(allowance) => watermarked(config, allowance)?,
+            None => config,
         };
         let validated = config
             .validate()
