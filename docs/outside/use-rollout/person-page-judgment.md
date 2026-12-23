@@ -1,8 +1,8 @@
-# The person's page, judged: classes, two forms, the check and what it costs to keep
+# The person's page, judged: classes, three forms, the check and what it costs to keep
 
 Seat `outside-use-rollout`, bet 5. Base: `main` at `d879575b15ad3e1dba1a1e447a2fa30cfe5d8bd5`. The page is
-`person-page.md` beside this file. Its first form is commit `aa5d65f819cd`, its second `737617d4fc`, and two
-sentences were added to the second behind it.
+`person-page.md` beside this file. Its first form is commit `aa5d65f819cd` and its second `737617d4fc`. The
+third form is the page at this branch's head: the second with two additions made behind its judgment.
 
 ## What was classed
 
@@ -78,7 +78,10 @@ It does not hold. On 6 of the 18 risk pairs an act is lost or changed.
 The 19 other pairs read "same" on the first act. The line for `Held` with `authorization` left out one
 alternative of its sentence and one warning that stands in a sentence classed `G`. No guard was lost.
 
-## The second form: RB-wave's own words between quotes
+## The second and third forms: RB-wave's own words between quotes
+
+The counts of this section are the third form's. The second form, as first committed, had 6,251 words, 256
+quoted spans and 281 cited sentences.
 
 6,387 words. 259 spans between double quotes, 4,360 words, are cut word for word from the sentence whose id
 stands on the same line, and the words outside the quotes join them. It cites 283 sentences: the 274 and nine
@@ -168,6 +171,48 @@ In eleven days 112 of the 283 sentences changed or are new, and 152 of the ids c
 sentence, since the ids count sentences by position. A page kept beside the runbook would have been stale
 at 12 of those 13 landings, and the second comparison would have stopped each of the 12 until a person read the
 changed lines again. An id by position turns one inserted sentence into dozens of reports.
+
+## The third form by the key, and what a check would have to compare
+
+Two additions stand between the second form and the third. Both were made behind the second form's
+judgment, and the walk's 43 rows asked for neither in so many words:
+
+- the rule that a stop of step 1 under an installed wave is step 2's end, which two sentences classed `X`
+  hold (commit `f573857245`). The walk has no row for a check that fails at `Done` ahead of a later color;
+- the line that says the text has no act for a halting action that neither reads verified nor fits a
+  proof (commit `ce992cea97`). The second form gave that pair the acts the text gives it, and the walk's
+  correction for a refused copy is the ground for saying that none of them ends the halt.
+
+Read against the 43 rows again, the third form holds as the second did: the first act is the same on 43
+rows, each further act and mark stands on the 21 risk rows, the three guards stand, and every act is quoted.
+
+`person-page-key-rows.tsv` puts that reading into a form a script can repeat. For each row of the walk it
+names the sentences that carry the row's first act, its marks and its guards, and the section or the table
+row of the page in which they must be cited. It holds 48 rows: the 43, the three guards, the walk's own
+correction on a refused tick, and one row that the walk never held, the rule of step 1 under an installed
+wave.
+
+| Form | Rows with every sentence in place | Rows that lack one |
+| --- | --- | --- |
+| first | 40 of 48 | the four halts with no act (the roll-forward), `Verifying` with a `Start` due, `Held/Authorization` (the warning), `Halted/ProgressUnverified` (the end for an action that fits no proof), the rule of step 1 |
+| second, as first committed | 46 of 48 | `Halted/ProgressUnverified`, the rule of step 1 |
+| third | 48 of 48 | none |
+
+The script sees where a sentence is cited and not what the line says of it, so it is blind to the first
+form's two restatement faults. The comparison of quoted spans is what sees those.
+
+So a check that keeps the third form holding by the key compares three things, and a fourth to see past
+the key:
+
+| Comparison | Between | Planted change it reports | What it is blind to |
+| --- | --- | --- | --- |
+| 1. words | each quoted span and a sentence cited on its line | the runbook or the page changes a quoted act | a change outside the quotes |
+| 2. kept sentences | each cited sentence as kept and as RB-wave holds it now | any change of a cited sentence, an act added to a halt that the page says has none included | the 363 sentences that the page does not cite |
+| 3. the key | each row of `person-page-key-rows.tsv` and the ids cited in its section or table row | the page loses step 6's roll-forward (4 rows), or its pointer from `Verifying` to step 1's invariant (1 row) | a rule that no row of the key holds, as the rule of step 1 was |
+| 4. every sentence | each of the 646 sentences of the steps as kept, with its class, and as RB-wave holds it now | an act written into an uncited sentence | nothing of the text; it asks a person to class each changed sentence |
+
+The fourth is the dear one. Of the 646 sentences that RB-wave's steps hold now, 347 were not in the file
+thirteen landings back, eleven days ago, against 112 of the 283 cited ones.
 
 ## Limits
 

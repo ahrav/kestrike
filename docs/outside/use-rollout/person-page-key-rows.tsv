@@ -1,0 +1,66 @@
+row	pair and case	section	where	sentences
+27	Halted/Digest	1	row:digest	W5-005
+27	Halted/Digest	1	any	W6-pre-001 W6-rf-001 W6-018
+28	Halted/Incompatible	1	row:incompatible	W5-005
+28	Halted/Incompatible	1	any	W6-pre-001 W6-rf-001 W6-018
+31	Halted/Withdrawal	1	row:withdrawal	W5-004
+31	Halted/Withdrawal	1	any	W6-pre-001 W6-rf-001 W6-018
+32	Halted/LoadDamage	1	row:load-damage	W5-004
+32	Halted/LoadDamage	1	any	W6-pre-001 W6-rf-001 W6-018
+29a	Halted/RestartRefused, load refused	1	row:restart-refused	W5-001
+29a	Halted/RestartRefused, load refused	1	any	W6-pre-001 W6-018
+29b	Halted/RestartRefused, recorded-holder hold	1	row:restart-refused	W5-002 W5-004
+29c	Halted/RestartRefused, retirement request	1	row:restart-refused	W5-001
+30	Halted/Takeover	1	row:takeover	W5-004
+30	Halted/Takeover	1	any	W6-pre-001 W6-018
+33a	Halted/StoreRegression, canary unreleased	1	row:store-regression	W5-005
+33a	Halted/StoreRegression, canary unreleased	1	any	W6-pre-001 W6-018
+33b	Halted/StoreRegression, no action	1	row:store-regression	W5-005
+34	Halted/ReplacementHeld	1	row:replacement-held	W5-004 W5-005
+34	Halted/ReplacementHeld	1	any	W6-018
+35	Halted/ProgressUnverified	1	row:progress-unverified	W5-005 W6-pre-001 W7-tp-024
+35	Halted/ProgressUnverified	6	any	W7-001 W7-pre-001
+36	Halted/ResumedTwice	1	row:resumed-twice	W6-dev-003
+36	Halted/ResumedTwice	6	any	W7-001 W7-tp-012
+25	Held/Moved, resumed canary's record moved	2	row:moved	W4-069
+25	Held/Moved, resumed canary's record moved	6	any	W7-001 W7-003 W7-tp-005 W7-tp-008 W7-dev-001
+24	Held/Resumed	2	row:resumed	W4-002
+11	Held/Busy, two resumed restarts of one host	2	row:busy	W4-076 W4-077
+21	Held/Store, standing move and no verified inventory	2	row:store	W4-004
+21	Held/Store, standing move and no verified inventory	2	any	W4-007
+4	Verifying/Canary	3	any	W3-001
+3	Verifying/null, handoff unreleased and no wave	3	any	W1-inv-001
+3	Verifying/null, handoff unreleased and no wave	4	any	W1-inv-001 W1-dev-001
+7	Verifying/HandoffCap	3	any	W3-001
+2	Admitting/null	3	any	W2-inv-001
+9a	Held/Rebuilding, gate with no rebuild	2	row:rebuilding	W4-062
+9b	Held/Rebuilding, warm-up	2	row:rebuilding	W4-002
+10	Held/Authorization	2	row:authorization	W4-065 W4-066 W4-068
+12	Held/NoStandby	2	row:no-standby	W4-002 W4-009
+13a	Held/Enrolling, standby enrolling	2	row:enrolling	W4-002
+13b	Held/Enrolling, designation this tick	2	row:enrolling	W4-002
+14	Held/StandbyInFlight	2	row:standby-in-flight	W4-002
+15	Held/Headroom	2	row:headroom	W4-002
+16	Held/Placement	2	row:placement	W4-002
+17	Held/OwnerInFlight	2	row:owner-in-flight	W4-002
+18	Held/OwnerNotServing	2	row:owner-not-serving	W4-002
+19	Held/Roll	2	row:roll	W4-002 W4-dev-002
+19	Held/Roll	2	any	W4-dev-001
+20	Held/Stale	2	row:stale	W4-002
+21b	Held/Store, store reads failed	2	row:store	W4-002 W4-064
+22	Held/ControlPlane	2	row:control-plane	W4-064
+23	Held/Hosts	2	row:hosts	W4-002
+26	Held/Inventory	2	row:inventory	W4-025 W4-029
+5	Verifying/Spacing	3	any	W3-001
+6	Verifying/HostCap	3	any	W3-001
+8	Verifying/Busy	3	any	W3-001
+1	Idle/NoWave	4	any	W1-001 W2-077
+37	Done/null	4	any	W2-pre-002 W1-001 W2-077
+G1	guard: an abandon only under a proof	6	any	W7-pre-001 W7-tp-024
+G2	guard: a resume only behind a repaired cause	1	any	W6-pre-001
+G2	guard: a resume only behind a repaired cause	2	any	W4-063
+G3	guard: another release id only behind the evidence or the abandon of each unreleased action	2	any	W4-069
+G3	guard: another release id only behind the evidence or the abandon of each unreleased action	4	any	W2-dev-003 W2-pre-003
+C1	correction: a resume is refused on a tick refused at the bound of the kept owners	1	any	W4-093
+N1	not in the walk: a stop of step 1 under an installed wave is step 2's end	4	any	W1-038
+N1	not in the walk: a stop of step 1 under an installed wave is step 2's end	5	any	W2-018 W2-020 W2-034 W2-045 W2-047
