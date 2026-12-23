@@ -3232,8 +3232,9 @@ The cell's two binding forms, the directory's `binding.rs` and
 holds the guard that `bind::fixture::spawn_quiet` returns, and each form's
 wrapper `spawn_quiet` is the one function that builds it. Two cell start
 functions stand beside the wrapper in both forms: `spawned` takes `&Quiet` and
-a `&mut Command` and returns the spawned child, and `unshared`, an `unsafe`
-function built under `cfg(test)`, takes `&Quiet` and the flags of `unshare`. A
+a `&mut Command` and returns the result of that command's `spawn`, and
+`unshared`, an `unsafe` function built under `cfg(test)`, takes `&Quiet` and
+the flags of `unshare` and returns that call's result. A
 call of either builds only with a borrow of a `Quiet`, so the compiler holds
 that the caller has a live spawn guard across the call, and the scan reads no
 start at the call. Rust's privacy admits the field to the form's own module
