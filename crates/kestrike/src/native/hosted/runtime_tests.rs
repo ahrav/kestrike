@@ -22,6 +22,7 @@ use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
+use super::lock::Tell;
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
     StartError, StopReport, Wire, native, placed, reserved, returned, serve, source_slots, spawn,
@@ -3715,14 +3716,14 @@ const WORD_ONLY: Limits = Limits {
     body_cap: 0,
 };
 
-/// How long the polling thread of [`a_start_s_wait_leaves_nothing_on_its_calling_thread`] holds its word, so that its starter's wait blocks: a wait that finds its word waiting parks for nothing.
+/// How long the telling thread of a case of a start's wait holds its word, so that the waiting thread blocks: a wait that finds its word waiting does not park, and so makes nothing for its thread. A waiting thread that comes to both of a case's waits later than the hold finds its word waiting at each, and the case then passes on a channel's receive too.
 const HELD: Duration = Duration::from_millis(20);
 
-/// A start's wait leaves nothing on its calling thread: on a fresh thread, a first start and its stop leave the thread's live bytes where a second start and its stop leave them.
+/// A first start on a thread leaves on it what a second leaves: on a fresh thread, a first start and its stop move the thread's live bytes by what a second start and its stop move them.
 ///
 /// A thread's live bytes rise where a block is allocated and fall where it is freed, and a start hands blocks to its polling thread, which frees them, its spawn's closure among them, so the calling thread's count is never back at its first reading behind one start and its stop: each pair moves it by the same bytes, and what a wait makes once for its thread and keeps moves the first pair's count alone. The polling thread holds its word until its starter has had time to block, and turns until the stop closes admission, so the starter has returned from its wait when the thread's frames free what the two share.
 ///
-/// The case rejects a starter that waits in a channel's receive: the first receive that blocks on a thread makes the channel's context of that thread, 48 bytes that the thread keeps until it ends.
+/// The case rejects a starter that waits in a channel's receive: the first receive that blocks on a thread makes the channel's context of that thread, 48 bytes that the thread keeps until it ends. It passes a wait that makes the same bytes at every call, which [`a_wait_for_a_start_s_word_allocates_nothing_on_its_thread`] rejects. Both cases count the global allocator on a thread that the Rust runtime started: the runtime's handle of a thread it did not start comes from the system allocator, and no case holds it.
 #[test]
 fn a_start_s_wait_leaves_nothing_on_its_calling_thread() {
     const ID: &str =
@@ -3744,15 +3745,54 @@ fn a_start_s_wait_leaves_nothing_on_its_calling_thread() {
             });
             let runtime = started.expect("a polling thread that tells times starts");
             drop(runtime.stop());
-            crate::instrument::live_bytes().wrapping_sub(before)
+            (crate::instrument::live_bytes().wrapping_sub(before)).cast_signed()
         };
         let (first, second) = (thread::spawn(move || (pair(), pair())).join())
             .expect("two starts and their stops returned");
         assert_eq!(
-            first.wrapping_sub(second),
-            0,
-            "the first start and its stop left live bytes on their thread that the second pair did not leave"
+            first, second,
+            "a first start and its stop moved their thread's live bytes by other bytes than a second pair"
         );
+    });
+}
+
+/// A start's wait makes nothing and keeps nothing on its thread: across a first and a second wait of a fresh thread, each for a word that another thread tells [`HELD`] later, the waiting thread's allocation count and its live bytes stand where they stood.
+///
+/// The word and its ending are made, and the telling thread spawned, ahead of each wait's first reading, the word that is told owns no block, and the telling thread is joined behind the second reading, so the two readings hold the wait alone.
+///
+/// The case rejects a wait in a channel's receive, at its first wait, and a wait that makes a block at every call, at each.
+#[test]
+fn a_wait_for_a_start_s_word_allocates_nothing_on_its_thread() {
+    const ID: &str =
+        "native::hosted::runtime_tests::a_wait_for_a_start_s_word_allocates_nothing_on_its_thread";
+    crate::exact_child::run(ID, PROMPT, || {
+        let counts = || {
+            (
+                crate::instrument::allocations(),
+                crate::instrument::live_bytes(),
+            )
+        };
+        let wait = move || {
+            let tell = Arc::new(Tell::new());
+            let ending = tell.ending();
+            let telling = thread::spawn(move || {
+                thread::sleep(HELD);
+                ending.send(7_u64);
+            });
+            let before = counts();
+            let told = tell.told();
+            let after = counts();
+            telling.join().expect("the telling thread ended");
+            assert_eq!(told, Some(7));
+            (before, after)
+        };
+        let waits = (thread::spawn(move || [wait(), wait()]).join()).expect("two waits returned");
+        for (nth, (before, after)) in waits.into_iter().enumerate() {
+            assert_eq!(
+                before, after,
+                "wait {nth} moved its thread's allocation count or its live bytes"
+            );
+        }
     });
 }
 
