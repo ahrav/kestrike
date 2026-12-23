@@ -56,6 +56,7 @@ use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
 use super::row_loom::Loom;
 use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
+use super::row_tlc::Tlc;
 use super::row_workspace::{STARTUP_FILES, Workspace};
 use super::unheld::LANE_SCRIPT;
 use super::values::{members, said};
@@ -264,7 +265,7 @@ pub(super) trait Arm {
 }
 
 /// The arms, one a lane.
-const ARMS: [&dyn Arm; 3] = [&Workspace, &Quint, &Loom];
+const ARMS: [&dyn Arm; 4] = [&Workspace, &Quint, &Loom, &Tlc];
 
 /// `word` reads the value of one of the command's options as text.
 fn word(value: &OsStr) -> Result<&str, Fault> {

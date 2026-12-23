@@ -57,8 +57,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     row's. Each of these is refused behind the placement of the receipt, so it clears an\n\
     earlier receipt at the path --receipt names. row hands the module to the read-only path\n\
     of credit, which decides whether the job and the module cover the record. An arm of row\n\
-    serves the job loom and none serves genmc, kani or tlc, so a row of one of those three\n\
-    ends at exit 2, and admit reads no link of a row to a\n\
+    serves each of the jobs loom and tlc and none serves genmc or kani, so a row of one of\n\
+    those two ends at exit 2, and admit reads no link of a row to a\n\
     record of one. The word amends the verification contract's specification, whose clause\n\
     has a judge string keep its form: the judge of a keyed job names its module in that one\n\
     word, and the judge of any other job names none.\n\
@@ -132,7 +132,19 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     stored run's evidence states the lane's environment alone. Evidence with no loom-env.txt\n\
     or with a variable recorded there, and a receipt whose pins name no one version of Loom,\n\
     are exit 2. --mutant reruns each test of the selection through reproduce-test --release\n\
-    under --cfg loom and no LOOM_ variable, with a watchdog of 3600 seconds a test.\n";
+    under --cfg loom and no LOOM_ variable, with a watchdog of 3600 seconds a test.\n\
+    For the tlc lane row judges a record of the judge's profile, and exact tests are exit 2.\n\
+    A stored run is judged at the path the lane wrote it to, with the receipt the lane's judge\n\
+    saved there. With no EVIDENCE row runs the hosted tlc job's two steps in a clean copy\n\
+    under the caller's home directory, where the lane keeps the pinned JDK and TLA+ tools jar\n\
+    and checks both against the digests of verification/tlc/expected.json; a cold cache needs\n\
+    GH_TOKEN, and the run takes the lane's whole time. A case's entry in a detail is its name\n\
+    with ok for a check that completes, and otherwise with the outcome line its case declares.\n\
+    There --mutant reruns nothing. Of the record's controls it takes the one whose case\n\
+    declares the mutant's old and new text, each less one final line feed, as its mutation\n\
+    of the model at the mutant's path; no such control, or two, is exit 2. Exit 1 names that\n\
+    control with its declared outcome, where the row's expected text ends that line and holds\n\
+    the outcome whole; with another expected text it is exit 2.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

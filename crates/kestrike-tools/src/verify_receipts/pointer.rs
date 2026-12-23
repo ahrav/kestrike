@@ -30,6 +30,7 @@ use super::report::{Refusal, TOOL};
 use super::row::{reported, unexpected};
 use super::row_loom::{LOOM, library};
 use super::row_receipt::absolute;
+use super::row_tlc::TLC;
 use super::shared::nonblank;
 use crate::environ::Environ;
 use crate::json::{Object, Text, Value};
@@ -48,7 +49,7 @@ const PROJECT_FILE: &str = "ledger-project";
 /// A row selects `workspace` tests by id in a target that `row` can map to the judge's package.
 pub(super) const WORKSPACE: &str = "workspace";
 /// The rule links a row to a record of one of these jobs.
-const LINKED: [&str; 3] = [WORKSPACE, QUINT, LOOM];
+const LINKED: [&str; 4] = [WORKSPACE, QUINT, LOOM, TLC];
 /// The target by which a judge names a package's library. The library's own name is Cargo's
 /// to give, which the rule does not ask, so it holds a row of that target to no one name of
 /// the inventory, and by [`library_gap`] to a package that the inventory lists.

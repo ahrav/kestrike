@@ -3586,10 +3586,10 @@ judge of any other job names none. `row` refuses a keyed job with no
 module or an empty one, another job with a module and a second `--module`
 at exit 2 with no receipt, and hands the module to the read-only path of
 `credit`; `admit` refuses a row whose judge's module misfits its job or
-is not its record's own. An arm of `row` serves the job `loom`, and
-none serves `genmc`, `kani` or `tlc`, so `row` ends on a row of one of
-those three at exit 2, and `admit` reads no link of a row to a record of
-one. `row` reads the lane run whose evidence
+is not its record's own. An arm of `row` serves each of the jobs `loom`
+and `tlc`, and none serves `genmc` or `kani`, so `row` ends on a row of
+one of those two at exit 2, and `admit` reads no link of a row to a
+record of one. `row` reads the lane run whose evidence
 directory `EVIDENCE` names, with the receipt the lane's receipt step saved
 there, through the read-only path of `credit`; with no `EVIDENCE` it runs
 the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
@@ -3716,6 +3716,32 @@ the row's line and reruns each test of the selection through
 `LOOM_` variable in the rerun's environment and a watchdog of 3,600
 seconds a test; the reproducer starts the test executable itself, so no
 `env` table of Cargo reaches a rerun.
+
+A row of the TLC lane names its profile as its module and selects one
+record of that profile; exact tests are exit 2. `row` judges it from the
+lane run's evidence through the read-only path of `credit`, which starts
+`judge-tlc derive` on the evidence and compares the receipt that the
+lane's own judge saved there, so a run with no saved receipt is exit 2.
+The judged commit holds `verification/tlc/expected.json` as a regular
+file. A case's entry in a detail line is `<case>: ok` for a check that
+completes and `<case>:` with the outcome line the case declares for
+every other, as `Error: Invariant Capacity is violated.`. With no
+`EVIDENCE`, `row` runs the hosted `tlc` job's two steps in a clean
+scratch copy under the workflow's `STABLE` and `NIGHTLY`, and judges the
+receipt that the lane's judge wrote. That run keeps the caller's home
+directory: the lane holds the pinned JDK and the TLA+ tools jar in its
+cache there, installs them on a cold cache where `GH_TOKEN` grants the
+fetch, and checks both against the digests of
+`verification/tlc/expected.json` on every run. The run takes the lane's
+whole time, up to 215 minutes. `--mutant` reruns nothing: the lane ran
+each control of the record on a copy of its model with the control's
+mutation made, and a credited record is one whose controls each ended in
+their declared outcome. Of the record's controls `row` takes the one
+whose case declares the mutant's old and new text, each less one final
+line feed, as its mutation of the model at the mutant's path under
+`tla/`; no such control, or two, is exit 2. Exit 1 names that control
+with its declared outcome, where the row's expected text ends that line
+and holds the outcome whole; with another expected text it is exit 2.
 
 ## Pre-push checks
 

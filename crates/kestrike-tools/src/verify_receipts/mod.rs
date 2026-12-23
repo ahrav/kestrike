@@ -93,6 +93,8 @@ mod row_quint;
 #[cfg(target_os = "linux")]
 mod row_receipt;
 #[cfg(target_os = "linux")]
+mod row_tlc;
+#[cfg(target_os = "linux")]
 mod row_workspace;
 mod rows;
 #[cfg(target_os = "linux")]

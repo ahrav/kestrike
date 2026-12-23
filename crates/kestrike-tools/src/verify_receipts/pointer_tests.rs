@@ -2231,3 +2231,62 @@ fn the_rule_reads_a_loom_row_s_link_and_holds_its_exact_tests_to_the_module_s_li
     });
     assert_eq!(said, refused.collect::<Vec<_>>());
 }
+
+#[test]
+fn the_rule_reads_a_tlc_row_s_link_to_a_record_of_its_own_profile_and_no_exact_tests() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []}]}"#;
+    let rows = [
+        ("linked", "--module pr --record trace", None),
+        (
+            "of-another-profile",
+            "--module scheduled --record trace",
+            Some(
+                "its judge names the module \"scheduled\", and its record trace states the module \"pr\"",
+            ),
+        ),
+        (
+            "of-tests",
+            "--module pr --package p --target lib --test a",
+            Some(
+                "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
+            ),
+        ),
+    ];
+    let scratch = Scratch::new("pointer-tlc");
+    let top = scratch.0.as_path();
+    let write = |path: &str, text: &str| {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    };
+    write(
+        "verification/e/project.yaml",
+        "frozen_paths:\n  - verification/e/statements/\n",
+    );
+    let row = |(id, words, _): &(&str, &str, Option<&str>)| {
+        format!(
+            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job tlc {words}"}}"#
+        )
+    };
+    let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
+    write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
+    let catalog = json::parse(CATALOG).unwrap();
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let pointed = judgment(
+        top,
+        &Environ::new(),
+        &catalog,
+        &Value::Null,
+        &quint,
+        &named,
+        None,
+    );
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+    let refused = rows.iter().filter_map(|(id, _, reason)| {
+        reason.map(|reason| format!("ledger-link: {LINE}: row {id}: {reason}"))
+    });
+    assert_eq!(said, refused.collect::<Vec<_>>());
+}

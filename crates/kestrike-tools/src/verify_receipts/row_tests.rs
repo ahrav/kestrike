@@ -20,6 +20,7 @@ use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
 use super::super::row_loom::LOOM;
 use super::super::row_receipt::Outcome;
+use super::super::row_tlc::TLC;
 use super::super::row_workspace::Workspace;
 use super::super::values::said;
 use super::{
@@ -133,8 +134,8 @@ fn an_unknown_or_ambiguous_target_is_refused() {
 /// outside all arms.
 #[test]
 fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
-    let served = [(WORKSPACE, 1), (QUINT, 1), (LOOM, 1), ("", 0)];
-    let unserved = KEYED.into_iter().filter(|job| *job != LOOM);
+    let served = [(WORKSPACE, 1), (QUINT, 1), (LOOM, 1), (TLC, 1), ("", 0)];
+    let unserved = KEYED.into_iter().filter(|job| ![LOOM, TLC].contains(job));
     for (job, arms) in served.into_iter().chain(unserved.map(|job| (job, 0))) {
         let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));
         assert_eq!(serving.count(), arms, "the arms of the job {job:?}");
