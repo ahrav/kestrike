@@ -2069,30 +2069,41 @@ fn a_link_made_under_another_name_leaves_the_outcome_unknown() {
 }
 
 /// Behind a link that is made the record's file is synced once more, under its name: the
-/// steps run in the order of the write, the sync, the link and the sync. Where that second
+/// steps run in the order of the write, the sync, the link and the sync. At the first sync
+/// the file holds the record whole under no name of any directory, and the record's name
+/// holds no entry; at the second the file holds one name, and the record's name stands.
+/// Where that second
 /// sync fails, the entry stands whole and is not removed, and the publication says that the
 /// record is linked and its sync behind the link failed, with the sync's cause.
 ///
-/// The case rejects a publication that syncs the file only while it has no name.
+/// The case rejects a publication that syncs the file only while it has no name, one that
+/// syncs ahead of the write, and one that writes the record under a name of another
+/// directory and links that file.
 #[test]
 fn a_record_is_synced_once_more_behind_its_link() {
     let desk = Desk::new();
-    let steps = RefCell::new(Vec::new());
+    let record = desk.path("record.json");
+    let (steps, seen) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let whole = |file: &mut dyn Write| {
         steps.borrow_mut().push("write");
         file.write_all(b"{}\n")
     };
     let synced = |file: &File| {
         steps.borrow_mut().push("sync");
+        let held = file.metadata()?;
+        let named = fs::symlink_metadata(&record).is_ok();
+        seen.borrow_mut().push((held.len(), held.nlink(), named));
         file.sync_all()
     };
     let link = |file: &File, held: &File, name: &CStr| {
         steps.borrow_mut().push("link");
         linked(file, held, name)
     };
-    let published = created(&desk.path("record.json"), whole, synced, link);
+    let published = created(&record, whole, synced, link);
     assert_eq!(published, Ok(()));
     assert_eq!(*steps.borrow(), ["write", "sync", "link", "sync"]);
+    // The record's three bytes, the file's count of names, and whether the record's name stands.
+    assert_eq!(*seen.borrow(), [(3, 0, false), (3, 1, true)]);
 
     let path = desk.path("unsynced.json");
     let mut syncs = 0;
