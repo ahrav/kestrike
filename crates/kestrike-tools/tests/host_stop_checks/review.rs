@@ -376,8 +376,9 @@ fn without_a_record_the_refusal_ends_with_the_form_of_the_record_this_abort_need
             "{NEEDS}: a file kept outside the evidence directory that holds, with its reviewer and \
              its time filled in, {{\"abort_sha256\": \"{digest}\", \"steps\": "
         );
-        let tail = ", \"reviewer\": \"<the reviewer's name>\", \"time\": <a POSIX second from the \
-                    abort's time 110.25 to this restore's start 200.0>}";
+        let tail = ", \"reviewer\": \"<the reviewer's name>\", \"time\": <the POSIX second the \
+                    steps were done, from the abort's time 110.25 to the start of the restore that \
+                    reads this record>}";
         assert!(sentence.starts_with(&head), "{sentence}");
         assert!(sentence.ends_with(tail), "{sentence}");
         let written = &sentence[head.len()..sentence.len() - tail.len()];
@@ -410,8 +411,9 @@ fn under_other_steps_in_the_catalog_the_form_asks_for_the_text_the_run_printed()
              its time filled in and its steps copied whole, line breaks included, from the text the \
              aborted run printed, since the catalog holds other steps now, {{\"abort_sha256\": \"{digest}\", \"steps\": <the \
              text that run printed behind \"GD-2's restoration steps: \", as a JSON string>, \
-             \"reviewer\": \"<the reviewer's name>\", \"time\": <a POSIX second from the abort's \
-             time 110.25 to this restore's start 200.0>}}"
+             \"reviewer\": \"<the reviewer's name>\", \"time\": <the POSIX second the steps were \
+             done, from the abort's time 110.25 to the start of the restore that reads this \
+             record>}}"
         )
     );
 }
@@ -747,6 +749,10 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
     symlink(&inside, &outside).expect("the link is made");
     let linked_evidence = scratch.0.join("linked");
     symlink(&evidence, &linked_evidence).expect("the link is made");
+    let kept = scratch.0.join("kept");
+    std::fs::create_dir(&kept).expect("the directory is made");
+    std::fs::write(kept.join("reviewed.json"), json(&record)).expect("the record is written");
+    symlink(&kept, evidence.join("out")).expect("the link is made");
     let loop_a = scratch.0.join("loop-a");
     symlink(scratch.0.join("loop-b"), &loop_a).expect("the link is made");
     symlink(&loop_a, scratch.0.join("loop-b")).expect("the link is made");
@@ -772,10 +778,16 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
         PathBuf::from(std::ffi::OsStr::from_bytes(&bytes))
     };
     let nul = "has a path no file can have: file name contained an unexpected NUL byte";
-    let rows: [(&str, PathBuf, PathBuf, String); 8] = [
+    let rows: [(&str, PathBuf, PathBuf, String); 9] = [
         (
             "a record linked into the evidence directory",
             outside.clone(),
+            evidence.clone(),
+            within.to_owned(),
+        ),
+        (
+            "a record named through a link inside the evidence directory that leads out of it",
+            evidence.join("out/reviewed.json"),
             evidence.clone(),
             within.to_owned(),
         ),

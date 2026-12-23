@@ -607,14 +607,13 @@ fn the_form_restore_prints_after_an_abort_is_the_record_it_admits_once_filled_in
     let mut case = Case::new("restore-form");
     let (path, _) = case.aborted_run();
     let aborted_at = time(&case.marks()["abort"]);
-    let start = case.plane.borrow().wall();
     let seen = case.output().len();
     case.assert_restore_refused(None, "an abort stands: restore needs --reviewed");
     let output = case.output();
     let form = form_of(&output[seen..]).to_owned();
     let open = format!(
-        "\"time\": <a POSIX second from the abort's time {aborted_at:?} to this restore's start \
-         {start:?}>}}"
+        "\"time\": <the POSIX second the steps were done, from the abort's time {aborted_at:?} to \
+         the start of the restore that reads this record>}}"
     );
     assert!(form.ends_with(&open), "{form}");
     assert!(!path.starts_with(&case.evidence), "{path:?}");

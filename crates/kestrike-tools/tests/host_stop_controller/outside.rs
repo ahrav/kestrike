@@ -1,12 +1,13 @@
 //! The judge reserves the evidence directory for its prescribed layout, so `run` requires the
-//! operator file and the snapshot to resolve outside it.
+//! operator file, the snapshot and any package other than the directory's `package.json` to
+//! resolve outside it.
 
 use std::fs;
 use std::path::Path;
 
 use super::plane::string;
 use super::steps::Step;
-use super::{Case, listing, set};
+use super::{COPY, Case, listing, set};
 use crate::host_stop_support::linked;
 
 const INSIDE: &str = " lies inside the evidence directory, where the judge admits no file outside \
@@ -128,6 +129,40 @@ fn an_input_named_through_a_link_inside_the_evidence_directory_is_refused_with_n
         away.join("operator.json").is_file(),
         "the file stands outside"
     );
+}
+
+#[test]
+fn a_package_inside_the_evidence_directory_is_refused_unless_it_is_the_directory_s_copy() {
+    let mut case = Case::new("package-inside");
+    let filled = case.evidence.join("filled.json");
+    fs::copy(&case.package, &filled).expect("the package is copied");
+    case.package = filled;
+    refused_with_no_call(&mut case, "the package", INSIDE);
+
+    let mut case = Case::new("package-copy");
+    case.package = case.evidence.join(COPY);
+    assert_eq!(case.run(), 0, "{}", case.output());
+
+    let mut case = Case::new("package-link-inside");
+    let link = case.evidence.join("again");
+    if !linked(&case.evidence, &link) {
+        return;
+    }
+    case.package = link.join(COPY);
+    refused_with_no_call(&mut case, "the package", INSIDE);
+
+    let mut case = Case::new("package-link-outside");
+    let link = case.scratch.0.join("link");
+    assert!(linked(&case.evidence, &link));
+    case.package = link.join(COPY);
+    assert_eq!(case.run(), 0, "{}", case.output());
+
+    let mut case = Case::new("package-link-other");
+    let link = case.scratch.0.join("link");
+    assert!(linked(&case.evidence, &link));
+    fs::copy(&case.package, case.evidence.join("filled.json")).expect("the package is copied");
+    case.package = link.join("filled.json");
+    refused_with_no_call(&mut case, "the package", INSIDE);
 }
 
 #[test]

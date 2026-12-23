@@ -3029,10 +3029,13 @@ while the catalog marks a GD-2 prerequisite `TBD - BLOCKS EXECUTION`, and a
 run that lacks the approval, a declared target, the caller, a fresh snapshot
 cut at or after the start of the package's baseline window, a run inside the
 package's run window or every declared instance running. Ahead of any call
-it refuses an operator file or a snapshot that lies inside `DIR`, a snapshot
+it refuses an operator file, a snapshot or a `--package` path that lies
+inside `DIR`, a snapshot
 that is `DIR` itself included, in either of two forms: as its path is written
 and made absolute by its text, which a link inside `DIR` that leads out of it
-has, or once the path is resolved with its links. The judge admits no file
+has, or once the path is resolved with its links. Of these a `--package`
+path passes where it is written as `DIR/package.json`, or is written outside
+`DIR` and leads to that file. The judge admits no file
 outside its layout there. It
 aborts on the judge's pre-stop reach conditions (`roles_reach`) and on an
 alarm that is not
@@ -3079,11 +3082,12 @@ the end of `detail` because the layout fixes the mark's four keys. After an
 abort, `restore` needs the operator's reviewed record of those steps, the text
 with that digest whatever the catalog holds when `restore` runs,
 kept outside `DIR` since the judge admits no file outside its layout,
+in both of the forms the run's inputs are compared in,
 and keeps its digest in `restoration.json`. A `restore` of an abort with no
 `--reviewed` ends its refusal with the form of that record,
-`{"abort_sha256": ..., "steps": ..., "reviewer": "<the reviewer's name>", "time": <a POSIX second from the abort's time T to this restore's start S>}`,
+`{"abort_sha256": ..., "steps": ..., "reviewer": "<the reviewer's name>", "time": <the POSIX second the steps were done, from the abort's time T to the start of the restore that reads this record>}`,
 with the digest of the `abort.json` it read, the catalog's steps as a JSON
-string, T and S written out, and the reviewer and the time left for the
+string and T written out, and the reviewer and the time left for the
 operator to fill in; the form is no JSON until its time is a number. Where
 the catalog's steps are no longer those whose digest ends the mark's
 `detail`, the form leaves `steps` open as well and says to copy them whole,

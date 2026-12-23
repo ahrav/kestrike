@@ -28,8 +28,8 @@ use crate::gameday::{FleetBounds, TBD, exact, roles_reach, shown};
 use crate::host_stop::{
     DETAIL_MAX, Departure, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS,
     STEPS_LINE, Seam, USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, in_memory,
-    kept_outside, lock, posix_seconds, probe, read_bytes, read_json, read_operator, read_snapshot,
-    steps_tail, sync_directory,
+    kept_outside, lock, package_placed, posix_seconds, probe, read_bytes, read_json, read_operator,
+    read_snapshot, steps_tail, sync_directory,
 };
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
@@ -318,6 +318,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             (self.operator.snapshot(), "the snapshot"),
         ];
         kept_outside(&root, &inputs)?;
+        package_placed(&root, package)?;
         probe(self.cx.files, &root).map_err(|error| probe_refusal(&root, &error))?;
         let files = self.cx.files;
         let kind = files

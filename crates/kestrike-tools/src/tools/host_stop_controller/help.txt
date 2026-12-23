@@ -16,7 +16,8 @@ stop and the restoration's poll run on the monotonic clock; the snapshot's age i
 counts a suspend, and a stop leaves only while the two clocks have moved within SKEW_SECONDS of each other since the
 run's start. `roles.json` holds the SHA-256 of the `--package` bytes, which the judge requires `DIR/package.json` to
 hold: the operator copies the package there first. The operator file, the snapshot and the reviewed record stay outside
-DIR, where the judge admits no file outside its layout. Marks need Linux: DIR's file system takes unnamed files
+DIR, where the judge admits no file outside its layout, and so does a `--package` file other than `DIR/package.json`.
+Marks need Linux: DIR's file system takes unnamed files
 (`O_TMPFILE`), and `/proc/self/fd` resolves to link one to a name. The operator keeps DIR and every file below it on a
 disk file system whose `O_DIRECT` read reaches storage: `seal` asks for each file's read past the page cache and refuses
 a DIR whose file system refuses such a read. Some file systems take the flag and answer the read from their cache, tmpfs
@@ -64,10 +65,12 @@ The snapshot directory, written by the store's reader:
      link, holds an entry `injection`, takes no unnamed file it can link, stands on tmpfs or ramfs, which keep their
      files in memory and lose the run's marks at a restart of the host, has a file system whose type `fstatfs` cannot
      read, or whose `package.json` is no regular file
-     of the `--package` bytes; an operator file or a snapshot that lies inside the evidence directory, compared
-     component by component, a snapshot that is the directory itself included, in either of two forms, as its path is
-     written and made absolute by its text, which a link inside the directory that leads out of it has, or once the
-     path is resolved with its links; one of those paths that cannot be resolved; a snapshot path or alarm name with a
+     of the `--package` bytes; an operator file, a snapshot or a `--package` path that lies inside the evidence
+     directory, compared component by component, a snapshot that is the directory itself included, in either of two
+     forms, as its path is written and made absolute by its text, which a link inside the directory that leads out of
+     it has, or once the path is resolved with its links; of these a `--package` path passes where it is written as
+     `package.json` directly under the directory, or is written outside the directory and leads to that file; one of
+     those paths that cannot be resolved; a snapshot path or alarm name with a
      control character or no UTF-8 form.
   2. Refuse unless `sts get-caller-identity` names `identity`. From here each call is cut at the run's deadline, and a
      deadline that a check ahead of the `mkdir` of `injection/` finds passed is a refusal.
@@ -160,17 +163,21 @@ unrecorded, whose outcome is unknown: this refusal ends with GD-2's restoration 
 restore); a `roles.json` of another package than the approval's; a `stopped.json` that does
 not show this stop read from the request's time to restore's start; with no abort, a `--reviewed`; with `abort.json`
 standing, an abort dated before the stop, an abort mark whose detail does not end with its run's steps digest, a
-missing, mismatched or future `--reviewed`, or one inside DIR; and a wrong caller. It reads `stopped.json` before
+missing, mismatched or future `--reviewed`, or one inside DIR in either of the two forms step 1 of `run` compares, as
+its path is written and made absolute by its text or once it is resolved with its links; and a wrong caller. It reads
+`stopped.json` before
 `abort.json`, since the abort path writes `abort.json` first. The reviewed record is the operator's {abort_sha256,
 steps, reviewer, time}, kept outside DIR, since the judge admits no file outside its layout: GD-2's restoration steps as
 the aborted run printed them (`steps`, the text whose SHA-256 ends that abort mark's detail, the one text `restore`
-compares it with, as its refusal of other steps says) were done, at `time`, from the abort's time to restore's start,
+compares it with, as its refusal of other steps says) were done, at `time`, from the abort's time to the start of the
+`restore` that reads the record,
 after the abort whose `abort.json`
 bytes `abort_sha256` digests. A `restore` of an abort with no `--reviewed` ends its refusal with the form of that
 record,
   {"abort_sha256": "<the SHA-256 of abort.json's bytes>", "steps": <the catalog's steps as a JSON string>,
-   "reviewer": "<the reviewer's name>", "time": <a POSIX second from the abort's time T to this restore's start S>}
-with the digest, the steps, T and S written out and the reviewer and the time left for the operator to fill in: the
+   "reviewer": "<the reviewer's name>", "time": <the POSIX second the steps were done, from the abort's time T to the
+   start of the restore that reads this record>}
+with the digest, the steps and T written out and the reviewer and the time left for the operator to fill in: the
 form is no JSON until its time is a number. Where the catalog's steps are no longer those whose digest ends the mark's
 detail, the form leaves `steps` open too and says to copy them whole, line breaks included, from the text the aborted
 run printed behind `GD-2's

@@ -68,7 +68,8 @@ impl Request {
 
 /// `check_reviewed` returns the SHA-256 digest of the record at `reviewed`, the abort time, and the
 /// [`Departure`] derived from the abort's `detail`. The
-/// record lies outside `evidence`, both paths resolved with their links, and names the bytes of the
+/// record lies outside `evidence` in both forms [`kept_outside`] compares, its path as written and
+/// as resolved with its links, and names the bytes of the
 /// abort mark at `abort_path` and the steps whose digest ends that mark's detail, at a time from the
 /// abort's to `now`; the abort is dated no earlier than `stop`, the stop mark it closes. Each file is
 /// read at most `limit` bytes.
@@ -90,9 +91,7 @@ pub fn check_reviewed(
     limit: u64,
 ) -> Result<(String, Number, Departure), Refusal> {
     let Some(reviewed) = reviewed else {
-        return Err(Refusal::new(unreviewed(
-            abort_path, steps, now, stop, limit,
-        )));
+        return Err(Refusal::new(unreviewed(abort_path, steps, stop, limit)));
     };
     kept_outside(evidence, &[(reviewed, "the reviewed record")])?;
     let raw = read_bytes(reviewed, &Text::from("the reviewed record"), limit)?;
@@ -181,7 +180,7 @@ fn closes(abort: &Object, stop: &Request) -> Result<Number, Refusal> {
     Ok(aborted)
 }
 
-fn unreviewed(abort_path: &Path, steps: &str, now: Number, stop: &Request, limit: u64) -> Text {
+fn unreviewed(abort_path: &Path, steps: &str, stop: &Request, limit: u64) -> Text {
     const NEEDS: &str = "an abort stands: restore needs --reviewed, the operator's record that GD-2's \
                          restoration steps were done";
     let read = read_bytes(abort_path, &Text::from("abort.json"), limit).and_then(|raw| {
@@ -218,12 +217,10 @@ fn unreviewed(abort_path: &Path, steps: &str, now: Number, stop: &Request, limit
         digest,
         "\", \"steps\": ",
         steps,
-        ", \"reviewer\": \"<the reviewer's name>\", \"time\": <a POSIX second from the abort's \
-         time ",
+        ", \"reviewer\": \"<the reviewer's name>\", \"time\": <the POSIX second the steps were \
+         done, from the abort's time ",
         aborted,
-        " to this restore's start ",
-        now,
-        ">}"
+        " to the start of the restore that reads this record>}"
     )
 }
 
@@ -292,6 +289,31 @@ pub fn kept_outside(evidence: &Path, files: &[(&Path, &str)]) -> Result<(), Refu
         })?;
     }
     Ok(())
+}
+
+/// `package_placed` returns `Ok(())` for a `package` whose path as written names `package.json`
+/// directly under `evidence`, and for one written outside `evidence` whose links lead to that
+/// file. Every other `package` passes through [`kept_outside`].
+///
+/// # Errors
+///
+/// `package_placed` propagates path errors and placement refusals from [`kept_outside`]. Both
+/// `resolved` and [`kept_outside`] label `package` as `the package` in diagnostics.
+pub fn package_placed(evidence: &Path, package: &Path) -> Result<(), Refusal> {
+    let what = "the package";
+    let root = resolved(evidence, "the evidence directory")?;
+    let named = spelled(evidence)?;
+    let (reached, written) = (resolved(package, what)?, spelled(package)?);
+    let copy = |path: &Path| {
+        [&root, &named]
+            .iter()
+            .any(|top| path == top.join("package.json"))
+    };
+    let within = written.starts_with(&root) || written.starts_with(&named);
+    if copy(&written) || (!within && copy(&reached)) {
+        return Ok(());
+    }
+    kept_outside(evidence, &[(package, what)])
 }
 
 fn spelled(path: &Path) -> Result<PathBuf, Refusal> {
