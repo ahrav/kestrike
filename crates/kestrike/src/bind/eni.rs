@@ -335,7 +335,9 @@ pub struct Eni {
 /// main-table IPv4 routes. The capture admits only the module's restoration
 /// domain. A bind compares two captures with `same_configuration`, which
 /// ignores the order of addresses and routes. Release replays a record as it
-/// stands, whatever the admission rule a later binder applies.
+/// stands, whatever the admission rule a later binder applies: that holds for
+/// the captured addresses and routes, and not for a record that the mappings
+/// read refuses, which no release replays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetState {
     /// The device's MTU, as the kernel reports it.
@@ -486,6 +488,14 @@ pub(crate) fn parse_cidr(text: &str) -> Option<(Ipv4Addr, u8)> {
 fn in_subnet(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
     let mask = u32::MAX << (32 - cidr.1);
     u32::from(ip) & mask == u32::from(cidr.0)
+}
+
+/// Whether `ip` is an address the dedicated ENI can hold in subnet `cidr`: one inside the subnet that is
+/// neither the unspecified address, which names no host, nor a multicast one, which names a group of them.
+/// The ENI resolver and the mappings reader both hold the ENI's address to this function. It admits the
+/// subnet's network and broadcast addresses, and it compares `ip` with no address the ENI's device carries.
+pub(super) fn valid_eni_ipv4(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
+    in_subnet(cidr, ip) && !ip.is_unspecified() && !ip.is_multicast()
 }
 
 /// The address `ip` is reached through from subnet `cidr`: itself inside the subnet, the subnet's router outside it.
@@ -767,7 +777,7 @@ impl Host {
         if device_number == 0 && network_card == 0 {
             return Err(EniError::Primary);
         }
-        // The dedicated ENI carries exactly one address, in its own subnet.
+        // The dedicated ENI carries exactly one address, one it can hold in its own subnet.
         let addresses = field(2)?;
         let mut addresses = addresses
             .lines()
@@ -780,7 +790,7 @@ impl Host {
         .ok_or(EniError::Attribute("local-ipv4s"))?;
         let subnet = field(3)?;
         let cidr = parse_cidr(&field(4)?).ok_or(EniError::Attribute("subnet-ipv4-cidr-block"))?;
-        if !in_subnet(cidr, ipv4) {
+        if !valid_eni_ipv4(cidr, ipv4) {
             return Err(EniError::Attribute("local-ipv4s"));
         }
         let (netdev, ran, bdf) = match (devices, located) {

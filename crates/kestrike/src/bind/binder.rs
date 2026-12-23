@@ -1568,6 +1568,16 @@ impl<K: Kernel> Binder<K> {
     /// refusal and failure keeps the file, a failed unlink included, except
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
+    ///
+    /// A record that the mappings read refuses for a well-formed value is a
+    /// malformed file here: `Mappings(Format(..))` naming `eni.next_hops`,
+    /// `eni.ipv4` or `eni.mac`. The release's first step returns it for its
+    /// own record, ahead of every check and restore, and the check of the
+    /// other owners' records returns it for a record of `others`. Release
+    /// then writes no driver file and keeps the record. The recovery is the
+    /// repair of the named line by the party that edited it, or the restore
+    /// of the devices by hand and the record's removal, as for any record
+    /// that does not read.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
         self.release_kept(others).0
     }

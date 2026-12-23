@@ -25,7 +25,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use super::eni::{Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast};
+use super::eni::{
+    Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
+};
 use super::held_directory::HeldDirectory;
 use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
@@ -469,6 +471,10 @@ pub struct NvmeBinding {
 /// MAC toward each peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EniBinding {
+    /// The ENI as its resolution found it. A read holds its address to one the ENI can hold in the recorded
+    /// subnet, inside it and neither unspecified nor multicast, and its MAC to one that names one station,
+    /// neither all zeros nor a group address. It refuses any other as `Format("eni.ipv4")` and as
+    /// `Format("eni.mac")`.
     pub eni: Eni,
     pub original_driver: String,
     pub original_override: Option<String>,
@@ -1371,7 +1377,9 @@ impl Mappings {
     /// format's `format` line, whatever its other lines; `Format` naming a
     /// missing, repeated or malformed field, `eni.next_hops` as well for a
     /// well-formed next hop that breaks the rule of
-    /// [`EniBinding::next_hops`], `line` or `key` for a line
+    /// [`EniBinding::next_hops`], `eni.ipv4` and `eni.mac` as well for a
+    /// well-formed address and MAC that break the rule of
+    /// [`EniBinding::eni`], `line` or `key` for a line
     /// without `=` or with an unknown key, or `device` when no device is
     /// recorded.
     pub fn read(path: &Path) -> Result<Self, MappingsError> {
@@ -1384,9 +1392,10 @@ impl Mappings {
     }
 
     /// `parsed` applies the parsing rules of [`read`](Self::read), including the conditions for `Version` and
-    /// `Format` errors, with one exception: it takes a next hop by its structure alone, under any six-byte MAC
-    /// and any repeat of a peer address. The cell's stop reads a record's devices through it and sends to no
-    /// next hop, and its verdict over a record's bytes is the one its start form's reader gives.
+    /// `Format` errors, with one exception: it takes the ENI's address, the ENI's MAC and each next hop by
+    /// structure alone, under any address that parses, any six-byte MAC and any repeat of a peer address. The
+    /// cell's stop reads a record's devices through it and sends to no next hop and from no ENI, and its verdict
+    /// over a record's bytes is the one its start form's reader gives.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn parsed(text: &str) -> Result<Self, MappingsError> {
         Self::parse_under(text, false)
@@ -1436,9 +1445,11 @@ impl Mappings {
         Self::parse_under(text, true)
     }
 
-    /// The parse of a record's text. Under `one_station` each next hop must name one station and each hop
-    /// address one MAC, the rule of every read that feeds a start, a bind, a release or a write.
-    fn parse_under(text: &str, one_station: bool) -> Result<Self, MappingsError> {
+    /// The parse of a record's text. `strict` gates the rules that hold a well-formed value to what a station
+    /// can be: each next hop names one station and each hop address one MAC, the ENI's address is one it can
+    /// hold in its recorded subnet, and the ENI's MAC names one station. Every read that feeds a start, a bind,
+    /// a release or a write is strict.
+    fn parse_under(text: &str, strict: bool) -> Result<Self, MappingsError> {
         // A file of another format can name keys outside this format, so its
         // version is checked before its keys.
         if !text
@@ -1531,7 +1542,7 @@ impl Mappings {
                     let (ip, mac) = hop.split_once('@')?;
                     let ip: Ipv4Addr = ip.parse().ok()?;
                     let mac = parse_mac(mac)?;
-                    let stands = !one_station
+                    let stands = !strict
                         || (unicast(mac)
                             && *first_mac.entry(next_hop(cidr, ip)).or_insert(mac) == mac);
                     stands.then_some((ip, mac))
@@ -1547,8 +1558,15 @@ impl Mappings {
             Some(EniBinding {
                 eni: Eni {
                     id: owned(id)?,
-                    mac: parse_mac(given(mac)?).ok_or(MappingsError::Format(mac.0))?,
-                    ipv4: parse(ipv4)?,
+                    // The start's stations send from this MAC and this address, and release finds the returned
+                    // device by the MAC. A MAC that names no station or a group of them, or an address the ENI
+                    // cannot hold in its subnet, stands for no one host.
+                    mac: parse_mac(given(mac)?)
+                        .filter(|&station| !strict || unicast(station))
+                        .ok_or(MappingsError::Format(mac.0))?,
+                    ipv4: Some(parse(ipv4)?)
+                        .filter(|&address| !strict || valid_eni_ipv4(cidr, address))
+                        .ok_or(MappingsError::Format(ipv4.0))?,
                     subnet: owned(subnet)?,
                     cidr,
                     device_number: parse(device_number)?,

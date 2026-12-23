@@ -234,7 +234,7 @@ pub enum ConfigError {
     HugepageDir,
     /// The burst cannot form its retained state for the dataplane's batch, the peers and the arena's `ReadResponse` buffers: the burst's own charge, `Burst::charge`, which its construction calls, gives no size for them. No width of the batch is judged here, and a batch of zero stays the burst's to refuse.
     DataplaneBatch,
-    /// The mappings path is relative or names no `mappings` file; or, at the start, its directory, a directory above it or the file is one that another user than root and the starting thread's user owns or can write, its path reads an entry of a proc file system, the lock of its directory could not be taken, the file could not be read, it is no client's inventory, recording a storage controller or no network interface, or it records another host's or another boot's devices, as the text says.
+    /// The mappings path is relative or names no `mappings` file; or, at the start, its directory, a directory above it or the file is one that another user than root and the starting thread's user owns or can write, its path reads an entry of a proc file system, the lock of its directory could not be taken, the file could not be read, as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` is unspecified, multicast or outside the subnet its `eni.cidr` records, or its `eni.mac` is all zeros or a group address, it is no client's inventory, recording a storage controller or no network interface, or it records another host's or another boot's devices, as the text says.
     Mappings(String),
     /// The client list does not hold exactly one client: this runtime serves one owner endpoint.
     Clients,
