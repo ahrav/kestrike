@@ -3721,4 +3721,18 @@ fn tlc_s_warning_below_the_stuttering_marker_is_report_output() {
     assert_eq!(traced(&temporal, &format!("{trace}{other}{end}")), hidden);
     let indented = format!("{trace} {warning}{end}");
     assert_eq!(traced(&temporal, &indented), hidden);
+    let sentence = "Warning: The stuttering counterexample above may be caused by the absence of a \
+                    behavior specification (SPECIFICATION).";
+    assert!(warning.starts_with(sentence));
+    let whole = warning.trim_end();
+    for longer in [
+        format!("{sentence} /\\ x = 2\n"),
+        format!("{sentence}\n"),
+        format!("{whole} /\\ x = 2\n"),
+        format!("{whole}.\n"),
+        format!("{}\n", &whole[..whole.len() - 1]),
+    ] {
+        let states = format!("{trace}{longer}{end}");
+        assert_eq!(traced(&temporal, &states), hidden, "{longer}");
+    }
 }

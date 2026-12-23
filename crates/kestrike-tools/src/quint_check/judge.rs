@@ -300,7 +300,7 @@ fn blocks<'l>(
                 refuse! { Mismatch, name, "the trace's stuttering marker is numbered {}, not one past the state before it", &header[1] }
             }
             let reported = |line: &Line<'l>| {
-                line.text.starts_with("Progress(") || line.text.starts_with(STUTTER_WARNING)
+                line.text.starts_with("Progress(") || line.text == STUTTER_WARNING
             };
             let reports = |line: &&Line<'l>| reported(line) || !TRAILER.is_match(line.text);
             let mut under = lines[line + 1..].iter().take_while(reports);
@@ -912,8 +912,8 @@ const TEMPORAL: &str = "Error: Temporal property q_temporalProps was violated.";
 const RECIPE_END: &str = ", which end at its recipe's last action";
 const NO_LASSO: &str = "the counterexample is not one lasso";
 
-/// TLC prints a line with this opening below the stuttering marker when its configuration gives `INIT` and `NEXT`.
-const STUTTER_WARNING: &str = "Warning: The stuttering counterexample above may be caused by the absence of a behavior specification (SPECIFICATION).";
+/// TLC prints this line below the stuttering marker when its configuration gives `INIT` and `NEXT`.
+const STUTTER_WARNING: &str = "Warning: The stuttering counterexample above may be caused by the absence of a behavior specification (SPECIFICATION). Only INIT and NEXT have been provided, so TLC permits infinite stuttering. To rule out such counterexamples, use SPECIFICATION Spec, with Spec asserting a suitable fairness constraint (compare Chapter 8, page 87ff of Specifying Systems at https://lamport.azurewebsites.net/tla/book.html).";
 
 fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts {
     let f = case.fields();
