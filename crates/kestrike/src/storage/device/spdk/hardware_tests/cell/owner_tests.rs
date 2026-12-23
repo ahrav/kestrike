@@ -20,14 +20,29 @@ use crate::storage::{
     ServingAuthority, Storage,
 };
 
-/// A cell case's build directory. `new` makes it under the temporary directory by its absolute path, and
-/// `under` makes it under the root its caller names. This `Scratch` stays apart from the tools crate's
-/// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency
-/// edge to it.
+/// A cell case's build directory. In the head's tree `new` makes it under the base that the crate's selection
+/// returns, `select` of `crates/kestrike/src/scratch.rs`: the canonical form of the temporary directory where the
+/// crate's rule admits it, and otherwise the checked fallback under the home directory. Where the selection
+/// refuses, `new` panics with its refusal: the rule admits neither candidate, the rule refuses the temporary
+/// directory and `HOME` names no absolute fallback, or the selection refuses the effective user by its reading
+/// of the kernel's overflow user ID. In a start tree, whose crate holds no selection, `new` makes it under the
+/// temporary directory as the environment spells it, a relative value joined to the working directory. `under`
+/// makes it under the directory its caller names and checks nothing of the way to that directory. `new` and
+/// `under` panic where the directory cannot be made or held under their base. This `Scratch` stays apart from
+/// the tools crate's checked helper: that helper is test-build code of the tools crate, and this crate has no
+/// dependency edge to it.
 pub(crate) struct Scratch(super::device_tests::BuildScratch);
 
 impl Scratch {
     pub(crate) fn new() -> Self {
+        let selected = std::cell::Cell::new(None);
+        super::binding::head_form! {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            selected.set(Some(Self::selected(&std::env::temp_dir(), home.as_deref())));
+        }
+        if let Some(scratch) = selected.into_inner() {
+            return scratch;
+        }
         let base = std::env::temp_dir();
         match base.is_absolute() {
             true => Self::under(&base),
@@ -56,6 +71,15 @@ impl Scratch {
 
     pub(crate) fn renewed(&self, path: &std::path::Path, made: bool) -> Vec<String> {
         self.0.renewed(path, made)
+    }
+
+    pub(crate) fn renewed_keeping(
+        &self,
+        path: &std::path::Path,
+        made: bool,
+        kept: &std::fs::File,
+    ) -> Vec<String> {
+        self.0.renewed_keeping(path, made, kept)
     }
 
     pub(crate) fn with_state<T>(
@@ -1507,6 +1531,55 @@ super::binding::head_form! {
             closed_load(Some(kept_share)),
             4,
             "the room of a kept read share"
+        );
+    }
+
+    /// The crate's rule admits a private directory in a root of this fixture, and the selection returns that
+    /// directory's canonical form whether or not a home stands. So `selected`, handed a link to the directory and
+    /// no home, makes its root under the directory itself, and so does `Scratch::new` in a child whose temporary
+    /// directory is the link and whose environment holds no `HOME`. A fixture that kept the temporary directory as
+    /// spelled, always or where `HOME` is unset, would make its root under the link.
+    #[test]
+    fn the_fixture_makes_its_root_under_the_canonical_form_of_an_admitted_temporary_directory_with_no_home() {
+        const ID: &str = concat!(
+            "storage::device::spdk::hardware_tests::cell::owner_tests::",
+            "the_fixture_makes_its_root_under_the_canonical_form_of_an_admitted_temporary_directory_with_no_home",
+        );
+        const HOMELESS: &str = "KESTRIKE_CELL_CASE_SCRATCH_WITH_NO_HOME";
+        if std::env::var_os(HOMELESS).is_some() {
+            assert_eq!(std::env::var_os("HOME"), None, "premise: the child holds no HOME");
+            let spelled = std::env::temp_dir();
+            let admitted = std::fs::canonicalize(&spelled).unwrap();
+            assert_ne!(spelled, admitted, "premise: the child's temporary directory is a link");
+            let scratch = Scratch::new();
+            assert_eq!(
+                scratch.path().parent(),
+                Some(admitted.as_path()),
+                "the child's root stands under the canonical form of its temporary directory"
+            );
+            return;
+        }
+        assert_eq!(super::tools::children_awaited(), Ok(()));
+        let own = Scratch::new();
+        let admitted = own.path().join("admitted");
+        private(&admitted);
+        let link = own.path().join("link");
+        std::os::unix::fs::symlink(&admitted, &link).unwrap();
+        let admitted = std::fs::canonicalize(&admitted).unwrap();
+        let scratch = Scratch::selected(&link, None);
+        assert_eq!(
+            scratch.path().parent(),
+            Some(admitted.as_path()),
+            "the root stands under the canonical form of the admitted directory"
+        );
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", ID, "--test-threads=1"]);
+        child.env(HOMELESS, "1").env("TMPDIR", &link).env_remove("HOME");
+        let ran = super::commands_tests::ran_as_a_child(ID, child, true, super::measure::clock_us);
+        let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+        assert!(
+            status.success() && printed.contains("test result: ok. 1 passed;"),
+            "a child that holds no HOME makes its root under the canonical form of its temporary directory: {printed}"
         );
     }
 }
@@ -6556,8 +6629,8 @@ fn a_store_cleanup_whose_starter_inherits_the_refusal_marker_ends_as_one_whose_s
         let mut starter = super::tools_tests::launcher(case, &said);
         starter.arg("--nocapture");
         starter.envs(marker.map(|mode| (TABLE_REFUSED, mode)));
-        let clock = super::measure::clock_us;
-        let ran = super::commands_tests::ran_as_a_child(case, starter, true, clock);
+        let limit = super::tools_tests::outlasting(super::tools_tests::CHILD_WAIT);
+        let ran = super::units_tests::ran_within(case, starter, true, limit);
         let said = std::fs::read_to_string(&said).unwrap();
         let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
         let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
@@ -8353,7 +8426,19 @@ fn a_keep_marker_that_is_not_one_identity_line_or_two_is_a_cut_for_each_of_its_r
             assert_eq!(standing(dir), before, "{row}: {taker}");
         }
     }
+    let kept_stands = |stores: &[String]| stores.iter().any(|name| name == owner::KEPT);
+    let stores = named(&scratch.anchored());
+    assert!(kept_stands(&stores), "premise: the kept store: {stores:?}");
+    let live = held_at(&scratch.anchored(), crate::soak::STORE_DIR);
+    assert!(live.is_some(), "premise: the live store ahead of the reset");
     renew(&scratch, &kept, false);
+    let behind = held_at(&scratch.anchored(), crate::soak::STORE_DIR);
+    assert_eq!(behind, live, "the live store's watermark and identity");
+    let stores = named(&scratch.anchored());
+    assert!(
+        !kept_stands(&stores),
+        "the kept store in the held directory behind its reset: {stores:?}"
+    );
     state::publish(
         &scratch.anchored(),
         owner::KEEPING,
