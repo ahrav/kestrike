@@ -874,14 +874,13 @@ fn posture_slip(arguments: &Arguments) -> Option<Slip> {
              --allow-no-iommu; the host has a guest IOMMU and the parameter reads Y; the vfio-pci \
              driver is not loaded. The command {carried} --allow-no-iommu"
         ),
-        format!(
-            "where a mount covers one of those entries or the mount table cannot be read, run \
-             kestrike-bind in the host's own mount namespace; otherwise, {RELEASED}, load \
-             vfio-pci where it is not loaded; on a host with a guest IOMMU whose parameter reads \
-             Y, set /sys/module/vfio/parameters/enable_unsafe_noiommu_mode to N; on a host \
-             without one, set it to Y and give --allow-no-iommu only where the host stands on \
-             the no-IOMMU allowlist, and bind nothing on any other such host"
-        ),
+        "where a mount covers one of those entries or the mount table cannot be read, run \
+         kestrike-bind in the host's own mount namespace; otherwise load vfio-pci where it is \
+         not loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
+         until every binding of this host is released: on a host with a guest IOMMU whose \
+         parameter reads Y, set it to N; on a host without one, set it to Y and give \
+         --allow-no-iommu only where the host stands on the no-IOMMU allowlist, and bind \
+         nothing on any other such host",
     )
 }
 
@@ -968,10 +967,10 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
                     ),
                     format!(
                         "where a mount covers /sys/module/{name} or the mount table cannot be \
-                         read, run kestrike-bind in the host's own mount namespace; otherwise, \
-                         {RELEASED}, load the approved {name} module, in place of a loaded one, \
-                         from the approving deployment's file, whose SHA-256 and srcversion \
-                         match the line for {}",
+                         read, run kestrike-bind in the host's own mount namespace; otherwise \
+                         load the approved {name} module from the approving deployment's file, \
+                         whose SHA-256 and srcversion match the line for {}; where another \
+                         {name} is loaded, replace it with that file {RELEASED}",
                         line.file.display()
                     ),
                 );
@@ -1011,13 +1010,15 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
         ),
         None => format!(
             "where a mount covers /sys/module or the mount table cannot be read, run the release \
-             in the host's own mount namespace; otherwise, once every other binding of this host \
-             is released, load the modules that manifest approves from the approving \
-             deployment's files, whose SHA-256 and srcversion match their lines, unload every \
-             other of vfio, vfio_pci_core and vfio_pci, and run the release again; where \
-             another binding stands, the modules cannot be returned to the ones that manifest \
-             approves, or that manifest holds no module=vfio_pci: line, escalate with this \
-             output to the owner of the host's bindings, and leave the record {} in place",
+             in the host's own mount namespace; otherwise load each module that manifest \
+             approves and that is not loaded, from the approving deployment's files, whose \
+             SHA-256 and srcversion match their lines, and run the release again; a loaded \
+             module of another srcversion is replaced, and another loaded one of vfio, \
+             vfio_pci_core and vfio_pci unloaded, only once every other binding of this host is \
+             released; where another binding stands in the way of that, the modules cannot be \
+             returned to the ones that manifest approves, or that manifest holds no \
+             module=vfio_pci: line, escalate with this output to the owner of the host's \
+             bindings, and leave the record {} in place",
             arguments.record()
         ),
     };
@@ -2214,11 +2215,16 @@ mod tests {
                     &format!("/sys/module/{name}/srcversion reads none"),
                     "is read beside an unreadable mount table) or another",
                 ],
-                &[&format!(
-                    "where a mount covers /sys/module/{name} or the mount table cannot be read, run kestrike-bind in the host's own mount \
-                     namespace; otherwise, once every binding of this host is released, load the approved {name} module, in place of a \
-                     loaded one, from the approving deployment's file, whose SHA-256 and srcversion match the line for {file}"
-                )],
+                &[
+                    &format!(
+                        "where a mount covers /sys/module/{name} or the mount table cannot be read, run kestrike-bind in the host's own \
+                         mount namespace; otherwise load the approved {name} module from the approving deployment's file, whose SHA-256 \
+                         and srcversion match the line for {file}"
+                    ),
+                    &format!(
+                        "where another {name} is loaded, replace it with that file once every binding of this host is released"
+                    ),
+                ],
             );
             assert!(!listed[1].contains("with no module="), "{listed:#?}");
         }
@@ -2261,9 +2267,10 @@ mod tests {
                 "is not loaded",
             ],
             &[
-                "where a mount covers /sys/module or the mount table cannot be read, run the release in the host's own mount namespace; otherwise, once every other binding of this host is released, load the modules that manifest approves",
-                "run the release again",
-                "where another binding stands, the modules cannot be returned to the ones that manifest approves, or that manifest holds no module=vfio_pci: line, escalate",
+                "where a mount covers /sys/module or the mount table cannot be read, run the release in the host's own mount namespace; otherwise load each module that manifest approves and that is not loaded",
+                "and run the release again",
+                "a loaded module of another srcversion is replaced, and another loaded one of vfio, vfio_pci_core and vfio_pci unloaded, only once every other binding of this host is released",
+                "where another binding stands in the way of that, the modules cannot be returned to the ones that manifest approves, or that manifest holds no module=vfio_pci: line, escalate",
                 "leave the record /run/kb/mappings in place",
             ],
         );
@@ -2308,8 +2315,8 @@ mod tests {
                 "kestrike-bind: Posture",
                 &set,
                 &[
-                    "where a mount covers one of those entries or the mount table cannot be read, run kestrike-bind in the host's own mount namespace; otherwise, once every binding of this host is released, load vfio-pci where it is not loaded",
-                    "on a host with a guest IOMMU whose parameter reads Y, set /sys/module/vfio/parameters/enable_unsafe_noiommu_mode to N",
+                    "where a mount covers one of those entries or the mount table cannot be read, run kestrike-bind in the host's own mount namespace; otherwise load vfio-pci where it is not loaded",
+                    "a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits until every binding of this host is released: on a host with a guest IOMMU whose parameter reads Y, set it to N",
                     "only where the host stands on the no-IOMMU allowlist",
                 ],
             );
