@@ -4,7 +4,7 @@
 //! overlap the lookups before it.
 //!
 //! A [`Preparation`] is bound to one storage, its origin, and holds a ring
-//! of [`SLOTS`] entries, the ordinal of the window's first key and two
+//! of [`SLOTS`] entries, the ordinal of the window's first key, a mask of the ring positions written since the last reset and two
 //! cursors: the end of the last group resolved and the next position to
 //! stage. Each entry owns a copy of its key, its ordinal, its unpaid route
 //! and references to the route's base bucket and chain summary in the
@@ -34,11 +34,9 @@
 //! the key's tag, and issues read hints for the three lines a hit loads for
 //! the slot that pair names: the slot's record, record generation and
 //! cache version lines. Those misses overlap the `PEEK` lookups before
-//! position `i + PEEK`. The pair names the slot wherever its claim placed
-//! it, so the hints reach a key claimed while its placement window was
-//! full as they reach a key inside its window. An
+//! position `i + PEEK`. The base bucket's lowest pair of the tag names a candidate slot, inside the key's placement window or outside it: another key's slot where a lower pair shares the tag or the key's own pair stands in an overflow bucket. The guarded lookup decides the result. An
 //! absent key whose summary excludes its tag therefore costs the lookahead
-//! one summary line.
+//! one summary line, beside the two bucket hints of a position that `hint_head` covers.
 //! [`prime`](Preparation::prime) derives the first `DEPTH` routes, stages
 //! the first `STAGE` and reads position 0's bucket, so position 0's slot
 //! hints precede the window's first lookup. A caller with work between the
@@ -126,7 +124,7 @@ pub(super) const HEAD: usize = 2;
 /// `PEEK` lookups before it.
 pub(super) const PEEK: usize = 1;
 
-const _: () = assert!(STAGE < DEPTH && HEAD <= STAGE && PEEK < STAGE);
+const _: () = assert!(STAGE < DEPTH && HEAD <= STAGE && PEEK == 1 && PEEK < HEAD);
 
 /// One lookup's identity: the storage it is for, the full key it owns, and
 /// the route preparation derived for that key against that storage's

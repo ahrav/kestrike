@@ -137,7 +137,7 @@
 //!   the window when it is full; a claim without a key takes the first free
 //!   slot at or after the claim cursor, which then moves past it; a return
 //!   gives the slot back and a reservation refused after its claim gives
-//!   its slot back unchanged. A lookup hints its window's lines beside its
+//!   its slot back unchanged. A lookup that derives its own route hints its window's lines beside its
 //!   bucket hint, and hints each candidate's record line for writing ahead
 //!   of the lifetime-word load to request the line's ownership for the
 //!   retain's exchange; a fill's grant hints the window's lines

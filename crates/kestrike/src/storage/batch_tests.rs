@@ -117,7 +117,7 @@ fn write_hints() -> usize {
 }
 
 /// `read_hints` counts read hints on this thread since the last call. The
-/// batch issues one summary line per route derived ahead, both bucket lines
+/// batch issues one summary line per position the lookahead asks for, both bucket lines
 /// per route staged with a summary that admits its tag, and the record,
 /// generation and version lines of the slot per route whose base bucket,
 /// read one lookup ahead, holds a pair that carries its tag and names a
@@ -301,6 +301,7 @@ fn prepaid_overhead_is_refused_short_and_fills_contended_when_exact() {
     assert_eq!(derivations(), 0);
 
     let mut exact = WorkBudget::new(6);
+    read_hints();
     write_hints();
     assert_eq!(
         reader.lookup_batch(&keys, &mut outputs, RETRIES, &mut exact),
@@ -313,7 +314,7 @@ fn prepaid_overhead_is_refused_short_and_fills_contended_when_exact() {
     // route derived, no charged hash pass, no probe, no sample, nothing
     // reserved.
     assert_eq!(exact.counters().hashes, 0);
-    assert_eq!((derivations(), write_hints()), (0, 0));
+    assert_eq!((derivations(), read_hints(), write_hints()), (0, 0, 0));
     assert_eq!(intervals(&storage, &reader), 0);
     assert_eq!(samples(&storage), 0);
     assert_eq!(reserved(&storage), 0);
@@ -723,6 +724,7 @@ fn a_budget_the_prepaid_writes_exhaust_derives_no_route() {
     let mut none = empty(WIDE);
     let mut short = WorkBudget::new(2 * WIDE + GUARD_STEPS + HASH_CHARGE - 1);
     derivations();
+    read_hints();
     write_hints();
     assert_eq!(
         reader.lookup_batch(&keys, &mut none, RETRIES, &mut short),
@@ -730,11 +732,11 @@ fn a_budget_the_prepaid_writes_exhaust_derives_no_route() {
     );
     assert_eq!(refusals(&none), vec![Some(LookupError::Contended); WIDE]);
     assert_eq!(short.remaining(), 0);
-    assert_eq!((derivations(), write_hints()), (0, 0));
+    assert_eq!((derivations(), read_hints(), write_hints()), (0, 0, 0));
 }
 
 /// A key whose chain summary excludes its tag costs the lookahead its
-/// summary hint alone: its base bucket and placement window stay unhinted,
+/// summary hint alone: its base bucket and its slot's lines stay unhinted,
 /// and its element still reports `Missing` through its own search.
 #[test]
 fn an_excluding_summary_ends_the_lookahead_at_the_summary() {

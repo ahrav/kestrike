@@ -282,18 +282,24 @@ fn a_window_wider_than_the_ring_keeps_every_entry_for_its_position() {
 
 #[test]
 fn a_reset_empties_the_ring_of_a_window_left_half_handled() {
-    let storage = ready();
-    let keys: Vec<Key> = (0..(2 * DEPTH + 3) as u8).map(|n| key(0x50 + n)).collect();
-    let mut preparation = Preparation::new(&storage);
-    for taken in [0, DEPTH / 2, DEPTH + 2] {
-        preparation.prime(&keys, 0);
-        for (i, key) in keys.iter().enumerate().take(taken) {
-            preparation.take(i, key);
-            preparation.advance(&keys, i);
+    let keys = window();
+    let mechanisms = Lanes::available();
+    for lanes in &mechanisms {
+        let storage = keyed(*lanes);
+        let mut preparation = Preparation::new(&storage);
+        for taken in [0, DEPTH / 2, DEPTH + 2] {
+            preparation.prime(&keys, 0);
+            for (i, key) in keys.iter().enumerate().take(taken) {
+                preparation.take(i, key);
+                preparation.advance(&keys, i);
+            }
+            assert!(!preparation.is_empty(), "premise: {lanes:?}, {taken} taken");
+            preparation.reset();
+            assert!(preparation.is_empty(), "{lanes:?}, {taken} taken");
         }
-        assert!(!preparation.is_empty(), "premise: {taken} taken");
-        preparation.reset();
-        assert!(preparation.is_empty(), "{taken} taken");
+    }
+    if mechanisms.iter().all(|lanes| lanes.width() == 1) {
+        eprintln!("group path unreached: this CPU runs the scalar mechanism alone");
     }
 }
 
@@ -589,7 +595,7 @@ fn bucket_lines(storage: &Storage<TestPlatform>, key: &Key) -> [Hinted; 2] {
     [(first, false), (first + size_of::<Bucket>() / 2, false)]
 }
 
-fn slot_lines(storage: &Storage<TestPlatform>, slot: usize) -> [Hinted; 3] {
+pub(super) fn slot_lines(storage: &Storage<TestPlatform>, slot: usize) -> [Hinted; 3] {
     let pool = storage.live_pool().unwrap();
     [
         read_at(&pool.records()[slot]),
@@ -653,21 +659,22 @@ fn hinted_and_expected(
 fn the_slot_hints_name_the_pairs_slot_inside_or_outside_the_keys_window() {
     let storage = ready();
     storage.platform.ticks(&[Some(1)]);
-    let ids: Vec<_> = (0x41..=0x45u8)
+    let ids: Vec<_> = (0x41..=0x4Au8)
         .map(|n| publish(&storage, key(n), DEADLINE, &[n; 24]))
         .collect();
     let count = storage.live_pool().unwrap().descriptor().slot_count;
-    for (n, id) in (0x41..=0x45u8).zip(&ids) {
+    for (n, id) in (0x41..=0x4Au8).zip(&ids) {
         let window = window_of(storage.route(&key(n)).unwrap().fingerprint(), count);
         assert_eq!(window, Some(0), "premise: key {n:#x}'s window");
         assert_eq!(
             id.slot_index() / WINDOW == 0,
-            n != 0x45,
+            n < 0x45,
             "premise: key {n:#x}'s slot"
         );
     }
+    assert_eq!(ids[9].slot_index(), 9, "premise: the tenth key's slot");
     for reach in REACHES {
-        for at in [0, 4] {
+        for at in [0, 4, 9] {
             let (hinted, expected) = hinted_and_expected(
                 &storage,
                 key(0x41 + at as u8),

@@ -5,17 +5,20 @@
 //! whose first bytes share a high nibble share one base bucket and one tag
 //! and keep their own fingerprints.
 
+use std::sync::atomic::Ordering;
+
 use super::AllocationId;
 use super::attempt_tests::invalidate;
 use super::evict_tests::{drain, ready};
 use super::lookup::LookupError;
 use super::lookup_tests::{body, key, lookup, publish, remove, reserved};
 use super::owner::Storage;
+use super::placed_claim_hint_tests::logged;
 use super::prepare::{Preparation, PreparedLookup};
-use super::prepare_tests::search_start;
+use super::prepare_tests::{search_start, slot_lines};
 use super::publish_tests::{RETRIES, budget, install_seam, one_chain, refs};
 use super::test_platform::TestPlatform;
-use crate::index::Key;
+use crate::index::{Key, excludes};
 
 const DEADLINE: u64 = u64::MAX;
 
@@ -54,7 +57,7 @@ struct Ends {
 
 fn ends(storage: &Storage<TestPlatform>, asked: Key, shape: Shape, between: impl FnOnce()) -> Ends {
     let mut preparation = Preparation::new(storage);
-    let context: PreparedLookup<'_, TestPlatform> = match shape {
+    let (context, hinted): (PreparedLookup<'_, TestPlatform>, _) = logged(|| match shape {
         Shape::Lone => {
             preparation.derive_ahead(&[asked], 0);
             preparation.hint_head();
@@ -72,13 +75,18 @@ fn ends(storage: &Storage<TestPlatform>, asked: Key, shape: Shape, between: impl
             preparation.advance(&keys, 0);
             preparation.take(1, &asked)
         }
-    };
+    });
     assert!(
         context.route().is_some(),
         "premise: the lookahead routed the asked key"
     );
     let tag = storage.route(&asked).unwrap().tag();
     let named = search_start(storage, &asked).0.peek_slot(tag);
+    let slot_hints = named.map(|slot| slot_lines(storage, slot));
+    assert!(
+        slot_hints.is_none_or(|lines| hinted.ends_with(&lines)),
+        "premise: the lookahead's last hints are the named slot's lines, {shape:?}"
+    );
     between();
     let mut reader = storage.register().unwrap();
     let prepared = reader
@@ -89,6 +97,43 @@ fn ends(storage: &Storage<TestPlatform>, asked: Key, shape: Shape, between: impl
         named,
         prepared,
         unrouted,
+    }
+}
+
+#[test]
+fn a_key_published_after_the_bucket_read_hits_its_new_object() {
+    for shape in SHAPES {
+        for admitted in [false, true] {
+            let storage = chained(8);
+            let asked = key(0x21);
+            if admitted {
+                let twin = key(0x22);
+                let id = publish(&storage, twin, DEADLINE, &body(0x22));
+                remove(&storage, &twin, id);
+            }
+            let summary = search_start(&storage, &asked).1.load(Ordering::Relaxed);
+            let tag = storage.route(&asked).unwrap().tag();
+            assert_eq!(
+                !excludes(summary, tag),
+                admitted,
+                "premise: the summary the lookahead reads, {shape:?}"
+            );
+            let mut published = None;
+            let found = ends(&storage, asked, shape, || {
+                published = Some(publish(&storage, asked, DEADLINE, &body(0x21)));
+            });
+            let id = published.unwrap();
+            assert_eq!(
+                found,
+                Ends {
+                    named: None,
+                    prepared: Ok((id, asked)),
+                    unrouted: Ok((id, asked)),
+                },
+                "{shape:?}, admitted {admitted}"
+            );
+            assert_eq!(reserved(&storage), 0, "{shape:?}, admitted {admitted}");
+        }
     }
 }
 
