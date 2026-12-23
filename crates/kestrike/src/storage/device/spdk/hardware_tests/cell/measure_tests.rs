@@ -4255,6 +4255,7 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         busy: 2,
         idle: 3,
         hits: 4,
+        ..Turns::default()
     };
     let busy = Busy {
         turns,

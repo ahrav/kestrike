@@ -108,6 +108,9 @@ pub(crate) struct Request {
 
 /// If `start` returns `None`, the same instance reports completion through `settle` with the original `id`. Implementations perform device work in `poll`.
 pub(crate) trait Ops {
+    /// When `COMPOSED` is `true`, the timed loop calls `maintain` after `settle` each turn and retries a fill refused during the filling phase after the next poll.
+    const COMPOSED: bool = false;
+
     /// Callers can prepare a fill body before timing `start`.
     fn prepare(&mut self, _request: Request) {}
 
@@ -125,6 +128,8 @@ pub(crate) trait Ops {
     }
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>);
+
+    fn maintain(&mut self) {}
 
     #[cfg(test)]
     fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {

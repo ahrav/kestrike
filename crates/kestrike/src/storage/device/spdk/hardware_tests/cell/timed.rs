@@ -1,5 +1,6 @@
 //! The timed loop: tape rows issued against [`Ops`] under a clock value, closed or open, into [`Sample`]s.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 
@@ -80,6 +81,8 @@ pub(crate) struct Turns {
     pub(crate) idle: u64,
     /// `hits` counts the gets handed to `take` with `Outcome::Hit`.
     pub(crate) hits: u64,
+    pub(crate) maintained: u64,
+    pub(crate) maintain_us: u64,
 }
 
 /// `Open` holds the reading ahead of a busy turn's poll until the next reading ends that turn.
@@ -102,6 +105,12 @@ impl Open {
             false => &mut turns.idle,
         };
         *count = count.saturating_add(1);
+    }
+
+    fn skip(&mut self, span: u64) {
+        if let Some(from) = &mut self.0 {
+            *from = from.saturating_add(span);
+        }
     }
 }
 
@@ -148,8 +157,8 @@ pub(crate) fn run(
 }
 
 /// `counted` runs the loop that [`run`] documents and returns its [`Turns`] beside the `end_us`. The loop calls `Ops::found` once per turn, between `Ops::poll` and `Ops::settle`. A busy turn's time holds that poll, the settle behind it and the starts that follow, up to the next reading ahead of a poll or the loop's last reading. The first turn begins at the reading ahead of the loop's first poll, behind the starts that precede it.
-pub(crate) fn counted(
-    ops: &mut impl Ops,
+pub(crate) fn counted<O: Ops>(
+    ops: &mut O,
     clock: &mut impl FnMut() -> Option<u64>,
     (rows, classes): (&[Row], &[Class]),
     mode: Mode,
@@ -184,6 +193,10 @@ pub(crate) fn counted(
     let mut flights: Vec<Flight> = Vec::with_capacity(slots);
     let mut ended = Vec::with_capacity(slots);
     let (mut turns, mut open, mut hits) = (Turns::default(), Open::default(), 0u64);
+    let (refused, mut ready) = (RefCell::new(Vec::new()), VecDeque::new());
+    let waiting = |ready: &VecDeque<Request>| {
+        O::COMPOSED && !(ready.is_empty() && refused.borrow().is_empty())
+    };
     let mut finish = |flight: Flight, outcome: Outcome, end_us: u64, answers: &mut VecDeque<_>| {
         let Request { op, key, .. } = flight.request;
         take(Sample {
@@ -206,7 +219,12 @@ pub(crate) fn counted(
             };
             answers.push_back((flight.intended_us, fill));
         }
-        let unfilled = (bounds.filling && op == Op::Fill && outcome != Outcome::Acked).then(|| {
+        let unacked = bounds.filling && op == Op::Fill && outcome != Outcome::Acked;
+        if O::COMPOSED && unacked && outcome == Outcome::Refused {
+            refused.borrow_mut().push(flight.request);
+            return Ok(None);
+        }
+        let unfilled = unacked.then(|| {
             let phase = bounds.phase;
             Cut::new(format!("{phase}: fill of key {key} {}", outcome.word()))
         });
@@ -257,14 +275,21 @@ pub(crate) fn counted(
     loop {
         let mut started = 0;
         while flights.len() < slots && started < slots {
-            if !left(at, next, &answers) {
+            let again = O::COMPOSED && !ready.is_empty();
+            if !again && !left(at, next, &answers) {
                 break;
             }
             at = unspent(timely(now()?)?, barren)?;
             if until_us.is_some_and(|until| at >= until) {
                 break;
             }
-            let (intended_us, request, taped) = if let Some((due, fill)) = answers.pop_front() {
+            let retry = match again {
+                true => ready.pop_front(),
+                false => None,
+            };
+            let (intended_us, request, taped) = if let Some(fill) = retry {
+                (at, fill, false)
+            } else if let Some((due, fill)) = answers.pop_front() {
                 (due, fill, false)
             } else if let Some(row) = row_at(mode, rows, next) {
                 let due_us = match origin {
@@ -289,7 +314,7 @@ pub(crate) fn counted(
             next += usize::from(taped);
             let flight = Flight {
                 id,
-                intended_us: match taped && origin.is_none() {
+                intended_us: match (taped || again) && origin.is_none() {
                     true => start_us,
                     false => intended_us,
                 },
@@ -319,14 +344,14 @@ pub(crate) fn counted(
                 }
             }
         }
-        if drained(at, next, &answers, &flights) {
+        if drained(at, next, &answers, &flights) && !waiting(&ready) {
             open.end(at, &mut turns);
             let end_us = closed(at, last, (ids, next), accepted)?;
             return Ok((end_us, Turns { hits, ..turns }));
         }
         at = unspent(timely(now()?)?, barren)?;
         open.end(at, &mut turns);
-        if drained(at, next, &answers, &flights) {
+        if drained(at, next, &answers, &flights) && !waiting(&ready) {
             let end_us = closed(at, last, (ids, next), accepted)?;
             return Ok((end_us, Turns { hits, ..turns }));
         }
@@ -359,5 +384,15 @@ pub(crate) fn counted(
             unfilled = unfilled.or(cut);
         }
         at = unspent(ranked(settled?, unfilled)?, barren)?;
+        if O::COMPOSED {
+            let from = timely(now()?)?;
+            ops.maintain();
+            at = unspent(timely(now()?)?, barren)?;
+            let span = at.saturating_sub(from);
+            turns.maintained = turns.maintained.saturating_add(1);
+            turns.maintain_us = turns.maintain_us.saturating_add(span);
+            open.skip(span);
+            ready.extend(refused.borrow_mut().drain(..));
+        }
     }
 }
