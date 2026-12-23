@@ -649,11 +649,6 @@
      "sha256": null
     },
     {
-     "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
-     "symbol": "pub enum Reread",
-     "sha256": null
-    },
-    {
      "path": "crates/kestrike/src/failover/single_reach.rs",
      "symbol": "pub enum SingleReachCheck",
      "sha256": null
@@ -1338,11 +1333,6 @@
      "sha256": null
     },
     {
-     "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
-     "symbol": "pub enum Reread",
-     "sha256": null
-    },
-    {
      "path": "crates/kestrike/src/failover/single_reach.rs",
      "symbol": "pub enum SingleReachCheck",
      "sha256": null
@@ -1552,11 +1542,6 @@
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "fn reserve_suffix",
-     "sha256": null
-    },
-    {
-     "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
-     "symbol": "pub enum Reread",
      "sha256": null
     },
     {
@@ -2791,11 +2776,6 @@
      "sha256": null
     },
     {
-     "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
-     "symbol": "pub enum Reread",
-     "sha256": null
-    },
-    {
      "path": "crates/kestrike/src/failover/single_reach.rs",
      "symbol": "pub enum SingleReachCheck",
      "sha256": null
@@ -3008,11 +2988,6 @@
      "sha256": null
     },
     {
-     "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
-     "symbol": "pub enum Reread",
-     "sha256": null
-    },
-    {
      "path": "crates/kestrike/src/failover/single_reach.rs",
      "symbol": "pub enum SingleReachCheck",
      "sha256": null
@@ -3222,11 +3197,6 @@
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
      "symbol": "fn reserve_suffix",
-     "sha256": null
-    },
-    {
-     "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
-     "symbol": "pub enum Reread",
      "sha256": null
     },
     {
