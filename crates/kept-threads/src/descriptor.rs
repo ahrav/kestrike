@@ -33,7 +33,7 @@
 //! inode, and the later checks read through the owned descriptor. The
 //! module closes each record once its checks pass or fail, and each root
 //! that fails a check. A refused status call is a failed check, so each
-//! failed call closes every `/proc` descriptor it opened. A root that
+//! failed call closes every `/proc` descriptor it owns. A root that
 //! passes its checks stays open in the [`Proc`] that [`check_proc`]
 //! returns, until the caller drops that `Proc`. [`of_child`] and
 //! [`of_process`] each open a root, check it and close it when the call
@@ -680,9 +680,8 @@ pub(crate) unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<Fil
 /// for which `fstatfs` reports the process file system's type, provided
 /// the file contains at most `limit` bytes. It returns `InvalidData` if
 /// `fstatfs` reports another type, for a file of another kind, or if the
-/// read reaches `limit + 1` bytes. [`opened`] owns the descriptor of the
-/// open, so each error behind the open, of [`identifies`] included,
-/// leaves that descriptor closed.
+/// read reaches `limit + 1` bytes. [`opened`] returns a `File` that owns
+/// the resulting descriptor.
 /// `record` returns `InvalidData` if a `read` count exceeds the 4096-byte buffer of [`bounded`] or the accumulated byte count exceeds `limit`.
 pub(crate) fn record(root: &File, name: &Path, limit: u64) -> io::Result<Record> {
     let name = CString::new(name.as_os_str().as_bytes())?;
