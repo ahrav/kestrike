@@ -181,6 +181,9 @@ pub(super) fn restaged(from: &Path, file: &str, into: &Path) -> Result<(), Strin
 /// `checked` accepts only a regular file at `from/file` and bounds its read by [`LIMIT`].
 fn checked(from: &Path, file: &OsStr) -> Result<Vec<u8>, String> {
     let name = Path::new(file).to_string_lossy();
+    if !crate::paths::single(file) {
+        return Err(format!("{name}: not a single file name"));
+    }
     let entry =
         fs::symlink_metadata(from.join(file)).map_err(|error| format!("{name}: {error}"))?;
     if !entry.is_file() {
@@ -532,6 +535,35 @@ fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
 /// the source bytes. If the entry was a symlink, its target retains its bytes. If
 /// `model.qnt.restaging` exists, `restaged` returns an error and preserves the bytes of both
 /// `model.qnt.restaging` and `model.qnt`.
+#[test]
+fn a_staged_name_of_more_than_one_file_name_is_refused_before_any_copy() {
+    let scratch = Scratch::new("staged-name");
+    let from = scratch.0.join("checkout");
+    let deep = scratch.0.join("deep");
+    let into = deep.join("staged");
+    fs::create_dir(&from).unwrap();
+    fs::create_dir_all(&into).unwrap();
+    let outside = scratch.0.join("escape.qnt");
+    fs::write(&outside, b"module outside {}\n").unwrap();
+    let absolute = outside.to_str().unwrap().to_owned();
+    let entries = |directory: &Path| fs::read_dir(directory).unwrap().count();
+    for name in [
+        "../escape.qnt",
+        absolute.as_str(),
+        "",
+        ".",
+        "sub/escape.qnt",
+    ] {
+        let refusal = format!("{name}: not a single file name");
+        assert_eq!(staged(&from, name, &into), Err(refusal.clone()), "{name:?}");
+        assert_eq!(restaged(&from, name, &into), Err(refusal), "{name:?}");
+        let held = (entries(&into), entries(&deep), entries(&scratch.0));
+        assert_eq!(held, (0, 1, 3), "{name:?}");
+        let kept = fs::read(&outside).unwrap();
+        assert_eq!(kept, b"module outside {}\n", "{name:?}");
+    }
+}
+
 #[test]
 fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
     let scratch = Scratch::new("restaged-refused");
