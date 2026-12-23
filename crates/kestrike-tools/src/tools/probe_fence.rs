@@ -22,29 +22,31 @@
 //! its standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed
 //! sequence and cut to its first 4,000 code points. A command that the tool does not see end
 //! within 120 seconds of its start ends the tool, which stops the command it started and no
-//! process below it. A command that ends in time and leaves a process that holds its output open
-//! ends the tool so as well, at 120 seconds, with the line `it ran past 120 seconds`, exit 2 and
-//! no receipt. The tool keeps a command's whole output in memory until the command ends or its
-//! deadline falls, and cuts it then: a large output that ends can exhaust the memory, and the
-//! deadline bounds what the tool accepts and is no ceiling of bytes. The tool takes the shared
-//! capture's reading of a command's end as it is: a command that makes the tool its tracer,
-//! closes both streams and stops reads as ended, so the tool can record a refusal with that child
-//! alive. No row of the ledger starts such a command.
+//! process below it; the tool ends once the kernel has ended that command, since the shared
+//! capture's wait behind its kill has no bound. A command that ends in time and leaves a process
+//! that holds its output open ends the tool so as well, at 120 seconds, with the line
+//! `it ran past 120 seconds`, exit 2 and no receipt. The tool keeps a command's whole output in
+//! memory until the command ends or its deadline falls, and cuts it then: a large output that
+//! ends can exhaust the memory, and the deadline bounds what the tool accepts and is no ceiling
+//! of bytes. The tool takes the shared capture's reading of a command's end as it is: a command
+//! that makes the tool its tracer, closes both streams and stops reads as ended, so the tool can
+//! record a refusal with that child alive. No row of the ledger starts such a command.
 //!
 //! The tool writes a receipt only for a refused probe, one that exited with another status than 0
 //! and whose output, cut as above, holds the row's `probe.expect`: the receipt's own text is what
-//! the contract's validator reads a refusal from. Every other ending behind the removal leaves
-//! the fence with no receipt, a failed write apart, so a receipt the tool wrote records its row's
-//! two strings as the tool started them and a refusal. An ending ahead of the removal starts no
-//! command and leaves an earlier receipt as it stands: words, an id, a ledger or a row the tool
-//! cannot read, a ledger that is not the checkout's own or whose place cannot be resolved, a
-//! fence the ledger does not hold or holds more than once, a start with SIGCHLD ignored, a
-//! receipts' directory that is absent or that stands outside its place or behind a link, and a
-//! receipt the tool cannot remove. The judgment of the receipts' directory comes a second time,
-//! ahead of the write: where the directory was moved or put behind a link while the commands
-//! ran, the tool ends there with exit 2, behind both commands, with the earlier receipt gone and
-//! none written. The tool compares no receipt with a row: whether a stored receipt is stale is
-//! the validator's judgment.
+//! the contract's validator reads a refusal from. A probe that a signal ended counts as such a
+//! status, since the tool reads the signal's number as a negative status. Every other ending
+//! behind the removal leaves the fence with no receipt, a failed write apart, so a receipt the
+//! tool wrote records its row's two strings as the tool started them and a refusal. An ending
+//! ahead of the removal starts no command and leaves an earlier receipt as it stands: words, an
+//! id, a ledger or a row the tool cannot read, a ledger that is not the checkout's own or whose
+//! place cannot be resolved, a fence the ledger does not hold or holds more than once, a start
+//! with SIGCHLD ignored, a receipts' directory that is absent or that stands outside its place
+//! or behind a link, and a receipt the tool cannot remove. The judgment of the receipts'
+//! directory comes a second time, ahead of the write: where the directory was moved or put
+//! behind a link while the commands ran, the tool ends there with exit 2, behind both commands,
+//! with the earlier receipt gone and none written. The tool compares no receipt with a row:
+//! whether a stored receipt is stale is the validator's judgment.
 //!
 //! A receipt holds the fence's id, the two strings, the identity's output with the white space at
 //! its ends stripped, the probe's output and exit status, the time of the write and `refused`,

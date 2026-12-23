@@ -92,7 +92,10 @@ the identity the campaign runs as, and writes the fence's receipt. The tool star
 the row's `probe.identity` and `probe.command` as written, with the campaign's
 credentials, and removes the earlier receipt first. It writes a receipt only for a
 probe that was refused with the row's expected text, so a probe that was not refused
-leaves the fence with no receipt, which the contract check reports as `probe-missing`.
+leaves the fence with no receipt, which the contract check reports as `probe-missing`;
+the check's message for it still names `scripts/probe_fence.py`, the script this tool
+replaces, since the message stands in `crates/kestrike-tools/src/chaos_contract/receipts.rs`,
+a path the contract freezes, and waits for its own change.
 For the four credential fences
 of the contract's base both strings start `bash scripts/tool.sh chaos-reach-probe` from the
 working tree, which builds the probe from the checkout's sources. The commands the probe
@@ -350,7 +353,11 @@ or the workstream's lead. The tool `probe-fence` writes no such receipt: where i
 is not refused it exits 1 with one line of cause and leaves the fence with no receipt,
 which the check names `probe-missing`, and at that exit the same stop holds: start no
 run, keep the tool's line with the stop's record, and ask the owner or the workstream's
-lead. Otherwise record again the probe of each fence that meets both
+lead. The same stop holds where the check names a fence `probe-missing`, the last commit
+holds that fence's receipt, and no kept line of the tool and no answer of the lead
+explains why it is gone: a session can end between the tool's exit and its note, so start
+no run, record no new probe of that fence, and ask the owner or the workstream's lead.
+Otherwise record again the probe of each fence that meets both
 conditions of "Validate the contract", with the probe command there, since the probe
 replaces the fence's receipt. While their strings equal the row at the base or the freeze,
 all five fences meet the first condition: the four credential fences, whose probe strings
