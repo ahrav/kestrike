@@ -11,6 +11,7 @@ use crate::paths::tests::Scratch;
 use crate::verify_receipts::arguments::parse;
 use crate::verify_receipts::credit::Refused;
 use crate::verify_receipts::quint_cases::Runner;
+use crate::verify_receipts::quint_declaration::QuintDeclaration;
 use crate::verify_receipts::rejudge::{Expectation, recredit};
 use crate::verify_receipts::starts::Starts;
 
@@ -32,6 +33,7 @@ fn again(records: &str) -> Vec<Refused> {
         checkout: Ok(Checkout {
             top: &top,
             quint: Runner::new(Starts::own(&top)),
+            declaration: QuintDeclaration::new(&top),
             catalog: json::parse(&format!(r#"{{"records": {records}}}"#)).unwrap(),
             inventory: inventory.clone(),
             fuzz: vec![Text::from("fuzz")],

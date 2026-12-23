@@ -175,7 +175,9 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner_lock
   lab_tests::init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
-  lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock)
+  lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock
+  lab_tests::the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form
+  lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
@@ -248,6 +250,8 @@ MOUNT_CASE=(
   bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
   bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode
   soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused
+  soak::receipt::tests::a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_its_bytes
+  soak::receipt::tests::a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refuses_the_receipt
 )
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
 # QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
@@ -1175,12 +1179,19 @@ workspace() {
   # under a deadline of one minute. The tool starts the command with its standard output at the null device, copies
   # the command's standard error to the step's log as it arrives, and exits 0 only where the command ended with the
   # status the lane gives and the first line of its standard error that starts with the prefix the lane gives is
-  # the line the lane gives, whole and by its bytes. The tool reads that line from the command's pipe, so its
+  # the line the lane gives, whole and by its bytes, or, behind the word `pair`, is that line with a pair of
+  # digests behind it. The tool reads that line from the command's pipe, so its
   # verdict rests on no file of the evidence. A probe that fails is a step that fails, with the tool's line last
   # in the step's log, and a probe that its deadline stopped leaves 124 in exit.txt, as every stopped step does.
   # `lab-line` starts the binary with an empty environment and no argument, and the lane requires exit status 2
-  # and the lab line, which names the cfg, as the first line of the program's standard error: the prefix is empty,
-  # which takes the first line. Cargo starts it: `run --quiet` under the step's environment finds the build
+  # and the lab line as the first line of the program's standard error: the prefix is empty,
+  # which takes the first line. The lab line is the words the lane gives, which name the cfg and end with one
+  # space and `patches=`, and behind them two digests of the native patch set, the linked install's and the build's,
+  # as `{"install":H,"commit":H}`. The lane gives the tool the word `pair`: the tool holds the words by their bytes
+  # and the pair to its form, with no space, each `H` 64 lowercase hexadecimal digits in double quotes and the
+  # install's `null` where the build handed no digest of its install on, so the lane states no digest and holds
+  # none to a value.
+  # Cargo starts it: `run --quiet` under the step's environment finds the build
   # `lab-owner` made, links the binary at
   # its name again and hands that file to the target runner the command sets, `env -i nice -n 0`. `env -i` empties
   # the environment; `nice -n 0` changes nothing and stands between `env` and the path, since `env` reads a first
@@ -1202,10 +1213,11 @@ workspace() {
   # place. A build whose first
   # error is another one failed elsewhere. The binary is built first: a refused build leaves the kernel library
   # to build again, in this run and for the `lab-owner` of the next run in the directory.
-  # The lane expects the lab line and the guard's message as the sources hold them. It takes the cfg's name from
+  # The lane expects the lab line's words and the guard's message as the sources hold them. It takes the cfg's name from
   # the word behind `--cfg ` at the head of the step's flags and the marker's name from the marker's assignment,
-  # since the source rule and a case of the tools crate admit this script one occurrence of each name; that case
-  # holds the two texts to the owner binary's lab line and to the message in the gate's file.
+  # since the source rule and a case of the tools crate admit this script one occurrence of each name; another
+  # case of that crate, the one of this lane case, holds the two texts to the words of the owner binary's lab line
+  # and to the message in the gate's file.
   # From an empty lab directory, behind `lab-test`, at two Cargo jobs on four CPUs of an aarch64 host (Neoverse
   # V2, 16 CPUs) with no memory maximum, `lab-owner` took 50 s, the middle of 48 to 51 s in five runs, `lab-line`
   # at most 1 s and each refused build at most 3 s. The deadline of `lab-owner` holds twice its build and at most
@@ -1242,12 +1254,12 @@ workspace() {
   set +o noclobber
   lab_cfg=${lab_flags#--cfg }
   lab_cfg=${lab_cfg%% *}
-  lab_line="kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact"
+  lab_line="kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact patches="
   lab_guard="kestrike lab guard: the cfg $lab_cfg reached this build with no setter named in ${lab_marker%%=*}"
   lab_encoded=${lab_flags// /$'\037'}
   set -o noclobber
   rm -f -- "$EVIDENCE/lab-line.txt" 2> /dev/null || true
-  step lab-line deadline 1m bash scripts/tool.sh lane-probe 2 '' "$lab_line" env "$RUNNER=env -i nice -n 0" "${lab[@]}" run --quiet --locked -p kestrike-aws --bin kestrike-owner
+  step lab-line deadline 1m bash scripts/tool.sh lane-probe pair 2 '' "$lab_line" env "$RUNNER=env -i nice -n 0" "${lab[@]}" run --quiet --locked -p kestrike-aws --bin kestrike-owner
   rm -f -- "$EVIDENCE/lab-refused-flags.txt" 2> /dev/null || true
   step lab-refused-flags deadline 1m bash scripts/tool.sh lane-probe 101 error "error: $lab_guard" env -u "${lab_marker%%=*}" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
   rm -f -- "$EVIDENCE/lab-refused-encoded.txt" 2> /dev/null || true
@@ -2188,13 +2200,17 @@ kani() {
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
 }
 
-# Runs the named harnesses once without the declaration's CBMC arguments and once under them, each with every check
-# exported, records both commands and exit codes, and has the judge compare the two runs. The judge reads
-# compare-without.argv and compare-with.argv, so each record and its run share one array. A harness joins the
-# declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end.
-# When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
-# from SIGKILL of the command or supervisor.
-# Exit codes 125, 129, 130, 137 and 143 end the comparison loop.
+# Runs the named harnesses once without the declaration's CBMC arguments and, where the status `deadline` returns for
+# that run is outside 125, 129, 130, 137 and 143, once under them, each with --export-json for every check. It records
+# the command and that status of each run it starts in compare-<arm>.argv and compare-<arm>.exit. The status can come
+# from the supervisor with no command started, as 125 where it cannot create the end file. It then runs the judge,
+# which checks each run's records in order, the run without the arguments first,
+# and compares the two exports only where both records pass.
+# The judge reads compare-without.argv and compare-with.argv, so each record and its run share one array. A harness
+# joins the declaration's `compared` list after this lane passes for it.
+# The supervisor creates compare-<arm>.end ahead of the command's start and writes the command's end to it once it
+# reaps the command. When the supervisor returns 137, `lane-read killed` reports what that file states; an unreadable
+# file leaves unknown which of the command and the supervisor SIGKILL ended.
 kani_compare() {
   local root jobs cbmc arm argv code name log report reason
   local -a stale
