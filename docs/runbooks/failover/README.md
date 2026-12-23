@@ -606,7 +606,9 @@ the requester, `{runbook_owner}`, the `{escalation_*}` contacts), places
 (`{reconciler_host}`, `{state_dir}`, `{config}`, `{directory_file}`,
 `{region}`, `{zone_name}`, `{store_table}`, `{evidence_store}`), access
 (`{store_read_role}` and `{ec2_read_role}`, used through the AWS CLI profiles
-`{store_read_profile}` and `{ec2_read_profile}`), tools (`{report_viewer}`) and
+`{store_read_profile}` and `{ec2_read_profile}`, and `{directory_lock}`, a
+lock file the operator file names for one zone's directory file, which an
+edit takes with `flock --nonblock`), tools (`{report_viewer}`) and
 the waits, wave values and controller commands each runbook names. A read step
 runs under a read-only role. A runbook that needs a value the operator file
 does not hold stops at that step.
@@ -620,10 +622,34 @@ directory file, record its host and a SHA-256 of the key.
 ## Editing the directory file
 
 Several procedures change the fleet directory file `{directory_file}` (a host's
-`state`, `zone_hold`, a key). Every such edit follows these rules:
+`state`, `zone_hold`, a key). Every such edit runs these commands in this
+order on `{reconciler_host}`, in one shell that keeps descriptor 9 open until
+its last line:
+
+```sh
+exec 9>>{directory_lock} && flock --nonblock 9
+sudo -u {reconciler_user} jq '.zone, .version' -- {directory_file}
+stat -c '%F %Y' -- {directory_file} && stat -L -c %Y -- {directory_file}
+sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.tick, (.observed_at_us / 1000000 | floor, todate), .directory_version, ([.shards[] | select(.state == "Unobserved") | .source] | unique | join(" "))'
+sudo -u {reconciler_user} cp -p -- {directory_file} {directory_kept}
+sudo -u {reconciler_user} sh -c 'umask 077 && set -C && jq -f {directory_edit} -- {directory_file} > {directory_new}'
+sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate {directory_new}
+sudo -u {reconciler_user} mv -T -- {directory_new} {directory_file}
+date -u +%s
+exec 9>&-
+```
+
+`{directory_new}` and `{directory_kept}` are new absolute names in the
+directory of `{directory_file}`, and `{directory_edit}` is a file, private to
+`{reconciler_user}`, that holds the jq program of the step's one edit with
+`.version += 1`, as `.version += 1 | .zone_hold = true`. The rules below state
+what each line shows and where the edit stops:
 
 - Hold the zone's directory lock `{directory_lock}` for the whole edit, so two
-  operators never edit one zone's file at once.
+  operators never edit one zone's file at once. The first line takes it:
+  `flock --nonblock` exits 1 at once while another holds the lock, and the
+  edit then stops. The last line releases it, behind the wait for the
+  expected result.
 - Target proof: the latest `status.json` comes from a tick whose `observed_at_us`
   is later than the file's last modification, its `directory_version` equals the
   file's `version`, `{directory_file}` is the path that the running unit loaded,
@@ -656,7 +682,18 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   change cannot be read, stop.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
-  ([the reconciler guide](../../agents/reconciler.md#directory-file)).
+  ([the reconciler guide](../../agents/reconciler.md#directory-file)). The
+  `cp`, the write, `check` and the `mv` do so. The copy `{directory_kept}`
+  holds the content the loop last admitted, at the file's own mode 0600: keep
+  it until a status document reads the new `directory_version`, and remove it
+  then. `check` reads `{directory_new}` by the loop's own checks and prints
+  what it changes from `{directory_file}`. Go on to the `mv` only behind exit
+  0 and a line whose phrases are the `version` raised by one and this step's
+  edit alone. The loop admits more than this rule allows, a removed shard or
+  a host set from `draining` back to `active` among it, so the phrases, and no
+  exit status, show what the edit changed. On exit 2 remove `{directory_new}`
+  and stop: the line names the failed check or the refusal. Run `check` ahead
+  of the `mv`, since behind it the candidate and the configured file are one.
 - Expected result: the next document reads the new `directory_version`. A file
   the loop refuses leaves the shards `Unobserved` with source `Succession` (a
   succession refusal) or `Directory` (a failed check), and the journal names the
@@ -675,6 +712,13 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   failed read, or cannot be read, keep the file as it is and escalate the same
   way. Only where the journal names a check that this file failed, restore the
   previous content at a version above both and stop.
+- Leave the unit running while the loop refuses a file. A restart admits the
+  file on disk with no comparison, a file that the run before it refused by
+  succession among them, and stops on one that fails a check. Repair by the
+  lines above with `--prior {directory_kept}` behind the arguments of the
+  `check` line: the loop still holds the content it last admitted, and `check`
+  with no `--prior` compares with the refused file. With no kept copy, stop
+  and escalate to the contact that the runbook's Escalation row names.
 
 ## Production reach on this tree
 
