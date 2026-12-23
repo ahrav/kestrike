@@ -163,6 +163,9 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["tree", "/a", "/b"],
         &["named-output"],
         &["named-output", "/a", "/b"],
+        &["rename"],
+        &["rename", "/a"],
+        &["rename", "/a", "/b", "/c"],
         &["unnamed-outputs"],
         &["unnamed-outputs", "/a"],
         &["unnamed-outputs", "/a", "/b", "/c"],
@@ -919,6 +922,38 @@ fn image_prints_the_path_of_the_binary_that_ran_the_word() {
     let binary = fs::canonicalize(BINARY).expect("the built binary resolves");
     let line = format!("{}\n", binary.display());
     assert_eq!(ran(&[OsStr::new("image")]), (Some(0), line, String::new()));
+}
+
+#[test]
+fn rename_replaces_an_entry_of_its_file_system_and_copies_nothing_to_another_one() {
+    use std::os::unix::fs::MetadataExt;
+    let (case, other) = (
+        Case::new(),
+        Case(fresh(Path::new("/dev/shm"), "native-install-")),
+    );
+    let device = |path: &Path| fs::metadata(path).unwrap().dev();
+    assert_ne!(device(&other.0), device(&case.0), "a second file system");
+    let (from, to, across) = (case.0.join("from"), case.0.join("to"), other.0.join("to"));
+    fs::write(&from, "new").unwrap();
+    fs::write(&to, "old").unwrap();
+    let inode = fs::metadata(&from).unwrap().ino();
+    let renamed =
+        |from: &Path, to: &Path| ran(&["rename".as_ref(), from.as_os_str(), to.as_os_str()]);
+    assert_eq!(renamed(&from, &to), (Some(0), String::new(), String::new()));
+    assert!(!from.exists(), "the source name stands behind the rename");
+    assert_eq!(
+        fs::metadata(&to).unwrap().ino(),
+        inode,
+        "the entry is a copy"
+    );
+    let line = format!(
+        "native-install: {} is not renamed to {}: Invalid cross-device link (os error 18)\n",
+        to.display(),
+        across.display()
+    );
+    assert_eq!(renamed(&to, &across), (Some(1), String::new(), line));
+    assert!(!across.exists(), "a copy stands on the other file system");
+    assert_eq!(fs::read_to_string(&to).unwrap(), "new");
 }
 
 #[test]

@@ -3929,6 +3929,7 @@ bash scripts/tool.sh native-install image
 bash scripts/tool.sh native-install named-output RECORD
 bash scripts/tool.sh native-install patches ROOT
 bash scripts/tool.sh native-install prefix PREFIX
+bash scripts/tool.sh native-install rename FROM TO
 bash scripts/tool.sh native-install scratch
 bash scripts/tool.sh native-install tree GENERATED
 bash scripts/tool.sh native-install unnamed-outputs GENERATED RECORD
@@ -4157,6 +4158,10 @@ built and started. A script asks it through the launcher and then starts that fi
 `<path> <top level> native-install <word>`, where a second start through the launcher would run
 the launcher's Cargo build again. The word exits 1 where the system names no executable for
 the process, or names one whose path is no UTF-8 or holds a line feed.
+
+`rename FROM TO` makes one `rename` call and copies nothing. It prints nothing at exit 0, and
+where the call fails it exits 1 with `native-install: FROM is not renamed to TO: <error>`, with
+FROM and the entry at TO as they stood.
 
 `named-output RECORD` prints the name that one record names by the same parse and exits 1 with
 ``native-install: RECORD is no install record: a record holds one `Output: ` line of 16 lowercase hexadecimal digits and a carriage return only before a line feed``

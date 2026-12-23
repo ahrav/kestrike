@@ -1,7 +1,7 @@
 //! `answer` matches the subcommand as UTF-8 text and passes its operands unchanged to the selected
 //! handler.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::NAME;
@@ -26,6 +26,7 @@ usage: native-install apply ROOT COPY TREE
        native-install named-output RECORD
        native-install patches ROOT
        native-install prefix PREFIX
+       native-install rename FROM TO
        native-install scratch
        native-install tree GENERATED
        native-install unnamed-outputs GENERATED RECORD";
@@ -44,6 +45,18 @@ fn image() -> Result<String, Stop> {
             "the tool's executable {path:?} has no name of one line of UTF-8"
         ))),
     }
+}
+
+/// # Errors
+///
+/// `renamed` refuses at exit 1 with the system's error when its one `rename` call fails.
+fn renamed(from: &OsStr, to: &OsStr) -> Result<String, Stop> {
+    std::fs::rename(from, to)
+        .map(|()| String::new())
+        .map_err(|error| {
+            let (from, to) = (Path::new(from).display(), Path::new(to).display());
+            Stop::refused(format!("{from} is not renamed to {to}: {error}"))
+        })
 }
 
 /// # Errors
@@ -71,6 +84,7 @@ pub fn answer(args: &[OsString]) -> Result<String, Stop> {
         ("named-output", [record]) => named_output(record),
         ("patches", [root]) => patches(root),
         ("prefix", [prefix]) => judged(prefix),
+        ("rename", [from, to]) => renamed(from, to),
         ("scratch", []) => scratch(),
         ("tree", [generated]) => tree_word(generated),
         ("unnamed-outputs", [generated, record]) => unnamed_outputs(generated, record),
