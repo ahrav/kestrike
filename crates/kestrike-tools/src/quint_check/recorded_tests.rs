@@ -1194,7 +1194,7 @@ fn traced(name: &str, scratch: &Path) {
         fs::create_dir_all(&to).unwrap();
         for trace in declared.traces() {
             let leaf = format!("{}.itf.json", trace.name());
-            fs::copy(from.join(&leaf), to.join(&leaf)).unwrap();
+            super::sweep_tests::staged(&from, &leaf, &to).unwrap();
         }
     }
 }

@@ -114,7 +114,7 @@ fn a_changed_text_list_a_dropped_row_or_the_bound_replay_without_its_traces_fail
     models.sort_unstable();
     models.dedup();
     for file in models {
-        std::fs::copy(source().join(file), quint.join(file)).unwrap();
+        crate::quint_check::sweep_tests::staged(&source(), file, &quint).unwrap();
     }
     let error = recorded_tests::compare(RECORDING, "loss", &bare.0).unwrap_err();
     assert!(
