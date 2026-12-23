@@ -233,6 +233,26 @@ fn status_key(path: &Path) -> Result<StatusKey, ConfigError> {
     Ok(StatusKey::derive(&key))
 }
 
+fn parse(path: &Path) -> Result<ConfigFile, ConfigError> {
+    let bytes = file::read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
+    let format = file::format(&bytes).map_err(|error| ConfigError::Syntax(error.to_string()))?;
+    if format != FORMAT {
+        return Err(ConfigError::Format(format));
+    }
+    serde_json::from_slice(&bytes).map_err(|error| ConfigError::Syntax(error.to_string()))
+}
+
+/// `target` can return the configured `directory` path even when that path is unreadable.
+///
+/// # Errors
+///
+/// Like [`load`], `target` propagates errors from parsing the entire `ConfigFile`, including fields other than
+/// `zone` and `directory`.
+pub fn target(path: &Path) -> Result<(Zone, PathBuf), ConfigError> {
+    let parsed = parse(path)?;
+    Ok((Zone(parsed.zone), parsed.directory))
+}
+
 /// The service the configuration file at `path` describes.
 ///
 /// # Errors
@@ -245,13 +265,7 @@ fn status_key(path: &Path) -> Result<StatusKey, ConfigError> {
 /// then the zone listings, which refuse a zone `name` that does not extend the region's name in the shape of an AWS
 /// zone name ([`ConfigError::Value`] for `name`).
 pub fn load(path: &Path) -> Result<Service, ConfigError> {
-    let bytes = file::read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
-    let format = file::format(&bytes).map_err(|error| ConfigError::Syntax(error.to_string()))?;
-    if format != FORMAT {
-        return Err(ConfigError::Format(format));
-    }
-    let parsed: ConfigFile =
-        serde_json::from_slice(&bytes).map_err(|error| ConfigError::Syntax(error.to_string()))?;
+    let parsed = parse(path)?;
     let config = |service| kestrike_aws::Config::new(service, &parsed.region);
     let (Some(dynamodb), Some(ec2)) = (config(kestrike_aws::DYNAMODB), config(kestrike_aws::EC2))
     else {

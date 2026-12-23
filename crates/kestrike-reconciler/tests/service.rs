@@ -514,9 +514,9 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names each of the three commands on a line of its own.
+    /// usage names each command on a line of its own.
     #[test]
-    fn verdict_with_no_config_exits_2_with_a_usage_that_names_three_commands() {
+    fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
@@ -525,8 +525,119 @@ mod init {
             "kestrike-reconciler: expected `--config <file>` after the command\n\
              usage: kestrike-reconciler init --config <file>\n       \
              kestrike-reconciler run --config <file>\n       \
-             kestrike-reconciler verdict --config <file>\n"
+             kestrike-reconciler verdict --config <file>\n       \
+             kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n"
         );
+    }
+}
+
+mod check {
+    use super::*;
+
+    fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> Output {
+        let prior = prior.map(|prior| ["--prior".as_ref(), prior.as_os_str()]);
+        let mut args: Vec<&std::ffi::OsStr> = vec!["check".as_ref(), "--config".as_ref()];
+        args.extend([config.as_os_str(), "--candidate".as_ref()]);
+        args.push(candidate.as_os_str());
+        args.extend(prior.into_iter().flatten());
+        binary(&args)
+    }
+
+    fn written(scratch: &Scratch, name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
+        let mut directory: Value = serde_json::from_str(fixture::DIRECTORY).unwrap();
+        edit(&mut directory);
+        scratch.write(name, &directory.to_string())
+    }
+
+    #[test]
+    fn check_exits_0_for_a_successor_and_2_for_a_refused_candidate_and_writes_nothing() {
+        let scratch = Scratch::new("check");
+        let config = scratch.config(|_| {});
+        let current = scratch.path().join("directory.json");
+        let kept = written(&scratch, "kept.json", |d| d["zone_hold"] = json!(true));
+        let next = written(&scratch, "candidate.json", |directory| {
+            directory["version"] = json!(2);
+            directory["zone_hold"] = json!(true);
+        });
+        let entries = || {
+            let read = |name: std::ffi::OsString| fs::read(scratch.path().join(&name)).unwrap();
+            let listed = fs::read_dir(scratch.path()).unwrap();
+            let mut files: Vec<_> = listed
+                .map(|entry| entry.unwrap().file_name())
+                .map(|name| (name.clone(), read(name)))
+                .collect();
+            files.sort();
+            files
+        };
+        let before = entries();
+        let line = |compared: &Path, phrases: &str| {
+            format!(
+                "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: \
+                 {phrases}\n",
+                next.display(),
+                compared.display()
+            )
+        };
+        let admitted = check(&config, &next, None);
+        assert_eq!(admitted.status.code(), Some(0), "{}", stderr(&admitted));
+        assert_eq!(
+            String::from_utf8_lossy(&admitted.stdout),
+            line(&current, "version 1 -> 2; zone_hold false -> true")
+        );
+        assert!(admitted.stderr.is_empty(), "{}", stderr(&admitted));
+
+        let over_kept = check(&config, &next, Some(&kept));
+        assert_eq!(over_kept.status.code(), Some(0), "{}", stderr(&over_kept));
+        assert_eq!(
+            String::from_utf8_lossy(&over_kept.stdout),
+            line(&kept, "version 1 -> 2")
+        );
+
+        let refused = check(&config, &kept, None);
+        assert_eq!(refused.status.code(), Some(2));
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert_eq!(
+            stderr(&refused),
+            format!(
+                "kestrike-reconciler: candidate {}: refused by succession (Version) over directory file {}; the \
+                 loop admits that listing and its report and request keys at its `version`, or a higher \
+                 `version` that keeps every host it listed, with its instance and zone, and every retired host \
+                 retired\n",
+                kept.display(),
+                current.display()
+            )
+        );
+        assert!(
+            entries() == before,
+            "an entry of the scratch directory changed"
+        );
+        assert!(!scratch.path().join("state").exists());
+    }
+
+    #[test]
+    fn check_without_a_candidate_exits_2_with_the_usage() {
+        let scratch = Scratch::new("check-usage");
+        let config = scratch.config(|_| {});
+        let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and an optional `--prior \
+                     <file>` after check\n\
+                     usage: kestrike-reconciler init --config <file>\n       \
+                     kestrike-reconciler run --config <file>\n       \
+                     kestrike-reconciler verdict --config <file>\n       \
+                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n";
+        let candidate = scratch.path().join("directory.json");
+        let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
+        let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
+        let tails: [&[&std::ffi::OsStr]; 3] = [
+            &[],
+            &["--directory".as_ref(), candidate],
+            &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+        ];
+        for tail in tails {
+            let output = binary(&[&head[..], tail].concat());
+            assert_eq!(output.status.code(), Some(2), "{tail:?}");
+            assert!(output.stdout.is_empty(), "{tail:?}");
+            assert_eq!(stderr(&output), usage, "{tail:?}");
+        }
     }
 }
 

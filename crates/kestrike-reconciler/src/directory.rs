@@ -9,6 +9,7 @@
 //! and the host or shard number; a listing refusal names its check, with the host or shard number where the check
 //! has one, and the condition the check refuses ([`condition`]).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
@@ -28,6 +29,11 @@ use crate::file::{self, Access, FileError};
 
 pub const FORMAT: u32 = 2;
 pub const LIMIT: u64 = 4 << 20;
+/// `SUCCESSION` describes which listings a loop admits after its last admission (`Directory::repeats`,
+/// `Directory::succeeds`).
+pub const SUCCESSION: &str = "the loop admits that listing and its report and request keys at its `version`, or a \
+                              higher `version` that keeps every host it listed, with its instance and zone, and \
+                              every retired host retired";
 
 #[derive(Debug)]
 pub enum DirectoryError {
@@ -239,6 +245,40 @@ fn key(text: &str, kind: &str, host: u64) -> Result<[u8; 32], DirectoryError> {
     })
 }
 
+/// `Keys` retains the checked directory file's report and planned-request keys for comparison across listings.
+/// [`Keys::replaced`] identifies key changes by host number.
+pub struct Keys {
+    reports: BTreeMap<Host, [u8; 32]>,
+    requests: BTreeMap<Host, [u8; 32]>,
+}
+
+/// The comparison processes all 32 byte pairs regardless of where the keys differ.
+fn same(left: &[u8; 32], right: &[u8; 32]) -> bool {
+    left.iter()
+        .zip(right)
+        .fold(0, |diff, (a, b)| diff | (a ^ b))
+        == 0
+}
+
+fn differing(next: &BTreeMap<Host, [u8; 32]>, prior: &BTreeMap<Host, [u8; 32]>) -> Vec<Host> {
+    let differs = |(host, key): (&Host, &[u8; 32])| {
+        let other = prior.get(host)?;
+        (!same(key, other)).then_some(*host)
+    };
+    next.iter().filter_map(differs).collect()
+}
+
+impl Keys {
+    /// The hosts that this file and `prior` both list whose report key differs, then those whose planned-request
+    /// key differs, each ascending.
+    pub fn replaced(&self, prior: &Self) -> (Vec<Host>, Vec<Host>) {
+        (
+            differing(&self.reports, &prior.reports),
+            differing(&self.requests, &prior.requests),
+        )
+    }
+}
+
 /// The checked directory in the file at `path`.
 ///
 /// # Errors
@@ -249,6 +289,15 @@ fn key(text: &str, kind: &str, host: u64) -> Result<[u8; 32], DirectoryError> {
 /// each shard's number and each key's digits and host ([`DirectoryError::Value`]), then `Directory::new`
 /// ([`DirectoryError::Refused`]).
 pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryError> {
+    read_keyed(path).map(|(directory, _)| directory)
+}
+
+/// [`read`] with the file's [`Keys`].
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_keyed(path: &Path) -> Result<(Directory<ReconcilerProjection>, Keys), DirectoryError> {
     let bytes = file::read(path, LIMIT, Access::Private).map_err(DirectoryError::File)?;
     let format = file::format(&bytes).map_err(|error| syntax(&error))?;
     if format != FORMAT {
@@ -287,13 +336,18 @@ pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryErr
         });
     }
     let mut keys = Vec::with_capacity(parsed.report_keys.len() + parsed.request_keys.len());
+    let (mut reports, mut requests) = (BTreeMap::new(), BTreeMap::new());
     for Object(entry) in parsed.report_keys {
         let key = key(&entry.key, "report", entry.host)?;
-        keys.push((host(entry.host)?, DerivedKey::Report(ReportKey(key))));
+        let host = host(entry.host)?;
+        reports.insert(host, key);
+        keys.push((host, DerivedKey::Report(ReportKey(key))));
     }
     for Object(entry) in parsed.request_keys {
         let key = key(&entry.key, "request", entry.host)?;
-        keys.push((host(entry.host)?, DerivedKey::Request(key)));
+        let host = host(entry.host)?;
+        requests.insert(host, key);
+        keys.push((host, DerivedKey::Request(key)));
     }
     let listing = Listing {
         version: parsed.version,
@@ -303,7 +357,8 @@ pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryErr
         hosts,
         shards,
     };
-    Directory::new(listing, keys).map_err(DirectoryError::Refused)
+    let directory = Directory::new(listing, keys).map_err(DirectoryError::Refused)?;
+    Ok((directory, Keys { reports, requests }))
 }
 
 #[cfg(test)]

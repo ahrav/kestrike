@@ -12,9 +12,11 @@
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike_reconciler::aws;
+use kestrike_reconciler::check::{self, Refused};
 use kestrike_reconciler::cli::{self, Command};
 use kestrike_reconciler::config::{self, Service};
 use kestrike_reconciler::process;
@@ -37,20 +39,45 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    let (Command::Init { config } | Command::Run { config } | Command::Verdict { config }) =
-        &command;
-    let service = match config::load(config) {
+    let (config, serve): (_, fn(&Service) -> u8) = match command {
+        Command::Check {
+            config,
+            candidate,
+            prior,
+        } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
+        Command::Init { config } => (config, init),
+        Command::Run { config } => (config, run),
+        Command::Verdict { config } => (config, verdict),
+    };
+    let service = match config::load(&config) {
         Ok(service) => service,
         Err(error) => {
             cli::report(format_args!("{}: {error}", config.display()));
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    ExitCode::from(match command {
-        Command::Init { .. } => init(&service),
-        Command::Run { .. } => run(&service),
-        Command::Verdict { .. } => verdict(&service),
-    })
+    ExitCode::from(serve(&service))
+}
+
+fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> u8 {
+    let shown = candidate.display();
+    match check::check(config, candidate, prior) {
+        Ok(checked) => {
+            let _ = writeln!(
+                std::io::stdout(),
+                "kestrike-reconciler: candidate {shown}: {checked}"
+            );
+            cli::EXIT_OK
+        }
+        Err(Refused::Config(error)) => {
+            cli::report(format_args!("{}: {error}", config.display()));
+            cli::EXIT_CONFIG
+        }
+        Err(refused) => {
+            cli::report(format_args!("candidate {shown}: {refused}"));
+            cli::EXIT_CONFIG
+        }
+    }
 }
 
 fn init(service: &Service) -> u8 {
