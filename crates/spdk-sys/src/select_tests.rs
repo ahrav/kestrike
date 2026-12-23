@@ -6344,7 +6344,7 @@ fn record_waits_for_the_lock_and_leaves_a_record_that_changed_while_it_ran() {
         &stub,
         "pkg-config",
         r#"case "$*" in
-  --cflags*) echo "-I$STUB_PREFIX/include -include rte_config.h -mcpu=stand-in" ;;
+  --cflags*) echo "-I$STUB_PREFIX/include -include rte_config.h -mcpu=$(cat "$(dirname "$0")/core" 2>/dev/null || echo stand-in)" ;;
   --variable=includedir*) echo "$STUB_PREFIX/include" ;;
   --variable=prefix*) echo "$STUB_PREFIX" ;;
   --static*) echo -lrte_eal ;;
@@ -6355,7 +6355,8 @@ esac
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
     let answers = std::format!(
         "case \"$1\" in\n  digest-prefixes) [[ -z ${{EARLY-}} ]] || cp -- \"$EARLY\" \"$LIVE\"; \
-         echo raw ;;\n  cleared) echo {digest} ;;\n  named-output|image) exec bash {launcher:?} \
+         echo raw ;;\n  cleared) echo {digest} ;;\n  image) [[ ! -x ${{0}}s ]] || exec echo \"${{0}}s\" ;;&\n  \
+         named-output|image) exec bash {launcher:?} \
          native-install \"$@\" ;;\nesac\n"
     );
     executable(&stub, "tool", &answers);
@@ -6453,6 +6454,36 @@ esac
         assert_eq!(&std::fs::read_to_string(&install).unwrap(), text);
     }
     std::fs::write(&install, &second).unwrap();
+    let refusing = std::format!(
+        "[[ ${{3-}} != rename ]] || {{ echo 'native-install: the stand-in renames nothing' >&2; \
+         exit 1; }}\nexec {:?} \"$@\"\n",
+        built_tools(root)
+    );
+    executable(&stub, "tools", &refusing);
+    let (passed, stderr) = ended(record(None, None));
+    std::fs::remove_file(stub.join("tools")).unwrap();
+    let refusal = "install.sh: native-install rename refused src/generated/installs/";
+    assert!(
+        !passed && stderr.contains(refusal),
+        "record replaced its record where the word rename refused: {stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&install).unwrap(), second);
+    let core = "x/../../../outside";
+    let planted = tree_of.join("installs").join(std::format!("{target}-x"));
+    let outside = krate.join("src/outside");
+    let matching = second.replace("-mcpu=stand-in", &std::format!("-mcpu={core}"));
+    std::fs::write(stub.join("core"), core).unwrap();
+    std::fs::create_dir(&planted).unwrap();
+    std::fs::write(&outside, &matching).unwrap();
+    let (passed, stderr) = ended(record(None, None));
+    std::fs::remove_file(stub.join("core")).unwrap();
+    std::fs::remove_dir(&planted).unwrap();
+    let refusal = std::format!("install.sh: the install's core `{core}` is no plain name");
+    assert!(
+        !passed && stderr.contains(&refusal),
+        "record named a record by a core with a slash: {stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), matching);
     let (installs, aside) = (tree_of.join("installs"), root.join("aside"));
     std::fs::rename(&installs, &aside).unwrap();
     std::os::unix::fs::symlink(&aside, &installs).unwrap();

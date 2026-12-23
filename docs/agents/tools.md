@@ -4161,7 +4161,8 @@ the process, or names one whose path is no UTF-8 or holds a line feed.
 
 `rename FROM TO` makes one `rename` call and copies nothing. It prints nothing at exit 0, and
 where the call fails it exits 1 with `native-install: FROM is not renamed to TO: <error>`, with
-FROM and the entry at TO as they stood.
+FROM and the entry at TO as they stood. `regenerate.sh` and `record` start it under the lock by
+the built binary, for the output and for the record.
 
 `named-output RECORD` prints the name that one record names by the same parse and exits 1 with
 ``native-install: RECORD is no install record: a record holds one `Output: ` line of 16 lowercase hexadecimal digits and a carriage return only before a line feed``
@@ -4286,7 +4287,8 @@ stops with
 `install.sh: the install's pkg-config names the include root DIRECTORY, which is another directory than PREFIX/include`,
 so the header digest reads the headers of the install whose archives it measures. It writes the
 new record under a name
-`mktemp` makes in `src/generated/` and renames it over the record, so a second hard link of the
+`mktemp` makes in `src/generated/` and renames it over the record by the word `rename`, so a
+second hard link of the
 record keeps the old bytes. It holds `src/generated/lock` exclusively around that rename and
 stops with
 `install.sh: RECORD changed while record ran, so it stays as it is; run install.sh record PREFIX again`
@@ -4300,8 +4302,14 @@ its first read of the record's target line and header digest, and it gives the c
 `named-output`: where the word refuses the copy, `record` stops with
 `install.sh: RECORD is no install record, so it stays as it is; run regenerate.sh against this install, then install.sh record PREFIX`.
 So `record` writes a lineage only to a record the sweep takes, and a record that holds a carriage
-return ahead of another byte than a line feed, or as its last byte, stays as it is. Both of its
-renames and the sweep's removal take `-f`, so a writer asks nothing at a terminal while it holds
+return ahead of another byte than a line feed, or as its last byte, stays as it is. `record`
+holds the install's core to the plain name `regenerate.sh` holds it to, ahead of the record's
+path, and stops at another with
+``install.sh: the install's core `CORE` is no plain name, so it names no install record``.
+Where the word `rename` refuses, it stops with
+`install.sh: native-install rename refused RECORD (exit 1), so RECORD stays as it is`. The
+word asks nothing at a terminal and the sweep's removal takes `-f`, so no writer waits for an
+answer while it holds
 the lock.
 
 `build` starts the word `apply`, which copies the patches of `native/patches` into its scratch tree, applies that copy with

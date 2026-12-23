@@ -237,6 +237,8 @@ record() (
   read -r -a cflags <<<"$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk)"
   core=$(printf '%s\n' "${cflags[@]}" | sed -n 's/^-m\(cpu\|arch\)=//p' | head -n 1)
   [ -n "$core" ] || die "the install's flags name no -mcpu or -march core"
+  [[ $core =~ ^[0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ][0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._+-]*$ ]] \
+    || die "the install's core \`$core\` is no plain name, so it names no install record"
   includedir=$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --variable=includedir libdpdk)
   # The include-root rule the readers apply: select.rs (include_root) and scripts/rust-lane.sh (native_identity).
   [ "${cflags[0]:-}" = "-I$includedir" ] \
@@ -324,7 +326,8 @@ record() (
   new=$(mktemp src/generated/record.XXXXXX)
   cat "$scratch/record" > "$new"
   chmod --reference="$install" -- "$new"
-  mv -fT -- "$new" "$install"
+  "$tools" "$CRATE/../.." native-install rename "$new" "$install" {lock}>&- \
+    || die "native-install rename refused $install (exit $?), so $install stays as it is"
   exec {lock}>&-
   echo "install.sh: wrote the lineage of $prefix to $install"
 )
