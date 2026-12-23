@@ -1977,6 +1977,7 @@ fn a_failed_comparison_reserves_no_key_toward_the_bound() {
             record: super::super::Record::default(),
             storing: BTreeSet::new(),
             refused: BTreeSet::new(),
+            charged: BTreeSet::new(),
         };
         for number in 0..KEYS - 1 {
             filing.record.keys.insert(format!("key {number}"), 1);
@@ -2033,6 +2034,7 @@ fn a_full_key_table_sends_a_new_key_to_other_at_the_root_alone() {
         record: super::super::Record::default(),
         storing: BTreeSet::new(),
         refused: BTreeSet::new(),
+        charged: BTreeSet::new(),
     };
     for number in 0..KEYS {
         filing.record.keys.insert(format!("key {number}"), 1);
@@ -3861,6 +3863,7 @@ fn a_new_key_at_the_bound_waits_for_the_stagings_that_decide_it() {
         record: super::super::Record::default(),
         storing: BTreeSet::new(),
         refused: BTreeSet::new(),
+        charged: BTreeSet::new(),
     };
     for number in 0..KEYS - 1 {
         filing.record.keys.insert(format!("key {number}"), 1);
@@ -4400,9 +4403,19 @@ fn a_failed_sync_of_failures_behind_the_rename_keeps_the_key_out_of_the_stored_k
     assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
     assert!(plan.root.join("failures").join(id("a claim")).is_dir());
     {
-        let filing = session.filing.lock().unwrap();
+        let mut filing = session.filing.lock().unwrap();
         assert_eq!(filing.record.keys.get("a claim"), None);
         assert!(filing.storing.is_empty(), "{:?}", filing.storing);
+        let full: Vec<String> = (1..KEYS).map(|key| format!("key {key}")).collect();
+        let counts = full.iter().map(|key| (key.clone(), 1));
+        filing.record.keys.extend(counts);
+        let over = admitted_read(&mut filing, &session.base(), true, "a new key", &mut None);
+        assert!(
+            matches!(&over, Ok(Admitted::Reserved(key)) if key == OTHER),
+            "the unsynced directory's key fills the table's last slot: {over:?}"
+        );
+        filing.record.keys.retain(|key, _| !full.contains(key));
+        filing.storing.clear();
     }
     let other = [
         ("first-failure.claim", "b claim\n"),
@@ -5721,6 +5734,26 @@ fn a_finding_moved_away_is_stored_again_with_its_count_kept_and_no_second_line()
     repaired(session.root, &mut keys).unwrap();
     assert_eq!(findings(&plan.root).len(), 1);
     assert_eq!(keys["a claim"], 3);
+}
+
+#[test]
+fn a_repair_refuses_directories_and_counts_past_the_key_bound_ahead_of_its_first_line() {
+    session!(case, plan, worker, session);
+    let counted = (0..KEYS - 1).map(|key| (format!("key {key}"), 1));
+    let mut keys: BTreeMap<String, u64> = counted.collect();
+    for stored in ["key 0", "a claim", "b claim"] {
+        recorded_at(&plan.root, stored);
+    }
+    let held = repaired(session.root, &mut keys);
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("257 keys")),
+        "{held:?}"
+    );
+    assert!(!plan.root.join("findings.jsonl").exists());
+    assert_eq!(keys.len(), KEYS - 1);
+    std::fs::remove_dir_all(plan.root.join("failures").join(id("b claim"))).unwrap();
+    repaired(session.root, &mut keys).unwrap();
+    assert_eq!((findings(&plan.root).len(), keys.len()), (2, KEYS));
 }
 
 #[test]

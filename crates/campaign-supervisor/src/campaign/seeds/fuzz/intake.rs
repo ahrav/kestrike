@@ -583,6 +583,13 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         let read = Stored::read(&failures, &name)?.ok_or_else(|| unrecorded(&name))?;
         stored.push((name.into_owned(), read));
     }
+    let union = bounded(keys.keys().chain(stored.iter().map(|(_, read)| &read.key)));
+    if union > KEYS {
+        return Err(Error::Held(format!(
+            "fuzz.json and failures/ hold {union} keys, past the {KEYS} of a root; keep the \
+             root as the record and start a new root with its corpus"
+        )));
+    }
     for (name, read) in stored {
         if !read.standing(directory(&failures, OsStr::new(&name))?.as_ref())? {
             return Err(Error::Held(format!(
@@ -614,6 +621,13 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
 }
 
 const RERUNS: [&str; 4] = ["reproduced", "unreproduced", "diverged", "not run"];
+
+/// The number of distinct keys among `keys` that count against [`KEYS`]:
+/// every key but [`OTHER`].
+fn bounded<'a>(keys: impl Iterator<Item = &'a String>) -> usize {
+    let counted: std::collections::BTreeSet<_> = keys.filter(|key| *key != OTHER).collect();
+    counted.len()
+}
 
 fn unrecorded(name: &str) -> Error {
     Error::Held(format!("failures/{name}/record.json is no record"))
@@ -1105,9 +1119,10 @@ fn published(
     key: &str,
     record: &Value,
     relisted: bool,
-) -> (bool, Result<Option<String>, Error>) {
+) -> (Renamed, Result<Option<String>, Error>) {
     let id = id(key);
-    let renamed = || {
+    let mut reached = Renamed::Unmoved;
+    let mut renamed = || {
         let stage = format!("{id}.tmp");
         let failures = entered(base, OsStr::new("failures"))?;
         if !failures.holds(OsStr::new(&stage), staged).map_err(held)? {
@@ -1116,16 +1131,19 @@ fn published(
             )));
         }
         failures.moved(&entry(&stage), &entry(&id)).map_err(held)?;
+        reached = Renamed::Moved;
         if !failures.holds(OsStr::new(&id), staged).map_err(held)? {
             return Err(Error::Held(format!(
                 "failures/{id} gives another entry than the directory intake staged"
             )));
         }
         failures.sync().map_err(held)?;
-        standing_under(base, "failures", &id, staged)
+        standing_under(base, "failures", &id, staged)?;
+        reached = Renamed::Synced;
+        Ok(())
     };
     if let Err(error) = renamed() {
-        return (false, Err(error));
+        return (reached, Err(error));
     }
     let line = line(&id, record);
     let appended = || {
@@ -1137,7 +1155,17 @@ fn published(
         list.append(line.as_bytes()).map_err(held)?;
         Ok(Some(line))
     };
-    (true, appended())
+    (Renamed::Synced, appended())
+}
+
+/// How far a publication's rename went: `Moved` once the staged
+/// directory has the name `failures/ID`, and `Synced` once `failures/` is
+/// synced and that name gives the staged directory beneath the base.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Renamed {
+    Unmoved,
+    Moved,
+    Synced,
 }
 
 struct First<'a> {
@@ -1295,9 +1323,10 @@ impl Filing {
             None if !rooted || self.record.keys.contains_key(key) => (key, None),
             None => {
                 let keys = &self.record.keys;
-                let counted = keys.keys().filter(|keyed| *keyed != OTHER).count();
+                let counted = bounded(keys.keys().chain(&self.charged));
                 let staging = self.storing.iter().filter(|(at, staged)| {
-                    at == base.path && staged != OTHER && !keys.contains_key(staged)
+                    let held = keys.contains_key(staged) || self.charged.contains(staged);
+                    at == base.path && staged != OTHER && !held
                 });
                 if counted < KEYS && counted.saturating_add(staging.count()) >= KEYS {
                     return Ok(Admitted::Staged);
@@ -1427,7 +1456,8 @@ impl Session<'_> {
             // publication success and failure, so the next admission sees
             // the release.
             let relisted = rooted && filing.record.keys.contains_key(&key);
-            let (synced, published) = published(base.dir, &staged, &key, &record, relisted);
+            let (renamed, published) = published(base.dir, &staged, &key, &record, relisted);
+            let synced = renamed == Renamed::Synced;
             if let Some(reserved) = reserved.as_mut() {
                 reserved.release(&mut filing);
             }
@@ -1445,6 +1475,8 @@ impl Session<'_> {
                     // an error.
                     if synced && rooted {
                         filing.record.keys.entry(key).or_insert(1);
+                    } else if renamed == Renamed::Moved && rooted {
+                        filing.charged.insert(key);
                     }
                     return Err(error);
                 }

@@ -198,6 +198,7 @@ struct Filing {
     /// `refused` records each (base, key) pair for which intake found a
     /// different entry at `failures/ID` than the directory it staged.
     refused: BTreeSet<(PathBuf, String)>,
+    charged: BTreeSet<String>,
 }
 
 /// A started run's number and its archive's build digest.
@@ -1262,6 +1263,7 @@ fn opened<'a>(
             record,
             storing: BTreeSet::new(),
             refused: BTreeSet::new(),
+            charged: BTreeSet::new(),
         }),
         stored: Condvar::new(),
         discarding: Mutex::new(intake::Discards::default()),
