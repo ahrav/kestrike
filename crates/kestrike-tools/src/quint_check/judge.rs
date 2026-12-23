@@ -138,7 +138,7 @@ patterns! {
     HEADER = r"\AState (\d+): ";
     LAST = r"(?ms)^(?:/\\ )?(?:q1case_)?session_last = (.*?)(?:\n/\\ |\n\n|\z)";
     BACK = r"\ABack to state (\d+)(?:\.|: (<.+>))?\z";
-    EDGE = &format!(r"\A\s*{EDGE_OPENS}");
+    EDGE = &format!(r"\A(?:\s|\p{{Cc}}|\p{{Cf}})*{EDGE_OPENS}");
     PEER = r#"peer \|-> "(\w+)""#;
     FRAME = r"frame\s*\|->\s*\[\s*Some\s*\|->\s*";
     ERROR = "(?i)error";
@@ -299,7 +299,10 @@ fn blocks<'l>(
             if wanted != Some(number(&header[1])?) {
                 refuse! { Mismatch, name, "the trace's stuttering marker is numbered {}, not one past the state before it", &header[1] }
             }
-            if !bare(below).is_empty() {
+            let progress = |line: &Line<'l>| line.text.starts_with("Progress(");
+            let reports = |line: &&Line<'l>| progress(line) || !TRAILER.is_match(line.text);
+            let mut under = lines[line + 1..].iter().take_while(reports);
+            if under.any(|line| !progress(line) && !bare(line.text).is_empty()) {
                 refuse! { Mismatch, name, "the trace's stuttering marker of state {} holds text below it", numbered(&header[1]) }
             }
             ending = Ending::Stuttering;

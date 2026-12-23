@@ -3521,3 +3521,70 @@ fn a_back_edge_and_a_state_header_hold_one_label() {
         assert_eq!(traced(&temporal, &alone), empty(2), "{label}");
     }
 }
+
+#[test]
+fn a_format_or_control_character_ahead_of_a_back_edge_leaves_it_a_damaged_back_edge() {
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let alone = "\u{200b}Back to state 99";
+    for invariant in [false, true] {
+        let states = format!("{FIRST}State 2: <step>\n{alone}\n{COUNTS}");
+        assert_eq!(
+            traced(&stray(invariant), &states),
+            Err(Refused::Mismatch(format!(
+                "stray: the violation's trace holds the back edge {}, not one of the form 'Back \
+                 to state <state>'",
+                shown(alone)
+            ))),
+            "{invariant}"
+        );
+    }
+    for ahead in [
+        '\u{ad}', '\u{200b}', '\u{2060}', '\u{feff}', '\u{0}', '\u{7f}',
+    ] {
+        for edge in [
+            format!("{ahead}Back to state 1: <step>"),
+            format!(" {ahead} Back to state 1"),
+            format!("{ahead}Back to state x"),
+        ] {
+            for invariant in [false, true] {
+                let states = format!("{FIRST}{second}{edge}\n{COUNTS}");
+                assert_eq!(
+                    traced(&stray(invariant), &states),
+                    Err(Refused::Mismatch(format!(
+                        "stray: the violation's trace holds the back edge {}, not one of the form \
+                         'Back to state <state>'",
+                        shown(&edge)
+                    ))),
+                    "{edge:?} {invariant}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_progress_line_hides_no_text_below_the_stuttering_marker() {
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let marker = "State 3: Stuttering\n";
+    let progress = "Progress(15) at 2026-12-23 01:40:20: 1,034,308 states generated (985,400 \
+                    s/min), 227,391 distinct states found (211,566 ds/min), 75,129 states left on \
+                    queue.\n";
+    let temporal = stray(false);
+    let hidden = Err(Refused::Mismatch(
+        "stray: the trace's stuttering marker of state 3 holds text below it".into(),
+    ));
+    for below in ["/\\ x = 2\n", "note\n", "\n/\\ x = 2\n"] {
+        for reports in [
+            progress.to_owned(),
+            progress.repeat(2),
+            "Progress(3) at 2026-01-01 00:00:00\n".to_owned(),
+        ] {
+            let states = format!("{FIRST}{second}{marker}{reports}{below}{COUNTS}");
+            assert_eq!(traced(&temporal, &states), hidden, "{states}");
+        }
+    }
+    for reports in [progress.to_owned(), format!("\n{progress}\n{progress}\n")] {
+        let states = format!("{FIRST}{second}{marker}{reports}{COUNTS}");
+        assert_eq!(traced(&temporal, &states), length(2), "{states}");
+    }
+}
