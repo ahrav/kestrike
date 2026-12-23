@@ -133,8 +133,14 @@ Exit 0 means refused with the expected text, and only then does the fence stand.
 On any other exit, stop that step and ask the workstream's lead: exit 1 means the
 probe was not refused, and exit 2 that the tool could not read the row or write the
 receipt, that a command did not start or ran past 120 seconds, or that the identity
-command failed. Either leaves the fence with no receipt and one line of cause on
-standard error. A receipt records
+command failed. Either writes one line of cause on standard error. Exit 1 leaves the
+fence with no receipt, and so does an exit 2 behind the tool's removal of the earlier
+receipt. An exit 2 ahead of the removal starts no command and leaves an earlier receipt
+as it stands: the tool could not read its words, the ledger or the row, the ledger holds
+no such fence, or the receipt could not be removed. Behind an exit 2 whose line reads
+`cannot write`, list `chaos/receipts/fences/`: a failed write can leave its new file,
+`.<fence-id>.json.new`, there or, where it failed behind the rename, the receipt.
+A receipt records
 no digest of the probe's sources: `scripts/tool.sh` builds the whole tools crate,
 `crates/kestrike-tools/`, with the workspace's `Cargo.toml`, `Cargo.lock` and `.cargo/`,
 and runs the probe from that build, so a change to any of those files or to a fence row is

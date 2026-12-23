@@ -14,10 +14,12 @@
 //!
 //! The tool writes a receipt only for a refused probe, one that exited with another status than 0
 //! and whose output, cut as above, holds the row's `probe.expect`: the receipt's own text is what
-//! the contract's validator reads a refusal from. Every other ending leaves the fence with no
-//! receipt, so a receipt the tool wrote records its row's two strings as the tool started them and
-//! a refusal. The tool compares no receipt with a row: whether a stored receipt is stale is the
-//! validator's judgment.
+//! the contract's validator reads a refusal from. Every other ending behind the removal leaves
+//! the fence with no receipt, a failed write apart, so a receipt the tool wrote records its row's
+//! two strings as the tool started them and a refusal. An ending ahead of the removal starts no
+//! command and leaves an earlier receipt as it stands: words, an id, a ledger or a row the tool
+//! cannot read, a fence the ledger does not hold, and a receipt the tool cannot remove. The tool
+//! compares no receipt with a row: whether a stored receipt is stale is the validator's judgment.
 //!
 //! A receipt holds the fence's id, the two strings, the identity's output with the white space at
 //! its ends stripped, the probe's output and exit status, the time of the write and `refused`,
@@ -29,7 +31,10 @@
 //! ledger's ids, a ledger or a row it cannot read, a receipt it cannot remove or write, a command
 //! that does not start or runs past 120 seconds, and an identity command that fails or prints
 //! nothing, which ends the tool ahead of the probe. Each of those exits writes one line on
-//! standard error.
+//! standard error. A write that fails can leave its new file, `.<fence-id>.json.new`, in the
+//! receipts' directory; where it fails behind the rename, at the directory's sync, the receipt
+//! stands whole behind exit 2. An ending whose own line cannot be written exits 120, behind a
+//! receipt where the tool wrote one.
 
 pub const NAME: &str = "probe-fence";
 
