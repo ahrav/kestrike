@@ -514,7 +514,11 @@ impl Arguments {
         let named: Vec<String> = (self.others.iter())
             .map(|o| o.display().to_string())
             .collect();
-        named.join(", ")
+        let relative = match self.others.iter().any(|other| other.is_relative()) {
+            true => ", each relative one read from the working directory this command ran in",
+            false => "",
+        };
+        format!("{}{relative}", named.join(", "))
     }
 
     fn selector(&self) -> &'static str {
@@ -940,14 +944,19 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
             ),
             match release {
                 true => format!(
-                    "restore /boot/config-{running} to the configuration the binding was made \
-                     under, {again}; where it cannot be restored, escalate with this output to \
-                     the owner of the host's bindings, and leave the record {record} in place"
+                    "first release each other binding of this host whose release passes under \
+                     the present /boot/config-{running}; then restore that file to the \
+                     configuration the binding was made under and run this release again with \
+                     the same --state-dir and --other-state-dir arguments, with every other \
+                     bind, release and client start kept off the directory until it takes its \
+                     lock; where such a binding cannot be released or the file cannot be \
+                     restored, escalate with this output to the owner of the host's bindings, \
+                     and leave the record {record} in place"
                 ),
                 false => format!(
                     "give --wc-manifest the manifest the approving deployment wrote for this \
-                     configuration, or, {RELEASED}, boot the kernel {running} built with the \
-                     approved configuration"
+                     configuration, or, {RELEASED}, boot the kernel {running} with a \
+                     /boot/config-{running} whose SHA-256 is {approved}"
                 ),
             },
         ),
@@ -1020,7 +1029,8 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
              the approving deployment's files, whose SHA-256 and srcversion match their lines, \
              each in place of a loaded one of another srcversion, unload every other of vfio, \
              vfio_pci_core and vfio_pci, and run this release again with the same --state-dir \
-             and --other-state-dir arguments; where such a binding cannot be released, as where \
+             and --other-state-dir arguments, with every other bind, release and client start \
+             kept off the directory until it takes its lock; where such a binding cannot be released, as where \
              its dataplane runs, or the modules cannot be returned to the ones that manifest \
              approves, escalate with this output to the owner of the host's bindings; in each \
              case leave the record {} in place",
@@ -2128,7 +2138,7 @@ mod tests {
                 &["SHA-256 of /boot/config-6.1.0-wc is ab12", "is cd34"],
                 &[
                     "the manifest the approving deployment wrote for this configuration",
-                    "or, once every binding of this host is released, boot the kernel 6.1.0-wc built with the approved configuration",
+                    "or, once every binding of this host is released, boot the kernel 6.1.0-wc with a /boot/config-6.1.0-wc whose SHA-256 is cd34",
                 ],
             ),
             (
@@ -2136,8 +2146,10 @@ mod tests {
                 &release,
                 &["is ab12", "the record /run/kb/mappings holds is cd34"],
                 &[
-                    "restore /boot/config-6.1.0-wc to the configuration the binding was made under",
-                    "escalate with this output",
+                    "first release each other binding of this host whose release passes under the present /boot/config-6.1.0-wc; then restore that file to the configuration the binding was made under",
+                    "run this release again with the same --state-dir and --other-state-dir arguments, with every other bind, release and client start kept off the directory until it takes its lock",
+                    "where such a binding cannot be released or the file cannot be restored, escalate with this output",
+                    "leave the record /run/kb/mappings in place",
                 ],
             ),
         ];
@@ -2301,7 +2313,7 @@ mod tests {
                 "where the record's wc.modules line names no vfio_pci, change no module and escalate with this output to the owner of the host's bindings",
                 "otherwise first release each other binding of this host whose release passes under the loaded modules, then load the modules that manifest approves",
                 "each in place of a loaded one of another srcversion",
-                "run this release again with the same --state-dir and --other-state-dir arguments",
+                "run this release again with the same --state-dir and --other-state-dir arguments, with every other bind, release and client start kept off the directory until it takes its lock",
                 "where such a binding cannot be released, as where its dataplane runs, or the modules cannot be returned to the ones that manifest approves, escalate",
                 "leave the record /run/kb/mappings in place",
             ],
@@ -2490,7 +2502,18 @@ mod tests {
                 "{state:?} {other:?}: {lines:#?}"
             );
         }
+        let named =
+            "b/state, each relative one read from the working directory this command ran in";
+        let beside = bind_request(&["--other-state-dir", "b/state"]);
+        let not_found = BindError::Identity(IdentityError::NotFound);
+        let lines = bind_lines(&not_found, &beside, None);
+        assert!(
+            lines[2].contains(&format!("as --other-state-dir: {named}")),
+            "{lines:#?}"
+        );
         let version = BindError::Mappings(MappingsError::Version);
+        let lines = bind_lines(&version, &beside, None);
+        assert!(lines[1].ends_with(&format!(": {named}")), "{lines:#?}");
         let lines = bind_lines(
             &version,
             &request(&["--release", "--state-dir", "state"]),
