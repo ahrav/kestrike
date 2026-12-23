@@ -117,15 +117,15 @@ fn relabelled(n: u8, version: u64) -> Label {
 }
 
 /// Hits, each an object with its label.
-type Hits = Vec<(u8, u64)>;
+pub(super) type Hits = Vec<(u8, u64)>;
 
 /// The answers of one pass of GETs over every object the history knows.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct Sweep {
+pub(super) struct Sweep {
     /// Each hit with its label.
-    hits: Hits,
-    inexact: Vec<u8>,
-    missed: Vec<u8>,
+    pub(super) hits: Hits,
+    pub(super) inexact: Vec<u8>,
+    pub(super) missed: Vec<u8>,
     unreadable: Vec<u8>,
     refused: Vec<u8>,
 }
@@ -164,15 +164,15 @@ fn sweep(world: &World, from: usize) -> Sweep {
 
 /// One tenure's load and the sweeps of GETs it answered.
 #[derive(Debug, Clone)]
-struct Tenured {
-    outcome: MetadataOutcome,
-    report: RecoveryReport,
-    ends: Vec<(u64, u64)>,
-    sweeps: Vec<Sweep>,
+pub(super) struct Tenured {
+    pub(super) outcome: MetadataOutcome,
+    pub(super) report: RecoveryReport,
+    pub(super) ends: Vec<(u64, u64)>,
+    pub(super) sweeps: Vec<Sweep>,
     acknowledged: Option<bool>,
 }
 
-fn loaded(serving: &mut Serving<'_>, outcome: MetadataOutcome) -> Tenured {
+pub(super) fn loaded(serving: &mut Serving<'_>, outcome: MetadataOutcome) -> Tenured {
     Tenured {
         outcome,
         report: serving.owner.recovery_report(),
@@ -182,14 +182,14 @@ fn loaded(serving: &mut Serving<'_>, outcome: MetadataOutcome) -> Tenured {
     }
 }
 
-fn read_sweep(world: &mut World, serving: &mut Serving<'_>, tenured: &mut Tenured) {
+pub(super) fn read_sweep(world: &mut World, serving: &mut Serving<'_>, tenured: &mut Tenured) {
     let from = world.events.len();
     serving.read_all(world);
     tenured.sweeps.push(sweep(world, from));
 }
 
 /// `host`'s same-host restart over the record and the shared reservation as they stand.
-fn restart_of(
+pub(super) fn restart_of(
     world: &World,
     host: Host,
 ) -> (Result<Restarted, restart::Refused>, Vec<&'static str>) {
@@ -565,7 +565,7 @@ fn successor(
     tenured
 }
 
-fn rule_of<T>(judged: Result<T, Verdict>) -> Result<T, String> {
+pub(super) fn rule_of<T>(judged: Result<T, Verdict>) -> Result<T, String> {
     judged.map_err(|verdict| match verdict.violated() {
         Some((_, rule)) => rule.to_string(),
         None => format!("{verdict:?}"),
@@ -717,7 +717,7 @@ fn run(row: Row) -> Shown {
     }
 }
 
-fn told(tenured: &Tenured) -> String {
+pub(super) fn told(tenured: &Tenured) -> String {
     let warm = tenured.report.warm;
     let sweeps: Vec<String> = (tenured.sweeps.iter())
         .map(|sweep| {
@@ -861,7 +861,7 @@ fn moved(name: &str, shown: &Shown) -> (Hits, Hits) {
 }
 
 /// The hits of objects under their first labels.
-fn firsts(objects: &[u8]) -> Hits {
+pub(super) fn firsts(objects: &[u8]) -> Hits {
     objects.iter().map(|&n| (n, u64::from(n))).collect()
 }
 
