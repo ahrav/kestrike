@@ -409,7 +409,10 @@ The commands read the key in their own subshell, into a name they unset there
 first, as a name reference and then as a variable, so no value, no attribute
 and no reference to another name that the shell holds under one of their
 names reaches the read: the key enters as data, and the decoder's key check
-reads it as written. Behind the key check the commands print `pk:` and the
+reads it as written. That holds for a key line with no NUL byte: bash drops a
+NUL byte from the line it reads, so a listed key that holds one cannot be read
+by these commands and is recorded as listed and escalated, as a key that spans
+lines is. Behind the key check the commands print `pk:` and the
 key they read, and a decoded record opens with the decoder's `key:` line.
 Compare both lines with the key entered: a reading whose `pk:` line or
 `key:` line names another key is a reading of that other key, and the record
@@ -659,7 +662,7 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   file's two change times behind it, and take no earlier reading of them: a
   change of `{config}` between a reading of the times and the read of the value
   passes the comparison. Where `{config}` changed since the start, or the
-  change cannot be read, stop.
+  change or the resolution of its path cannot be shown as that step asks, stop.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)).
@@ -677,17 +680,33 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   then release `{directory_lock}`, change nothing, and escalate to the contact
   that the runbook's Escalation row names, with the counts and the last
   document. The document reads the same for a file that the loop could not
-  read, and the journal's line for that tick names the cause: where it names a
-  failed read, or cannot be read, keep the file as it is and escalate the same
-  way. The line prints the path that the loop read, as
-  `directory file <path>: ...`. It is a line of this file only
-  where its path is `{directory_file}` and it stands in the journal of the
-  invocation that runs
-  (`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)"`).
-  Where the line names another path, or no such line can be read, change
-  nothing and escalate the same way, with the line. Only where such a line
-  names a check that this file failed, restore the previous content at a
-  version above both and stop.
+  read, and the journal's line for that tick names the cause. A line is the
+  line of this file and of that document only where four things are shown.
+  The unit: take `ActiveState` and `InvocationID` in one reply of
+  `systemctl show -p ActiveState -p InvocationID kestrike-reconciler`, ahead
+  of the journal's read and again ahead of the restore. Both replies read
+  `active` and one `InvocationID`; a reply that lacks either value is a reading
+  that failed, and a unit in another state, or under another ID, is classified
+  by [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+  ahead of any repair. The second reply shows the unit active at that read and
+  no later. The journal is read by the recorded ID,
+  `journalctl _SYSTEMD_INVOCATION_ID=<the recorded ID>`.
+  The path: the line prints the path that the loop read, as
+  `directory file <path>: ...`, and that path is `{directory_file}`.
+  The tick: where the document's `tick` reads N, a failed read or a failed
+  check of that tick prints its line ahead of the journal's status line
+  `tick=N` and behind its status line of the tick before, or behind the
+  journal's start for the run's first tick, and a refusal by succession
+  prints its line behind the status line `tick=N` and ahead of the next
+  tick's. A line at another place is another tick's.
+  The clock: the reading of `date`, the counts of `stat` and the document's
+  time are readings of one wall clock, and a step of that clock between them
+  is ruled out.
+  Where the line names a failed read, where no line can be read, or where one
+  of the four is not shown, change nothing and escalate the same way, with
+  the line where one was read. Only where a line that meets the four names a
+  check that this file failed, restore the previous content at a version
+  above both and stop.
 
 ## Production reach on this tree
 

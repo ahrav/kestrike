@@ -311,7 +311,7 @@
   `directory` of `{config}` first and the file's two change times behind it, and take no earlier reading of
   them: a change of `{config}` between a reading of the times and the read of the value passes the
   comparison. Where `{config}` changed since
-  the start, or the change cannot be read, stop.
+  the start, or the change or the resolution of its path cannot be shown as that step asks, stop.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
@@ -386,11 +386,13 @@
   `Unobserved` with source `Succession` or `Directory`, read the journal's line for that tick, which names
   the cause, since the document reads the same for a file that the loop could not read: where the line names
   a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`. The line
-  prints the path that the loop read, as `directory file <path>: ...`: where that path is not
-  `{directory_file}`, or the line does not stand in the journal of the invocation that runs, change nothing
-  and escalate to `{escalation_owner}` with the line. Follow the rule of
-  [editing the directory file](README.md#editing-the-directory-file) for a refused file only where a line of
-  that path and of that journal names a check that this file failed. The wait for a later document ends behind two ticks: then release
+  counts for that document only where the four things that
+  [editing the directory file](README.md#editing-the-directory-file) asks are shown: the unit reads `active`
+  under one `InvocationID` ahead of the journal's read and ahead of the restore, the line's path is
+  `{directory_file}`, the line stands at the place of the document's tick in the journal read by that ID,
+  and a step of the wall clock between the counts is ruled out. Where one of them is not shown, change
+  nothing and escalate to `{escalation_owner}`, with the line where one was read. Follow that rule for a
+  refused file only where a line that meets the four names a check that this file failed. The wait for a later document ends behind two ticks: then release
   `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the counts and the last
   document. Where a document
   later than the reading and both counts reads another `directory_version` than the file's `version`, the

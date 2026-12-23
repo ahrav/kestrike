@@ -551,7 +551,8 @@ For the shard of each role, the named host:
    [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
    makes. Read the value first and the file's two change times behind it, and take no earlier reading of
    them: a change of `{config}` between a reading of the times and the read of the value passes the
-   comparison, and a lower `debt_max_us` then ends the hold early. Behind a restart read it again. Where the value cannot be shown, stop the capacity proof and
+   comparison, and a lower `debt_max_us` then ends the hold early. The comparison counts only with the
+   resolution of the path of `{config}` shown unchanged, as that step asks. Behind a restart read it again. Where the value cannot be shown, stop the capacity proof and
    escalate to `{escalation_owner}`: the count of each replacement that this item states above takes the same
    value. The hold's
    deadline is
