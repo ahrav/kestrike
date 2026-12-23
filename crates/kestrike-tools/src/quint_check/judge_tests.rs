@@ -3251,3 +3251,101 @@ fn a_line_break_other_than_a_line_feed_inside_a_quoted_string_refuses_a_violatio
         }
     }
 }
+
+#[test]
+fn a_report_a_result_and_a_witness_line_are_found_by_their_openers_and_read_whole() {
+    let refused = |sentence: &str| Err(Refused::Mismatch(sentence.to_owned()));
+    let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let simulation = recorded_row("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let disagreed = "tenure-replay: core replay failed or reported no agreement";
+    let diverged = "connect-replay: the Connect replay diverged, failed or reported no agreement";
+    let unread = "simulation: the simulation reported no trace lengths or other witnesses";
+    let lines: [(&Value, &[&str], &str); 3] = [
+        (
+            core,
+            &[
+                "core replay: traces=22 actions=226 agreement=none",
+                "core replay: traces=22 actions=226 agreement=all and more",
+                "core replay: traces=22 actions=226",
+                "core replay:",
+            ],
+            disagreed,
+        ),
+        (
+            connect,
+            &[
+                "q1 connect replay: traces=60 actions=61 longest=1 per_action=init:61 agreement=none",
+                "q1 connect replay: traces=60 actions=61 longest=1 per_action=init:61 agreement=all and more",
+                "q1 connect replay: traces=60 actions=61 longest=1",
+                "q1 connect replay:",
+            ],
+            diverged,
+        ),
+        (
+            simulation,
+            &[
+                "Trace length statistics: max=41, min=none, average=41.00",
+                "Trace length statistics: max=41, min=41",
+                "Trace length statistics:",
+                "witnessHello was witnessed in unknown trace(s) out of 399 explored",
+                "witnessHello was witnessed in 400 trace(s) out of",
+                "witnessHello was witnessed in",
+            ],
+            unread,
+        ),
+    ];
+    for (row, damaged, sentence) in lines {
+        let log = text(get(row, "log"));
+        let whole = rejudged(row, log);
+        assert!(whole.is_ok(), "{whole:?}");
+        for second in damaged {
+            for ahead in ['\n', '\u{2028}'] {
+                let before = format!("{second}{ahead}{log}");
+                assert_eq!(rejudged(row, &before), refused(sentence), "{before}");
+                let behind = format!("{log}note{ahead}{second}\n");
+                assert_eq!(rejudged(row, &behind), refused(sentence), "{behind}");
+            }
+            let named = format!("{log}note: {second}\n");
+            assert_eq!(rejudged(row, &named), whole, "{named}");
+        }
+    }
+    for (row, sentence) in [(core, disagreed), (connect, diverged)] {
+        let log = text(get(row, "log"));
+        let whole = rejudged(row, log);
+        let results: Vec<_> = log
+            .lines()
+            .filter(|line| line.starts_with("test result:"))
+            .collect();
+        let [result] = results[..] else {
+            panic!("one result line: {results:?}")
+        };
+        for failed in [
+            "test result: ok. 1 passed; 1 failed;",
+            "test result: ok. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+            "test result: ok. 1 passed; 0 failed; 1 failed",
+            "test result: ok. 1 passed; and more",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s and more",
+        ] {
+            assert_eq!(
+                rejudged(row, &log.replace(result, failed)),
+                refused(sentence),
+                "{failed}"
+            );
+        }
+        for passed in [
+            "test result: ok. 1 passed;",
+            "test result: ok. 1 passed; 0 failed; 0 ignored",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+        ] {
+            assert_eq!(
+                rejudged(row, &log.replace(result, passed)),
+                whole,
+                "{passed}"
+            );
+        }
+    }
+}
