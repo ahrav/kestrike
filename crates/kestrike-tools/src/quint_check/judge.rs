@@ -137,7 +137,7 @@ patterns! {
     NAME = r"\w+";
     HEADER = r"\AState (\d+): ";
     LAST = r"(?ms)^(?:/\\ )?(?:q1case_)?session_last = (.*?)(?:\n/\\ |\n\n|\z)";
-    BACK = r"\ABack to state (\d+)(?:\.|: <.+>)?\z";
+    BACK = r"\ABack to state (\d+)(?:\.|: (<.+>))?\z";
     EDGE = &format!(r"\A\s*{EDGE_OPENS}");
     PEER = r#"peer \|-> "(\w+)""#;
     FRAME = r"frame\s*\|->\s*\[\s*Some\s*\|->\s*";
@@ -306,11 +306,11 @@ fn blocks<'l>(
             break;
         }
         let label = bare(rest);
-        let held = if label.starts_with('<') && !label.starts_with("<<") && label.ends_with('>') {
-            below
-        } else {
-            text
-        };
+        let labelled = label.starts_with('<') && !label.starts_with("<<") && label.ends_with('>');
+        if labelled && !one_label(label) {
+            refuse! { Mismatch, name, "the trace's state {} is headed {}, not by one action label", numbered(&header[1]), quoted(label) }
+        }
+        let held = if labelled { below } else { text };
         if bare(held).is_empty() {
             refuse! { Mismatch, name, "the trace's state {} holds no state under its header", &header[1] }
         }
@@ -328,12 +328,11 @@ fn blocks<'l>(
         states.insert(state.clone(), text);
         printed.insert(state.clone(), at);
         let closed = lines.get(end).filter(|_| next.is_none());
-        if let Some(back) = closed.and_then(|line| BACK.captures(line.text)) {
-            let to = first(back);
+        if let Some(to) = closed.and_then(|line| back(line.text)) {
             ending = Ending::Back { from: state, to };
         }
     }
-    let damaged = |line: &&Line<'l>| EDGE.is_match(line.text) && !BACK.is_match(line.text);
+    let damaged = |line: &&Line<'l>| EDGE.is_match(line.text) && back(line.text).is_none();
     if let Some(edge) = lines.iter().find(damaged) {
         let edge = quoted(edge.text);
         refuse! { Mismatch, name, "the violation's trace holds the back edge {edge}, not one of the form 'Back to state <state>'" }
@@ -348,6 +347,29 @@ fn blocks<'l>(
         ending,
         rising,
     })
+}
+
+fn one_label(text: &str) -> bool {
+    let mut strings = Strings::new(text);
+    let mut depth = 0_usize;
+    for (at, byte) in text.bytes().enumerate() {
+        let quoted = strings.hold(at);
+        match byte {
+            _ if quoted => {}
+            b'<' => depth += 1,
+            b'>' if depth <= 1 => return depth == 1 && at + 1 == text.len(),
+            b'>' => depth -= 1,
+            _ if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn back(line: &str) -> Option<&str> {
+    let edge = BACK.captures(line)?;
+    let labelled = edge.get(2).is_none_or(|label| one_label(label.as_str()));
+    labelled.then(|| edge.get(1).map_or("", |to| to.as_str()))
 }
 
 /// `text` spans the line up to its terminating break, and `at` is its starting byte offset in the log.
@@ -591,7 +613,7 @@ fn listed(names: &BTreeSet<&str>) -> String {
 /// the loop, and a repeated CONFIRM and its mismatch under the foreign pending handshake in the loop.
 /// `lasso` requires one `Back to state` line, directly below the last state's text.
 fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
-    let edges = lines.iter().filter(|line| BACK.is_match(line.text));
+    let edges = lines.iter().filter(|line| back(line.text).is_some());
     let one = edges.count() == 1;
     let states = &trace.states;
     let end = states.keys().next_back();
@@ -953,7 +975,7 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
         };
         facts.insert("lasso", lasso(&lines, &trace)?);
     } else if let Some(trace) = &trace {
-        let edges = lines.iter().filter(|line| BACK.is_match(line.text));
+        let edges = lines.iter().filter(|line| back(line.text).is_some());
         match (&trace.ending, edges.count()) {
             (_, 0) => {}
             (Ending::Back { to, .. }, 1) => {

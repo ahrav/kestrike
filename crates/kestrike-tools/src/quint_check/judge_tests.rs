@@ -3454,3 +3454,70 @@ fn a_lasso_s_event_is_the_session_s_own_variable_and_each_mark_is_a_whole_field(
     let wrapped = "pendingForeign |-> TRUE\n  ]\n";
     assert_eq!(lasso(&log.replace(foreign, wrapped)), looped);
 }
+
+#[test]
+fn a_back_edge_and_a_state_header_hold_one_label() {
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let lasso = |log: &str| rejudged(row, log).map(|facts| facts.get("lasso").cloned());
+    let looped = [2u64, 3].map(|state| Value::Integer(Integer::from(state)));
+    let looped = Ok(Some(Value::Array(looped.into())));
+    let glued = "Back to state 2: <retry>Back to state 99: <retry>";
+    for edge in [
+        "Back to state 2: <retry> <again>",
+        "Back to state 2: <retry>State 3: <deliverToOwner>",
+        "Back to state 2: <retry>>",
+        glued,
+    ] {
+        assert_eq!(
+            lasso(&log.replace(BACK_EDGE, &format!("{edge}\n"))),
+            Err(Refused::Mismatch(format!(
+                "broken-progress: the violation's trace holds the back edge {}, not one of the \
+                 form 'Back to state <state>'",
+                shown(edge)
+            ))),
+            "{edge}"
+        );
+    }
+    for edge in [
+        "Back to state 2: <retry(\"c2\",FALSE) line 1362, col 3 to line 1391, col 9 of module q1case>",
+        "Back to state 2: <stale(<<1, 2, 3>>) line 1, col 1 to line 1, col 2 of module M>",
+        "Back to state 2: <note(\"a>b\") line 1, col 1 to line 1, col 2 of module M>",
+    ] {
+        assert_eq!(
+            lasso(&log.replace(BACK_EDGE, &format!("{edge}\n"))),
+            looped,
+            "{edge}"
+        );
+    }
+    let temporal = stray(false);
+    let closed = format!("{FIRST}State 2: <step>\n/\\ x = 1\n{glued}\n{COUNTS}");
+    assert_eq!(
+        traced(&temporal, &closed),
+        Err(Refused::Mismatch(format!(
+            "stray: the violation's trace holds the back edge {}, not one of the form 'Back to \
+             state <state>'",
+            shown(glued)
+        )))
+    );
+    for label in ["<step>Back to state 1: <retry>", "<a>State 3: <b>", "<a>b>"] {
+        let states = format!("{FIRST}State 2: {label}\n/\\ x = 1\n\n{COUNTS}");
+        assert_eq!(
+            traced(&temporal, &states),
+            Err(Refused::Mismatch(format!(
+                "stray: the trace's state 2 is headed {}, not by one action label",
+                shown(label)
+            ))),
+            "{label}"
+        );
+    }
+    for label in [
+        "<stale(<<1, 2, 3>>) line 1, col 1 to line 1, col 2 of module M>",
+        "<note(\"a>b\") line 1, col 1 to line 1, col 2 of module M>",
+    ] {
+        let states = format!("{FIRST}State 2: {label}\n/\\ x = 1\n\n{COUNTS}");
+        assert_eq!(traced(&temporal, &states), length(2), "{label}");
+        let alone = format!("{FIRST}State 2: {label}\n\n{COUNTS}");
+        assert_eq!(traced(&temporal, &alone), empty(2), "{label}");
+    }
+}
