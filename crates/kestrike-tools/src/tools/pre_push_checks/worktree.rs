@@ -695,6 +695,7 @@ fn checks_in(
                 .as_ref()
                 .map_err(String::clone)
                 .and_then(|text| comparison::report(*check, text, code));
+            let listed = *check == Check::Contract && report.is_ok();
             match report {
                 Ok(report) => {
                     for pair in plan.comparisons(tip, *check) {
@@ -735,9 +736,8 @@ fn checks_in(
                 }
                 Err(error) => failures.push(format!("{command}: tip {}: {error}", short(tip))),
             }
-            // When a row adds a failure and `read` succeeds, the hook replays the tip's output on
-            // standard output, where a row that inherits the stream prints it.
             if failures.len() > held
+                && !listed
                 && let Ok(text) = read
             {
                 super::said(io::stdout().as_fd(), text).map_err(Ended::Stream)?;
@@ -1023,6 +1023,10 @@ fn base_results(
                     report.count()
                 ))
                 .map_err(Ended::Stream)?;
+                for item in tip.standing(&report) {
+                    say(&format!("pre-push: {label}: on the base as well: {item}"))
+                        .map_err(Ended::Stream)?;
+                }
                 tip.refusals(&report)
             }
             Err(error) => vec![error],

@@ -143,6 +143,24 @@ impl Report {
             _ => vec!["incomplete comparison: the tip and the base report different checks".into()],
         }
     }
+
+    /// `standing` returns shared findings or shared failed case names in [`Report::refusals`]
+    /// order.
+    pub(super) fn standing(&self, base: &Self) -> Vec<String> {
+        match (self, base) {
+            (Self::Findings(tip), Self::Findings(base)) => {
+                tip.intersection(base).map(Finding::to_string).collect()
+            }
+            (Self::Cases(tip), Self::Cases(base)) => tip
+                .iter()
+                .filter(|(name, outcome)| {
+                    **outcome == Outcome::Failed && base.get(*name) == Some(&Outcome::Failed)
+                })
+                .map(|(name, _)| name.clone())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// `text` reads the whole output an arm wrote to `file`.
@@ -552,5 +570,31 @@ mod tests {
             tip.refusals(&old),
             ["incomplete comparison: the tip and the base report different checks"]
         );
+        assert_eq!(
+            both.standing(&old),
+            ["chaos/ledger.json: old: rule: detail"]
+        );
+        assert_eq!(
+            old.standing(&both),
+            ["chaos/ledger.json: old: rule: detail"]
+        );
+        assert_eq!(
+            both.standing(&both),
+            [
+                "chaos/ledger.json: new: rule: detail",
+                "chaos/ledger.json: old: rule: detail"
+            ]
+        );
+        let none = Report::Findings(BTreeSet::new());
+        assert_eq!(both.standing(&none), [""; 0]);
+        let cases = |base: &[(&str, Outcome)]| tip.standing(&Report::Cases(outcomes(base)));
+        assert_eq!(
+            cases(&[("fails", Failed), ("passes", Failed), ("skipped", Failed)]),
+            ["fails"]
+        );
+        assert_eq!(cases(&[("fails", Passed)]), [""; 0]);
+        assert_eq!(cases(&[("fails", Ignored)]), [""; 0]);
+        assert_eq!(cases(&[("other", Failed)]), [""; 0]);
+        assert_eq!(tip.standing(&old), [""; 0]);
     }
 }
