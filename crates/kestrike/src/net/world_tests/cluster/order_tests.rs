@@ -846,3 +846,30 @@ fn the_depth_3_control_is_idle_as_drawn_and_caught_under_the_cluster_s_tickets()
     assert_eq!(replay.failure, Some(FOREIGN));
     assert_eq!(replay.report.turn_count, caught.report.turn_count);
 }
+
+/// From root 18 the depth-3 control ends with no effect under the drawn
+/// selection, and under a lottery that gives a class of CANCELs one
+/// ticket and every other class [`COMMON`]. Under the lottery of the
+/// cluster's tickets the same root's run forms the premise and is caught,
+/// and its tape replays to the same failure with no hook: the counts the
+/// cluster's table gives the other kinds decide this run.
+#[test]
+fn the_cluster_s_other_counts_catch_a_depth_3_run_the_cancel_s_ticket_alone_leaves_idle() {
+    fn cancel_alone(class: [u8; CLASS]) -> NonZeroU32 {
+        if class[0] == Domain::Workload as u8 && class[1] == super::CANCEL {
+            NonZeroU32::MIN
+        } else {
+            COMMON
+        }
+    }
+    let idle = Some(Failure::Unsuccessful(NO_EFFECT));
+    let (drawn, _) = witnessed(3, 18, None);
+    assert_eq!(drawn.failure, idle);
+    let (alone, _) = drawn_by_lottery(3, 18, cancel_alone);
+    assert_eq!(alone.failure, idle);
+    let (caught, tape) = drawn_by_lottery(3, 18, tickets);
+    assert_eq!(caught.failure, Some(FOREIGN));
+    let replay = replayed(3, 18, tape);
+    assert_eq!(replay.failure, Some(FOREIGN));
+    assert_eq!(replay.report.turn_count, caught.report.turn_count);
+}
