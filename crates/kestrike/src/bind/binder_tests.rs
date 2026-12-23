@@ -5091,18 +5091,23 @@ const REAP: std::time::Duration = std::time::Duration::from_secs(10);
 
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// `Ok(None)` means `poll` found `child` running and the clock check after it reached or passed `until`.
+/// `Ok(None)` means a poll that began behind a clock reading at or past `until` found `child` running. The reading
+/// precedes the poll, so the last poll finds an exit that is waitable when that poll runs, and a thread held
+/// between two steps of the loop costs `child` no look. Once the clock has passed `until`, no sleep precedes the
+/// last poll.
 fn wait_until(
     child: &mut std::process::Child,
     poll: &mut impl FnMut(&mut std::process::Child) -> io::Result<Option<std::process::ExitStatus>>,
     until: std::time::Instant,
 ) -> io::Result<Option<std::process::ExitStatus>> {
     loop {
-        match poll(child)? {
-            None if std::time::Instant::now() < until => {
-                std::thread::sleep(WAIT_POLL);
-            }
-            ended => return Ok(ended),
+        let spent = std::time::Instant::now() >= until;
+        let ended = poll(child)?;
+        if ended.is_some() || spent {
+            return Ok(ended);
+        }
+        if std::time::Instant::now() < until {
+            std::thread::sleep(WAIT_POLL);
         }
     }
 }
@@ -5832,8 +5837,9 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
                     "{arm}: the supervision still polled {since:?} after its first poll"
                 );
                 if polls.len() == 1 {
-                    // The first poll outlasts the deadline, so the kill follows this poll's return, and
-                    // `before_the_kill` precedes the start of the reap interval.
+                    // The first poll outlasts the deadline, so the first wait ends at this poll where the reading ahead
+                    // of it had reached the deadline, as under a zero deadline, and at the next poll otherwise. The
+                    // kill follows, and `before_the_kill` precedes the start of the reap interval.
                     // The extra `UNREAPED_CASE_REAP * 2` puts the kill behind a reap cutoff counted from the deadline.
                     std::thread::sleep(deadline + UNREAPED_CASE_REAP * 2);
                     before_the_kill = Some(std::time::Instant::now());
@@ -5847,11 +5853,6 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 one_test_child_polled(id, &base, deadline, poll, UNREAPED_CASE_REAP)
             }));
-            // Where every poll returns `Ok(None)`, the supervision gives up behind a clock read at or past its
-            // cutoff, which lies the reap bound behind its read after the kill, and the kill follows
-            // `before_the_kill`. This stamp follows the give-up, so a thread held at any point leaves it at least
-            // the reap bound behind `before_the_kill`.
-            let gave_up = std::time::Instant::now();
             let (Some(&(pid, _)), Some(before_the_kill)) = (polls.first(), before_the_kill) else {
                 panic!(
                     "{arm}: the supervision polled no child; it {}",
@@ -5870,15 +5871,24 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
             ] {
                 assert!(text.contains(&part), "{arm}: {text:?} names {part:?}");
             }
-            let waited = gave_up.duration_since(before_the_kill);
+            let polled_for = polls
+                .last()
+                .map(|&(_, at)| at.duration_since(before_the_kill));
+            // The supervision gives up only behind a poll that began behind its clock reading at or past its cutoff.
+            // The cutoff lies the reap bound behind its reading after the kill, and the kill follows
+            // `before_the_kill`, so a thread held at any point leaves the last poll's stamp at least the reap bound
+            // behind `before_the_kill`.
             assert!(
-                fails_from_second || waited >= UNREAPED_CASE_REAP,
-                "{arm}: the supervision had given up {waited:?} after the poll ahead of its kill; its reap bound is {UNREAPED_CASE_REAP:?}"
+                fails_from_second || polled_for.is_some_and(|polled| polled >= UNREAPED_CASE_REAP),
+                "{arm}: the supervision made its last poll {polled_for:?} after the poll ahead of its kill; required at least {UNREAPED_CASE_REAP:?}"
             );
-            // Each poll of the reap wait after its first follows a sleep of at least `WAIT_POLL` and a clock check
-            // under the cutoff, and the first wait ends at its first poll, so the count holds on any host.
-            let most =
-                2 + usize::try_from(UNREAPED_CASE_REAP.as_nanos() / WAIT_POLL.as_nanos()).unwrap();
+            // A poll of the reap wait behind a reading under the cutoff follows, after the first such poll, a sleep
+            // of at least `WAIT_POLL`, and one poll follows the reading that ends the wait. The first wait takes one
+            // poll under a zero deadline and at most two under any other, so the count holds on any host.
+            let first_wait = if deadline.is_zero() { 1 } else { 2 };
+            let most = first_wait
+                + 1
+                + usize::try_from(UNREAPED_CASE_REAP.as_nanos() / WAIT_POLL.as_nanos()).unwrap();
             assert!(
                 polls.len() <= most,
                 "{arm}: the supervision polled {} times; its reap bound allows at most {most}",
