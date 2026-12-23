@@ -1451,7 +1451,7 @@ fn rows_of(world: &super::super::World, cut: crate::oracle::CutId) -> Vec<u8> {
 /// What a shard's World holds, read from its events: the tenure of its last activation and the cut that activation
 /// named, the objects that cut's `Captured` rows name, the objects the seeded cut's rows name, and every object the
 /// history knows, each list in ascending order.
-struct Loaded {
+pub(super) struct Loaded {
     tenure: Tenure,
     cut: Option<crate::oracle::CutId>,
     rows: Vec<u8>,
@@ -1603,6 +1603,22 @@ fn a_takeover_from_a_published_cut_that_holds_no_key_of_a_group_passes_retention
     );
 }
 
+fn invalidate_every_object(fleet: &mut Fleet<'_>) {
+    let fill = fleet.config.shape.objects + 1;
+    fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
+}
+
+/// The taker loads a published checkpoint that contains no entry.
+pub(super) fn taken_over_from_no_entry() -> &'static (Report, Loaded) {
+    static RUN: std::sync::OnceLock<(Report, Loaded)> = std::sync::OnceLock::new();
+    refuse_armed_controls();
+    RUN.get_or_init(|| {
+        lost_after_a_capture_of_the_invalidated_set(invalidate_every_object, |world| {
+            Loaded::of(world)
+        })
+    })
+}
+
 /// F3 over a takeover from a published checkpoint of no entry. s0's boot tenure acknowledges an INVALIDATE of every
 /// object it holds, the eight seeded ones and its workload's FILL, and a capture pass that walked after them
 /// publishes; H0 is then lost and H3 takes s0 over from that checkpoint. The premise is read from the World's
@@ -1613,13 +1629,7 @@ fn a_takeover_from_a_published_cut_that_holds_no_key_of_a_group_passes_retention
 #[test]
 fn a_takeover_from_a_published_checkpoint_of_no_entry_passes_retention() {
     const H3: u64 = 1004;
-    let (report, loaded) = lost_after_a_capture_of_the_invalidated_set(
-        |fleet| {
-            let fill = fleet.config.shape.objects + 1;
-            fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
-        },
-        |world| Loaded::of(world),
-    );
+    let (report, loaded) = taken_over_from_no_entry();
     let shard = &report.shards[0];
     let last = shard.recoveries.last().expect("a takeover");
     assert_eq!(last.tenure, loaded.tenure, "the last activation is H3's");
@@ -1667,11 +1677,10 @@ fn control_a_takeover_from_a_published_cut_the_history_does_not_record_fails_ret
         let other = |n: &u8| *n != BOOT_INVALIDATE;
         fleet.also_invalidated = boot_group(fleet).into_iter().filter(other).collect();
     };
-    let every_object: fn(&mut Fleet<'_>) = |fleet| {
-        let fill = fleet.config.shape.objects + 1;
-        fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
-    };
-    for (case, prepare) in [("a group", a_group), ("every object", every_object)] {
+    for (case, prepare) in [
+        ("a group", a_group),
+        ("every object", invalidate_every_object),
+    ] {
         let (report, records) = lost_after_a_capture_of_the_invalidated_set(prepare, |world| {
             let activated = Loaded::of(world).cut.filter(|cut| *cut != CUT);
             let before = world.events.len();
