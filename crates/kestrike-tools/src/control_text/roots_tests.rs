@@ -1000,7 +1000,8 @@ fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
     fs::write(&inside, "body").unwrap();
     // SAFETY: `fcntl` with `F_GETFD` takes a descriptor's number and touches no memory of the
     // caller.
-    let free = |slot: &libc::c_int| unsafe { libc::fcntl(*slot, libc::F_GETFD, 0) } < 0;
+    let free =
+        |slot: &libc::c_int| unsafe { libc::fcntl(*slot, libc::F_GETFD, 0 as libc::c_ulong) } < 0;
     let fourth = (0..libc::c_int::MAX).filter(free).nth(3).unwrap();
     let replaced = soft_descriptor_limit(libc::rlim_t::try_from(fourth + 1).unwrap());
     let opened: Vec<_> = (0..5).map(|_| File::open(&inside)).collect();

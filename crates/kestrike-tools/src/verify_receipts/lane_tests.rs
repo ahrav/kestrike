@@ -723,21 +723,22 @@ fn two_declarations_their_inner_cfgs_divide_are_one_scope_for_each_architecture(
 
 #[test]
 fn a_last_scope_is_counted_and_spliced_by_the_build_that_compiles_it_alone() {
+    let total =
+        "the walk's module files, inline modules and splices hold more than 8388608 bytes in all";
     for arch in Arch::LANE {
         let scratch = Scratch::new("lane-left-out-sum");
         let source = scratch.0.join("src");
         std::fs::create_dir(&source).unwrap();
-        let padding = "/".repeat(5 << 20);
+        let padding = "/".repeat(3 << 20);
         let text = format!(
-            "mod cpu {{\n    #![cfg(target_arch = \"{}\")]\n    include!(\"wide.rs\");\n{padding}\n}}\nmod cpu {{\n    #[test]\n    fn t() {{}}\n}}\n",
+            "mod cpu {{\n    #![cfg(target_arch = \"{}\")]\n    include!(\"wide.rs\");\n{padding}\n}}\nmod cpu {{\n    #[test]\n    fn t() {{}}\n{padding}\n}}\n",
             other(arch).name()
         );
-        let wide = "/".repeat(4 << 20);
         written(
             &scratch,
             &[
                 ("src/lib.rs", text.as_bytes()),
-                ("src/wide.rs", wide.as_bytes()),
+                ("src/wide.rs", padding.as_bytes()),
             ],
         );
         let (_, read) = placed_root(&scratch.0, false).unwrap().unwrap();
@@ -749,7 +750,7 @@ fn a_last_scope_is_counted_and_spliced_by_the_build_that_compiles_it_alone() {
         let fault = root.lane_witness("cpu", other(arch)).unwrap_err();
         assert!(!unweighed(&fault) && !no_scope(&fault), "{fault}");
         let reason = fault.reason().to_str().unwrap();
-        assert!(reason.contains("more than 8388608 bytes"), "{reason}");
+        assert!(reason.starts_with(total), "{reason}");
     }
 }
 
