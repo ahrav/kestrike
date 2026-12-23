@@ -39,6 +39,11 @@ fn in_proc(mounts: &[PathBuf], path: &Path) -> bool {
 /// entry of a proc file system of `host`'s mount table: such an entry, as
 /// `/proc/self/cwd`, names another directory to each process that reads
 /// it. Returns the admitted directory's canonical path.
+///
+/// # Errors
+///
+/// The line that names the entry the rule refused. For an entry outside a
+/// proc file system it ends with what [`read_now`] finds under that name.
 pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, String> {
     let mounts = host.proc_mounts();
     let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
@@ -49,8 +54,35 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             );
         }
-        format!("{entry:?} is to stand, owned and writable by root and this user alone")
+        format!(
+            "{entry:?} is to stand, owned and writable by root and this user alone; it reads now as {}",
+            read_now(&entry)
+        )
     })
+}
+
+/// What stands under `entry`, a name the rule refused, at this call: its
+/// kind, its owner's user ID and its permission bits, `absent` where the
+/// name holds no entry, or the error of the read. The read follows no
+/// link, as the rule's own, and comes behind the rule's: an entry that
+/// changed between the two reads as it stands now. The words state what
+/// an operator finds under the name and judge nothing, so the rule keeps
+/// its one reading in [`Trusted`].
+fn read_now(entry: &Path) -> String {
+    let found = match std::fs::symlink_metadata(entry) {
+        Ok(found) => found,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return "absent".to_owned(),
+        Err(error) => return format!("unread: {error}"),
+    };
+    let kind = if found.is_dir() {
+        "a directory"
+    } else if found.is_symlink() {
+        "a symbolic link"
+    } else {
+        "no directory"
+    };
+    let (user, mode) = (found.uid(), found.mode() & 0o7777);
+    format!("{kind} of user {user} with mode {mode:04o}")
 }
 
 /// Refuses `entry`, the canonical path of an admitted directory joined

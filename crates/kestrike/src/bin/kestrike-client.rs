@@ -48,7 +48,11 @@
 //! as the kernel's overflow user ID (`/proc/sys/kernel/overflowuid`), the
 //! ID every user unmapped in the process's user namespace shows, counts as
 //! another user for a directory, a record and the mappings file alike,
-//! and a step that cannot read that ID is refused. A start holds the lock of
+//! and a step that cannot read that ID is refused. The line of a refused
+//! directory names the entry the rule refused, the directory or one above
+//! it, and ends with what the step then reads under that name: `absent`,
+//! or its kind, its owner's user ID and its mode, as
+//! `a directory of user 65534 with mode 0755`. A start holds the lock of
 //! `<bind dir>` and the lock of `<dir>`, so a second start that names
 //! either leaves the records of a unit that is up as they are. A start that
 //! finds the lock of `<dir>` in another holder's hands waits for it up to

@@ -406,7 +406,9 @@ fn lowered(count: &str) -> Option<String> {
 /// its reason, and the record that lost its last line feed alone is no
 /// record. A host that shows no readable count answers every record
 /// with `check:count`, and a state directory that is absent or that
-/// another user can write answers `check:state`.
+/// another user can write answers `check:state`, with a line on the error
+/// stream that ends with what stands under the refused name: `absent`, or
+/// the directory's owner and mode.
 #[test]
 fn check_prints_one_result_line_and_exits_zero() {
     let root = scratch("check");
@@ -415,17 +417,27 @@ fn check_prints_one_result_line_and_exits_zero() {
     fs::create_dir(&dir).unwrap();
     mode(&dir, 0o700);
     let end = dir.join("end");
-    let check_of = |state: &Path| {
+    let told_of = |state: &Path| {
         let output = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert_eq!(output.status.code(), Some(0), "{stderr}");
-        String::from_utf8(output.stdout).unwrap()
+        (String::from_utf8(output.stdout).unwrap(), stderr)
     };
+    let check_of = |state: &Path| told_of(state).0;
     let check = || check_of(&dir);
     let state = result(false, "\"check:state\"");
-    assert_eq!(check_of(&root.join("absent")), state);
+    // The line of a refused directory opens with the option and ends with what stands under the refused name.
+    let refused = |directory: &Path, found: &str| {
+        let (line, told) = told_of(directory);
+        assert_eq!(line, state, "{found}");
+        let ends = format!(" alone; it reads now as {found}\n");
+        let whole = told.starts_with("kestrike-client: --state: ") && told.ends_with(&ends);
+        assert!(whole && told.lines().count() == 1, "{found}: {told}");
+    };
+    refused(&root.join("absent"), "absent");
     mode(&dir, 0o707);
-    assert_eq!(check(), state, "a directory another user can write");
+    let wide = format!("a directory of user {} with mode 0707", user());
+    refused(&dir, &wide);
     mode(&dir, 0o700);
     let Some(host) = host_count() else {
         assert_eq!(check(), result(false, "\"check:count\""));
