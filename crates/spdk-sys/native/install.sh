@@ -199,7 +199,7 @@ measure() (
   # If native-archive-rows.txt is a symlink, the rename replaces the symlink and preserves the target's contents.
   staged=$dir/native-archive-rows.txt.staged
   { rm -f -- "$staged" && (set -o noclobber && printf '%s\n' "$rows" > "$staged") \
-    && mv -T -- "$staged" "$dir/native-archive-rows.txt"; } \
+    && mv -fT -- "$staged" "$dir/native-archive-rows.txt"; } \
     || { rm -f -- "$staged"; die "writing $dir/native-archive-rows.txt failed"; }
   printf '%s\n' "Patches: $patchset" "Build inputs: $inputs" "Compilers: $compilers" "Configure: $configure" "$rows"
 )
