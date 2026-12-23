@@ -1080,14 +1080,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(reason) => Verdict::Alarm(reason),
                 None => self.failed(ReconcileError::Conflict),
             };
-            self.count(step, verdict, None, None);
-            lines.push(Outcome {
-                step,
-                verdict,
-                reply: None,
-                reclaim: None,
-                replaced: None,
-            });
+            let overdue = reason == Some(Reason::Binding) && self.unfenced(&tick, step);
+            let overdue = overdue.then_some(Verdict::Alarm(Reason::Fence));
+            for verdict in core::iter::once(verdict).chain(overdue) {
+                self.count(step, verdict, None, None);
+                lines.push(Outcome {
+                    step,
+                    verdict,
+                    reply: None,
+                    reclaim: None,
+                    replaced: None,
+                });
+            }
         }
         Ok(outcomes.into_iter().flatten().chain(lines).collect())
     }

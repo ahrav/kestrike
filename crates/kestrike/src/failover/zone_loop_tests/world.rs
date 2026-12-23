@@ -478,6 +478,16 @@ impl World {
         self.detach_reply(volume, instance)
     }
 
+    pub(crate) fn detached_fenced(
+        &mut self,
+        volume: VolumeId,
+        instance: InstanceId,
+    ) -> DetachReply {
+        self.record(Event::Detach(volume, instance));
+        self.check_deposed(volume, instance);
+        self.detach_reply(volume, instance)
+    }
+
     /// A `Displaced` witness marks a detach at a loss flip's fence, and a `Deposed` one a detach at a takeover's.
     pub(crate) fn check_detach(&mut self, witness: Witness<'_>) {
         match witness {
@@ -531,9 +541,9 @@ impl World {
     }
 
     /// With a store configured, `check_deposed` records a break if the stored state violates the takeover fence
-    /// invariant: some shard record names `volume` as active, names a standby, and names an owner whose latest event
-    /// on `volume`'s record is an `Ended` entry for `instance`. The record must hold a pin for that owner and the
-    /// entry's sequence number (END-RECORDED-FIRST).
+    /// invariant: some shard record names `volume` as active and names a standby, and a host other than that standby
+    /// has an `Ended` entry for `instance` as its latest entry on `volume`'s record. The record must hold a pin for
+    /// that host and the entry's sequence number (END-RECORDED-FIRST).
     pub(crate) fn check_deposed(&mut self, volume: VolumeId, instance: InstanceId) {
         use crate::failover::records::ShardRecord;
         let Some(store) = &self.store else {
@@ -551,12 +561,16 @@ impl World {
             let (Some(named), Some(record)) = (named, &record) else {
                 return false;
             };
-            let latest = record.latest_entry(named.owner);
-            let ended = latest.is_some_and(|(seq, entry)| {
-                entry.kind == EventKind::Ended
-                    && entry.instance == Some(instance)
-                    && record.pinned(named.owner, seq).is_some()
-            });
+            let ended = |host: Host| {
+                let latest = record.latest_entry(host);
+                latest.is_some_and(|(seq, entry)| {
+                    entry.kind == EventKind::Ended
+                        && entry.instance == Some(instance)
+                        && record.pinned(host, seq).is_some()
+                })
+            };
+            let mut hosts = record.events.iter().map(|event| event.host);
+            let ended = hosts.any(|host| Some(host) != named.standby && ended(host));
             named.active == volume && named.standby.is_some() && ended
         });
         drop(held);

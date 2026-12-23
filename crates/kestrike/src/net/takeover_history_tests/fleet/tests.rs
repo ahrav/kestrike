@@ -6367,12 +6367,12 @@ fn a_write_the_store_forces_over_another_client_s_end_lists_nothing() {
 const UNLISTED_HORIZON: u64 = 900;
 
 /// Control: with s2's serving duties built with no control plane (`Plant::Unlisted`), the owner's polls stay
-/// unobserved, its reclaim drops no pair, and the loop never detaches or releases H1. Every shard settles while the
+/// unobserved. The takeover fence detaches H1 while preserving its recorded pair. Every shard settles while the
 /// reclaim of H1 stays due, so the run does not end: past the settle bound it stalls at the host scenario's settle
 /// under a horizon of [`UNLISTED_HORIZON`] rounds, inside which the unplanted run ends. The control reads the stalled
 /// fleet: the plant fired, every shard settled inside the bound and the phase ran past it, a reclaim is due, a
-/// committed version ends H1's attach and none drops its pair, and the loop logged its `End` of H1 and neither a
-/// `Detach` nor a `ReleaseAttach` of it.
+/// committed version ends H1's attach and none drops its pair, and the loop logged its `End` and then its `Detach`
+/// of H1.
 #[test]
 fn control_s2_s_duties_without_a_control_plane_leave_the_third_attach_unreclaimed() {
     use super::reconcile::{REPAIR_SETTLE_ROUNDS, Reclaim};
@@ -6420,7 +6420,7 @@ fn control_s2_s_duties_without_a_control_plane_leave_the_third_attach_unreclaime
     assert!(since - phase.started > REPAIR_SETTLE_ROUNDS, "{phase:?}");
     assert!(unwinding, "the reclaim of H1 is due");
     assert!(ended && !dropped, "H1's attach ended and its pair stayed");
-    assert_eq!(phases, [Reclaim::End]);
+    assert_eq!(phases, [Reclaim::End, Reclaim::Detach]);
 }
 
 /// A tenure's control plane lists what the fleet published last: a listed volume's attachments, `Unlisted` for a

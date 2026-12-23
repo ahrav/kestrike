@@ -1885,7 +1885,8 @@ impl Fleet<'_> {
             self.ticked(r, before, None);
             return;
         }
-        let logged = Logged::of(&survey);
+        let bounds = self.reconcilers[r].zone_loop.as_ref().map(Loop::bounds);
+        let logged = Logged::of(&survey, bounds);
         self.plant_storm(r);
         self.actuate_turn(r, survey);
         self.check_census(r);
@@ -2353,7 +2354,16 @@ impl Fleet<'_> {
         let volume = self.cells[super::hosts::ATTACH_CELL].placement.volume;
         let instance = self.topology.members[member].instance;
         let at = self.double_at(zone);
-        let reply = self.zones[at].detached(volume, instance);
+        let stored = self.store.0.borrow().current(&Key::Volume(volume)).cloned();
+        let held = stored.and_then(|item| VolumeRecord::decode(&item.value).ok());
+        let pinned = h1.zip(held).is_some_and(|(h1, held)| {
+            let entry = held.latest_entry(h1);
+            entry.is_some_and(|(seq, _)| held.pinned(h1, seq).is_some())
+        });
+        let reply = match pinned {
+            true => self.zones[at].detached_fenced(volume, instance),
+            false => self.zones[at].detached(volume, instance),
+        };
         assert_eq!(reply, DetachReply::Accepted, "the plant's own detach");
         self.planted = true;
     }
@@ -2531,7 +2541,8 @@ impl Fleet<'_> {
             .race_queue
             .take()
             .expect("reconciler 1's survey of the round");
-        self.race_logged = Some(Logged::of(&surveyed));
+        let bounds = self.reconcilers[1].zone_loop.as_ref().map(Loop::bounds);
+        self.race_logged = Some(Logged::of(&surveyed, bounds));
         let mut other = self.reconcilers[1]
             .zone_loop
             .take()

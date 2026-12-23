@@ -42,7 +42,7 @@ pub(super) fn detach_calls(cell: &Cell, host: Host) -> usize {
     events.iter().filter(of).count()
 }
 
-fn listed(cell: &Cell, host: Host) -> bool {
+pub(super) fn listed(cell: &Cell, host: Host) -> bool {
     let instance = instance(host.get());
     cell.listed(1).iter().any(|id| id == instance.as_str())
 }
@@ -118,7 +118,10 @@ pub(super) fn run(
     seen
 }
 
-fn first_at(seen: &[(u64, Vec<Outcome>)], wanted: impl Fn(&Outcome) -> bool) -> Option<u64> {
+pub(super) fn first_at(
+    seen: &[(u64, Vec<Outcome>)],
+    wanted: impl Fn(&Outcome) -> bool,
+) -> Option<u64> {
     let mut found = seen
         .iter()
         .filter(|(_, outcomes)| outcomes.iter().any(&wanted));
@@ -451,7 +454,7 @@ fn reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop() {
     cell.clean();
 }
 
-fn plans_end(survey: &Survey, owner: Host) -> bool {
+pub(super) fn plans_end(survey: &Survey, owner: Host) -> bool {
     let steps = survey.plan().steps.iter();
     steps
         .clone()
@@ -990,15 +993,15 @@ fn an_unrecorded_entry_in_the_standbys_report_starts_no_fence() {
     no_fence_on(|entry| entry.role = Some(RecordedRole::Unrecorded));
 }
 
-fn bystander(cell: &Cell) -> Host {
+pub(super) fn bystander(cell: &Cell) -> Host {
     free_host(cell, &[])
 }
 
-fn fill(cell: &Cell, host: Host) {
+pub(super) fn fill(cell: &Cell, host: Host) {
     fill_to(cell, host, crate::failover::records::MAX_EVENTS);
 }
 
-fn fill_to(cell: &Cell, host: Host, len: usize) {
+pub(super) fn fill_to(cell: &Cell, host: Host, len: usize) {
     use crate::failover::records::ERA;
     plant_volume(cell, 1, |held| {
         while held.events.len() < len {
@@ -1007,18 +1010,18 @@ fn fill_to(cell: &Cell, host: Host, len: usize) {
     });
 }
 
-fn attachments(cell: &mut Cell) -> &mut Vec<String> {
+pub(super) fn attachments(cell: &mut Cell) -> &mut Vec<String> {
     let active = cell.shard(1).active;
     let mut rows = cell.fixture.world.volumes.iter_mut();
     let row = rows.find(|row| row.volume == active).unwrap();
     &mut row.attachments
 }
 
-fn alarmed(owner: Host, reason: Reason) -> impl Fn(&Outcome) -> bool {
+pub(super) fn alarmed(owner: Host, reason: Reason) -> impl Fn(&Outcome) -> bool {
     move |outcome: &Outcome| owner_step(owner)(outcome) && outcome.verdict == Verdict::Alarm(reason)
 }
 
-fn end_alarmed(owner: Host, reason: Reason) -> impl Fn(&Outcome) -> bool {
+pub(super) fn end_alarmed(owner: Host, reason: Reason) -> impl Fn(&Outcome) -> bool {
     move |outcome: &Outcome| {
         let end = matches!(outcome.step, Step::End { host, .. } if host == owner);
         end && outcome.verdict == Verdict::Alarm(reason)
@@ -1247,6 +1250,10 @@ fn a_kept_listing_the_record_stops_admitting_is_taken_again_and_the_mark_follows
     let standby = cell.shard(1).standby;
     let third = bystander(&cell);
     let bound = instance(third.get());
+    cell.drops = false;
+    cell.lose(owner.get());
+    let detached = |cell: &Cell| detach_calls(cell, owner) > 0 && !listed(cell, owner);
+    run(&mut cell, standby, TICKS, detached);
     plant_volume(&cell, 1, |held| {
         let seq = held.push(EventKind::Attach, third, crate::failover::records::ERA);
         let entry = held.events.iter_mut().find(|entry| Some(entry.seq) == seq);
@@ -1259,17 +1266,16 @@ fn a_kept_listing_the_record_stops_admitting_is_taken_again_and_the_mark_follows
         entry.unwrap().kind = EventKind::Ended;
     });
     assert!(cell.volume(1).records_pair_of(third));
-    cell.drops = false;
-    cell.lose(owner.get());
-    let kept =
-        |cell: &Cell| detach_calls(cell, owner) > 0 && !listed(cell, owner) && listed(cell, third);
-    run(&mut cell, standby, TICKS, kept);
+    let lingers = vec![DetachFault::Lingers; 64];
+    cell.fixture.world.faults.detach.extend(lingers);
     let config = cell.bounds.config();
     let first = cell.now_us + config.detach_settle_us + 3 * config.tick_us;
     while cell.now_us < first {
         nominated_tick(&mut cell, standby.unwrap(), FRESH_US);
     }
     assert!(!marked(&cell.volume(1), owner));
+    assert!(listed(&cell, third));
+    cell.fixture.world.faults.detach.clear();
     plant_volume(&cell, 1, |held| {
         let entry = held.events.iter_mut().rfind(|entry| entry.host == third);
         entry.unwrap().kind = EventKind::Gone;
@@ -1403,7 +1409,7 @@ fn fenced_takeover_cycles_on_one_volume_end_at_a_named_refusal_and_no_silent_blo
 }
 
 /// `plant_gone` makes `EventKind::Gone` for instance `bound` the latest event for `host`.
-fn plant_gone(
+pub(super) fn plant_gone(
     held: &mut VolumeRecord,
     host: Host,
     bound: crate::failover::attachments::InstanceId,
@@ -1760,6 +1766,8 @@ fn a_kept_listing_that_shows_the_only_shed_s_instance_is_taken_again_once_a_list
     });
     assert!(cell.volume(1).records_pair_of(third));
     fill(&cell, free_host(&cell, &[third]));
+    let lingers = vec![DetachFault::Lingers; 64];
+    cell.fixture.world.faults.detach.extend(lingers);
     let config = cell.bounds.config();
     let (settle, tick) = (config.detach_settle_us, config.tick_us);
     let refused = cell.now_us + 2 * settle + 3 * tick;
@@ -1767,6 +1775,7 @@ fn a_kept_listing_that_shows_the_only_shed_s_instance_is_taken_again_once_a_list
         nominated_tick(&mut cell, standby.unwrap(), FRESH_US);
     }
     assert!(!marked(&cell.volume(1), owner), "a mark over a listed shed");
+    cell.fixture.world.faults.detach.clear();
     attachments(&mut cell).retain(|id| id != bound.as_str());
     let removed = cell.now_us;
     let seen = run(&mut cell, standby, TICKS, |cell| {
@@ -2492,7 +2501,7 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     fill(&cell, bystander(&cell));
     let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
     assert_eq!(survey.plan().capped, [Step::End { shard, host: owner }]);
-    let logged = Logged::of(&survey);
+    let logged = Logged::of(&survey, Some(&cell.bounds));
     assert_eq!(logged.refused, behind(&survey, &outcomes));
     assert_eq!(logged.refused, [(Kind::End, shard.get())]);
     cell.clean();
@@ -2518,7 +2527,7 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
         "{:?}",
         survey.plan()
     );
-    let logged = Logged::of(&survey);
+    let logged = Logged::of(&survey, Some(&cell.bounds));
     assert_eq!(logged.refused, behind(&survey, &outcomes));
     assert_eq!(logged.refused, [(Kind::Detach, shard.get())]);
     assert_eq!(logged.steps.len(), survey.plan().steps.len());
@@ -2533,14 +2542,11 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
         host: successor,
     };
     assert_eq!(survey.plan().capped, [end]);
-    assert_eq!(survey.plan().relisted, [detach]);
+    assert!(survey.plan().relisted.is_empty(), "{:?}", survey.plan());
+    assert!(survey.plan().steps.contains(&detach), "{:?}", survey.plan());
     let rows = behind(&survey, &outcomes);
-    assert_eq!(Logged::of(&survey).refused, rows);
-    let ordered = [(Kind::End, shard.get()), (Kind::Detach, shard.get())];
-    assert_eq!(
-        rows, ordered,
-        "the EntryCap row stands ahead of the Fence row"
-    );
+    assert_eq!(Logged::of(&survey, Some(&cell.bounds)).refused, rows);
+    assert_eq!(rows, [(Kind::End, shard.get())]);
     cell.clean();
 }
 

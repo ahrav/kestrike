@@ -693,7 +693,7 @@ fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64, elapsed_u
 
 /// `view` is the survey's observation of the standby for `record`. The nomination check adds `elapsed_us` (time
 /// since the survey) to the recovery attempt's reported age. `Zone::nominated` passes zero.
-pub(super) fn nominated(
+pub(crate) fn nominated(
     bounds: &ZoneBounds,
     view: &HostView,
     record: &ShardRecord,
@@ -1842,21 +1842,45 @@ impl<'a> Zone<'a> {
     /// TAKEOVER-FENCE: Owner fencing requires `record.attempts > 0`, shared reach, and a pinned live standby attach on
     /// `record.active`. ONE-FENCE: while the shard's replacement awaits its flip behind the loss fence
     /// (`flip_awaits`), the plan defers the owner's `End` and `ReleaseAttach` and keeps its `Detach`.
-    fn fences(&mut self, records: &ShardRecords) -> Option<Step> {
+    fn fences(&mut self, records: &ShardRecords) -> Vec<Step> {
         let record = &records.record;
         let volume = &records.active;
         let (shard, owner) = (record.shard, record.owner);
-        let standby = record.standby?;
+        let Some(standby) = record.standby else {
+            return Vec::new();
+        };
         let enrolled = volume.enrolled(standby);
         let shared = record.reach == Reach::Shared && volume.volume == record.active;
         if record.attempts == 0 || !shared || enrolled.is_none() || foreign(volume, shard) {
-            return None;
+            return Vec::new();
         }
-        let (seq, event) = volume.latest(owner)?;
+        let live = self.verdict(standby) == HostEvidence::Live;
+        let deposes = live && self.nominated(record, standby);
+        let runs = deposes || volume.live(owner).is_none();
+        let others: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
+        let others = others
+            .into_iter()
+            .filter(|&host| runs && host != owner && host != standby);
+        let hosts = core::iter::once(owner).chain(others);
+        hosts
+            .filter_map(|host| self.fence(records, (standby, host), deposes))
+            .collect()
+    }
+
+    fn fence(
+        &mut self,
+        records: &ShardRecords,
+        (standby, host): (Host, Host),
+        deposes: bool,
+    ) -> Option<Step> {
+        let record = &records.record;
+        let volume = &records.active;
+        let shard = record.shard;
+        let (seq, event) = volume.latest(host)?;
         let (view, peers) = (self.view, &self.peers);
-        let shared = || reconcile::owner_shares_instance(volume, owner, peers);
-        if let Some((_, instance)) = volume.deposed(owner) {
-            let detach = Step::Detach { shard, host: owner };
+        let shared = || reconcile::owner_shares_instance(volume, host, peers);
+        if let Some((_, instance)) = volume.deposed(host) {
+            let detach = Step::Detach { shard, host };
             return match self.shows(records, instance)? {
                 true if shared() => {
                     self.refused.push(detach);
@@ -1866,44 +1890,41 @@ impl<'a> Zone<'a> {
                 false => None,
             };
         }
-        let live = self.verdict(standby) == HostEvidence::Live;
-        let deposes = live && self.nominated(record, standby);
-        let listed = || view.directory.host(owner);
+        let listed = || view.directory.host(host);
         let binds = event.instance.is_some()
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
         let own = event.instance.or_else(|| listed().map(|row| row.instance));
         let listing = view.listing(record.active).unwrap_or(reconcile::UNREAD);
-        let full = || !reconcile::mark_room(volume, (standby, owner), own, peers, listing);
+        let full = || !reconcile::mark_room(volume, (standby, host), own, peers, listing);
         let attached = || reconcile::standby_listed(volume, standby, own, peers, listing);
         let lapsed = self.lapsed.contains(&shard) && marked(records).is_none();
         let awaits = flip_awaits(records) && !lapsed;
         match event.kind {
             EventKind::Attach if awaits => {
                 if deposes && self.stalled.contains(&shard) {
-                    self.deferred.push(Step::End { shard, host: owner });
+                    self.deferred.push(Step::End { shard, host });
                 }
                 None
             }
             EventKind::Attach if deposes && shared() => {
-                self.refused.push(Step::End { shard, host: owner });
+                self.refused.push(Step::End { shard, host });
                 None
             }
             EventKind::Attach if deposes && full() => {
-                self.capped.push(Step::End { shard, host: owner });
+                self.capped.push(Step::End { shard, host });
                 None
             }
             EventKind::Attach if deposes && !attached() => None,
-            EventKind::Attach if deposes && binds => Some(Step::End { shard, host: owner }),
+            EventKind::Attach if deposes && binds => Some(Step::End { shard, host }),
             EventKind::Attach if deposes => {
-                self.refused.push(Step::End { shard, host: owner });
+                self.refused.push(Step::End { shard, host });
                 None
             }
-            EventKind::Ended if volume.pinned(owner, seq).is_some() && shared() => {
-                self.refused.push(Step::Detach { shard, host: owner });
+            EventKind::Ended if shared() => {
+                self.refused.push(Step::Detach { shard, host });
                 None
             }
-            EventKind::Ended if volume.pinned(owner, seq).is_some() => {
-                let host = owner;
+            EventKind::Ended if volume.pinned(host, seq).is_some() && event.instance.is_some() => {
                 match self.shows(records, event.instance?)? {
                     true => Some(Step::Detach { shard, host }),
                     false if awaits => {
@@ -1915,13 +1936,21 @@ impl<'a> Zone<'a> {
                     false => Some(Step::ReleaseAttach { shard, host }),
                 }
             }
+            EventKind::Ended if event.instance.is_none() => {
+                self.deferred.push(Step::ReleaseAttach { shard, host });
+                None
+            }
+            EventKind::Detach | EventKind::Force if !volume.fenced(host) => {
+                self.deferred.push(Step::ReleaseAttach { shard, host });
+                None
+            }
             _ => None,
         }
     }
 
     /// A survey sighting of a deposed instance contradicts its host's standing mark (`VolumeRecord::deposed`).
     /// `ZoneLoop::actuate` reports each `Plan::relisted` step with `Alarm(Fence)` alone.
-    fn sightings(&mut self, records: &ShardRecords, planned: Option<Step>) {
+    fn sightings(&mut self, records: &ShardRecords, planned: &[Step]) {
         let volume = &records.active;
         let shard = records.record.shard;
         if foreign(volume, shard) {
@@ -1940,7 +1969,7 @@ impl<'a> Zone<'a> {
                 continue;
             };
             let detach = Step::Detach { shard, host };
-            if planned != Some(detach) && self.shows(records, instance) == Some(true) {
+            if !planned.contains(&detach) && self.shows(records, instance) == Some(true) {
                 self.relisted.push(detach);
             }
         }
@@ -2978,8 +3007,9 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     reclaims.push(Step::End { shard, host });
                 }
                 reclaims.extend(zone.unwinds(records));
-                let fenced = zone.fences(records);
-                zone.sightings(records, fenced);
+                let mut fenced = zone.fences(records);
+                zone.sightings(records, &fenced);
+                fenced.retain(|step| !reclaims.contains(step));
                 reclaims.extend(fenced);
                 if !plan.protected && records.record.attempts > 0 {
                     *unprotected.entry(records.record.owner).or_default() += 1;

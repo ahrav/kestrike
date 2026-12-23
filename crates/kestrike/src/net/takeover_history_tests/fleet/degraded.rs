@@ -45,7 +45,8 @@ use std::collections::BTreeSet;
 
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::standbys::Zone;
-use crate::failover::zone_loop::plan::{Step, Survey};
+use crate::failover::zone_loop::config::ZoneBounds;
+use crate::failover::zone_loop::plan::{Step, Survey, nominated};
 use crate::failover::zone_loop::tests::world::Event;
 use crate::storage::store::sim::{Counts, Sent};
 use crate::storage::store::{Key, Store};
@@ -196,18 +197,34 @@ pub(crate) struct Logged {
 }
 
 impl Logged {
-    pub(crate) fn of(survey: &Survey) -> Self {
+    pub(crate) fn of(survey: &Survey, bounds: Option<&ZoneBounds>) -> Self {
+        use crate::failover::records::EventKind;
         let plan = survey.plan();
         let logged = |step: &Step| (Kind::of(step), step.shard().get());
-        let owner = |shard| {
-            let view = survey.observation().zone.as_ref().ok()?;
-            let held = view.shards.iter().find(|held| held.shard == shard)?;
-            Some(held.records.as_ref().ok()?.as_ref()?.record.owner)
+        let view = survey.observation().zone.as_ref().ok();
+        let held = |shard| {
+            let held = view?.shards.iter().find(|held| held.shard == shard)?;
+            held.records.as_ref().ok()?.as_ref()
         };
-        let fenced = |step: &&Step| match step {
-            Step::End { shard, host }
-            | Step::Detach { shard, host }
-            | Step::ReleaseAttach { shard, host } => owner(*shard) == Some(*host),
+        let nominated = |shard| {
+            let record = &held(shard)?.record;
+            let mut hosts = view?.hosts.iter();
+            let standby = hosts.find(|host| Some(host.entry.host) == record.standby)?;
+            Some(nominated(bounds?, standby, record, 0))
+        };
+        let pinned = |shard, host| {
+            let active = &held(shard)?.active;
+            let (seq, entry) = active.latest_entry(host)?;
+            Some(entry.kind == EventKind::Ended && active.pinned(host, seq).is_some())
+        };
+        let owner = |shard| held(shard).map(|held| held.record.owner);
+        let fenced = |step: &&Step| match **step {
+            Step::End { shard, host } => {
+                owner(shard) == Some(host) || nominated(shard) == Some(true)
+            }
+            Step::Detach { shard, host } | Step::ReleaseAttach { shard, host } => {
+                owner(shard) == Some(host) || pinned(shard, host) == Some(true)
+            }
             _ => false,
         };
         Self {
