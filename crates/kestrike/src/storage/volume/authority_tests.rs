@@ -4092,17 +4092,7 @@ fn a_deposing_status_withdraws_without_a_flip_and_the_report_decides_hold_or_ret
         volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
         // A halted device executes nothing: the gate passes through the reservation double, and the bootstrap's
         // first read stays pending for the fault while the owner's periodic Report goes out and is held.
-        control.set_halted(true);
-        let mut out = Vec::with_capacity(16);
-        let mut rounds = 0;
-        while submitted(&control, Operation::Read).is_empty() {
-            volume.poll_storage(0, &mut out);
-            rounds += 1;
-            assert!(
-                rounds < 64,
-                "the gate passes and the bootstrap submits a read"
-            );
-        }
+        hold_the_bootstrap_read(&mut volume, &control);
         assert!(
             matches!(volume.authority_state(), State::Recovering | State::Serving),
             "{recorded} {holds} {status:#x}: the gate passed"
@@ -4274,11 +4264,7 @@ fn a_post_status_report_without_an_observation_keeps_the_rejudge() {
     let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
     let time = Rc::new(Cell::new(0));
     volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
-    control.set_halted(true);
-    let mut out = Vec::with_capacity(16);
-    while submitted(&control, Operation::Read).is_empty() {
-        volume.poll_storage(0, &mut out);
-    }
+    hold_the_bootstrap_read(&mut volume, &control);
     let read = submitted(&control, Operation::Read)[0].0;
     control.fault(
         read,
@@ -4369,17 +4355,7 @@ fn a_deposing_status_with_no_judging_report_outstanding_takes_one_more_report() 
         let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
         let time = Rc::new(Cell::new(0));
         volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
-        control.set_halted(true);
-        let mut out = Vec::with_capacity(16);
-        let mut rounds = 0;
-        while submitted(&control, Operation::Read).is_empty() {
-            volume.poll_storage(0, &mut out);
-            rounds += 1;
-            assert!(
-                rounds < 64,
-                "the gate passes and the bootstrap submits a read"
-            );
-        }
+        hold_the_bootstrap_read(&mut volume, &control);
         assert!(
             volume.authority.report.is_none(),
             "no Report is outstanding"
@@ -4483,14 +4459,7 @@ fn a_late_driver_terminal_after_a_successor_observation_requests_no_flip() {
         let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
         let time = Rc::new(Cell::new(0));
         volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
-        control.set_halted(true);
-        let mut out = Vec::with_capacity(16);
-        let mut rounds = 0;
-        while submitted(&control, Operation::Read).is_empty() {
-            volume.poll_storage(0, &mut out);
-            rounds += 1;
-            assert!(rounds < 64, "the bootstrap submits a read");
-        }
+        hold_the_bootstrap_read(&mut volume, &control);
         if observed == Some(true) {
             volume.authority_event(Event::Withdraw(Cause::Flipped));
         }
@@ -5027,17 +4996,7 @@ fn a_rejudge_report_that_ends_after_the_close_leaves_the_superseded_hold() {
         volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
         // A halted device executes nothing: the gate passes through the reservation double, and the bootstrap's
         // first read stays pending for the status.
-        control.set_halted(true);
-        let mut out = Vec::with_capacity(16);
-        let mut rounds = 0;
-        while submitted(&control, Operation::Read).is_empty() {
-            volume.poll_storage(0, &mut out);
-            rounds += 1;
-            assert!(
-                rounds < 64,
-                "the gate passes and the bootstrap submits a read"
-            );
-        }
+        hold_the_bootstrap_read(&mut volume, &control);
         for entry in &mut registry.borrow_mut().entries {
             entry.holder = false;
         }
@@ -5123,17 +5082,7 @@ fn a_deposing_status_after_the_close_leaves_the_closed_snapshot() {
             attach_reserving(&storage, &arena, super::ServingAuthority::fixture());
         let time = Rc::new(Cell::new(0));
         volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
-        control.set_halted(true);
-        let mut out = Vec::with_capacity(16);
-        let mut rounds = 0;
-        while submitted(&control, Operation::Read).is_empty() {
-            volume.poll_storage(0, &mut out);
-            rounds += 1;
-            assert!(
-                rounds < 64,
-                "the gate passes and the bootstrap submits a read"
-            );
-        }
+        hold_the_bootstrap_read(&mut volume, &control);
         if close {
             volume.authority_event(Event::Close);
             assert_eq!(volume.authority_state(), State::Closed);
@@ -5743,6 +5692,26 @@ type Reserved<'s, 'a> = super::Volume<
 
 type Dispatch = fn(&mut Reserved<'_, '_>, Event) -> crate::failover::serving::Outcome;
 
+/// The halted device keeps the submitted bootstrap read pending.
+fn hold_the_bootstrap_read(
+    volume: &mut Reserved<'_, '_>,
+    control: &super::super::device::sim::SimControl,
+) {
+    use super::bootstrap_tests::submitted;
+    use crate::storage::device::Operation;
+    control.set_halted(true);
+    let mut out = Vec::with_capacity(16);
+    let mut rounds = 0;
+    while submitted(control, Operation::Read).is_empty() {
+        volume.poll_storage(0, &mut out);
+        rounds += 1;
+        assert!(
+            rounds < 64,
+            "the gate passes and the bootstrap submits a read"
+        );
+    }
+}
+
 fn dispatched(volume: &mut Reserved<'_, '_>, event: Event) -> crate::failover::serving::Outcome {
     volume.authority_event(event)
 }
@@ -5759,12 +5728,14 @@ fn stepped_as_given(
 }
 
 /// A Report-basis close stamped ahead of the authority's sample makes every gate reject that sample. The volume defers a due Report until the clock reads above the close stamp, when the volume can submit the Report and reopen the window. When `planted` is true, `stepped_as_given` steps the expiry at `close`: the window ends at `close`, but every gate still admits `own`.
-fn a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(
-    dispatch: Dispatch,
-    planted: bool,
-) {
+fn a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(planted: bool) {
     use super::gate_fixture::{arena, attach_reserving, ticks};
     use crate::failover::serving::{Denial, MetadataKind, Operation, Readiness};
+    let dispatch: Dispatch = if planted {
+        stepped_as_given
+    } else {
+        dispatched
+    };
     let arena = arena();
     let storage = super::gate_fixture::storage();
     let authority = super::ServingAuthority::fixture();
@@ -5881,14 +5852,14 @@ fn a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(
 
 #[test]
 fn a_report_basis_expiry_stamped_ahead_of_the_own_sample_closes_every_gate_at_that_sample() {
-    a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(dispatched, false);
+    a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(false);
 }
 
 #[test]
 #[should_panic(expected = "the own sample 1000 lies before the recorded close 1002")]
 fn negative_control_a_report_basis_expiry_stepped_as_given_leaves_every_gate_open_at_the_own_sample()
  {
-    a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(stepped_as_given, true);
+    a_report_basis_expiry_stamped_ahead_closes_every_gate_at_the_own_sample(true);
 }
 
 /// A clock fault on the pass behind a Report-basis close stamped ahead records the last sample as `faulted_at` and keeps the stamp as the recorded close. A due Report waits at each reading at or below the stamp.
@@ -6041,17 +6012,7 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
         let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
         let time = Rc::new(Cell::new(0));
         volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
-        control.set_halted(true);
-        let mut out = Vec::with_capacity(16);
-        let mut rounds = 0;
-        while submitted(&control, Operation::Read).is_empty() {
-            volume.poll_storage(0, &mut out);
-            rounds += 1;
-            assert!(
-                rounds < 64,
-                "{arm}: the gate passes and the bootstrap submits a read"
-            );
-        }
+        hold_the_bootstrap_read(&mut volume, &control);
         let token = volume.serving_token().expect("a serving token");
         for ready in [
             Readiness::ReadReady { token },
@@ -6453,6 +6414,82 @@ fn a_dispatched_status_withdrawal_owes_the_rejudge_the_terminal_s_status_owes() 
             (1, HoldState::Clear),
             "one Report follows the status and its judgment discharges the rejudge"
         );
+    }
+}
+
+/// In `Withdrawn`, a due Report becomes eligible when the clock reading exceeds the fault sample, regardless of the recorded close.
+#[test]
+fn a_withdrawn_tenure_s_report_waits_behind_the_fault_sample_alone_whichever_of_close_and_fault_is_later()
+ {
+    use super::HoldState;
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::Deposing;
+    use crate::storage::device::ReportError;
+    for fault_later in [false, true] {
+        let arm = format!("fault later {fault_later}");
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(Some(0)));
+        volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
+        time.set(Some(1_000));
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            (volume.authority.now, volume.authority.report),
+            (1_000, None),
+            "{arm}: premise: the own sample with no Report outstanding"
+        );
+        registry.borrow_mut().report_check = Some(ReportError::Truncated);
+        let withdraw = Event::Withdraw(Cause::Status(Deposing::Conflict));
+        let (close, fault) = if fault_later {
+            volume.authority_event(Event::Expire { now: 1_002 });
+            volume.authority_event(withdraw);
+            time.set(Some(2_000));
+            ticks(&mut volume, &control, 8);
+            time.set(None);
+            ticks(&mut volume, &control, 1);
+            (1_002, 2_000)
+        } else {
+            volume.authority_event(Event::Expire { now: 5_000 });
+            time.set(None);
+            ticks(&mut volume, &control, 1);
+            time.set(Some(1_000));
+            volume.authority_event(withdraw);
+            (5_000, 1_000)
+        };
+        let report = volume.authority_report();
+        assert_eq!(
+            (
+                report.state,
+                report.hold,
+                volume.authority.report,
+                volume.serving_window(),
+                volume.authority.faulted_at
+            ),
+            (
+                State::Withdrawn,
+                HoldState::Pending,
+                None,
+                (None, None, Some(close)),
+                Some(fault)
+            ),
+            "{arm}: premise: a withdrawn tenure that owes its rejudge behind the close {close} and the fault \
+             sample {fault}"
+        );
+        let reports = registry.borrow().reports();
+        for (sent, at) in [fault, fault + 1].into_iter().enumerate() {
+            time.set(Some(at));
+            volume.authority.next_report = at;
+            ticks(&mut volume, &control, 4);
+            assert_eq!(
+                registry.borrow().reports() - reports,
+                sent,
+                "{arm}: the Report waits at the fault's sample {fault} and goes out at the first reading above \
+                 it, whatever the close {close}: the reading {at}"
+            );
+        }
     }
 }
 
