@@ -41,10 +41,12 @@
 //!
 //! The checks show what the value names and do not show that it is new: a
 //! positive value that the process already held as a process descriptor
-//! of the same process passes every check. The ownership of a returned
-//! process descriptor rests on no code of the process, the caller
-//! included, holding one for that process from the call through the adoption while another party
-//! answers `pidfd_open` in the kernel's place. The ownership of a root or
+//! of the same process passes every check. While another party answers
+//! `pidfd_open` in the kernel's place, the ownership of a returned process
+//! descriptor requires that, from `pidfd_open` through the adoption, the
+//! only process descriptor of that process in the caller's descriptor
+//! table is the one the call opens, across every task that shares the
+//! table. The ownership of a root or
 //! a record rests on the kernel answering its open: where another party
 //! answers the open with a positive number the process already holds, the
 //! module owns that number and closes it, whatever file it names.
@@ -127,9 +129,11 @@ impl Proc {
         // descriptor of that call, which this value alone owns. Where a
         // seccomp filter or a tracer answered in the kernel's place, `fd`
         // passed the check because the process already held, at that number, a
-        // process descriptor of that same process. The check does not detect
-        // that case; the ownership of `fd` rests on no code of the process
-        // holding such a descriptor from the call through this adoption.
+        // process descriptor of that same process. The check accepts that
+        // case, so the ownership of `fd` requires that, from `pidfd_open`
+        // through the adoption, the only process descriptor of that process
+        // in the caller's descriptor table is the one the call opens, across
+        // every task that shares the table.
         // `named` verifies the identity of `fd` when `self.root` is the
         // kernel's process file system and the kernel answers every call
         // `named` uses for verification.
@@ -356,8 +360,9 @@ pub(crate) fn open_descriptor(child: u32, root: &File, numbered: u64) -> io::Res
     // tracer answered in the kernel's place, `fd` passed the check because
     // the process already held, at that number, a process descriptor of
     // that same process. The checks pass in that case, so the ownership of
-    // `fd` rests on the module's ownership condition: from the `pidfd_open` through
-    // this adoption, no code of the process, the caller included, owns the slot `fd`.
+    // `fd` requires that, from `pidfd_open` through the adoption, the only
+    // process descriptor of that process in the caller's descriptor table
+    // is the one the call opens, across every task that shares the table.
     // The checks identify what `fd` names, but other code can close or replace `fd` before adoption.
     // `waits` found through `fd` a process this process may wait on, and
     // `parented` read this process as that process's parent. The three
