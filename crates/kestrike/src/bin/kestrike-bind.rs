@@ -681,7 +681,8 @@ fn bind_slip(
             ),
             format!(
                 "a release restores every device the record names, so compare the record with \
-                 the devices this bind meant as RB-bind-volume step 3 states, and keep every \
+                 the devices this bind meant, as RB-bind-volume step 3 states for a volume of \
+                 kind ebs and with the owner of the host's bindings for any other bind, and keep every \
                  other bind, release and client start off the directory from that compare until \
                  the release takes its lock; where the record names those devices and no other \
                  and their dataplane has stopped, release it with {}, and with --other-state-dir \
@@ -937,8 +938,8 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                 ),
                 false => format!(
                     "give --wc-manifest the manifest the approving deployment wrote for this \
-                     configuration, or, {RELEASED}, boot a kernel built with the approved \
-                     configuration"
+                     configuration, or, {RELEASED}, boot the kernel {running} built with the \
+                     approved configuration"
                 ),
             },
         ),
@@ -2103,7 +2104,7 @@ mod tests {
                 &["SHA-256 of /boot/config-6.1.0-wc is ab12", "is cd34"],
                 &[
                     "the manifest the approving deployment wrote for this configuration",
-                    "or, once every binding of this host is released, boot a kernel built with the approved configuration",
+                    "or, once every binding of this host is released, boot the kernel 6.1.0-wc built with the approved configuration",
                 ],
             ),
             (
@@ -2338,7 +2339,7 @@ mod tests {
                 "neither its contents nor its boot",
             ],
             &[
-                "a release restores every device the record names, so compare the record with the devices this bind meant as RB-bind-volume step 3 states",
+                "a release restores every device the record names, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
                 "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
                 "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b, and with --other-state-dir for each other owner's state directory that this command did not give;",
                 "where this bind belongs to another directory, give that one as --state-dir",
