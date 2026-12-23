@@ -1860,7 +1860,7 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
         names
     };
     let before = entries();
-    let partial = |file: &mut File| {
+    let partial = |file: &mut dyn Write| {
         file.write_all(b"{\"form\"")?;
         assert_eq!(entries(), before, "the bytes stand under no name");
         Err(io::Error::other("no room"))
@@ -1872,9 +1872,9 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
         "{reason}"
     );
     assert_eq!(entries(), before, "the directory holds what it held");
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     created(&path, whole, File::sync_all, linked).expect("the path is free again");
-    let other = |file: &mut File| file.write_all(b"another");
+    let other = |file: &mut dyn Write| file.write_all(b"another");
     let stands = created(&path, other, File::sync_all, linked).expect_err("an entry stands");
     let refused = "the record is not written: File exists (os error 17)";
     assert!(stands.ends_with(refused), "{stands}");
@@ -1896,7 +1896,7 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
 fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
     let desk = Desk::new();
     let path = desk.path("record.json");
-    let failed = |file: &mut File| {
+    let failed = |file: &mut dyn Write| {
         file.write_all(b"{\"form\"")?;
         fs::write(&path, "another")?;
         Err(io::Error::other("no room"))
@@ -1910,7 +1910,7 @@ fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
     assert_eq!(other(&path), "another");
 
     let free = desk.path("free.json");
-    let ended = |file: &mut File| {
+    let ended = |file: &mut dyn Write| {
         file.write_all(b"{}\n")?;
         fs::write(&free, "another")
     };
@@ -1936,7 +1936,7 @@ fn a_record_whose_sync_fails_leaves_no_entry() {
             .count()
     };
     let before = listed();
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     let unsynced = |_: &File| Err(io::Error::other("no sync"));
     let reason = created(&path, whole, unsynced, linked).expect_err("the sync failed");
     assert!(
@@ -1967,7 +1967,7 @@ fn a_record_whose_sync_fails_leaves_no_entry() {
 #[test]
 fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
     let desk = Desk::new();
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     let lost = || io::Error::other("the reply is lost");
     let read = |path: &Path| fs::read_to_string(path).expect("the file stands");
 
@@ -2050,7 +2050,7 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
 fn a_link_made_under_another_name_leaves_the_outcome_unknown() {
     let desk = Desk::new();
     let (path, other) = (desk.path("record.json"), desk.path("other.json"));
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     let elsewhere = |file: &File, held: &File, _: &CStr| {
         linked(file, held, c"other.json")?;
         Err(io::Error::other("the reply is lost"))
@@ -2078,7 +2078,7 @@ fn a_link_made_under_another_name_leaves_the_outcome_unknown() {
 fn a_record_is_synced_once_more_behind_its_link() {
     let desk = Desk::new();
     let steps = RefCell::new(Vec::new());
-    let whole = |file: &mut File| {
+    let whole = |file: &mut dyn Write| {
         steps.borrow_mut().push("write");
         file.write_all(b"{}\n")
     };
@@ -2125,7 +2125,7 @@ fn a_record_is_published_in_a_directory_that_gives_no_read_permission() {
     fs::create_dir(&unread).expect("the directory is made");
     let mode = |bits| fs::set_permissions(&unread, Permissions::from_mode(bits));
     mode(0o300).expect("the directory takes its mode");
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     let published = created(&unread.join("record.json"), whole, File::sync_all, linked);
     mode(0o700).expect("the directory takes its mode again");
     assert_eq!(published, Ok(()));
@@ -2143,7 +2143,7 @@ fn a_record_stands_in_the_directory_that_was_opened_for_it() {
     let desk = Desk::new();
     let (run, aside) = (desk.path("run"), desk.path("aside"));
     fs::create_dir(&run).expect("the run's directory is made");
-    let moved = |file: &mut File| {
+    let moved = |file: &mut dyn Write| {
         file.write_all(b"{}\n")?;
         fs::rename(&run, &aside)?;
         fs::create_dir(&run)
@@ -2206,7 +2206,7 @@ fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
             let closed = unsafe { libc::close(number) };
             assert_eq!(closed, 0, "{}", io::Error::last_os_error());
         }
-        let whole = |file: &mut File| file.write_all(b"{\"form\": 2}\n");
+        let whole = |file: &mut dyn Write| file.write_all(b"{\"form\": 2}\n");
         let linked = created(&to, whole, File::sync_all, linked);
         drop(filled);
         linked
@@ -2235,7 +2235,7 @@ fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
 #[test]
 fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
     let desk = Desk::new();
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     let unopened = "the record is not written: No such file or directory (os error 2)";
     for path in [desk.path("absent/record.json"), PathBuf::new()] {
         let absent = created(&path, whole, File::sync_all, linked);
@@ -2278,7 +2278,7 @@ fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
 #[test]
 fn a_record_path_of_the_system_s_bound_for_a_path_is_refused() {
     let desk = Desk::new();
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     let bound = usize::try_from(libc::PATH_MAX).expect("the bound is a count");
     let sized = |bytes: usize, name: &str| {
         let mut path = desk.path(name).into_os_string().into_vec();

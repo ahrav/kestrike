@@ -589,7 +589,7 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     // it, so no computation of the run stands between a record that is linked and the return.
     if let Some(path) = &asked.record {
         let text = record::text(&workload, &run, &taken, plan.as_deref(), wire);
-        let write = |file: &mut File| file.write_all(text.as_bytes());
+        let write = |record: &mut dyn Write| record.write_all(text.as_bytes());
         created(path, write, File::sync_all, linked)?;
     }
     Ok((ended, observed))
@@ -651,17 +651,17 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
         workload.sha256(),
     );
     let yielded = yielded.map_err(|reason| named(unplanned(reason)))?.text();
-    let bare = |line: &[u8]| line.strip_suffix(b"\n").unwrap_or(line).len();
-    let shown = |line: &[u8]| {
-        let line = line.strip_suffix(b"\n").unwrap_or(line);
-        String::from_utf8_lossy(line).into_owned()
-    };
+    /// `line` without its line feed, where it ends with one.
+    fn bare(line: &[u8]) -> &[u8] {
+        line.strip_suffix(b"\n").unwrap_or(line)
+    }
+    let shown = |line: &[u8]| String::from_utf8_lossy(bare(line)).into_owned();
     let mut lines = handed.split_inclusive(|&byte| byte == b'\n');
     for line in yielded.split_inclusive('\n') {
         let (name, line) = (line.split(' ').next().unwrap_or_default(), line.as_bytes());
         let differs = match lines.next() {
             Some(found) if found == line => continue,
-            Some(found) if bare(found) > PLAN_LINE_MAX_BYTES => {
+            Some(found) if bare(found).len() > PLAN_LINE_MAX_BYTES => {
                 format!("is longer than {PLAN_LINE_MAX_BYTES} bytes")
             }
             Some(found) if shown(found) == shown(line) => "ends with no line feed".to_owned(),
@@ -683,7 +683,8 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 }
 
 /// Publishes the record at `path`, which holds no entry: the record's directory is opened once
-/// and held, `write` is handed a file that has no name in it, `synced` then syncs that file,
+/// and held, `write` is handed a file that has no name in it, as a writer alone, so the file
+/// that is synced and linked is the one that was opened, `synced` then syncs that file,
 /// and once both have returned `link`, which is [`linked`] in the command, links the file in
 /// the held directory at the last name of `path` by a call that replaces nothing. The
 /// directory is so read from `path` once, and the
@@ -727,7 +728,7 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// the error says that whether the record is written is unknown, with both causes.
 fn created(
     path: &Path,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     mut synced: impl FnMut(&File) -> io::Result<()>,
     link: impl FnOnce(&File, &File, &CStr) -> io::Result<()>,
 ) -> Result<(), String> {
