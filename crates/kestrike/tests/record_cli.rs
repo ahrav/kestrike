@@ -1039,18 +1039,22 @@ const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
      [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
      [ \"$LC_ALL\" = C ] || exit 96\neval \"$REPLY_TEXT\"\n";
 
+fn stand_in(dir: &Path, name: &str, script: &str) {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(dir.join("bin").join(name))
+        .unwrap();
+    file.write_all(script.as_bytes()).unwrap();
+}
+
 fn example_dir(name: &str) -> Scratch {
     let dir = scratch(name);
     fs::write(dir.join("record"), shard_record().encode()).unwrap();
     fs::create_dir(dir.join("tmp")).unwrap();
     fs::create_dir(dir.join("bin")).unwrap();
-    let mut stand_in = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(dir.join("bin").join("aws"))
-        .unwrap();
-    stand_in.write_all(STAND_IN.as_bytes()).unwrap();
+    stand_in(&dir, "aws", STAND_IN);
     dir
 }
 
@@ -1147,15 +1151,8 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     // `signal`; otherwise it exits with status 2.
     let ended = "#!/bin/bash\nvalue=$(base64 -w0)\n\
                  [ \"$value\" != eA== ] || { printf x | \"$REAL\" \"$@\"; exit; }\n\
-                 [ \"$END\" != signal ] || kill -KILL $$\nexit 2\n";
-    let mut stand_in = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(dir.join("bin").join("ended"))
-        .unwrap();
-    stand_in.write_all(ended.as_bytes()).unwrap();
-    drop(stand_in);
+                 echo 'shard: 7'\n[ \"$END\" != signal ] || kill -KILL $$\nexit 2\n";
+    stand_in(&dir, "ended", ended);
     let top = "18446744073709551615";
     let nineteen = "1000000000000000000";
     let mut cases = vec![
@@ -1330,7 +1327,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(status), "{case}: {stderr}");
         let unasked = matches!(outcome.as_str(), "key refused\n" | "no decoder\n");
-        let decoded = usize::from(outcome.starts_with("ver: "));
+        let payload_runs = usize::from(outcome.starts_with("ver: "));
         let (printed, read) = match unasked {
             true => (outcome, String::new()),
             false => (format!("pk: {pk}\n{outcome}"), request(pk)),
@@ -1340,7 +1337,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         assert_eq!(asked(&stderr), read, "{case}");
         let _ = fs::remove_file(dir.join("trace.b64"));
         let probes = usize::from(prefix != "set -r");
-        assert_eq!(decodes(&dir), probes + decoded, "{case}");
+        assert_eq!(decodes(&dir), probes + payload_runs, "{case}");
         let left = fs::read_dir(dir.join("tmp")).unwrap().count();
         assert_eq!(left, 0, "{case}");
     }
@@ -1406,6 +1403,150 @@ fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
     let block = &readme[opened..];
     let block = &block[..block.find("\n```\n").unwrap()];
     assert_eq!(block, expected);
+}
+
+const LISTINGS: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
+     [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
+     case $2 in describe-volumes) eval \"$VOLUMES\";; describe-volume-status) eval \"$STATUSES\";; \
+     *) exit 98;; esac\n";
+
+fn listing_request(action: &str, query: &str) -> String {
+    [
+        "ec2",
+        action,
+        "--profile",
+        "read",
+        "--region",
+        "r",
+        "--filters",
+        "Name=availability-zone,Values=z",
+        "--query",
+        query,
+        "--output",
+        "text",
+    ]
+    .iter()
+    .map(|arg| format!("arg {arg}\n"))
+    .collect()
+}
+
+#[test]
+fn readme_s_listing_join_prints_one_line_a_volume_and_fails_on_a_listing_it_cannot_judge() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
+    let readme = fs::read_to_string(path).unwrap();
+    let mut sections = readme.split("\n### Joining the zone's two volume listings\n");
+    let section = sections.nth(1).unwrap();
+    assert!(sections.next().is_none());
+    let mut blocks = section.split("```bash\n").skip(1);
+    let form = blocks.next().unwrap().split("\n```\n").next().unwrap();
+    assert!(blocks.next().is_none());
+    let form = form
+        .replace("{ec2_read_profile}", "read")
+        .replace("{region}", "r")
+        .replace("{zone_name}", "z");
+    let dir = scratch("listing-join");
+    fs::create_dir(dir.join("tmp")).unwrap();
+    fs::create_dir(dir.join("bin")).unwrap();
+    stand_in(&dir, "aws", LISTINGS);
+    let asked_both = format!(
+        "{}{}",
+        listing_request("describe-volumes", "Volumes[].[VolumeId, State]"),
+        listing_request(
+            "describe-volume-status",
+            "VolumeStatuses[].[VolumeId, VolumeStatus.Status]"
+        )
+    );
+    let volumes = "vol-0d\\tcreating\\nvol-0b\\terror\\nvol-0c\\tavailable\\nvol-0a\\tin-use\\n";
+    let statuses = "vol-0e\\tok\\nvol-0c\\tinsufficient-data\\nvol-0a\\tok\\nvol-0b\\timpaired\\n";
+    let joined = "vol-0a\tin-use\tok\nvol-0b\terror\timpaired\n\
+                  vol-0c\tavailable\tinsufficient-data\nvol-0d\tcreating\tnone\n";
+    let listed = |rows: &str| format!("printf '{rows}'");
+    let failed = (2, "listing failed\n");
+    let cases = [
+        ("", listed(volumes), listed(statuses), (0, joined)),
+        (
+            "",
+            listed(&format!("{volumes}vol-0a\\tin-use\\n")),
+            listed(&format!("{statuses}vol-0a\\tok\\n")),
+            (0, joined),
+        ),
+        ("", "true".to_owned(), "true".to_owned(), (0, "")),
+        (
+            "",
+            listed(&format!("{volumes}vol-0a\\terror\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(volumes),
+            listed(&format!("{statuses}vol-0a\\timpaired\\n")),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}vol-0f\\tgone\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(volumes),
+            listed(&format!("{statuses}vol-0e\\tunknown\\n")),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}None\\tin-use\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}vol-0f\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            format!("{}; exit 254", listed(volumes)),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(volumes),
+            format!("{}; exit 254", listed(statuses)),
+            failed,
+        ),
+        (
+            "join() { echo vol-0a; return 1; }",
+            listed(volumes),
+            listed(statuses),
+            failed,
+        ),
+    ];
+    for (shadow, volumes, statuses, (status, printed)) in cases {
+        let prefix = format!(
+            "export VOLUMES=\"$1\" STATUSES=\"$2\" AWS_ENDPOINT_URL_EC2=http://127.0.0.1:9\n{shadow}"
+        );
+        let case = format!("{shadow} {volumes} {statuses}");
+        let script = format!("set -- {volumes:?} {statuses:?}\n{prefix}");
+        let output = run_script(&dir, &script, &form, b"", "exit 97");
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{case}: {stderr}");
+        assert_eq!(text(&output.stdout), printed, "{case}: {stderr}");
+        let both = !volumes.ends_with("exit 254");
+        let wanted = match both {
+            true => asked_both.as_str(),
+            false => {
+                &asked_both[..asked_both
+                    .find("arg ec2\narg describe-volume-status")
+                    .unwrap()]
+            }
+        };
+        assert_eq!(asked(&stderr), wanted, "{case}");
+    }
 }
 
 /// The two bash forms of RB-unknown-write's section on capturing a shard-record read, the capture and the check,

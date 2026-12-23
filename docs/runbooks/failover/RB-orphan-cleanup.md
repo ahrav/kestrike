@@ -204,9 +204,10 @@
     case takes nothing from the record. `no item:` and the key, for the candidate's volume record: the store
     holds no volume record, which the orphan's test of the Expected invariant asks; for the shard record or the
     receipt of the token's shard: the tests of the Expected invariant cannot be made, so stop and escalate to
-    `{escalation_owner}` with the tag value and the read. `key refused` or `no decoder`: read the key again from
+    `{escalation_owner}` with the tag value and the read. `key refused`: read the key again from
     its source, the listing's volume id or the token's digits converted as the Target proof states, and read
-    once more; where the outcome stands, stop and escalate with the printed lines. `read failed` whose message on
+    once more. `no decoder`: correct the decoder's build or its place on `PATH`, as the store read's section
+    states, and read once more. Where either outcome stands, stop and escalate with the printed lines. `read failed` whose message on
     standard error names a fault of the operator's side: correct it and read once more, as the store read's
     section states. A `read failed` that stands or that names the store or the read's deadline, or
     `item unreadable`: stop and escalate with the output. A `ver:` line with a `val:` line and no field: the

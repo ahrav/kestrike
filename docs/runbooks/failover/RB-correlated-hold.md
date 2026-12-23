@@ -134,8 +134,9 @@ pending receipt step 2 admits, does not wait for it.
   and the read, and stop, as step A1's Deviation does for a lone loss. This escalation ends the route of the
   row: the device guide's table and step A1 send a row that reads `ReplacementHeld` back to step 1. A read of the
   receipt or of the shard record that ends otherwise than with the item's fields, `no item:` for the shard
-  record among them, leaves the step without its two readings, and nothing is released. `key refused` or
-  `no decoder`: read the key again from the row's `shard` and read once more. `read failed` whose message on
+  record among them, leaves the step without its two readings, and nothing is released. `key refused`:
+  read the key again from the row's `shard` and read once more. `no decoder`: correct the decoder's build or
+  its place on `PATH`, as the store read's section states, and read once more. `read failed` whose message on
   standard error names a fault of the operator's side: correct it and read once more, as the store read's
   section states. Where the outcome stands, and for a `read failed` that names the store or the read's deadline,
   `item unreadable` and a `ver:` line with a `val:` line and no field (the decoder refused the
@@ -391,7 +392,8 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
 - **Effect:** READ-ONLY
 - **Precondition:** a shard row whose `state` reads `Replacing`, `LossUnconfirmed` or `ReplacementHeld`. A row
   whose `state` reads `StandbyUnknown` or `NoCandidate` can print `LossUnconfirmed` in its `blocker`: there the
-  word names a host that the standby need depends on and no loss of the active volume
+  word names the named standby's host, or for `NoCandidate` the one host the shard's start may reserve, and no
+  loss of the active volume
   ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)), and this step does not admit the row.
 - **Target proof:** the shard, named by its row. The id of the volume it lost is in the shard record:
   `kestrike-record 'shard#<shard>'` prints it in its `active:` line and the spare in its `spare:` line
@@ -407,7 +409,12 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
 - **Action:** read the shard row's `state` on later ticks: `LossUnconfirmed` until the loss is confirmed, then `Replacing`
   with its `phase`, or `ReplacementHeld` (go to step 1). Take the three words from `state` alone: a row that
   left them for `StandbyUnknown` or `NoCandidate` and prints `LossUnconfirmed` in its `blocker` has left this
-  step's states, and the Verification row reads it by its `state`. A row that goes from `LossUnconfirmed` to
+  step's states. That row shows no replacement: a replacement is shown by a shard record that names another
+  active volume at a higher generation, and only behind that record does the Verification row read the row by
+  its `state`. Where the record names the same active volume, or cannot be read or decoded, end the watch with
+  no replacement recorded, take the row's host to
+  [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard), and take the volume by the listing and the
+  table below, as for a row that reads `Protected`. A row that goes from `LossUnconfirmed` to
   `Protected`, or to `Initial` at `E = 0`, with no replacement state between reads so behind a retained loss,
   which the decision gives a shard of single reach, and behind a volume that reads healthy again. The step reads
   no record's reach, and the row does not tell the two apart. List the zone's volumes again as step 1

@@ -75,7 +75,8 @@ and each read of step 4's watch. A capture makes one strongly consistent request
 once, with the times of its issue and of its reply. The commands of
 [reading a store record](README.md#reading-a-store-record) keep no reply, and a second request is another
 observation, so this runbook reads by the two forms below, in bash. Run both in one directory kept for this
-procedure's evidence. Enter a form whole, then type or paste its one line where it waits. Each form exports
+procedure's evidence. Neither form makes that directory: make it first, as
+`mkdir -m 700 -- <directory> && cd -- <directory>`, and run each form there. Enter a form whole, then type or paste its one line where it waits. Each form exports
 `LC_ALL=C` behind its unsets, as the store read does, so its own checks and each program it starts, `date`, `sed`,
 `jq` and `base64` among them, run under the C locale.
 

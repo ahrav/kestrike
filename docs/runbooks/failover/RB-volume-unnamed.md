@@ -215,8 +215,9 @@ production command calls, so the operator retires a stranded volume by the steps
   in one of these outcomes, and each has its act. Decoded fields: go on by them. `no item:` and the key, for the
   receipt: the shard has no receipt item and so no `Issued` receipt; for the shard record: the shard that the
   volume record names has no record, which proves nothing: stop for that volume and escalate the same way.
-  `key refused` or `no decoder`: read the key again from its source, the volume record's `shard:` line or the
-  tag's digits, and read once more; where the outcome stands, stop for that volume and escalate with the
+  `key refused`: read the key again from its source, the volume record's `shard:` line or the
+  tag's digits, and read once more. `no decoder`: correct the decoder's build or its place on `PATH`, as the
+  store read's section states, and read once more. Where either outcome stands, stop for that volume and escalate with the
   printed lines. `read failed` whose message on standard error names a fault of the operator's side: correct it
   and read once more, as the store read's section states. A `read failed` that stands or that names the store or
   the read's deadline, or `item unreadable`: stop for that volume and escalate with the output. A `ver:`

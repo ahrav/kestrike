@@ -560,8 +560,9 @@ only the key says which page the value is.
 
 A step takes each outcome of the read by its own text first. Where the step names no other act, it takes these.
 A decoded record: the step's branches. `no item:` and the key: the step's rule for that absence, and where it
-states none, the act for a record that cannot be read. `key refused` and `no decoder`: read the key again from
-its source and read once more, and where the outcome stands, escalate with the printed lines. `read failed` and
+states none, the act for a record that cannot be read. `key refused`: read the key again from
+its source and read once more. `no decoder`: correct the decoder's build or its place on `PATH` and read once
+more. Where either outcome stands, escalate with the printed lines. `read failed` and
 `item unreadable`: escalate with the output, behind the one further read that a corrected fault of the
 operator's side allows. A `ver:` line with a `val:` line and no field: escalate with the output; the decoder
 refused the value or ended on another status or a signal, and its message, where it printed one, says why.
@@ -633,36 +634,60 @@ order of the ids.
 
 ```bash
 (
-  umask 077; dir=$(mktemp -d) && cd "$dir" || { echo 'listing failed'; exit 2; }
+  umask 077; set -C; dir=$(mktemp -d) && cd "$dir" || { echo 'listing failed'; exit 2; }
   echo "listings: $dir" >&2
-  aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} \
+  rows='NF != 2 || $1 !~ /^vol-[0-9a-f]+$/ || $2 !~ words || $1 == last {
+    print "refused row: " $0 > "/dev/stderr"; bad = 1 } { last = $1 } END { exit bad }'
+  AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws ec2 describe-volumes \
+      --profile {ec2_read_profile} --region {region} \
       --filters Name=availability-zone,Values={zone_name} \
       --query 'Volumes[].[VolumeId, State]' --output text > volumes &&
-    aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} \
+    AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws ec2 describe-volume-status \
+      --profile {ec2_read_profile} --region {region} \
       --filters Name=availability-zone,Values={zone_name} \
       --query 'VolumeStatuses[].[VolumeId, VolumeStatus.Status]' --output text > statuses &&
-    LC_ALL=C sort volumes > volumes.sorted && LC_ALL=C sort statuses > statuses.sorted ||
+    LC_ALL=C sort -u volumes > volumes.sorted && LC_ALL=C sort -u statuses > statuses.sorted &&
+    LC_ALL=C awk -F '\t' -v words='^(creating|available|in-use|deleting|deleted|error)$' \
+      "$rows" volumes.sorted &&
+    LC_ALL=C awk -F '\t' -v words='^(ok|warning|impaired|insufficient-data)$' \
+      "$rows" statuses.sorted &&
+    LC_ALL=C join -t $'\t' -a 1 -e none -o 0,1.2,2.2 volumes.sorted statuses.sorted > joined ||
     { echo 'listing failed'; exit 2; }
-  LC_ALL=C join -t $'\t' -a 1 -e none -o 0,1.2,2.2 volumes.sorted statuses.sorted
+  cat joined || { echo 'listing failed'; exit 2; }
 )
 ```
 
-Enter the form whole and add no option to it: `--query` prints the rows alone, so a listing that an added
-`--max-items` cut carries no mark of the cut. The form works in a new directory that `mktemp -d` makes and
-names it on standard error; the two listings and their sorted copies stay there for the step's evidence. A
+Enter the form whole and add no option to it: an option that limits a listing leaves the joined lines
+incomplete, and the lines do not show it. The form works in a new directory that `mktemp -d` makes and
+names it on standard error; with `set -C` each of its files is written new, and the two listings, their
+sorted copies and the joined lines stay there for the step's evidence. Both calls ignore the endpoint URLs
+that the shell's environment and the profile's configuration set and run the AWS CLI on `PATH`, whatever
+alias or function the shell defines under `aws`, as the store read does; that selects the endpoint of
+`{region}` and authenticates no account. Each listing is sorted with equal rows read once, and a row passes
+only as one volume id with one state (`creating`, `available`, `in-use`, `deleting`, `deleted`, `error`) or
+one status (`ok`, `warning`, `impaired`, `insufficient-data`), the words the reconciler's listing takes: a
+row of another shape, and an id that stands twice with two words, is printed on standard error as
+`refused row:` and fails the form. The check reads the id, the state and the status alone. A
 volume that the status listing leaves out prints `none` in the place of its status, and a step reads `none`
 as it reads `insufficient-data`: the volume has no health value. A status row for a volume that the first
-listing lacks prints no line. `listing failed`, with exit status 2, means that the directory, a listing or a
-sort failed, which the message on standard error names: the step then holds no joined listing and takes its
-path for a listing that fails. The two sorts and the join run under `LC_ALL=C`, written ahead of each
-command, so the three agree on one byte order whatever locale the shell holds.
+listing lacks prints no line. `listing failed`, with exit status 2, means that the directory, a listing, a
+sort, a row's check, the join or the print of the joined lines failed, which the message on standard error
+names. A step takes the lines only where the form exits 0. Behind `listing failed` the step holds no joined
+listing and no volume's health from it: it takes its own path for a listing that fails, and where it names
+none it lists once more, and behind a second failure stops and escalates to its runbook's escalation owner
+with the messages. The two sorts, the two checks and the join run under `LC_ALL=C`, written ahead of each
+command, so they agree on one byte order whatever locale the shell holds.
 
 The form ran 5 times against a stand-in endpoint, a local server that answers the two EC2 actions with fixed
-replies, under AWS CLI 2.38.0, bash 5.2 and GNU coreutils 8.32 on an aarch64 host. The replies held four
-volumes on two pages, in another order than their ids', with a status row for three of them and a status row
-for a fifth volume. Each run printed the same four lines in id order, with `none` for the volume that had no
-status row, and exited 0. One further run for each listing, answered with an error, printed `listing failed`
-and exited 2. The form has not run against EC2.
+replies, under AWS CLI 2.38.0, bash 5.2 and GNU coreutils 8.32 on an aarch64 host. A stand-in `aws` first on
+`PATH` gave the AWS CLI that endpoint on its command line, since the form ignores a configured one. The
+replies held four volumes on two pages, in another order than their ids', with a status row for three of
+them and a status row for a fifth volume. Each run printed the same four lines in id order, with `none` for
+the volume that had no status row, and exited 0. One further run for each listing, answered with an error,
+printed `listing failed` and exited 2. A case of the record decoder's command-line tests runs the block as
+it stands here against a stand-in `aws` that prints fixed rows: it holds both calls' arguments, the alias,
+the function and the endpoint variable the form passes by, equal rows read once, each refused row and a
+join that fails. Neither is a run against EC2: the form has not run there.
 
 ## Parameters
 
