@@ -1418,6 +1418,63 @@ fn an_exact_write_admits_no_second_store_value_behind_its_slot_selection() {
     );
 }
 
+/// `EMFILE` models process descriptor exhaustion. When `DirectoryOpen` fails, the key stays in `unnamed` and the
+/// next read syncs the directory.
+#[test]
+fn a_directory_open_that_fails_ahead_of_the_sync_leaves_the_key_for_the_next_sync() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let mut seen = Vec::new();
+    for (case, failed) in [
+        ("open", RecordStep::DirectoryOpen),
+        ("sync", RecordStep::DirectorySync),
+    ] {
+        let state = state(&format!("unnamed-failed-{case}"));
+        let staged = state.join(format!("shard-1{}", crate::bind::STAGING_SUFFIX));
+        let (record, mut renames) = (state.join("shard-1"), true);
+        SCRIPT.set(Some(Script {
+            outcomes: vec![
+                (RecordStep::Rename, Scripted::Errno(libc::EIO)),
+                (failed, Scripted::Errno(libc::EMFILE)),
+            ],
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Rename && std::mem::take(&mut renames) {
+                    fs::rename(&staged, &record).unwrap();
+                }
+            }),
+        }));
+        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let made = store.write(&key, &Write::Create(b"one".to_vec()));
+        let text = |item: Item| String::from_utf8(item.value).unwrap();
+        let reads = [(); 2].map(|()| store.read(&key).map(|item| item.map(text)));
+        let script = SCRIPT.take().expect("the script this case set");
+        let syncs = (script.reached.iter())
+            .filter(|(step, _)| *step == RecordStep::DirectorySync)
+            .count();
+        seen.push((case, made, reads, syncs, script.outcomes.len()));
+        drop(store);
+        remove(&state);
+    }
+    let one = Ok(Some("one".to_owned()));
+    assert_eq!(
+        seen,
+        [
+            ("open", Outcome::Unknown, [Err(Unavailable), one], 1, 0),
+            (
+                "sync",
+                Outcome::Unknown,
+                [Err(Unavailable), Err(Unavailable)],
+                1,
+                0
+            ),
+        ],
+        "(the step that fails behind a create cut at its rename; the create; two reads; the directory syncs \
+         reached; the scripted outcomes unreached)"
+    );
+}
+
 #[test]
 fn a_failed_directory_sync_refuses_its_key_for_the_store_s_life_and_a_create_cut_ahead_of_its_sync_takes_one()
  {

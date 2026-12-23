@@ -503,12 +503,16 @@ impl LocalStore {
     ///
     /// # Errors
     ///
-    /// If opening or syncing the directory fails, `named` returns the error and moves the key and every key of
-    /// `unnamed` to `unsynced`: one sync covers every entry of the directory.
+    /// If opening the directory fails, `named` returns the error and leaves `unnamed` unchanged. If the sync fails,
+    /// `named` returns the error and moves every key in `unnamed` to `unsynced`: one sync covers every entry of
+    /// the directory.
     fn named(&mut self, key: &Key) -> io::Result<()> {
-        if self.unnamed.remove(key)
-            && let Err(error) = Mappings::sync_in(&self.held)
-        {
+        if !self.unnamed.contains(key) {
+            return Ok(());
+        }
+        let readable = step(RecordStep::DirectoryOpen, || self.held.readable())?;
+        self.unnamed.remove(key);
+        if let Err(error) = Mappings::synced(Ok(readable)) {
             self.unsynced.insert(*key);
             self.unsynced.append(&mut self.unnamed);
             return Err(error);

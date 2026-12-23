@@ -1389,7 +1389,7 @@ impl Mappings {
         Self::synced(step(RecordStep::DirectoryOpen, || directory.readable()))
     }
 
-    pub(super) fn synced(readable: io::Result<File>) -> io::Result<()> {
+    pub(crate) fn synced(readable: io::Result<File>) -> io::Result<()> {
         let readable = readable?;
         super::record_step::sync_directory(&readable)
     }
