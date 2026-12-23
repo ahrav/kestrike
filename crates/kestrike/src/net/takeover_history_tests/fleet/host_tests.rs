@@ -9321,9 +9321,6 @@ fn lone_loss_fence_rows(report: &Report) -> FenceRows {
     )
 }
 
-/// Under ONE-FENCE, s3 flips two settle times and two ticks after the first `Replace` settling wait. The report
-/// counts zero H3 `End` steps, H3 `ReleaseAttach` steps, H0 tenures, and `Replace` rows with `Alarm(Fence)`. The
-/// recorded owner changes once, from H3 to H1.
 fn flipped_under_the_loss_fence_alone(report: &Report) {
     let settle = super::reconcile::SETTLE_FLOOR_US / ROUND_US + 1;
     let tick = super::reconcile::TICK_ROUNDS;
@@ -9334,15 +9331,12 @@ fn flipped_under_the_loss_fence_alone(report: &Report) {
         none,
         0,
         vec![H3, H1],
-        2 * settle + 2 * tick,
+        2 * settle + 3 * tick,
     );
     assert_eq!(lone_loss_fence_rows(report), alone, "{}", report.summary());
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
-/// ONE-FENCE in `failover::zone_loop::plan`: s3's volume is lost alone while H0, its named standby, runs and waits
-/// on s3. H0's takeover attempts remain waits, and `Replace` flips two settle times and two ticks after its first
-/// settling wait.
 #[test]
 fn a_lone_loss_with_its_standby_s_host_up_flips_two_settle_times_behind_the_loss_fence_s_detaches()
 {
@@ -9357,8 +9351,6 @@ fn a_lone_loss_with_its_standby_s_host_up_flips_two_settle_times_behind_the_loss
     flipped_under_the_loss_fence_alone(&report);
 }
 
-/// In the control, H0 crashes when s3 loses its volume and stays down through the flip. The `Replace` step flips two
-/// settle times and two ticks behind its first settling wait, and the record's owner moves from H3 to H1.
 #[test]
 fn a_lone_loss_with_its_standby_s_host_down_flips_two_settle_times_behind_the_loss_fence_s_detaches()
  {

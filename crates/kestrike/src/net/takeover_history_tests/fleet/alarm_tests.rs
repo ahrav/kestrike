@@ -944,7 +944,7 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
     let rule = "the fired alarm rows differ from the scenario's expected set";
     assert_eq!(alarms::ALARM_SET, rule);
     let window = window_of("shard-silent");
-    let (mut short, mut filled, mut wrong) = (0, 0, Vec::new());
+    let (mut unsilent, mut filled, mut wrong) = (0, 0, Vec::new());
     for cell in super::volumes::ReplaceCell::all() {
         let name = cell.name();
         let config = Config::replace(1, cell);
@@ -953,7 +953,7 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
         let read = cell_reading(&report, &inputs, refused);
         match read.silent {
             Some(silent) if silent >= window => filled += 1,
-            Some(silent) if silent > 0 => short += 1,
+            Some(0) => unsilent += 1,
             _ => {}
         }
         if !read.defects.is_empty() {
@@ -966,8 +966,8 @@ fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_ro
         wrong.len()
     );
     assert!(
-        short > 0 && filled > 0,
-        "{short} cells read s0 silent short of the window and {filled} for it"
+        unsilent > 0 && filled > 0,
+        "{unsilent} cells read s0 silent on no status and {filled} for the window"
     );
 }
 
@@ -1136,20 +1136,34 @@ fn a_replace_cell_whose_statuses_two_writers_seal_fails_its_reading_ahead_of_its
 }
 
 #[test]
-fn a_short_replace_cell_fails_its_reading_with_its_silent_statuses_removed_or_uncounted() {
+fn a_replace_cell_fails_its_reading_with_its_silent_statuses_removed_uncounted_or_one_short() {
     let (report, inputs) = legal_replace_cell("replace-replacement-acknowledged");
     let (silent, _) = silent_inputs(&report, &inputs);
-    assert!(!silent.is_empty() && silent.len() < window_of("shard-silent"));
+    let window = window_of("shard-silent");
+    assert!(silent.len() >= window);
     let removed = inputs_without(&inputs, &silent);
     assert_eq!(removed.len(), inputs.len() - silent.len());
     let read = cell_reading(&report, &removed, 0);
-    assert_eq!((read.silent, read.kinds()), (Some(0), vec![Defect::Run]));
+    let wanted = (Some(0), vec![Defect::Run, Defect::Stated]);
+    assert_eq!((read.silent, read.kinds()), wanted);
+    let shipped = catalog();
+    for (kept, fires) in [(window - 1, 0), (window, 1)] {
+        let cut = inputs_without(&inputs, &silent[kept..]);
+        assert_eq!(
+            firings(&shipped, &cut, "shard-silent").len(),
+            fires,
+            "{kept}"
+        );
+        let read = cell_reading(&report, &cut, 0);
+        assert_eq!(read.silent, Some(kept));
+        assert_eq!(read.kinds().contains(&Defect::Stated), fires == 0, "{kept}");
+    }
     let mut uncounted = inputs.clone();
     for &input in &silent {
         status_view(&mut uncounted, input)["zones"][0]["classes"]["silent"] = 0.into();
     }
     let read = cell_reading(&report, &uncounted, 0);
-    let wanted = (Some(silent.len()), vec![Defect::Count]);
+    let wanted = (Some(silent.len()), vec![Defect::Count, Defect::Firing]);
     assert_eq!((read.silent, read.kinds()), wanted);
 }
 

@@ -317,7 +317,6 @@ const FENCED_FRESH: &[&str] = &[
     "owner-attach-ended",
     "shard-silent",
 ];
-const LOST: &[&str] = &["hold-device", "owner-attach-ended", "volume-lost"];
 const LOST_OVERDUE: &[&str] = &[
     "fence-overdue",
     "hold-device",
@@ -608,14 +607,12 @@ fn replace_rows(cell: super::volumes::ReplaceCell) -> &'static [&'static str] {
         "volume-lost",
     ];
     match (cell.boundary, cell.ending) {
-        (CreateOpen | CreateIssued, _) | (CreateCreated | Replacement | RecordAttach, Lost) => {
-            SILENT
+        (CreateOpen | CreateIssued | CreateCreated | Replacement | RecordAttach, _)
+        | (AddSpare, Lost) => SILENT,
+        (AddSpare, Acknowledged | Committed) | (Flip, Lost) => {
+            &["hold-device", "shard-silent", "volume-lost"]
         }
-        (CreateCreated | Replacement | RecordAttach, Acknowledged | Committed) => LOST,
-        (AddSpare, Acknowledged | Committed) => &["hold-device", "volume-lost"],
-        (AddSpare, Lost) => SILENT,
         (Flip, Acknowledged | Committed) => &["hold-device", "volume-lost", "volume-unnamed"],
-        (Flip, Lost) => &["hold-device", "shard-silent", "volume-lost"],
     }
 }
 

@@ -132,7 +132,7 @@ fn the_fence_detaches_each_bound_instance_and_flips_once_behind_two_settled_list
         .collect();
     assert_eq!(sorted(sent), sorted(bound));
     assert!(!flipped(&cell, &lost));
-    let returned = first.at + TICK_US;
+    let origin = first.at + 2 * TICK_US;
     let turns = turns_to_flip(&mut cell, &lost);
     let (last, waits) = turns.split_last().unwrap();
     for waited in waits {
@@ -148,14 +148,10 @@ fn the_fence_detaches_each_bound_instance_and_flips_once_behind_two_settled_list
         last.step.and_then(|step| step.replaced),
         Some(Replaced::Flipped)
     );
+    assert!(last.at >= origin + 2 * SETTLE_US, "{} {origin}", last.at);
     assert!(
-        last.at >= returned + 2 * SETTLE_US,
-        "{} {returned}",
-        last.at
-    );
-    assert!(
-        last.at < returned + 2 * SETTLE_US + TICK_US,
-        "{} {returned}",
+        last.at < origin + 2 * SETTLE_US + TICK_US,
+        "{} {origin}",
         last.at
     );
     generation_once(&cell, &lost);
@@ -2722,7 +2718,7 @@ fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full
     named(&mut cell);
     assert!(cell.now_us < returned + SETTLE_US, "{}", cell.now_us);
     let made = cell.now_us;
-    let origin = returned.max(made + TICK_US);
+    let origin = returned.max(made + 2 * TICK_US);
     let from = cell.fixture.world.events().len();
     let at = kept(&mut cell);
     assert!(at >= returned + SETTLE_US, "{at} {returned}");
@@ -3018,16 +3014,16 @@ fn a_fence_listing_takes_its_survey_s_clock_reading_under_a_later_actuation() {
     let late = TICK_US / 2;
     let mut at = cell.now_us;
     assert!(late_round(&mut cell, at, late), "the fence's detaches");
-    let returned = at + TICK_US;
+    let origin = at + 2 * TICK_US;
     at += TICK_US;
-    while at + TICK_US < returned + SETTLE_US {
+    while at + TICK_US < origin + SETTLE_US {
         assert!(!late_round(&mut cell, at, late), "{at}");
         assert_eq!(cell.zone.fence_kept(shard(1)), None, "{at}");
         at += TICK_US;
     }
-    let short = returned + SETTLE_US - 1;
+    let short = origin + SETTLE_US - 1;
     assert!(
-        short >= at && short + late > returned + SETTLE_US,
+        short >= at && short + late > origin + SETTLE_US,
         "{short} {at}"
     );
     late_round(&mut cell, short, late);

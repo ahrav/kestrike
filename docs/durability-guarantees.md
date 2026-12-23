@@ -109,7 +109,9 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   A second limit stands on the settle a reconciler counts from another's detach: it reads that detach by the
   shard record's version its barrier and its write-back after the detach's return moved, never by the other's
   clock, so a reconciler that stops between its two write-backs leaves its return unread, and the settle counts
-  from a tick behind this reconciler's reading of the first. A reconciler restarted while the loss reads unconfirmed
+  from a tick behind the first survey that follows this reconciler's reading of the first. A fence that a
+  reconciler makes counts its settle from the same place, a tick behind the first survey that follows the step that
+  made it, in a restarted reconciler as well. A reconciler restarted while the loss reads unconfirmed
   ahead of the fence's first detach takes the fence's bound from its first survey, so each such restart postpones the
   alarm by at most one bound; behind that detach, whose mark the replacement receipt keeps, each wait ahead of the
   fence raises the alarm at once, in a restarted reconciler as well.

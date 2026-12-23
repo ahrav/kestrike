@@ -134,7 +134,7 @@ impl Fencing {
             origin: made_us,
             inherited,
             restarted: false,
-            pending: false,
+            pending: true,
         }
     }
 

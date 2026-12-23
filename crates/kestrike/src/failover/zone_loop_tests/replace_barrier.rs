@@ -1382,6 +1382,61 @@ fn a_fence_made_in_the_tick_of_a_peer_s_barrier_behind_its_detach_holds_the_flip
     flipped_once(&cell, &lost);
 }
 
+#[test]
+fn a_fence_made_in_a_step_that_outlasts_its_tick_behind_a_peer_s_detach_holds_the_flip_a_tick_and_two_settle_periods_behind_it()
+ {
+    use super::super::actuate::{After, Faults, Hook};
+    const LATE_TICKS: u64 = 3;
+    let (mut cell, lost) = lost_zone();
+    let quiet = Faults::default();
+    let (hook, after) = (Hook::default(), After::default());
+    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
+    let gate = StandbyGate::qualified();
+    let owner = instance(lost.owner.get());
+    let mut second_turn = |cell: &mut Cell, at: u64| {
+        let from = cell.fixture.world.events().len();
+        let directory = Ok(cell.fixture.directory());
+        let theirs = second.survey(directory, &mut cell.fixture.world, at);
+        let world = &mut cell.fixture.world;
+        second.actuate(&gate, &theirs, at, world).unwrap();
+        cell.fixture.world.events()[from..].contains(&Event::Detach(lost.active, owner))
+    };
+    for _ in 0..FLIP_TICKS {
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            break;
+        }
+        let at = cell.now_us;
+        second_turn(&mut cell, at);
+        turn(&mut cell);
+    }
+    assert!(cell.zone.fence_kept(shard(1)).is_some());
+    cell.zone.forget_fence(shard(1));
+    let surveyed = cell.now_us;
+    let survey = cell.survey();
+    for late in 0..LATE_TICKS {
+        assert!(!second_turn(&mut cell, surveyed + late * TICK_US));
+    }
+    cell.fixture.world.attach(lost.active, owner);
+    let detached = surveyed + LATE_TICKS * TICK_US;
+    assert!(second_turn(&mut cell, detached), "the peer's detach");
+    let made = replace_of(&cell.actuate(&survey), 1).map(|step| step.verdict);
+    assert_eq!(made, Some(Verdict::Wait(Reason::Settling)));
+    assert!(
+        cell.zone.fence_from(shard(1)).is_some(),
+        "the fence is made"
+    );
+    cell.now_us = detached;
+    cell.after_actuate();
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(
+        flip_at >= detached + TICK_US + 2 * SETTLE_US,
+        "the flip {} behind the peer's detach",
+        flip_at.saturating_sub(detached)
+    );
+    flipped_once(&cell, &lost);
+}
+
 fn latch_hold(store: Shared) -> Box<dyn FnOnce()> {
     Box::new(move || {
         let mut client = reconciler_client(&store);
