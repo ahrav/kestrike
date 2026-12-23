@@ -1072,8 +1072,6 @@ fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the
     over_limit(lengths(nested.repeat(5), &way), &root);
 }
 
-/// A walk counts the text of each inline module it enqueues, so nested inline modules count
-/// their shared text once per level.
 #[test]
 fn a_walk_whose_nested_inline_modules_pass_the_source_limit_together_is_a_fault() {
     let scratch = Scratch::new("walk-nested-sum");
@@ -1106,24 +1104,40 @@ fn a_walk_whose_nested_inline_modules_pass_the_source_limit_together_is_a_fault(
 }
 
 #[test]
+fn the_constant_gate_reads_a_cfg_as_the_head_of_a_direct_attribute_alone() {
+    for (run, answer) in [
+        ("#![cfg(any())]", Some(false)),
+        ("#[cfg(false)]", Some(false)),
+        ("#[doc = \"a\"] #[cfg( any ( ) )]", Some(false)),
+        ("#![doc = stringify!(#[cfg(any())])]", Some(true)),
+        ("#[doc = stringify!(#![cfg(false)])]", Some(true)),
+        ("#[cfg(unix)]", Some(true)),
+    ] {
+        assert_eq!(constant_gate(run), answer, "{run}");
+    }
+}
+
+#[test]
 fn a_listing_walk_counts_an_inline_module_once_its_gate_selects_the_module() {
     let limit: usize = 8 << 20;
     let scratch = Scratch::new("walk-listed-left-out");
     let source = scratch.0.join("lib.rs");
-    let body = format!("#![cfg(any())]\n{}\n", "/".repeat(limit));
-    let out = format!("mod a {{{body}}}\n");
+    let out = format!("mod a {{#![cfg(any())]\n{}\n}}\n", "/".repeat(limit));
     let kept = "fn kept() {}";
     let lengths = |text: String, gate: &mut Gate<'_>| {
         let first = Input::Body(text, scratch.0.clone(), source.clone());
-        gated_listing_walk(first, &["a"], &mut Declared::default(), gate)
-            .map(|found| found.iter().map(String::len).collect::<Vec<_>>())
+        gated_listing_walk(first, &["a"], &mut Declared::default(), gate).map(
+            |(found, rejected)| {
+                let lengths: Vec<_> = found.iter().map(String::len).collect();
+                (lengths, rejected)
+            },
+        )
     };
-    assert_eq!(
-        lengths(out.clone(), &mut constant_gate).unwrap(),
-        [body.len()]
-    );
+    let alone = lengths(out.clone(), &mut constant_gate).unwrap();
+    assert_eq!(alone, (Vec::new(), 1));
     let beside = format!("{out}mod a {{{kept}}}\n{out}");
-    assert_eq!(lengths(beside, &mut constant_gate).unwrap(), [kept.len()]);
+    let beside = lengths(beside, &mut constant_gate).unwrap();
+    assert_eq!(beside, (vec![kept.len()], 2));
     over_limit(lengths(out, &mut |_| Some(true)), &source);
 }
 

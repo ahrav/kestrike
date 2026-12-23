@@ -298,11 +298,6 @@ fn a_name_no_scope_declares_and_a_cfg_no_table_weighs_are_two_kinds_of_fault() {
     let root = LaneRoot::new(ROOT, &scratch.0, &source);
     let scopeless = [
         (
-            "ghost::held",
-            false,
-            "the module path 'ghost' resolves to 0 module scopes",
-        ),
-        (
             "split::held",
             false,
             "the module path 'split' resolves to 2 module scopes",
@@ -596,8 +591,12 @@ fn a_declared_module_its_inner_cfg_leaves_out_reads_false_and_an_absent_file_is_
     assert_eq!(witness("never"), (None, None));
     for arch in Arch::LANE {
         let fault = root.lane_compiles("ghost", arch, true).unwrap_err();
-        let missing = "the module path 'ghost' resolves to 0 module scopes";
-        assert_eq!(told(&fault), ("LookupError", missing));
+        assert!(!unweighed(&fault) && !no_scope(&fault), "{fault}");
+        let reason = fault.reason().to_str().unwrap();
+        let absent = "a module on the way to the test is declared with no file at ";
+        assert!(reason.starts_with(absent), "{reason}");
+        assert!(reason.contains("/ghost.rs or "), "{reason}");
+        assert!(reason.ends_with("/lib.rs'"), "{reason}");
     }
 }
 
@@ -804,6 +803,181 @@ fn an_inner_cfg_on_the_way_outside_the_tables_is_an_unweighed_fault_with_its_fil
             let below = format!("{way}::below");
             assert_eq!(root.lane_witness(&below, arch), Ok(None), "{way}");
         }
+    }
+}
+
+#[test]
+fn a_module_inside_a_function_body_or_a_macro_s_input_is_no_module_of_the_scope() {
+    let scratch = Scratch::new("lane-nested-declarations");
+    let source = scratch.0.join("lib.rs");
+    let out = " {\n    #![cfg(any())]\n}\n";
+    let held = " {\n        #[test]\n        fn t() {}\n    }\n";
+    let text = format!(
+        "mod cpu{out}fn helper() {{\n    mod cpu{held}}}\nmod braced{out}discard! {{\n    mod braced{held}}}\nmod listed{out}keep!(\n    mod listed{held});\n"
+    );
+    let root = LaneRoot::new(&text, &scratch.0, &source);
+    for arch in Arch::LANE {
+        for module in ["cpu", "braced", "listed"] {
+            let test = format!("{module}::t");
+            assert_eq!(root.lane_compiles(&test, arch, false), Ok(false), "{test}");
+            assert_eq!(
+                root.lane_compiles(module, arch, true),
+                Ok(false),
+                "{module}"
+            );
+            assert_eq!(root.lane_witness(module, arch), Ok(None), "{module}");
+        }
+    }
+}
+
+#[test]
+fn a_declaration_the_walk_cannot_read_is_a_fault_beside_one_the_build_leaves_out() {
+    let scratch = Scratch::new("lane-unread");
+    written(
+        &scratch,
+        &[
+            ("off.rs", b"#![cfg(any())]\n/*\n"),
+            ("on.rs", b"#[test]\nfn t() {}\n"),
+            ("wide.rs", b"#![cfg(feature = \"wide\")]\n/*\n"),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let out = " {\n    #![cfg(any())]\n}\n";
+    let text = format!(
+        "#[path = \"off\\x2ers\"]\nmod cooked;\nmod cooked{out}mod gone;\nmod gone{out}mod twice;\nmod twice{out}mod twice{out}#[path = \"nowhere.rs\"]\nmod pathed;\nmod pathed{out}#[path = \"off.rs\"]\nmod n;\n#[path = \"on.rs\"]\nmod n;\n#[path = \"wide.rs\"]\nmod w;\n"
+    );
+    let root = LaneRoot::new(&text, &scratch.0, &source);
+    let unread = "a module on the way to the test is declared with a path attribute the reader does not read: #[path = \"off\\x2ers\"]";
+    let absent = "a module on the way to the test is declared with no file at ";
+    for arch in Arch::LANE {
+        for (module, words, named) in [
+            ("cooked", unread, ""),
+            ("gone", absent, "/gone.rs or "),
+            ("twice", absent, "/twice/mod.rs"),
+            ("pathed", absent, "/nowhere.rs"),
+        ] {
+            let test = format!("{module}::t");
+            for fault in [
+                root.lane_compiles(module, arch, true).unwrap_err(),
+                root.lane_compiles(&test, arch, false).unwrap_err(),
+                root.lane_witness(module, arch).unwrap_err(),
+            ] {
+                assert!(!unweighed(&fault) && !no_scope(&fault), "{module}: {fault}");
+                let reason = fault.reason().to_str().unwrap();
+                assert!(reason.starts_with(words), "{module}: {reason}");
+                assert!(reason.contains(named), "{module}: {reason}");
+                assert!(reason.ends_with("/lib.rs'"), "{module}: {reason}");
+            }
+        }
+        for module in ["n", "w"] {
+            let test = format!("{module}::t");
+            let comment = format!("{module}:2 opens a block comment that never closes");
+            for fault in [
+                root.lane_compiles(&test, arch, false).unwrap_err(),
+                root.lane_witness(module, arch).unwrap_err(),
+            ] {
+                assert_eq!(told(&fault), ("Crash", comment.as_str()), "{module}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cfg_inside_another_attribute_s_arguments_is_an_unweighed_fault_and_drops_no_module() {
+    let scratch = Scratch::new("lane-nested-cfg");
+    let source = scratch.0.join("lib.rs");
+    let inner = "#![doc = stringify!(#[cfg(any())])]";
+    let outer = "#[doc = stringify!(#[cfg(any())])]";
+    let held = "    #[test]\n    fn t() {}\n}\n";
+    let text = format!("mod kept {{\n    {inner}\n{held}");
+    let root = LaneRoot::new(&text, &scratch.0, &source);
+    for arch in Arch::LANE {
+        for run in [inner, outer] {
+            let fault = attributes_hold(run, arch).unwrap_err();
+            let applied = format!("an attribute that is no cfg applies one: {run}");
+            assert_eq!(told(&fault), ("ValueError", applied.as_str()));
+        }
+        assert_eq!(attributes_hold("#![cfg(any())]", arch), Ok(false));
+        assert_eq!(
+            attributes_hold("#![doc = \"a\"]\n#![cfg(unix)]", arch),
+            Ok(true)
+        );
+        let fault = root.lane_compiles("kept::t", arch, false).unwrap_err();
+        assert!(unweighed(&fault) && !no_scope(&fault), "{fault}");
+        let reason = fault.reason().to_str().unwrap();
+        let applied = format!("/lib.rs: an attribute that is no cfg applies one: {inner}");
+        assert!(reason.ends_with(&applied), "{reason}");
+        assert_eq!(root.lane_witness("kept", arch), Ok(None));
+    }
+}
+
+#[test]
+fn a_module_no_declaration_compiles_is_passed_by_with_no_item_and_no_child_charged() {
+    let scratch = Scratch::new("lane-no-declaration-compiles");
+    let source = scratch.0.join("lib.rs");
+    let text = "mod off {\n    #![cfg(any())]\n    mod child {}\n    #[test]\n    fn t() {}\n}\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    for arch in Arch::LANE {
+        assert_eq!(root.witness_within("off", arch, 1), Ok(None));
+        let absent = root
+            .scope_views(&["off"], arch)
+            .map(|scope| scope.is_none());
+        assert_eq!(absent, Ok(true));
+        for (test, module) in [("off", true), ("off::t", false), ("off::child", true)] {
+            assert_eq!(root.lane_compiles(test, arch, module), Ok(false), "{test}");
+        }
+    }
+}
+
+#[test]
+fn an_inner_attribute_inside_a_macro_call_weighs_nothing_for_its_scope() {
+    let scratch = Scratch::new("lane-one-weighing");
+    let source = scratch.0.join("lib.rs");
+    let text =
+        "mod cpu {\n    discard!(\n    #![cfg(any())]\n    );\n    #[test]\n    fn t() {}\n}\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    for arch in Arch::LANE {
+        assert_eq!(root.lane_compiles("cpu", arch, true), Ok(true));
+        assert_eq!(root.lane_compiles("cpu::t", arch, false), Ok(true));
+        let found = Ok(Some("cpu::t".to_owned()));
+        assert_eq!(root.lane_witness("cpu", arch), found);
+    }
+}
+
+#[test]
+fn an_inline_module_named_with_a_combining_mark_is_read_by_its_brace_group() {
+    let scratch = Scratch::new("lane-combining-mark");
+    let source = scratch.0.join("lib.rs");
+    for arch in Arch::LANE {
+        let text = format!(
+            "mod cafe\u{301} {{\n    #![cfg(target_arch = \"{}\")]\n    #[test]\n    fn t() {{}}\n}}\nmod caf\u{e9} {{\n    #![cfg(target_arch = \"{}\")]\n    #[test]\n    fn u() {{}}\n}}\n",
+            arch.name(),
+            other(arch).name()
+        );
+        let root = LaneRoot::new(&text, &scratch.0, &source);
+        let listed = "caf\u{e9}";
+        for (build, test) in [(arch, "t"), (other(arch), "u")] {
+            let id = format!("{listed}::{test}");
+            assert_eq!(root.lane_compiles(&id, build, false), Ok(true), "{id}");
+            assert_eq!(root.lane_witness(listed, build), Ok(Some(id)));
+        }
+    }
+}
+
+#[test]
+fn an_item_inside_a_macro_call_s_parentheses_or_brackets_is_no_item_of_the_scope() {
+    let scratch = Scratch::new("lane-grouped-items");
+    let source = scratch.0.join("lib.rs");
+    let text = "mod tests {\n    discard!(\n    #[test]\n    fn t() {}\n    );\n    keep![\n    mod inner {\n        #[test]\n        fn u() {}\n    }\n    ];\n}\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    for arch in Arch::LANE {
+        let fault = root.lane_compiles("tests::t", arch, false).unwrap_err();
+        let undeclared = "tests declares no fn t for tests::t";
+        assert_eq!(told(&fault), ("LookupError", undeclared));
+        let fault = root.lane_compiles("tests::inner", arch, true).unwrap_err();
+        let undeclared = "tests declares no mod inner for tests::inner";
+        assert_eq!(told(&fault), ("LookupError", undeclared));
+        assert_eq!(root.lane_witness("tests", arch), Ok(None));
     }
 }
 
