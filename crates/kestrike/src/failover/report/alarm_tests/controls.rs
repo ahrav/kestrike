@@ -15,10 +15,10 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge, HostState,
-    LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery, RecoveryCheck,
-    RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart, Retention,
-    StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
+    Captures, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge,
+    HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
+    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart,
+    Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
@@ -328,6 +328,22 @@ pub(crate) fn publication_stuck() -> Twin<Option<bool>> {
     Twin {
         fault: Some(true),
         clean: Some(false),
+    }
+}
+
+/// Both twins have one abandoned pass so the capture-side-list alarm test isolates `captures.side_list`.
+pub(crate) fn capture_side_list() -> Twin<Captures> {
+    let clean = Captures {
+        refused: Some(0),
+        abandoned: Some(1),
+        side_list: false,
+    };
+    Twin {
+        fault: Captures {
+            side_list: true,
+            ..clean
+        },
+        clean,
     }
 }
 
@@ -890,6 +906,9 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.publication_due = publication_stuck().pick(f)
             })
+        }),
+        ("capture_side_list", |row, f| {
+            entries(span(row), |_, e| e.captures = capture_side_list().pick(f))
         }),
         ("enumeration_unlisted", |row, f| {
             entries(span(row), |_, e| {

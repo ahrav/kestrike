@@ -1966,6 +1966,7 @@ const UNJUDGED: [&str; 41] = [
     "mutation-backlog-full",
     "suffix-backlog-full",
     "publication-stuck",
+    "capture-side-list",
     "enumeration-unlisted",
     "replacement-exhausted",
     "report-schema",
