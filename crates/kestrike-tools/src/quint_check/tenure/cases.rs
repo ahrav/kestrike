@@ -296,7 +296,7 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
             "val lineageHolder = holding and holder != q.key and keyHost(holder) != q.host",
         )]),
         ("armPreemptsUnshownKey", "NoPreemptOfForeignKey", then(&bumped, &["restartLineagePreempt(3)"]), vec![pair(
-            r#"prkey: if (lineageHolder) holder else "","#, r#"prkey: if (lineageHolder) "h3" else "","#,
+            r#"prkey: if (armed) holder else "","#, r#"prkey: if (armed) "h3" else "","#,
         )]),
         ("armPreemptsBeforeBump", "NoPreemptOfForeignKey",
          then(&UNKNOWN_RESTART, &["restartRegister(3)", "restartReread(3)", "restartLineagePreempt(3)"]),

@@ -509,10 +509,16 @@ pub const STALE_REGISTER: [Replacement; 2] = [
         "fencing' = fencing.union(Set(p))",
     ),
 ];
-pub const UNFENCED: [Replacement; 1] = [(
-    "def deposed(h: str): bool = newest(h) > 0 and",
-    "def deposed(h: str): bool = true or newest(h) > 0 and",
-)];
+pub const UNFENCED: [Replacement; 2] = [
+    (
+        "def deposed(h: str): bool = newest(h) > 0 and",
+        "def deposed(h: str): bool = true or newest(h) > 0 and",
+    ),
+    (
+        "def fenced(h: str): bool = newest(h) > 0 and",
+        "def fenced(h: str): bool = true or newest(h) > 0 and",
+    ),
+];
 pub fn stale_register() -> Vec<(String, String)> {
     STALE_REGISTER.map(edit).to_vec()
 }

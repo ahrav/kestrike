@@ -92,8 +92,8 @@ pub const DEVICE_FAILURE_TARGET: Replacement = (
     ),
 );
 pub const RECORDED_HOLDER_RETIRES: Replacement = (
-    "else if (lineageHolder) \"reportedHolder\"",
-    "else if (lineageHolder) \"refusedForeign\"",
+    "else if (armed) \"reportedHolder\"",
+    "else if (armed) \"refusedForeign\"",
 );
 pub const CONFIRMED: &str = concat!(
     "val confirmed = holding and holder == q.key\n",
@@ -103,7 +103,7 @@ pub const CONFIRMED: &str = concat!(
 pub const TAKEOVER_HOLDER: &str = "val recordedHolder = holding and holder != q.key and paired(holder) and keyHost(holder) != q.host";
 pub const NAMED: &str = "val named = rec.standby == h and live(h) and paired(attachKey(h))";
 pub const FENCE_GUARD: &str =
-    "not(named) or deposed(rec.owner), advance(\"takeoverStart\", nextId),";
+    "not(named) or (deposed(rec.owner) and fencedBeside(h)), advance(\"takeoverStart\", nextId),";
 pub const TENURE_CHECK: &str =
     "val current = rec.g == q.g and rec.owner == q.host and rec.e == q.n + 1 and liveKey(q.key)";
 pub const BIND_WITHOUT_EVENT: Replacement = (
