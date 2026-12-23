@@ -5508,3 +5508,75 @@ fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_publi
         .collect();
     assert_eq!(ages, [Some(1_000 + REPORT_US)]);
 }
+
+pub(crate) fn unheld_parked(shard: u32) -> Status {
+    use crate::failover::report::{
+        Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome,
+    };
+    let (at, on) = (Shard::new(shard).unwrap(), volume(shard));
+    let recovery = Recovery {
+        kind: Some(RecoveryKind::Restart),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Unheld),
+        next: Some(RecoveryNext::Hold),
+        attempts: Some(1),
+        age_us: Some(0),
+        ..Recovery::UNAVAILABLE
+    };
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        recovery,
+        ..VolumeEntry::unobserved(on, at)
+    };
+    Status {
+        entry: Some(entry),
+        ended: Some(Ended::Refused),
+        ..Status::idle(at, on, run(shard), Phase::Parked)
+    }
+}
+
+#[test]
+fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_restart_grace() {
+    let grace = RESTART_GRACE_US;
+    let named = [record(1, OWN, Some(11))];
+    let unheld = unheld_parked(1);
+    assert!(health(&named, &[unheld], grace), "at the grace");
+    assert!(!health(&named, &[unheld], grace + 1), "past the grace");
+    let unnamed = [record(1, OWN, None), record(2, 12, Some(11))];
+    assert!(health(&unnamed, &[unheld], grace + 1), "no standby");
+    let entryless = Status {
+        entry: None,
+        ..unheld
+    };
+    let mut suffix_only = unheld;
+    let part = &mut suffix_only.entry.as_mut().unwrap().recovery;
+    part.check = Some(crate::failover::report::RecoveryCheck::SuffixOnly);
+    let tenured = Status {
+        tenure: Some((
+            ShardGeneration::new(3).unwrap(),
+            ActivatedEpoch::new(4).unwrap(),
+        )),
+        ..unheld
+    };
+    for (name, parked) in [
+        ("entryless", entryless),
+        ("suffix-only", suffix_only),
+        ("tenured", tenured),
+    ] {
+        assert!(health(&named, &[parked], 10 * grace), "{name}: exempt");
+    }
+    let mut agent = synced(&named, &[unheld]);
+    let mut now = 0;
+    while now <= 2 * grace {
+        now += super::STATUS_US;
+        let inputs = Inputs {
+            statuses: &[unheld],
+            clock: clock(now),
+            ..Inputs::NONE
+        };
+        drop(agent.turn(now, inputs));
+        assert!(agent.healthy(now), "a standing park at {now}");
+    }
+    assert!(agent.healthy(now + grace), "stopped, at the grace");
+    assert!(!agent.healthy(now + grace + 1), "stopped, past the grace");
+}
