@@ -408,6 +408,10 @@ fn a_directory_named_target_is_ignored_at_every_depth_by_the_one_line() {
     }
     let done = reported("crates/kestrike/src/target.rs");
     assert_eq!(done.code, Some(1), "{done}");
+    fs::create_dir(repo.path.join("docs")).expect("the directory is made");
+    fs::write(repo.path.join("docs/target"), "").expect("the file is written");
+    let done = reported("docs/target");
+    assert_eq!(done.code, Some(1), "{done}");
 }
 
 #[test]
