@@ -242,7 +242,7 @@ pub unsafe trait Port {
     fn egress_exceeded(&self) -> Option<u64> {
         None
     }
-    /// The port's five allowance-exceeded counts and its count of missed frames, each by itself, as one read gives them. A port that reports none of them answers each absent, and the native port answers the count of missed frames absent at every read: it makes no call of the device's statistics. Each read may use the device's admin queue, so its caller reads at a period of its own and never in each turn.
+    /// The port's five allowance-exceeded counts and its count of missed frames, each by itself, as one read gives them. A port that reports none of them answers each absent, and the native port answers the count of missed frames absent at every read: it makes no call of the device's basic statistics. Each read may use the device's admin queue, so its caller reads at a period of its own and never in each turn.
     fn counts(&self) -> PortCounts {
         PortCounts::default()
     }

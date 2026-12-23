@@ -772,12 +772,14 @@ impl<'e> EnaPort<'e> {
     }
 
     /// The ENI's allowance-exceeded counters, in [`ALLOWANCES`]' order,
-    /// where the driver exposes them; each read uses the admin queue. A
+    /// where the driver exposes them. A read that holds all five IDs
+    /// fetches them by one command on the device's admin queue, and a
     /// read whose admin command failed gives `None` where the linked
     /// native install was built from the patches of
     /// `crates/spdk-sys/native/patches/`. Where a name's ID is not found
-    /// the read gives `None` with no call of the device, since no fetch
-    /// can then give all five.
+    /// the read gives `None` and fetches nothing, since no fetch can
+    /// then give all five; a name whose lookup has not concluded is
+    /// looked up again at that read, which is no fetch.
     pub fn allowances(&self) -> Option<[u64; ALLOWANCES.len()]> {
         all_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
@@ -789,7 +791,7 @@ impl<'e> EnaPort<'e> {
         })
     }
 
-    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number. Where the device fails that command, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` counts none of them as read, so the read by ID gives none ([`counted`]) and the IDs found read absent together.
+    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number, and no call is made where no ID was found, as where every name is kept as not listed. A name not yet resolved costs a lookup at the read, which is no fetch. Where the device fails that command, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` counts none of them as read, so the read by ID gives none ([`counted`]) and the IDs found read absent together.
     fn allowance_counts(&self) -> [Option<u64>; ALLOWANCES.len()] {
         each_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
@@ -938,7 +940,7 @@ unsafe impl Port for EnaPort<'_> {
     fn counts(&self) -> PortCounts {
         PortCounts {
             allowances: self.allowance_counts(),
-            // This port reads no count of missed frames: it makes no call of the device's statistics, and nothing stands in for that count.
+            // This port reads no count of missed frames: it makes no call of the device's basic statistics, and nothing stands in for that count.
             rx_missed: None,
         }
     }
