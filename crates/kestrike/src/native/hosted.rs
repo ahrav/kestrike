@@ -34,7 +34,20 @@
 //!   holds its directories, its records and the mappings file to the one
 //!   rule, and is refused where it cannot read it. Each step opens the
 //!   state directory once and reaches its
-//!   records through that descriptor.
+//!   records through that descriptor. Three refusals of the parse name
+//!   the word behind them, each ahead of every lock and record. A word of
+//!   the step where a value belongs is refused under the word that takes
+//!   the value, so a word whose value was left out is named itself. No
+//!   step needs a value of that spelling: a value is an absolute path, a
+//!   number or a fixed token, or, behind `--peer` and `--pool`, an address
+//!   with its port and a pool's kind with its size, which no word of a
+//!   step spells. A start's line that lacks several of its words is
+//!   refused once, with each of them in the usage's order. And words that
+//!   give the arena no valid configuration are refused by the arena's own
+//!   validator, the one function the bring-up and the hosted
+//!   configuration call, under the word that gave the value, which is
+//!   `--pool` for every refusal a command line can cause: the parse adds
+//!   no bound of its own.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its
@@ -133,8 +146,9 @@
 //!   spell them. `failed` also spells the three stages the hosted start
 //!   adds around the bring-up's own, `Thread`, `Memory` and `Driver`, and
 //!   reads `unstarted` for a start that reached no stage, one the hosted
-//!   configuration's checks refused among them; an arena the words give no
-//!   valid configuration reads the arena's stage. `start_us` runs from
+//!   configuration's checks refused among them. Words that give the arena
+//!   no valid configuration reach no start and leave no record: WORDS
+//!   refuses them. `start_us` runs from
 //!   behind the first count to the end of the bring-up's last stage, and so
 //!   holds the configuration's checks, the table's allocation and the
 //!   polling thread's start ahead of the first stage.
@@ -252,7 +266,8 @@ use crate::net::serving::Serving;
 use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
 use crate::storage::{
-    BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
+    BufferConfig, BufferConfigError, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind,
+    PoolSpec,
 };
 
 pub mod boundary;
@@ -282,9 +297,10 @@ pub use runtime::{
 };
 use runtime::{Observer, Rig, Wire};
 use trust::{client_inventory, outside_proc, owned, private, trust};
+use worded::Worded;
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; <bytes> is a power of two, at least 4096, that divides the page size; --batch takes at most 65535; a value spelled as a word of its step is refused, and no step needs that spelling";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail or check";
@@ -343,8 +359,10 @@ const PROGRAM: &str = "kestrike-client";
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// How long a waiting start pauses between two tries of that lock.
 const LOCK_TURN: Duration = Duration::from_millis(10);
-/// The record value of an arena's backing where the words give the arena no
-/// valid configuration.
+/// The record value of an arena's backing where the configuration is not
+/// valid. WORDS refuses the words that give such a configuration, so a
+/// start writes this value for no command line; a reader takes a record
+/// that holds it, which a build without that refusal wrote.
 const UNBACKED: &str = "none";
 /// The principal of the program's own client, with its key and the key's
 /// epoch. The words name none of the three, and the program needs none:
@@ -487,8 +505,8 @@ pub(crate) struct Start {
 impl Start {
     /// The pages of the words' size that the arena's stage maps: the
     /// validated configuration's backing length over the page's bytes, which
-    /// divide it. `None` for words that give the arena no valid
-    /// configuration, which the bring-up refuses ahead of every stage.
+    /// divide it. `None` for a value whose pools give the arena no valid
+    /// configuration, which [`parse`] gives no start.
     pub(crate) fn backing(&self) -> Option<u64> {
         let arena = self.config().arena.validate().ok()?;
         u64::try_from(arena.backing_len() / arena.hugepage().bytes()).ok()
@@ -591,7 +609,7 @@ struct Words {
 }
 
 impl Words {
-    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`.
+    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`. A word of `known` where a value belongs is refused under the name of the option it stands behind.
     fn read(mut args: impl Iterator<Item = OsString>, known: &[&str]) -> Result<Self, String> {
         let mut options = Vec::new();
         while let Some(name) = args.next() {
@@ -604,6 +622,10 @@ impl Words {
                 return Err(format!("{name} is no word of this step"));
             }
             let value = args.next().ok_or_else(|| format!("{name} takes a value"))?;
+            // WORDS: a word of the step where a value belongs is that value left out. Read as the value, it would move each later word by one, and the refusal would name a value the line gave rightly.
+            if let Some(word) = value.to_str().filter(|value| known.contains(value)) {
+                return Err(format!("{name} takes a value, not the word {word}"));
+            }
             options.push((name, value));
         }
         let rest = None;
@@ -639,14 +661,11 @@ impl Words {
         Self::value(name, self.one(name)?, read)
     }
 
-    /// Every value of `name`, each read by `read`; at least one.
+    /// Every value of `name`, each read by `read`. A start's line holds at
+    /// least one: [`parse`] refuses a line that lacks the word.
     fn each<T>(&self, name: &str, read: impl Fn(&str) -> Option<T>) -> Result<Vec<T>, String> {
         let values = self.all(name).map(|value| Self::value(name, value, &read));
-        let values = values.collect::<Result<Vec<T>, String>>()?;
-        if values.is_empty() {
-            return Err(format!("{name} is required"));
-        }
-        Ok(values)
+        values.collect()
     }
 
     /// `value` of the word `name`, read by `read`, or the refusal that names both.
@@ -682,8 +701,10 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 ///
 /// # Errors
 ///
-/// The first word that is no step, missing, repeated, unknown to its step
-/// or outside its grammar, as a sentence for the program's error stream.
+/// The first word that is no step, repeated, unknown to its step, given
+/// where a value belongs or outside its grammar, every word a start's line
+/// lacks, or the word whose value the arena's validator refuses, as a
+/// sentence for the program's error stream.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();
     let step = args.next().ok_or("the first word names the step")?;
@@ -692,6 +713,13 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         let words = Words::read(args, &START_WORDS)?;
         if words.rest.is_some() {
             return Err(format!("{step} takes no words behind --"));
+        }
+        // WORDS: a start takes each of its words, so one refusal names every word the line lacks, in the usage's order.
+        let lacks = |word: &&str| words.all(word).next().is_none();
+        let absent: Vec<&str> = START_WORDS.into_iter().filter(lacks).collect();
+        if !absent.is_empty() {
+            let verb = if absent.len() == 1 { "is" } else { "are" };
+            return Err(format!("{} {verb} required", absent.join(", ")));
         }
         let mappings = words.path("--mappings")?;
         if !crate::soak::names_mappings(&mappings) {
@@ -729,6 +757,14 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
                 })
                 .map(|allow_no_iommu| DmaPolicy { allow_no_iommu })?,
         };
+        // WORDS: the arena's validator is the one function the bring-up and the hosted configuration call. What it refuses is refused here, ahead of every lock and record, under the word that gave the value: no command line gives a mask of no node, since `--node` takes one.
+        if let Err(refused) = start.config().arena.validate() {
+            let word = match refused {
+                BufferConfigError::EmptyNodeMask => "--node",
+                _ => "--pool",
+            };
+            return Err(format!("{word}: {}", Worded(&refused)));
+        }
         return Ok(Step::Start(kind, start));
     }
     let words = match step {
@@ -973,7 +1009,7 @@ pub(crate) struct End {
     /// The page size the start's words name.
     page: HugepageSize,
     /// The pages of that size the validated configuration backs the arena
-    /// with; `None` for words that give the arena no valid configuration.
+    /// with; `None` for a record that reads [`UNBACKED`].
     backing: Option<u64>,
     first: Option<Free>,
     /// `None` marks a start that ended before the arena count was read; `Some(None)` marks an unreadable arena count.
@@ -1410,8 +1446,6 @@ pub(crate) struct Ran {
 /// a start that reached no stage.
 fn failed_at(refused: &StartError) -> String {
     match refused {
-        // An invalid arena belongs to the arena's stage, though it is refused ahead of that stage's call, as the bring-up itself names it.
-        StartError::Config(ConfigError::Arena(_)) => format!("{:?}", bringup::Stage::Arena),
         StartError::Config(_) | StartError::Started => "unstarted".to_owned(),
         StartError::Stage(refusal) => match (&refusal.stage, &refusal.cause) {
             (Stage::Dataplane(stage), _) => format!("{stage:?}"),

@@ -27,12 +27,13 @@ use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, h
 use super::dataplane_tests::mappings;
 use super::hosted::{
     Counts, Failure, Free, Given, Kind, Locked, START_WORDS, Slot, Start, StartError, Step, Stream,
-    Streams, check, free_hugepages, native, native_stages, notified, parse, run_client, served_run,
+    Streams, USAGE, check, free_hugepages, native, native_stages, notified, parse, run_client,
+    served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
-use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
+use crate::storage::{CpuSet, HugepageSize, IO_UNIT, LinuxPlatform, PoolKind};
 
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
@@ -432,7 +433,8 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
         );
         let mut twice = good.clone();
         twice.extend_from_slice(&good[at..at + 2]);
-        let many = ["--peer", "--pool"].contains(&name_of(at).as_str());
+        // A line holds several peers and several pools. The second copy of a pool is its kind given twice, which the arena's validator refuses.
+        let many = name_of(at) == "--peer";
         assert_eq!(parse(twice).is_ok(), many, "a second {}", name_of(at));
     }
     let with = |name: &str, value: &str| {
@@ -503,6 +505,29 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     let state = PathBuf::from("/s");
     assert_eq!(line(&["check", "--state", "/s"]), Ok(Step::Check { state }));
     names_each(parse);
+    // The usage states the rule of a pool's bytes with the validator's own unit of I/O.
+    let rule = format!("<bytes> is a power of two, at least {IO_UNIT}, that divides the page size");
+    assert!(USAGE.contains(&rule), "{USAGE}");
+}
+
+/// The control of `b-client-program-refuses-a-word-by-its-name`: a reader
+/// that names the first missing word alone, as a parse that leaves each
+/// missing word to the reader that asks for it does, is handed to the
+/// table's check in the parse's place, and the check fails at the line that
+/// lacks thirteen words. The control runs the check the standing case runs,
+/// [`names_each`], so it fails only while that check holds a refusal to its
+/// whole sentence.
+#[test]
+#[should_panic(expected = "a line that lacks thirteen words: --mappings is required")]
+fn negative_control_a_refusal_that_names_the_first_missing_word_alone_fails_the_table_s_check() {
+    names_each(|words| {
+        parse(words).map_err(|refusal| match refusal.split_once(", ") {
+            Some((first, rest)) if rest.ends_with(" are required") => {
+                format!("{first} is required")
+            }
+            _ => refusal,
+        })
+    });
 }
 
 /// The command lines the parse refuses by a word's name, each with what the
@@ -510,8 +535,9 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
 /// value belongs, at the line's first word, in its middle and ahead of its
 /// last word: the refusal names the word that lacks its value, where a
 /// reader that took the next word as the value names a value the line gave
-/// rightly. A line that lacks thirteen words, given in another order than
-/// the usage's: one refusal names each, in the usage's order. And one line
+/// rightly. A line that lacks its last word alone, and one that lacks
+/// thirteen words, given in another order than the usage's: one refusal
+/// names each, in the usage's order. And one line
 /// for each refusal of the arena's validator that a word can cause, which
 /// reads the validator's own line behind `--pool`.
 fn named_rows() -> Vec<(&'static str, Vec<OsString>, &'static str)> {
@@ -555,6 +581,11 @@ fn named_rows() -> Vec<(&'static str, Vec<OsString>, &'static str)> {
             "--teardown-ms with no value, ahead of --no-iommu",
             left_out("--teardown-ms"),
             "--teardown-ms takes a value, not the word --no-iommu",
+        ),
+        (
+            "a line that lacks its last word alone",
+            good[..good.len() - 2].to_vec(),
+            "--no-iommu is required",
         ),
         (
             "a line that lacks thirteen words",
@@ -1330,7 +1361,7 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
 /// configuration's checks, which a start runs ahead of every stage. The pools the scripted starts read a
 /// nine-page drop over back nine pages too. The cases' own pools
 /// back one page, the same pools on 1 GiB pages one page of that size, and
-/// words that give the arena no valid configuration back none.
+/// a value whose pools give the arena no valid configuration backs none.
 #[test]
 fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() {
     let state = Path::new("/var/lib/kestrike/client/state");
@@ -1384,8 +1415,9 @@ fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() 
     assert_eq!(start_of("serve", state, ROUTED).1.backing(), Some(1));
     let large = start_with("serve", state, ROUTED, &[("--page", "1G")]).1;
     assert_eq!(large.backing(), Some(1), "one page of 1 GiB");
-    // A pool with no buffer is no valid configuration.
-    let empty = start_over("serve", state, ROUTED, &["packet-receive:0x16384"], &[]).1;
+    // A pool with no buffer is no valid configuration. The parse refuses the word, so the value is changed behind it.
+    let mut empty = start_of("serve", state, ROUTED).1;
+    empty.pools[0].count = 0;
     assert_eq!(empty.backing(), None);
 }
 
@@ -3361,8 +3393,8 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// `read-response` pool, a recovery or a teardown deadline of zero, and a
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
-/// that give the arena no valid configuration read the arena's stage, as
-/// the bring-up names an invalid arena, with no stage called either.
+/// that give the arena no valid configuration reach no start: the parse
+/// refuses them, as the rows of [`named_rows`] hold.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3378,7 +3410,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 12] = [
+    let rows: [(&str, Words, &str, &str); 11] = [
         ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
         (
             "a shard number of zero",
@@ -3452,12 +3484,6 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             Box::new(|state| start_with("serve", state, ROUTED, &[("--teardown-ms", "0")])),
             "unstarted",
             "Config(Teardown)",
-        ),
-        (
-            "no valid arena",
-            Box::new(|state| start_over("serve", state, ROUTED, &["packet-receive:0x16384"], &[])),
-            "Arena",
-            "Config(Arena(",
         ),
     ];
     for (bound, words, failed, refusal) in rows {

@@ -71,14 +71,18 @@
 //! a `read-response` pool
 //! of at least one buffer of 8,192 bytes or more beside the two packet
 //! pools. Words those checks refuse end the start at 1 with an `end`
-//! record whose `failed` reads `unstarted`, with one exception: where the
-//! words give the arena no valid configuration, `failed` reads `Arena`,
-//! the arena's stage, though no stage ran.
+//! record whose `failed` reads `unstarted`. The `--pool` words end ahead
+//! of those checks where they give the arena no valid configuration: the
+//! arena's own validator, which the bring-up and those checks call,
+//! refuses them where the words are read, at 2 with the usage, under the
+//! name of the word and ahead of every lock and record.
 //!
 //! ```text
 //! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,
 //!                                 packet-header, read-response, receive-write,
-//!                                 maintenance, reservation
+//!                                 maintenance, reservation; <bytes> is a power
+//!                                 of two, at least 4096, that divides the page
+//!                                 size
 //! --page 2M|1G                    the arena's hugepage size
 //! --node <n>                      the NUMA node the arena binds to
 //! --reserve <buffers>             receive buffers kept from data use
@@ -228,7 +232,17 @@
 //! descriptor open for reading alone does.
 //!
 //! Every step exits 2 for words it refuses, with the usage line, before any
-//! effect. A start, a stop and a check exit 1 where the step could not run
+//! effect. Three of those refusals name the word behind them. A word of the
+//! step that stands where a value belongs is refused under the word that
+//! takes the value, as `--page takes a value, not the word --node`, so a
+//! word whose value was left out is named itself. No step needs a value of
+//! that spelling: a value is an absolute path, a number or a fixed token,
+//! or, behind `--peer` and `--pool`, an address with its port and a pool's
+//! kind with its size, which no word of a step spells. A start's line that
+//! lacks several of its words is refused once, with each of them in the
+//! usage's order. And `--pool` words that give the arena no valid
+//! configuration are refused with the validator's own line behind the
+//! word's name. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
@@ -261,8 +275,9 @@
 //! and the client's driver, which a budget that holds the bring-up's
 //! stages and not the client fails at), `held` (the release stage that held, or `none`), `page`
 //! (the `--page` size, `2048kB` or `1048576kB`), `backing` (the pages of
-//! that size the `--pool` words back the arena with, or `none` where the
-//! words give the arena no valid configuration), `first`,
+//! that size the `--pool` words back the arena with; a step reads `none`
+//! there too, which a start writes for no command line, since words
+//! that give the arena no valid configuration are refused at 2), `first`,
 //! `arena`, `environment`, `share`, `second`, `third`, `stayed`, the stages' times again and, last, `ok`. A step that reads
 //! a record takes only one the program can have written: a regular file
 //! that root or the step's user owns and no other user can write, each key once,
