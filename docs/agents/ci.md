@@ -5748,8 +5748,10 @@ pull request that cites a mutation report, follow
   recorded `environment`, `attempts_requested`, `lane` and the executable's
   `sha256`. A run that ends ahead of a step leaves that step's members out,
   as a failed build leaves out the executable's. Cite neither the record's
-  path nor a value that names the host or a path on it, as `host.uname`,
-  `executable.path` and `package_root` do. The result line is the
+  path nor a value, the result line's among them, that names the host, the
+  checkout's place or a user's directory, as `host.uname`,
+  `executable.path` and `package_root` do; a lane's own setting, such as
+  the `SPDK_PKG_CONFIG_PATH` below, is cited as set. The result line is the
   tool's verdict: `not reproduced in N attempts` means that N attempts
   passed, and `reproduced: reproduced on attempt K` means that the case
   failed on attempt K. `crash` and `watchdog expiry` name an attempt that
