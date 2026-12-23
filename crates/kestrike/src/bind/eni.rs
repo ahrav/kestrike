@@ -1137,6 +1137,21 @@ impl Host {
         self.net_state_listed(kernel, None, netdev).0
     }
 
+    pub(crate) fn net_state_listed<'k>(
+        &self,
+        kernel: &'k dyn Kernel,
+        shows: Option<IpShows<'k>>,
+        netdev: &str,
+    ) -> (Result<NetState, EniError>, EniClasses) {
+        let mut classes = EniClasses::default();
+        let shows = match shows {
+            Some(shows) => Ok(shows),
+            None => IpShows::start(kernel).map_err(|_| EniError::Unverifiable("ip")),
+        };
+        let state = shows.and_then(|shows| self.net_state_from(shows, netdev, &mut classes));
+        (state, classes)
+    }
+
     /// The device's network state, as [`net_state`](Self::net_state)
     /// returns it, with the IPv4 reads through `ip IP_SHOW`, and the IPv6
     /// reads and the device's link line through `ip IP_SHOW6`.
@@ -1153,36 +1168,28 @@ impl Host {
     /// # Errors
     ///
     /// As [`net_state`](Self::net_state).
-    pub(crate) fn net_state_listed<'k>(
+    fn net_state_from(
         &self,
-        kernel: &'k dyn Kernel,
-        shows: Option<IpShows<'k>>,
+        shows: IpShows<'_>,
         netdev: &str,
-    ) -> (Result<NetState, EniError>, EniClasses) {
-        let mut classes = EniClasses::default();
-        let state = (|| {
-            let shows = match shows {
-                Some(shows) => shows,
-                None => IpShows::start(kernel).map_err(|_| EniError::Unverifiable("ip"))?,
-            };
-            let counter = self.sys.join("kernel/uevent_seqnum");
-            let sequence = || {
-                self.kernel_text(&counter)
-                    .and_then(|text| text.parse::<u64>().ok())
-                    .ok_or(EniError::Unverifiable("name"))
-            };
-            let before = sequence()?;
-            self.leader_network("addresses")?;
-            let state = self.net_state_pass(shows, netdev, &mut classes)?;
-            if sequence()? != before {
-                return Err(EniError::Unverifiable("name"));
-            }
-            Ok(state)
-        })();
-        (state, classes)
+        classes: &mut EniClasses,
+    ) -> Result<NetState, EniError> {
+        let counter = self.sys.join("kernel/uevent_seqnum");
+        let sequence = || {
+            self.kernel_text(&counter)
+                .and_then(|text| text.parse::<u64>().ok())
+                .ok_or(EniError::Unverifiable("name"))
+        };
+        let before = sequence()?;
+        self.leader_network("addresses")?;
+        let state = self.net_state_pass(shows, netdev, classes)?;
+        if sequence()? != before {
+            return Err(EniError::Unverifiable("name"));
+        }
+        Ok(state)
     }
 
-    /// The one pass of [`net_state_listed`](Self::net_state_listed): the
+    /// The one pass of [`net_state_from`](Self::net_state_from): the
     /// device's sysfs entries, the IPv6 address table and the `ip`
     /// listings, each read by the name `netdev`.
     fn net_state_pass(
