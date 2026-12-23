@@ -19,10 +19,14 @@
 # Each output's bindings record the generator digest of this script and of the
 # native files listed in native/generator-digest.sh. After a change to any of
 # them, run this script on a host of each install in src/generated/installs.
-[[ ${1-} == --restarted ]] || exec env -u BASH_ENV -u BASHOPTS -u SHELLOPTS -u CDPATH bash "$0" --restarted || exit
+if [[ $# -ne 1 || $1 != "--restarted=$$" ]]; then
+  [[ $# -eq 0 ]] || { echo "regenerate.sh: takes no argument, found: $*" >&2; exit 1; }
+  # A relative TMPDIR resolves against the caller's working directory.
+  [[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
+  exec env -u BASH_ENV -u BASHOPTS -u SHELLOPTS -u CDPATH ${SPDK_PKG_CONFIG_PATH+"SPDK_PKG_CONFIG_PATH=$SPDK_PKG_CONFIG_PATH"} \
+    bash "$0" "--restarted=$$" || exit
+fi
 set -euo pipefail
-# A relative TMPDIR resolves against the caller's working directory.
-[[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
 cd "$(dirname "$0")"
 # Inherited include paths can change which headers clang and bindgen read; CCC_OVERRIDE_OPTIONS and
 # BINDGEN_EXTRA_CLANG_ARGS* can change compiler arguments. bindgen reads BINDGEN_EXTRA_CLANG_ARGS_<target>
@@ -43,6 +47,8 @@ target=$(uname -m)-unknown-linux-gnu
 read -r -a cflags <<<"$(pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk)"
 core=$(printf '%s\n' "${cflags[@]}" | sed -n 's/^-m\(cpu\|arch\)=//p' | head -n 1)
 [[ -n $core ]] || { echo "regenerate.sh: the install's flags name no -mcpu or -march core" >&2; exit 1; }
+[[ $core =~ ^[0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ][0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._+-]*$ ]] \
+  || { echo "regenerate.sh: the install's core \`$core\` is no plain name, so it names no install record" >&2; exit 1; }
 includedir=$(pkg-config --variable=includedir libdpdk)
 [[ ${cflags[0]} == "-I$includedir" ]] \
   || { echo "regenerate.sh: the install's flags open with ${cflags[0]}, not its include root -I$includedir" >&2; exit 1; }
@@ -196,13 +202,17 @@ else
   # The rename gives the output its name with all three files in place.
   staged=$(mktemp -d src/generated/output.XXXXXX)
   cp -- "$out/bindings.rs" "$out/layout.inc" "$out/layout_table.rs" "$staged"
+  [[ $(native/output-digest.sh "$staged") == "$output" ]] \
+    || { echo "regenerate.sh: the copy of the output $output has another digest than its name, so the run writes no output and no record" >&2; exit 1; }
   chmod 0755 -- "$staged"
-  mv -fT -- "$staged" "src/generated/outputs/$output"
+  "$tools" ../.. native-install rename "$staged" "src/generated/outputs/$output" {lock}>&- \
+    || { echo "regenerate.sh: native-install rename refused src/generated/outputs/$output (exit $?), so the run writes no output and no record" >&2; exit 1; }
 fi
 record=$(mktemp src/generated/record.XXXXXX)
 printf '%s\nHeader digest: %s\nOutput: %s\n' "$target_line" "$digest" "$output" >"$record"
 chmod 0644 -- "$record"
-mv -fT -- "$record" "$install"
+"$tools" ../.. native-install rename "$record" "$install" {lock}>&- \
+  || { echo "regenerate.sh: native-install rename refused $install (exit $?), so the run writes no record and every output stays" >&2; exit 1; }
 unnamed=$("$tools" ../.. native-install unnamed-outputs src/generated "$install" {lock}>&-) \
   || { echo "regenerate.sh: native-install unnamed-outputs gave no answer for src/generated (exit $?), so every output stays" >&2; exit 1; }
 [[ $unnamed =~ ^([0123456789abcdef]{16}($'\n'[0123456789abcdef]{16})*)?$ ]] \

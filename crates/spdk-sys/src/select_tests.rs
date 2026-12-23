@@ -6787,6 +6787,198 @@ fn the_sweep_ends_while_another_process_holds_cargo_s_lock_on_the_tools_and_no_r
     assert_eq!(output_names(&krate), outputs, "the sweep's removal");
 }
 
+#[test]
+fn the_regeneration_reads_the_install_and_the_tmpdir_a_startup_file_names_without_export() {
+    let tree = Tree::new("regenerate-unexported");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let pkg_config = std::fs::read_to_string(stub.join("pkg-config")).unwrap();
+    let (line, rest) = pkg_config.split_once('\n').unwrap();
+    let recording = std::format!(
+        "{line}\nprintf '%s\\n' \"${{PKG_CONFIG_PATH-unset}}\" \"${{TMPDIR-unset}}\" \
+         > \"$(dirname \"$0\")/seen\"\n{rest}"
+    );
+    std::fs::write(stub.join("pkg-config"), recording).unwrap();
+    std::fs::create_dir(own.join("relative-tmp")).unwrap();
+    let seen = |startup: Option<&Path>| {
+        let mut command = regenerating(&own, &stub, &[]);
+        command.env_remove("TMPDIR");
+        if let Some(startup) = startup {
+            command.env("BASH_ENV", startup);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{startup:?}: {stderr}");
+        std::fs::read_to_string(stub.join("seen")).unwrap()
+    };
+    assert_eq!(seen(None), "/usr/local/lib/pkgconfig\nunset\n");
+    let (startup, named) = (root.join("startup.sh"), root.join("pc"));
+    let unexported = std::format!("SPDK_PKG_CONFIG_PATH={named:?}\nTMPDIR=relative-tmp\n");
+    std::fs::write(&startup, unexported).unwrap();
+    let expected = std::format!(
+        "{}\n{}\n",
+        named.display(),
+        own.join("relative-tmp").display()
+    );
+    assert_eq!(seen(Some(&startup)), expected);
+}
+
+#[test]
+fn the_regeneration_refuses_an_argument_and_its_own_mark_from_a_caller_before_any_write() {
+    let tree = Tree::new("regenerate-arguments");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own", "decoy"]);
+    let (own, decoy) = (root.join("own"), root.join("decoy"));
+    let rows: [&[&str]; 4] = [
+        &["--restarted"],
+        &["--restarted=1"],
+        &["src"],
+        &["--restarted", "src"],
+    ];
+    for words in rows {
+        let mut command = regenerating(&own, &stub, &[("CDPATH", decoy.as_os_str())]);
+        let refused = command.args(words).output().unwrap();
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        let line = std::format!(
+            "regenerate.sh: takes no argument, found: {}\n",
+            words.join(" ")
+        );
+        assert_eq!(
+            (refused.status.code(), &*stderr),
+            (Some(1), &*line),
+            "{words:?}"
+        );
+        for top in [&own, &decoy] {
+            assert!(
+                !top.join("crates/spdk-sys/src").exists(),
+                "{words:?}: the refused run wrote into {}",
+                top.display()
+            );
+        }
+    }
+}
+
+const CHANGING_CP: &str = "here=$(dirname \"$0\")\nPATH=${PATH#\"$here\":}\ncp \"$@\" || exit\n\
+    case \"${@: -1}\" in\n  src/generated/output.*) echo changed >> \"${@: -1}/layout.inc\" ;;\nesac\n";
+
+#[test]
+fn the_regeneration_publishes_no_copy_whose_digest_is_not_the_name_of_its_output() {
+    let tree = Tree::new("regenerate-changed-copy");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let (stood, entries) = (generated(&krate), tree_entries(&krate));
+    std::fs::write(krate.join("native/bindings.h"), "int changed;\n").unwrap();
+    executable(&stub, "cp", CHANGING_CP);
+    let refused = regeneration(&own, &stub, &[]);
+    std::fs::remove_file(stub.join("cp")).unwrap();
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success(),
+        "the regeneration exited 0 over a copy of other bytes than its name"
+    );
+    assert_eq!(
+        generated(&krate),
+        stood,
+        "the refused run wrote an output or a record: {stderr}"
+    );
+    assert_eq!(
+        tree_entries(&krate),
+        entries,
+        "the refused run left an entry in the tree"
+    );
+    let line = "has another digest than its name, so the run writes no output and no record\n";
+    assert!(stderr.contains(line), "{stderr}");
+}
+
+#[test]
+fn the_regeneration_refuses_a_core_that_is_no_plain_name_before_it_names_a_record() {
+    let tree = Tree::new("regenerate-core");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    let pkg_config = std::fs::read_to_string(stub.join("pkg-config")).unwrap();
+    let named = |core: &str| {
+        let flags = pkg_config.replace("-mcpu=stand-in", &std::format!("-mcpu={core}"));
+        assert_ne!(flags, pkg_config);
+        std::fs::write(stub.join("pkg-config"), flags).unwrap();
+    };
+    let target = std::format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    let installs = krate.join("src/generated/installs");
+    let outside = krate.join("src/outside");
+    let planted = installs.join(std::format!("{target}-x"));
+    std::fs::create_dir_all(&planted).unwrap();
+    std::fs::write(&outside, "kept").unwrap();
+    for core in ["x/../../../outside", "x/inside", ".x"] {
+        named(core);
+        let refused = regeneration(&own, &stub, &[]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        let line = std::format!("regenerate.sh: the install's core `{core}` is no plain name");
+        assert!(
+            !refused.status.success() && stderr.contains(&line),
+            "{core}: {stderr}"
+        );
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "kept", "{core}");
+        assert!(entries(&planted).is_empty(), "{core}");
+        assert_eq!(entries(&installs).len(), 1, "{core}");
+        assert!(!krate.join("src/generated/outputs").exists(), "{core}");
+    }
+    std::fs::remove_dir(&planted).unwrap();
+    named("armv8.2-a+crypto");
+    regenerated(&own, &stub, &[]);
+    let (records, outputs) = generated(&krate);
+    let record = std::format!("{target}-armv8.2-a+crypto");
+    assert!(
+        records.len() == 1 && records.contains_key(&record) && outputs.len() == 1,
+        "{records:?} {outputs:?}"
+    );
+}
+
+const REFUSED_RENAME: &str = "if [[ ${3-} == rename && ${5-} == \"$REFUSED\"* ]]; then\n  \
+    echo 'native-install: the stand-in renames nothing' >&2\n  exit 1\nfi";
+
+#[test]
+fn the_regeneration_publishes_by_the_word_rename_and_its_refusal_leaves_what_stood() {
+    let tree = Tree::new("regenerate-refused-rename");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    regenerated(&own, &stub, &[]);
+    let (stood, entries) = (generated(&krate), tree_entries(&krate));
+    std::fs::write(krate.join("native/bindings.h"), "int changed;\n").unwrap();
+    observed_tools(&own, root, REFUSED_RENAME);
+    for (refused, outputs) in [
+        ("src/generated/outputs/", 1),
+        ("src/generated/installs/", 2),
+    ] {
+        let output = regeneration(&own, &stub, &[("REFUSED", OsStr::new(refused))]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = std::format!("regenerate.sh: native-install rename refused {refused}");
+        assert!(
+            !output.status.success() && stderr.contains(&line),
+            "{refused}: {stderr}"
+        );
+        let (records, standing) = generated(&krate);
+        assert_eq!(records, stood.0, "{refused}: the record changed");
+        assert!(
+            standing.len() == outputs && standing.is_superset(&stood.1),
+            "{refused}: {standing:?}"
+        );
+        assert_eq!(tree_entries(&krate), entries, "{refused}");
+    }
+    regenerated(&own, &stub, &[("REFUSED", OsStr::new("none"))]);
+    let (records, outputs) = generated(&krate);
+    assert!(
+        records.len() == 1 && outputs.len() == 1 && outputs.is_disjoint(&stood.1),
+        "{records:?} {outputs:?}"
+    );
+}
+
 /// bindgen reads `BINDGEN_EXTRA_CLANG_ARGS_<target>` for the target `TARGET` names, and the
 /// environment can hold that name with the target's hyphens, which Bash cannot unset. The
 /// regeneration starts `bindgen` without `TARGET`. It makes a relative `TMPDIR` absolute against

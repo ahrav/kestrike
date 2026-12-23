@@ -4388,9 +4388,15 @@ script's own starts find from that directory. `regenerate.sh`
 unsets `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`,
 `CCC_OVERRIDE_OPTIONS`, each `BINDGEN_EXTRA_CLANG_ARGS*` variable and `TARGET` ahead of its `clang` and
 `bindgen` starts: bindgen 0.73.2 reads `BINDGEN_EXTRA_CLANG_ARGS_<target>` for the target `TARGET`
-names alone, and Bash holds no variable of a hyphenated name to unset. The script starts
-itself once more, as `env -u BASH_ENV -u BASHOPTS -u SHELLOPTS -u CDPATH bash <script> --restarted`,
-and that second start runs its commands. A noninteractive Bash runs the file `BASH_ENV` names
+names alone, and Bash holds no variable of a hyphenated name to unset. The script takes no
+argument and stops at one with `regenerate.sh: takes no argument, found: <arguments>`. It starts
+itself once more, as
+`env -u BASH_ENV -u BASHOPTS -u SHELLOPTS -u CDPATH bash <script> --restarted=<process id>`,
+and that second start runs its commands. The start replaces the process, so the second start
+reads its own process id in the mark, and a mark of another form or number is an argument.
+Ahead of the start the script exports a relative `TMPDIR` as an absolute path against its
+caller's working directory, and it hands on the value of `SPDK_PKG_CONFIG_PATH` where its shell
+holds one, exported or not. A noninteractive Bash runs the file `BASH_ENV` names
 ahead of its script, enables each option an exported `BASHOPTS` or `SHELLOPTS` names, and looks
 a relative `cd` operand up in `CDPATH`; the second start holds no shell option, variable
 attribute or `CDPATH` of its caller's startup file, and each program it starts runs without
@@ -4400,10 +4406,15 @@ and `LDFLAGS` as that shell holds them, a startup file's among them, and each va
 `record`, `build` and `measure` is a local of its function, but for `lock`, to which a
 redirection assigns the lock's descriptor. A local takes no attribute from a
 global of its name unless the startup file sets `localvar_inherit`. `regenerate.sh`
-makes a relative `TMPDIR` absolute against its caller's working directory, holds
+holds the install's core, the value of its first `-mcpu` or `-march` flag, to one plain name
+ahead of the record's path: a letter or digit, then letters, digits, `.`, `_`, `+` and `-`.
+It stops at another with
+``regenerate.sh: the install's core `CORE` is no plain name, so it names no install record``.
+It holds
 each digest script's answer to its form (64 hexadecimal digits, 16 for
 the output's name) before it names a directory by one or writes one into a record, and writes
-the record under a fresh name beside the install records' directory and renames it. Ahead of
+the record under a fresh name beside the install records' directory and renames it by the
+word `rename`. Ahead of
 the lock it starts the launcher for the word `scratch` and for the word `image`, and holds the
 answer of `image` to an absolute path of an executable regular file. It holds
 `src/generated/lock` exclusively from there through its sweep, and under the lock it starts
@@ -4412,8 +4423,15 @@ The first start is the word `tree`, ahead of the run's first write: where the wo
 the script stops with
 `regenerate.sh: native-install tree refused src/generated (exit 1), so the run writes no output and no record`
 behind the word's own line. The script copies a new output into a directory that `mktemp -d`
-makes in `src/generated` and renames that directory to the output's name under `outputs`, so
-a directory under a name of 16 digits holds its three files from the rename on. A run that
+makes in `src/generated`, takes `native/output-digest.sh` of that copy and stops with
+`regenerate.sh: the copy of the output NAME has another digest than its name, so the run writes no output and no record`
+where the answer is not the output's name. It renames the directory to the output's name
+under `outputs` by the word `rename`, so
+a directory under a name of 16 digits holds its three files from the rename on. Where the
+word refuses a rename, the script stops with
+`regenerate.sh: native-install rename refused PATH (exit 1), so the run writes no output and no record`
+for the output, or with `so the run writes no record and every output stays` behind the same
+words for the record, and the entry at PATH is as it stood. A run that
 ends inside the copy leaves a directory `output.XXXXXX` beside `outputs`, which no later run
 reads, and a person removes it. For the sweep
 the script starts the word `unnamed-outputs` once,
