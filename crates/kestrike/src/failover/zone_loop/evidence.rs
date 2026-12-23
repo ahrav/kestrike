@@ -25,8 +25,8 @@
 //!   a boot the reader already kept stamps no advance on its first higher sequence, after a restart of the memory
 //!   too; a delayed report of a boot the reader admits as new stamps once.
 //! - WAITS-SEEN: for each host the memory keeps, per shard and volume, the loop time of the last report it took
-//!   for the host that holds a wait entry of that shard and volume ([`ReportMemory::waited`]): an entry in phase
-//!   `Standby`, which a host agent seals for a waiting process alone (`Agent::seal` in `host::agent`). The
+//!   for the host that holds a wait entry of that shard and volume ([`ReportMemory::waited`]). `keep_waits`
+//!   stamps entries that satisfy [`waits`] and have `named == Some(true)`. The
 //!   memory reads presence only: a report with no such entry changes nothing, whatever left the entry out. It
 //!   stamps every report it records, of the current boot and of each other boot the reader keeps, and keeps the
 //!   loop time of the last one ([`ReportMemory::taken_us`]). [`ReportMemory::expire_waits`] drops a stamp once it
@@ -70,7 +70,7 @@ use std::sync::Arc;
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::records::{Host, VolumeId};
-use crate::failover::report::{BOOTS, BootAdmission, HostReport, Phase};
+use crate::failover::report::{BOOTS, BootAdmission, HostReport, Phase, RecordedRole, VolumeEntry};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
 use crate::net::ownership::Shard;
@@ -380,6 +380,10 @@ fn listing_gap_us(bounds: &ZoneBounds) -> u64 {
     bounds.config().tick_us.saturating_mul(LISTING_GAP_TICKS)
 }
 
+pub(crate) fn waits(entry: &VolumeEntry) -> bool {
+    entry.phase == Some(Phase::Standby) && entry.role == Some(RecordedRole::Standby)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ReportMemory {
     hosts: BTreeMap<Host, Seen>,
@@ -456,7 +460,8 @@ impl ReportMemory {
 
     /// WAITS-SEEN: stamps `now_us` for the shard and volume of each wait entry `report` holds.
     fn keep_waits(waits: &mut Vec<(Shard, VolumeId, u64)>, report: &HostReport, now_us: u64) {
-        let waiting = (report.entries.iter()).filter(|entry| entry.phase == Some(Phase::Standby));
+        let named = |entry: &&VolumeEntry| self::waits(entry) && entry.named == Some(true);
+        let waiting = report.entries.iter().filter(named);
         for entry in waiting {
             waits.retain(|&(shard, volume, _)| (shard, volume) != (entry.shard, entry.volume));
             waits.push((entry.shard, entry.volume, now_us));

@@ -1,4 +1,5 @@
 use crate::failover::records::Host;
+use crate::failover::report::RecordedRole;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 
@@ -260,6 +261,23 @@ fn a_successor_takes_the_designation_once_its_own_wait_entry_stands() {
     }
     assert!(cell.volume(1).enrolled(successor).is_some());
     cell.fixture.stopped.remove(&(successor.get(), 1));
+    let mut unrecorded = cell.fixture.waits(successor.get()).remove(0);
+    let sealed = (unrecorded.role, unrecorded.named);
+    assert_eq!(sealed, (Some(RecordedRole::Standby), Some(false)));
+    unrecorded.role = Some(RecordedRole::Unrecorded);
+    for at in 0..3 {
+        let survey = cell.survey_of(|number| match number == successor.get() {
+            true => vec![unrecorded],
+            false => Vec::new(),
+        });
+        cell.actuate(&survey);
+        cell.after_actuate();
+        let steps = kinds(&survey);
+        assert!(
+            steps.iter().all(|step| step.0 != "designate"),
+            "{at}: {steps:?}"
+        );
+    }
     let (survey, named, _) = tick(&mut cell);
     assert_eq!(kinds(&survey), [("designate", successor)]);
     assert_eq!(named, Some(successor));

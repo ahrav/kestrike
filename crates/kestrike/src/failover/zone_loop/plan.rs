@@ -318,7 +318,7 @@ use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::{
     Directory, DirectoryState, ReconcilerProjection, ShardEntry,
 };
-use crate::failover::zone_loop::evidence::{HostEvidence, VolumeJudgement, loss_run};
+use crate::failover::zone_loop::evidence::{HostEvidence, VolumeJudgement, loss_run, waits};
 use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
     debtor,
@@ -1084,8 +1084,7 @@ impl<'a> Zone<'a> {
     fn waits(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
         let wait = |entry: &VolumeEntry| {
-            entry.phase == Some(OwnerPhase::Standby)
-                && (entry.shard, entry.volume) == (record.shard, record.active)
+            waits(entry) && (entry.shard, entry.volume) == (record.shard, record.active)
         };
         let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
         self.silent(records).is_none()

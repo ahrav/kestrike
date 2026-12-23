@@ -262,28 +262,35 @@ fn tick_with(fixture: &mut Fixture, entry: VolumeEntry, now_us: u64) -> Tick {
     fixture.zone.tick(directory, &mut fixture.world, now_us)
 }
 
-/// The wait entry is one in phase `Standby` of the shard and its active volume, whatever role it states. A rule
-/// that reads the role, or any entry of the shard, reads the first two rows as waiting; one that reads the role
-/// `Standby` alone reads the third as silent.
 #[test]
-fn the_wait_entry_is_read_by_its_phase_and_its_volume() {
+fn the_wait_entry_is_read_by_its_phase_its_role_its_naming_and_its_volume() {
     let other = crate::failover::records::VolumeId::new("vol-0000000000000beef").unwrap();
     type Change = fn(&mut VolumeEntry);
-    let parked: Change = |entry| entry.phase = Some(Phase::Parked);
-    let unrecorded: Change = |entry| entry.role = Some(RecordedRole::Unrecorded);
-    let rows: [(&str, Option<Change>, _); 3] = [
-        ("phase parked", Some(parked), SILENT),
-        ("another volume", None, SILENT),
-        ("role unrecorded", Some(unrecorded), PROTECTED),
+    let rows: [(&str, Change, _); 5] = [
+        ("as sealed", |_| {}, PROTECTED),
+        ("phase parked", |e| e.phase = Some(Phase::Parked), SILENT),
+        (
+            "role unrecorded",
+            |e| e.role = Some(RecordedRole::Unrecorded),
+            SILENT,
+        ),
+        ("not named", |e| e.named = Some(false), SILENT),
+        ("another volume", |_| {}, SILENT),
     ];
     for (row, change, expected) in rows {
         let mut fixture = zone(1);
         designate_all(&fixture);
         let mut entry = fixture.waits(3).remove(0);
-        assert_eq!(entry.phase, Some(Phase::Standby));
-        match change {
-            Some(change) => change(&mut entry),
-            None => entry.volume = other,
+        let sealed = (entry.phase, entry.role, entry.named);
+        let waiting = (
+            Some(Phase::Standby),
+            Some(RecordedRole::Standby),
+            Some(true),
+        );
+        assert_eq!(sealed, waiting);
+        change(&mut entry);
+        if row == "another volume" {
+            entry.volume = other;
         }
         fixture.stopped.insert((3, 1));
         let mut last = tick_with(&mut fixture, entry, NAMED);

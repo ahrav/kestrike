@@ -1732,6 +1732,7 @@ fn waiting(sequence: u64, volumes: impl Iterator<Item = usize>) -> HostReport {
     use crate::failover::report::{Phase, RecordedRole};
     let wait = |at: usize| VolumeEntry {
         phase: Some(Phase::Standby),
+        named: Some(true),
         ..report_tests::bare(&format!("vol-{at:x}"), RecordedRole::Standby)
     };
     HostReport {
