@@ -9,7 +9,7 @@
 use super::table;
 use super::walking::marks;
 
-const RULE_MARKS: [(&str, &str); 4] = [
+const RULE_MARKS: [(&str, &str); 5] = [
     (
         "a_committed_wave_reads_its_list_again_ahead_of_each_send",
         "before each send of a `Start`, the first included, read step 1's two lists again and apply its stops",
@@ -25,6 +25,10 @@ const RULE_MARKS: [(&str, &str); 4] = [
     (
         "a_committed_rollback_reads_its_two_lists_again_ahead_of_each_send",
         "then send the rollback again behind the action's read of the two lists",
+    ),
+    (
+        "a_committed_rollback_reads_its_two_lists_again_ahead_of_each_send",
+        "return Decision::Refused(Reason::Busy);",
     ),
 ];
 

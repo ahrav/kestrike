@@ -248,6 +248,16 @@
      "path": "crates/kestrike/src/storage/portable/expiry.rs",
      "symbol": "pub fn portable",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub fn held_status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
+     "symbol": "fn shard_records",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -665,7 +675,8 @@
     "owner-ended-fault",
     "owner-stalled",
     "recovery-stuck",
-    "shard-blocked"
+    "shard-blocked",
+    "shard-recovering"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -937,6 +948,11 @@
     {
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub struct Exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn admit_request",
      "sha256": null
     }
    ],
@@ -2570,6 +2586,21 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "fn seal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/serve.rs",
+     "symbol": "fn queue_reply",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/client.rs",
+     "symbol": "pub fn invalidate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/driver/mod.rs",
+     "symbol": "fn acknowledge",
      "sha256": null
     }
    ],
