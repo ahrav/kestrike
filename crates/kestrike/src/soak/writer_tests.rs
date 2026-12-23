@@ -113,6 +113,10 @@ impl Write for Writer {
         result.map(|_| ()).map_err(io::Error::from)
     }
 }
+fn receipt_failed(kind: io::ErrorKind) -> SoakFailure {
+    let error = ReceiptError::of(&io::Error::from(kind));
+    SoakFailure::Receipt { error }
+}
 fn prior(name: &str) -> Option<SoakFailure> {
     let op = ReadOp {
         slot: 7,
@@ -151,7 +155,10 @@ fn prior(name: &str) -> Option<SoakFailure> {
             key: 2,
             error: BeginError::Corrupt,
         },
-        "fill" => SoakFailure::Fill { key: 2 },
+        "fill" => SoakFailure::Fill {
+            key: 2,
+            cause: FillCause::Write,
+        },
         "lookup" => SoakFailure::Lookup {
             key: 2,
             error: LookupError::ClockUnavailable,
@@ -171,7 +178,7 @@ fn prior(name: &str) -> Option<SoakFailure> {
             clock_unavailable: true,
         },
         "interrupted" => SoakFailure::Interrupted,
-        "receipt" => SoakFailure::Receipt,
+        "receipt" => receipt_failed(io::ErrorKind::StorageFull),
         _ => panic!("unknown prior {name}"),
     })
 }
@@ -216,7 +223,7 @@ fn exercise(stage: &str, first: &str) {
         assert_eq!(soak.failure(), Some(first));
     }
     let ended = soak.close();
-    let expected = first.or(fault.map(|_| SoakFailure::Receipt));
+    let expected = first.or(fault.map(|_| receipt_failed(io::ErrorKind::BrokenPipe)));
     assert_eq!(
         ended.failure, expected,
         "Ended first-failure precedence oracle"
@@ -303,7 +310,7 @@ fn exercise(stage: &str, first: &str) {
             .find(|line| line.contains("\"lifecycle\""))
             .unwrap();
         let encoded = if fault == Some(Stage::Checkpoint) {
-            first.or(Some(SoakFailure::Receipt))
+            first.or(Some(receipt_failed(io::ErrorKind::BrokenPipe)))
         } else {
             first
         };
@@ -484,9 +491,11 @@ fn a_receipt_that_stalls_past_a_fill_s_patience_ends_the_run_as_receipt_with_the
     let ended_in = begun.elapsed();
     drop(release);
     std::fs::remove_dir_all(&slow.state).unwrap();
+    let timed_out = receipt_failed(io::ErrorKind::TimedOut);
     assert_eq!(
         (cut, ended),
-        (Some(SoakFailure::Receipt), Some(SoakFailure::Receipt))
+        (Some(timed_out), Some(timed_out)),
+        "the soak gave the line up at its patience"
     );
     assert_eq!(
         left,
@@ -533,7 +542,10 @@ fn a_line_the_receipt_does_not_take_fails_the_run_though_its_flush_succeeds() {
     let mut soak = Soak::new(&storage, volume, reader, SMOKE, Refusing);
     soak.device = Some(control);
     soak.checkpoint();
-    assert_eq!(soak.failure(), Some(SoakFailure::Receipt));
+    assert_eq!(
+        soak.failure(),
+        Some(receipt_failed(io::ErrorKind::WouldBlock))
+    );
 }
 
 #[test]

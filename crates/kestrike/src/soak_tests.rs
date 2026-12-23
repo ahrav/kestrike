@@ -1,7 +1,10 @@
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-use crate::soak::{Closed, Ended, Inconclusive, Soak, SoakConfig, SoakFailure, content, key};
+use crate::soak::{
+    Closed, Ended, FillCause, Inconclusive, ReceiptError, Soak, SoakConfig, SoakFailure, content,
+    key,
+};
 use crate::storage::owner_fixture::{
     Device, QuiesceMode, SESSION, SimControl, SimDisk, TestPlatform, arena_on,
     heap_storage_limited_on, heap_storage_on, last_read, poison_maintenance, poison_shard,
@@ -685,7 +688,13 @@ fn a_fill_whose_publication_fails_for_a_lasting_cause_fails_the_soak() {
             break;
         }
     }
-    assert_eq!(soak.failure(), Some(SoakFailure::Fill { key: 0 }));
+    assert_eq!(
+        soak.failure(),
+        Some(SoakFailure::Fill {
+            key: 0,
+            cause: FillCause::Publication
+        })
+    );
 }
 
 fn filled_alone(soak: &mut SimSoak<'_, '_>, n: u8) {
@@ -795,7 +804,13 @@ fn a_fill_whose_receive_the_lost_volume_refuses_fails_the_soak_at_once() {
         }
     }
     assert!(
-        matches!(soak.failure(), Some(SoakFailure::Fill { .. })),
+        matches!(
+            soak.failure(),
+            Some(SoakFailure::Fill {
+                cause: FillCause::Receive,
+                ..
+            })
+        ),
         "{:?}",
         soak.failure()
     );
@@ -900,7 +915,9 @@ fn a_soak_s_receipt_opens_with_its_first_line_and_one_that_takes_no_byte_ends_th
         (path.as_path(), None),
         (
             std::path::Path::new("/dev/full"),
-            Some(SoakFailure::Receipt),
+            Some(SoakFailure::Receipt {
+                error: ReceiptError::of(&std::io::Error::from_raw_os_error(libc::ENOSPC)),
+            }),
         ),
     ] {
         std::fs::write(&path, b"an earlier receipt").unwrap();
@@ -958,6 +975,50 @@ fn an_inconclusive_step_records_the_failure_before_the_lifecycle_line() {
         lifecycle(&ended).contains("Inconclusive"),
         "{}",
         lifecycle(&ended)
+    );
+}
+
+#[test]
+fn a_fill_longer_than_the_storage_s_body_cap_fails_the_soak_at_its_admission() {
+    let (storage, arena) = fixture();
+    let config = SoakConfig {
+        body_cap: 1 << 30,
+        ..CONFIG
+    };
+    let (mut soak, _control) = soak(&storage, &arena, config);
+    soak.fill(0).unwrap();
+    assert_eq!(
+        soak.failure(),
+        Some(SoakFailure::Fill {
+            key: 0,
+            cause: FillCause::Admission
+        }),
+        "the storage admits bodies up to 64 KiB, and the soak drew one of up to 1 GiB"
+    );
+    assert_eq!(
+        soak.unsettled(),
+        0,
+        "the refused fill holds no ledger entry"
+    );
+}
+
+#[test]
+fn a_fill_whose_reservation_meets_a_poisoned_pool_gate_fails_the_soak_at_its_reservation() {
+    let (storage, arena) = fixture();
+    let (mut soak, _control) = soak(&storage, &arena, CONFIG);
+    crate::storage::owner_fixture::poison_pool(&storage);
+    soak.fill(0).unwrap();
+    assert_eq!(
+        soak.failure(),
+        Some(SoakFailure::Fill {
+            key: 0,
+            cause: FillCause::Reservation
+        })
+    );
+    assert_eq!(
+        soak.unsettled(),
+        0,
+        "the refused fill holds no ledger entry"
     );
 }
 
@@ -1139,9 +1200,7 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
     let mismatch = SoakFailure::Metadata {
         outcome: MetadataOutcome::FormatMismatch,
     };
-    let remedy = mismatch
-        .remedy(Reach::Instance)
-        .expect("a format mismatch names its remedy");
+    let remedy = mismatch.remedy(Reach::Instance);
     assert!(remedy.contains("root slots"), "{remedy}");
     let root_area = crate::failover::records::ROOT_UNITS * crate::storage::IO_UNIT as u64;
     assert!(
@@ -1155,80 +1214,308 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
     let stale = SoakFailure::Metadata {
         outcome: MetadataOutcome::StaleSession,
     }
-    .remedy(Reach::Instance)
-    .expect("a stale session names its remedy");
-    assert!(stale.contains("soak-store"), "{stale}");
-    assert!(stale.contains("restore the store"), "{stale}");
-    assert!(stale.contains("is replaced"), "{stale}");
-    assert!(stale.contains("new state directory"), "{stale}");
+    .remedy(Reach::Instance);
+    assert!(
+        stale.contains("so that store is not the one that last attached the volume"),
+        "the act names its cause: {stale}"
+    );
+    assert!(
+        stale.contains("Do not repeat the run under this store")
+            && stale.contains("the volume then holds the sessions of two stores"),
+        "the act names what a repeat does: {stale}"
+    );
+    assert!(
+        stale.contains(
+            "Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory"
+        ),
+        "{stale}"
+    );
     assert!(remedy.contains("BlankDevice"), "{remedy}");
     let blank = SoakFailure::Metadata {
         outcome: MetadataOutcome::BlankDevice,
     }
-    .remedy(Reach::Instance)
-    .expect("a blank device under a committed label names its remedy");
+    .remedy(Reach::Instance);
     assert!(blank.contains("committed label"), "{blank}");
     assert!(blank.contains("new state directory"), "{blank}");
     assert!(
         blank.contains("sessions a new store would issue again"),
         "{blank}"
     );
-    for failure in [
-        SoakFailure::Metadata {
-            outcome: MetadataOutcome::MetadataFailed,
-        },
-        SoakFailure::Untracked,
-        SoakFailure::Receipt,
-    ] {
-        assert_eq!(failure.remedy(Reach::Instance), None, "{failure:?}");
-    }
 }
+
+const KEEP: &str = "keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write";
 
 #[test]
 fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_adds_its_own() {
     use crate::failover::records::Reach;
     use crate::storage::{MetadataOutcome, Slot};
     const FORMAT_MISMATCH: &str = "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory";
-    const STALE_SESSION: &str = "a valid root slot holds a session at or above the one this run took from the soak store in the state directory's soak-store directory. That store must stay with the volume for the volume's whole life: restore the store that last attached this volume. A volume whose roots a binary wrote with medium-derived generations, or whose store is lost, is replaced, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
+    const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. Do not repeat the run under this store: each run raises its session, so a repeat passes once the count is above the volume's, and the volume then holds the sessions of two stores. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
     let shared = |failure: SoakFailure| failure.remedy(Reach::Shared);
     let outcomes = [
-        (MetadataOutcome::FormatMismatch, Some(FORMAT_MISMATCH)),
-        (MetadataOutcome::StaleSession, Some(STALE_SESSION)),
-        (MetadataOutcome::BlankDevice, None),
-        (MetadataOutcome::OtherDevice, None),
-        (MetadataOutcome::Bootstrapping, None),
-        (MetadataOutcome::Unformatted, None),
-        (MetadataOutcome::Open, None),
-        (MetadataOutcome::SlotUnreadable { slot: Slot::A }, None),
-        (MetadataOutcome::TiedRoots, None),
-        (MetadataOutcome::EntropyUnavailable, None),
-        (MetadataOutcome::MetadataFailed, None),
-        (MetadataOutcome::Collided, None),
+        (MetadataOutcome::FormatMismatch, FORMAT_MISMATCH),
+        (MetadataOutcome::StaleSession, STALE_SESSION),
+        (MetadataOutcome::BlankDevice, KEEP),
+        (MetadataOutcome::OtherDevice, KEEP),
+        (MetadataOutcome::Bootstrapping, KEEP),
+        (MetadataOutcome::Unformatted, KEEP),
+        (MetadataOutcome::Open, KEEP),
+        (MetadataOutcome::SlotUnreadable { slot: Slot::A }, KEEP),
+        (MetadataOutcome::TiedRoots, KEEP),
+        (MetadataOutcome::EntropyUnavailable, KEEP),
+        (MetadataOutcome::MetadataFailed, KEEP),
+        (MetadataOutcome::Collided, KEEP),
     ];
     for (outcome, expected) in outcomes {
         let failure = SoakFailure::Metadata { outcome };
         assert_eq!(shared(failure), expected, "{outcome:?}");
     }
-    for failure in [
-        SoakFailure::Untracked,
-        SoakFailure::Receipt,
-        SoakFailure::Label,
-    ] {
-        assert_eq!(shared(failure), None, "{failure:?}");
-    }
     for reach in [Reach::Instance, Reach::Attached] {
         let remedy = |outcome| SoakFailure::Metadata { outcome }.remedy(reach);
-        let mismatch = remedy(MetadataOutcome::FormatMismatch).unwrap();
+        let mismatch = remedy(MetadataOutcome::FormatMismatch);
         let added = mismatch.strip_prefix(FORMAT_MISMATCH);
         assert!(
             added.is_some_and(|added| added.starts_with(". On a single-reach device")),
             "{reach:?}: {mismatch}"
         );
-        assert!(remedy(MetadataOutcome::BlankDevice).is_some(), "{reach:?}");
+        let blank = remedy(MetadataOutcome::BlankDevice);
+        assert!(
+            blank.contains("restore the volume the store last attached, or replace the volume"),
+            "{reach:?}: {blank}"
+        );
         assert_eq!(
             remedy(MetadataOutcome::StaleSession),
-            Some(STALE_SESSION),
+            STALE_SESSION,
             "{reach:?}"
         );
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Act {
+    Rerun,
+    Step(&'static str),
+    Keep,
+}
+
+fn kind(failure: &SoakFailure) -> usize {
+    match failure {
+        SoakFailure::Bytes { .. } => 0,
+        SoakFailure::Cancelled { .. } => 1,
+        SoakFailure::Stalled { .. } => 2,
+        SoakFailure::Missing { .. } => 3,
+        SoakFailure::Read { .. } => 4,
+        SoakFailure::Refused { .. } => 5,
+        SoakFailure::Begin { .. } => 6,
+        SoakFailure::Fill { .. } => 7,
+        SoakFailure::Lookup { .. } => 8,
+        SoakFailure::Invalidate { .. } => 9,
+        SoakFailure::Coverage { .. } => 10,
+        SoakFailure::Credits { .. } => 11,
+        SoakFailure::Untracked => 12,
+        SoakFailure::Inconclusive => 13,
+        SoakFailure::Metadata { .. } => 14,
+        SoakFailure::Withheld => 15,
+        SoakFailure::NeverServing => 16,
+        SoakFailure::Maintenance { .. } => 17,
+        SoakFailure::Interrupted => 18,
+        SoakFailure::Receipt { .. } => 19,
+        SoakFailure::Withdrawn { .. } => 20,
+        SoakFailure::Records { .. } => 21,
+        SoakFailure::Unrenewed { .. } => 22,
+        SoakFailure::Label => 23,
+    }
+}
+
+#[test]
+fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_class() {
+    use crate::failover::records::Reach;
+    use crate::failover::report::StoreClass;
+    use crate::storage::store::StoreError;
+    use crate::storage::{CoverageError, MetadataOutcome, ReadOp, ReadStatus};
+    let op = ReadOp {
+        slot: 7,
+        generation: 19,
+    };
+    let unavailable = StoreError::Unavailable;
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let metadata = |outcome| SoakFailure::Metadata { outcome };
+    let fill = |cause| SoakFailure::Fill { key: 2, cause };
+    let (run, id) = (5, 11);
+    let rows = [
+        (
+            SoakFailure::Bytes {
+                key: 2,
+                generation: 9,
+            },
+            Act::Keep,
+        ),
+        (SoakFailure::Cancelled { run, id, op }, Act::Keep),
+        (
+            SoakFailure::Stalled {
+                run,
+                id,
+                op,
+                deadline: 13,
+            },
+            Act::Keep,
+        ),
+        (
+            SoakFailure::Missing {
+                key: 2,
+                generation: 9,
+            },
+            Act::Keep,
+        ),
+        (
+            SoakFailure::Read {
+                key: 2,
+                status: ReadStatus::DeviceError,
+            },
+            Act::Keep,
+        ),
+        (
+            SoakFailure::Refused {
+                key: 2,
+                refusal: ReadRefusal::Lost,
+            },
+            Act::Keep,
+        ),
+        (
+            SoakFailure::Begin {
+                key: 2,
+                error: BeginError::Corrupt,
+            },
+            Act::Keep,
+        ),
+        (fill(FillCause::Admission), Act::Keep),
+        (fill(FillCause::Reservation), Act::Keep),
+        (fill(FillCause::Receive), Act::Keep),
+        (fill(FillCause::Write), Act::Keep),
+        (fill(FillCause::Overdue), Act::Keep),
+        (fill(FillCause::Publication), Act::Keep),
+        (
+            SoakFailure::Lookup {
+                key: 2,
+                error: LookupError::ClockUnavailable,
+            },
+            Act::Keep,
+        ),
+        (
+            SoakFailure::Invalidate {
+                key: 2,
+                error: InvalidateError::Corrupt,
+            },
+            Act::Keep,
+        ),
+        (
+            SoakFailure::Coverage {
+                error: CoverageError::Closed,
+            },
+            Act::Keep,
+        ),
+        (
+            SoakFailure::Credits {
+                leases: 2,
+                reported: Some(3),
+            },
+            Act::Keep,
+        ),
+        (
+            SoakFailure::Credits {
+                leases: 2,
+                reported: None,
+            },
+            Act::Keep,
+        ),
+        (SoakFailure::Untracked, Act::Keep),
+        (SoakFailure::Inconclusive, Act::Rerun),
+        (
+            metadata(MetadataOutcome::FormatMismatch),
+            Act::Step("Zeroing the root area, the volume's first 32768 bytes"),
+        ),
+        (
+            metadata(MetadataOutcome::StaleSession),
+            Act::Step(
+                "Restore the soak-store of the state directory that last attached the volume",
+            ),
+        ),
+        (metadata(MetadataOutcome::MetadataFailed), Act::Keep),
+        (SoakFailure::Withheld, Act::Keep),
+        (SoakFailure::NeverServing, Act::Rerun),
+        (
+            SoakFailure::Maintenance {
+                contended: 1,
+                clock_unavailable: true,
+            },
+            Act::Keep,
+        ),
+        (SoakFailure::Interrupted, Act::Rerun),
+        (
+            SoakFailure::Receipt {
+                error: ReceiptError::of(&full),
+            },
+            Act::Step("Give the receipt's file system room, or make it writable, and run again"),
+        ),
+        (
+            SoakFailure::Withdrawn {
+                cause: crate::failover::serving::Cause::Unheld,
+            },
+            Act::Keep,
+        ),
+        (
+            SoakFailure::Records {
+                class: StoreClass::from(&unavailable),
+                error: unavailable,
+            },
+            Act::Keep,
+        ),
+        (
+            SoakFailure::Unrenewed {
+                reads: 3,
+                store: None,
+            },
+            Act::Keep,
+        ),
+        (SoakFailure::Label, Act::Keep),
+    ];
+    let mut covered = [false; 24];
+    let mut causes = std::collections::BTreeSet::new();
+    for (failure, act) in rows {
+        covered[kind(&failure)] = true;
+        for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+            let (status, printed) = crate::soak::soak_status(Ok(Some((failure, reach))));
+            let printed = printed.expect("a failure prints its lines");
+            let lines: Vec<&str> = printed.lines().collect();
+            assert_eq!((status, lines.len()), (1, 3), "{printed}");
+            assert_eq!(lines[0], format!("kestrike-soak: {failure:?}"));
+            let cause = lines[1]
+                .strip_prefix("kestrike-soak: cause: ")
+                .unwrap_or_else(|| panic!("the second line states the cause: {printed}"));
+            assert!(
+                cause.len() > 20 && cause != format!("{failure:?}"),
+                "a sentence, apart from the debug form: {printed}"
+            );
+            causes.insert(cause.to_owned());
+            let remedy = lines[2]
+                .strip_prefix("kestrike-soak: remedy: ")
+                .unwrap_or_else(|| panic!("the third line states the act: {printed}"));
+            match act {
+                Act::Rerun => assert!(
+                    remedy.starts_with("this run proves nothing about the volume")
+                        && remedy.contains("run the soak again"),
+                    "{failure:?}: {remedy}"
+                ),
+                Act::Step(step) => assert!(
+                    remedy.contains(step)
+                        && !remedy.contains("proves nothing")
+                        && !remedy.contains("as they stand"),
+                    "{failure:?}: {remedy}"
+                ),
+                Act::Keep => assert_eq!(remedy, KEEP, "{failure:?}"),
+            }
+        }
+    }
+    assert_eq!(covered, [true; 24], "a row for each kind");
+    assert_eq!(causes.len(), rows.len(), "each row words its own cause");
 }

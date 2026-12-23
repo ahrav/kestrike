@@ -2506,20 +2506,39 @@ fn a_receipt_opened_through_the_callback_s_lock_is_compared_with_the_store_held_
 }
 
 #[test]
-fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_s_remedy_stands_on_a_second_line() {
+fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_its_act_behind_it() {
     use super::bound::soak_status;
     use crate::failover::records::Reach;
     use crate::storage::MetadataOutcome;
     assert_eq!(soak_status(Ok(None)), (0, None));
-    for (failure, shown) in [
-        (SoakFailure::Inconclusive, "Inconclusive"),
-        (SoakFailure::Receipt, "Receipt"),
-    ] {
-        assert_eq!(
-            soak_status(Ok(Some((failure, Reach::Shared)))),
-            (1, Some(format!("kestrike-soak: {shown}")))
-        );
-    }
+    assert_eq!(
+        soak_status(Ok(Some((SoakFailure::Inconclusive, Reach::Shared)))),
+        (
+            1,
+            Some(
+                "kestrike-soak: Inconclusive\n\
+                 kestrike-soak: cause: the soak's ledger was full, so the soak refused its next operation and admitted nothing further\n\
+                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which its ledger filled: run the soak again"
+                    .to_owned()
+            )
+        )
+    );
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let receipt = SoakFailure::Receipt {
+        error: super::ReceiptError::of(&full),
+    };
+    assert_eq!(
+        soak_status(Ok(Some((receipt, Reach::Shared)))),
+        (
+            1,
+            Some(
+                "kestrike-soak: Receipt { error: No space left on device (os error 28) }\n\
+                 kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28)\n\
+                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again"
+                    .to_owned()
+            )
+        )
+    );
     let stale = SoakFailure::Metadata {
         outcome: MetadataOutcome::StaleSession,
     };
@@ -2527,13 +2546,19 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_s_remedy_stands_on_a_se
     let diagnostic = diagnostic.unwrap();
     let lines: Vec<&str> = diagnostic.lines().collect();
     assert_eq!(status, 1);
-    assert_eq!(lines.len(), 2, "{diagnostic}");
+    assert_eq!(lines.len(), 3, "{diagnostic}");
     assert_eq!(
         lines[0],
         "kestrike-soak: Metadata { outcome: StaleSession }"
     );
+    assert_eq!(
+        lines[1],
+        "kestrike-soak: cause: the volume's metadata ended StaleSession: its bootstrap refused, its format failed, or a metadata write failed for good"
+    );
     assert!(
-        lines[1].starts_with("kestrike-soak: a valid root slot holds a session at or above"),
+        lines[2].starts_with(
+            "kestrike-soak: remedy: a valid root slot of the volume holds a session at or above"
+        ),
         "{diagnostic}"
     );
     assert_eq!(

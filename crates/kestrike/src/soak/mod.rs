@@ -32,6 +32,7 @@ mod acceptance;
 #[cfg(test)]
 mod acceptance_tests;
 mod bound;
+mod failure;
 mod inputs;
 mod monitor;
 mod open;
@@ -65,6 +66,7 @@ pub(crate) use bound::current_cpu;
 pub use bound::{
     BoundConfig, SMOKE_BOUND, complain, names_mappings, soak_bound, soak_status, startup_notice,
 };
+pub use failure::{FillCause, ReceiptError};
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
@@ -215,17 +217,10 @@ pub fn content(n: u8, generation: u32, len: usize) -> Vec<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoakFailure {
     /// A complete read of key `key` returned bytes other than its generation's content.
-    Bytes {
-        key: u8,
-        generation: u32,
-    },
+    Bytes { key: u8, generation: u32 },
     /// A Cancelled terminal; the soak authorizes one through its own
     /// accepted `cancel_read` request on that exact read.
-    Cancelled {
-        run: u64,
-        id: u64,
-        op: ReadOp,
-    },
+    Cancelled { run: u64, id: u64, op: ReadOp },
     /// A live read whose deadline sweep recorded an overdue verdict.
     /// `deadline` is microseconds since the run began.
     Stalled {
@@ -235,50 +230,30 @@ pub enum SoakFailure {
         deadline: u64,
     },
     /// A missing publication whose residency obligation still holds.
-    Missing {
-        key: u8,
-        generation: u32,
-    },
+    Missing { key: u8, generation: u32 },
     /// A read of a published key ended neither complete nor cancelled.
-    Read {
-        key: u8,
-        status: ReadStatus,
-    },
+    Read { key: u8, status: ReadStatus },
     /// The volume refused a read of a published key with `refusal`;
     /// exhausted read operations, exhausted response buffers, a full command
     /// table and a full device queue are the refusals the soak absorbs.
-    Refused {
-        key: u8,
-        refusal: ReadRefusal,
-    },
+    Refused { key: u8, refusal: ReadRefusal },
     /// The storage refused to begin a fill of key `key` with `error`. A
     /// key's attempt in progress and full fill slots are the refusals the
     /// soak retries later; the soak's one thread holds no gate between its
     /// calls, so a contended gate is a poisoned one.
-    Begin {
-        key: u8,
-        error: BeginError,
-    },
+    Begin { key: u8, error: BeginError },
     /// A fill's admission, reservation, receive or publication was refused,
     /// its write failed, or it did not finish within the patience. A full
     /// volume, a full table or pool, the lease limit and a full index are
     /// the refusals the soak retries later.
-    Fill {
-        key: u8,
-    },
+    Fill { key: u8, cause: FillCause },
     /// A lookup of a published key failed with `error`. The lease and retain
     /// limits are refusals a later step retries. A Missing lookup is judged
     /// against the publication's residency obligation.
-    Lookup {
-        key: u8,
-        error: LookupError,
-    },
+    Lookup { key: u8, error: LookupError },
     /// An invalidation of a published key failed with `error`; an unpaid
     /// budget is the refusal a later step retries.
-    Invalidate {
-        key: u8,
-        error: InvalidateError,
-    },
+    Invalidate { key: u8, error: InvalidateError },
     /// A coverage advance to the last assigned feed position refused with `error` while the storage was open.
     Coverage {
         error: crate::storage::CoverageError,
@@ -294,9 +269,7 @@ pub enum SoakFailure {
     /// The ledger was full; the run proves nothing past that point.
     Inconclusive,
     /// The volume's bootstrap refused, its format failed, or a metadata write failed for good, with this outcome.
-    Metadata {
-        outcome: MetadataOutcome,
-    },
+    Metadata { outcome: MetadataOutcome },
     /// The volume reached `Readiness::Withheld` while storage admission remained open, ending the soak.
     Withheld,
     /// The serving authority never reached `Serving`, so the volume admitted no fill or read and the run proves
@@ -315,8 +288,8 @@ pub enum SoakFailure {
     /// A SIGTERM ended the run before its duration; the run proves nothing
     /// past that point.
     Interrupted,
-    /// The receipt could not be written.
-    Receipt,
+    /// `error` classifies the failure to write the receipt line.
+    Receipt { error: ReceiptError },
     /// `cause` identifies why the owner withdrew.
     Withdrawn {
         cause: crate::failover::serving::Cause,
@@ -332,16 +305,8 @@ pub enum SoakFailure {
         reads: u32,
         store: Option<crate::failover::report::StoreClass>,
     },
+    /// On the record basis, the soak requires an enrolled read that ties the tenure's label to the run.
     Label,
-}
-
-macro_rules! format_mismatch {
-    ($($tail:literal)?) => {
-        concat!(
-            "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory"
-            $(, $tail)?
-        )
-    };
 }
 
 impl SoakFailure {
@@ -371,37 +336,11 @@ impl SoakFailure {
             | Self::NeverServing
             | Self::Maintenance { .. }
             | Self::Interrupted
-            | Self::Receipt
+            | Self::Receipt { .. }
             | Self::Withdrawn { .. }
             | Self::Records { .. }
             | Self::Unrenewed { .. }
             | Self::Label => false,
-        }
-    }
-
-    /// The operator step a failure needs before another run on the same volume can pass.
-    pub fn remedy(&self, reach: crate::failover::records::Reach) -> Option<&'static str> {
-        let single = reach != crate::failover::records::Reach::Shared;
-        match self {
-            Self::Metadata {
-                outcome: MetadataOutcome::FormatMismatch,
-            } if single => Some(format_mismatch!(
-                ". On a single-reach device whose soak store holds a committed label, the zeroed volume then ends BlankDevice, whose step follows that refusal"
-            )),
-            Self::Metadata {
-                outcome: MetadataOutcome::FormatMismatch,
-            } => Some(format_mismatch!()),
-            Self::Metadata {
-                outcome: MetadataOutcome::BlankDevice,
-            } if single => Some(
-                "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it. The label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
-            ),
-            Self::Metadata {
-                outcome: MetadataOutcome::StaleSession,
-            } => Some(
-                "a valid root slot holds a session at or above the one this run took from the soak store in the state directory's soak-store directory. That store must stay with the volume for the volume's whole life: restore the store that last attached this volume. A volume whose roots a binary wrote with medium-derived generations, or whose store is lost, is replaced, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
-            ),
-            _ => None,
         }
     }
 }
@@ -790,7 +729,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         };
         let Decision::Admit(admitted) = self.storage.decide_admission(Some(0), Some(len)) else {
-            self.fail(SoakFailure::Fill { key: n });
+            self.fail(SoakFailure::Fill {
+                key: n,
+                cause: FillCause::Admission,
+            });
             return Ok(());
         };
         let fill = match attempt.reserve_storage(admitted, Some(0), Some(len), TRIES, &mut budget())
@@ -811,7 +753,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 | FillReserveError::Bootstrapping,
             ) => return Ok(()),
             Err(_) => {
-                self.fail(SoakFailure::Fill { key: n });
+                self.fail(SoakFailure::Fill {
+                    key: n,
+                    cause: FillCause::Reservation,
+                });
                 return Ok(());
             }
         };
@@ -850,7 +795,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         }
         if progress.failed || filling.begun.elapsed() > self.config.patience {
-            self.fail(SoakFailure::Fill { key: filling.key });
+            let cause = match progress.failed {
+                true => FillCause::Write,
+                false => FillCause::Overdue,
+            };
+            let key = filling.key;
+            self.fail(SoakFailure::Fill { key, cause });
             filling.fill.abort();
             self.settled += 1;
             return;
@@ -875,7 +825,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         return;
                     }
                     Err(_) => {
-                        self.fail(SoakFailure::Fill { key: filling.key });
+                        self.fail(SoakFailure::Fill {
+                            key: filling.key,
+                            cause: FillCause::Receive,
+                        });
                         filling.fill.abort();
                         self.settled += 1;
                         return;
@@ -911,7 +864,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             Err(FillPublishError::Closed) if !self.storage.is_closed() && self.paused() => {
                 self.aborted_fill = true;
             }
-            Err(_) => self.fail(SoakFailure::Fill { key: n }),
+            Err(_) => self.fail(SoakFailure::Fill {
+                key: n,
+                cause: FillCause::Publication,
+            }),
         }
         self.settled += 1;
     }
@@ -1377,7 +1333,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
             self.unheard = begun.elapsed() > self.config.patience;
             if self.unheard {
-                written = flushed;
+                written = Err(std::io::ErrorKind::TimedOut.into());
             } else if serves {
                 std::thread::yield_now();
                 self.serve(records.as_deref_mut());
@@ -1385,8 +1341,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        if written.is_err() {
-            self.fail(SoakFailure::Receipt);
+        if let Err(error) = written {
+            let error = ReceiptError::of(&error);
+            self.fail(SoakFailure::Receipt { error });
         }
     }
 
@@ -1441,8 +1398,14 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     fn end_fill(&mut self, filling: Filling<'s, 'a, P>, wait: bool, #[cfg(test)] site: AbortSite) {
         let outstanding = filling.fill.outstanding_commands(&self.volume) > 0;
         let waits = outstanding && wait;
-        if filling.fill.terminal_failed(&self.volume) || (outstanding && !waits) {
-            self.fail(SoakFailure::Fill { key: filling.key });
+        let failed = filling.fill.terminal_failed(&self.volume);
+        if failed || (outstanding && !waits) {
+            let cause = match failed {
+                true => FillCause::Write,
+                false => FillCause::Overdue,
+            };
+            let key = filling.key;
+            self.fail(SoakFailure::Fill { key, cause });
         }
         if waits {
             self.filling = Some(filling);

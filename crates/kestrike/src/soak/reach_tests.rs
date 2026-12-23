@@ -7,7 +7,9 @@ use super::bound::tenure;
 use super::monitor_tests::{SimSoak, fixture};
 use super::store::tests::{remove, state};
 use super::store::{Shared, open_shared as open};
-use super::{AbortSite, Aborted, PLANT_NO_READ, SMOKE, Soak, SoakConfig, SoakFailure, Witnesses};
+use super::{
+    AbortSite, Aborted, FillCause, PLANT_NO_READ, SMOKE, Soak, SoakConfig, SoakFailure, Witnesses,
+};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
 use crate::failover::serving::Cause;
@@ -1566,7 +1568,13 @@ fn a_fill_whose_device_write_failed_ends_the_soak_fill_at_the_pause() {
     })
     .unwrap();
     assert!(
-        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        matches!(
+            run.failure,
+            Some(SoakFailure::Fill {
+                cause: FillCause::Write,
+                ..
+            })
+        ),
         "{run:?}"
     );
     drop(lock);
@@ -1769,7 +1777,13 @@ fn a_device_write_that_fails_after_the_pause_began_ends_the_soak_fill() {
     })
     .unwrap();
     assert!(
-        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        matches!(
+            run.failure,
+            Some(SoakFailure::Fill {
+                cause: FillCause::Write,
+                ..
+            })
+        ),
         "{run:?}"
     );
     drop(lock);
@@ -1830,7 +1844,13 @@ fn a_device_write_that_fails_beside_an_outstanding_write_of_a_paused_fill_ends_t
             "premise: the held write is outstanding"
         );
         assert!(
-            matches!(scene.soak.failure(), Some(SoakFailure::Fill { .. })),
+            matches!(
+                scene.soak.failure(),
+                Some(SoakFailure::Fill {
+                    cause: FillCause::Write,
+                    ..
+                })
+            ),
             "the pause recorded the failed write: {:?}",
             scene.soak.failure()
         );
@@ -1838,7 +1858,13 @@ fn a_device_write_that_fails_beside_an_outstanding_write_of_a_paused_fill_ends_t
     })
     .unwrap();
     assert!(
-        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        matches!(
+            run.failure,
+            Some(SoakFailure::Fill {
+                cause: FillCause::Write,
+                ..
+            })
+        ),
         "{run:?}"
     );
     drop(lock);
@@ -2107,14 +2133,27 @@ fn a_paused_fill_whose_write_outlasts_the_patience_ends_the_soak_fill() {
         scene.soak.config.patience = std::time::Duration::ZERO;
         scene.step();
         scene.soak.config.patience = patience;
-        assert_eq!(scene.soak.failure(), Some(SoakFailure::Fill { key }));
+        assert_eq!(
+            scene.soak.failure(),
+            Some(SoakFailure::Fill {
+                key,
+                cause: FillCause::Overdue
+            })
+        );
         assert!(scene.soak.filling.is_none(), "the fill ended");
         assert!(scene.soak.aborted_fill);
         control.release(token);
     })
     .unwrap();
     let key = held_key.expect("the drive ran");
-    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    assert_eq!(
+        run.failure,
+        Some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Overdue
+        }),
+        "{run:?}"
+    );
     drop(lock);
     remove(&state);
 }
@@ -2589,7 +2628,13 @@ fn a_closed_storage_at_a_closed_window_fails_the_run_at_its_read_and_its_fill() 
         assert!(scene.soak.paused(), "premise: the window reads closed");
         scene.soak.storage.close();
         scene.soak.advance();
-        assert_eq!(scene.soak.failure(), Some(SoakFailure::Fill { key }));
+        assert_eq!(
+            scene.soak.failure(),
+            Some(SoakFailure::Fill {
+                key,
+                cause: FillCause::Receive
+            })
+        );
     })
     .unwrap();
     drop(run);
@@ -3695,7 +3740,13 @@ fn the_device_failure_mark_follows_the_device_s_verdict_and_not_a_closed_window_
                 "the mark is the device's verdict"
             );
             scene.step();
-            let fatal = matches!(scene.soak.failure(), Some(SoakFailure::Fill { .. }));
+            let fatal = matches!(
+                scene.soak.failure(),
+                Some(SoakFailure::Fill {
+                    cause: FillCause::Write,
+                    ..
+                })
+            );
             assert_eq!(fatal, failing, "{:?}", scene.soak.failure());
             assert!(scene.soak.filling.is_none() && scene.soak.aborted_fill);
         })
@@ -3759,14 +3810,26 @@ fn a_marked_fill_s_failed_write_behind_a_renewal_fails_the_turn_whose_poll_colle
         }
         assert_eq!(outstanding(&scene.soak), 0, "premise: the terminal arrived");
         assert!(
-            matches!(scene.soak.failure(), Some(SoakFailure::Fill { .. })),
+            matches!(
+                scene.soak.failure(),
+                Some(SoakFailure::Fill {
+                    cause: FillCause::Write,
+                    ..
+                })
+            ),
             "the turn that collected the terminal: {:?}",
             scene.soak.failure()
         );
     })
     .unwrap();
     assert!(
-        matches!(run.failure, Some(SoakFailure::Fill { .. })),
+        matches!(
+            run.failure,
+            Some(SoakFailure::Fill {
+                cause: FillCause::Write,
+                ..
+            })
+        ),
         "{run:?}"
     );
     drop(lock);
@@ -3795,9 +3858,22 @@ fn a_marked_fill_s_failed_write_in_the_close_s_polls_fails_the_run() {
         "premise: the close's first poll released the write behind its device tick"
     );
     let key = key.expect("premise: the marked fill's key");
-    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    assert_eq!(
+        run.failure,
+        Some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Write
+        }),
+        "{run:?}"
+    );
     assert!(
-        names_failure(&run.line, Some(SoakFailure::Fill { key })),
+        names_failure(
+            &run.line,
+            Some(SoakFailure::Fill {
+                key,
+                cause: FillCause::Write
+            })
+        ),
         "the lifecycle line names the failed fill's key: {run:?}"
     );
     assert_eq!(
@@ -3934,9 +4010,22 @@ fn an_unmarked_fill_whose_write_failed_on_the_last_turn_s_poll_fails_the_run_at_
     })
     .unwrap();
     let key = key.expect("premise: the fill's key");
-    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    assert_eq!(
+        run.failure,
+        Some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Write
+        }),
+        "{run:?}"
+    );
     assert!(
-        names_failure(&run.line, Some(SoakFailure::Fill { key })),
+        names_failure(
+            &run.line,
+            Some(SoakFailure::Fill {
+                key,
+                cause: FillCause::Write
+            })
+        ),
         "the lifecycle line names the failed fill's key: {run:?}"
     );
     assert_eq!(
@@ -3983,9 +4072,22 @@ fn an_unmarked_fill_whose_failed_write_the_close_s_first_poll_collects(old: bool
     .unwrap();
     let closed_in = begun.get().expect("premise: the drive ran").elapsed();
     let key = key.expect("premise: the fill's key");
-    assert_eq!(run.failure, Some(SoakFailure::Fill { key }), "{run:?}");
+    assert_eq!(
+        run.failure,
+        Some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Write
+        }),
+        "{run:?}"
+    );
     assert!(
-        names_failure(&run.line, Some(SoakFailure::Fill { key })),
+        names_failure(
+            &run.line,
+            Some(SoakFailure::Fill {
+                key,
+                cause: FillCause::Write
+            })
+        ),
         "the lifecycle line names the failed fill's key: {run:?}"
     );
     assert_eq!(
@@ -4110,7 +4212,10 @@ fn a_report_basis_turn_behind_a_refused_write_records_the_fill_through_advance()
         let ended = soak.close();
         (key, turned, ended.failure, lifecycle(&ended.receipt))
     });
-    let fill = Some(SoakFailure::Fill { key });
+    let fill = Some(SoakFailure::Fill {
+        key,
+        cause: FillCause::Write,
+    });
     assert_eq!(
         turned,
         (fill, false, None),
@@ -4146,7 +4251,10 @@ fn a_turn_s_advance_fails_a_fill_aged_past_patience_and_keeps_a_fill_aged_inside
         let ended = soak.close();
         (key, inside, past, ended.failure, lifecycle(&ended.receipt))
     });
-    let fill = Some(SoakFailure::Fill { key });
+    let fill = Some(SoakFailure::Fill {
+        key,
+        cause: FillCause::Overdue,
+    });
     assert_eq!(
         inside,
         (None, true),
@@ -4408,7 +4516,10 @@ fn a_fill_whose_write_is_outstanding_at_the_close_s_bound_fails_the_run_and_leav
         })
         .unwrap();
         let key = key.expect("premise: the fill's key");
-        let fill = Some(SoakFailure::Fill { key });
+        let fill = Some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Overdue,
+        });
         assert_eq!(run.failure, fill, "marked={marked}: {run:?}");
         assert!(names_failure(&run.line, fill), "marked={marked}: {run:?}");
         assert_eq!(
@@ -4574,13 +4685,28 @@ fn a_report_basis_close_with_an_open_fill(history: History, old: bool) {
         }
     });
     let key = key.expect("premise: the fill's key");
-    let (ending, pending, ended) = match history {
-        FailedBeforeTheClose => ("drained", 0, aborted(key, true, 0, AbortSite::Entry)),
-        FailedInTheClose => ("drained", 0, aborted(key, true, 0, AbortSite::Poll)),
-        Pending => ("retained", 1, aborted(key, false, 1, AbortSite::FinalTake)),
+    let (ending, pending, ended, cause) = match history {
+        FailedBeforeTheClose => (
+            "drained",
+            0,
+            aborted(key, true, 0, AbortSite::Entry),
+            FillCause::Write,
+        ),
+        FailedInTheClose => (
+            "drained",
+            0,
+            aborted(key, true, 0, AbortSite::Poll),
+            FillCause::Write,
+        ),
+        Pending => (
+            "retained",
+            1,
+            aborted(key, false, 1, AbortSite::FinalTake),
+            FillCause::Overdue,
+        ),
     };
     let line = &closed.line;
-    let fill = Some(SoakFailure::Fill { key });
+    let fill = Some(SoakFailure::Fill { key, cause });
     assert_eq!(closed.failure, fill, "{line}");
     assert!(names_failure(line, fill), "{line}");
     assert_eq!(
@@ -4844,7 +4970,10 @@ fn a_fill_whose_budget_ends_between_two_close_polls_is_judged_by_the_terminal_th
             "premise: the close held the fill at the second poll, whose tick delivers the terminal"
         );
         let key = key.expect("premise: the fill's key");
-        let expected = failing.then_some(SoakFailure::Fill { key });
+        let expected = failing.then_some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Write,
+        });
         assert_eq!(run.failure, expected, "failing={failing}: {run:?}");
         assert!(names_failure(&run.line, expected), "{run:?}");
         assert_eq!(
@@ -4887,7 +5016,10 @@ fn a_report_basis_close_judges_a_fill_whose_budget_ends_between_two_polls_by_the
         );
         let key = key.expect("premise: the fill's key");
         let line = &closed.line;
-        let expected = failing.then_some(SoakFailure::Fill { key });
+        let expected = failing.then_some(SoakFailure::Fill {
+            key,
+            cause: FillCause::Write,
+        });
         assert_eq!(closed.failure, expected, "failing={failing}: {line}");
         assert!(names_failure(line, expected), "{line}");
         assert_eq!(
@@ -4946,7 +5078,10 @@ fn a_failed_terminal_applied_ahead_of_the_close_stands_ahead_of_a_failure_its_fi
         .unwrap();
         let key = key.expect("premise: the fill's key");
         let expected = match latched {
-            true => SoakFailure::Fill { key },
+            true => SoakFailure::Fill {
+                key,
+                cause: FillCause::Write,
+            },
             false => NO_CLOCK,
         };
         assert_eq!(run.failure, Some(expected), "latched={latched}: {run:?}");
@@ -4989,7 +5124,10 @@ fn a_report_basis_close_records_a_failed_terminal_applied_ahead_of_it_ahead_of_i
         let key = key.expect("premise: the fill's key");
         let line = &closed.line;
         let expected = match latched {
-            true => SoakFailure::Fill { key },
+            true => SoakFailure::Fill {
+                key,
+                cause: FillCause::Write,
+            },
             false => NO_CLOCK,
         };
         assert_eq!(closed.failure, Some(expected), "latched={latched}: {line}");

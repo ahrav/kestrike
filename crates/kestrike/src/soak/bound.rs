@@ -781,19 +781,20 @@ pub(super) fn attach_refusal(
 }
 
 /// Maps a [`soak_bound`] outcome to an exit status and optional diagnostic: 0 for a pass, 1 for a failure, and 2
-/// for an error. A failure diagnostic includes a second line when [`SoakFailure::remedy`] returns a remedy.
+/// for an error.
 pub fn soak_status(outcome: Result<Option<(SoakFailure, Reach)>, String>) -> (u8, Option<String>) {
     match outcome {
         Ok(None) => (0, None),
-        Ok(Some((failure, reach))) => {
-            let diagnostic = match failure.remedy(reach) {
-                Some(remedy) => format!("kestrike-soak: {failure:?}\nkestrike-soak: {remedy}"),
-                None => format!("kestrike-soak: {failure:?}"),
-            };
-            (1, Some(diagnostic))
-        }
+        Ok(Some((failure, reach))) => (1, Some(failure_lines(&failure, reach))),
         Err(error) => (2, Some(format!("kestrike-soak: {error}"))),
     }
+}
+
+fn failure_lines(failure: &SoakFailure, reach: Reach) -> String {
+    format!(
+        "kestrike-soak: {failure:?}\nkestrike-soak: cause: {failure}\nkestrike-soak: remedy: {}",
+        failure.remedy(reach)
+    )
 }
 
 pub(super) fn composed<'c>(
