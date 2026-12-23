@@ -154,8 +154,10 @@ lines the totals this section reads, among them the histories with no run
 and each control with runs and none caught; the status without the flag
 holds the entries each line counts. A sweep's `uncredited` counts are
 `unsuccessful` and `inconclusive` runs; read them by the table, and admit
-one of its `uncredited_runs` as a supervised job, with the campaign and
-counts `sweep-status` prints, when you need its bundle. A sweep also runs
+one of its `uncredited_runs` as a supervised job when you need its
+bundle: `campaign admit` takes `--campaign` from the root's `campaign`
+member, one `--set KEY=COUNT` for each pair of its `counts` member and
+`--run` from `uncredited_runs`, as `sweep-status` prints them. A sweep also runs
 its profiles' controls and takes the scripted histories its worker lists
 in turn. A
 history that expects a failure is a control there: a run of it that
@@ -294,7 +296,7 @@ Read each result as follows.
 
 | Result | Meaning | Action |
 |---|---|---|
-| `findings` holds an unresolved `verified` row of a `violation`, a crash, `oom` or `watchdog` class | Unclassified triage result | Replay it on its pinned build, or rerun it when it retains no bundle, then reduce it, narrate it and classify it. A finding whose profile and key a row of `known` lists goes to that row's issue, as the paragraph on `known` below directs |
+| `findings` holds an unresolved `verified` row of a `violation`, a crash (`panic` or `abort`) or a `watchdog` kind | Unclassified triage result. A `violation`, `panic` or `abort` row blocks release; a `watchdog` row blocks none. An attempt that ends `oom` leaves no findings row: `campaign status` shows it as the attempt's finish class | Replay it on its pinned build, or rerun it when it retains no bundle, then reduce it, narrate it and classify it. A reduce of a cluster profile's bundle ends `unreducible`, since the worker reduces a mixed-world bundle alone, and the step's reason names the worker's line. A finding whose profile and key a row of `known` lists goes to that row's issue, as the paragraph on `known` below directs |
 | `findings` holds a row with `held_code` `capture-missing` | An attempt whose non-pass outcome is not yet captured; the row blocks release | Rerun `campaign dispatch` and list the findings again. Read a row that turns `verified` by its class, as this section directs. Report a row that stays held as a capture hold, with its attempt id |
 | `findings` holds a row with another `held_code` | The supervisor could not read or verify a record; the row blocks release | Report the row's `held` text and `held_code`, and repair the state that text names before you triage |
 | `unsuccessful` | A premise or a coverage minimum was not reached | Harness result; record the profile and the rule |
@@ -304,8 +306,16 @@ Read each result as follows.
 ```sh
 campaign findings --state "$STATE"
 campaign triage --state "$STATE" --from-run <finding> --step replay
-sim_worker --narrate BUNDLE --output FILE --events
+env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
+  --narrate BUNDLE --output FILE --failure
+env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
+  --narrate BUNDLE --output FILE --events --from N --to M
 ```
+
+`$ARCHIVE` is the archive the finding's job pins, and `BUNDLE` the path
+`triage --step replay` prints under `comparison.output`. `--failure`
+narrates the failure of the whole bundle, and `--events` with `--from`
+and `--to` the events of that range.
 
 The table lists the results with a fixed reading. Examine any other result
 once, such as a verified `engine` or `truncated` finding, a limit class, or a

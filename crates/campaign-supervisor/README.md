@@ -14,6 +14,13 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 
 `campaign` runs on 64-bit Linux only.
 
+`campaign --help` prints the command list, and `campaign <command> --help`
+prints the options of one command: a line `usage: campaign <command>`
+with each key its parser takes, or a written text for `corpus`, `admit`
+and `triage`. `campaign` with no command prints the list on standard
+error and exits 2. A refused value names its option, as in
+`--workers 0 is refused: it takes 1 to 1024 workers`.
+
 ## Host requirements
 
 - **Kernel.** Linux 5.14 or later. Attempt custody uses `cgroup.kill`, so
@@ -47,6 +54,13 @@ fuzz target under libFuzzer from a corpus that stays on disk.
   must be printable ASCII without `:`, `;` or `$`, since it becomes the
   worker's library search path. The process umask
   must keep every owner bit (`umask & 0700 == 0`), or the store is refused.
+  `campaign configure` makes the state directory. `corpus add`,
+  `corpus remove`, `triage`, `admit`, `calibrate` and `dispatch` refuse a
+  `--state` path at which no directory stands, with exit 2, and make
+  nothing; a directory that stands without the state marker becomes a
+  state. A refused directory names its failed condition, as in
+  `the state directory is refused: its permission bits are 0755, and the
+  store takes 0700`.
 - **Delegated cgroup.** A user-owned cgroup-v2 directory whose
   `cgroup.controllers` lists `cpu`, `memory` and `pids`. Pass it as
   `--cgroup-root` or set `CAMPAIGN_CGROUP_ROOT`. Each command moves itself
@@ -65,7 +79,10 @@ fuzz target under libFuzzer from a corpus that stays on disk.
   `--workers` cgroups of each sweep or fuzz run plus the
   `slots + reserve_slots` attempts of each supervised command. When the sum
   reaches an ancestor's memory limit, the kernel can kill a run that stayed
-  below its own limit.
+  below its own limit. `sweep`, `confirm` and `fuzz` make their own scope
+  when they are given neither `--cgroup-root` nor `CAMPAIGN_CGROUP_ROOT`:
+  each runs itself again in a new systemd user scope with `Delegate=yes`.
+  Every other command that runs attempts needs the root named.
 
 One way to get a delegated cgroup from systemd:
 
@@ -1630,6 +1647,7 @@ it holds every finding and the missed control's `control/`.
 | 2 | refused arguments, a root or archive path with a byte outside `A-Za-z0-9/._=,-`, a root inside the archive, a root that [the host requirements](#host-requirements) refuse, a cgroup root path that is relative, holds a `..` component or holds a non-printable byte, an archive inside the root, an archive that verification rejects, an archived worker that refuses the merge probe, workers whose summed limits reach a limit of the cgroup root or of an ancestor, or a control worker that printed no `inline 8-bit counters` line: the archive's worker has no coverage counters |
 | 3 | another command holds the root or the cgroup root |
 | 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory or that left its name during its intake, a symlink at `failures/`, `corpus/`, `corpus.new/`, `corpus.intake/` or a run's directory where intake opens it, a `findings.jsonl` that is no regular file of one link, a `control/` that another entry replaced during the control, a `runs/N` that another entry replaced while a worker or the merge ran, a `failures/ID.tmp` that another entry replaced while its rerun ran, a failure's claim, input or bundle that changed between two of intake's reads, a key whose publication was refused earlier in the run, a file an earlier run left in `corpus.intake/` whose name the corpus holds, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
+| 4 | the run would have exited 0 and its standard output could not be written. Standard error holds `campaign: standard output:` and the system's error. A run that ends with another code keeps it and prints that line too. The unit's `Restart=on-success` starts no next run behind it |
 
 ## Run a supervised campaign
 
@@ -2037,9 +2055,47 @@ process inside the delegated cgroup:
 campaign findings --state "$STATE"
 campaign triage --state "$STATE" --from-run <finding> --step replay   # or rerun, reduce
 campaign dispose --state "$STATE" --finding <finding> \
-  --disposition resolved --evidence "fixed in <commit>"               # or harness, release-blocker
-campaign report --state "$STATE"
+  --disposition resolved \
+  --evidence "fixed in 3f2a9c1d, replay passes on build 7be0"        # or harness, release-blocker
+campaign report --state "$STATE" | jq '{release_blockers, regression_candidates}'
 ```
+
+`report` prints one JSON object of many members; read it by member, as
+the `jq` line does. `release_blockers` lists the findings that block a
+release, and `regression_candidates` the candidates triage published for
+a reproduced or reduced finding.
+`profiles` holds one row for each declared profile and `unqualified`
+repeats the rows of `profiles` whose `qualified` is false, so the two
+differ whenever a profile is qualified, and an empty `unqualified` says
+every declared profile is.
+
+A finding's `<finding>` is the attempt it names. That attempt's files
+stand in `attempts/<xx>/<job>/<nnnn>/` of the state directory: the
+records `intent`, `started` and `finished`, the launcher's
+`launcher.stdout` and `launcher.stderr`, and under `artifacts/<attempt>/`
+the artifact record `artifact`, the frozen `manifest`, the run's `bundle`
+and `<phase>.stdout` and `<phase>.stderr` of each worker phase, as
+`run.stderr` and `inspect.stdout`. `collect` removes the bulk of a settled
+attempt, as below.
+
+Each `dispose` appends one numbered disposition to the finding and
+changes no earlier one; the latest governs. `resolved` takes the finding
+out of `release_blockers`. `harness` records a harness result, as the
+class table of `docs/agents/simulation.md` names one, and
+`release-blocker` records that the finding blocks; under
+either a finding of a kind that blocks stays in `release_blockers`. The
+kinds `violation`, `panic` and `abort` block, and a `watchdog`,
+`truncated` or `harness` finding blocks no release. A `resolved`
+disposition refuses evidence that holds a placeholder such as `<commit>`
+or `<path>`, with exit 2, and writes nothing: name the commit, the path
+or the run itself. A reduce that ends `unreducible` names the worker's
+first error line in its reason.
+
+`campaign status` joins findings that hold no failure identity into one
+failure group where their artifact records name one build: `panic`
+findings at one place, and `watchdog` findings of one profile. Such a
+group carries `build`, `reason` and, for a crash, `place`; the three are
+null in every other group.
 
 `campaign collect --state "$STATE"` frees space. It removes empty probe
 directories and redundant finished admission probes whose reservation and
@@ -2270,6 +2326,7 @@ records and probes subtract from both, as step 3 states.
 | 2 | arguments or an input record were refused |
 | 3 | another controller holds the state directory, or another sweep holds the sweep's root, or another sweep or a fuzz run holds its cgroup root |
 | 4 | a record or the store is held, or `admit`, `calibrate`, `collect` or `dispatch` reached the scan bound or `backlog`, or `dispatch` exhausted an artifact limit after an empty completed collect pass; `dispatch` records the attempts it was running before it exits. Inspect before retrying |
+| 4 | the command would have exited 0 and its standard output could not be written: a full device, a pipe with no reader or another failed write. Standard error holds one line that names the stream and the system's error, as in `campaign: standard output: No space left on device (os error 28)`. What the command did stands: a sweep's totals are in `sweep.json`, and `sweep-status` prints them again. A command that ends with another code keeps it and prints that line too |
 
 `campaign fuzz` has [its own table](#fuzz-the-archived-worker).
 
@@ -2282,5 +2339,6 @@ records and probes subtract from both, as step 3 states.
 | 2 | refused arguments or inputs |
 | 3 | the archive build failed; for `sim archive`, this includes a workspace root that holds no `Cargo.lock` |
 | 4 | the run ended without a complete result; for `sim archive`, the archive earns no use |
+| 4 | the command would have exited 0 and its standard output could not be written; standard error holds `campaign: standard output:` and the system's error, and a command that ends with another code keeps it |
 | 5 | a signal stopped the run |
 | 6 | the run outlived its watchdog |
