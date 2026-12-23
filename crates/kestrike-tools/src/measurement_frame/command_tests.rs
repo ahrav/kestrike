@@ -321,13 +321,30 @@ fn expected(row: &Object, inputs: &str, base: &str) -> Ran {
     }
 }
 
+/// The line `report` prints once it wrote the row's `written` receipt to `output`: the path in
+/// single quotes, which holds for a scratch path with no quote or backslash, and the `verdict` of
+/// the `written` text.
+fn note(row: &Object, output: &str) -> String {
+    assert!(!output.contains(['\'', '\\']), "{output}");
+    let written = string(
+        row.get("written")
+            .expect("a row with an output holds its file"),
+    );
+    let receipt = json::parse(&written.to_string()).expect("the written receipt is JSON");
+    format!(
+        "measurement-frame: wrote receipt '{output}': verdict {}\n",
+        string(at(&receipt, "verdict"))
+    )
+}
+
 fn replayed(name: &str, sources: &mut Sources, base: &str) -> Ran {
     replay(row(name), sources, base)
 }
 
 /// `replay` runs `command` for `row` over its inputs and asserts the row's exit and both streams,
-/// byte for byte; it asserts the placed `written` text at the row's placed `output`, and no
-/// `out.json` where the row holds no `output`.
+/// byte for byte; it asserts the placed `written` text at the row's placed `output`, with the line
+/// of [`note`] on standard output where the script printed nothing, and no `out.json` where the row
+/// holds no `output`.
 fn replay(row: &Object, sources: &mut Sources, base: &str) -> Ran {
     replay_labeled(row, sources, base, "command")
 }
@@ -338,10 +355,13 @@ fn replay_labeled(row: &Object, sources: &mut Sources, base: &str, label: &str) 
     let inputs = Inputs::labeled(row, label);
     let path = inputs.path();
     let found = ran(&recorded_args(row, &path, base), sources);
-    assert_eq!(found, expected(row, &path, base), "{name}");
+    let mut script = expected(row, &path, base);
     match row.get("output") {
         Some(output) => {
             let output = placed(&string(output).to_string(), &path, base);
+            assert_eq!(script.out, "", "{name}");
+            script.out = note(row, &output);
+            assert_eq!(found, script, "{name}");
             let text = string(
                 row.get("written")
                     .expect("a row with an output holds its file"),
@@ -349,7 +369,10 @@ fn replay_labeled(row: &Object, sources: &mut Sources, base: &str, label: &str) 
             let file = std::fs::read_to_string(&output).expect("the output reads");
             assert_eq!(file, placed(&text.to_string(), &path, base), "{name}");
         }
-        None => assert!(!inputs.0.0.join("out.json").exists(), "{name}"),
+        None => {
+            assert_eq!(found, script, "{name}");
+            assert!(!inputs.0.0.join("out.json").exists(), "{name}");
+        }
     }
     found
 }
@@ -783,9 +806,13 @@ fn the_committed_records_check_and_a_report_writes_no_pass() {
         output.clone().into(),
     ];
     let found = ran(&args, &mut tree.sources());
+    let noted = format!(
+        "measurement-frame: wrote receipt '{}': verdict inconclusive\n",
+        output.display()
+    );
     assert_eq!(
         (found.exit, found.out.as_str(), found.err.as_str()),
-        (1, "", "")
+        (1, noted.as_str(), "")
     );
     let data = std::fs::read(&output).expect("the receipt reads");
     let receipt = json::parse(std::str::from_utf8(&data).expect("the receipt is UTF-8"))
@@ -1877,7 +1904,18 @@ fn the_exit_status_is_zero_only_for_pass() {
     );
     let row = passing_row();
     let head = string(at(row, "head")).to_string();
-    assert_eq!(twin.report(&mut passing).exit, 1);
+    let reported = twin.report(&mut passing);
+    assert_eq!(
+        (reported.exit, reported.out),
+        (
+            1,
+            format!(
+                "measurement-frame: wrote receipt '{}': verdict unstated\n",
+                twin.receipt().display()
+            )
+        ),
+        "the recorded receipt of the passing row holds a comparison and no verdict of its own"
+    );
     let found = twin.ticket(&head, &mut passing);
     assert_eq!((found.exit, found.err.as_str()), (0, ""));
     let line = |digest: &str| format!("Retained receipt SHA-256: {digest}\n");
@@ -1938,7 +1976,7 @@ fn every_row_the_entry_takes_as_the_script_gives_it_is_replayed_byte_for_byte() 
         }
         count
     });
-    assert_eq!(count, 83);
+    assert_eq!(count, 79);
     assert_eq!(names(&scratch.0), Vec::<String>::new());
 }
 
@@ -2074,6 +2112,9 @@ fn receipts_of_the_build_time_digest(directory: &Path) {
         assert!(!dashes.exists(), "{name}");
     }
     replayed("report to an output named two dashes", &mut sources, "");
+    for name in ["a unique prefix of the output", "report by unique prefixes"] {
+        replayed(name, &mut sources, "");
+    }
     let written = string(
         row("report to a file")
             .get("written")
@@ -2096,7 +2137,18 @@ fn receipts_of_the_build_time_digest(directory: &Path) {
             &mut err,
         )
     });
-    assert_eq!((exit, err.as_slice()), (1, &b""[..]));
+    assert_eq!(
+        (
+            exit,
+            String::from_utf8(err).expect("the error stream is UTF-8")
+        ),
+        (
+            120,
+            "measurement-frame: standard output: No space left on device (os error 28)\n"
+                .to_owned()
+        ),
+        "the line behind the written file is a write of standard output"
+    );
     let file = std::fs::read_to_string(inputs.0.0.join("out.json")).expect("the output reads");
     assert_eq!(file, printed.out);
     assert_eq!(
@@ -2606,9 +2658,13 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
         });
         (exit, out, String::from_utf8(err).expect("UTF-8"))
     };
+    let noted = format!(
+        "measurement-frame: wrote receipt '{}': verdict inconclusive\n",
+        output.display()
+    );
     assert_eq!(
         limited_run(),
-        (1, Vec::new(), String::new()),
+        (1, noted.clone().into_bytes(), String::new()),
         "the campaign without its padding is reported under the limit"
     );
     for (file, bytes) in [(&path, text.as_bytes()), (&output, &b"earlier\n"[..])] {
@@ -2626,7 +2682,7 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
     let passed = ran(&args, &mut tree.sources());
     assert_eq!(
         (passed.exit, passed.out.as_str(), passed.err.as_str()),
-        (1, "", "")
+        (1, noted.as_str(), "")
     );
     let data = std::fs::read_to_string(&output).expect("the receipt reads");
     let receipt = json::parse(&data).expect("the receipt is JSON");

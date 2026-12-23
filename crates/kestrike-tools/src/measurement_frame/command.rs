@@ -3,7 +3,7 @@
 //! that order, then the command's own inputs, and writes each command's text once, behind every read
 //! and check; it returns 0, 1, 2 or 120.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -176,7 +176,8 @@ fn usage(help: &str) -> &str {
 /// `check` with a `--base` run with no time limit, so no word's call has a bound on its runtime.
 ///
 /// `run` returns 120 where a write to standard output or standard error returns an error, a refusal
-/// line's write included. [`hit_gate::write_receipt`] compares a receipt's length with the soft file
+/// line's write included, and the write of `report`'s line behind an `--output` file, which then
+/// stands written. [`hit_gate::write_receipt`] compares a receipt's length with the soft file
 /// size limit before its first byte, and its refusal of the `--output` file is the refusal line with
 /// exit 2. A write of a standard stream past the soft file size limit returns `EFBIG` where the
 /// process catches SIGXFSZ with the handler of [`crate::stream::catch_file_size_signal`]; under
@@ -239,9 +240,10 @@ pub fn checkout_sources(top: &Path, environ: Environ) -> io::Result<Sources> {
 /// `top` or the paths `args` names, and runs the command over `sources`, with `reporter` deriving the
 /// receipt of `report` and `ticket`. The command's text reaches `out` by one call of `written`, behind
 /// every read and check; `report` writes its receipt to the path of an `--output` other than an empty
-/// one or `--` and writes nothing to `out`. `command` returns 0 behind help, the text of `check` or
-/// `floors` or a `PASS` ticket, 1 behind the receipt of `report` or another ticket, 2 behind a usage
-/// text or the refusal line on `err`, and 120 where a write to `out` or `err` fails.
+/// one or `--` and then writes to `out` the line of [`noted`] alone. `command` returns 0 behind help,
+/// the text of `check` or `floors` or a `PASS` ticket, 1 behind the receipt of `report` or another
+/// ticket, 2 behind a usage text or the refusal line on `err`, and 120 where a write to `out` or `err`
+/// fails.
 fn command(
     top: &Path,
     args: &[OsString],
@@ -326,15 +328,15 @@ struct Shared<'r> {
     ids: &'r ObligationIds,
 }
 
-/// `reported` derives the campaign's receipt and returns its text with exit 1, or an empty text once
-/// it writes the receipt to a nonempty `--output` other than `--`.
+/// `reported` derives the campaign's receipt and returns its text with exit 1, or the line of
+/// [`noted`] with exit 1 once it writes the receipt to a nonempty `--output` other than `--`.
 fn reported(
     values: &Values,
     sources: &mut Sources,
     reporter: &mut Reporter<'_>,
     shared: &Shared<'_>,
 ) -> Result<(String, u8), Refusal> {
-    let (_, out) = derived(
+    let (receipt, out) = derived(
         Path::new(values.get("--campaign").unwrap_or_default()),
         sources,
         reporter,
@@ -346,10 +348,29 @@ fn reported(
     {
         Some(output) => {
             hit_gate::write_receipt(Path::new(output), &out)?;
-            Ok((String::new(), 1))
+            Ok((noted(output, &receipt), 1))
         }
         None => Ok((out, 1)),
     }
+}
+
+/// `noted` is the line `report` prints once it wrote `receipt` to `output`: the tool's name, the
+/// path as [`Text::repr`] writes it and the receipt's `verdict`. The command exits 1 behind every
+/// receipt, a written one too, and prints no other byte beside a written file; the line says what
+/// that exit stands behind. A receipt whose `verdict` is no text reads `verdict unstated`.
+fn noted(output: &OsStr, receipt: &Value) -> String {
+    let verdict = match receipt {
+        Value::Object(members) => members.get("verdict"),
+        _ => None,
+    };
+    let verdict = match verdict {
+        Some(Value::String(verdict)) => verdict.to_string(),
+        _ => "unstated".to_owned(),
+    };
+    format!(
+        "{TOOL}: wrote receipt {}: verdict {verdict}\n",
+        Text::from_os(output).repr()
+    )
 }
 
 /// `ticketed` refuses a gate head that `COMMIT` does not match whole, then reads the receipt file,
