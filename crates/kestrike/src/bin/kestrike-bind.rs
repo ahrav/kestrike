@@ -1964,67 +1964,70 @@ mod tests {
 
     #[test]
     fn a_module_file_names_its_absence_or_which_of_owner_and_mode_fails() {
+        use std::os::unix::fs::PermissionsExt;
         // SAFETY: `geteuid` has no caller-side safety preconditions.
         let owner = unsafe { libc::geteuid() };
-        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let dir = base.join(format!("kestrike-bind-module-file-{}", std::process::id()));
-        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-            .create(&dir)
-            .expect("premise: a fresh directory of this case");
         let first = |path: &Path| {
             format!(
                 "kestrike-bind: {} must be root-owned and writable by root only",
                 path.display()
             )
         };
-        let lines = |path: &Path| {
-            printed(
-                first(path),
-                module_file_slip(path, &std::fs::metadata(path)),
-            )
+        let lines = |path: &Path, read: &io::Result<std::fs::Metadata>| {
+            printed(first(path), module_file_slip(path, read))
         };
         let installed = "install the approved module file at";
-        let absent = dir.join("absent.ko");
+        let absent = Path::new("/m/absent.ko");
         assert_slip(
-            &lines(&absent),
-            &first(&absent),
+            &lines(absent, &Err(io::ErrorKind::NotFound.into())),
+            &first(absent),
             &["absent.ko is absent"],
             &[installed, "approving deployment"],
         );
-        let below = dir.join("vfio-pci.ko").join("inner.ko");
-        let file = dir.join("vfio-pci.ko");
-        std::fs::write(&file, b"").unwrap();
+        let below = Path::new("/dev/null/inner.ko");
+        let read = std::fs::metadata(below);
+        assert!(
+            read.as_ref()
+                .is_err_and(|error| error.kind() != io::ErrorKind::NotFound),
+            "premise: an entry below a file is unreadable and not absent: {read:?}"
+        );
         assert_slip(
-            &lines(&below),
-            &first(&below),
+            &lines(below, &read),
+            &first(below),
             &["could not be read"],
             &[installed],
         );
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let owned = lines(&file);
+        let file = Path::new("/m/vfio-pci.ko");
+        // SAFETY: `c"vfio-pci.ko"` supplies a valid NUL-terminated name to `memfd_create`.
+        let held = unsafe { libc::memfd_create(c"vfio-pci.ko".as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(held >= 0, "premise: {}", io::Error::last_os_error());
+        // SAFETY: `memfd_create` succeeded, so `held` is an open descriptor that this case alone owns.
+        let held = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(held) };
+        held.set_permissions(std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        let owned = lines(file, &held.metadata());
         match owner {
-            0 => assert_eq!(owned, [first(&file)], "a root-owned file at 0644 passes"),
+            0 => assert_eq!(owned, [first(file)], "a root-owned file at 0644 passes"),
             _ => {
                 assert_slip(
                     &owned,
-                    &first(&file),
+                    &first(file),
                     &[&format!("user {owner} owns it")],
                     &[installed],
                 );
                 assert!(!owned[1].contains("write it"), "{owned:#?}");
             }
         }
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
-        let writable = lines(&file);
+        held.set_permissions(std::fs::Permissions::from_mode(0o666))
+            .unwrap();
+        let writable = lines(file, &held.metadata());
         assert_slip(
             &writable,
-            &first(&file),
+            &first(file),
             &["can write it (mode 0666)"],
             &[installed],
         );
         assert_eq!(writable[1].contains("owns it"), owner != 0, "{writable:#?}");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn bind_lines(
