@@ -872,8 +872,8 @@ fn release_refuses_a_stale_record_or_a_device_it_did_not_bind() {
     assert_eq!(
         (standing(&record), binder.kernel.writes.borrow().len()),
         stood,
-        "a release over a record of an earlier boot refuses before any driver write and leaves the \
-         record's entry, time and bytes as they stood"
+        "a release over a record of an earlier boot, on a host whose boot ID is not of the kernel's form, \
+         refuses before any driver write and leaves the record's entry, time and bytes as they stood"
     );
     assert!(matches!(
         bind_volume(&binder, VOLUME, ALLOWLISTED),
@@ -7325,18 +7325,43 @@ fn a_release_keeps_the_record_of_an_earlier_boot_byte_for_byte_where_a_condition
             Ended::Kept(EarlierBoot::BootId),
         ),
         (
+            "a recorded boot ID of 36 characters with its second hyphen one place early",
+            |_, binder| {
+                rewritten(
+                    binder,
+                    boot("6f2a9a1c-000-04000-8000-000000000001".to_owned()),
+                )
+            },
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a recorded boot ID of 36 characters with its third hyphen one place early",
+            |_, binder| {
+                rewritten(
+                    binder,
+                    boot("6f2a9a1c-0000-400-08000-000000000001".to_owned()),
+                )
+            },
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
             "a recorded boot ID of four groups",
             |_, binder| rewritten(binder, boot("6f2a9a1c-0000-4000-8000".to_owned())),
             Ended::Kept(EarlierBoot::BootId),
         ),
         (
-            "a recorded boot ID whose last group is one digit long",
+            "a recorded boot ID whose last group is one digit too long",
             |_, binder| rewritten(binder, boot(format!("{BOOT}0"))),
             Ended::Kept(EarlierBoot::BootId),
         ),
         (
             "a host boot ID of another form",
             |fixture, _| boot_id(fixture, "another-boot"),
+            Ended::Kept(EarlierBoot::BootId),
+        ),
+        (
+            "a host boot ID of 36 characters with its first hyphen one place early",
+            |fixture, _| boot_id(fixture, "6f2a9a1-c0000-4000-8000-00000000000e"),
             Ended::Kept(EarlierBoot::BootId),
         ),
         (
@@ -7356,6 +7381,14 @@ fn a_release_keeps_the_record_of_an_earlier_boot_byte_for_byte_where_a_condition
             "a recorded kind whose rows lack the recorded pair",
             |_, binder| rewritten(binder, |record| nvme(record).kind = DeviceKind::Nvme),
             kept_device(BDF, "nvme", Some(EBS_PAIR), Some(Some("nvme"))),
+        ),
+        (
+            "another pair of the recorded kind's rows than the recorded one at the controller's address",
+            |fixture, binder| {
+                rewritten(binder, |record| nvme(record).kind = DeviceKind::Hdd);
+                device_id(fixture, BDF, "0xcd02\n");
+            },
+            kept_device(BDF, "nvme", Some((0x1d0f, 0xcd02)), Some(Some("nvme"))),
         ),
         (
             "the controller on vfio-pci again",
@@ -7417,12 +7450,14 @@ fn a_release_keeps_the_record_of_an_earlier_boot_byte_for_byte_where_a_condition
         let binder = new_binder(&fixture);
         rebooted(&fixture, &binder, (true, true));
         fault(&fixture, &binder);
-        let record = fs::read(mappings_path(&binder.state_dir)).unwrap();
+        let record = mappings_path(&binder.state_dir);
+        aged(&record);
         let state = || {
             (
                 kernel_logs(&binder),
                 [BDF, ENI_BDF].map(|bdf| observed(&fixture, bdf)),
                 snapshot(&binder.state_dir),
+                standing(&record),
             )
         };
         let before = state();
@@ -7430,12 +7465,8 @@ fn a_release_keeps_the_record_of_an_earlier_boot_byte_for_byte_where_a_condition
         assert_eq!(
             state(),
             before,
-            "{name}: the kernel's logs, the drivers and overrides, and every file of the state directory"
-        );
-        assert_eq!(
-            fs::read(mappings_path(&binder.state_dir)).unwrap(),
-            record,
-            "{name}: the record byte for byte"
+            "{name}: the kernel's logs, the drivers and overrides, every file of the state directory, and \
+             the record's entry, time and bytes"
         );
     }
 }
@@ -7600,11 +7631,24 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
     );
     assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
     assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
+    rewritten(&peer, |record| record.boot = BOOT.to_owned());
+    let peers = fs::read(mappings_path(&peer.state_dir)).unwrap();
+    assert_eq!(
+        ended(owner.release_kept(&beside).0),
+        Ended::OtherOwner(ENI_BDF.to_owned(), peer.state_dir.clone()),
+        "the peer's record of the earlier boot names the ENI as its record of this boot did"
+    );
+    assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
+    assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
     fs::remove_file(mappings_path(&peer.state_dir)).unwrap();
     assert_eq!(
         ended(owner.release_kept(&beside).0),
         cleared(),
         "control: with the peer's record gone, the same release clears"
+    );
+    assert!(
+        !entries(&owner.state_dir).contains(&"mappings".to_owned()),
+        "the cleared record's entry is gone from the owner's directory"
     );
 }
 
