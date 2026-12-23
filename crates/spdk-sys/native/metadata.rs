@@ -2,7 +2,8 @@
 //! metadata, checks the SPDK release against the installed header, and checks
 //! the environment archive's symbols for evidence that initialization bypasses
 //! SPDK's log and for `sigbus_range_add`, which the `SIGBUS` chaining patch
-//! defines.
+//! defines. The build rejects the install if the NVMe archive contains an
+//! undefined reference to `nvme_ctrlr_cmd_doorbell_buffer_config`.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -464,8 +465,7 @@ pub fn check_sigbus_chain(archive: &Path, prefix: &[u8], symbols: &str) -> Resul
     if defined {
         return Ok(());
     }
-    let prefix = String::from_utf8_lossy(prefix);
-    let prefix = prefix.trim_end_matches('\n');
+    let prefix = shown(prefix);
     Err(std::format!(
         "{} defines no sigbus_range_add, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/{SIGBUS_CHAIN_PATCH} and its SIGBUS handler returns to a \
@@ -473,4 +473,46 @@ pub fn check_sigbus_chain(archive: &Path, prefix: &[u8], symbols: &str) -> Resul
          {prefix}, which takes an absent or empty prefix",
         archive.display()
     ))
+}
+
+/// The patch file that removes the NVMe library's call of `nvme_ctrlr_cmd_doorbell_buffer_config`.
+pub const DOORBELL_PATCH: &str = "0006-nvme-ask-for-no-doorbell-buffers.patch";
+
+/// The check rejects the install if `symbols`, the `nm --format=posix` listing for
+/// `libspdk_nvme.a` at `archive`, contains an undefined reference to
+/// `nvme_ctrlr_cmd_doorbell_buffer_config`.
+pub fn check_doorbell_request(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let (mut defined, mut called) = (false, false);
+    for record in symbols.lines() {
+        let mut fields = record.split_whitespace();
+        match (fields.next(), fields.next()) {
+            (Some("nvme_ctrlr_cmd_doorbell_buffer_config"), Some("T")) => defined = true,
+            (Some("nvme_ctrlr_cmd_doorbell_buffer_config"), Some("U")) => called = true,
+            _ => {}
+        }
+    }
+    if !called {
+        return if defined {
+            Ok(())
+        } else {
+            Err(std::format!(
+                "{} defines no nvme_ctrlr_cmd_doorbell_buffer_config",
+                archive.display()
+            ))
+        };
+    }
+    let prefix = shown(prefix);
+    Err(std::format!(
+        "{} calls nvme_ctrlr_cmd_doorbell_buffer_config, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/{DOORBELL_PATCH} and its attach gives a controller that \
+         offers Doorbell Buffer Config two pages that a disconnect or a detach frees while the \
+         controller is enabled; rebuild it with crates/spdk-sys/native/install.sh build {prefix}, \
+         which takes an absent or empty prefix",
+        archive.display()
+    ))
+}
+
+fn shown(prefix: &[u8]) -> String {
+    let prefix = String::from_utf8_lossy(prefix);
+    prefix.trim_end_matches('\n').to_string()
 }

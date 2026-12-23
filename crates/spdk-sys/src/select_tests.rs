@@ -4636,6 +4636,59 @@ fn the_patch_the_sigbus_check_names_alone_defines_sigbus_range_add() {
 
 #[cfg(not(spdk_sys_asan))]
 #[test]
+fn a_build_refuses_an_install_whose_nvme_archive_calls_the_doorbell_buffer_config_sender() {
+    let warm = Warm::new("doorbell-request");
+    let archive = warm.lib.join("libspdk_nvme.a");
+    let prefix = warm.lib.parent().unwrap().display().to_string();
+    let driver = "int nvme_ctrlr_cmd_doorbell_buffer_config(void);\n\
+                  int nvme_driver_init(void) { return 0; }\n";
+    let caller = "int attach(void) { return nvme_ctrlr_cmd_doorbell_buffer_config(); }\n";
+    let sender = "int nvme_ctrlr_cmd_doorbell_buffer_config(void) { return 0; }\n";
+    stand_in_archive(&warm.tree.0, &archive, &std::format!("{driver}{caller}"));
+    let refused = warm.cargo(&["build"], "measured", None);
+    let line = std::format!(
+        "{} calls nvme_ctrlr_cmd_doorbell_buffer_config, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/0006-nvme-ask-for-no-doorbell-buffers.patch and its \
+         attach gives a controller that offers Doorbell Buffer Config two pages that a disconnect \
+         or a detach frees while the controller is enabled; rebuild it with \
+         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix\n",
+        archive.display()
+    );
+    assert!(
+        !refused.passed && refused.stderr.contains(&line),
+        "the build of an archive that calls the sender ended with no `{line}`:\n{}",
+        refused.stderr
+    );
+    stand_in_archive(&warm.tree.0, &archive, &std::format!("{driver}{sender}"));
+    let admitted = warm.cargo(&["build"], "measured", None);
+    assert!(
+        admitted.passed,
+        "the build refused an archive that defines the sender and calls it nowhere:\n{}",
+        admitted.stderr
+    );
+}
+
+#[test]
+fn the_patch_the_doorbell_check_names_alone_removes_the_call_of_the_sender() {
+    let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/patches");
+    let mut removing = Vec::new();
+    for entry in std::fs::read_dir(&patches).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let (_, controller) = patch
+            .split_once("\n+++ b/lib/nvme/nvme_ctrlr.c\n")
+            .unwrap_or_default();
+        if controller
+            .contains("\n-\trc = nvme_ctrlr_cmd_doorbell_buffer_config(ctrlr, prp1, prp2,\n")
+        {
+            removing.push(name);
+        }
+    }
+    assert_eq!(removing, [crate::metadata::DOORBELL_PATCH]);
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
 fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
     let warm = Warm::new("libdir-system");
     let root = &warm.tree.0;

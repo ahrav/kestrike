@@ -329,7 +329,13 @@ fn main() {
         copy: staged.join(copy_file(name)),
         installed: libdir.join(format!("lib{name}.a")),
     };
-    check_nvme_listener(&archive("spdk_nvme")).unwrap_or_else(|reason| fail(&reason));
+    let nvme_archive = archive("spdk_nvme");
+    archive_symbols(&nvme_archive)
+        .and_then(|symbols| {
+            check_nvme_listener(&nvme_archive, &symbols)?;
+            metadata::check_doorbell_request(&nvme_archive.installed, &prefix, &symbols)
+        })
+        .unwrap_or_else(|reason| fail(&reason));
     let env_archive = archive("spdk_env_dpdk");
     archive_symbols(&env_archive)
         .and_then(|symbols| {
@@ -889,8 +895,7 @@ fn check_generation_inputs(
     );
 }
 
-fn check_nvme_listener(archive: &Archive) -> Result<(), String> {
-    let symbols = archive_symbols(archive)?;
+fn check_nvme_listener(archive: &Archive, symbols: &str) -> Result<(), String> {
     let installed = archive.installed.display();
     let mut driver = false;
     for record in symbols.lines() {

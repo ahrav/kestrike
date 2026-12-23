@@ -19,8 +19,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
 use crate::metadata::{
-    Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members, check_env_init_log,
-    check_sigbus_chain, check_spdk_version, link_plan, modules_link_from,
+    Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members,
+    check_doorbell_request, check_env_init_log, check_sigbus_chain, check_spdk_version, link_plan,
+    modules_link_from,
 };
 use crate::select::{digest_words, include_root, sanitizer};
 use crate::select_tests::JOINED;
@@ -689,6 +690,95 @@ fn an_environment_archive_that_defines_no_sigbus_range_add_is_refused_by_its_pat
         );
     }
     let reason = |prefix: &[u8]| check_sigbus_chain(archive, prefix, &unpatched).unwrap_err();
+    assert_eq!(reason(b"/opt/spdk"), named);
+    assert_eq!(reason(b"/opt/spdk\n\n"), named);
+    let lossy = reason(b"/opt/sp\xffdk\n");
+    assert!(
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+        "{lossy}"
+    );
+}
+
+/// The fixtures use `nm --format=posix` output for `libspdk_nvme.a`.
+#[test]
+fn an_nvme_archive_that_calls_the_doorbell_buffer_config_sender_is_refused_by_its_patch_and_prefix()
+{
+    let archive = Path::new("/opt/spdk/lib/libspdk_nvme.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let sender = member(
+        "nvme_ctrlr_cmd.o",
+        "nvme_ctrlr_cmd_doorbell_buffer_config T 10c0 134\nnvme_allocate_request_null U         \n",
+    );
+    let caller = |records: &str| member("nvme_ctrlr.o", records);
+    let patched = caller("nvme_ctrlr_process_init T 5a10 9f4\nspdk_zmalloc U         \n");
+    for admitted in [
+        std::format!("{patched}{sender}"),
+        std::format!("{sender}{patched}"),
+        sender.clone(),
+        std::format!(
+            "{sender}{}",
+            caller("nvme_ctrlr_cmd_doorbell_buffer_config t 0 134\n")
+        ),
+        std::format!(
+            "{sender}{}",
+            caller("nvme_ctrlr_cmd_doorbell_buffer_config_done U \n")
+        ),
+        std::format!(
+            "{sender}{}",
+            caller("a_nvme_ctrlr_cmd_doorbell_buffer_config U \n")
+        ),
+        std::format!(
+            "{sender}{}",
+            caller("U nvme_ctrlr_cmd_doorbell_buffer_config\n")
+        ),
+    ] {
+        assert_eq!(
+            check_doorbell_request(archive, b"/opt/spdk\n", &admitted),
+            Ok(()),
+            "{admitted}"
+        );
+    }
+    let named = "/opt/spdk/lib/libspdk_nvme.a calls nvme_ctrlr_cmd_doorbell_buffer_config, so the \
+                 install under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0006-nvme-ask-for-no-doorbell-buffers.patch and \
+                 its attach gives a controller that offers Doorbell Buffer Config two pages that a \
+                 disconnect or a detach frees while the controller is enabled; rebuild it with \
+                 crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or empty \
+                 prefix";
+    let unpatched = caller(
+        "nvme_ctrlr_cmd_doorbell_buffer_config U         \n\
+         nvme_ctrlr_set_doorbell_buffer_config_done t 1300 c0\n",
+    );
+    for refused in [
+        std::format!("{sender}{unpatched}"),
+        std::format!("{unpatched}{sender}"),
+        std::format!("{patched}{sender}{unpatched}"),
+        unpatched.clone(),
+    ] {
+        assert_eq!(
+            check_doorbell_request(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    let undefined = "/opt/spdk/lib/libspdk_nvme.a defines no nvme_ctrlr_cmd_doorbell_buffer_config";
+    for refused in [
+        String::new(),
+        patched.clone(),
+        caller("nvme_ctrlr_cmd_doorbell_buffer_config t 10c0 134\n"),
+        caller("nvme_ctrlr_cmd_doorbell_buffer_config_all T 10c0 134\n"),
+        caller("T nvme_ctrlr_cmd_doorbell_buffer_config 10c0 134\n"),
+    ] {
+        assert_eq!(
+            check_doorbell_request(archive, b"/opt/spdk\n", &refused),
+            Err(undefined.to_string()),
+            "{refused}"
+        );
+    }
+    let listing = std::format!("{sender}{unpatched}");
+    let reason = |prefix: &[u8]| check_doorbell_request(archive, prefix, &listing).unwrap_err();
     assert_eq!(reason(b"/opt/spdk"), named);
     assert_eq!(reason(b"/opt/spdk\n\n"), named);
     let lossy = reason(b"/opt/sp\xffdk\n");
