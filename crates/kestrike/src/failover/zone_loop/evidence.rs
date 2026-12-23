@@ -404,6 +404,10 @@ struct Seen {
     taken_us: Option<u64>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
+    // The loop time of the last answered read of the host's report source.
+    read_us: Option<u64>,
+    // The value of `read_us` ahead of the last stamped advance.
+    preceded_us: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,6 +436,8 @@ impl ReportMemory {
                 taken_us: None,
                 advanced_us: None,
                 unanswered_us: None,
+                read_us: None,
+                preceded_us: None,
             };
             (entry.host, kept.unwrap_or_else(untracked))
         };
@@ -456,6 +462,7 @@ impl ReportMemory {
         if promoted {
             seen.latest = Some(Arc::new(report));
         }
+        seen.read_us = Some(now_us);
     }
 
     /// WAITS-SEEN: stamps `now_us` for the shard and volume of each wait entry `report` holds.
@@ -501,6 +508,16 @@ impl ReportMemory {
         if let Some(seen) = self.hosts.get_mut(&host) {
             seen.unanswered_us = Some(now_us);
         }
+    }
+
+    pub fn answered(&mut self, host: Host, now_us: u64) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.read_us = Some(now_us);
+        }
+    }
+
+    pub(crate) fn preceded_us(&self, host: Host) -> Option<u64> {
+        self.hosts.get(&host)?.preceded_us
     }
 
     pub fn forget(&mut self, host: Host) {
@@ -564,6 +581,7 @@ impl ReportMemory {
                 kept.rose = false;
             }
             seen.advanced_us = Some(now_us);
+            seen.preceded_us = seen.read_us;
         } else {
             seen.boots[slot] = Some(Boot {
                 rose: true,
