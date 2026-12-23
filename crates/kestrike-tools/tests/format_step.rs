@@ -10,12 +10,12 @@
 //! wherever the build's scratch directory stands.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use kestrike_tools::temp_dir::make_temp_dir;
 
-use crate::pre_push_checks::push::{Run, finished, spawn_with_input};
+use crate::pre_push_checks::push::{Run, finished, spawn_with_input, top};
 
 /// The files of the scratch tree with their formatted text, named as the step's list names them: a root,
 /// the module below it, the module below that, and a file that the root and the module below it each
@@ -44,11 +44,6 @@ const PLAIN: [&str; 4] = ["xargs", "-0", "rustfmt", "--check"];
 /// The words that end a guide's list of Rust files and open its format step.
 const LIST_END: &str = "'*.rs' | ";
 
-/// `root` is the repository's top level, two levels above the package.
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 /// `step` returns the format step that `guide`, a file of the repository's root, states: the words
 /// behind the guide's one list of Rust files, up to the end of the pipeline.
 ///
@@ -57,7 +52,7 @@ fn root() -> PathBuf {
 /// `step` panics where `guide` cannot be read, hands no list or more than one to a format step, ends
 /// its step with neither a backquote nor `&`, or states a step that `xargs` does not start.
 fn step(guide: &str) -> Vec<String> {
-    let path = root().join(guide);
+    let path = top().join(guide);
     let text =
         fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let mut steps = text.split(LIST_END).skip(1);
@@ -120,7 +115,7 @@ fn reports(printed: &str, file: &str) -> usize {
 fn each_guide_s_format_step_gives_the_plain_call_s_verdict_and_reports_a_planted_file_once() {
     let scratch = crate::scratch_support::scratch_root();
     let tree = make_temp_dir("format-step-", scratch).expect("the scratch tree is made");
-    fs::copy(root().join("rustfmt.toml"), tree.join("rustfmt.toml"))
+    fs::copy(top().join("rustfmt.toml"), tree.join("rustfmt.toml"))
         .expect("the repository's configuration is copied");
     fs::create_dir(tree.join("child")).expect("the module's directory is made");
     for (name, text) in TREE {
