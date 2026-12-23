@@ -125,6 +125,131 @@ fn an_unresolved_failure_group_is_new_when_the_newest_earlier_sample_lacks_its_i
 }
 
 #[test]
+fn a_crash_group_is_titled_by_its_place_and_keyed_by_its_build_and_place() {
+    let line = "the run panicked at src/net/owner.rs:10:9: a pair is held";
+    let (one, two) = ("1".repeat(64), "2".repeat(64));
+    let panics = |build: &str, findings: Value| {
+        json!({"kind": "panic", "identity": null,
+               "cause": "infrastructure truncated, stop unavailable",
+               "place": "src/net/owner.rs:10:9", "build": build, "reason": line,
+               "findings": findings, "profiles": ["get"], "runs": [2, 17], "unresolved": 2})
+    };
+    let shown = snapshot(json!({"failure_groups": [panics(&one, json!(["b-0001", "c-0001"]))]}));
+    let signals = detect(&shown, &[]);
+    let groups = of(&signals, "failure-group");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].title, "panic at src/net/owner.rs:10:9 in get");
+    assert!(
+        groups[0].detail.starts_with(&format!(
+            "2 unresolved of 2 finding(s) at one place of build {one} across runs 2, 17; \
+             the first reads `{line}`. Replay with"
+        )),
+        "{}",
+        groups[0].detail
+    );
+    assert_eq!(
+        *Sample::of(&shown).identities,
+        BTreeSet::from([format!("5:panic@64:{one}src/net/owner.rs:10:9")])
+    );
+    let new_subjects = |earlier: &Sample, later: Value| {
+        let signals = detect(
+            &snapshot(json!({"failure_groups": later})),
+            std::slice::from_ref(earlier),
+        );
+        of(&signals, "failure-group")
+            .into_iter()
+            .filter(|signal| {
+                signal
+                    .title
+                    .starts_with("NEW panic at src/net/owner.rs:10:9")
+            })
+            .flat_map(|signal| signal.subjects.clone())
+            .collect::<Vec<_>>()
+    };
+    let earlier = Sample::of(&snapshot(
+        json!({"observed_ms": 1, "failure_groups": [panics(&one, json!(["b-0001"]))]}),
+    ));
+    let both = json!([
+        panics(&one, json!(["a-0001", "b-0001"])),
+        panics(&two, json!(["d-0001"]))
+    ]);
+    assert_eq!(
+        *Sample::of(&snapshot(json!({"failure_groups": both}))).identities,
+        BTreeSet::from([
+            format!("5:panic@64:{one}src/net/owner.rs:10:9"),
+            format!("5:panic@64:{two}src/net/owner.rs:10:9"),
+        ])
+    );
+    assert_eq!(new_subjects(&earlier, both), ["d-0001"]);
+    let by_finding = Sample {
+        observed_ms: 1,
+        attempts: 0,
+        identities: BTreeSet::from(["5:panic#b-0001".to_owned()]).into(),
+        free_bytes: None,
+    };
+    let joined = json!([panics(&one, json!(["b-0001", "c-0001"]))]);
+    assert_eq!(
+        new_subjects(&by_finding, joined.clone()),
+        ["b-0001", "c-0001"]
+    );
+    let after = Sample::of(&snapshot(
+        json!({"observed_ms": 2, "failure_groups": joined}),
+    ));
+    assert_eq!(new_subjects(&after, joined), Vec::<String>::new());
+    let keyed = |build: &str, place: &str| {
+        let mut group = panics(build, json!(["a-0001"]));
+        group["place"] = json!(place);
+        Sample::of(&snapshot(json!({"failure_groups": [group]}))).identities
+    };
+    assert_ne!(*keyed("ab", "c"), *keyed("a", "bc"));
+}
+
+#[test]
+fn a_watchdog_group_joined_by_its_build_is_keyed_by_its_build_and_profile() {
+    let line = "run outlived the 300s watchdog";
+    let one = "1".repeat(64);
+    let late = |profile: &str, findings: Value| {
+        json!({"kind": "watchdog", "identity": null, "cause": null, "place": null,
+               "build": one, "reason": line, "findings": findings,
+               "profiles": [profile], "runs": [0, 1, 2], "unresolved": 3})
+    };
+    let get = late("get", json!(["a-0001", "b-0001", "c-0001"]));
+    let shown = snapshot(json!({"failure_groups": [get.clone()]}));
+    let signals = detect(&shown, &[]);
+    let groups = of(&signals, "failure-group");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].title, "watchdog in get");
+    assert!(
+        groups[0].detail.starts_with(&format!(
+            "3 unresolved of 3 finding(s) of one profile of build {one} across runs 0, 1, 2; \
+             the first reads `{line}`. Replay with"
+        )),
+        "{}",
+        groups[0].detail
+    );
+    assert_eq!(
+        *Sample::of(&shown).identities,
+        BTreeSet::from([format!("8:watchdog%64:{one}get")])
+    );
+    let share = late("share", json!(["d-0001"]));
+    let signals = detect(
+        &snapshot(json!({"failure_groups": [get, share]})),
+        &[Sample {
+            observed_ms: 1,
+            ..Sample::of(&shown)
+        }],
+    );
+    let titles: BTreeSet<&str> = of(&signals, "failure-group")
+        .into_iter()
+        .map(|signal| signal.title.as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        BTreeSet::from(["watchdog in get", "NEW watchdog in share"])
+    );
+}
+
+#[test]
 fn a_failure_group_is_new_unless_history_holds_its_kind_identity_or_finding() {
     let unnamed = |finding: &str| {
         json!({"kind": "watchdog", "identity": null, "cause": "watchdog", "findings": [finding],

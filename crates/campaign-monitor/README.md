@@ -56,6 +56,18 @@ failed), `simulator` (the worker or replay disagrees with itself),
 `campaign` (supervisor records), `host` (cgroups, watchdog, disk), or
 `chaos` (controller interruptions).
 
+`campaign status` joins findings that hold no failure identity into one
+failure group where their records name one build: crashes at one source
+location, and watchdog endings of one profile. The signal of such a crash
+group is titled `panic at <place>`, and its detail names the build and
+quotes the line of the group's first run,
+`the run panicked at <place>: <payload>`; the detail of such a watchdog
+group names the build and quotes its first run's line. The Findings tab
+shows that line for both. A group of one place in two builds reads as two
+groups, and the one a history sample lacks reads `NEW`. The history key of
+a joined group names its build with its place or its profile, so a group
+that an earlier sample keyed by its first finding reads `NEW` once.
+
 ## Keys
 
 Press `?` for the full list on the current tab.

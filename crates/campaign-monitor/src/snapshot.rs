@@ -519,32 +519,41 @@ pub struct FailureGroup {
     #[serde(default)]
     pub identity: Option<String>,
     #[serde(default)]
+    pub build: Option<String>,
+    #[serde(default)]
     pub cause: Option<String>,
     #[serde(default)]
     pub failure_virtual_us: Option<u64>,
     #[serde(default)]
     pub findings: Vec<String>,
     #[serde(default)]
+    pub place: Option<String>,
+    #[serde(default)]
     pub profiles: Vec<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
     #[serde(default)]
     pub runs: Vec<u64>,
     pub unresolved: u64,
 }
 
 impl FailureGroup {
-    /// The group's history key: the kind's byte length, `:`, the kind, then
-    /// `=` and the identity, or `#` and the first finding. The length prefix
-    /// and marker make the key decode to one (kind, identity-or-finding)
-    /// pair.
     pub fn key(&self) -> String {
         use std::fmt::Write as _;
-        let (marker, rest) = match &self.identity {
-            Some(identity) => ('=', identity.as_str()),
-            None => ('#', self.findings.first().map_or("", String::as_str)),
+        let mut key = String::with_capacity(self.kind.len() + 128);
+        write!(key, "{}:{}", self.kind.len(), self.kind).expect("writing to a String succeeds");
+        let first = |names: &[String]| names.first().map_or(String::new(), String::clone);
+        let (marker, build, rest) = match (&self.identity, &self.build, &self.place) {
+            (Some(identity), _, _) => ('=', None, identity.clone()),
+            (None, Some(build), Some(place)) => ('@', Some(build), place.clone()),
+            (None, Some(build), None) => ('%', Some(build), first(&self.profiles)),
+            (None, None, _) => ('#', None, first(&self.findings)),
         };
-        let mut key = String::with_capacity(self.kind.len() + rest.len() + 22);
-        write!(key, "{}:{}{marker}{rest}", self.kind.len(), self.kind)
-            .expect("writing to a String succeeds");
+        key.push(marker);
+        if let Some(build) = build {
+            write!(key, "{}:{build}", build.len()).expect("writing to a String succeeds");
+        }
+        key.push_str(&rest);
         key
     }
 }
