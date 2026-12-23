@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::super::config_tests::{self, config};
 use super::super::handle::Shell;
-use super::super::runtime::{Failure, Told, spawn};
+use super::super::runtime::{Failure, Told, reserved, spawn};
 use super::super::{Config, ConfigError, Counters, Outcome, Runtime, Stage, StartError};
 use super::abi::{
     self, ABSENT, CountersRecord, HandleToken, OK, PANICKED, PRESENT, REFUSED, RuntimeToken,
@@ -22,7 +22,8 @@ use super::abi::{
 use super::configuration_tests::{Stated, stated};
 use super::{calls, tables};
 use crate::native::bringup::{self, Cause, Held, Release, ReleaseReport, ReleaseStage};
-use crate::native::bringup_tests::{UP, hosted_start, process_latch};
+use crate::native::bringup_tests::{UP, hosted_start_under, process_latch};
+use crate::native::env::Reservation;
 use crate::net::driver::table::{Table, Work};
 use crate::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
 use crate::storage::{EngineBudgetExceeded, PoolKind};
@@ -384,10 +385,12 @@ fn every_refused_argument_of_a_start_calls_no_start_and_writes_nothing() {
     assert!(result.untouched());
 }
 
-/// One scripted process: the latch its starts share, and the starts whose polling thread reached its stages.
+/// One scripted process: the latch its starts share, the starts whose polling thread reached its stages, and the calls of its starts' reserve.
 struct Scripted {
     latch: &'static AtomicBool,
     reached: Arc<AtomicUsize>,
+    /// The calls of the reserve a start of this process is given, each counted ahead of its take of the latch.
+    reserves: Arc<AtomicUsize>,
 }
 
 impl Scripted {
@@ -395,7 +398,23 @@ impl Scripted {
         Self {
             latch: process_latch(),
             reached: Arc::default(),
+            reserves: Arc::default(),
         }
+    }
+
+    /// The reserve of one start of this process: it counts its call and then takes the process's latch.
+    fn reserve(&self) -> impl FnOnce() -> Option<Reservation<'static>> + use<> {
+        let (latch, reserves) = (self.latch, Arc::clone(&self.reserves));
+        move || {
+            reserves.fetch_add(1, Ordering::SeqCst);
+            Reservation::of(latch)
+        }
+    }
+
+    /// The calls of the reserve and the starts whose polling thread reached its stages, so far.
+    fn counts(&self) -> (usize, usize) {
+        let reserves = self.reserves.load(Ordering::SeqCst);
+        (reserves, self.reached.load(Ordering::SeqCst))
     }
 
     /// The hosted client's start over the bring-up's scripted stages, whose acquisition stage `fail` refuses.
@@ -403,7 +422,7 @@ impl Scripted {
         let reached = Arc::clone(&self.reached);
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
-        hosted_start(config, self.latch, move |script| {
+        hosted_start_under(config, self.latch, self.reserve(), move |script| {
             reached.fetch_add(1, Ordering::SeqCst);
             script.fail.set(fail);
             script.sized.set(Some(sized));
@@ -565,9 +584,6 @@ fn a_start_whose_places_are_refused_returns_the_entries_number_unspent_ahead_of_
 {
     use std::cell::Cell;
 
-    use super::super::runtime::reserved;
-    use crate::native::env::Reservation;
-
     let latch = process_latch();
     let valid = config();
     let stated = stated(&valid);
@@ -641,7 +657,7 @@ fn a_stop_whose_polling_thread_panicked_returns_the_guard_s_value_and_spends_its
     assert_eq!(counters(token, COUNTERS, &mut record), OK);
 }
 
-/// Each start error has a number of its own. Every refusal of the handle's own table of bounds, and every kind of a validator's refusal that the handle groups under a name, takes the number of the field name the handle's `field` gives it: each of the 23 names has one number and no two names the same one. Each of the nineteen stages has one, and none of them is another kind's number or a result every call returns.
+/// Each start error has a number of its own. Every refusal of the handle's own table of bounds, and every kind of a validator's refusal that the handle groups under a name, takes the number of the field name the handle's `field` gives it: each of the 25 names has one number and no two names the same one. Each of the nineteen stages has one, and none of them is another kind's number or a result every call returns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -663,7 +679,7 @@ fn each_start_error_has_a_number_of_its_own() {
         let numbered = *names.entry(name).or_insert(number);
         assert_eq!(numbered, number, "{refused:?}: two numbers for {name}");
     }
-    assert_eq!(names.len(), 24, "the field names the handle gives");
+    assert_eq!(names.len(), 25, "the field names the handle gives");
     let up = UP.map(Stage::Dataplane);
     let stages = [Stage::Thread, Stage::Memory, Stage::Driver];
     for stage in stages.into_iter().chain(up) {
@@ -679,7 +695,7 @@ fn each_start_error_has_a_number_of_its_own() {
         assert_eq!(numbers.insert(kind, "a kind"), None, "{kind} is used twice");
     }
     assert_eq!(abi::start_error(&StartError::Started), START_STARTED);
-    assert_eq!(numbers.len(), 24 + 19 + 5);
+    assert_eq!(numbers.len(), 25 + 19 + 5);
 }
 
 /// A cause no number reads: the boundary gives a refused stage alone.
@@ -963,6 +979,105 @@ fn a_refused_start_returns_its_error_s_number_writes_nothing_and_the_corrected_r
     let code = start_over(&valid.record, refusal.out(), failed);
     assert_eq!(code, number);
     assert!(refusal.untouched());
+}
+
+/// The number of `batch` among the start errors, as `kestrike.h` writes it.
+const DATAPLANE_BATCH: i32 = 108;
+
+/// The number of `descriptors` among the start errors, as `kestrike.h` writes it. The cases of the two zeros write both numbers themselves: a start refused for one of the two members is to return that member's number and no other.
+const DATAPLANE_DESCRIPTORS: i32 = 125;
+
+/// A complete record with the library's own head words and one native value at zero, which `zero` sets, returns `number` ahead of the start's reservation, and the corrected record starts in the same process. On a scripted process of its own, the record goes through the boundary's start over the hosted start's first half, under the scene's counted reserve: the reserve is not called, no place is prepared and nothing is launched, the answer is `number`, which the calling case writes itself, and the result stands byte for byte as it stood. The corrected record then starts through the boundary over the scripted stages under the same latch: the start returns `OK` behind one call of the reserve and one arrival at the stages, its token's handle answers, and its stop reports the whole release.
+///
+/// The two cases that call this reject a load that does not judge their member, a refusal made behind the reservation, a refusal under the other member's number or under a stage's, and a refused start that writes its result.
+fn returned_ahead_of_the_reservation(member: &str, number: i32, zero: fn(&mut Config)) {
+    use std::cell::Cell;
+
+    let scene = Scripted::new();
+    let mut zeroed = config();
+    zero(&mut zeroed);
+    let record = stated(&zeroed);
+    let mut result = Untouched::<StartResult>::new();
+    let (prepared, launched) = (Cell::new(0), Cell::new(false));
+    let first_half = |config: Config| reserved(config, scene.reserve());
+    let counted = |entries: u32| {
+        prepared.set(prepared.get() + 1);
+        tables::prepare(entries)
+    };
+    // A record the checks let through is read at the reservation it took: its held start is dropped here, ahead of the scripted stages, which hold the fixture's own counts.
+    let unlaunched = |_| {
+        launched.set(true);
+        Err(StartError::Started)
+    };
+    // SAFETY: the record's pointers name storage `record` holds, and the out-parameter is the case's own.
+    let code = unsafe {
+        calls::start_over(
+            &record.record,
+            result.out(),
+            first_half,
+            counted,
+            unlaunched,
+        )
+    };
+    assert_eq!(
+        scene.counts(),
+        (0, 0),
+        "a zero `{member}`: the start took the reservation and returned {code}"
+    );
+    assert_eq!(
+        (prepared.get(), launched.get()),
+        (0, false),
+        "a zero `{member}`"
+    );
+    assert_eq!(code, number, "a zero `{member}`");
+    assert!(result.untouched(), "a zero `{member}`");
+
+    let valid = stated(&config());
+    let mut result = sentinel::<StartResult>();
+    let start = |config| scene.start(config, None);
+    let code = start_over(&valid.record, &mut result, start);
+    assert_eq!(code, OK, "`{member}` corrected");
+    assert_eq!(scene.counts(), (1, 1), "`{member}` corrected");
+    let mut now = sentinel::<u64>();
+    assert_eq!(now_us(handle_of(result.runtime), &mut now), OK);
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(result.runtime, &mut report), OK);
+    let whole = StopReport {
+        outcome_present: PRESENT,
+        held_present: ABSENT,
+        held: 0,
+        outcome: abi::outcome(Outcome::Stopped),
+    };
+    assert_eq!(
+        report, whole,
+        "`{member}` corrected: the release ran to its end"
+    );
+}
+
+/// A record whose dataplane batch is zero returns the number of `batch` ahead of the start's reservation, and the corrected record starts and stops under the same latch.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_zero_dataplane_batch_returns_its_number_ahead_of_the_reservation_and_the_corrected_record_starts()
+ {
+    returned_ahead_of_the_reservation("batch", DATAPLANE_BATCH, |config| {
+        config.dataplane.batch = 0;
+    });
+}
+
+/// A record whose payload descriptor count is zero returns the number of `descriptors` ahead of the start's reservation, and the corrected record starts and stops under the same latch.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_zero_descriptor_count_returns_its_number_ahead_of_the_reservation_and_the_corrected_record_starts()
+ {
+    returned_ahead_of_the_reservation("descriptors", DATAPLANE_DESCRIPTORS, |config| {
+        config.dataplane.descriptors = 0;
+    });
 }
 
 /// A stop spends its runtime once, and the handle's calls stay behind it. Ahead of the stop the runtime gives its handle's token, the same one at each call, and the clock read through that token stands between two reads of the handle's own clock; a stop with no report to write spends nothing. Behind the stop a second stop and a handle asked of the runtime are refused, each with nothing written, and the clock and the counters still answer through the token taken before: the clock again between two reads of the handle's own, which no fixed answer is.

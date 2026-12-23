@@ -1207,7 +1207,18 @@ pub(super) fn hosted_start(
     latch: &'static AtomicBool,
     prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
-    let reserve = move || Reservation::of(latch);
+    hosted_start_under(config, latch, move || Reservation::of(latch), prepare)
+}
+
+/// [`hosted_start`] under the reservation `reserve` gives, where a case
+/// reads the calls of a start's reserve: `reserve` takes `latch`, the
+/// scripted process's, as the start's own reserve does.
+pub(super) fn hosted_start_under(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    reserve: impl FnOnce() -> Option<Reservation<'static>>,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
     hosted::runtime::start_over(config, reserve, move |_| {
         let process = Process::under(latch);
         let between = prepare(&process.script);

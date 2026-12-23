@@ -158,6 +158,16 @@ pub(super) const ROWS: &[Row] = &[
         change: |config| config.dataplane.batch = usize::MAX,
     },
     Row {
+        bound: "a dataplane batch of no datagram",
+        field: "dataplane.batch",
+        change: |config| config.dataplane.batch = 0,
+    },
+    Row {
+        bound: "no payload descriptor",
+        field: "dataplane.descriptors",
+        change: |config| config.dataplane.descriptors = 0,
+    },
+    Row {
         bound: "no pool",
         field: "dataplane.pools",
         change: |config| config.dataplane.pools.clear(),
@@ -1229,13 +1239,13 @@ fn a_hugepage_directory_s_form_is_refused_at_load_and_its_encoding_by_the_initia
     );
 }
 
-/// The dataplane's batch is refused at load only where the burst cannot form its retained state, by the burst's own charge over the count of read-response buffers its payload descriptors reference, the peers and the batch. The largest batch that charge sizes passes the checks and the next is refused naming `dataplane.batch`. No width is judged: a batch of zero and batches at and above the port's call width pass the load, and stay the burst's and the native validator's to refuse.
+/// The dataplane's batch is refused at load at zero and where the burst cannot form its retained state, by the burst's own judgment of a batch over the count of read-response buffers its payload descriptors reference, the peers and the batch. A batch of zero is refused naming `dataplane.batch` and a batch of one passes. The largest batch the burst's charge sizes passes the checks and the next is refused naming `dataplane.batch`. No width is judged: batches at and above the port's call width pass the load.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_batch_is_refused_at_load_only_where_the_burst_cannot_size_its_retained_state() {
+fn a_batch_is_refused_at_load_at_zero_and_where_the_burst_cannot_size_its_retained_state() {
     let fixture = config().dataplane;
     let sources = |pool: &&PoolSpec| pool.kind == PoolKind::ReadResponse;
     let pool = fixture.pools.iter().find(sources);
@@ -1266,7 +1276,41 @@ fn a_batch_is_refused_at_load_only_where_the_burst_cannot_size_its_retained_stat
     let refused = loaded(past).expect_err("the first batch the burst cannot size");
     assert_eq!(refused, ConfigError::DataplaneBatch);
     assert_eq!(refused.field(), "dataplane.batch");
-    for batch in [0, 65_535, 65_536] {
+    let zero = loaded(0).expect_err("a batch of no datagram is refused at load");
+    assert_eq!(zero, ConfigError::DataplaneBatch);
+    assert_eq!(zero.field(), "dataplane.batch");
+    for batch in [1, 65_535, 65_536] {
         assert_eq!(loaded(batch), Ok(()), "a batch of {batch}");
     }
+}
+
+/// The payload pool's descriptor count is refused at load at zero alone, naming `dataplane.descriptors`: one descriptor passes, and so does the largest count, since the load judges no charge and the pool's refusal of a short budget stays its stage's. With the batch at zero as well the refusal names the descriptors, the first failing check, as the payload pool's stage stands ahead of the burst's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_descriptor_count_is_refused_at_load_at_zero_alone() {
+    let loaded = |descriptors: u32, batch: usize| {
+        let mut config = config();
+        (config.dataplane.descriptors, config.dataplane.batch) = (descriptors, batch);
+        config.validate().map(drop)
+    };
+    let batch = config().dataplane.batch;
+    assert!(batch > 0, "premise: the fixture's batch passes");
+    let zero = loaded(0, batch).expect_err("no payload descriptor is refused at load");
+    assert_eq!(zero.field(), "dataplane.descriptors");
+    for descriptors in [1, u32::MAX] {
+        assert_eq!(
+            loaded(descriptors, batch),
+            Ok(()),
+            "{descriptors} descriptors"
+        );
+    }
+    let both = loaded(0, 0).expect_err("both members at zero are refused at load");
+    assert_eq!(
+        both.field(),
+        "dataplane.descriptors",
+        "the first failing check decides"
+    );
 }
