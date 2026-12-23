@@ -240,7 +240,7 @@
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"step": "A1", "field": "Deviation"}, {"after": "`Replacing` at `Created` past the timeout:"},
               {"before": "The three rows that follow are read whatever the three holds read"}],
-   "equals": " the volume exists, and its attach, its naming as the spare or the flip has not completed, or its record reads retired under the receipt, a rejection or an abandon whose receipt write has not landed; read it as step 5's Deviation does and escalate to `{escalation_owner}` with the row and the reply. "},
+   "equals": " the volume exists, and its attach, its naming as the spare or the flip has not completed, or its record reads retired under the receipt, a rejection or an abandon whose receipt write has not landed; read it as step 5's Deviation does and escalate to `{escalation_owner}` with the row and the reply. An attach pending on a host that reads lost, or that the directory lists retired, needs no act: while the active loss is confirmed on a complete view the step retires the volume and opens the next attempt, and the row goes back to `Open`. "},
   {"case": "the_committed_hold_runbook_names_the_three_acts_a_created_receipt_takes_over_an_unconfirmed_loss",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"row": "Verification"}, {"after": "A volume lost alone:"}, {"before": "An exhausted generation:"}],
@@ -255,5 +255,5 @@
   {"case": "the_committed_hold_runbook_names_the_three_acts_a_created_receipt_takes_over_an_unconfirmed_loss",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"row": "Revision"}],
-   "equals": "32"}
+   "equals": "33"}
 ]}

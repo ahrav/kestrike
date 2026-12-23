@@ -711,10 +711,14 @@ impl Cell {
 
     /// Marks `host` draining in the directory the next survey reads.
     pub(super) fn drain(&mut self, host: Host) {
+        self.list(host, DirectoryState::Draining);
+    }
+
+    pub(super) fn list(&mut self, host: Host, state: DirectoryState) {
         let mut listing = self.fixture.listing.clone().unwrap();
         listing.version += 1;
         let at = listing.hosts.iter().position(|entry| entry.host == host);
-        listing.hosts[at.unwrap()].state = DirectoryState::Draining;
+        listing.hosts[at.unwrap()].state = state;
         self.fixture.listing = Some(listing);
     }
 

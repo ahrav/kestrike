@@ -163,9 +163,8 @@
 //!   (CORRELATED-HOLD); over an active volume that no longer reads lost it opens unheld. An abandon the loop owes
 //!   follows the entry it keeps in place of this tick's listing, under the same unheld receipt and behind the
 //!   same receipt read (ABANDON-OWED).
-//! - SPARE-HOST-LOST: `abandon` also follows a survey whose shard record names the created volume spare under an
-//!   attaching host the survey marks lost while the spare's surveyed record is in a pre-retirement state
-//!   (`spare_host_lost`).
+//! - SPARE-HOST-LOST: `spare_host_lost` requires a non-retired `held` record and a lost survey verdict for the host
+//!   named in its attach event.
 //! - ABANDON-OWED: the abandon retires the lost volume and then writes the receipt. From its write spend the loop
 //!   keeps an entry under the shard for the receipt's request, attempt and created volume, and the entry takes the
 //!   retirement's witness once a retirement step returns it. An entry stands on a survey when it fits the survey's
@@ -233,13 +232,14 @@ use crate::failover::report::status::AttachOutcome;
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
-    Budget, Reason, Tick, Verdict, backoff_us, records, retiring,
+    Budget, Reason, Tick, Verdict, backoff_us, lost, records, retiring,
 };
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    complete_loss, created, listed_layout, names_other_spare, next_generation, pending, unissuable,
+    attacher, complete_loss, created, listed_layout, names_other_spare, next_generation, pending,
+    retired, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fenced, sighted, sights};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, Witness};
@@ -535,7 +535,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             return self.reject((shard, target), volume, trigger, budget);
         }
-        if loss_read && spare_host_lost(tick.view, records, volume) {
+        if loss_read && spare_host_lost(tick.view, records) {
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
         let listed = listed_layout(&receipt, tick.view);
@@ -1795,14 +1795,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 }
 
-fn spare_host_lost(view: &ZoneView, held: &ShardRecords, volume: VolumeId) -> bool {
-    let Some((_, host)) = held.record.spare.filter(|&(spare, _)| spare == volume) else {
-        return false;
-    };
-    let short = created(held, volume).is_some_and(|record| record.state < VolumeState::Retired);
-    let lost = (view.hosts.iter())
-        .any(|found| found.entry.host == host && found.verdict == HostEvidence::Lost);
-    short && lost
+fn spare_host_lost(view: &ZoneView, held: &ShardRecords) -> bool {
+    !retired(held) && attacher(held).is_some_and(|host| lost(view, host))
 }
 
 /// The verdict that stops a replacement attached by `host`, or `None` when `view` reads `host` live and the directory
