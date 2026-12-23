@@ -1594,3 +1594,211 @@ fn a_hard_link_outside_the_state_directory_to_a_kept_file_passes_the_collision_c
     let shape = ("SHAPE", link.to_str().unwrap());
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
 }
+
+const COMPOSITION: &str = r#"{"retired_units":531,"invalidate_share":0.01,"replace_share":0.125,"attach_budget_bytes":536870912}"#;
+
+fn composed(member: &str) -> String {
+    let seeds = "\"seeds\":[6,5]";
+    changed(seeds, &format!("{seeds},\"composition\":{member}"))
+}
+
+fn member(from: &str, to: &str) -> String {
+    assert_eq!(COMPOSITION.matches(from).count(), 1, "{from}");
+    composed(&COMPOSITION.replacen(from, to, 1))
+}
+
+#[test]
+fn a_workload_file_plans_with_no_composition_and_with_one_plans_its_allowance_and_its_budget() {
+    use super::owner::{Composition, ENGINE_BUDGET};
+    let plain = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    let plan = plain.plan("made-run-1", 1 << 30, u64::MAX);
+    assert_eq!(plan.shape.composition, None);
+    assert_eq!(plan.shape.attach_budget(), ENGINE_BUDGET);
+    let read = Workload::parse(composed(COMPOSITION).as_bytes()).unwrap();
+    let composed = read.plan("made-run-1", 1 << 30, u64::MAX);
+    let composition = Composition {
+        retired_units: 531,
+        attach_budget: 1 << 29,
+    };
+    assert_eq!(composed.shape.composition, Some(composition));
+    assert_eq!(composed.shape.attach_budget(), 1 << 29);
+    let mut same = composed.clone();
+    same.shape.composition = None;
+    assert_eq!(same, plan);
+    assert_eq!(read.tape_rows(), plain.tape_rows());
+}
+
+#[test]
+fn a_composition_admits_its_edges_and_is_refused_one_past_them_by_its_member() {
+    let parse = |text: String| Workload::parse(text.as_bytes()).map(drop);
+    let units = |units: &str| {
+        member(
+            "\"retired_units\":531",
+            &format!("\"retired_units\":{units}"),
+        )
+    };
+    assert_eq!(
+        (parse(units("1")), parse(units("4294967295"))),
+        (Ok(()), Ok(()))
+    );
+    let range = "composition.retired_units: is not an integer from 1 to 4294967295";
+    for refused in ["0", "4294967296", "1.5", "\"531\""] {
+        assert_eq!(parse(units(refused)), Err(range.to_owned()), "{refused}");
+    }
+    let budget = |bytes: &str| {
+        let from = "\"attach_budget_bytes\":536870912";
+        member(from, &format!("\"attach_budget_bytes\":{bytes}"))
+    };
+    for admitted in ["268435456", "1073741824", "4294967296"] {
+        assert_eq!(parse(budget(admitted)), Ok(()), "{admitted}");
+    }
+    let power =
+        "composition.attach_budget_bytes: is not a power of two from 268435456 to 4294967296";
+    for refused in [
+        "134217728",
+        "8589934592",
+        "402653184",
+        "536870913",
+        "0",
+        "0.5",
+        "null",
+    ] {
+        assert_eq!(parse(budget(refused)), Err(power.to_owned()), "{refused}");
+    }
+    let shares = |invalidate: &str, replace: &str| {
+        let text = member(
+            "\"invalidate_share\":0.01",
+            &format!("\"invalidate_share\":{invalidate}"),
+        );
+        let replaced = format!("\"replace_share\":{replace}");
+        text.replacen("\"replace_share\":0.125", &replaced, 1)
+    };
+    for (invalidate, replace) in [
+        ("0", "0"),
+        ("0.5", "0.5"),
+        ("0.999999999", "0.000000001"),
+        ("0.25", "0.750"),
+    ] {
+        assert_eq!(
+            parse(shares(invalidate, replace)),
+            Ok(()),
+            "{invalidate} {replace}"
+        );
+    }
+    let sum = "composition.replace_share: sums with invalidate_share to more than 1";
+    for (invalidate, replace) in [
+        ("0.5", "0.51"),
+        ("0.999999999", "0.000000002"),
+        ("0.9", "0.9"),
+    ] {
+        assert_eq!(
+            parse(shares(invalidate, replace)),
+            Err(sum.to_owned()),
+            "{invalidate} {replace}"
+        );
+    }
+    let form = "is not a decimal from 0 to below 1 in 0 to 9 digits";
+    for (invalidate, replace, key) in [
+        ("1", "0", "invalidate_share"),
+        ("0", "1.0", "replace_share"),
+        ("0", "0.0000000001", "replace_share"),
+    ] {
+        let refused = format!("composition.{key}: {form}");
+        assert_eq!(
+            parse(shares(invalidate, replace)),
+            Err(refused),
+            "{invalidate} {replace}"
+        );
+    }
+    assert_eq!(
+        parse(composed("531")),
+        Err("composition: is not an object".to_owned())
+    );
+    assert_eq!(
+        parse(composed("null")),
+        Err("composition: is not an object".to_owned())
+    );
+    let extra = COMPOSITION.replacen('{', "{\"low_units\":1004,", 1);
+    assert_eq!(
+        parse(composed(&extra)),
+        Err("composition.low_units: the key is unknown".to_owned())
+    );
+    for key in [
+        "retired_units",
+        "invalidate_share",
+        "replace_share",
+        "attach_budget_bytes",
+    ] {
+        let members = COMPOSITION[1..COMPOSITION.len() - 1].split(',');
+        let kept: Vec<&str> = members.filter(|member| !member.contains(key)).collect();
+        assert_eq!(kept.len(), 3, "{key}");
+        let lacking = format!("{{{}}}", kept.join(","));
+        let missing = format!("composition.{key}: the key is missing");
+        assert_eq!(parse(composed(&lacking)), Err(missing), "{key}");
+    }
+    let twice = composed(COMPOSITION).replacen(
+        "\"seeds\"",
+        &format!("\"composition\":{COMPOSITION},\"seeds\""),
+        1,
+    );
+    assert!(parse(twice).is_err());
+}
+
+fn mutated(load: &[usize], open: &[(&str, u64, usize, u64)]) -> Tape {
+    let mut text =
+        format!("{{\"form\":1,\"kind\":\"made\",\"seed\":6,\"workload_sha256\":\"{ZEROS}\"}}\n");
+    text += &format!("{{\"section\":\"load\",\"rows\":{}}}\n", load.len());
+    for (key, class) in load.iter().enumerate() {
+        text += &format!("[null,\"fill\",{key},{class},1]\n");
+    }
+    text += &format!(
+        "{{\"section\":\"open\",\"rows\":{},\"rate\":3}}\n",
+        open.len()
+    );
+    for (at, (word, key, class, version)) in open.iter().enumerate() {
+        let offset = at as u64 * 1_000_000 / 3;
+        text += &format!("[{offset},\"{word}\",{key},{class},{version}]\n");
+    }
+    text += &format!("{{\"section\":\"saturation\",\"rows\":{}}}\n", load.len());
+    for (key, class) in load.iter().enumerate() {
+        text += &format!("[null,\"get\",{key},{class},1]\n");
+    }
+    Tape::parse(&text).unwrap()
+}
+
+#[test]
+fn a_composition_holds_the_population_by_its_mean_charge_and_admits_a_tape_that_charges_more_than_the_payload()
+ {
+    let full = |population: u64, composition: Option<(u64, u64)>| {
+        let text = super::phases_tests::made_full((64, population), 8, composition);
+        let workload = Workload::parse(text.as_bytes()).unwrap();
+        let plan = workload.plan("full", workload.volume_bytes(), u64::MAX);
+        workload.held(&plan.shape)
+    };
+    let member = Some((531, 1 << 29));
+    assert_eq!(full(978_469, member), Ok(()));
+    let over = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 978470 objects charge 16633990 units at the weighted mean of their classes, and a tenure's payload offers 16633975";
+    assert_eq!(full(978_470, member), Err(over.to_owned()));
+    assert_eq!(full(978_470, None), Ok(()));
+
+    let heavy = |text: String| {
+        let text = text.replacen("\"population_objects\":8", "\"population_objects\":100", 1);
+        text.replacen("\"weights\":[0,1]", "\"weights\":[1,1]", 1)
+    };
+    let plain = Workload::parse(heavy(WORKLOAD.to_owned()).as_bytes()).unwrap();
+    let composed = Workload::parse(heavy(composed(COMPOSITION)).as_bytes()).unwrap();
+    let load: Vec<usize> = (0..100).map(|key| usize::from(key < 63)).collect();
+    let open: Vec<(&str, u64, usize, u64)> = (0..9)
+        .map(|key| ("get", key, load[key as usize], 1))
+        .collect();
+    let tape = mutated(&load, &open);
+    let plan = plain.plan("made-run-1", 1 << 26, u64::MAX);
+    assert_eq!(composed.held(&plan.shape), Ok(()));
+    let refused = plain.sized(&plan, &tape).unwrap_err();
+    assert!(
+        refused.starts_with("the tape: its load rows charge 16517 units"),
+        "{refused}"
+    );
+    let plan = composed.plan("made-run-1", 1 << 26, u64::MAX);
+    assert_eq!(composed.sized(&plan, &tape), Ok(plan.clone()));
+}

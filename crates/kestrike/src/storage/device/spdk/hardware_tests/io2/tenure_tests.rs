@@ -173,6 +173,7 @@ pub(super) fn plan() -> Plan {
             concurrency: 2,
             record: None,
             cpus: None,
+            composition: None,
         },
         run: "made-run-1".to_owned(),
         population: 8,

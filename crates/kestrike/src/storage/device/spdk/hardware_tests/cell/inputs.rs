@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
 use super::ops::{Class, Request, STAGED_LIMIT, overstaged};
-use super::owner::{Overlap, Shape};
+use super::owner::{Composition, Overlap, Shape};
 use super::phases::Plan;
 use super::tape::Tape;
 use super::timed::Row;
@@ -703,6 +703,9 @@ const VOLUME_GIB_LIMIT: u64 = 1 << 20;
 const MEASURE_ROWS_MAX: u64 = 1 << 25;
 const TAPE_ROW_BYTES: u64 = 64;
 const TAPE_HEAD_BYTES: u64 = 4096;
+const RETIRED_UNITS_MAX: u64 = u32::MAX as u64;
+const ATTACH_BUDGET_MIN: u64 = 1 << 28;
+const ATTACH_BUDGET_MAX: u64 = 1 << 32;
 
 #[derive(Debug)]
 pub(crate) struct Workload {
@@ -721,6 +724,7 @@ pub(crate) struct Workload {
     saturation_s: u64,
     restart_span_s: u64,
     refill_cap_s: u64,
+    composition: Option<Composition>,
 }
 
 fn integers(
@@ -739,6 +743,10 @@ fn integers(
 }
 
 fn share(field: &Field<'_>) -> Result<bool, String> {
+    portion(field).map(|(numerator, _)| numerator > 0)
+}
+
+fn portion(field: &Field<'_>) -> Result<(u64, u64), String> {
     let digits = match field.value() {
         Value::Integer(0) => Some(""),
         Value::Decimal(token) => token.strip_prefix("0."),
@@ -748,9 +756,46 @@ fn share(field: &Field<'_>) -> Result<bool, String> {
         digits.len() <= SHARE_DIGITS_MAX && digits.bytes().all(|byte| byte.is_ascii_digit())
     };
     match digits.filter(plain) {
-        Some(digits) => Ok(digits.bytes().any(|digit| digit != b'0')),
+        Some(digits) => {
+            let numerator = digits
+                .bytes()
+                .fold(0, |sum, digit| sum * 10 + u64::from(digit - b'0'));
+            Ok((numerator, 10u64.pow(digits.len() as u32)))
+        }
         None => Err(field.refuse("is not a decimal from 0 to below 1 in 0 to 9 digits")),
     }
+}
+
+fn composed(field: &Field<'_>) -> Result<Composition, String> {
+    let [retired, invalidate, replace, budget] = field.members([
+        "retired_units",
+        "invalidate_share",
+        "replace_share",
+        "attach_budget_bytes",
+    ])?;
+    let retired_units = retired.integer(1, RETIRED_UNITS_MAX)?;
+    let (invalidated, replaced) = (portion(&invalidate)?, portion(&replace)?);
+    let scaled = |share: (u64, u64), other: (u64, u64)| u128::from(share.0) * u128::from(other.1);
+    let whole = u128::from(invalidated.1) * u128::from(replaced.1);
+    if scaled(invalidated, replaced) + scaled(replaced, invalidated) > whole {
+        return Err(replace.refuse("sums with invalidate_share to more than 1"));
+    }
+    let admitted = |bytes: &u64| {
+        (ATTACH_BUDGET_MIN..=ATTACH_BUDGET_MAX).contains(bytes) && bytes.is_power_of_two()
+    };
+    let attach_budget = match budget.value() {
+        Value::Integer(bytes) if admitted(bytes) => usize::try_from(*bytes).ok(),
+        _ => None,
+    };
+    let attach_budget = attach_budget.ok_or_else(|| {
+        budget.refuse(&format!(
+            "is not a power of two from {ATTACH_BUDGET_MIN} to {ATTACH_BUDGET_MAX}"
+        ))
+    })?;
+    Ok(Composition {
+        retired_units,
+        attach_budget,
+    })
 }
 
 fn room(shape: &Shape) -> Result<(u64, Vec<u64>), String> {
@@ -771,14 +816,12 @@ fn room(shape: &Shape) -> Result<(u64, Vec<u64>), String> {
 impl Workload {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let root = json::parse(bytes)?;
-        let [kind, inputs, sizes, rates, durations, seeds] = Field::root(&root).members([
-            "kind",
-            "inputs",
-            "sizes",
-            "rates",
-            "durations",
-            "seeds",
-        ])?;
+        let ([kind, inputs, sizes, rates, durations, seeds], [composition]) = Field::root(&root)
+            .members_with(
+                ["kind", "inputs", "sizes", "rates", "durations", "seeds"],
+                ["composition"],
+            )?;
+        let composition = composition.as_ref().map(composed).transpose()?;
         let named = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
         let kind_text = kind.text()?;
         if !(1..=KIND_MAX_BYTES).contains(&kind_text.len()) || !kind_text.bytes().all(named) {
@@ -881,6 +924,7 @@ impl Workload {
             saturation_s,
             restart_span_s,
             refill_cap_s,
+            composition,
         };
         read.bounded(&metadata)?;
         Ok(read)
@@ -966,6 +1010,21 @@ impl Workload {
     pub(crate) fn held(&self, shape: &Shape) -> Result<(), String> {
         let (offered, charges) = room(shape)?;
         let weighed = charges.iter().zip(&self.weights);
+        if self.composition.is_some() {
+            let weights: u128 = self.weights.iter().map(|&weight| u128::from(weight)).sum();
+            let charged: u128 = weighed
+                .map(|(&charge, &weight)| u128::from(charge) * u128::from(weight))
+                .sum();
+            let need = u128::from(self.population_objects) * charged;
+            return match need > u128::from(offered) * weights {
+                true => Err(format!(
+                    "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its {} objects charge {} units at the weighted mean of their classes, and a tenure's payload offers {offered}",
+                    self.population_objects,
+                    need.div_ceil(weights)
+                )),
+                false => Ok(()),
+            };
+        }
         let least = (weighed.filter(|&(_, &weight)| weight > 0))
             .map(|(&charge, _)| charge)
             .min()
@@ -993,6 +1052,7 @@ impl Workload {
                 concurrency: self.concurrency,
                 record: None,
                 cpus: None,
+                composition: self.composition,
             },
             run: run.to_owned(),
             population: self.population_objects,
@@ -1070,7 +1130,7 @@ impl Workload {
             .map(|(&keys, &charge)| u128::from(keys) * u128::from(charge))
             .sum();
         let need = load + missed;
-        if need > u128::from(offered) {
+        if self.composition.is_none() && need > u128::from(offered) {
             return Err(format!(
                 "the tape: its load rows charge {load} units and the new keys of its open rows {missed}, and a tenure's payload offers {offered}"
             ));

@@ -73,6 +73,7 @@ pub(crate) fn planned(large: usize) -> Plan {
             concurrency: 2,
             record: None,
             cpus: None,
+            composition: None,
         },
         run: "made-run-1".to_owned(),
         population: 8,
@@ -4553,4 +4554,39 @@ fn a_loop_s_processor_time_is_the_rise_between_its_two_readings_or_none() {
     );
     assert_eq!(spent([None, Some(7)], [Some(9), None]), [None, None]);
     assert_eq!(spent([Some(9), Some(8)], [Some(5), Some(7)]), [None, None]);
+}
+
+const FULL_SEED: u64 = 7;
+const FULL_RATE: u64 = 100;
+
+pub(crate) fn made_full(
+    (volume_gib, population): (u64, u64),
+    concurrency: u32,
+    composition: Option<(u64, u64)>,
+) -> String {
+    let composition = composition.map_or(String::new(), |(retired_units, budget)| {
+        format!(
+            concat!(
+                r#","composition":{{"retired_units":{},"invalidate_share":0.05,"#,
+                r#""replace_share":0.1,"attach_budget_bytes":{}}}"#
+            ),
+            retired_units, budget
+        )
+    });
+    format!(
+        concat!(
+            r#"{{"kind":"made-full","inputs":[],"sizes":{{"object_bytes":[8192,15743,241011,8076],"#,
+            r#""metadata_bytes":[48,48,48,0],"weights":[1,1,1,1],"large_object_bytes":241011,"#,
+            r#""volume_gib":{volume_gib},"population_objects":{population},"keys":"uniform"}},"#,
+            r#""rates":{{"concurrency":{concurrency},"requests_per_second":{rate},"miss_share":0.05,"raw_flush":false}},"#,
+            r#""durations":{{"steady_s":4,"saturation_s":1,"restart_span_s":2,"refill_cap_s":3600}},"#,
+            r#""seeds":[{seed}]{composition}}}"#
+        ),
+        volume_gib = volume_gib,
+        population = population,
+        concurrency = concurrency,
+        rate = FULL_RATE,
+        seed = FULL_SEED,
+        composition = composition,
+    )
 }

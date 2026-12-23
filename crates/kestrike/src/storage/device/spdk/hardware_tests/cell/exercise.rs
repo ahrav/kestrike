@@ -485,6 +485,7 @@ impl Exercise {
             concurrency: 1,
             record: None,
             cpus,
+            composition: None,
         };
         if self.base.bytes != workload.volume_bytes() {
             return Err(Reader::name("BYTES"));
