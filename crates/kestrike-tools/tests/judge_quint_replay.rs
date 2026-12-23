@@ -207,7 +207,7 @@ const SESSION_MODEL: (&str, &str) = (
 /// declares them.
 const SESSION_RUNNER: (&str, &str) = ("quint/check.py", "6f1c51c4fe3720e2637ba48f1b791bc8d6d6df70");
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
-const RECORDED_SHA256: &str = "9c0eacef123605bd74d64c8b515a4762750e8a13701f535da5a84bcb28006b3f";
+const RECORDED_SHA256: &str = "0b398d57b7dbbbd6e9dadce02154368fc8c6dba2ca20d0e9c89cd10bfab8961f";
 
 const START: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_START_";
 
@@ -604,7 +604,11 @@ fn invocation(
          crates/kestrike-tools/tests/quint_replay_report/watermark_run_recorded.json, the check \
          program's is the lines of \
          crates/kestrike-tools/src/quint_check/watermark_check_recorded.json, each with a line \
-         feed behind it, and the registry is the one of the commit that holds these rows. Then \
+         feed behind it, and the registry is the text of {registry} of the commit that holds \
+         these rows with its quint.install set to {QUINT_INSTALL} and, for each case of its \
+         tests that the fixture of these rows names no case of, the text `, \"CASE\"` of tests \
+         and the line of cases that starts `    \"CASE\": {{` taken out, every other byte \
+         unchanged. Then \
          the loss family's files, which the head's note states: {model} and each of the {count} \
          traces of {traces} written as the commit that holds these rows holds them, and at \
          {check} the base's text with the declarations of \
@@ -634,11 +638,16 @@ fn invocation(
          program and LIFTED that text with its one line `{CLEAN}` replaced by the line `pass`: \
          the program's assertion of a clean worktree is lifted for the overlay, and the check \
          of step 3 stands in its place. \
-         5. The head the program prints holds no over, and its normalization ends ahead of the \
-         two entries on incidental data: this step lays over behind commit, sets command to \
-         this text, lays entered behind it and appends those two entries to normalization.",
+         5. The head the program prints holds no over, no note and no entered, and its \
+         normalization ends ahead of the two entries on incidental data: this step lays over \
+         behind commit and note behind python, both written by hand, sets command to this text, \
+         lays entered behind it and appends those two entries to normalization. It then takes \
+         out of rows, under every word, and out of files each row and each entry named {moved}, \
+         and leaves the others in the order and the form the program printed; the head's rows \
+         keeps the program's own counts, 308 rows in all.",
         paths = paths.join(" "),
         pinned = pinned.join(", "),
+        moved = MOVED.join(", "),
     )
 }
 
@@ -4055,7 +4064,7 @@ fn a_head_that_names_another_registry_in_every_copy_is_refused() {
         ))
     );
     let elsewhere = "verification/quint/other.json";
-    assert_eq!(stated.matches(REGISTRY).count(), 3);
+    assert_eq!(stated.matches(REGISTRY).count(), 4);
     let mut moved = head.clone();
     nested(&mut moved, "registry").insert("path", word(elsewhere));
     nested(&mut moved, "over").insert("registry", word(elsewhere));

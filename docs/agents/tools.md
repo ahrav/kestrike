@@ -642,7 +642,12 @@ programs that recorded their rows, and neither program prints `over`. Each of th
 states its invocation over the overlay in `command`, as numbered steps: a checkout of the base that
 `commit` names; the paths of `over.paths` with the blob of each, which `over.blobs` names as the
 sweep recording does; the check of the tree the rows come from; the recorder's start; and the step
-that lays `over` into the head the recorder printed, which `over.step` names. The runner's recorder
+that lays `over` into the head the recorder printed, which `over.step` names. In the judge's
+header that step also lays `note` and `entered`, both written by hand, and takes out of `rows` and
+`files` what the names of `MOVED` in `tests/judge_quint_replay.rs` hold, while the head's `rows`
+keeps the recorder's own counts. The judge's `command` also states how the registry of that tree
+is made from the registry of the commit that holds the rows: with the recorded `quint.install`
+and without the cases the fixture does not name, every other byte unchanged. The runner's recorder
 starts on a commit of the overlay tree, where its own check of a clean checkout passes, and the last
 step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
 base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
