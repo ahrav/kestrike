@@ -193,24 +193,14 @@ fn five_phases_over_the_simulated_rig_at_a_read_ahead_of_2_and_6_read_commands_e
     let ahead = member(&member(DEFAULT, "read_commands", "6"), "read_ahead", "2");
     let ahead = member(&ahead, "table_depth", "12");
     let four = member(&ahead, "read_ops", "4");
-    for (bytes, text, record, concurrency, body, restart) in [
-        (
-            GOLDEN_WORKLOAD,
-            TAPE,
-            ahead.as_str(),
-            2,
-            1048576,
-            Opened::Cold,
-        ),
-        (
-            GOLDEN_WORKLOAD,
-            TAPE,
-            four.as_str(),
-            4,
-            1048576,
-            Opened::Cold,
-        ),
-        (WARM_WORKLOAD, WARM_TAPE, WIDE, 2, 200000, Opened::Warm),
+    let golden = match include_str!("binding.rs") != include_str!("binding_start.rs") {
+        true => (Opened::Warm, 0),
+        false => (Opened::Cold, 0),
+    };
+    for (bytes, text, record, concurrency, body, (restart, refusals)) in [
+        (GOLDEN_WORKLOAD, TAPE, ahead.as_str(), 2, 1048576, golden),
+        (GOLDEN_WORKLOAD, TAPE, four.as_str(), 4, 1048576, golden),
+        (WARM_WORKLOAD, WARM_TAPE, WIDE, 2, 200000, (Opened::Warm, 1)),
     ] {
         let (workload, tape) = (Workload::parse(bytes).unwrap(), Tape::parse(text).unwrap());
         let mut plan = workload.plan("made-run-1", 67108864, u64::MAX);
@@ -240,7 +230,7 @@ fn five_phases_over_the_simulated_rig_at_a_read_ahead_of_2_and_6_read_commands_e
         let named = |row: &serde_json::Value| (row[3].clone(), row[4].clone(), row[6].clone());
         let short: Vec<_> = rows.iter().filter(short).map(named).collect();
         let refused = [(json!("fill"), json!(9), json!("refused"))];
-        assert_eq!(short, refused[..usize::from(warm)], "{samples}");
+        assert_eq!(short, refused[..refusals], "{samples}");
     }
 }
 

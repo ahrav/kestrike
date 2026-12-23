@@ -291,6 +291,15 @@ pub(crate) fn staged_over_on<R>(
     )
 }
 
+pub(crate) fn staged_or_short_on<R>(
+    volume: (Shared, Media),
+    registry: Control,
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    staged_as(Role::Restart, registry, volume, (make, 0, TRUSTED), body)
+}
+
 /// [`staged`] over a fresh first acquisition of `store`'s shard on blank media, which formats the media and serves
 /// an empty index.
 pub(crate) fn staged_fresh<R>(store: Shared, body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {

@@ -55,7 +55,7 @@
 //! - HOLD-BEFORE-INSTALL: one hold rebuilds the allocator with exactly the restored extents held, on a pristine pool,
 //!   before any slot is installed; the extents of omitted entries, and every unit no restored entry names, are free.
 //! - RETAINED-OR-REFUSED: each admitted entry is retained, omitted as expired or live-only, or refused. An entry is
-//!   omitted only on evidence that it left the retained set or never joined it: a portable pair that every later
+//!   omitted on evidence that it left the retained set or never joined it: a portable pair that every later
 //!   load judges expired too ([`Recovery::retained`]; a pair that this load's reading or sample alone judges expired
 //!   restores as a member that reads expired, whose units stay held like any member's), the absent pair
 //!   [`PortableExpiry::ABSENT`] of a binding published live-only, whose deadline no load can honor, a
@@ -67,7 +67,7 @@
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
 //!   could assign: a checkpoint stays readable after a later fill reuses the units it names.
 //!   Every other admitted entry restores, or the attempt refuses before any table write:
-//!   a sequence entry, a record length or session the tenure does not admit, a malformed pair other than the absent
+//!   a record length or session the tenure rejects, a malformed pair other than the absent
 //!   one, a pair the clock withholds, or an entry the slot decode or the suffix withheld, whatever its expiry or
 //!   coverage, since the load keeps neither, refuses `Unrestorable`, an extent, tail or slot past the
 //!   storage's geometry, or a chunk or a place in its run that 32 bits cannot name, refuses `Bounds`, a restored set
@@ -118,6 +118,8 @@ use crate::net::ownership::Shard;
 
 use super::super::IO_UNIT;
 use super::super::allocation::AllocationId;
+use super::super::block_order::{block_bytes, block_order};
+use super::super::blocks::{Block, BlockArena};
 use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
 use super::super::capture::PoisonOnUnwind;
@@ -125,6 +127,8 @@ use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, WINDOWS};
 use super::super::device::{Disk, PoolKind};
 use super::super::extent::ExtentLocator;
 use super::super::gate::GateError;
+use super::super::geometry::{EXTENT_LIMIT, EXTENT_PAYLOAD};
+use super::super::held::Held;
 use super::super::layout::record_len;
 #[cfg(test)]
 use super::super::ledger::EngineBudget;
@@ -251,7 +255,7 @@ impl Planned {
             .index()
             .map_or(1, |index| groups_of(&index.geometry).1);
         let load = (
-            limits.n_max,
+            (limits.n_max, limits.n_max),
             (windows + 1)
                 .checked_mul(destinations)?
                 .checked_add(windows - 1)?,
@@ -428,6 +432,8 @@ pub(super) struct Converted {
     late: Vec<Placed>,
     extents: Vec<Vec<u64>>,
     omitted: u64,
+    /// `blocks` stores the byte total for this piece.
+    blocks: u64,
     units: usize,
     payload: usize,
     refusal: Option<MetadataOutcome>,
@@ -464,6 +470,12 @@ thread_local! {
     /// A planted defect for a negative control: a conversion this thread runs restores an entry whose pair is
     /// [`PortableExpiry::ABSENT`] as a member that never expires, though its units may hold a later fill's record.
     pub(crate) static RETAIN_ABSENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A planted defect for a negative control: a conversion this thread runs marks and counts the first extent
+    /// alone of a multi-extent entry, so the hold leaves the entry's other extents free.
+    pub(crate) static FIRST_EXTENT_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Fallback tests set `REFUSE_STAGE` to `true` on the calling thread so [`Volume::stage_warm`] uses
+    /// `(LoadRefusal::Unrestorable, Some(LoadCause::Limit))` for an otherwise accepted load.
+    pub(crate) static REFUSE_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A whole withdrawal runs just before a stage's pool-gate try-lock.
     pub(super) static WITHDRAW_BEFORE_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A withdrawal's compare-and-swap lands inside the commit's hold, after its admission read.
@@ -475,10 +487,10 @@ thread_local! {
 /// of the piece or a place in its run that 32 bits cannot name refuses the attempt `Bounds`; an entry whose portable
 /// pair is [`PortableExpiry::ABSENT`] at any reading, whose pair [`Recovery::retained`] judges `Expired`,
 /// whose `(key, version)` the coverage covers, or of version 0 whose key the coverage touches, as FILL admission
-/// judges version 0, is omitted, and its units stay free; an entry of other than one extent, a pair withheld for any
-/// other cause, a malformed pair other than the absent one included, a record length that names no payload within
-/// `max_units` units, or a record the writer's session does not admit refuses it `Unrestorable`; every other entry
-/// restores. A job stops at its first refusal and drops its remaining chunks on the helper. The restored entries leave as one run ascending by
+/// judges version 0, is omitted, and its units stay free; an entry with zero extents, a pair withheld for any
+/// other cause (including a malformed pair distinct from [`PortableExpiry::ABSENT`]), a one-extent entry with a record
+/// length outside the payload range of `max_units` units, or a record the writer's session rejects causes the attempt
+/// to fail with `Unrestorable`. A job stops at its first refusal and drops its remaining chunks on the helper. The restored entries leave as one run ascending by
 /// slot and the late entries by lane, which the installs merge; each carries its fingerprint, which the destination's
 /// collision check at the marks groups its pairs by.
 pub(super) fn convert(job: Convert) -> Converted {
@@ -492,6 +504,7 @@ pub(super) fn convert(job: Convert) -> Converted {
         late: Vec::new(),
         extents: vec![Vec::new(); split.lanes],
         omitted: 0,
+        blocks: 0,
         units: 0,
         payload: 0,
         refusal: None,
@@ -501,7 +514,7 @@ pub(super) fn convert(job: Convert) -> Converted {
     };
     for chunk in job.chunks {
         let index = out.chunks.len();
-        for (at, entry, extents) in chunk.placed() {
+        for ((at, first), entry, extents) in chunk.placed() {
             let named = entry.identity;
             let geometry = |bits: &u64| {
                 let locator = ExtentLocator::from_bits(*bits);
@@ -511,7 +524,7 @@ pub(super) fn convert(job: Convert) -> Converted {
             if !extents.iter().all(geometry)
                 || usize::from(entry.tail) >= IO_UNIT
                 || slot_of(entry) >= split.slots
-                || at.max(index) > u32::MAX as usize
+                || at.max(index).max(first) > u32::MAX as usize
             {
                 out.refuse(LoadRefusal::Bounds, None);
                 break;
@@ -538,11 +551,10 @@ pub(super) fn convert(job: Convert) -> Converted {
                 out.omitted += 1;
                 continue;
             }
-            let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
-            else {
+            let (Some(&last), Ok(expires_at_s)) = (extents.last(), deadline) else {
                 let cause = match deadline {
                     Err(Withheld::Malformed) => LoadCause::Saved,
-                    _ if extents.len() != 1 => LoadCause::Limit,
+                    _ if extents.is_empty() => LoadCause::Limit,
                     _ => LoadCause::Clock,
                 };
                 if let (LoadCause::Clock, Err(withheld)) = (cause, deadline) {
@@ -551,14 +563,11 @@ pub(super) fn convert(job: Convert) -> Converted {
                 out.refuse(LoadRefusal::Unrestorable, Some(cause));
                 break;
             };
-            let locator = ExtentLocator::from_bits(bits);
-            let (start, units) = (locator.start_unit(), locator.len_units());
-            let len = record_len(units, entry.tail);
-            let payload = (u64::from(units) <= job.max_units)
-                .then(|| job.record.payload_of(len))
-                .flatten();
+            let last = ExtentLocator::from_bits(last);
+            let len = record_len(last.len_units(), entry.tail);
+            let held = held_by(extents, len, &job.record, job.max_units);
             let admitted = reads(&named, &named, job.writer);
-            let (Some(payload), true) = (payload, admitted) else {
+            let (Some((units, payload)), true) = (held, admitted) else {
                 let cause = match admitted {
                     false => LoadCause::Saved,
                     true => LoadCause::Limit,
@@ -566,14 +575,37 @@ pub(super) fn convert(job: Convert) -> Converted {
                 out.refuse(LoadRefusal::Unrestorable, Some(cause));
                 break;
             };
-            let band = ((start / 64) as usize / split.band).min(split.lanes - 1);
-            out.extents[band].push(bits);
-            (out.units, out.payload) = (out.units + units as usize, out.payload + payload as usize);
+            #[cfg(test)]
+            let (extents, units, payload) = match FIRST_EXTENT_ALONE.with(std::cell::Cell::get) {
+                true if extents.len() > 1 => {
+                    let first = ExtentLocator::from_bits(extents[0]).len_units() as usize;
+                    (&extents[..1], first, EXTENT_PAYLOAD as usize)
+                }
+                _ => (extents, units, payload),
+            };
+            for &bits in extents {
+                let start = ExtentLocator::from_bits(bits).start_unit();
+                let band = ((start / 64) as usize / split.band).min(split.lanes - 1);
+                out.extents[band].push(bits);
+            }
+            (out.units, out.payload) = (out.units + units, out.payload + payload);
+            let locator = match entry.extents {
+                1 => last.ending_at(len),
+                count => {
+                    let block = block_bytes(block_order(u64::from(count)));
+                    out.blocks = out.blocks.saturating_add(block);
+                    Held::Sequence {
+                        block: Block(first as u32),
+                        count: u32::from(count),
+                    }
+                    .locator()
+                }
+            };
             let placed = Placed {
                 // A record tag names its slot in 32 bits.
                 slot: slot_of(entry) as u32,
                 expires_at_s,
-                locator: locator.ending_at(len),
+                locator,
                 // The bounds rule above admitted a chunk and a place that 32 bits name.
                 chunk: index as u32,
                 at: at as u32,
@@ -620,6 +652,26 @@ fn absent((deadline_ns, lifetime_ms): (u64, u32)) -> bool {
         deadline_ns,
         lifetime_ms,
     } == PortableExpiry::ABSENT
+}
+
+/// `held_by` returns `(total_units, payload_bytes)` for `extents` given a final record of `last_len` bytes. It
+/// returns `None` for more than [`EXTENT_LIMIT`] extents, an extent of more than `max_units` units, an extent before
+/// the last that spans fewer bytes than [`EXTENT_PAYLOAD`], or a `last_len` that names no payload under `record`.
+fn held_by(
+    extents: &[u64],
+    last_len: u64,
+    record: &ValidRecordConfig,
+    max_units: u64,
+) -> Option<(usize, usize)> {
+    let (_, full) = extents.split_last()?;
+    let units = |bits: &u64| u64::from(ExtentLocator::from_bits(*bits).len_units());
+    let fits = extents.len() as u64 <= EXTENT_LIMIT
+        && extents.iter().all(|bits| units(bits) <= max_units)
+        && (full.iter()).all(|bits| units(bits) * IO_UNIT as u64 >= EXTENT_PAYLOAD);
+    let payload = fits.then(|| record.payload_of(last_len)).flatten()?;
+    let total: u64 = extents.iter().map(units).sum();
+    let carried = full.len() * EXTENT_PAYLOAD as usize;
+    Some((total as usize, carried + payload as usize))
 }
 
 /// A destination's publication pairs, each restored entry's `(fingerprint, allocation)`, in publication order.
@@ -803,20 +855,23 @@ pub(super) fn warm_bytes(
 ) -> Option<usize> {
     let groups = groups_of(index).1;
     let chunks: usize = load.shards.iter().map(Vec::len).sum();
-    let entries: usize = load.shards.iter().flatten().map(Chunk::len).sum();
+    let held = load.shards.iter().flatten();
+    let entries: usize = held.clone().map(Chunk::len).sum();
+    let rows: usize = held.map(Chunk::rows).sum();
     let shared = (index.inventory().geometry_bytes).checked_add(coverage.heap_bytes())?;
     warm_estimate(
-        (entries, chunks, load.shards.len()),
+        ((entries, rows), chunks, load.shards.len()),
         payload_units,
         (lanes, groups, shared),
     )
 }
 
 /// [`warm_bytes`] of a load of `entries` entries in `chunks` chunks over `destinations` destinations. Per entry: its
-/// place, once for the ascending run's room and once for the late entries' reservation; its packed extent, three
-/// times for a band vector and the copy it grows from; its publication pair; the four words the collision
+/// place, once for the ascending run's room and once for the late entries' reservation; its publication pair; the four
+/// words the collision
 /// check's probe table reaches; and its share of the free words a tick's lanes list as emptied, each word emptied by
-/// 64 installs and listed in a vector that holds a copy while it doubles. The held bitmap. Per destination: the two
+/// 64 installs and listed in a vector that holds a copy while it doubles. Per extent row: its
+/// packed extent, three times for a band vector and the copy it grows from. The held bitmap. Per destination: the two
 /// copies of its group starts and its shards' first groups, its pairs as the collision check's worker returns them
 /// and as the attempt keeps them, a publication cursor and a tick's slice, and a publication result. Per conversion
 /// piece, at most `2 * lanes` past one per destination ([`pieces`]): its band vectors, its `Converted` record, and per
@@ -827,11 +882,12 @@ pub(super) fn warm_bytes(
 /// including `shared_bytes`, the heap bytes of the coverage copy's tables and the routing copy's geometry
 /// tables. Scoped workers' spawn state is allocated beside this estimate.
 fn warm_estimate(
-    (entries, chunks, destinations): (usize, usize, usize),
+    ((entries, rows), chunks, destinations): ((usize, usize), usize, usize),
     payload_units: u64,
     (lanes, groups, shared_bytes): (usize, usize, usize),
 ) -> Option<usize> {
-    let per_entry = 2 * size_of::<Placed>() + size_of::<Pair>() + size_of::<[u64; 7]>();
+    let per_entry = 2 * size_of::<Placed>() + size_of::<Pair>() + size_of::<[u64; 4]>();
+    let per_row = size_of::<[u64; 3]>();
     // A lane's emptied list holds at least four words, and the pool's last free word holds fewer than 64 slots.
     let emptied = (entries / 64)
         .checked_add(4 * lanes + 1)?
@@ -868,6 +924,7 @@ fn warm_estimate(
         .checked_add(chunks.checked_mul(2 * size_of::<Chunk>())?)?;
     entries
         .checked_mul(per_entry)?
+        .checked_add(rows.checked_mul(per_row)?)?
         .checked_add(
             usize::try_from(payload_units.div_ceil(64))
                 .ok()?
@@ -1179,6 +1236,35 @@ pub(super) struct Warm {
 }
 
 impl Warm {
+    /// `write_blocks` allocates one `arena` block for each restored multi-extent entry, pushes the entry's extents
+    /// onto the block and encodes `block` and `count` in `placed.locator`. It returns `false` when `arena` refuses
+    /// an allocation.
+    fn write_blocks(&mut self, mut arena: BlockArena<'_>) -> bool {
+        for piece in (self.converted.iter_mut()).filter(|piece| piece.blocks > 0) {
+            let chunks = &piece.chunks;
+            for placed in piece.placed.iter_mut().chain(&mut piece.late) {
+                let Some(Held::Sequence { block, count }) = Held::decode(placed.locator) else {
+                    continue;
+                };
+                let extents =
+                    chunks[placed.chunk as usize].extents(block.0 as usize, count as usize);
+                let owner = AllocationId::of_record_tag(placed.entry(chunks).identity.allocation);
+                let mut steps = WorkBudget::new(BlockArena::ALLOCATE_STEPS);
+                let Ok(block) = arena.allocate(owner, count, &mut steps) else {
+                    return false;
+                };
+                let mut prefix = (arena.open(block, owner, count))
+                    .expect("a block opens for the owner and count of its allocation");
+                for &bits in extents {
+                    (prefix.push(ExtentLocator::from_bits(bits)))
+                        .expect("a block holds the extents of its allocation's count");
+                }
+                placed.locator = Held::Sequence { block, count }.locator();
+            }
+        }
+        true
+    }
+
     /// The restored bindings, which replay accounts for.
     pub(super) fn rows(&self) -> u64 {
         self.installed
@@ -1277,6 +1363,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Ok(()) => None,
         };
+        #[cfg(test)]
+        let refused = refused.or(REFUSE_STAGE
+            .with(std::cell::Cell::get)
+            .then_some((LoadRefusal::Unrestorable, Some(LoadCause::Limit))));
         let slots = self.descriptor.slot_count;
         let lanes = (self.storage.recovery.helpers as usize).max(1);
         let payload_units = self.descriptor.geometry.payload_units();
@@ -1722,6 +1812,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if visible.zip(routed).any(|(visible, count)| count > visible) {
             return self.refuse(LoadRefusal::Limits, None, None);
         }
+        let blocks =
+            (warm.converted.iter()).fold(0u64, |sum, piece| sum.saturating_add(piece.blocks));
+        let arena = (self.storage.live_pool()).map_or(0, |pool| pool.image.tables.arena_bytes());
+        if blocks > arena {
+            return self.refuse(LoadRefusal::Limits, Some(LoadCause::Limit), None);
+        }
         let (destinations, lanes, band) = (warm.destinations, warm.split.lanes, warm.split.band);
         let mut held = vec![0; warm.split.payload_units.div_ceil(64) as usize];
         let (converted, checked) = (&warm.converted, (&warm.routing, &warm.groups));
@@ -1805,6 +1901,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let skipped = false;
         let mut tables = access.tables();
         let restored = tables.pristine()
+            && warm.write_blocks(tables.blocks())
             && (skipped
                 || tables.restore_runs(
                     runs(&warm.held, warm.split.payload_units),

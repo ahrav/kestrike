@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use super::capture::{ADMIT_ARENA, Pass, STALE_EPOCH, Unit};
+use super::capture::{Pass, STALE_EPOCH, Unit};
 use super::tests::{Filling, fill_bytes_until, fill_step, log_open, periods, records};
 use super::view_tests::{Events, Listing};
 use super::{CaptureRefusal, Duties, Open, Uncaptured};
@@ -15,8 +15,8 @@ use crate::host::lane::tests::{Locked, bounds, landed, locked_client};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::loop_tests::{
-    Rounds, Stage, TRUSTED, TestOwner, staged_fresh, staged_fresh_on, staged_over, staged_over_on,
-    staged_reading_on,
+    Rounds, Stage, TRUSTED, TestOwner, staged_fresh, staged_fresh_on, staged_or_short_on,
+    staged_over, staged_over_on, staged_reading_on,
 };
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::serve::tests::{content, restart_short_of_live};
@@ -44,8 +44,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::layout;
 use crate::storage::warm_sim::object_key;
 use crate::storage::warm_sim::{
-    REFUSE_ABSENT, REPLAY_PLANT, RETAIN_ABSENT, ReplayPlant, sequence_storage, storage,
-    wide_storage,
+    FIRST_EXTENT_ALONE, REFUSE_ABSENT, REPLAY_PLANT, RETAIN_ABSENT, ReplayPlant, sequence_storage,
+    storage, wide_storage,
 };
 use crate::storage::warm_sim::{
     SuffixRecord, block_records_at, checkpoint_entries, expiry_of, range_records,
@@ -55,10 +55,10 @@ use crate::storage::warm_sim::{
     tenure_replacing,
 };
 use crate::storage::{
-    AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD,
-    EngineBudget, ExtentLocator, FillPublishError, FillReserveError, IO_UNIT, LayoutError,
-    LoadRefusal, LookupError, MetadataOutcome, Readiness, ServiceReport, SlotIndex, SlotState,
-    Storage,
+    AllocationId, CacheVersion, CaptureConfig, CaptureError, CapturePolicy, Decision,
+    EXTENT_PAYLOAD, EngineBudget, ExtentLocator, FillPublishError, FillReserveError, IO_UNIT,
+    LayoutError, LoadRefusal, LookupError, MetadataOutcome, Readiness, ServiceReport, SlotIndex,
+    SlotState, Storage,
 };
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -1390,24 +1390,6 @@ fn past_one_extent() -> Vec<u8> {
     .concat()
 }
 
-/// Duties built with a capture policy refuse a storage that carries a sequence arena, before the tenure serves:
-/// `capturing` returns the duties with no policy and the cause `SequenceArena`, and the tenure's owner was never
-/// served.
-#[test]
-fn capturing_duties_refuse_a_storage_with_a_sequence_arena() {
-    staged_fresh_on(fresh_store(), sequence_storage, |stage| {
-        let Err(refused) = capturing_over(&stage, policy()) else {
-            panic!("the duties admitted a storage with a sequence arena");
-        };
-        assert_eq!(refused.cause, CaptureRefusal::SequenceArena);
-        assert!(
-            refused.duties.capture.is_none(),
-            "the duties keep no policy"
-        );
-        assert!(stage.owner.is_some(), "no serve took the owner");
-    });
-}
-
 /// On a storage with no sequence arena, a FILL whose body passes `EXTENT_PAYLOAD` bytes refuses
 /// `Layout(MultipleExtents)` even under a body cap past it, and the capturing tenure publishes its other FILLs and
 /// restarts warm: the restart serves object 9.
@@ -1450,14 +1432,10 @@ fn a_fill_past_one_extent_refuses_and_the_capturing_tenure_restarts_warm() {
     );
 }
 
-/// Control (planted: `capturing` admits the sequence arena): a FILL whose body passes `EXTENT_PAYLOAD` bytes is
-/// admitted as two extents (`FillAttempt::reserve_storage` through `reserve_sequence`, as a wire PUT's
-/// `promise_storage`), publishes as a sequence member, and the capture walk copies both extents into the cut
-/// (`capture_entry_into`). The tenure's restart refuses the warm load `Unrestorable`, since the warm installer
-/// restores entries of one extent only (`warm::convert`), and holds short of `Live`. A FILL of one extent on the
-/// same storage restarts and serves, so the refusal is the two extents'.
+/// `sequence_storage()` admits a FILL with `EXTENT_PAYLOAD + 1` body bytes as two extents. The restart serves the
+/// object's exact bytes when the FILL lands in the cut and when its INSERT lands in the suffix.
 #[test]
-fn a_planted_arena_publishes_a_cut_of_two_extents_its_own_restart_refuses() {
+fn a_member_of_two_extents_restarts_warm_from_the_cut_and_from_the_suffix() {
     let large = past_one_extent();
     let Decision::Admit(admitted) =
         sequence_storage().decide_admission(Some(4), Some(large.len() - 4))
@@ -1465,28 +1443,252 @@ fn a_planted_arena_publishes_a_cut_of_two_extents_its_own_restart_refuses() {
         panic!("the storage admits a body one byte past one extent's payload");
     };
     assert_eq!(admitted.extents(), 2);
-    ADMIT_ARENA.with(|admit| admit.set(true));
-    for payload in [content(9, 9), large] {
-        let two = payload.len() - 4 > EXTENT_PAYLOAD as usize;
+    for (payload, lands) in [
+        (content(9, 9), Lands::ColdCut),
+        (large.clone(), Lands::ColdCut),
+        (large, Lands::Suffix),
+    ] {
         let filled = staged_fresh_on(fresh_store(), sequence_storage, |mut stage| {
-            fill_then_publish(&mut stage, (9, &payload, false), policy(), Lands::ColdCut)
+            fill_then_publish(&mut stage, (9, &payload, false), policy(), lands)
         });
-        assert_eq!(filled.fill, Some(Ok(())), "two extents {two}");
-        if !two {
-            let served =
-                served_after_restart_on(filled.volume, filled.registry, sequence_storage, &[9]);
-            assert_eq!(served, [(9, Fetched::Complete, payload)]);
-            continue;
-        }
-        let (store, media) = &filled.volume;
-        let (exit, outcome) =
-            restart_short_of_live((store, &filled.registry, media), sequence_storage);
-        assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
-        assert_eq!(outcome, Some(UNRESTORABLE));
+        assert_eq!(filled.fill, Some(Ok(())), "{} bytes", payload.len());
+        let served =
+            served_after_restart_on(filled.volume, filled.registry, sequence_storage, &[9]);
+        assert_eq!(served, [(9, Fetched::Complete, payload)]);
     }
-    ADMIT_ARENA.with(|admit| admit.set(false));
 }
 
+fn two_extents_of(n: u8) -> Vec<u8> {
+    [
+        &object_key(n)[..4],
+        &vec![n; EXTENT_PAYLOAD as usize + 1][..],
+    ]
+    .concat()
+}
+
+fn two_extents_in_the_cut() -> Filled {
+    let filled = staged_fresh_on(fresh_store(), sequence_storage, |mut stage| {
+        let fill = (9, &past_one_extent()[..], false);
+        fill_then_publish(&mut stage, fill, policy(), Lands::ColdCut)
+    });
+    assert_eq!(filled.fill, Some(Ok(())));
+    filled
+}
+
+fn tables_after_restart(
+    volume: (Shared, Media),
+    registry: Control,
+    make: fn() -> Storage<TestPlatform>,
+) -> (bool, Vec<(u64, u64)>, usize) {
+    staged_over_on(volume, registry, make, |mut stage| {
+        let storage = stage.storage;
+        let mut read = None;
+        let served = stage.serve(
+            |rounds, _, stop| {
+                if read.is_none() && rounds.client.borrow().state() == SessionState::Active {
+                    let holders = Holders::of(storage);
+                    read = Some((holders.conserved(), holders.held(), residents(storage)));
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |_: &mut TestOwner<'_>, _| {},
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        read.expect("the session became active")
+    })
+}
+
+#[test]
+fn a_restarted_member_of_two_extents_serves_behind_a_later_fill_and_the_next_cut() {
+    for lands in [Lands::Cut, Lands::SuffixOverLoaded] {
+        let first = two_extents_in_the_cut();
+        let make = sequence_storage;
+        let second = staged_over_on(first.volume, first.registry, make, |mut stage| {
+            let (fill, policy) = ((10, &content(10, 10)[..], false), policy_every(20_000_000));
+            fill_then_publish(&mut stage, fill, policy, lands)
+        });
+        assert_eq!(second.fill, Some(Ok(())));
+        match lands {
+            Lands::Cut => assert!(second.published_after >= 2, "the second tenure's cut"),
+            _ => assert_eq!(second.published, 0, "the record names the first checkpoint"),
+        }
+        let served = served_after_restart_on(second.volume, second.registry, make, &[9, 10]);
+        let expected = [
+            (9, Fetched::Complete, past_one_extent()),
+            (10, Fetched::Complete, content(10, 10)),
+        ];
+        assert_eq!(served, expected);
+    }
+}
+
+#[test]
+fn a_restarted_member_of_two_extents_holds_both_extents() {
+    for planted in [false, true] {
+        let first = two_extents_in_the_cut();
+        FIRST_EXTENT_ALONE.with(|plant| plant.set(planted));
+        let tables = tables_after_restart(first.volume, first.registry, sequence_storage);
+        FIRST_EXTENT_ALONE.with(|plant| plant.set(false));
+        assert_eq!(
+            tables,
+            (!planted, vec![(0, 63), (63, 1)], 1),
+            "planted {planted}"
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Removes {
+    Invalidate,
+    Evict,
+}
+
+type Extents = Vec<(u64, u64)>;
+
+fn refilled_after_a_restart(
+    first: Filled,
+    removes: Removes,
+) -> ((Extents, Extents), (Shared, Media), Control) {
+    staged_over_on(
+        first.volume,
+        first.registry,
+        sequence_storage,
+        |mut stage| {
+            let mut duties = capture_duties_under(&stage, policy_every(20_000_000));
+            let storage = stage.storage;
+            let payload = two_extents_of(10);
+            let mut filling: Filling<'_> = None;
+            let (mut restored, mut removed, mut freed, mut fill) = (None, false, false, None);
+            let ended = Cell::new(false);
+            let (served, _) = stage.serve_until(
+                |_, _, stop| {
+                    if ended.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    if duties.open != Open::Opened {
+                        return exit;
+                    }
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let held = Holders::of(storage).held();
+                    restored.get_or_insert_with(|| held.clone());
+                    if !removed {
+                        removed = match removes {
+                            Removes::Invalidate => {
+                                owner.invalidate(&object_key(9), 4, &mut budget).is_ok()
+                            }
+                            Removes::Evict => (storage.evict_step(&mut budget, |_, _| true))
+                                .is_ok_and(|report| report.commit.is_some()),
+                        };
+                    } else if !freed {
+                        freed = held.is_empty();
+                        (storage.with_suffix(|log| log.flush_due(u64::MAX)))
+                            .expect("a live suffix");
+                        let _ = storage.certify(&mut WorkBudget::new(1 << 12));
+                        let _ = storage.service(&mut WorkBudget::new(1 << 12));
+                    } else if fill.is_none() {
+                        fill = fill_bytes_until(
+                            owner,
+                            storage,
+                            &mut filling,
+                            (10, &payload),
+                            u64::MAX,
+                        );
+                    }
+                    let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
+                    ended.set(fill.is_some() && idle);
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            assert_eq!(fill, Some(Ok(())), "{removes:?}");
+            let held = (
+                restored.expect("the open reached Opened"),
+                Holders::of(storage).held(),
+            );
+            (
+                held,
+                (stage.store.clone(), stage.media.clone()),
+                stage.registry.clone(),
+            )
+        },
+    )
+}
+
+#[test]
+fn a_fill_over_a_removed_member_of_two_extents_serves_after_a_restart_and_the_member_misses() {
+    for removes in [Removes::Invalidate, Removes::Evict] {
+        let ((nine, ten), volume, registry) =
+            refilled_after_a_restart(two_extents_in_the_cut(), removes);
+        assert_eq!((nine.len(), &ten), (2, &nine), "{removes:?}");
+        let served = served_after_restart_on(volume, registry, sequence_storage, &[9, 10]);
+        let expected = [
+            (9, Fetched::Missing, Vec::new()),
+            (10, Fetched::Complete, two_extents_of(10)),
+        ];
+        assert_eq!(served, expected, "{removes:?}");
+    }
+}
+
+fn filled_then_removed(stage: &mut Stage<'_>) {
+    let mut duties = capture_duties_under(stage, policy_every(20_000_000));
+    let storage = stage.storage;
+    let payload = content(10, 10);
+    let mut filling: Filling<'_> = None;
+    let (mut fill, mut held, mut removed) = (None, None, None);
+    let ended = Cell::new(false);
+    let (served, _) = stage.serve_until(
+        |_, _, stop| {
+            if ended.get() {
+                stop.store(true, Ordering::Release);
+            }
+        },
+        |owner, now| {
+            let exit = duties.turn(owner, now);
+            if duties.open == Open::Opened && fill.is_none() {
+                fill = fill_bytes_until(owner, storage, &mut filling, (10, &payload), u64::MAX);
+            } else if fill.is_some() && removed.is_none() {
+                held = Some(Holders::of(storage).held());
+                let mut budget = WorkBudget::new(1 << 20);
+                removed = Some(owner.invalidate(&object_key(10), 4, &mut budget).is_ok());
+            }
+            let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
+            ended.set(removed.is_some() && idle);
+            exit
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    assert_eq!((fill, removed), (Some(Ok(())), Some(true)));
+    assert_eq!(
+        held,
+        Some(vec![(0, 1)]),
+        "object 10 over object 9's first unit"
+    );
+    assert_eq!(published(&duties), 0, "a stop ahead of the first cut");
+}
+
+#[test]
+fn a_storage_with_no_arena_refuses_a_cut_of_two_extents_so_no_fill_takes_its_units() {
+    let first = two_extents_in_the_cut();
+    let volume = (first.volume.0.clone(), first.volume.1.clone());
+    let registry = first.registry.clone();
+    let short = staged_or_short_on(volume, registry, wide_storage, |staged| match staged {
+        Ok(mut stage) => {
+            filled_then_removed(&mut stage);
+            None
+        }
+        Err(short) => Some(short),
+    });
+    let served = served_after_restart_on(first.volume, first.registry, sequence_storage, &[9]);
+    let whole = served == [(9, Fetched::Complete, past_one_extent())];
+    let ended: Vec<_> = served.iter().map(|(n, outcome, _)| (n, outcome)).collect();
+    assert!(whole, "the start with no arena: {short:?}; then {ended:?}");
+    let (exit, outcome) = short.expect("the start with no arena ends short of Live");
+    assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+    let limits = MetadataOutcome::Unloadable(LoadRefusal::Limits);
+    assert_eq!(outcome, Some(limits));
+}
 /// STORE-OFF-POLL: over a threaded lane and threaded recovery helpers, the pass's encode runs on a recovery helper
 /// and every store request, the Publish's included, on the lane thread.
 #[test]

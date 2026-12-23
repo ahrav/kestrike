@@ -153,21 +153,11 @@ pub(super) enum Unit {
 thread_local! {
     /// The Publish carries the owner thread's epoch minus one, standing for an epoch read before a load commit.
     pub(super) static STALE_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// [`Duties::capturing`] admits a storage with a sequence arena.
-    pub(super) static ADMIT_ARENA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Why [`Duties::capturing`] refuses a capture policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureRefusal {
-    /// The lane's storage carries a sequence arena, so a fill may place an object of two or more extents. The
-    /// single-extent warm loader rejects a checkpoint containing a multi-extent entry or a suffix recording its INSERT.
-    /// Omitting a multi-extent entry's INSERT from the suffix can cause recovery to restore the key's superseded
-    /// version from an earlier checkpoint. A load that omits a live multi-extent entry because this installer restores
-    /// one extent makes recovery depend on installer capabilities, so a later installer that restores multi-extent
-    /// entries, run over an older checkpoint, could restore an entry whose units a later fill reused.
-    /// [`Duties::capturing`] returns `SequenceArena` at the start of the tenure, before the tenure serves.
-    SequenceArena,
     /// The capture budget falls below [`Cut::turn_reserve`] for an empty copy. That reserve covers the first chunk
     /// and chunk list needed to copy one member. Below it, every walk that visits a member abandons its pass.
     Budget,
@@ -206,10 +196,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ///
     /// # Errors
     ///
-    /// [`CaptureRefusal::SequenceArena`] when the lane's storage carries a sequence arena, checked at the first
-    /// call: the duties come back with no policy, and the caller ends the tenure before it serves. So a tenure that
-    /// publishes checkpoints caches no object past one extent's payload: its FILLs of such an object refuse
-    /// `Layout(MultipleExtents)`. `capturing` returns [`CaptureRefusal::Budget`] if the initial reservation for
+    /// `capturing` returns [`CaptureRefusal::Budget`] if the initial reservation for
     /// the walk's copy exceeds `budget`.
     pub fn capturing(
         mut self,
@@ -238,16 +225,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) -> Result<(), CaptureRefusal> {
         #[cfg(test)]
         super::tests::building(super::tests::Builder::Capturing);
-        #[cfg(test)]
-        let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
-        #[cfg(not(test))]
-        let admit_arena = false;
         let mut scratch = budget;
         let refusal = match self.capture {
             Some(_) => None,
-            None if self.lane.storage().has_sequence_arena() && !admit_arena => {
-                Some(CaptureRefusal::SequenceArena)
-            }
             None if scratch.charge(Cut::new().turn_reserve()).is_err() => {
                 Some(CaptureRefusal::Budget)
             }

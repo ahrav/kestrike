@@ -1199,13 +1199,33 @@ impl Chunk {
             })
     }
 
-    /// Each entry the chunk holds with its place in the run and its extents, in order.
-    pub fn placed(&self) -> impl Iterator<Item = (usize, &Loaded, &[u64])> {
-        let kept = self
-            .run()
-            .enumerate()
-            .filter(|(at, _)| !bit(&self.dropped, *at));
-        kept.map(|(at, (entry, extents))| (at, entry, extents))
+    /// `placed` yields `((at, first), entry, extents)` for each retained entry in run order: `at` is the entry's place
+    /// in the run and `first` is its run-relative extent offset.
+    pub fn placed(&self) -> impl Iterator<Item = ((usize, usize), &Loaded, &[u64])> {
+        let mut first = 0;
+        let run = self.run().enumerate().map(move |(at, (entry, extents))| {
+            let place = (at, first);
+            first += extents.len();
+            (place, entry, extents)
+        });
+        run.filter(|((at, _), ..)| !bit(&self.dropped, *at))
+    }
+
+    /// `rows` counts the extent rows of the retained entries.
+    pub fn rows(&self) -> usize {
+        match self.dropped.is_empty() {
+            true => self.extents.len(),
+            false => self.placed().map(|(_, _, extents)| extents.len()).sum(),
+        }
+    }
+
+    /// `extents` returns `count` extents from run-relative offset `first`, in sequence order.
+    ///
+    /// # Panics
+    ///
+    /// `extents` panics if `first + count` exceeds the run's extent count.
+    pub fn extents(&self, first: usize, count: usize) -> &[u64] {
+        &self.held.extents[self.extents.clone()][first..first + count]
     }
 
     /// The entry at place `at` of the run, a place [`placed`](Self::placed) gave.

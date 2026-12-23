@@ -1275,6 +1275,14 @@ impl Holders {
         self.extents.len()
     }
 
+    pub(crate) fn held(&self) -> Vec<(u64, u64)> {
+        let mut held: Vec<(u64, u64)> = (self.extents.iter())
+            .map(|extent| (extent.start, extent.len))
+            .collect();
+        held.sort_unstable();
+        held
+    }
+
     pub(crate) fn of_run(&self, (start, len): (u64, u32)) -> Vec<u32> {
         let end = start + u64::from(len);
         (self.extents.iter())

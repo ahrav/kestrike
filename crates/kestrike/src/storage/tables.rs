@@ -925,6 +925,10 @@ impl TableImage {
         self.block_words.len() != 0
     }
 
+    pub(crate) fn arena_bytes(&self) -> u64 {
+        (self.block_words.len() * size_of::<u64>()) as u64
+    }
+
     pub(crate) fn inventory(&self) -> TableInventory {
         fn entry<T>(field: Field<T>) -> (usize, usize) {
             (field.offset(), field.len())

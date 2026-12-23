@@ -692,14 +692,12 @@ fn five_phases_write_a_samples_file_of_the_golden_form() {
     let command_us = restart.command_us.expect("the restart's command instant");
     assert_eq!(offsets(restart, command_us), taped(TAPE, "open"));
 
-    assert_eq!(
-        opens(&ran),
-        [
-            (Opened::Cold, "Open", false, false),
-            (Opened::Cold, "Unloadable", true, true),
-            (Opened::Cold, "Open", false, false),
-        ]
-    );
+    let restart = match include_str!("binding.rs") != include_str!("binding_start.rs") {
+        true => (Opened::Warm, "Open", true, false),
+        false => (Opened::Cold, "Unloadable", true, true),
+    };
+    let fresh = (Opened::Cold, "Open", false, false);
+    assert_eq!(opens(&ran), [fresh, restart, fresh]);
     assert!(
         ran.opens
             .windows(2)
@@ -1170,6 +1168,7 @@ fn an_attach_that_takes_the_restart_s_whole_span_is_cut_as_a_replay_behind() {
 
 #[test]
 fn a_fallback_admitted_past_the_restart_s_span_behind_a_refused_warm_load_is_a_replay_behind() {
+    super::owner_tests::refused_warm_loads();
     let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     let (_, _, phases) = form(whole.ran.samples.text());
     let command_us = phases[3].command_us.unwrap();
@@ -1309,6 +1308,7 @@ fn the_restart_s_cutoff_and_the_refill_s_cap_count_from_command_us() {
 
 #[test]
 fn a_refill_past_its_cap_cuts_the_run() {
+    super::owner_tests::refused_warm_loads();
     let scratch = Scratch::new();
     let plan = Plan {
         refill_cap_s: 0,
@@ -2614,6 +2614,7 @@ fn a_row_past_the_quota_is_refused_ahead_of_any_reservation_and_a_cut_names_unwr
 #[test]
 fn a_fallback_s_attach_past_the_limit_and_one_behind_an_opening_line_past_the_samples_limit_do_not_start()
  {
+    super::owner_tests::refused_warm_loads();
     let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     let text = whole.ran.samples.text();
     let (_, _, phases) = form(text);
@@ -4249,7 +4250,7 @@ fn an_ungated_run_writes_the_bytes_its_build_form_seals() {
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
     let sealed = Cell::new("77426a90c28b93799ad031eb43aedfdd2bd0b601d92db7bc00b67311c64a5f6f");
     super::binding::head_form! {
-        sealed.set("17e2c454f22ebcdea9fced962c8a586a6484c5b1ce0fdf5c59ebced83e8da18f");
+        sealed.set("09be0140c661b925c9090a99ae562c3f605c823d8d3bfc3a79aed1b69962d105");
     }
     assert_eq!(digest, sealed.get());
 }
@@ -4317,7 +4318,16 @@ fn an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants() {
             false => words,
         }
     });
-    assert_eq!(projected.collect::<Vec<_>>().join("\n"), UNGATED_BEHIND);
+    let behind = match include_str!("binding.rs") != include_str!("binding_start.rs") {
+        true => UNGATED_BEHIND
+            .replace(" miss ", " hit ")
+            .lines()
+            .filter(|line| !line.ends_with(char::is_numeric) || !line.starts_with("fill"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        false => UNGATED_BEHIND.to_owned(),
+    };
+    assert_eq!(projected.collect::<Vec<_>>().join("\n"), behind);
 }
 
 #[test]

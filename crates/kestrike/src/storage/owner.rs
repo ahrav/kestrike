@@ -545,14 +545,6 @@ impl<P: Platform> Storage<P> {
         Some(self.live_pool()?.image.tables.inventory())
     }
 
-    /// Whether the volume's tables carry a sequence arena, which lets a fill
-    /// place an object of two or more extents; `false` once the storage is
-    /// drained.
-    pub(crate) fn has_sequence_arena(&self) -> bool {
-        self.live_pool()
-            .is_some_and(|pool| pool.image.tables.has_arena())
-    }
-
     /// Mappings finalization could not release, each at its original base,
     /// length and code. Empty until a release is refused; read from the
     /// owner's own state, never from a mapping.

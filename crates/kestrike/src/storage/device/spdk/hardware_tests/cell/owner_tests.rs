@@ -1674,10 +1674,14 @@ fn a_refused_warm_load_opens_cold_under_the_next_session_as_the_fallback() {
         file.captured.entries += 1;
         file
     };
-    for (shape, requests, label) in [
-        (wide, vec![wide_fill, wide_get], "Unloadable"),
-        (shape(), all(Op::Fill), "Installed"),
-    ] {
+    let mut refusals = vec![(shape(), all(Op::Fill), "Installed")];
+    if include_str!("binding.rs") != include_str!("binding_start.rs") {
+        let restarted = restarted_warm(&wide, &[wide_fill, wide_get]);
+        assert_eq!(restarted, [Outcome::Hit]);
+    } else {
+        refusals.push((wide, vec![wide_fill, wide_get], "Unloadable"));
+    }
+    for (shape, requests, label) in refusals {
         let scratch = Scratch::new();
         let arena = shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, shape.bytes);
@@ -1728,6 +1732,39 @@ fn a_refused_warm_load_opens_cold_under_the_next_session_as_the_fallback() {
         assert_eq!(record.session.unwrap() - file.session, 2 * one, "{label}");
         stop(&mut rig, tenure.unwrap()).unwrap();
     }
+}
+
+pub(crate) fn refused_warm_loads() {
+    super::binding::head_form! {
+        crate::storage::warm_sim::REFUSE_STAGE.with(|refuse| refuse.set(true));
+    }
+}
+
+fn restarted_warm(shape: &Shape, requests: &[Request]) -> Vec<Outcome> {
+    let scratch = Scratch::new();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape.bytes);
+    let dir = scratch.path();
+    let run = (SEED, &shape.classes[..]);
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap();
+    let filled = drive_with(&mut rig, dir, &mut tenure, run, requests);
+    assert_eq!(filled, [Outcome::Acked, Outcome::Hit]);
+    let file = clean_stop(&mut rig, tenure).unwrap();
+
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let opened = (record.open, record.reason_code.as_str());
+    assert_eq!(opened, (Opened::Warm, "Open"), "{record:?}");
+    assert_eq!((record.owner_file, record.fallback), (true, false));
+    assert_eq!(record.session, Some(tenure.volume().session()));
+    assert!(record.session.unwrap() > file.session);
+    assert_eq!(rig.stops, 1, "the clean stop alone");
+    let read = drive_with(&mut rig, dir, &mut tenure, run, &requests[1..]);
+    stop(&mut rig, tenure).unwrap();
+    read
 }
 
 #[test]

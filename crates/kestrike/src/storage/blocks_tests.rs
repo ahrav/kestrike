@@ -497,6 +497,32 @@ fn negative_control_joining_an_allocated_buddy_aliases_a_live_block() {
 /// object's 2,115, is the smallest order whose block holds the header and
 /// its locators, found by doubling from the smallest block.
 #[test]
+fn an_arena_with_no_free_takes_each_block_while_its_bytes_remain() {
+    let mut refused = 0;
+    for seed in 0..16u64 {
+        let mut rng = SplitMix64::new(seed);
+        let roots = 1 + rng.below(3) as usize;
+        let mut tables = Tables::new(roots);
+        let mut left = roots as u64 * u64::from(ROOT_GRANULES) * 32;
+        for slot in 0..512 {
+            let count = draw_count(&mut rng);
+            let bytes = 32u64 << order_for(count);
+            let taken = allocate(&mut tables, owner(slot, 1), count);
+            assert_eq!(
+                taken.is_ok(),
+                bytes <= left,
+                "seed {seed}: {bytes} bytes with {left} left"
+            );
+            match taken {
+                Ok(_) => left -= bytes,
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert!(refused > 0, "the draws reach a full arena");
+}
+
+#[test]
 fn every_count_takes_the_smallest_order_that_holds_it() {
     for count in 2..=2115 {
         assert_eq!(

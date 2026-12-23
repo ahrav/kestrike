@@ -2561,6 +2561,7 @@ fn private() -> Cut {
 #[test]
 fn a_state_directory_replaced_behind_the_load_s_open_takes_no_owner_or_scope_line_of_its_clean_stop()
  {
+    super::owner_tests::refused_warm_loads();
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
     }
@@ -2621,6 +2622,7 @@ fn a_state_directory_replaced_behind_the_load_s_open_takes_no_owner_or_scope_lin
 /// If an ancestor symlink changes target after admission, the run continues in the lock's directory. Each draw finds that directory zeroed with its store removed, and the symlink's new target keeps its owner file, its store's identity and every byte of its records.
 #[test]
 fn a_linked_ancestor_retargeted_behind_the_admission_leaves_the_run_in_the_lock_s_directory() {
+    super::owner_tests::refused_warm_loads();
     for at in [0, 2] {
         let (plan, links) = (plan(), BuildScratch::new());
         let (ours, other) = (BuildScratch::new(), BuildScratch::new());

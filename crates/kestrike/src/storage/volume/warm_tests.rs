@@ -1407,9 +1407,9 @@ fn a_chunk_that_dropped_an_entry_installs_the_held_entries_from_their_own_places
         |storage, _| {
             let chunk = Chunk::holding(&printed(storage, &entries)).without(&[0]);
             assert_eq!(chunk.len(), 2);
-            let places: Vec<usize> = chunk.placed().map(|(at, _, _)| at).collect();
-            assert_eq!(places, [1, 2]);
-            for (at, entry, _) in chunk.placed() {
+            let places: Vec<(usize, usize)> = chunk.placed().map(|(at, _, _)| at).collect();
+            assert_eq!(places, [(1, 1), (2, 2)]);
+            for ((at, _), entry, _) in chunk.placed() {
                 assert_eq!(chunk.at(at), entry);
                 assert_eq!(entry.identity.key, entries[at].key);
             }
@@ -4938,7 +4938,7 @@ fn each_refusal_of_the_conversion_records_its_cause_and_the_reason_prints_it() {
                 entry.extents.push(entry.extents[0]);
             },
             LoadRefusal::Unrestorable,
-            Some(Limit),
+            Some(Clock),
         ),
         (
             |entry, units| {
@@ -5381,4 +5381,32 @@ fn a_restart_value_over_a_device_gone_before_the_gate_step_admits_no_medium() {
             "room for {room} events: (medium admissions, readiness, outcome)"
         );
     }
+}
+
+#[test]
+fn held_by_counts_a_sequence_s_units_and_payload_and_refuses_a_short_or_wide_extent() {
+    let (_, entries, _) = written(1);
+    let record = narrow().record;
+    let last = super::ExtentLocator::from_bits(entries[0].extents[0]);
+    let last_len = super::record_len(last.len_units(), entries[0].tail);
+    let one = super::held_by(&[last.bits()], last_len, &record, 1).expect("the written entry");
+    let at = |start: u64, units: u32| super::ExtentLocator::new(start, units).unwrap().bits();
+    let sequence = |units: u32| [at(100, units), at(200, units), last.bits()];
+    let carried = 2 * super::EXTENT_PAYLOAD as usize;
+    let held = |units: u32, last_len: u64| super::held_by(&sequence(units), last_len, &record, 62);
+    assert_eq!(held(62, last_len), Some((124 + one.0, carried + one.1)));
+    assert_eq!(
+        held(61, last_len),
+        None,
+        "an extent below one extent's payload"
+    );
+    assert_eq!(held(63, last_len), None, "an extent past the unit cap");
+    assert_eq!(held(62, 1), None, "a last record of one byte");
+    assert_eq!(super::held_by(&[], last_len, &record, 62), None);
+}
+
+#[test]
+fn the_estimate_charges_three_words_for_each_extent_row() {
+    let of = |rows: usize| super::warm_estimate(((1, rows), 1, 1), 64, (1, 1, 0)).unwrap();
+    assert_eq!(of(2) - of(1), 3 * size_of::<u64>());
 }

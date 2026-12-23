@@ -497,9 +497,13 @@ fn outcomes(samples: &str, phase: &str, op: &str) -> Vec<String> {
 fn the_plan_sized_from_each_test_tape_runs_the_five_phases_uncut() {
     let cold = (Opened::Cold, "Unloadable", true);
     let warm = (Opened::Warm, "Open", false);
-    for (bytes, text, restart) in [
-        (GOLDEN_WORKLOAD, TAPE, cold),
-        (WARM_WORKLOAD, WARM_TAPE, warm),
+    let golden = match include_str!("binding.rs") != include_str!("binding_start.rs") {
+        true => (warm, &[][..]),
+        false => (cold, &[][..]),
+    };
+    for (bytes, text, (restart, refused)) in [
+        (GOLDEN_WORKLOAD, TAPE, golden),
+        (WARM_WORKLOAD, WARM_TAPE, (warm, &["refused"][..])),
     ] {
         let (workload, tape) = (Workload::parse(bytes).unwrap(), Tape::parse(text).unwrap());
         let plan = workload.plan("made-run-1", 67108864, u64::MAX);
@@ -538,7 +542,7 @@ fn the_plan_sized_from_each_test_tape_runs_the_five_phases_uncut() {
         match restart.0 {
             Opened::Warm => {
                 assert!(replayed.iter().any(|outcome| outcome == "hit"), "{samples}");
-                assert_eq!(refilled, ["refused"], "{samples}");
+                assert_eq!(refilled, refused, "{samples}");
             }
             _ => assert!(refilled.iter().all(|outcome| outcome == "acked")),
         }
@@ -3829,9 +3833,27 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let ahead = format!(
         r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
-    let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
+    let first = r#"{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null}"#;
+    let (restart, refill, written) = match include_str!("binding.rs")
+        != include_str!("binding_start.rs")
+    {
+        true => (
+            r#"{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"warm","owner_file":true,"reason_code":"Open","session":12884901896,"warm_reads_peak":1}"#,
+            first.replace("12884901894", "12884901898"),
+            WHOLE_WRITTEN.replace(
+                r#""restart":{"commands":402,"members":402}"#,
+                r#""restart":{"commands":0,"members":0}"#,
+            ),
+        ),
+        false => (
+            r#"{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null}"#,
+            first.replace("12884901894", "12884901900"),
+            WHOLE_WRITTEN.to_owned(),
+        ),
+    };
+    let opens = format!("[{first},{restart},{refill}]");
     let behind = format!(
-        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{written}"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),

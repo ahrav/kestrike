@@ -185,6 +185,11 @@ fn whole() -> Value {
     serde_json::from_str(&WHOLE).unwrap()
 }
 
+fn restart_open() -> (Value, Value) {
+    let restart = &whole()["opens"][1];
+    (restart["open"].clone(), restart["reason_code"].clone())
+}
+
 /// The fixture's record states what a run's end forms from the arm "none"'s samples: the five closed phases' entries under `spans`, each with the count of its rows and its length, and the saturation span. The entries carry the seven lines of [`NONE`]: a hit and an acknowledged fill in `steady`, hits in `saturation`, one acknowledged fill for each key below the population in `load` and in `refill` and no other row there, a hit in `restart`, and a `restart` and a `refill` span no shorter than the two recovery figures. Both capture spans state hits, which the capture tenure sampled over the simulated rig.
 #[test]
 fn the_fixture_s_record_states_the_spans_its_end_counted_from_the_arm_none_s_samples() {
@@ -273,7 +278,8 @@ fn a_whole_run_reads_ok_with_its_restart_open_and_its_two_figures() {
     assert_eq!(record["arms"], arms);
     let restart = &run.none.opens[1];
     let code = restart.reason_code.as_str();
-    assert_eq!((restart.open, code), (Opened::Cold, "Unloadable"));
+    let paired = [(Opened::Warm, "Open"), (Opened::Cold, "Unloadable")];
+    assert!(paired.contains(&(restart.open, code)), "{restart:?}");
     let others = [&run.none.opens[0], &run.none.opens[2]];
     assert!(others.iter().all(|open| open.reason_code == "Open"));
     assert_eq!(record["opens"][1], restart.json());
@@ -282,8 +288,8 @@ fn a_whole_run_reads_ok_with_its_restart_open_and_its_two_figures() {
     let result = result.expect("a RESULT line");
     let expected = json!({
         "ok": true,
-        "open": "cold",
-        "reason_code": "Unloadable",
+        "open": restart.open.word(),
+        "reason_code": code,
         "format_version": crate::storage::recovery::BLOCK_VERSION,
         "first_hit_ms": 60250,
         "refill_s": 412.5,
@@ -550,7 +556,8 @@ fn a_run_with_a_cut_or_an_exit_other_than_0_reads_judged_cut() {
         (0, &json!(false), &json!("judged:cut"))
     );
     assert_eq!(
-        result["open"], "cold",
+        result["open"],
+        restart_open().0,
         "the run's opens stand in a record with no verdict"
     );
 }
@@ -580,7 +587,7 @@ fn a_run_whose_capture_lines_the_share_rule_withheld_reads_judged_capture_withhe
             (
                 &json!(false),
                 &json!("judged:capture-withheld"),
-                &json!("cold")
+                &restart_open().0
             )
         )
     );
@@ -703,7 +710,7 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
         let result = resulted(&record.to_string(), ("made-run-1", 1), "made").unwrap();
         (result["ok"].clone(), result["reason_code"].clone())
     };
-    assert_eq!(reason(&|_| {}), (json!(true), json!("Unloadable")));
+    assert_eq!(reason(&|_| {}), (json!(true), restart_open().1));
     let cut = reason(&|record| record["cut"] = "capture-end".into());
     assert_eq!(cut, (json!(false), json!("judged:cut")));
     let exit_alone = reason(&|record| record["exit"] = 1.into());
@@ -759,7 +766,7 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
         record["arms"]["none"] = arm_stated(None, &ids, Some(&OWED_NONE));
         record["measures"] = 11.into();
     });
-    assert_eq!(more, (json!(true), json!("Unloadable")));
+    assert_eq!(more, (json!(true), restart_open().1));
 }
 
 /// States as `record`'s `measures` the count of the target ids its two arms state as relayed, as a run's end counts the lines it relays, where `measures` still reads `stood`, the count the record stated ahead of a case's change: a case that changes an arm's relayed ids changes the count of lines with them, and a case that states a count of its own keeps it.
@@ -804,7 +811,7 @@ fn a_record_of_exit_0_whose_measures_is_not_the_count_of_its_relayed_ids_is_refu
         "capture": arm_stated(None, &OWED_CAPTURE, Some(&OWED_CAPTURE)),
     });
     assert_eq!(whole["arms"], arms);
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     assert_eq!(changed(state, &|_| {}), ok, "the whole record");
     for lines in [0, 1, 2, 9] {
         let short = changed(state, &|record| record["measures"] = lines.into());
@@ -874,7 +881,7 @@ fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
     let dir = holding();
     let state = dir.path();
     let whole = whole();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     assert_eq!(whole["exit"], 0);
     assert_eq!(changed(state, &|_| {}), ok, "the whole record");
     let marked = |mark: &str, value: Option<Value>| {
@@ -976,7 +983,7 @@ fn a_failed_seal_s_record_reads_judged_cut_and_is_refused_with_exit_0() {
         (exit, &result["ok"], &result["reason_code"]),
         (0, &json!(false), &json!("judged:cut"))
     );
-    assert_eq!(result["open"], "cold", "the run's opens stand");
+    assert_eq!(result["open"], restart_open().0, "the run's opens stand");
 
     record["exit"] = 0.into();
     std::fs::write(&name, format!("{record}\n")).unwrap();
@@ -1527,7 +1534,7 @@ fn a_record_of_exit_0_with_a_printed_capture_arm_beside_a_capture_that_could_not
     let dir = holding();
     let state = dir.path();
     let whole = whole();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let capture = &whole["capture"];
     let printed = &whole["arms"]["capture"]["printed"];
     assert_eq!((&whole["exit"], printed), (&json!(0), &json!(true)));
@@ -1612,7 +1619,7 @@ fn a_record_of_exit_0_with_a_printed_capture_arm_beside_a_capture_that_could_not
 fn a_printed_capture_arm_s_spans_are_held_to_the_share_in_whole_numbers() {
     let dir = holding();
     let state = dir.path();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let shared = |at: usize, length: u64, flown: u64| {
         changed(state, &|record| {
             let span = &mut record["capture"]["spans"][at];
@@ -1643,7 +1650,7 @@ fn a_printed_capture_arm_s_spans_are_held_to_the_share_in_whole_numbers() {
 fn a_capture_span_that_states_more_in_flight_and_released_than_its_length_is_refused() {
     let dir = holding();
     let state = dir.path();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let parts = |record: &mut Value, at: usize, (length, flown, released): (u64, u64, u64)| {
         let span = &mut record["capture"]["spans"][at];
         (span["length_us"], span["in_flight_us"]) = (length.into(), flown.into());
@@ -2138,7 +2145,7 @@ fn a_refill_seen_stands_beside_one_load_entry_of_the_refill_s_count_and_beside_n
     assert_eq!(whole["seen"]["refill_time"], true, "{whole}");
     let dir = Dir::new();
     let state = dir.path();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     let lines = (0, Some((json!(false), json!("judged:lines"))));
     let most = u64::MAX;
@@ -2554,7 +2561,7 @@ fn a_targets_sha256_that_is_neither_null_nor_a_digest_is_refused_beside_either_c
         Value::Null,
         json!(["baseline"]),
     ];
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     for (exit, reads) in [(0, ok), (1, cut)] {
         for class in ["baseline", "noise"] {
@@ -2764,7 +2771,7 @@ const EARLY: &str = "capture-proof Released";
 fn a_printed_capture_arm_beside_a_pass_ended_that_is_not_null_is_refused() {
     let dir = holding();
     let state = dir.path();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let whole = whole();
     let pass = &whole["capture"]["pass"];
     assert_eq!(pass.get("ended"), Some(&Value::Null), "{pass}");
@@ -2854,7 +2861,7 @@ fn a_cut_span_that_states_no_count_of_its_hits_from_draining_is_refused_at_every
 fn a_printed_capture_arm_beside_a_cut_span_that_is_not_null_is_refused() {
     let dir = holding();
     let state = dir.path();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let whole = whole();
     let capture = &whole["capture"];
     assert_eq!(whole["arms"]["capture"]["printed"], true, "{whole}");
@@ -2946,7 +2953,7 @@ fn a_record_of_exit_0_with_a_printed_arm_none_beside_a_samples_sha256_that_is_no
     let printed = &whole["arms"]["none"]["printed"];
     assert_eq!((&whole["exit"], printed), (&json!(0), &json!(true)));
     assert!(whole["samples_sha256"].is_string(), "{whole}");
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     assert_eq!(changed(state, &|_| {}), ok, "the whole record");
     let null = changed(state, &|record| record["samples_sha256"] = Value::Null);
     assert_eq!(null, (1, None), "a digest of null");
@@ -3031,7 +3038,7 @@ fn a_capture_arm_printed_or_withheld_as_share_is_read_beside_a_capture_open_of_c
             record["undelivered"] = "BrokenPipe".into();
         }
     };
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     let stands = [(0, ok, share_withheld()), (1, cut.clone(), cut.clone())];
     for (exit, printed, shared_reads) in stands {
@@ -3129,7 +3136,7 @@ fn a_capture_arm_printed_or_withheld_as_share_is_read_beside_an_open_that_is_fre
             record["undelivered"] = "BrokenPipe".into();
         }
     };
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     let stands = [(0, ok, share_withheld()), (1, cut.clone(), cut.clone())];
     for (exit, printed, shared_reads) in stands {
@@ -3192,7 +3199,7 @@ fn an_arm_relays_ids_of_its_owed_list_alone_but_the_arm_none_with_no_targets_fil
             record["arms"] = json!({"none": none.clone(), "capture": capture.clone()});
         })
     };
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     let more = |ids: &[&'static str], id: &'static str| [ids, &[id]].concat();
     let capture = || stated(&OWED_CAPTURE, &OWED_CAPTURE);
@@ -3248,7 +3255,7 @@ fn an_arm_s_relayed_ids_are_ids_of_measures_of_the_kind_and_none_stands_twice() 
 
     let dir = holding();
     let state = dir.path();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     assert_eq!(changed(state, &|_| {}), ok, "the whole record");
     let relayed = |exit: u64, arm: &'static str, id: &'static str| {
@@ -3380,7 +3387,7 @@ fn a_relayed_row_of_the_kind_stands_beside_one_entry_of_its_phase_that_counts_a_
         let read = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
         (exit, result.map(read))
     };
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     assert_eq!(read(&whole(), 0, &|_| {}), ok, "the fixture's record");
     let removed = |record: &mut Value, spans: &str, at: usize| {
@@ -3552,7 +3559,7 @@ fn a_relayed_fill_throughput_stands_beside_a_load_entry_of_acknowledged_fills_al
     );
     let dir = Dir::new();
     let state = dir.path();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     let lines = (0, Some((json!(false), json!("judged:lines"))));
     for (exit, reads) in [(0, &ok), (1, &cut)] {
@@ -3614,7 +3621,7 @@ fn an_entry_held_to_a_hit_states_its_hits_at_or_below_its_completed() {
     }
     let dir = Dir::new();
     let state = dir.path();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     let lines = (0, Some((json!(false), json!("judged:lines"))));
     // The `completed` of the entry at `at` of `spans`, or of `capture.spans`, set to its `hits` less `below`.
@@ -3807,7 +3814,7 @@ fn a_relayed_fill_latency_stands_beside_a_steady_entry_with_room_for_a_fill_and_
     assert_eq!(counts, (&json!(3), &json!(1)), "the lean run: at its bound");
     let dir = Dir::new();
     let state = dir.path();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     let lines = (0, Some((json!(false), json!("judged:lines"))));
     let most = u64::MAX;
@@ -4028,7 +4035,7 @@ fn an_entry_behind_a_relayed_rate_states_a_length_above_0() {
     assert_eq!(whole["capture"]["spans"][1]["phase"], "saturation");
     let dir = Dir::new();
     let state = dir.path();
-    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let ok = (0, Some((json!(true), restart_open().1)));
     let cut = (0, Some((json!(false), json!("judged:cut"))));
     let lines = (0, Some((json!(false), json!("judged:lines"))));
     for (exit, reads) in [(0, &ok), (1, &cut)] {
