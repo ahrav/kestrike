@@ -2027,7 +2027,7 @@ fn an_invalidated_behind_the_replacing_ready_in_one_poll_ends_its_invalidate_fai
     );
 }
 
-/// A result behind a terminal is dropped and counted. A put and an invalidate are each submitted with a deadline at the time of the round whose poll brings the owner's result: that round's step ends the operation `Expired` first, with no endpoint, and counts the result. A get's reply in the poll of its deadline's turn is dropped inside the engine, so a get is cancelled just ahead of the round that brings its COMPLETE, ends `Cancelled`, and the engine's result is the dropped one. The round is taken from a first, undisturbed scene of the same seed.
+/// A result behind a terminal is dropped and counted. A put and an invalidate are each submitted with a deadline at the time of the round whose poll brings the owner's result: that round's step ends the operation `Expired` first, with no endpoint, and counts the result. A get's reply in the poll of its deadline's turn is dropped inside the engine, so a get is cancelled just ahead of the round that brings the owner's result, ends `Cancelled`, and the engine's result is the dropped one. The get asks for a key with no object, whose result is the owner's ERROR: a get of a stored object ends at its last fragment, ahead of any result of the engine's. The round is taken from a first, undisturbed scene of the same seed.
 #[test]
 fn a_result_behind_a_terminal_is_dropped_and_counted() {
     let stored = payload(100, 6);
@@ -2038,7 +2038,7 @@ fn a_result_behind_a_terminal_is_dropped_and_counted() {
         ttl_ms: 60_000,
     };
     let invalidate = Request::Invalidate { low: 0, high: 9 };
-    for (name, request) in [(1, Request::Get), (2, put), (1, invalidate)] {
+    for (name, request) in [(3, Request::Get), (2, put), (1, invalidate)] {
         let get = request == Request::Get;
         let mut rounds = 0;
         for disturbed in [false, true] {
@@ -2073,6 +2073,52 @@ fn a_result_behind_a_terminal_is_dropped_and_counted() {
             });
         }
     }
+}
+
+/// WHOLE OBJECT: a get ends `Complete` in the turn that copies its object's last fragment, ahead of the owner's COMPLETE. The link drops every COMPLETE, so no turn reads one: the get of three fragments still gives its exact bytes, from the one endpoint, far ahead of its deadline. The engine's request waits for the COMPLETE, so its entry stays in use behind the take until the engine's own wait ends the request at the deadline; the drain then finds the table empty and every lease returned, and the terminal read `Complete` throughout. A driver that ends a get on the engine's outcome alone ends this one `Expired` with no byte.
+#[test]
+fn a_get_ends_complete_at_its_last_fragment_with_every_complete_dropped() {
+    let stored = payload(3 * FRAGMENT_LEN as usize, 9);
+    scene_with(0x1AD, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
+        scene.open(1);
+        let rule = Rule::new(Selector::Kind(Kind::Complete), Effect::Drop);
+        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let (wait_us, submitted_us) = (40_000, scene.now());
+        let id = scene.submit(key(1), Request::Get, &[], wait_us);
+        let terminal = scene.end(id, 40);
+        assert_eq!(
+            (terminal.outcome, terminal.status, terminal.endpoint),
+            (Outcome::Complete, None, Some(0)),
+            "the get ends at its last fragment"
+        );
+        assert!(
+            terminal.bytes() == stored.as_slice(),
+            "the get returned other bytes than the object's"
+        );
+        let object = terminal.object.expect("a complete get names its object");
+        assert_eq!(
+            (object.metadata_len, object.body_len as usize),
+            (0, stored.len())
+        );
+        assert!(object.allocation.is_some(), "a lease gave the allocation");
+        assert!(
+            terminal.decided_us < submitted_us + wait_us,
+            "the get ended ahead of its deadline"
+        );
+        assert_eq!(
+            scene.driver.counters().entries_in_use,
+            1,
+            "the engine's request waits for the COMPLETE"
+        );
+        scene.drain();
+        assert!(
+            scene.now() >= submitted_us + wait_us,
+            "premise: no COMPLETE retired the engine's request ahead of its own wait"
+        );
+        assert_eq!(scene.take(id), Taken::Gone, "the terminal was taken once");
+        assert_eq!(scene.driver.counters().late_results, 0);
+    });
 }
 
 /// A get the engine ends behind fragments it handed out ends `Failed` with the engine's status, names no object and gives no byte: the buffer it returns holds zeros where the driver had copied fragments over the caller's marks. The session is replaced while a thirteen-fragment get is under way.

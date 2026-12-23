@@ -1972,6 +1972,18 @@ fn admitted_frame(scene: &mut Scene<'_, '_>, name: u8) -> Vec<u8> {
         });
         if let Taken::Done(terminal) = scene.take(id) {
             assert_eq!(terminal.outcome, Outcome::Complete, "premise: the get ends");
+            // The get ended at its last fragment, with the COMPLETE in flight behind the ACK of that round: the client admits it in a later round, which retires the engine's request.
+            for _ in 0..4 {
+                if scene.driver.counters().entries_in_use == 0 {
+                    break;
+                }
+                scene.round();
+            }
+            assert_eq!(
+                scene.driver.counters().entries_in_use,
+                0,
+                "premise: the client admitted the COMPLETE"
+            );
             return copied.expect("the get's COMPLETE was in flight");
         }
     }

@@ -284,10 +284,11 @@ pub enum Taken {
 enum Engine {
     /// Nothing: the engine has not admitted the operation, or its request retired.
     Idle,
-    /// A GET, with the manifest of the fragments copied so far.
+    /// A GET, with the manifest of the fragments copied so far, and whether the operation ended at its last fragment ahead of the engine's outcome, which it then waits for only to retire the request.
     Get {
         id: RequestId,
         manifest: Option<Manifest>,
+        whole: bool,
     },
     /// An upload, with its first `supplied` fragments in source slots.
     Put { id: RequestId, supplied: u32 },
@@ -447,10 +448,15 @@ impl Operation {
         !self.pending() && self.terminal.is_none() && matches!(self.engine, Engine::Idle)
     }
 
-    /// The earliest time a turn has work for the operation that no arriving datagram brings, read at the end of the turn at `now_us`: the deadline while the operation is pending, and `now_us` itself while its ended engine request waits to retire. An invalidate no engine call has sent asks for no turn of its own here: the turn that offered it and found it unsent asks for one, and one that waits behind a pending invalidate of its key and interval is offered in the turn that ends that one or that finds the slot's route moved from that one's endpoint.
+    /// The earliest time a turn has work for the operation that no arriving datagram brings, read at the end of the turn at `now_us`: the deadline while the operation is pending, and `now_us` itself while its ended engine request waits to retire, but for a get that ended at its last fragment, whose engine request waits for the owner's COMPLETE or for the engine's own wait, which ends at the deadline. An invalidate no engine call has sent asks for no turn of its own here: the turn that offered it and found it unsent asks for one, and one that waits behind a pending invalidate of its key and interval is offered in the turn that ends that one or that finds the slot's route moved from that one's endpoint.
     pub(super) fn wake_us(&self, now_us: u64) -> Option<u64> {
         if !self.pending() {
-            return (!matches!(self.engine, Engine::Idle)).then_some(now_us);
+            return match self.engine {
+                Engine::Idle => None,
+                // The owner's COMPLETE arrives in a datagram, and the engine's own wait ends at the deadline.
+                Engine::Get { whole: true, .. } => Some(self.deadline_us.max(now_us)),
+                _ => Some(now_us),
+            };
         }
         Some(self.deadline_us)
     }
@@ -548,7 +554,7 @@ impl Operation {
         });
     }
 
-    /// One turn's step, after the client's poll. A pending operation ends `Expired` at or after its deadline; else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it. An ended operation shows the session policy how its engine request ended and retires that request. Returns whether the deadline or the cancel dropped a result the owner had decided, and what the policy is shown.
+    /// One turn's step, after the client's poll. A pending operation ends `Expired` at or after its deadline; else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it, or, for a get, the copy of its object's last fragment does. An ended operation shows the session policy how its engine request ended and retires that request, in this turn or in the turn in which the engine decides it. Returns whether the deadline or the cancel dropped a result the owner had decided, and what the policy is shown.
     pub(super) fn advance<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
@@ -585,7 +591,13 @@ impl Operation {
         if self.pending() {
             return (dropped, None);
         }
-        // The engine's ending is read behind the terminal too, which the deadline may have written first.
+        // The engine's ending is read behind the terminal too, which the deadline or the object's last fragment may have written first.
+        if let Engine::Get { id, whole, .. } = &mut self.engine
+            && *whole
+            && client.terminal(*id).is_some()
+        {
+            *whole = false;
+        }
         let shown = self.shown(client, turn);
         self.retire(client);
         (dropped, shown)
@@ -639,13 +651,18 @@ impl Operation {
         replied
     }
 
-    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
+    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer and, where the engine has decided nothing, ends `Complete` behind the copy of its object's last fragment; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
     fn progress<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) -> Option<Ending> {
         let buffer = self.buffer.as_deref_mut()?;
         match &mut self.engine {
             Engine::Idle => None,
-            Engine::Get { id, manifest } => {
+            Engine::Get {
+                id,
+                manifest,
+                whole,
+            } => {
                 // One copy a fragment. Each lease drops before the next is taken and before the caller reads the engine's deadline, which returns its box and raises the request's grant.
+                let mut last = false;
                 while let Some(lease) = client.take(*id) {
                     *manifest = Some(lease.manifest());
                     #[cfg(test)]
@@ -657,8 +674,21 @@ impl Operation {
                     let at = lease.offset() as usize;
                     // The engine refuses a manifest above the get's caps, and a get's buffer holds both caps, so every fragment lies inside it.
                     buffer[at..at + lease.bytes().len()].copy_from_slice(lease.bytes());
+                    last = lease.index() + 1 == lease.manifest().count();
                 }
-                let decided = client.terminal(*id)?;
+                let Some(decided) = client.terminal(*id) else {
+                    // WHOLE OBJECT: the engine hands a request's fragments out in order, each under the one manifest its START bound and behind its frame's tag and its body's checksum, so the copy of the last one leaves the object's every byte in the buffer. The get ends `Complete` here, one exchange ahead of the owner's COMPLETE, which the engine's request still waits for: its ACK of the last fragment leaves as before, and the request retires on the COMPLETE or at the engine's own wait.
+                    let object = manifest.filter(|_| last)?;
+                    *whole = true;
+                    return Some(Ending {
+                        object: Some(Object {
+                            metadata_len: object.metadata_len,
+                            body_len: object.body_len,
+                            allocation: Some(object.allocation),
+                        }),
+                        ..Ending::replied(Outcome::Complete)
+                    });
+                };
                 let (outcome, status) = match decided.outcome {
                     fetch::Outcome::Complete => (Outcome::Complete, None),
                     fetch::Outcome::Missing => (Outcome::Missing, None),
@@ -730,7 +760,7 @@ impl Operation {
         }
     }
 
-    /// Retires the engine's request of an ended operation as soon as the engine lets it go: a GET once its CANCEL, if any, left, and an upload once `abandon` accepted an `Unknown` outcome and the device returned its source slots.
+    /// Retires the engine's request of an ended operation as soon as the engine lets it go: a GET once its outcome is decided and its CANCEL, if any, left, and an upload once `abandon` accepted an `Unknown` outcome and the device returned its source slots.
     fn retire<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) {
         let retired = match self.engine {
             Engine::Idle | Engine::Invalidate { .. } => true,
@@ -797,7 +827,11 @@ impl Operation {
                     now_us,
                     wait_us,
                 )
-                .map(|id| Engine::Get { id, manifest: None })
+                .map(|id| Engine::Get {
+                    id,
+                    manifest: None,
+                    whole: false,
+                })
                 .map_err(|refused| match refused {
                     GetRefused::NoSession => Some(Signal::Lost),
                     GetRefused::Unrouted => Some(Signal::Unrouted),

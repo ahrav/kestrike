@@ -2332,7 +2332,7 @@ struct History {
     held: u32,
 }
 
-/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease and the release board no reserved box.
+/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending, or, where the history withholds the COMPLETE alone, that finds the get ended `Complete` at its last fragment with its engine request still waiting. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop but that one; a history that misses its cut fails there and is no witness. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease and the release board no reserved box.
 fn stopped_get(history: &History, plant: Option<Plant>) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(plant, &gate, Custody::Lent);
@@ -2362,10 +2362,21 @@ fn stopped_get(history: &History, plant: Option<Plant>) {
         expected,
         "the premise: the link passed and withheld the history's replies and no other"
     );
-    assert!(
-        matches!(handle.take(ticket), Taken::Pending),
-        "the premise: the get has no terminal ahead of the stop"
-    );
+    // WHOLE OBJECT: a get whose every fragment crossed ended `Complete` at the last one, with its exact bytes, though its COMPLETE is withheld.
+    let whole = history.withheld == [COMPLETE];
+    if whole {
+        let completion = done(handle.take(ticket));
+        assert_eq!(completion.outcome(), Outcome::Complete);
+        assert!(
+            completion.bytes() == object.as_slice(),
+            "the get gives the object's bytes"
+        );
+    } else {
+        assert!(
+            matches!(handle.take(ticket), Taken::Pending),
+            "the premise: the get has no terminal ahead of the stop"
+        );
+    }
     let stopper = thread::spawn(move || runtime.stop());
     let began = Instant::now();
     while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
@@ -2380,15 +2391,22 @@ fn stopped_get(history: &History, plant: Option<Plant>) {
         "the data leases of the receive view at the last finished turn"
     );
     assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
-    let completion = done(handle.take(ticket));
-    assert_eq!(completion.outcome(), Outcome::Stopped);
-    let object = (
-        completion.bytes().len(),
-        completion.metadata_len(),
-        completion.body_len(),
-        completion.allocation(),
-    );
-    assert_eq!(object, (0, 0, 0, None), "a stopped get carries no object");
+    if whole {
+        assert!(
+            matches!(handle.take(ticket), Taken::Gone),
+            "the get's one terminal was taken ahead of the stop"
+        );
+    } else {
+        let completion = done(handle.take(ticket));
+        assert_eq!(completion.outcome(), Outcome::Stopped);
+        let object = (
+            completion.bytes().len(),
+            completion.metadata_len(),
+            completion.body_len(),
+            completion.allocation(),
+        );
+        assert_eq!(object, (0, 0, 0, None), "a stopped get carries no object");
+    }
     let none = LeftBehind {
         data_leases: 0,
         reserved: Some(0),
@@ -2400,7 +2418,7 @@ fn stopped_get(history: &History, plant: Option<Plant>) {
     );
 }
 
-/// A get whose object was copied whole, stopped with its COMPLETE withheld: the driver copied all three fragments and returned their leases, so the receive view holds no data lease at the last finished turn. The ticket reads `Stopped` with no object, and nothing is left behind the body's return.
+/// A get whose object was copied whole, stopped with its COMPLETE withheld: the driver copied all three fragments and returned their leases, so the receive view holds no data lease at the last finished turn. The get ended `Complete` at its last fragment, so the ticket gave the object ahead of the stop, which ends the engine's waiting request alone, and nothing is left behind the body's return.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

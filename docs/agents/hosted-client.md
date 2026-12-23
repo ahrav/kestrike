@@ -401,7 +401,7 @@ A ticket is valid with the runtime that issued it alone, and the runtime does no
 | 12 | `Stopped` | all | The stop, for a request that had no terminal, but a put that still waited in its entry, which ends `NotStarted` | A put the engine admitted, or whose admission is not known, may be published; an invalidate may have applied |
 | 13 | reserved | | The number is kept for a containment | |
 
-An object with no byte is a hit: it ends `Complete` with zero bytes, both lengths zero and no allocation, and never `Missing`. A partial get gives no byte.
+An object with no byte is a hit: it ends `Complete` with zero bytes, both lengths zero and no allocation, and never `Missing`. A partial get gives no byte. A get of an object with a byte ends `Complete` in the turn that copies its last fragment, where the engine has decided nothing by then: each fragment arrived under the manifest the owner's START bound, behind its frame's tag and its body's checksum, so the object is whole there. The owner's COMPLETE follows the client's receipt of that fragment; it retires the engine's request, whose entry stays occupied until then, and changes no completion. An object with no byte ends on the owner's COMPLETE.
 
 A frame that the port set aside as one its device may have taken is reported to the driver as taken. So an invalidate whose INVALIDATE met such a post is admitted and is not offered again: it ends as a sent invalidate does, by the owner's reply or at its deadline where none comes, and `OwnerUnavailable` is not its outcome.
 
