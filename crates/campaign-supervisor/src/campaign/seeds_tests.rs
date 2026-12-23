@@ -3258,6 +3258,38 @@ fn a_read_refuses_a_tail_past_the_line_bound_under_its_lock_and_reads_no_byte() 
 }
 
 #[test]
+fn a_read_whose_list_is_cut_below_its_measured_end_is_held() {
+    use crate::step::Step;
+    let line = |run: u64| {
+        let line = json!({"campaign": "host", "profile": "upload", "run": run, "counts": {"turns": 64}, "seed": run + 100, "build": "b0"});
+        format!("{line}\n")
+    };
+    let whole = (line(4).len() + line(9).len()) as u64;
+    for cut in [whole, whole + 5] {
+        let case = Case::new();
+        let file = case.root.join("suspects.jsonl");
+        for run in [4, 9, 10] {
+            crate::store::append_host(&file, line(run).as_bytes()).unwrap();
+        }
+        let (list, mut first) = (file.clone(), true);
+        let observe = move |step| {
+            if step == Step::Read && std::mem::take(&mut first) {
+                let list = std::fs::OpenOptions::new().write(true).open(&list);
+                list.unwrap().set_len(cut).unwrap();
+            }
+        };
+        let read = crate::store::fixture::observed(observe, || {
+            suspects(&case.root, 0).map(|(listed, lines)| (listed.len(), lines))
+        });
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), cut, "premise");
+        assert!(
+            matches!(&read, Err(Error::Held(reason)) if reason.contains("lost bytes")),
+            "cut at {cut}: {read:?}"
+        );
+    }
+}
+
+#[test]
 fn a_read_whose_sync_of_the_list_fails_counts_no_line() {
     use crate::step::{Outcome, Script, Step};
     let case = Case::new();
