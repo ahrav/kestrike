@@ -2441,6 +2441,10 @@ const NARROWED: i64 = 0xFFFF_FFFF;
 
 type Reply = Result<i64, libc::c_int>;
 
+type Unstopped = Option<(ErrorKind, String)>;
+
+type StopRow<'r> = (&'r [(libc::c_long, Reply)], Vec<Act>, Unstopped);
+
 #[derive(Default)]
 struct Replies {
     queued: Vec<(libc::c_long, Reply)>,
@@ -2667,11 +2671,7 @@ fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
             let unsent = std::io::Error::from_raw_os_error(libc::ESRCH);
             let sent = [refused.as_slice(), &[BY_PID]].concat();
             let undecoded = "`kill` returned -4096 beside no error number of the kernel's";
-            let rows: [(
-                &[(libc::c_long, Reply)],
-                Vec<Act>,
-                Option<(ErrorKind, String)>,
-            ); 3] = [
+            let rows: [StopRow<'_>; 3] = [
                 (
                     &[
                         (libc::SYS_pidfd_send_signal, Ok(-4096)),
