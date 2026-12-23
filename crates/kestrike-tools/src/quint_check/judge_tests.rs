@@ -3642,3 +3642,28 @@ fn the_average_is_read_whole_and_a_replay_s_longest_trace_and_action_counts_stay
     );
     assert!(rejudged(connect, &log.replace(init, "per_action=init:2050,")).is_ok());
 }
+
+#[test]
+fn a_quoted_string_with_the_summary_s_words_in_a_wrapped_value_is_no_summary() {
+    let temporal = stray(false);
+    let wrapped = "State 2: <step>\n/\\ x = << \"a\",\n\"no states generated\" >>\n\n";
+    let third = "State 3: <step>\n/\\ x = 2\n\n";
+    let between = format!("{FIRST}{wrapped}{third}{COUNTS}");
+    assert_eq!(traced(&temporal, &between), length(3));
+    let below = format!("{COUNTS}{FIRST}{wrapped}");
+    assert_eq!(traced(&temporal, &below), length(2));
+    let second = "State 2: <step>\n/\\ x = 1\n\n";
+    let first = "State 1: <Initial predicate>\n/\\ x = << \"a\",\n  \"no states generated\" >>\n\n";
+    let indented = format!("{first}{second}{COUNTS}");
+    assert_eq!(traced(&stray(true), &indented), length(2));
+    let unquoted = "no states generated >>";
+    let damaged = format!("{COUNTS}{FIRST}State 2: <step>\n/\\ x = 1\n{unquoted}\n");
+    assert_eq!(
+        traced(&temporal, &damaged),
+        Err(Refused::Mismatch(format!(
+            "stray: the log's last state-count summary is {}, not one of the form '<count> states \
+             generated, <count> distinct states found, <count> states left on queue'",
+            shown(unquoted)
+        )))
+    );
+}

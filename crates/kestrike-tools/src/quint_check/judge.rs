@@ -119,7 +119,7 @@ fn python_pattern(pattern: &str) -> Regex {
 }
 
 const EDGE_OPENS: &str = r"Back\s+to\s+state(?:\p{N}|[^\w]|\z)";
-const SUMMARY_OPENS: &str = r"(?:[^\s]+\s+)?states\s+generated";
+const SUMMARY_OPENS: &str = r#"(?:[^\s"]+\s+)?states\s+generated"#;
 const DEPTH_OPENS: &str = r"The\s+depth\s+of\s+the\s+complete\s+state\s+graph\s+search(?:[^\w]|\z)";
 const LABEL_OPENS: &str = r"State ([^\s:]+): ";
 const RUN_END_OPENS: &str = r"Finished in |\[(?:ok|violation)\]|Trace exploration spec path:";
