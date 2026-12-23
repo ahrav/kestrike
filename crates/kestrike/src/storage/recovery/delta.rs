@@ -587,6 +587,15 @@ pub fn decode<'a>(
         len_units: 1,
         lengths: Some((0, layout.body_len())),
     };
+    #[cfg(test)]
+    if super::block::planted(super::block::Plant::MagicAlone)
+        && !matches!(
+            verify_header(crc, &config, bytes, &header),
+            Err(HeaderMismatch::Magic { .. })
+        )
+    {
+        return parts_of(&bytes[layout.header_bytes()..], parts);
+    }
     let verified = verify_header(crc, &config, bytes, &header).map_err(BlockHole::Header)?;
     let payload = &bytes[layout.header_bytes()..];
     #[cfg(test)]
