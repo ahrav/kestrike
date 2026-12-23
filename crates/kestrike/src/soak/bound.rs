@@ -859,10 +859,23 @@ pub(super) fn attach_refusal(
 
 /// Maps a [`soak_bound`] outcome to an exit status and optional diagnostic: 0 for a pass, 1 for a failure, and 2
 /// for an error.
-pub fn soak_status(outcome: Result<Option<(SoakFailure, Reach)>, String>) -> (u8, Option<String>) {
+pub fn soak_status(
+    outcome: Result<Option<(SoakFailure, Reach)>, String>,
+    receipt: &Path,
+) -> (u8, Option<String>) {
     match outcome {
         Ok(None) => (0, None),
-        Ok(Some((failure, reach))) => (1, Some(failure_lines(&failure, reach))),
+        Ok(Some((failure, reach))) => {
+            let lines = failure_lines(&failure, reach);
+            let diagnostic = match failure {
+                SoakFailure::Receipt { .. } => format!(
+                    "{lines}\nkestrike-soak: the receipt {} lacks lines of this run, and where this run could not empty the file it still holds an earlier run's",
+                    receipt.display()
+                ),
+                _ => lines,
+            };
+            (1, Some(diagnostic))
+        }
         Err(error) => (2, Some(format!("kestrike-soak: {error}"))),
     }
 }

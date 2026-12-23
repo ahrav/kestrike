@@ -1305,6 +1305,130 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
     assert_eq!(storage.phase(), Phase::Drained);
 }
 
+#[test]
+fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_last_report_once() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_last_report_once",
+        Duration::from_secs(120),
+        || {
+            use std::os::fd::AsFd;
+
+            use crate::failover::evidence::{Pair, Registrant};
+            use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
+            use crate::storage::{GateRefusal, GateStep, MetadataOutcome};
+            let dir = state("gate-foreign");
+            let row = |cntlid, holder, pair| Registrant {
+                cntlid,
+                holder,
+                pair,
+            };
+            let other = Pair {
+                exhid: Exhid::new(
+                    *b"\x01\x23\x45\x67\x89\xab\xcd\xef\xfe\xdc\xba\x98\x76\x54\x32\x10",
+                )
+                .unwrap(),
+                key: Key::new(Epoch::new(3).unwrap(), Incarnation::new(9).unwrap()),
+            };
+            let foreign = gate_fixture::foreign();
+            let registrant = GateRefusal::ForeignRegistrant;
+            let acquire = GateRefusal::CommandFailed(GateStep::Acquire);
+            let two = vec![
+                row(20, false, foreign),
+                row(21, false, foreign),
+                row(22, false, other),
+            ];
+            let mut unread = vec![row(20, true, foreign)];
+            unread.extend((0..8).map(|at| {
+                let pair = Pair {
+                    exhid: Exhid::new([0x30 + at; 16]).unwrap(),
+                    key: Key::new(
+                        Epoch::new(4 + u32::from(at)).unwrap(),
+                        Incarnation::new(1).unwrap(),
+                    ),
+                };
+                row(30 + u16::from(at), false, pair)
+            }));
+            let mut cases = vec![
+                ("registrant", two.clone(), 0, registrant, false, 0),
+                ("interrupted", two, 0, registrant, true, 0),
+                ("unread", unread, 2, acquire, false, 0),
+            ];
+            cases.extend((0..4).map(|spent| {
+                (
+                    "acquire",
+                    vec![row(20, true, foreign)],
+                    2,
+                    acquire,
+                    false,
+                    spent,
+                )
+            }));
+            for (case, rows, rtype, refusal, interrupted, spent) in cases {
+                let log = dir.join(format!("{case}-{spent}"));
+                let file = fs::File::create(&log).unwrap();
+                let storage = smoke_storage();
+                let arena = sim_arena();
+                let (disk, control) = sim_device();
+                let (disk, registry) = reserving(disk);
+                registry.borrow_mut().entries.extend(rows);
+                registry.borrow_mut().rtype = rtype;
+                let volume = attach(
+                    &storage,
+                    &arena,
+                    disk,
+                    ScriptedClock::trusted(),
+                    ServingAuthority::fixture(),
+                )
+                .map_err(|(error, _)| error)
+                .expect("the soak's attach");
+                let reader = storage.register().unwrap();
+                let mut soak = Soak::new(&storage, volume, reader, SMOKE, Vec::new());
+                soak.device = Some(control);
+                let ended = crate::exact_child::on_standard_error(file.as_fd(), || {
+                    for _ in 0..200 {
+                        if interrupted && registry.borrow().log.len() == 3 {
+                            soak.interrupt();
+                        }
+                        if soak.failure().is_some() {
+                            break;
+                        }
+                        soak.poll();
+                    }
+                    gate_fixture::SPENT_PICKS.set(spent);
+                    let failure = soak.close().failure;
+                    gate_fixture::SPENT_PICKS.set(0);
+                    failure
+                });
+                let line = |host: &str, key: &str| {
+                    format!(
+                        "kestrike-soak: the serving authority's last Report beside {refusal:?} lists another registrant: host ID {host}, key {key}\n"
+                    )
+                };
+                let first = line("02020202020202020202020202020202", "0x0000000200000001");
+                let second = line("0123456789abcdeffedcba9876543210", "0x0000000300000009");
+                let lines = match case {
+                    "acquire" => first,
+                    "unread" => String::new(),
+                    _ => first + &second,
+                };
+                assert_eq!(
+                    fs::read_to_string(&log).unwrap(),
+                    lines,
+                    "{case} behind {spent} empty picks"
+                );
+                let recorded = match interrupted {
+                    true => SoakFailure::Interrupted,
+                    false => SoakFailure::Metadata {
+                        outcome: MetadataOutcome::Unfenced(refusal),
+                    },
+                };
+                assert_eq!(ended.ok().flatten(), Some(recorded), "{case}");
+            }
+            remove(&dir);
+        },
+    );
+}
+
 fn refused_before_the_attach(
     address: &'static str,
     (entries, max_transfer): (u32, u32),
@@ -2571,6 +2695,199 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     assert_eq!(store_files(&setup.state), before);
 }
 
+#[test]
+fn a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_receipt() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_refused_behind_its_receipt_s_open_keeps_the_bytes_of_an_earlier_run_s_receipt",
+        Duration::from_secs(120),
+        refused_runs_behind_a_receipt,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Beside {
+    Nothing,
+    /// A separate `DeviceClaim` holds the volume's device lock during the refused run.
+    Run,
+    /// Another process appends [`LATER_LINE`] after the run calls `open_receipt` and before the callback returns.
+    Appender,
+}
+
+const LATER_LINE: &str = "a line another process appends\n";
+
+fn no_inputs() -> crate::soak::InForce {
+    crate::soak::InForce::acceptance(crate::soak::Given {
+        value: false,
+        given: false,
+    })
+}
+
+/// Each row follows `soak_bound`'s call order: it calls `claimed` only if `receipted` succeeds. The rows run in a child
+/// process because one row spawns `/bin/sh` while its fixture is live.
+fn refused_runs_behind_a_receipt() {
+    use super::bound::{claimed, receipted};
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::{Setup, remove_mount_table};
+    use crate::storage::device::DeviceClaim;
+    use std::os::unix::fs::PermissionsExt as _;
+    type Change = fn(&Setup, &Path);
+    let record = |setup: &Setup| setup.state.join(STORE_DIR).join("shard-1");
+    let rows: [(&str, Change, &str, Beside); 12] = [
+        (
+            "no mappings file",
+            |setup, _| fs::remove_file(setup.state.join("mappings")).unwrap(),
+            "mappings: ",
+            Beside::Nothing,
+        ),
+        (
+            "a mappings file that holds no mappings",
+            |setup, _| fs::write(setup.state.join("mappings"), b"not a mappings record").unwrap(),
+            "mappings: ",
+            Beside::Nothing,
+        ),
+        (
+            "the mappings of an earlier boot, as behind a reboot",
+            |setup, _| {
+                let mut mappings = setup.lock.mappings().unwrap();
+                mappings.boot = "an-earlier-boot".to_owned();
+                mappings.write(&setup.state.join("mappings")).unwrap();
+            },
+            "mappings: Boot",
+            Beside::Nothing,
+        ),
+        (
+            "the mappings of another instance",
+            |setup, _| {
+                let mut mappings = setup.lock.mappings().unwrap();
+                mappings.instance = "i-0000000000000another".to_owned();
+                mappings.write(&setup.state.join("mappings")).unwrap();
+            },
+            "mappings: Instance",
+            Beside::Nothing,
+        ),
+        (
+            "mappings that record no volume",
+            |setup, _| {
+                let mut mappings = setup.lock.mappings().unwrap();
+                mappings.nvme = None;
+                mappings.eni = Some(crate::bind::mappings_tests::eni(1));
+                mappings.write(&setup.state.join("mappings")).unwrap();
+            },
+            "the mappings record no volume",
+            Beside::Nothing,
+        ),
+        (
+            "a host that shows no boot ID",
+            |setup, _| {
+                fs::remove_file(setup.host().proc.join("sys/kernel/random/boot_id")).unwrap();
+            },
+            "instance and boot",
+            Beside::Nothing,
+        ),
+        (
+            "a host whose mount table cannot be read",
+            |setup, _| remove_mount_table(setup),
+            "instance and boot",
+            Beside::Nothing,
+        ),
+        (
+            "a store directory open to its group",
+            |setup, _| {
+                let store = setup.state.join(STORE_DIR);
+                fs::set_permissions(store, fs::Permissions::from_mode(0o750)).unwrap();
+            },
+            "soak store: ",
+            Beside::Nothing,
+        ),
+        (
+            "a shard record that holds no item",
+            |setup, _| {
+                fs::write(setup.state.join(STORE_DIR).join("shard-1"), b"").unwrap();
+            },
+            "soak store: ",
+            Beside::Nothing,
+        ),
+        (
+            "a shard record with a second name",
+            |setup, outside| {
+                let record = setup.state.join(STORE_DIR).join("shard-1");
+                fs::hard_link(record, outside.join("second-name")).unwrap();
+            },
+            "soak store: ",
+            Beside::Nothing,
+        ),
+        (
+            "a second soak of the volume, whose device lock another run holds",
+            |_, _| (),
+            "attach: SpdkAttachError::DeviceLock error=WouldBlock",
+            Beside::Run,
+        ),
+        (
+            "no mappings file, and a receipt that another process appends to",
+            |setup, _| fs::remove_file(setup.state.join("mappings")).unwrap(),
+            "mappings: ",
+            Beside::Appender,
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (row, change, refusal, beside) in rows {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        let nvme = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        let outside = setup.state.with_extension("receipts");
+        fs::create_dir(&outside).unwrap();
+        let receipt = outside.join("receipt");
+        let passed = receipted(&host, &mut setup.lock, |locked| {
+            locked.open_receipt(&receipt, &no_inputs()).map(drop)
+        })
+        .map(drop);
+        fs::write(&receipt, EARLIER_RECEIPT).unwrap();
+        let stored = record(&setup).exists();
+        change(&setup, &outside);
+        let other = (beside == Beside::Run).then(|| DeviceClaim::acquire(&host, &nvme).unwrap());
+        let opened = Cell::new(false);
+        let refused = receipted(&host, &mut setup.lock, |locked| {
+            let open = locked.open_receipt(&receipt, &no_inputs());
+            opened.set(open.is_ok());
+            if beside == Beside::Appender {
+                let appended = std::process::Command::new("/bin/sh")
+                    .args(["-c", r#"printf '%s' "$1" >> "$2""#, "sh", LATER_LINE])
+                    .arg(&receipt)
+                    .status()
+                    .unwrap();
+                assert!(appended.success(), "{row}: the other process: {appended}");
+            }
+            open
+        })
+        .and_then(|(open, _, (nvme, _, _, claim))| {
+            let claim = claimed(&host, &nvme, claim);
+            drop(open);
+            claim
+        })
+        .map(drop);
+        drop(other);
+        let kept = fs::read(&receipt).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
+        let named = refused
+            .as_ref()
+            .is_err_and(|text| text.starts_with(refusal));
+        let mut left = EARLIER_RECEIPT.to_vec();
+        if beside == Beside::Appender {
+            left.extend_from_slice(LATER_LINE.as_bytes());
+        }
+        seen.push((row, passed, stored, opened.get(), named, kept));
+        expected.push((row, Ok(()), true, true, true, left));
+        assert!(named, "{row}: {refused:?} starts with {refusal:?}");
+    }
+    assert_eq!(
+        seen, expected,
+        "(what changed behind a passed run; premise: the earlier run passed; premise: it left its shard record; \
+         premise: the refused run opened the receipt; the refusal names the row's cause; the earlier receipt's \
+         bytes behind the refused run, with the line another process appended behind its open)"
+    );
+}
+
 /// The receipt's callback runs behind the run's first open of the store directory. A directory that takes the
 /// store's name during the callback receives no record, and the run bumps the record of the store it opened.
 #[test]
@@ -2631,13 +2948,7 @@ fn a_receipt_opened_through_the_callback_s_lock_is_compared_with_the_store_held_
     let refused = receipted(&host, &mut setup.lock, |locked| {
         fs::rename(&store, &aside).unwrap();
         fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
-        locked.open_receipt(
-            &receipt,
-            &crate::soak::inputs::InForce::acceptance(crate::soak::Given {
-                value: false,
-                given: false,
-            }),
-        )
+        locked.open_receipt(&receipt, &no_inputs())
     })
     .map(drop);
     let stand_in = store_files(&state);
@@ -2668,9 +2979,13 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
     use super::bound::soak_status;
     use crate::failover::records::Reach;
     use crate::storage::MetadataOutcome;
-    assert_eq!(soak_status(Ok(None)), (0, None));
+    let receipt = Path::new("receipts/soak");
+    assert_eq!(soak_status(Ok(None), receipt), (0, None));
     assert_eq!(
-        soak_status(Ok(Some((SoakFailure::Inconclusive, Reach::Shared)))),
+        soak_status(
+            Ok(Some((SoakFailure::Inconclusive, Reach::Shared))),
+            receipt
+        ),
         (
             1,
             Some(
@@ -2682,17 +2997,18 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         )
     );
     let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
-    let receipt = SoakFailure::Receipt {
+    let unwritten = SoakFailure::Receipt {
         error: super::ReceiptError::of(&full),
     };
     assert_eq!(
-        soak_status(Ok(Some((receipt, Reach::Shared)))),
+        soak_status(Ok(Some((unwritten, Reach::Shared))), receipt),
         (
             1,
             Some(
                 "kestrike-soak: Receipt { error: No space left on device (os error 28) }\n\
                  kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28)\n\
-                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again"
+                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again\n\
+                 kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's"
                     .to_owned()
             )
         )
@@ -2700,7 +3016,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
     let stale = SoakFailure::Metadata {
         outcome: MetadataOutcome::StaleSession,
     };
-    let (status, diagnostic) = soak_status(Ok(Some((stale, Reach::Shared))));
+    let (status, diagnostic) = soak_status(Ok(Some((stale, Reach::Shared))), receipt);
     let diagnostic = diagnostic.unwrap();
     let lines: Vec<&str> = diagnostic.lines().collect();
     assert_eq!(status, 1);
@@ -2720,7 +3036,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         "{diagnostic}"
     );
     assert_eq!(
-        soak_status(Err("arena: refused".to_owned())),
+        soak_status(Err("arena: refused".to_owned()), receipt),
         (2, Some("kestrike-soak: arena: refused".to_owned()))
     );
 }
@@ -2895,7 +3211,10 @@ fn a_receipt_that_refuses_its_last_line_fails_a_run_that_recorded_no_failure_at_
     };
     let ended = refused(Ok(None));
     assert_eq!(ended, Ok(Some(no_space())));
-    let (status, lines) = soak_status(ended.map(|failure| failure.map(|at| (at, Reach::Shared))));
+    let (status, lines) = soak_status(
+        ended.map(|failure| failure.map(|at| (at, Reach::Shared))),
+        Path::new("receipts/soak"),
+    );
     assert_eq!(status, 1, "a pass whose last line was refused: {lines:?}");
     let failed = Some(SoakFailure::Interrupted);
     let error = "finalize: Blocked".to_owned();

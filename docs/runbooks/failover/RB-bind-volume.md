@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. |
@@ -183,9 +183,13 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   fails leaves the file empty or cut short: give each run a receipt path of its own where an earlier receipt
   is evidence to keep. Each receipt line has 30 seconds from the start of its own write. The emptying, the
   `inputs` line and the first record share one such bound, which does not cover the open. A line that fails or
-  outlasts its bound is a failed receipt write, exit 1. The soak polls the volume while a cut's line is being
+  outlasts its bound is a failed receipt write, exit 1, and the run's second line names the receipt: it lacks
+  lines of the run, and where the run could not empty the file it still holds an earlier run's. The soak polls
+  the volume while a cut's line is being
   written, so a slow receipt takes no time from a read's or a fill's patience. A write that outlasts its bound
   keeps the state directory's owner lock until the write ends, and a next run is refused until then.
+  A receipt that is a regular file is locked for its run, so a run on another state directory that names the
+  same file exits 2 with `another run holds this receipt`.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
   checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports, the path's
   check ahead of the owner lock and the held directory's ahead of the mappings read and the soak store's
@@ -217,6 +221,13 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   `authority` (this attachment's local record), or the metadata read with no answer, a refused session token
   or another instance. The soak needs the instance metadata service on, session tokens (IMDSv2) and a response
   hop limit that reaches its process.
+- Beside a gate's refusal `ForeignRegistrant` or `CommandFailed(Acquire)`, a run prints one line on standard error
+  for each other registrant that the serving authority's last Report lists, whether or not it holds the
+  reservation, in this form with made-up values:
+  `kestrike-soak: the serving authority's last Report beside ForeignRegistrant lists another registrant: host ID 0123456789abcdeffedcba9876543210, key 0x0000000300000009`.
+  The host ID is the registrant's 128-bit host identifier and the key its reservation key: keep both with the
+  line and escalate to `{escalation_owner}`. No such line shows no absence: a Report that did not parse, or that
+  had not come back by the run's end, prints none. The receipt holds neither value.
 - The soak store's lines name the volume IDs, a regression below the watermark's mark, a record or a
   watermark that opens and has another owner or mode, a record that is a FIFO or another file that is not
   regular, a record cut short, zeroed or too long, and a store directory that is not private, each with its

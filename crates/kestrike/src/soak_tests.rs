@@ -375,7 +375,10 @@ fn a_fill_whose_write_the_device_changed_under_a_reported_success_fails_the_clos
     let failed = ended
         .failure
         .map(|failure| (failure, crate::failover::records::Reach::Shared));
-    assert_eq!(crate::soak::soak_status(Ok(failed)).0, 1);
+    assert_eq!(
+        crate::soak::soak_status(Ok(failed), std::path::Path::new("receipt")).0,
+        1
+    );
 }
 
 #[test]
@@ -1745,10 +1748,23 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
     for (failure, act) in rows {
         covered[kind(&failure)] = true;
         for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
-            let (status, printed) = crate::soak::soak_status(Ok(Some((failure, reach))));
+            let receipt = std::path::Path::new("receipts/soak");
+            let (status, printed) = crate::soak::soak_status(Ok(Some((failure, reach))), receipt);
             let printed = printed.expect("a failure prints its lines");
             let lines: Vec<&str> = printed.lines().collect();
-            assert_eq!((status, lines.len()), (1, 3), "{printed}");
+            let named = matches!(failure, SoakFailure::Receipt { .. });
+            assert_eq!(
+                (status, lines.len()),
+                (1, 3 + usize::from(named)),
+                "{printed}"
+            );
+            assert_eq!(
+                lines.get(3).is_some_and(
+                    |last| last.contains("the receipt receipts/soak lacks lines of this run")
+                ),
+                named,
+                "a failed receipt line alone adds the line that names the receipt: {printed}"
+            );
             assert_eq!(lines[0], format!("kestrike-soak: {failure:?}"));
             let cause = lines[1]
                 .strip_prefix("kestrike-soak: cause: ")

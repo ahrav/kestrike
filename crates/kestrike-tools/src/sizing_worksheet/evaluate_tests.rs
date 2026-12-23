@@ -1444,7 +1444,12 @@ mod new {
                 Value::String(run.digest("sizing_worksheet_sha256")),
             );
         }
-        let written = placed.tokened(&crate::hit_gate::render(&out).expect("the text fits"));
+        let written = placed.tokened(
+            &crate::hit_gate::render(&crate::sizing_worksheet::evaluate_support::as_recorded(
+                &out,
+            ))
+            .expect("the text fits"),
+        );
         assert_eq!(
             Value::String(Text::from(crate::python::hexdigest(written.as_bytes()))),
             recorded_sha256,
@@ -1667,5 +1672,153 @@ mod new {
             &texts(&["volume_create", "cold_refill"])
         );
         run.done();
+    }
+}
+
+mod shown {
+    use super::*;
+    use crate::sizing_worksheet::evaluate_support::self_test_text;
+    use crate::sizing_worksheet::input_lines;
+
+    const CASE: &str = "the_judges_digests_are_the_callers_texts";
+
+    fn line_of(written: &str, input: &str) -> Value {
+        let opening = format!("\"{input}\": {{");
+        let at = written
+            .lines()
+            .position(|line| line.trim_start() == opening)
+            .unwrap_or_else(|| panic!("the worksheet's text opens the input {input}"));
+        integer(u64::try_from(at).expect("a line's place") + 1)
+    }
+
+    fn lined(sheet: &Value) -> (Value, String) {
+        let mut run = Run::of(&DOCUMENT, CASE);
+        let held = default_records();
+        let written = self_test_text(sheet);
+        let out = run
+            .lined(
+                sheet,
+                &input_lines(written.as_bytes()).expect("the lines fit"),
+                &held,
+            )
+            .unwrap_or_else(|refusal| panic!("the filled worksheet evaluates: {refusal}"));
+        (out, written)
+    }
+
+    #[test]
+    fn a_scored_row_shows_a_calibration_floor_with_its_unit_and_its_line() {
+        let (out, written) = lined(&worksheet(&default_records()));
+        let row = at(&out, &["scenarios", TAKEOVER, "rows", "volume_read"]);
+        assert_eq!(at(row, &["status"]), &text("conditional"));
+        let bandwidth = at(row, &["inputs", "volume_bandwidth"]);
+        assert_eq!(keys(bandwidth), ["kind", "value", "unit", "line"]);
+        assert_eq!(at(bandwidth, &["kind"]), &text("calibrated"));
+        almost(
+            number(at(bandwidth, &["value"])),
+            floor("volume_bandwidth"),
+            9,
+            "the calibration floor",
+        );
+        assert_eq!(at(bandwidth, &["unit"]), &text("bytes/s"));
+        assert_eq!(
+            at(bandwidth, &["line"]),
+            &line_of(&written, "volume_bandwidth")
+        );
+    }
+
+    #[test]
+    fn a_scored_row_shows_every_input_its_expression_reads_of_each_kind() {
+        let (out, written) = lined(&worksheet(&default_records()));
+        let rows = at(&out, &["scenarios", TAKEOVER, "rows"]);
+        let expected = [
+            ("volume_read", "delta_blocks", "owner", "units"),
+            ("volume_read", "e_max", "envelope", "extents"),
+            ("volume_read", "io_unit", "structural", "bytes"),
+            ("volume_read", "unit_entries", "structural", "entries"),
+            ("volume_read", "volume_bandwidth", "calibrated", "bytes/s"),
+            ("detection", "detection", "measured", "s"),
+        ];
+        for (row, input, kind, unit) in expected {
+            let shown = at(rows, &[row, "inputs", input]);
+            assert_eq!(at(shown, &["kind"]), &text(kind), "{row} {input}");
+            assert_eq!(at(shown, &["unit"]), &text(unit), "{row} {input}");
+            assert_eq!(at(shown, &["line"]), &line_of(&written, input), "{input}");
+        }
+        assert_eq!(
+            keys(at(rows, &["volume_read", "inputs"])),
+            [
+                "delta_blocks",
+                "e_max",
+                "io_unit",
+                "unit_entries",
+                "volume_bandwidth"
+            ]
+        );
+        almost(
+            number(at(rows, &["detection", "inputs", "detection", "value"])),
+            measured("detection"),
+            9,
+            "the measured detection",
+        );
+        assert_eq!(
+            number(at(
+                rows,
+                &["volume_read", "inputs", "delta_blocks", "value"]
+            )),
+            owner("delta_blocks")
+        );
+    }
+
+    #[test]
+    fn a_store_window_written_in_milliseconds_shows_seconds_beside_its_value() {
+        let mut sheet = worksheet(&default_records());
+        set_input(&mut sheet, "store_burst_window", integer(60_000));
+        let (out, written) = lined(&sheet);
+        let row = at(&out, &["scenarios", TAKEOVER, "rows", "store_load"]);
+        assert_eq!(at(row, &["status"]), &text("conditional"));
+        let window = at(row, &["inputs", "store_burst_window"]);
+        assert_eq!(keys(window), ["kind", "value", "unit", "line"]);
+        assert_eq!(at(window, &["kind"]), &text("owner"));
+        assert_eq!(at(window, &["value"]), &integer(60_000));
+        assert_eq!(at(window, &["unit"]), &text("s"));
+        assert_eq!(
+            at(window, &["line"]),
+            &line_of(&written, "store_burst_window")
+        );
+    }
+
+    #[test]
+    fn a_row_evaluated_with_no_lines_shows_its_inputs_with_no_line() {
+        let mut run = Run::of(&DOCUMENT, CASE);
+        let held = default_records();
+        let out = run
+            .lined(
+                &worksheet(&held),
+                &crate::sizing_worksheet::Lines::new(),
+                &held,
+            )
+            .expect("the filled worksheet evaluates");
+        let bandwidth = at(
+            &out,
+            &[
+                "scenarios",
+                TAKEOVER,
+                "rows",
+                "volume_read",
+                "inputs",
+                "volume_bandwidth",
+            ],
+        );
+        assert_eq!(keys(bandwidth), ["kind", "value", "unit"]);
+    }
+
+    #[test]
+    fn an_unscored_row_shows_no_inputs() {
+        let mut sheet = worksheet(&default_records());
+        set_input(&mut sheet, "delta_blocks", Value::Null);
+        let (out, _) = lined(&sheet);
+        let row = at(&out, &["scenarios", TAKEOVER, "rows", "volume_read"]);
+        assert_eq!(at(row, &["status"]), &text("unscored"));
+        assert!(!keys(row).contains(&"inputs".to_owned()));
     }
 }
