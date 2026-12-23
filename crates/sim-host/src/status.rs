@@ -131,7 +131,7 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
     if health.sweep_overdue == Some(true) {
         critical.push("sweep overdue".to_owned());
     }
-    let held = |name: &str| {
+    let outcome = |name: &str| {
         caused(
             format!("confirmation {name}"),
             health.confirmation_reason.as_deref(),
@@ -140,8 +140,8 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
     match health.confirmation.as_deref() {
         None if health.root.is_some() => critical.push("confirmation unknown".to_owned()),
         None | Some("idle" | "running") => {}
-        Some(name @ ("backlog" | "failed")) => warning.push(held(name)),
-        Some(name) => critical.push(held(name)),
+        Some(name @ ("backlog" | "failed")) => warning.push(outcome(name)),
+        Some(name) => critical.push(outcome(name)),
     }
     if let Some(share) = stint_share
         && share < SHARE_FLOOR

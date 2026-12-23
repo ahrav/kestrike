@@ -13,7 +13,9 @@
 //! first document that shows it and closes at the first that omits it.
 //!
 //! A trailing `: ` marks an empty identity field, so `identity` scopes
-//! the key to `build`.
+//! the key to `build`: its id is the SHA-256 of the profile, a zero byte,
+//! the key, a zero byte, the build and `: `. Only build-scoped SHA-256
+//! inputs end in `: `.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,6 +86,7 @@ pub fn identity(profile: &str, key: &str, build: &str) -> String {
     if key.ends_with(": ") {
         bytes.push(0);
         bytes.extend_from_slice(build.as_bytes());
+        bytes.extend_from_slice(b": ");
     }
     crate::file::sha256(&bytes)
 }

@@ -78,10 +78,16 @@ fn the_identity_of_a_key_with_an_empty_identity_field_takes_the_build() {
     for key in ["out of memory: ", "wall limit: ", cut.as_str()] {
         assert_eq!(
             identity("p", key, "b"),
-            crate::file::sha256(format!("p\0{key}\0b").as_bytes()),
+            crate::file::sha256(format!("p\0{key}\0b: ").as_bytes()),
             "{key}"
         );
         assert_ne!(identity("p", key, "b"), identity("p", key, "c"), "{key}");
+        let spelled = format!("{key}\0b");
+        assert_ne!(
+            identity("p", key, "b"),
+            identity("p", &spelled, "b"),
+            "a key that spells the scoped key, a zero byte and the build has an id of its own"
+        );
     }
     for key in [
         "panic: src/a.rs:1:1",
@@ -124,6 +130,26 @@ fn each_build_that_lists_a_key_with_an_empty_identity_field_is_recorded() {
     known.insert(id.clone());
     let again = decided(&both, &known, &BTreeSet::new(), None, NOW);
     assert!(again.failures.is_empty(), "each identity once");
+}
+
+#[test]
+fn a_record_stored_under_the_earlier_id_keeps_its_key_known_only_where_the_key_has_an_identity() {
+    let build = "1".repeat(64);
+    let (limit, named) = ("wall limit: ", "violation: 0201");
+    let earlier = |key: &str| crate::file::sha256(format!("p\0{key}").as_bytes());
+    let known = BTreeSet::from([earlier(limit), earlier(named)]);
+    let listed = document(
+        json!({&build: {"failures": [group("p", limit, "r"), group("p", named, "r")]}}),
+        json!({}),
+    );
+    let writes = decided(&listed, &known, &BTreeSet::new(), None, NOW);
+    let ids: Vec<&String> = writes.failures.iter().map(|record| &record.id).collect();
+    assert_eq!(
+        ids,
+        [&identity("p", limit, &build)],
+        "the key with no identity is due once for its build, and the other stays known"
+    );
+    assert_ne!(ids[0], &earlier(limit));
 }
 
 #[test]

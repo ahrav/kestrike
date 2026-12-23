@@ -401,7 +401,7 @@ pub fn take(
     };
     let sweep_status = &observed.sweep_status;
     let measured = format!(
-        "{} {} {} {stint_seconds:?} {confirmed}",
+        "{} {} {} {stint_seconds:?} {confirmed} {commit}",
         root.stints, root.cpu_usec, root.capacity_usec
     );
     let inner = file::sha256(
@@ -689,6 +689,17 @@ mod tests {
         assert_eq!(envelope["confirmed"], 2);
         assert_eq!(envelope["commit"], commit.as_str());
         assert_ne!(two, none, "a new count alone is a new snapshot to upload");
+        let other = "d".repeat(40);
+        let mut renamed = recorded.clone();
+        renamed["commit"] = json!(other);
+        std::fs::write(
+            crate::build::record(&state, &observed.root.build),
+            renamed.to_string(),
+        )
+        .expect("the record of another commit");
+        let (moved, envelope) = taken(Some(2));
+        assert_eq!(envelope["commit"], other.as_str());
+        assert_ne!(moved, two, "a new commit alone is a new snapshot to upload");
         std::fs::remove_dir_all(&state).expect("cleanup");
     }
 
