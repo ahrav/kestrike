@@ -635,9 +635,10 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// let answer =
 ///     handle.get([0x11; 32], now, deadline).map(|submitted| handle.wait(submitted.ticket));
 ///
-/// // The program prints nothing and panics nowhere between its start and this read of the stop's
-/// // report. Where `release` is held and `outcome` is absent, the release is held with the port's
-/// // stop unproven, and the process stays alive.
+/// // Nothing of the program's own prints or panics between its start and this read of the stop's
+/// // report; `stop` itself panics with the polling thread's panic, where that thread unwound.
+/// // Where `release` is held and `outcome` is absent, the release is held with the port's stop
+/// // unproven, and the process stays alive.
 /// let report: StopReport = runtime.stop();
 /// if report.release.is_err() && report.outcome.is_none() {
 ///     hold();
