@@ -1150,24 +1150,24 @@ fn a_write_of_a_record_with_a_refused_next_hop_is_refused_and_the_standing_recor
 }
 
 /// The answer of `Mappings::write` for each record of `refused`, written over `control`: (the row, the write's
-/// answer, whether the standing record's bytes stayed). `control` is written first and read back as itself, and
-/// its bytes are the standing record's.
+/// answer, whether the standing record's bytes stayed). Ahead of each row `control` is written afresh and read
+/// back as itself, and its bytes are the standing record's, so a row's answer turns on no row before it.
 fn written_over(
     control: &Mappings,
     refused: Vec<(&'static str, Mappings)>,
 ) -> Vec<(&'static str, Result<(), std::io::ErrorKind>, bool)> {
     let dir = scratch("refused-eni-write");
     let path = dir.join("mappings");
-    control.write(&path).unwrap();
-    assert_eq!(
-        Mappings::read(&path).unwrap(),
-        *control,
-        "the control reads back as written"
-    );
-    let stood = fs::read(&path).unwrap();
     let seen = refused
         .into_iter()
         .map(|(row, mappings)| {
+            control.write(&path).unwrap();
+            assert_eq!(
+                Mappings::read(&path).unwrap(),
+                *control,
+                "the control reads back as written"
+            );
+            let stood = fs::read(&path).unwrap();
             let written = mappings.write(&path).map_err(|error| error.kind());
             (row, written, fs::read(&path).unwrap() == stood)
         })
