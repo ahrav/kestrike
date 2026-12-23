@@ -977,8 +977,12 @@ fn published(
     let id = id(key);
     let renamed = || {
         let stage = format!("{id}.tmp");
-        standing_under(base, "failures", &stage, staged)?;
         let failures = entered(base, OsStr::new("failures"))?;
+        if !failures.holds(OsStr::new(&stage), staged).map_err(held)? {
+            return Err(Error::Held(format!(
+                "failures/{stage} gives another entry than the directory the run holds"
+            )));
+        }
         failures.moved(&entry(&stage), &entry(&id)).map_err(held)?;
         if !failures.holds(OsStr::new(&id), staged).map_err(held)? {
             return Err(Error::Held(format!(

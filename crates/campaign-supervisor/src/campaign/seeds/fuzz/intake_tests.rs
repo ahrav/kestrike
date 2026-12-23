@@ -5463,6 +5463,50 @@ fn a_failures_directory_that_leaves_its_name_behind_the_rename_gives_no_line() {
 }
 
 #[test]
+fn a_failures_directory_put_at_the_name_behind_the_staged_name_s_check_keeps_its_own_entries() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let (failures, away) = (plan.root.join("failures"), plan.root.join("away"));
+    let stage = id("a claim") + ".tmp";
+    let (at, to, staged, other) = (
+        failures.clone(),
+        away.clone(),
+        failures.join(&stage).join("record.json"),
+        failures.join(&stage).join("another"),
+    );
+    let mut checks = 0;
+    let observe = move |step| match checks {
+        0 | 1 if step == Step::Check && staged.exists() => checks += 1,
+        2 => {
+            checks += 1;
+            std::fs::rename(&at, &to).unwrap();
+            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            std::fs::write(&other, "another directory's entry").unwrap();
+        }
+        _ => {}
+    };
+    let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert!(
+        failures.join(&stage).join("another").exists(),
+        "the directory put at the name keeps its own {stage}: {held:?}"
+    );
+    assert!(!failures.join(id("a claim")).exists(), "{held:?}");
+    assert!(away.join(id("a claim")).join("record.json").exists());
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("gives another entry")),
+        "{held:?}"
+    );
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+}
+
+#[test]
 fn a_directory_at_a_key_s_name_waits_for_the_intake_that_stages_the_key() {
     session!(case, plan, worker, session);
     let base = session.base();
