@@ -1100,19 +1100,22 @@ impl Mappings {
     fn kept(path: &Path, bytes: &[u8], private: bool, read: Option<&File>) -> io::Result<File> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
-        Self::kept_in(&HeldDirectory::open(parent)?, name, bytes, private, read)
+        Self::kept_in(HeldDirectory::open(parent)?, name, bytes, private, read)
     }
 
     pub(crate) fn kept_in(
-        directory: &HeldDirectory,
+        directory: impl std::borrow::Borrow<HeldDirectory>,
         name: &OsStr,
         bytes: &[u8],
         private: bool,
         read: Option<&File>,
     ) -> io::Result<File> {
-        let file = Self::installed_in(directory, name, bytes, private, read)?;
-        let installed = directory.links(name, &file);
-        let synced = Self::synced(step(RecordStep::DirectoryOpen, || directory.readable()));
+        let file = Self::installed_in(directory.borrow(), name, bytes, private, read)?;
+        let installed = directory.borrow().links(name, &file);
+        // A directory passed by value closes when this closure returns, ahead of the directory's sync.
+        let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
+            directory.borrow().readable()
+        }));
         Self::confirmed(installed, synced.map_err(Unsynced::error))?;
         Ok(file)
     }
