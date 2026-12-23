@@ -9,6 +9,9 @@
 # identity; partial-native, a native build message naming no install;
 # no-out-dir, one naming no output directory; two-natives, two native
 # build messages; two-installs, one message exporting the install twice;
+# no-plan-digest, short-plan-digest and two-plan-digests, a native build
+# message with no digest of the link plan, one of 63 digits and two;
+# other-plan, a digest that differs from the link plan's;
 # contract, a build that compiles the supervisor; no-worker and
 # two-workers, a build reporting no or two worker executables; no-exe, a
 # reported worker that is missing; malformed, a truncated message;
@@ -54,20 +57,24 @@ test)
   read='["SPDK_SYS_INSTALL_SHA256","3e394bd06b652ce042a167ad4ebe5556efe65f6d0b9eb0c1a74e5fc112e0bcad"]'
   if flag short-install-digest; then read='["SPDK_SYS_INSTALL_SHA256","3e394bd06b652ce042a167ad4ebe5556efe65f6d0b9eb0c1a74e5fc112e0bca"]'; fi
   if flag two-install-digests; then read="$read,$read"; fi
-  native='{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"],'$read'],"out_dir":"%s/out"}\n'
-  if flag no-install-digest; then
-    native='{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"]],"out_dir":"%s/out"}\n'
-  fi
+  plan='["SPDK_SYS_LINK_PLAN_SHA256","f3ce81e5391332dda5126b01cafca8c2826249ee3c01444e2dd67abee8996751"]'
+  if flag short-plan-digest; then plan='["SPDK_SYS_LINK_PLAN_SHA256","f3ce81e5391332dda5126b01cafca8c2826249ee3c01444e2dd67abee899675"]'; fi
+  if flag two-plan-digests; then plan="$plan,$plan"; fi
+  if flag other-plan; then plan='["SPDK_SYS_LINK_PLAN_SHA256","b92a46ead09685d282258cae222fb016ad960b2c493cfd407bda687fe64bbbb8"]'; fi
+  handed="$read,$plan"
+  if flag no-install-digest; then handed=$plan; fi
+  if flag no-plan-digest; then handed=$read; fi
+  native='{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"],'$handed'],"out_dir":"%s/out"}\n'
   if flag partial-native; then
     printf '{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[],"out_dir":"%s/out"}\n' "$PWD" "$PWD"
   elif flag no-package; then
     printf '{"reason":"build-script-executed","env":[["SPDK_SYS_INSTALL","%s/install/native"]],"out_dir":"%s/out"}\n' "$PWD" "$PWD"
   elif flag nameless-install; then
-    printf '{"reason":"build-script-executed","package_id":"native-owner","env":[["SPDK_SYS_INSTALL","/"],'"$read"'],"out_dir":"%s/out"}\n' "$PWD"
+    printf '{"reason":"build-script-executed","package_id":"native-owner","env":[["SPDK_SYS_INSTALL","/"],'"$handed"'],"out_dir":"%s/out"}\n' "$PWD"
   elif flag no-out-dir; then
     printf '{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"]]}\n' "$PWD" "$PWD"
   elif flag two-installs; then
-    printf '{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"],["SPDK_SYS_INSTALL","%s/install/native"],'"$read"'],"out_dir":"%s/out"}\n' "$PWD" "$PWD" "$PWD" "$PWD"
+    printf '{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"],["SPDK_SYS_INSTALL","%s/install/native"],'"$handed"'],"out_dir":"%s/out"}\n' "$PWD" "$PWD" "$PWD" "$PWD"
   elif ! flag no-native; then
     printf "$native" "$PWD" "$PWD" "$PWD"
   fi

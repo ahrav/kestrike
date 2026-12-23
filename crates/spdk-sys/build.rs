@@ -387,6 +387,10 @@ fn main() {
         fail(&format!("compiling the native shim: {e}"));
     }
     publish(&staged, &linked, &out.join("link-plan.txt"), &recorded);
+    println!(
+        "cargo::rustc-env=SPDK_SYS_LINK_PLAN_SHA256={}",
+        sha256::hex(recorded.as_bytes())
+    );
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=spdk_sys_shim");
     println!("cargo::rustc-link-search=native={}", libdir.display());

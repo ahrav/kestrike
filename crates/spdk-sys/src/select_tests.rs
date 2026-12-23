@@ -4242,7 +4242,18 @@ fn standing(script: &Script) -> [(Vec<u8>, (u64, u64)); 2] {
 fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_reruns_the_checks() {
     use std::os::unix::fs::MetadataExt;
     let warm = Warm::new("warm-archives");
-    let script = warm.built();
+    let built = warm.cargo(&["build"], "measured", None);
+    assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+    let script = built.script.expect("Cargo reports the build script's run");
+    let handed = std::format!(
+        r#"["SPDK_SYS_LINK_PLAN_SHA256","{}"]"#,
+        sha256(&script.out.join("link-plan.txt"))
+    );
+    assert!(
+        built.stdout.contains(&handed),
+        "the script hands on the digest of the link plan it published: {}",
+        built.stdout
+    );
     let copies = script.out.join("archives");
     assert_eq!(
         script.paths,

@@ -88,9 +88,9 @@ const REPLY_SHOWN: usize = 256;
 ///   the supervisor.
 ///
 /// [`Error::Incomplete`] when, after a successful build, the lockfile, the revision or the
-/// checkout's status differs from before the build, a closing checkout probe fails, or the
-/// lockfile, the executable or the link plan is unreadable
-/// after it.
+/// checkout's status differs from before the build, a closing checkout probe fails, the
+/// lockfile, the executable or the link plan is unreadable after it, or the link plan's
+/// SHA-256 differs from the digest in the build script's message.
 ///
 /// A nonzero build exit returns [`Error::Build`] before every check after the build, even
 /// where the build changed or removed `Cargo.lock`.
@@ -445,17 +445,28 @@ fn native(messages: &[Message]) -> Result<Native, Error> {
     }
     let install = Path::new(install);
     let record = install.file_name().ok_or_else(unidentified)?;
-    let mut read = env
-        .iter()
-        .filter(|(name, _)| name == "SPDK_SYS_INSTALL_SHA256")
-        .map(|(_, digest)| Digest::parse(digest));
-    let (Some(Some(read)), None) = (read.next(), read.next()) else {
-        return Err(unidentified());
+    let handed = |wanted: &str| {
+        let mut found = env
+            .iter()
+            .filter(|(name, _)| name == wanted)
+            .map(|(_, digest)| Digest::parse(digest));
+        match (found.next(), found.next()) {
+            (Some(Some(digest)), None) => Ok(digest),
+            _ => Err(unidentified()),
+        }
     };
+    let plan = Path::new(out).join("link-plan.txt");
+    let link_plan_sha256 = handed("SPDK_SYS_LINK_PLAN_SHA256")?;
+    if digest(&plan)? != link_plan_sha256 {
+        return Err(Error::Incomplete(format!(
+            "{} holds another link plan than the build published",
+            plan.display()
+        )));
+    }
     Ok(Native {
         install_record: text(&record.to_string_lossy())?,
-        install_record_sha256: read,
-        link_plan_sha256: digest(&Path::new(out).join("link-plan.txt"))?,
+        install_record_sha256: handed("SPDK_SYS_INSTALL_SHA256")?,
+        link_plan_sha256,
         package: text(package)?,
     })
 }
