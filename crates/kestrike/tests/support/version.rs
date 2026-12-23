@@ -14,26 +14,23 @@ pub fn recorded() -> Option<String> {
 }
 
 fn range((low, high): (u32, u32)) -> String {
-    match low == high {
-        true => low.to_string(),
-        false => format!("{low}-{high}"),
-    }
+    format!("{low}-{high}")
 }
 
 pub fn reads(family: Family) -> String {
     let declared = FormatSet::current().versions(family);
-    format!("format {family:?} reads {}", range(declared.reads))
+    format!("family={family:?} reads={}", range(declared.reads))
 }
 
 pub fn writes(family: Family) -> String {
     let declared = FormatSet::current().versions(family);
-    format!("format {family:?} writes {}", range(declared.writes))
+    format!("family={family:?} writes={}", range(declared.writes))
 }
 
 pub fn both(family: Family) -> String {
     let declared = FormatSet::current().versions(family);
     let (read, written) = (range(declared.reads), range(declared.writes));
-    format!("format {family:?} reads {read} writes {written}")
+    format!("family={family:?} reads={read} writes={written}")
 }
 
 #[track_caller]

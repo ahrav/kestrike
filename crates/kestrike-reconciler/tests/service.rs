@@ -550,10 +550,10 @@ mod init {
             version::reads(Family::Receipt),
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
-            format!("format configuration reads {}", config::FORMAT),
-            format!("format directory reads {}", directory::FORMAT),
-            format!("format status.json writes {}", status::FORMAT),
-            format!("format status.sealed writes {SCHEMA}"),
+            format!("family=configuration reads={0}-{0}", config::FORMAT),
+            format!("family=directory reads={0}-{0}", directory::FORMAT),
+            format!("family=status.json writes={0}-{0}", status::FORMAT),
+            format!("family=status.sealed writes={SCHEMA}-{SCHEMA}"),
         ];
         let answered = |args: &[&std::ffi::OsStr]| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));

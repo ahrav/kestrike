@@ -87,14 +87,6 @@ pub enum Format {
     Own(&'static str, u32, Access),
 }
 
-fn versions((low, high): (u32, u32)) -> String {
-    if low == high {
-        low.to_string()
-    } else {
-        format!("{low}-{high}")
-    }
-}
-
 impl Format {
     pub fn line(&self) -> String {
         let (name, reads, writes, access) = match *self {
@@ -112,12 +104,12 @@ impl Format {
                 (name.to_owned(), one, one, access)
             }
         };
-        let mut line = format!("format {name}");
+        let mut line = format!("family={name}");
         if access != Access::Writes {
-            let _ = write!(line, " reads {}", versions(reads));
+            let _ = write!(line, " reads={}-{}", reads.0, reads.1);
         }
         if access != Access::Reads {
-            let _ = write!(line, " writes {}", versions(writes));
+            let _ = write!(line, " writes={}-{}", writes.0, writes.1);
         }
         line
     }

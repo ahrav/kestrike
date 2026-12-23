@@ -108,10 +108,11 @@ at any place on the command line, and `version` as its first word, answer
 ahead of every check above and read no file. The answer is
 `kestrike-reconciler <revision>` on standard output, then one line for each
 format the binary reads or writes,
-`format <name> reads <versions> writes <versions>`,
-with `reads` or `writes` absent for a format it only writes or
-only reads: the store records its survey decodes, the watermark, and its
-own configuration, directory, `status.json` and `status.sealed`. It exits
+`family=<name> reads=<low>-<high> writes=<low>-<high>`,
+with `reads=` for a format it reads and `writes=` for one it writes, each
+with the lowest and the highest version: the store records its survey
+decodes, the watermark, and its own configuration, directory,
+`status.json` and `status.sealed`. It exits
 0. A build whose command gave no `KESTRIKE_SOURCE_REVISION` prints
 `kestrike-reconciler unrecorded` in the first line's place, names the
 variable on standard error and exits 1; the help of `kestrike-bind` gives

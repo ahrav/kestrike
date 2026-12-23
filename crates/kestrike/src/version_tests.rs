@@ -57,21 +57,14 @@ fn a_value_of_another_form_panics_with_the_variable_s_name() {
 }
 
 #[test]
-fn a_format_of_the_binary_s_own_prints_its_one_version_under_each_access() {
+fn a_format_of_the_binary_s_own_prints_its_one_version_as_both_bounds_under_each_access() {
     let line = |access| Format::Own("status.json", 4, access).line();
-    assert_eq!(line(Access::Reads), "format status.json reads 4");
-    assert_eq!(line(Access::Writes), "format status.json writes 4");
-    assert_eq!(line(Access::Both), "format status.json reads 4 writes 4");
-}
-
-fn range(printed: &str) -> (u32, u32) {
-    match printed.split_once('-') {
-        Some((low, high)) => (low.parse().unwrap(), high.parse().unwrap()),
-        None => {
-            let one = printed.parse().unwrap();
-            (one, one)
-        }
-    }
+    assert_eq!(line(Access::Reads), "family=status.json reads=4-4");
+    assert_eq!(line(Access::Writes), "family=status.json writes=4-4");
+    assert_eq!(
+        line(Access::Both),
+        "family=status.json reads=4-4 writes=4-4"
+    );
 }
 
 #[test]
@@ -82,35 +75,15 @@ fn each_family_s_line_holds_the_declared_set_s_reads_and_writes_in_their_places(
         let versions = declared.versions(family);
         uneven += usize::from(versions.reads != versions.writes);
         let name = format!("{family:?}");
-        let both = Format::Family(family, Access::Both).line();
-        let words: Vec<&str> = both.split(' ').collect();
-        let [format, named, reads, read, writes, written] = words[..] else {
-            panic!("{both}");
-        };
+        let reads = format!("reads={}-{}", versions.reads.0, versions.reads.1);
+        let writes = format!("writes={}-{}", versions.writes.0, versions.writes.1);
+        let line = |access| Format::Family(family, access).line();
         assert_eq!(
-            [format, named, reads, writes],
-            ["format", &name, "reads", "writes"]
+            line(Access::Both),
+            format!("family={name} {reads} {writes}")
         );
-        assert_eq!(
-            (range(read), range(written)),
-            (versions.reads, versions.writes),
-            "{both}"
-        );
-        assert_eq!(
-            (read.contains('-'), written.contains('-')),
-            (
-                versions.reads.0 != versions.reads.1,
-                versions.writes.0 != versions.writes.1
-            )
-        );
-        assert_eq!(
-            Format::Family(family, Access::Reads).line(),
-            format!("format {name} reads {read}")
-        );
-        assert_eq!(
-            Format::Family(family, Access::Writes).line(),
-            format!("format {name} writes {written}")
-        );
+        assert_eq!(line(Access::Reads), format!("family={name} {reads}"));
+        assert_eq!(line(Access::Writes), format!("family={name} {writes}"));
     }
     assert!(
         uneven > 0,
@@ -126,7 +99,7 @@ fn the_text_is_the_name_with_the_revision_or_unrecorded_and_one_line_a_format() 
     ];
     assert_eq!(
         text("kestrike-x", Some(SHA1), &formats),
-        format!("kestrike-x {SHA1}\nformat a reads 1\nformat b writes 2\n")
+        format!("kestrike-x {SHA1}\nfamily=a reads=1-1\nfamily=b writes=2-2\n")
     );
     assert_eq!(text("kestrike-x", None, &[]), "kestrike-x unrecorded\n");
 }

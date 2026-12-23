@@ -34,12 +34,12 @@ the text, the tool exits 1, and writes `kestrike-bind: the help text:
 `--version` or `-V`, at any place on the command line, a value's place
 included, answers ahead of `--help` and of every other argument and check.
 It prints `kestrike-bind <revision>` on standard output, then one line for
-each format this build of the tool reads or writes, `format <family> reads
-<versions> writes <versions>`, and exits 0. Every shipped binary but `kestrike-owner` answers in
-this form with its own lines, and either word is absent from a line: `reads`
-for a format the binary only writes, `writes` for one it only reads.
-`<versions>` is one version or a range, `<low>-<high>`. `<revision>` is the
-commit the build recorded, with
+each format this build of the tool reads or writes,
+`family=<name> reads=<low>-<high> writes=<low>-<high>`, and exits 0. Every
+shipped binary but `kestrike-owner` answers in this form with its own
+lines. A line holds `reads=` for a format the binary reads and `writes=`
+for one it writes, each with the lowest and the highest version, which are
+equal for one version. `<revision>` is the commit the build recorded, with
 `-dirty` behind it where a tracked file of the built tree differed from
 that commit. A build records the revision its command gives it in
 `KESTRIKE_SOURCE_REVISION`, read from the checkout's own repository at the
