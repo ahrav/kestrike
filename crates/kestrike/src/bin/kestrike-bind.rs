@@ -439,7 +439,7 @@ fn manifest_slip(path: &Path, error: &WcError) -> Option<Slip> {
     }
 }
 
-fn module_file_slip(path: &Path, read: &io::Result<std::fs::Metadata>) -> Option<Slip> {
+fn module_file_slip(path: &Path, read: &io::Result<std::fs::Metadata>, owner: u32) -> Option<Slip> {
     let file = path.display();
     let installed = format!(
         "install the approved module file at {file} as a file root owns and alone can write, or \
@@ -455,7 +455,7 @@ fn module_file_slip(path: &Path, read: &io::Result<std::fs::Metadata>) -> Option
         ),
         Ok(meta) => {
             let mut causes = Vec::new();
-            if meta.uid() != 0 {
+            if meta.uid() != owner {
                 causes.push(format!("user {} owns it", meta.uid()));
             }
             if meta.mode() & 0o022 != 0 {
@@ -470,6 +470,18 @@ fn module_file_slip(path: &Path, read: &io::Result<std::fs::Metadata>) -> Option
             })
         }
     }
+}
+
+fn module_refusal(path: &Path, owner: u32) -> Option<(String, Option<Slip>)> {
+    let read = std::fs::metadata(path);
+    let trusted = (read.as_ref()).is_ok_and(|meta| meta.uid() == owner && meta.mode() & 0o022 == 0);
+    (!trusted).then(|| {
+        let first = format!(
+            "kestrike-bind: {} must be root-owned and writable by root only",
+            path.display()
+        );
+        (first, module_file_slip(path, &read, owner))
+    })
 }
 
 impl Arguments {
@@ -1563,24 +1575,11 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let root_only = |path: &Path| {
-                let read = std::fs::metadata(path);
-                let trusted =
-                    (read.as_ref()).is_ok_and(|meta| meta.uid() == 0 && meta.mode() & 0o022 == 0);
-                if !trusted {
-                    eprintln!(
-                        "kestrike-bind: {} must be root-owned and writable by root only",
-                        path.display()
-                    );
-                    explain(module_file_slip(path, &read));
-                }
-                trusted
-            };
-            if !manifest
-                .modules
-                .iter()
-                .all(|module| root_only(&module.file))
-            {
+            let refused =
+                (manifest.modules.iter()).find_map(|module| module_refusal(&module.file, 0));
+            if let Some((first, slip)) = refused {
+                eprintln!("{first}");
+                explain(slip);
                 return ExitCode::FAILURE;
             }
             let metadata = match (arguments.eni.is_some())
@@ -2198,7 +2197,7 @@ mod tests {
             )
         };
         let lines = |path: &Path, read: &io::Result<std::fs::Metadata>| {
-            printed(first(path), module_file_slip(path, read))
+            printed(first(path), module_file_slip(path, read, 0))
         };
         let installed = "install the approved module file at";
         let absent = Path::new("/m/absent.ko");
@@ -2252,6 +2251,59 @@ mod tests {
             &[installed],
         );
         assert_eq!(writable[1].contains("owns it"), owner != 0, "{writable:#?}");
+    }
+
+    #[test]
+    fn a_module_file_is_refused_unless_its_owner_alone_can_write_it() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let owner = unsafe { libc::geteuid() };
+        // SAFETY: `c"module.ko"` supplies a valid NUL-terminated name to `memfd_create`.
+        let held = unsafe { libc::memfd_create(c"module.ko".as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(held >= 0, "premise: {}", io::Error::last_os_error());
+        // SAFETY: `memfd_create` succeeded, so `held` is an open descriptor that this case alone owns.
+        let held = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(held) };
+        let file = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+        let first = format!(
+            "kestrike-bind: {} must be root-owned and writable by root only",
+            file.display()
+        );
+        let refusal =
+            |owner| module_refusal(&file, owner).map(|(first, slip)| printed(first, slip));
+        for (mode, written) in [
+            (0o644, None),
+            (0o600, None),
+            (0o664, Some("0664")),
+            (0o646, Some("0646")),
+            (0o666, Some("0666")),
+        ] {
+            held.set_permissions(std::fs::Permissions::from_mode(mode))
+                .unwrap();
+            let lines = refusal(owner);
+            match written {
+                None => assert_eq!(lines, None, "mode {mode:o}"),
+                Some(printed) => {
+                    let lines = lines.unwrap_or_else(|| panic!("mode {mode:o} passed"));
+                    let cause = format!("its group or other users can write it (mode {printed})");
+                    assert_slip(&lines, &first, &[&cause], &[]);
+                    assert!(!lines[1].contains("owns it"), "{lines:#?}");
+                }
+            }
+        }
+        held.set_permissions(std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        let other = refusal(owner.wrapping_add(1)).expect("a file of another owner is refused");
+        assert_slip(&other, &first, &[&format!("user {owner} owns it")], &[]);
+        assert!(!other[1].contains("write it"), "{other:#?}");
+        let absent = Path::new("/proc/self/fd/4294967295");
+        let (line, slip) = module_refusal(absent, owner).expect("an absent file is refused");
+        assert_eq!(
+            line,
+            "kestrike-bind: /proc/self/fd/4294967295 must be root-owned and writable by root only"
+        );
+        let cause = slip.expect("an absent file has a cause").cause;
+        assert_eq!(cause, "the module file /proc/self/fd/4294967295 is absent");
     }
 
     fn bind_lines(
