@@ -39,8 +39,11 @@
 //! unset, the record is bound to the archives by its place under the
 //! prefix alone. Under either, the digest is handed on only where the
 //! library directory resolves, through links, to the `lib` of the resolved
-//! prefix and each linked archive to a file under it, as does each archive
-//! in that directory of a library the link takes by a bare name. The link
+//! prefix and each linked archive to a file under it, as does each entry
+//! in that directory under the archive name of a library the link takes by
+//! a bare name, which is besides a regular file that opens with the magic
+//! of an archive that holds its members: a thin archive, a directory and an
+//! entry whose lookup fails other than as not found give no digest. The link
 //! searches that directory at every link, and the script reads it at its
 //! run alone: with the variable unset the build names the install's prefix
 //! as a rerun input, so an entry made, removed or exchanged in that
@@ -276,25 +279,18 @@ fn main() {
     // The record under the prefix describes the linked archives only where they are the prefix's
     // own: the library directory resolves, through links, to the `lib` of the resolved prefix, and
     // each archive of the link plan to a file under it. A library the plan names bare is left to the
-    // linker where the library directory, which is a search path of the link, holds no archive of its
-    // name; an entry of that name there, a link that leads nowhere among them, is held as a planned
-    // archive is. Each planned archive is resolved once here and opened beneath the held prefix,
-    // and the staging copies from the files this check opened.
+    // linker where the library directory, which is a search path of the link, holds no entry of its
+    // archive's name; an entry of that name there is held by `bare_archives` to a regular archive
+    // of the prefix's own that holds its members. Each planned archive is resolved once here and
+    // opened beneath the held prefix, and the staging copies from the files this check opened.
     let named = |name: &String| libdir.join(format!("lib{name}.a"));
     let planned = plan.archives.iter().chain(&plan.bundled);
     let opened = |name: &String| held.as_ref()?.archive(&named(name));
     let sources: Vec<Option<fs::File>> = planned.map(opened).collect();
-    let own = held.as_ref().is_some_and(|held| {
-        let lib = held.lib();
-        let inside = |name: &String| {
-            let file = fs::canonicalize(named(name));
-            file.is_ok_and(|file| file.starts_with(&lib))
-        };
-        let searched = |name: &&String| fs::symlink_metadata(named(name)).is_ok();
-        let mut bare = plan.system.iter().filter(searched);
-        fs::canonicalize(&libdir).is_ok_and(|resolved| resolved == lib)
-            && sources.iter().all(Option::is_some)
-            && bare.all(inside)
+    let bare = held.as_ref().and_then(|held| {
+        let own = fs::canonicalize(&libdir).is_ok_and(|resolved| resolved == held.lib());
+        let own = own && sources.iter().all(Option::is_some);
+        own.then(|| bare_archives(held, &libdir, &plan.system))?
     });
     // The lane's measure of the linked archives, where the lane states one, is held to the record's
     // own `Archive: ` lines. The variable is handed on as the environment holds it and read as Cargo
@@ -319,7 +315,7 @@ fn main() {
         let whole = prefix.unwrap_or(libdir.as_path());
         println!("cargo::rerun-if-changed={}", whole.display());
     }
-    let installed = recorded.filter(|_| own).and_then(|recorded| {
+    let installed = recorded.filter(|_| bare.is_some()).and_then(|recorded| {
         let archives = recorded.archives.as_bytes();
         let archives = (!archives.is_empty()).then(|| sha256::hex(archives));
         select::agreed(recorded.patches, archives.as_deref(), measured.as_deref())
@@ -449,6 +445,34 @@ fn commit_patches() -> String {
         };
     }
     sha256::hex(lines.as_bytes())
+}
+
+/// The archives that stand in the library directory `libdir` under the names of `system`, the
+/// libraries the link takes by a bare name, each with the file opened for it beneath the held
+/// prefix; a library with no entry `lib<name>.a` there has none. `None` where such an entry is
+/// no archive of the prefix's own: one that resolves, through links, to no regular file under the
+/// prefix's `lib`, a directory and a link that leads nowhere among them; one that opens with
+/// another magic than an archive's that holds its members, as a thin archive does; and one whose
+/// lookup fails other than as not found, which may stand there.
+fn bare_archives(
+    held: &select::Held,
+    libdir: &Path,
+    system: &[String],
+) -> Option<Vec<(String, fs::File)>> {
+    let mut archives = Vec::new();
+    for name in system {
+        let archive = libdir.join(format!("lib{name}.a"));
+        match fs::symlink_metadata(&archive) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+            Ok(_) => {}
+        }
+        let (mut file, mut opening) = (held.archive(&archive)?, [0; 8]);
+        file.read_exact(&mut opening).ok()?;
+        metadata::check_archive_members(&archive, &opening).ok()?;
+        archives.push((name.clone(), file));
+    }
+    Some(archives)
 }
 
 /// Copies each planned archive into a new staging directory under `out`. `sources` holds, in the

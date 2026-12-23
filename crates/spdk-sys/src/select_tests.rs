@@ -4562,6 +4562,113 @@ fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
     );
 }
 
+/// Makes at `archive` an archive of one object that defines the integer `symbol`, by `ar` under
+/// the option letters `letters`: `rcs` for an archive that holds its member and `rcsT` for a thin
+/// one, which names the object at its place under `scratch`.
+#[cfg(not(spdk_sys_asan))]
+fn archive_of(scratch: &Path, archive: &Path, symbol: &str, letters: &str) {
+    let source = scratch.join(std::format!("{symbol}.c"));
+    let object = source.with_extension("o");
+    std::fs::write(&source, std::format!("int {symbol};\n")).unwrap();
+    let mut compile = Command::new("cc");
+    compile.arg("-c").arg(&source).arg("-o").arg(&object);
+    let mut archived = Command::new("ar");
+    archived.arg(letters).arg(archive).arg(&object);
+    for mut command in [compile, archived] {
+        assert!(command.status().unwrap().success(), "{command:?}");
+    }
+}
+
+/// The `Archive: ` lines of the archives in `lib`, as an install's build record holds them: one
+/// for each regular file whose name ends in `.a`, in the byte order of the names, each the file's
+/// SHA-256 by `sha256sum`, two spaces and the name.
+#[cfg(not(spdk_sys_asan))]
+fn archive_rows(lib: &Path) -> String {
+    let entries = std::fs::read_dir(lib)
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    let archive = |file: &PathBuf| file.extension() == Some(OsStr::new("a")) && file.is_file();
+    let mut names: Vec<OsString> = entries
+        .filter(archive)
+        .map(|file| file.file_name().unwrap().to_os_string())
+        .collect();
+    names.sort();
+    let mut summed = Command::new("sha256sum");
+    let summed = summed.args(&names).current_dir(lib).output().unwrap();
+    assert!(summed.status.success(), "sha256sum in {}", lib.display());
+    let lines = String::from_utf8(summed.stdout).unwrap();
+    lines
+        .lines()
+        .map(|line| std::format!("Archive: {line}\n"))
+        .collect()
+}
+
+/// An entry in the install's library directory under the archive name of a library that the
+/// link takes by a bare name hands on the install's digest only as a regular archive of the
+/// prefix's own that holds its members. Over a copy of the host's install whose metadata names
+/// one more system library, the case's own, under a record that states one patch set and the
+/// rows of the copy's archives as they stand: an archive of one object under that library's name
+/// gives the record's digest, with no measure stated and with the lane's measure of the record's
+/// rows. A thin archive under that name, whose member stands outside the copy, gives no digest
+/// under either, though the record holds the thin file's own row and the measure is the record's.
+/// A directory under that name gives no digest, and the script's lines name no rerun input at it.
+/// With the archive of one object back and a second library in the metadata whose archive name
+/// is longer than a file name may be, so that its lookup fails and not as not found, the build
+/// gives no digest. A build script that held such an entry to its place under the prefix alone,
+/// or read a failed lookup as an absent entry, hands the record's digest on in those states.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archive_of_its_members() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let warm = Warm::new("bare-entry");
+    let root = &warm.tree.0;
+    let syslibs = Path::new(&warm.modules).join("spdk_syslibs.pc");
+    let named = std::fs::read_to_string(&syslibs).unwrap();
+    let linked = |libraries: &str| {
+        let private = std::format!("Libs.private: {libraries}");
+        let row = named.replacen("Libs.private:", &private, 1);
+        assert_ne!(row, named, "{named}");
+        std::fs::write(&syslibs, row).unwrap();
+    };
+    linked("-lkestrike_bare_row");
+    let archive = warm.lib.join("libkestrike_bare_row.a");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    // The script's lines of a build under a record of the copy's rows as they stand, and whether
+    // they hold `stated` as the install's digest: `measured` states the lane's measure of the rows.
+    let handed = |entry: &str, measured: bool, stated: &str| {
+        let rows = archive_rows(&warm.lib);
+        std::fs::write(&record, std::format!("Patches: {APPLIED}\n{rows}")).unwrap();
+        let lines = root.join("archive-lines");
+        std::fs::write(&lines, rows).unwrap();
+        let measure = measured.then(|| sha256(&lines));
+        let built = warm.cargo(&["build"], measure.as_deref(), None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let lines = built.script.unwrap().out.with_file_name("output");
+        let lines = std::fs::read_to_string(lines).unwrap();
+        let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
+        let held = lines.lines().any(|held| held == line);
+        assert!(held, "{entry}, measured {measured}: {lines}");
+        lines
+    };
+    archive_of(root, &archive, "kestrike_bare_row", "rcs");
+    handed("an archive", false, APPLIED);
+    handed("an archive", true, APPLIED);
+    std::fs::remove_file(&archive).unwrap();
+    archive_of(root, &archive, "kestrike_bare_row", "rcsT");
+    handed("a thin archive", false, "");
+    handed("a thin archive", true, "");
+    std::fs::remove_file(&archive).unwrap();
+    std::fs::create_dir(&archive).unwrap();
+    let tree = std::format!("cargo::rerun-if-changed={}", archive.display());
+    let lines = handed("a directory", false, "");
+    assert!(!lines.lines().any(|line| line == tree), "{lines}");
+    std::fs::remove_dir(&archive).unwrap();
+    archive_of(root, &archive, "kestrike_bare_row", "rcs");
+    linked(&std::format!("-lkestrike_bare_row -l{}", "k".repeat(252)));
+    handed("a failed lookup", false, "");
+}
+
 /// An archive of a library that the link takes by a bare name, which appears in the install's
 /// library directory behind a build, reruns the build script at the next build of the same target
 /// directory under the same environment, and that run hands on no digest. Over a copy of the

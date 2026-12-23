@@ -225,8 +225,11 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// of the linked archives; an install whose printed
 /// prefix is empty or relative, or whose library directory is another than
 /// that prefix and `/lib`; a library directory, a linked archive or an
-/// archive in that directory of a library the link takes by a bare name
-/// that resolves, through links, outside the `lib` of the resolved prefix;
+/// entry in that directory under the archive name of a library the link
+/// takes by a bare name that resolves, through links, outside the `lib` of
+/// the resolved prefix; such an entry that is no regular file, that opens
+/// with another magic than `!<arch>`, as a thin archive does, or whose
+/// lookup fails other than as not found;
 /// and a bindings-only
 /// build, which reads no install. A record states the build that wrote it:
 /// a manual install over a prefix that a controlled build made keeps that
