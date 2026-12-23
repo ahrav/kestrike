@@ -334,7 +334,11 @@ worker: for each receipt, the dated entry of `chaos/loop/log.md` that records it
 is the repository's record of the worker that made it. First run the contract check.
 When it names
 a fence `probe-not-refused`, keep that receipt as it is, start no run, and ask the owner
-or the workstream's lead. Otherwise record again the probe of each fence that meets both
+or the workstream's lead. The tool `probe-fence` writes no such receipt: where its probe
+is not refused it exits 1 with one line of cause and leaves the fence with no receipt,
+which the check names `probe-missing`, and at that exit the same stop holds: start no
+run, keep the tool's line with the stop's record, and ask the owner or the workstream's
+lead. Otherwise record again the probe of each fence that meets both
 conditions of "Validate the contract", with the probe command there, since the probe
 replaces the fence's receipt. While their strings equal the row at the base or the freeze,
 all five fences meet the first condition: the four credential fences, whose probe strings
