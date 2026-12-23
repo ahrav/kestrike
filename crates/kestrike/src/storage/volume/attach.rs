@@ -852,8 +852,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(AttachError::AuthorityBounds);
         }
         let read_windows = read.windows();
-        // The warm read length and layout unit size determine `bulk_max` for the recovery I/O share. The resulting
-        // bulk room bounds each checkpoint run's charge.
         let bulk_max = warm
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));

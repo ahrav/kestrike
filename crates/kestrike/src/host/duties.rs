@@ -31,6 +31,13 @@
 //! withdrawn ends the tenure with [`Rerun::Withdrawn`]: the client issues no further request, so the next
 //! incarnation opens one from the durable watermark.
 //!
+//! An Open's completion carries the opening's decision that the record leaves no LSN for a suffix of the tenure
+//! ([`Done::Open`]). The turn that adopts a completion under that decision sets the owner's mutation latch,
+//! whatever the opening's certification write returned, and each later adoption sets it again. The opening certifies
+//! the predecessor ends before it refuses `Spent`, which stops the open. A certification write the store refused or
+//! left unanswered returns the open to its View with the latch set, and the next Open sends the certification
+//! writes the viewed record still lacks and no other request before it refuses `Spent`.
+//!
 //! The record view runs once per view period: the duties snapshot the last Report the authority evaluated and the
 //! last listing, then submit a [`Job::View`]. Its completion feeds [`Owner::observe_shard_view`], refreshes the
 //! freshness clock or marks a failed read, using the view's send time on the serving clock for either outcome, and
@@ -206,8 +213,8 @@ pub enum Open {
     /// view's layout admit no log, the first View's layout differs from the warm read's layout, a later View's layout
     /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
     /// active volume or a volume record that names another shard than the shard record's, a view record is missing
-    /// or undecodable, the client withdrew, the chain admits no suffix of the
-    /// tenure, the opening returned `WriteRefused::Layout` or `WriteRefused::Manifest`, or the owner withdrew.
+    /// or undecodable, the client withdrew, the chain admits no suffix of the tenure, the opening returned
+    /// `WriteRefused::Layout`, `WriteRefused::Manifest` or `WriteRefused::Spent`, or the owner withdrew.
     /// A suffix step ends the open when it returns `WriteRefused::Tenure` or `WriteRefused::Layout`.
     Stopped,
 }
@@ -491,6 +498,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     rolling: Option<Box<roll::Roll>>,
     /// The open settled with the log closed; the next committed Publish runs the open again.
     open_again: bool,
+    /// `settle` sets it when the opening decided that the record leaves no LSN for a suffix of the tenure, beside
+    /// [`WriteRefused::Spent`], which stops the open, and beside a failed certification, behind which the open runs
+    /// again. Once set it stays set, and each turn that adopts a completion sets the owner's mutation latch under it.
+    spent: bool,
 }
 
 impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
@@ -584,6 +595,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             roll_unpublished: false,
             rolling: None,
             open_again: false,
+            spent: false,
         }
     }
 
@@ -633,7 +645,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let mut paged = false;
         if let Some(done) = self.lane.poll() {
             paged = matches!(done, Done::Page { .. });
-            if let Some(exit) = self.adopt(owner, done, now) {
+            let exit = self.adopt(owner, done, now);
+            let latch = self.spent;
+            #[cfg(test)]
+            let latch = latch
+                && crate::storage::checkpoint::PLANT.with(std::cell::Cell::get)
+                    != Some(crate::storage::checkpoint::Plant::Unlatched);
+            if latch {
+                owner.refuse_mutations();
+            }
+            if let Some(exit) = exit {
                 self.publish(owner, now, true);
                 return Some(exit);
             }
@@ -827,16 +848,21 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     self.resettled(possible, confirmed);
                 } else {
                     self.returned(possible);
-                    self.settle(confirmed.map(|read| (read, false)), Open::Opening, now);
+                    let confirmed = confirmed.map(|read| (read, false));
+                    self.settle((confirmed, false), Open::Opening, now);
                 }
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
             }
-            Done::Open { possible, opened } => {
+            Done::Open {
+                possible,
+                opened,
+                spent,
+            } => {
                 self.returned(possible);
                 let ended = write_withdrew(owner, &opened, now);
-                self.settle(opened, Open::Opened, now);
+                self.settle((opened, spent), Open::Opened, now);
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
@@ -1233,13 +1259,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// In `Open::Confirming` or `Open::Opening`, an acknowledged write replaces `self.read` and clears `self.unsettled`.
+    ///
+    /// `spent` is the decision of the job's opening that the record leaves no LSN for a suffix of the tenure
+    /// ([`Done::Open`]), and `false` for a Confirm. It sets `self.spent` in every state of the open and whatever
+    /// `written` holds, so the turn that adopts the completion sets the owner's mutation latch. `WriteRefused::Spent`
+    /// then stops the open. A store error beside the decision is a certification the store refused or left
+    /// unanswered: the open runs again from the next view as after every such error, and its next Open sends the
+    /// certification writes the record still lacks and nothing else, since an opening under the decision places no
+    /// log and requests no reservation.
     fn settle(
         &mut self,
-        written: Result<(Read<ShardRecord>, bool), WriteRefused>,
+        (written, spent): (Result<(Read<ShardRecord>, bool), WriteRefused>, bool),
         next: Open,
         now: u64,
     ) {
         self.writing = false;
+        self.spent |= spent;
         if !matches!(self.open, Open::Confirming | Open::Opening) {
             return;
         }
@@ -1269,6 +1304,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     capture.publish_due = true;
                 }
             }
+            // A stopped open halts capture under every capture policy.
+            Err(WriteRefused::Spent) => (self.open, self.spent) = (Open::Stopped, true),
             Err(
                 WriteRefused::Tenure
                 | WriteRefused::Chain
@@ -1692,6 +1729,9 @@ mod roll;
 #[cfg(test)]
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;
+#[cfg(test)]
+#[path = "duties_spent_tests.rs"]
+pub(crate) mod spent_tests;
 #[cfg(test)]
 #[path = "duties_status_tests.rs"]
 mod status_tests;
