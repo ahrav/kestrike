@@ -6920,6 +6920,87 @@ fn a_tenure_withdrawn_in_recovering_or_unverified_submits_its_reports_behind_a_r
 }
 
 #[test]
+fn a_rejudge_report_applied_one_serving_window_late_leaves_the_rejudge_owed() {
+    use super::HoldState;
+    use super::gate_fixture::{arena, attach_reserving, bounds_with, limits, own, ticks};
+    use crate::failover::serving::{Deposing, Machine};
+    use crate::storage::PolledRefusal;
+    const WINDOW: u64 = 1_000;
+    let bounds = bounds_with(limits(), WINDOW, 0);
+    let session = crate::storage::next_session();
+    let time = Rc::new(Cell::new(0));
+    let then = Rc::new(Cell::new(None));
+    let authority = super::ServingAuthority::new(
+        bounds,
+        Machine::issued(bounds, &session, own()),
+        Box::new(Stepping {
+            time: Rc::clone(&time),
+            then: Rc::clone(&then),
+        }),
+        session,
+    );
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+    ticks(&mut volume, &control, 64);
+    volume.authority_event(Event::Withdraw(Cause::Status(Deposing::Conflict)));
+    assert_eq!(
+        (
+            volume.authority_report().hold,
+            volume.authority.report,
+            volume.authority.faulted_at
+        ),
+        (HoldState::Pending, None, None),
+        "premise: the status owes a rejudge, with no Report outstanding and no clock fault"
+    );
+    registry.borrow_mut().budget = Some(0);
+    time.set(bounds.report_period());
+    let mut rounds = 0;
+    while volume.authority.report.is_none() {
+        ticks(&mut volume, &control, 1);
+        rounds += 1;
+        assert!(rounds < 8, "premise: the rejudge Report is submitted");
+    }
+    let (_, _, submitted) = volume.authority.report.expect("the rejudge Report");
+    let reports = registry.borrow().reports();
+    registry.borrow_mut().budget = None;
+    then.set(Some(submitted + WINDOW));
+    ticks(&mut volume, &control, 1);
+    assert_eq!(
+        (
+            time.get(),
+            volume.authority.report.map(|(_, _, at)| at),
+            volume.authority.expired,
+            volume.authority_report().hold,
+            volume.poll_report().err(),
+            registry.borrow().reports() - reports
+        ),
+        (
+            submitted + WINDOW,
+            Some(submitted + WINDOW),
+            None,
+            HoldState::Pending,
+            Some(PolledRefusal::UNREADABLE),
+            1
+        ),
+        "the own holder's Report whose collected terminal applies one serving window after its submission is \
+         no evidence for the poll and leaves the rejudge owed, so the next Report goes out on that turn"
+    );
+    ticks(&mut volume, &control, 8);
+    assert_eq!(
+        (
+            registry.borrow().reports() - reports,
+            volume.authority_report().hold,
+            volume
+                .poll_report()
+                .map(|polled| polled.report().submitted_at)
+        ),
+        (1, HoldState::Clear, Ok(submitted + WINDOW)),
+        "that Report reaches the poll and discharges the rejudge"
+    );
+}
+
+#[test]
 fn a_root_read_stamped_inside_the_window_is_refused_once_the_own_sample_stands_at_its_natural_end()
 {
     use super::gate_fixture::{arena, attach_reserving, ticks};
