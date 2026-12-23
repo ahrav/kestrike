@@ -472,8 +472,9 @@ impl Fleet<'_> {
                 if self.refused.contains_key(&(at, member)) {
                     self.returning.insert((at, member));
                 } else if (self.cells[at].held.iter()).any(|(of, _)| *of == member) {
-                    // A held process with no next incarnation queued has it queued when its hold ends
-                    // (`Fleet::rerun_held`), and the return stays open from then.
+                    // A held process with no next incarnation queued keeps its return open across the hold. The
+                    // script's rerun of the hold (`Fleet::rerun_held`) queues that incarnation and moves the marker
+                    // to `Fleet::returning`; the hold stands until the incarnation starts.
                     self.held_returns.insert((at, member));
                 }
             }

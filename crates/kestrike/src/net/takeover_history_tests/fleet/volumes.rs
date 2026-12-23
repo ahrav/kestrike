@@ -748,8 +748,9 @@ impl Fleet<'_> {
     /// [`Fleet::held`] for an incarnation the production composition just ran for `member` on cell `at`. Under the
     /// fleet's rerun arm ([`Fleet::held_rerun_rounds`]) the process's next incarnation is queued here
     /// ([`Fleet::queue_held`]): its entry is due that many rounds behind this round, in which the incarnation
-    /// ended, and the host loop runs it at its first pass at or behind the due round. The hold and the device of the
-    /// cell's volume stay as they are.
+    /// ended, and the host loop gives it its turn at its first pass at or behind the due round in which its host is
+    /// not paused; a turn that finds no free tenure slot runs no incarnation ([`Fleet::rerun_refused`]). The hold
+    /// and the device of the cell's volume stay as they are.
     ///
     /// # Panics
     ///
@@ -779,8 +780,10 @@ impl Fleet<'_> {
         );
         self.held(at, member, recovery);
         if let Some(rounds) = self.held_rerun_rounds {
-            // The queue runs an entry from the round after the one it carries (`Fleet::refused_due`).
-            self.queue_held(at, member, self.round + rounds.saturating_sub(1));
+            // The queue runs an entry from the round after the one it carries (`Fleet::refused_due`). A count
+            // past the last round saturates there, and the entry never comes due.
+            let carried = self.round.saturating_add(rounds.saturating_sub(1));
+            self.queue_held(at, member, carried);
         }
     }
 

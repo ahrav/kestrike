@@ -2619,7 +2619,9 @@ fn fired_rows(report: &Report) -> std::collections::BTreeMap<String, usize> {
 /// changes, the attempts its record consumed from its first stall on and the attempts the shard reports, the
 /// host log's count of reruns, the starts behind a `Held` end with those that stand more than the arm's rounds
 /// behind the start ahead of them, the verdict on the retained set with the shard's activations, and the fired
-/// alarm rows.
+/// alarm rows. The attempts consumed are the attempts the shard reports less those of its record at the stall,
+/// and read `None` where no stall is logged for the shard or the shard reports fewer, as it can behind a
+/// replacement, whose record counts its attempts anew.
 fn rerun_figures(name: &str, report: &Report, at: usize) -> Vec<String> {
     let shard = &report.shards[at];
     let number = shard.placement.shard.get();
@@ -2631,7 +2633,7 @@ fn rerun_figures(name: &str, report: &Report, at: usize) -> Vec<String> {
     let at_stall = stalled
         .min()
         .and_then(|from| versions.get(from.saturating_sub(1)));
-    let consumed = at_stall.map(|then| shard.attempts - then.attempts);
+    let consumed = at_stall.and_then(|then| shard.attempts.checked_sub(then.attempts));
     let behind = super::host_tests::starts_behind_a_hold(shard);
     let due = super::host_tests::HELD_RERUN_ROUNDS;
     let late = behind.iter().filter(|(_, held, next)| *next > held + due);
@@ -2798,8 +2800,9 @@ fn played_round_by_round(
 }
 
 /// The waves of takeovers of `report`, a wave being the takeover periods the fleet logged in one round, as figure
-/// lines: for each of the first `shown` waves behind the first, its round, its periods as shard, host and
-/// blocker, and the latest designation of each period's shard to its host at or ahead of that round, with the
+/// lines: for each of the first `shown` waves behind the first, its round, its periods as shard, host and the
+/// refusal its row reads at the run's end, none once the process's next incarnation acquired a tenure, and
+/// the latest designation of each period's shard to its host at or ahead of that round, with the
 /// verdict the reconciler log holds for that step. The designation is the write that names the taker standby,
 /// ahead of which its takeover has no nomination to act on.
 fn wave_lines(name: &str, report: &Report, shown: usize) -> Vec<String> {

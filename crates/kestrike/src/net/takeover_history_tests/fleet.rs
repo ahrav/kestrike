@@ -4094,11 +4094,17 @@ struct Fleet<'c> {
     /// for a hold, and a script's event reruns one ([`faults::Action::Rerun`]). With `Some(rounds)`, each place
     /// that records the hold of an incarnation the production composition ran ([`Fleet::held_as_marked`]) queues
     /// the process's next incarnation as [`Fleet::rerun_held`] does, with its entry due `rounds` rounds behind the
-    /// round the incarnation ended, and leaves the device of the cell's volume as it is; the host loop runs the
-    /// entry at its first pass at or behind the due round, which comes later where a recovery sweep or a takeover
-    /// ahead of it in the pass takes rounds. A hold recorded inside such a rerun is queued as a refusal that
-    /// recurred ([`Fleet::recurred`]), so a process's first hold alone keeps the host loop open. A stated zero
-    /// reads as one: an entry is due no earlier than the round behind the one its incarnation ended in. The
+    /// round the incarnation ended, and leaves the device of the cell's volume as it is; the due round is the
+    /// earliest the entry runs: the host loop gives it its turn at its first pass at or behind that round in which
+    /// its host is not paused, which comes later where a recovery sweep or a takeover ahead of it in the pass
+    /// takes rounds, and a turn that finds no free tenure slot runs no incarnation. A hold recorded inside a rerun
+    /// the queue ran ([`Fleet::rerun_refused`]) is marked as a refusal that recurred ([`Fleet::recurred`]), also
+    /// where it is the process's first hold behind a rerun exit, as the hold of an activation's retry is, and
+    /// keeps no host loop open. A hold recorded at any other place, a later hold of the same process among them,
+    /// is queued as a first refusal and keeps the host loop open to its rerun's turn as [`Fleet::refused_first`]
+    /// and [`Fleet::fresh_first`] state, and so does a held entry that its turn put back for want of a free
+    /// tenure slot. A stated zero reads as one: an entry is due no earlier than the round behind the one its
+    /// incarnation ended in. A count past the last round saturates there, and its entry never comes due. The
     /// queueing reads no state of the volume, so the arm reruns every process whose hold those places record,
     /// whatever held it. The rounds are the harness's own scale and state no seconds: one backoff of the
     /// production policy (`host::supervise`), 1 s to 8 s, is 10,000 to 80,000 rounds against a horizon of

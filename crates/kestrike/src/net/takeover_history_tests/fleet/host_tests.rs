@@ -6011,8 +6011,9 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
 /// Each start of `shard`'s supervision log that stands behind an end under the label `Held`, as its host, the
 /// round of the start ahead of it on that host and its own round, in log order. A supervisor's clock reads the
 /// round's time (`supervised`), so an incarnation over `ROUND_US` is the round its start was given in. A restart
-/// and a fresh activation end in the round they start in, so the earlier round is the round the held run ended;
-/// a takeover's period that held started in an earlier round than it ended in.
+/// and a fresh activation end in the round they start in, so the earlier round is the round the held run ended.
+/// A takeover's period that held ran under its standby's child, so the start ahead of it is that child's start,
+/// in the period's round or an earlier one.
 pub(super) fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> {
     use super::supervised::Supervised;
     use crate::failover::report::Ended;
@@ -6043,9 +6044,9 @@ pub(super) fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> 
 /// holds at a kept command. The arm queues the next incarnation of each, so the activation's retry serves s3 cold
 /// at `E = 2`, as the scripted rerun's does, and the lone loss earns its credit. Each start behind a `Held` end
 /// stands [`HELD_RERUN_ROUNDS`] rounds or more behind the round the held run ended: the queue holds the entry to
-/// that round and the host loop runs it at its first pass at or behind it. The host log's count of reruns reads
-/// those starts less one, the activation's retry, which the activation's own turn runs outside the queue of
-/// refused processes. The case prints the shard's attempts beside the count and holds the two to no equality: a
+/// that round, which is the earliest the host loop runs it. The host log's count of reruns reads those starts
+/// less one, the activation's retry, which the activation's own turn runs outside the queue of refused
+/// processes. The case prints the shard's attempts beside the count and holds the two to no equality: a
 /// hold ahead of the bump consumes no attempt.
 #[test]
 fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_activation_s_retry_serves_cold()
@@ -6076,9 +6077,10 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
     assert_eq!(behind.iter().find(early), None, "{behind:?}");
     let hosts: BTreeSet<u64> = behind.iter().map(|&(host, ..)| host).collect();
     assert_eq!(hosts, BTreeSet::from([H0, H3]), "{behind:?}");
-    // H0's incarnation behind its refused takeover held and reran, beside the activation's one retry.
+    // H0's incarnation behind its refused takeover held and reran, and a rerun of it that held again reran,
+    // beside the activation's one retry.
     let successor = behind.iter().filter(|&&(host, ..)| host == H0).count();
-    assert!(successor >= 2, "{behind:?}");
+    assert!(successor >= 3, "{behind:?}");
     let reruns = report.hosts.refused_reruns;
     assert_eq!(behind.len(), reruns as usize + 1, "{behind:?}");
     println!(
@@ -6088,18 +6090,26 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
     );
 }
 
-/// The rerun arm queues a held restart's next incarnation for the round [`HELD_RERUN_ROUNDS`] behind the round
-/// it ended in, and the switch off queues none. On a seeded fleet H3's restart of s3 at its host's return holds
-/// over the stalled device. With the arm on the queue holds the process's entry with the return's marker
-/// ([`Fleet::returning`]), gives it no turn in the rounds short of the stated one and its turn in that round.
-/// With the switch off the queue holds no entry of the process, the return stays open with the hold
-/// ([`Fleet::held_returns`]) and no round gives the process a turn. Under either the hold stands and the device
+/// The rerun arm queues a held restart's next incarnation for the stated round behind the round it ended in, and
+/// the switch off queues none. On a seeded fleet H3's restart of s3 at its host's return holds over the stalled
+/// device. With the arm on the queue holds the process's entry with the return's marker ([`Fleet::returning`]),
+/// gives it no turn in the rounds short of the stated one and its turn in that round: the eighth behind the end
+/// at [`HELD_RERUN_ROUNDS`], and the first at a stated one and at a stated zero, which reads as one. A count
+/// past the last round saturates: its entry stands in the queue with the return's marker and no round gives it
+/// a turn. With the switch off the queue holds no entry of the process, the return stays open with the hold
+/// ([`Fleet::held_returns`]) and no round gives the process a turn. Under each the hold stands and the device
 /// stays stalled: the arm queues the incarnation and clears nothing.
 #[test]
 fn the_rerun_arm_queues_a_held_restart_s_next_incarnation_the_stated_rounds_behind_its_end() {
     use super::volumes::Device;
     let config = Config::stall(1);
-    for rounds in [Some(HELD_RERUN_ROUNDS), None] {
+    for rounds in [
+        Some(HELD_RERUN_ROUNDS),
+        Some(1),
+        Some(0),
+        Some(u64::MAX),
+        None,
+    ] {
         let (mut fleet, _draws) = hosted(&config);
         let at = hosts::FAULTED;
         let member = fleet.cells[at].holder;
@@ -6122,13 +6132,15 @@ fn the_rerun_arm_queues_a_held_restart_s_next_incarnation_the_stated_rounds_behi
                 fleet.held_returns.contains(&process),
             );
             assert_eq!(markers, (queued, !queued), "{rounds:?}");
-            for behind in 1..HELD_RERUN_ROUNDS {
+            // The entry's one turn: the stated round behind the end, a stated zero reading as one.
+            let turn = rounds.map(|stated| stated.max(1));
+            for behind in 1..=HELD_RERUN_ROUNDS {
                 fleet.round = ended + behind;
-                assert_eq!(fleet.refused_due(), None, "{rounds:?}: round {behind}");
+                let due = (turn == Some(behind)).then_some((at, member, true));
+                assert_eq!(fleet.refused_due(), due, "{rounds:?}: round {behind}");
             }
-            fleet.round = ended + HELD_RERUN_ROUNDS;
-            let due = rounds.map(|_| (at, member, true));
-            assert_eq!(fleet.refused_due(), due, "{rounds:?}");
+            let stands = rounds == Some(u64::MAX);
+            assert_eq!(fleet.refused.contains_key(&process), stands, "{rounds:?}");
             assert!(
                 held(fleet),
                 "{rounds:?}: the hold stands until the next incarnation starts"
