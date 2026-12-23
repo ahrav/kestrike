@@ -1,21 +1,19 @@
 //! `WcManifest::read` refuses a path whose final component is a symbolic link.
 //!
-//! `read` returns `WcError::Manifest("file")` when the final component of `path` is a symbolic link.
-//!
 //! Each test writes the well-formed manifest of a fixture host to a regular file, gives the file a
 //! mode, and names it three ways: by its own path, by a symbolic link with an absolute target and by a
 //! symbolic link with a relative target. Both links resolve to the file, so an open that followed them
 //! would reach its owner and mode. The file named by its own path answers by what it is. At mode 0o644
 //! its owner decides: a file of the test's user is refused as `owner`, and a file of root, who owns it
 //! when root runs the test, is read. At mode 0o666 the file is refused as `mode` under either owner,
-//! since the mode is checked first. Each link answers `file`. The read of the file's own path is the
+//! since the mode is checked first. Opening either symbolic link returns `ManifestFile`. The read of the file's own path is the
 //! sibling: the same file and the same steps without the link.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
 use super::fixture::Fixture;
-use super::wc::{WcError, WcManifest};
+use super::wc::{ManifestStep, WcError, WcManifest};
 
 /// What `WcManifest::read` answered for one manifest file under each of its names, with the premises
 /// the answers rest on, read while the fixture's tree existed.
@@ -97,12 +95,15 @@ fn answers_at(mode: u32) -> Answers {
 
 /// The refusal of a path whose final component is a symbolic link.
 fn refused_as_a_link() -> Result<WcManifest, WcError> {
-    Err(WcError::Manifest("file"))
+    Err(WcError::ManifestFile {
+        step: ManifestStep::Open,
+        kind: std::io::Error::from_raw_os_error(libc::ELOOP).kind(),
+    })
 }
 
 /// A manifest of mode 0o644 answers by its own path for its owner: refused as `owner` when the test's
-/// user owns it, and read when root does. A symbolic link to it, absolute or relative, is refused as
-/// `file` under either owner: the link is not followed to the owner check.
+/// user owns it, and read when root does. For either owner, opening an absolute or relative symbolic
+/// link to it returns `ManifestFile` before the owner check.
 #[test]
 fn a_link_to_a_manifest_refused_for_its_owner_is_refused_as_a_link() {
     let answers = answers_at(0o644);
@@ -123,8 +124,8 @@ fn a_link_to_a_manifest_refused_for_its_owner_is_refused_as_a_link() {
     );
 }
 
-/// A manifest of mode 0o666 is refused by its own path for its mode. A symbolic link to it, absolute or
-/// relative, is refused as `file`: the link is not followed to the mode check.
+/// The mode check rejects a manifest opened directly with mode 0o666. Opening an absolute or relative
+/// symbolic link to it returns `ManifestFile` before the mode check.
 #[test]
 fn a_link_to_a_manifest_refused_for_its_mode_is_refused_as_a_link() {
     let answers = answers_at(0o666);
@@ -197,10 +198,17 @@ impl Drop for StandInType {
 #[test]
 fn a_manifest_whose_descriptor_reads_a_served_type_or_no_type_is_refused_ahead_of_its_owner_and_mode()
  {
-    let readers: [(&str, super::binder::TypeReader); 2] =
-        [("a served type", served), ("a failed type read", unread)];
+    let unread_kind = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    let unread_step = WcError::ManifestFile {
+        step: ManifestStep::Fstatfs,
+        kind: unread_kind,
+    };
+    let readers: [(&str, super::binder::TypeReader, WcError); 2] = [
+        ("a served type", served, WcError::Manifest("file system")),
+        ("a failed type read", unread, unread_step),
+    ];
     let (mut seen, mut wanted) = (Vec::new(), Vec::new());
-    for (row, reader) in readers {
+    for (row, reader, refusal) in readers {
         for mode in [0o644, 0o666] {
             let control = answers_at(mode);
             let by_mode = match mode {
@@ -224,7 +232,7 @@ fn a_manifest_whose_descriptor_reads_a_served_type_or_no_type_is_refused_ahead_o
                 (row, mode),
                 (true, true, 1),
                 [
-                    Err(WcError::Manifest("file system")),
+                    Err(refusal.clone()),
                     refused_as_a_link(),
                     refused_as_a_link(),
                 ],
@@ -276,12 +284,18 @@ fn a_manifest_path_that_names_a_fifo_a_directory_or_a_device_is_refused_as_file_
         matches!(device, Ok(true)),
         "the premise: `/dev/null` is a character device: {device:?}"
     );
+    let no_regular_file = || {
+        Err(WcError::ManifestFile {
+            step: ManifestStep::Open,
+            kind: std::io::ErrorKind::InvalidData,
+        })
+    };
     assert_eq!(
         (from_fifo, from_directory, from_device, returned),
         (
-            Some(refused_as_a_link()),
-            refused_as_a_link(),
-            refused_as_a_link(),
+            Some(no_regular_file()),
+            no_regular_file(),
+            no_regular_file(),
             true
         ),
         "(the answer for a FIFO with no writer within ten seconds, for a directory, for `/dev/null`, the \
