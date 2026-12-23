@@ -275,6 +275,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on,
     ),
     (
+        "a_stop_inside_a_build_ends_the_publisher_beside_failing_record_puts",
+        a_stop_inside_a_build_ends_the_publisher_beside_failing_record_puts,
+    ),
+    (
         "a_published_build_is_fetched_and_swept",
         a_published_build_is_fetched_and_swept,
     ),
@@ -3788,7 +3792,8 @@ fn a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome() {
     let case = Case::new("publish-beat");
     let head = "b".repeat(40);
     fs::write(case.dir.join("git.head"), &head).expect("the head");
-    case.script("cargo.ms", "4500");
+    let held = case.dir.join("cargo.hold");
+    fs::write(&held, "").expect("a held build");
     let publisher = publish(&case);
     let of_step = |records: &[(u64, Value)], step: &str| {
         records
@@ -3813,6 +3818,10 @@ fn a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome() {
         ),
         "{output:#}"
     );
+    case.wait_for("a third record of the running build", |case| {
+        of_step(&publisher_records(case), "build") >= 3
+    });
+    fs::remove_file(&held).expect("the build ends");
     case.wait_for("the outcome of the next pass", |case| {
         publisher_records(case)
             .iter()
@@ -3842,7 +3851,7 @@ fn a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome() {
     );
     assert!(
         of_step(pass, "build") >= 3,
-        "a build of four and a half intervals is recorded at three of them or more: {records:#?}"
+        "a build held past its third record is recorded three times or more: {records:#?}"
     );
     let order = ["fetch", "build", "archive", "upload"];
     let steps: Vec<usize> = pass[..end]
@@ -3944,6 +3953,36 @@ fn a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on() {
     assert_eq!(
         printed, failed,
         "each failed put is printed once, the helper's and the outcome's: {stderr}"
+    );
+}
+
+fn a_stop_inside_a_build_ends_the_publisher_beside_failing_record_puts() {
+    let case = Case::new("publish-record-fails-stop");
+    let record = sim_host::publish::RECORD;
+    fs::write(case.dir.join("git.head"), "d".repeat(40)).expect("the head");
+    fs::write(case.dir.join(format!("aws.fail.put-object.{record}")), "")
+        .expect("failing puts of the record");
+    fs::write(case.dir.join("cargo.hold"), "").expect("a held build");
+    let publisher = publish(&case);
+    case.wait_for("two failed puts of the record inside the build", |case| {
+        calls(case, "cargo").first().is_some_and(|built| {
+            put_times(case, record)
+                .iter()
+                .filter(|at| **at > time(built))
+                .count()
+                >= 2
+        })
+    });
+    let asked = Instant::now();
+    stop(publisher);
+    assert!(
+        asked.elapsed() < Duration::from_secs(20),
+        "the stop ends the held build and the helper: {:?}",
+        asked.elapsed()
+    );
+    assert!(
+        case.object(record).is_none() && case.object("current.json").is_none(),
+        "the stopped pass stores no record and publishes nothing"
     );
 }
 
@@ -8442,6 +8481,21 @@ fn a_root_is_judged_at_the_reading_after_its_status_download() {
         "the next report stores the whole first cycle: {next:#}"
     );
     stop(watching.running);
+    fs::remove_file(
+        case.dir
+            .join(format!("aws.delay.roots_{campaign}_status.json")),
+    )
+    .expect("the status answers at once");
+    let stored = latest(&case);
+    let (_, _, reported, stderr) = report(&case, &[]);
+    assert_eq!(
+        (
+            &reported["watch"]["interval"],
+            &reported["watch"]["written"]
+        ),
+        (&json!(4), &stored["written"]),
+        "the report's row holds the interval of the record this watch stored: {stderr}{reported:#}"
+    );
 }
 
 fn failure_record(case: &Case, profile: &str, key: &str) -> Option<Vec<u8>> {

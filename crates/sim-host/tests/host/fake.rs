@@ -835,6 +835,10 @@ fn cargo(case: &Path, args: &[String]) -> u64 {
     );
     let code = scripted(case, "cargo.codes", index, 0);
     std::thread::sleep(Duration::from_millis(scripted(case, "cargo.ms", index, 0)));
+    let held = std::time::Instant::now();
+    while case.join("cargo.hold").exists() && held.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     if code != 0 {
         eprintln!("error: could not compile `campaign-supervisor`");
         return code;
