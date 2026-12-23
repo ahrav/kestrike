@@ -2076,7 +2076,7 @@ impl<'m> PutCore<'m> {
         debug_assert_eq!(self.check_holding(requests), Ok(()));
     }
 
-    /// `fail_refused` fails each waiting, ready PUT with a saved flush refusal using `receive_status(refusal)`, preserving the write-command and copy budgets.
+    /// `fail_refused` fails each live, ready PUT whose write set holds a saved flush refusal, with `receive_status(refusal)`. The live-rank scan includes ready PUTs that have left the waiting set but still expect fragments.
     pub(super) fn fail_refused<'s, 'a, C, P: Platform, D: Disk>(
         &mut self,
         requests: &mut Requests<C, Put<'s, 'a, P>>,
@@ -2084,12 +2084,11 @@ impl<'m> PutCore<'m> {
         volume: &Volume<'s, 'a, P, D>,
         now_us: u64,
     ) {
-        if self.pending == 0 {
-            return;
-        }
+        #[cfg(test)]
+        REFUSED_WALKS.with(|total| total.set(total.get() + 1));
         let held = (self.next_rank as usize).div_ceil(u64::BITS as usize);
         let mut from = 0;
-        while let Some(rank) = next_set(&self.ranked_waiting[..held], from) {
+        while let Some(rank) = next_set(&self.ranked_live[..held], from) {
             from = rank + 1;
             let slot = self.ranked[rank as usize];
             let Some((table, put)) = requests.live_put(slot) else {
@@ -2609,6 +2608,16 @@ thread_local! {
 #[cfg(test)]
 pub(super) fn take_fill_reads() -> usize {
     FILL_READS.with(|total| total.replace(0))
+}
+
+#[cfg(test)]
+thread_local! {
+    static REFUSED_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_refused_walks() -> usize {
+    REFUSED_WALKS.with(|total| total.replace(0))
 }
 
 #[cfg(test)]

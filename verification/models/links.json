@@ -247,7 +247,7 @@
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_run(&mut self, index: u32, written: bool)", "digest": "4bf2696134350f63ac6abb1745a49723bacc74919e6b95d9ffa264e8cbc9c118"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn end_run(&mut self, index: u32, ending: Ending) -> bool", "digest": "37e024327d3ebfdfb34b2b72bc20d928b41aa9b73445e3c8e130433d71013b30"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn end_member(", "digest": "42de96cc1cd4b47da9090575c706c7b5e178d17c416dff07e5b3f32d25f1271f"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn refuse_members(&mut self, index: u32, refusal: Refusal)", "digest": "8abb34f4be3aac87c66293b305141aaa0d35bbc1151cb8cba5039fde211446c2"}
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn refuse_members(&mut self, index: u32, refusal: Refusal)", "digest": "48d38b2626ab535c642d22e39c4651d5940ec88d4b86156cbf685d53f10c2f21"}
       ],
       "note": "The successor is a PUT like any other: `apply_write` marks its write set failed at a failed terminal, and for a joined command `apply_run` ends each member on its own set through `end_run` and `end_member`, the path `apply_write` takes too, so every member's set is marked failed, as it is at a written terminal of a joined command on a device the driver reads lost; the progress pass's arm for a fully submitted fill fails it: `DeviceError` for a failed terminal, and where a flush ended a run of the set unwritten, the status of the cause that flush saved on the set through `refuse_members` (`WritableFill::flush_refusal`), as a refused receive answers it."
     },
@@ -579,7 +579,7 @@
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn flush_writes(&mut self)", "digest": "4dd55d5b9171e4016cccc8a0061cff120afb1560ed83c5c3014fa93f7cb0128f"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn ending_before_submit(", "digest": "61d12c9084d4a9faeb597c3bc82ff815e2b6d68fbe23b6a3aac5dad1bf5cbb2b"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn flush_reads_loss(&mut self) -> bool", "digest": "f4c297d9c210f1d78fdceeb57c6a769308403fc5a0b6f22f391f2c200c7dbf0b"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn refuse_members(&mut self, index: u32, refusal: Refusal)", "digest": "8abb34f4be3aac87c66293b305141aaa0d35bbc1151cb8cba5039fde211446c2"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn refuse_members(&mut self, index: u32, refusal: Refusal)", "digest": "48d38b2626ab535c642d22e39c4651d5940ec88d4b86156cbf685d53f10c2f21"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "fn cut_refused(&mut self, index: u32) -> bool", "digest": "66bc59cd4f50d7f340c1784013c5c3c0dc3e0d4429937fa28ce68aa8ef0c67db"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/record/header.rs", "quote": "pub(crate) fn check_header<'a>(", "digest": "d8b83f16e02b224f0fabd0cd5ad43bc8a9735f519dba47447309984a7e07de3e"},

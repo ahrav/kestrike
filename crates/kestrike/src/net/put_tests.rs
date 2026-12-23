@@ -34,7 +34,7 @@ use super::packet::PacketPool;
 use super::put::{
     Deadlines, Occupancy, PutConfig, PutCore, PutLimits, PutReport, ReserveRefusal, next_set,
     take_fill_reads, take_floor_reads, take_progress_visits, take_proven_run_waits,
-    take_renumberings,
+    take_refused_walks, take_renumberings,
 };
 use super::requests::RequestId;
 use super::requests::RequestTable;
@@ -7391,6 +7391,7 @@ fn allowances_over_a_burst(
     };
     let limits = lower(configured);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        take_refused_walks();
         let mut bound = Bound::default();
         for name in 5..13u8 {
             let object = payload(6 * FRAGMENT_LEN as usize, u64::from(name));
@@ -7512,6 +7513,11 @@ fn allowances_over_a_burst(
                 && bound.maintain.is_some()
                 && bound.wake.is_some(),
             "each of the command, copy, maintenance and wake allowances binds in some turn: {bound:?}"
+        );
+        assert_eq!(
+            take_refused_walks(),
+            0,
+            "no flush of the burst saved a refusal, so no turn walked the live PUTs for one"
         );
     });
 }
@@ -13861,6 +13867,129 @@ fn a_loss_read_by_the_flush_behind_put_progress_answers_the_upload_in_that_poll(
             }
         });
     }
+}
+
+/// At a two-unit join, the five-unit record's one-unit tail joins a run. During PUT progress, the four-unit header segment triggers a flush before its own command can submit, and the device refuses the tail's run at that flush.
+#[test]
+fn a_tail_s_run_refused_at_the_header_segment_s_flush_answers_the_upload_in_that_poll() {
+    let unit = crate::storage::IO_UNIT;
+    for lost in [false, true] {
+        let storage = crate::storage::owner_fixture::storage_joining(2 * unit as u32);
+        scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+            let at = request(1, 1);
+            let object = payload(2 * FRAGMENT_LEN as usize, 41);
+            let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+            let before = scene.owner.volume_report();
+            let charged = scene.owner.put_report().write_commands;
+            scene.control.refuse_next(SubmitRefusal {
+                reason: if lost {
+                    RefusalReason::DeviceGone
+                } else {
+                    RefusalReason::InvalidRange
+                },
+                code: None,
+            });
+            for index in 0..2 {
+                let (header, body) = scene.fragment_from(1, at, serial, 7, &object, index);
+                scene.inject_edited(1, &header, &body, |_| {});
+            }
+            scene.turns(1);
+            let report = scene.owner.volume_report();
+            assert_eq!(
+                (
+                    report.writes_submitted - before.writes_submitted,
+                    report.writes_refused - before.writes_refused,
+                    scene.owner.put_report().write_commands - charged
+                ),
+                (0, 1, 2),
+                "premise: the pass charged the tail's member and the header segment's command, the tail's run made its one refused submit attempt and no command was submitted, lost {lost}"
+            );
+            assert_eq!(scene.owner.lost(), lost, "lost {lost}");
+            let replies: Vec<_> = (scene.replies(1).into_iter())
+                .filter(|reply| reply.request == at)
+                .collect();
+            assert_eq!(
+                replies.iter().map(|reply| reply.kind).collect::<Vec<_>>(),
+                [Kind::PutError],
+                "the poll that read the refusal sent the upload's PUT ERROR and no PUT ACK, lost {lost}"
+            );
+            assert_eq!(
+                replies.iter().filter_map(error).collect::<Vec<_>>(),
+                [if lost {
+                    Status::OwnerUnavailable
+                } else {
+                    Status::DeviceError
+                }],
+                "lost {lost}"
+            );
+            assert!(!scene.visible(7), "nothing published, lost {lost}");
+        });
+    }
+}
+
+/// At a four-unit join, the upload's first full segment joins a run while two of its six fragments are still to come. A full device queue keeps that run past the poll that opened it, and the device refuses the run for its range at the next poll's first flush, before PUT progress.
+#[test]
+fn a_run_refused_at_a_poll_s_first_flush_answers_an_upload_with_fragments_to_come_in_that_poll() {
+    let unit = crate::storage::IO_UNIT;
+    let storage = crate::storage::owner_fixture::storage_joining(4 * unit as u32);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let object = payload(6 * FRAGMENT_LEN as usize, 41);
+        let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+        let mut before = scene.owner.volume_report();
+        scene.control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            code: None,
+        });
+        for index in 0..4 {
+            let (header, body) = scene.fragment_from(1, at, serial, 7, &object, index);
+            scene.inject_edited(1, &header, &body, |_| {});
+        }
+        take_refused_walks();
+        scene.turns(1);
+        let mut report = scene.owner.volume_report();
+        assert_eq!(
+            (
+                report.writes_submitted - before.writes_submitted,
+                report.writes_refused - before.writes_refused,
+                take_refused_walks()
+            ),
+            (0, 1, 0),
+            "premise: a full queue sent back the run the DATA poll opened, so the run waits and no refusal is saved"
+        );
+        let kinds = |scene: &mut Scene<'_, '_>| -> Vec<_> {
+            (scene.replies(1).into_iter())
+                .filter(|reply| reply.request == at)
+                .map(|reply| (reply.kind, error(&reply)))
+                .collect()
+        };
+        assert_eq!(
+            kinds(&mut scene),
+            [(Kind::PutAck, None)],
+            "premise: the DATA poll acknowledged the four fragments and the upload stays ready"
+        );
+        before = report;
+        scene.control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::InvalidRange,
+            code: None,
+        });
+        scene.turns(1);
+        report = scene.owner.volume_report();
+        assert_eq!(
+            (
+                report.writes_submitted - before.writes_submitted,
+                report.writes_refused - before.writes_refused
+            ),
+            (0, 1),
+            "premise: the next poll's first flush made the run's refused submit attempt"
+        );
+        assert!(!scene.owner.lost(), "premise: the device stays live");
+        assert_eq!(
+            kinds(&mut scene),
+            [(Kind::PutError, Some(Status::DeviceError))],
+            "the poll whose first flush ended the run unwritten sent the upload's PUT ERROR"
+        );
+    });
 }
 
 /// Flushing a pending run and submitting a PUT segment consume the same per-turn write allowance.

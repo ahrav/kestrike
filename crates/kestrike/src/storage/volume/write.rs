@@ -874,8 +874,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 && record.flush_refusal == SavedRefusal::None
             {
                 record.flush_refusal = SavedRefusal::of(refusal);
+                self.write_refused = true;
             }
         }
+    }
+
+    /// A `true` result means a flush saved a write set's first refusal since the last call. Each call clears `write_refused`.
+    pub(crate) fn take_write_refused(&mut self) -> bool {
+        std::mem::take(&mut self.write_refused)
     }
 
     /// Asks the driver for a loss latched since the table's last record, with the volume armed for the query's length.

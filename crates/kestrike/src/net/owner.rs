@@ -2103,9 +2103,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             now_us,
         );
         // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
-        let ended = self.volume.write_ends();
         self.volume.flush_writes();
-        if self.volume.write_ends() != ended {
+        if self.volume.take_write_refused() {
             self.put
                 .fail_refused(&mut self.requests, &mut self.serve, &self.volume, now_us);
         }
