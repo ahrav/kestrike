@@ -10,6 +10,7 @@ use super::*;
 use crate::json;
 use crate::measurement_frame::edits_support::string;
 use crate::measurement_frame::numbers_support::word;
+use crate::measurement_frame::records_support::object as object_mut;
 use crate::measurement_frame::test_support::{Opens, items, members};
 use crate::paths::tests::Scratch;
 use crate::plants::files::strerror;
@@ -220,8 +221,8 @@ fn drops_a_key(edits: &Value) -> bool {
 }
 
 /// `shaped` runs each recorded edit that `select` takes against the library, asserts the recorded
-/// result, and counts the taken and the refused rows. The one difference from a recorded sentence
-/// is [`held_beside`]'s.
+/// result, and counts the taken and the refused rows. The two differences from a recorded sentence
+/// are [`held_beside`]'s and [`first_alone`]'s.
 fn shaped(select: impl Fn(&Value) -> bool) -> (usize, usize) {
     let base = recorded("campaign");
     let (mut taken, mut refused) = (0, 0);
@@ -232,7 +233,8 @@ fn shaped(select: impl Fn(&Value) -> bool) -> (usize, usize) {
         if !select(edits) {
             continue;
         }
-        let found = check_shape(&edited(base, edits));
+        let campaign = edited(base, edits);
+        let found = check_shape(&campaign);
         match expected {
             Value::Null => {
                 assert_eq!(found, Ok(()), "{edits:?}");
@@ -243,7 +245,7 @@ fn shaped(select: impl Fn(&Value) -> bool) -> (usize, usize) {
                 assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
                 assert_eq!(
                     refusal.sentence().to_string(),
-                    held_beside(sentence, edits),
+                    held_beside(sentence, edits) + &first_alone(sentence, &campaign),
                     "{edits:?}"
                 );
                 refused += 1;
@@ -252,6 +254,40 @@ fn shaped(select: impl Fn(&Value) -> bool) -> (usize, usize) {
         }
     }
     (taken, refused)
+}
+
+/// The end `check_shape` gives a recorded `sentence` of keys off their types, which the recorded
+/// sentence lacks: for each of `blocks`, `cells` and `hosts` that `campaign` holds as a list, the
+/// first element that is refused as the list's only element, written `key[index]`. An element is
+/// judged alone, in a campaign of that one key, so the place rests on no other key and on no rule
+/// of the whole list.
+fn first_alone(sentence: &Text, campaign: &Value) -> String {
+    if !sentence.to_string().starts_with("the campaign's [") {
+        return String::new();
+    }
+    let alone = |key: &str, element: &Value| {
+        let mut only = Object::new();
+        only.insert(key, Value::Array(vec![element.clone()]));
+        check_shape(&Value::Object(only)).is_ok()
+    };
+    let places: Vec<String> = ["blocks", "cells", "hosts"]
+        .into_iter()
+        .filter_map(|key| match members(campaign).get(key) {
+            Some(Value::Array(elements)) => elements
+                .iter()
+                .position(|element| !alone(key, element))
+                .map(|index| format!("{key}[{index}]")),
+            _ => None,
+        })
+        .collect();
+    match places.len() {
+        0 => String::new(),
+        1 => format!(": the first element off its type is {}", places[0]),
+        _ => format!(
+            ": the first elements off their types are {}",
+            places.join(", ")
+        ),
+    }
 }
 
 /// The sentence `check_shape` gives where the recorded one is `sentence`: for edits that set keys
@@ -441,6 +477,54 @@ fn labelled_shape(keys: &[&str]) -> &'static str {
         .find(|row| first_keys(&row[0]) == keys.iter().map(|&key| Some(key)).collect::<Vec<_>>())
         .map(|row| word(&row[1]))
         .unwrap_or_else(|| panic!("a row edits {keys:?}"))
+}
+
+/// A campaign of 40 blocks whose blocks 27 and 31 are off their shape is refused with block 27
+/// alone; beside a first host that is no object the refusal names both places in the keys' order;
+/// and a list that fails as a whole, two hosts of one id here, or a key that holds no list, names
+/// no place.
+#[test]
+fn a_refused_list_names_its_first_element_off_its_shape() {
+    let base = members(recorded("campaign"));
+    let off = |keys: &str, place: &str| {
+        format!(
+            "the campaign's [{keys}] are off their types (hosts and cells at most 4096 and 4096, \
+             hosts with distinct ids and instances){place}"
+        )
+    };
+    let refused = |campaign: &Object| {
+        check_shape(&Value::Object(campaign.clone()))
+            .expect_err("the campaign is refused")
+            .sentence()
+            .to_string()
+    };
+    let block = items(base.get("blocks").expect("the campaign holds blocks"))[0].clone();
+    let mut blocks = vec![block; 40];
+    blocks[31] = Value::Null;
+    object_mut(&mut blocks[27]).insert("set", Value::String(Text::from("held")));
+    let mut campaign = base.clone();
+    campaign.insert("blocks", Value::Array(blocks));
+    assert_eq!(
+        refused(&campaign),
+        off("'blocks'", ": the first element off its type is blocks[27]")
+    );
+    let hosts = items(base.get("hosts").expect("the campaign holds hosts")).to_vec();
+    let mut first = hosts.clone();
+    first[0] = Value::String(Text::from("h1"));
+    campaign.insert("hosts", Value::Array(first));
+    assert_eq!(
+        refused(&campaign),
+        off(
+            "'blocks', 'hosts'",
+            ": the first elements off their types are blocks[27], hosts[0]"
+        )
+    );
+    let mut twice = hosts.clone();
+    twice.push(hosts[0].clone());
+    let mut campaign = base.clone();
+    campaign.insert("hosts", Value::Array(twice));
+    campaign.insert("cells", Value::Null);
+    assert_eq!(refused(&campaign), off("'cells', 'hosts'", ""));
 }
 
 #[test]

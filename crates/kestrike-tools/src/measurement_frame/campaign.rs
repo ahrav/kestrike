@@ -81,13 +81,24 @@ const SHAPES: [(&str, ValueTest); 16] = [
     ("hosts", hosts),
 ];
 
+/// The lists of a campaign and the shape of one element of each, in ascending order of their keys.
+/// A list holds up to [`MAX_CELLS`] or [`MAX_HOSTS`] elements, so [`check_shape`] names the first
+/// one that is off its shape.
+const ELEMENTS: [(&str, ValueTest); 3] = [
+    ("blocks", block_shape),
+    ("cells", cell_shape),
+    ("hosts", host_shape),
+];
+
 /// `check_shape` tests the value of each key the campaign holds; every key is optional.
 ///
 /// # Errors
 ///
 /// `check_shape` returns a [`Kind::Refused`] refusal if `campaign` is no object or holds a key outside
 /// [`CAMPAIGN_KEYS`]; for an object the refusal goes on with the keys [`beside`] gives. Otherwise
-/// the refusal lists the keys whose values fail their tests, in ascending order.
+/// the refusal lists the keys whose values fail their tests, in ascending order, and goes on with
+/// [`first_off`], the first element off its shape of each such list of [`ELEMENTS`]. A list that
+/// fails by its length or by two hosts of one id or instance alone has no such element.
 pub fn check_shape(campaign: &Value) -> Result<(), Refusal> {
     let unkeyed = |held: &str| {
         Refusal::refused(text!(
@@ -119,8 +130,34 @@ pub fn check_shape(campaign: &Value) -> Result<(), Refusal> {
         MAX_HOSTS.to_string(),
         " and ",
         MAX_CELLS.to_string(),
-        ", hosts with distinct ids and instances)"
+        ", hosts with distinct ids and instances)",
+        first_off(members, &bad)
     )))
+}
+
+/// `first_off` is the end of the refusal of the keys `bad`: for each key of [`ELEMENTS`] among them
+/// whose value in `members` is a list with an element off its shape, the key and the index of the
+/// first such element, as `blocks[27]`; an empty text where no key has one.
+fn first_off(members: &Object, bad: &[&str]) -> String {
+    let places: Vec<String> = ELEMENTS
+        .iter()
+        .filter(|(key, _)| bad.contains(key))
+        .filter_map(|(key, shape)| match members.get(key) {
+            Some(Value::Array(elements)) => elements
+                .iter()
+                .position(|element| !shape(element))
+                .map(|index| format!("{key}[{index}]")),
+            _ => None,
+        })
+        .collect();
+    match places.as_slice() {
+        [] => String::new(),
+        [place] => format!(": the first element off its type is {place}"),
+        places => format!(
+            ": the first elements off their types are {}",
+            places.join(", ")
+        ),
+    }
 }
 
 fn listed(keys: &[&str]) -> String {

@@ -186,7 +186,8 @@
 //! cells, before it reads the policy pin. A refusal of a campaign's keys or of a header's keys
 //! names, behind the keys the object may hold, the keys it holds beside them and, for a header, the
 //! keys it lacks; a campaign that names a policy and lacks its frame, its statistics or its
-//! revision is refused with the ones it lacks.
+//! revision is refused with the ones it lacks. A refusal of the shape of `blocks`, `cells` or
+//! `hosts` names the first element of the list that is off its shape, as `blocks[27]`.
 //!
 //! - `policy`, `frame`, `statistics`: `{version, sha256}` of each record the runs were registered
 //!   under. When a campaign omits `policy`, `report` returns `exploratory`. A campaign naming an
