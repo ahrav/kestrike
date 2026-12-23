@@ -6859,6 +6859,11 @@ enum First {
     /// `First::Retires` retires the volume on its original shard after the first role read returns the other
     /// shard's name.
     Retires,
+    /// `First::HeldLeaves` holds the cell as `First::Held` does and restores the original shard as `First::Leaves` does.
+    HeldLeaves,
+    Owned,
+    Unnamed,
+    Renamed,
 }
 
 /// A park behind a restart's end judges one of its role reads for another shard's name, its first,
@@ -6891,6 +6896,10 @@ fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_
         (First::Leaves, &changed, &[Some(retire); 2][..], None),
         (First::Fails, &changed, &[Some(retire); 4][..], None),
         (First::Retires, &changed, &[Some(retire); 2][..], None),
+        (First::HeldLeaves, &changed, &[None; 2][..], None),
+        (First::Owned, &changed, &[Some(retire); 2][..], None),
+        (First::Unnamed, &changed, &[Some(retire); 2][..], None),
+        (First::Renamed, &stops, &[Some(retire); 4][..], None),
     ];
     for (first, left, found, unpublished) in rows {
         let late = first == First::Lands;
@@ -6924,11 +6933,23 @@ fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_
                     active: VolumeId::new("vol-0c").unwrap(),
                     ..record
                 }),
-                First::Leaves | First::Fails | First::Retires => {
+                First::Leaves
+                | First::Fails
+                | First::Retires
+                | First::HeldLeaves
+                | First::Owned
+                | First::Unnamed
+                | First::Renamed => {
                     let key = Key::Volume(holder.volume);
+                    let third = crate::net::ownership::Shard::new(shard.get() + 2).unwrap();
                     crate::host::duties::tests::rewrite::<VolumeRecord>(&behind, key, |named| {
                         VolumeRecord {
-                            shard: original.get(),
+                            shard: match first {
+                                First::Owned => Some(shard),
+                                First::Unnamed => None,
+                                First::Renamed => Some(third),
+                                _ => original.get(),
+                            },
                             state: match first {
                                 First::Retires => VolumeState::Retired,
                                 _ => named.state,
@@ -6946,7 +6967,7 @@ fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_
             vet,
             stopping: Box::new(move || {
                 stopped.set(at_stop.status.take());
-                if first == First::Held {
+                if matches!(first, First::Held | First::HeldLeaves) {
                     std::mem::forget(at_stop.status.hold());
                 }
             }),
@@ -7034,10 +7055,22 @@ fn a_name_that_lands_behind_a_park_s_judged_role_read_publishes_nothing_and_the_
     // The restart's refusal, and whether the volume's record names the other shard behind the park: it does not
     // where the name was corrected, and does where it stayed.
     let rows = [
-        (Late::EndedThenCorrected, ended, false),
-        (Late::UnheldAndStays, restart::Check::Unheld, true),
+        (
+            Late::EndedThenCorrected,
+            ended,
+            false,
+            3,
+            &[true, true, true, false, false, false][..],
+        ),
+        (
+            Late::UnheldAndStays,
+            restart::Check::Unheld,
+            true,
+            2,
+            &[true, true, true, false][..],
+        ),
     ];
-    for (late, check, named) in rows {
+    for (late, check, named, periods, healthy) in rows {
         let world = match late {
             Late::EndedThenCorrected => World::warm(false),
             Late::UnheldAndStays => unheld(),
@@ -7103,6 +7136,7 @@ fn a_name_that_lands_behind_a_park_s_judged_role_read_publishes_nothing_and_the_
             stopping: Box::new(move || stopped.set(at_stop.status.take())),
             park: &mut turn,
             park_calls: 2,
+            park_periods: periods,
             ..Drive::plain()
         };
         let ran = incarnation(&world, &link, drive);
@@ -7120,8 +7154,8 @@ fn a_name_that_lands_behind_a_park_s_judged_role_read_publishes_nothing_and_the_
         let pair = [Request::Read(volume), Request::Read(record)];
         assert_eq!(
             ran.recorder.take(),
-            [&pair[..], &pair[..]].concat(),
-            "{late:?}: behind the stop, the park's two role reads, the second behind the name's landing"
+            [&pair[..]].repeat(periods as usize).concat(),
+            "{late:?}: behind the stop, one role read of the park a view period, the second behind the name's landing"
         );
         let item = world.store.0.borrow().current(&volume).cloned().unwrap();
         let after = VolumeRecord::decode(&item.value).unwrap();
@@ -7132,10 +7166,10 @@ fn a_name_that_lands_behind_a_park_s_judged_role_read_publishes_nothing_and_the_
         );
         let read = read.take();
         let found: Vec<_> = read.iter().map(|(found, _)| *found).collect();
-        let healthy: Vec<_> = read.iter().map(|(_, healthy)| *healthy).collect();
+        let bits: Vec<_> = read.iter().map(|(_, healthy)| *healthy).collect();
         assert_eq!(
-            (&found[..], &healthy[..]),
-            (&[None; 4][..], &[true, true, true, false][..]),
+            (&found[..], &bits[..]),
+            (&vec![None; healthy.len()][..], healthy),
             "{late:?}: what each call of `park` found in the cell, and the health bit behind each turn"
         );
         assert!(

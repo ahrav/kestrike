@@ -2143,6 +2143,8 @@ fn parked<S: Store, L: WatermarkLog>(
             Ok((_, volume, record))
                 if took && volume_state(record, volume) != Err(VolumeMismatch::ForeignShard) =>
             {
+                // Clearing `status` on this `RoleChanged` exit makes the park return `None` for its parked status.
+                status.set(None);
                 Some(Exit::Rerun(Rerun::RoleChanged))
             }
             _ => None,
