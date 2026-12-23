@@ -1458,11 +1458,16 @@ mod build {
 mod formats {
     use std::ffi::OsStr;
     use std::fs;
+    use std::io::{BufRead, BufReader};
     use std::path::PathBuf;
     use std::process::{Command, Output, Stdio};
 
     use super::clock_probe::listing;
     use super::{scratch, status, the_limit_s_signal_ends_a_write_to};
+
+    /// The most bytes of a file the words read, written out: 4,097 prints of 2 KiB each, one for each of the
+    /// 4,096 hosts a directory lists and one for a release's target, the most format sets a release lists.
+    const BOUND: usize = 4097 * 2048;
 
     /// The build lines of the fixtures' two builds.
     const BUILD_A: &str = "build=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -1745,6 +1750,25 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         );
     }
 
+    /// One of the 21 families that neither side holds is a difference as well: `compare` ends 1 and names
+    /// that family with the side `neither` and no row under it, for two entries that lack the same family
+    /// and for two bare build lines, which hold no row and differ in the set's first family. A `compare` that
+    /// took two absent rows for equal rows would end 0 with `equal` over a family it compared no range of.
+    #[test]
+    fn compare_ends_1_with_a_family_of_the_set_that_neither_side_holds() {
+        let files = Files::new("neither");
+        let lacking = print(BUILD_A, &rows_with(CENSUS, ""));
+        assert_eq!(
+            compare(&files, &lacking, &lacking),
+            differs("Census", "neither", "")
+        );
+        let bare = format!("{BUILD_A}\n");
+        assert_eq!(
+            compare(&files, &bare, &bare),
+            differs("ShardRecord", "neither", "")
+        );
+    }
+
     /// Of the files it reads as text, `compare` ends 2, with no verdict, only for one its reader refuses, the
     /// listed file or the printed one: a line that is no family row, a family named a second time in its
     /// entry, and a range that runs high to low. The sentence names the file and the refused line.
@@ -1807,6 +1831,105 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         }
     }
 
+    /// `listed` and `compare` read a valid file of prints above a mebibyte: 1,164 whole prints of 901 bytes
+    /// each, 1,048,764 bytes, every one of another digest. `listed` prints the file back and ends 0, and
+    /// `compare` ends 0 with `equal` for the file's last build as the one printed build, and with `equal`
+    /// for each of the 1,164 builds where the file is the printed one as well. A word that refused a file
+    /// above a mebibyte would end 2 with no entry and no verdict.
+    #[test]
+    fn listed_and_compare_read_a_valid_file_of_prints_above_a_mebibyte() {
+        let files = Files::new("mebibyte");
+        let build = |number: usize| format!("build={number:064x}");
+        let prints: Vec<String> = (1..=1164)
+            .map(|number| print(&build(number), ROWS))
+            .collect();
+        let many = prints.concat();
+        assert_eq!(
+            (prints[0].len(), many.len()),
+            (901, 1_048_764),
+            "premise: 1,164 prints of 901 bytes stand above a mebibyte"
+        );
+        let file = files.write("many", &many);
+        assert!(
+            files.said(&["listed".as_ref(), file]) == reported(0, &many),
+            "listed prints the file back and ends 0"
+        );
+        assert_eq!(
+            compare(&files, &many, &prints[1163]),
+            reported(0, &format!("{} equal\n", build(1164)))
+        );
+        let equal: String = (1..=1164)
+            .map(|number| format!("{} equal\n", build(number)))
+            .collect();
+        assert!(
+            compare(&files, &many, &many) == reported(0, &equal),
+            "each build of the long printed file is equal"
+        );
+    }
+
+    /// `compare` writes each verdict as it decides it and holds no report: over two files within the bound
+    /// whose verdicts together exceed the memory the process may hold, it ends 1 with every verdict
+    /// written. The listed entry names a family beyond the 21 by 262,144 letters, and each of the printed
+    /// file's 1,000 builds of that digest differs in it, so each verdict repeats the name twice and the
+    /// report holds more than 500 MiB; a shell sets the address space limit of the run to 256 MiB and becomes
+    /// the program. A `compare` that gathered its report ahead of the first write would end there by a failed
+    /// allocation, with no status. The premise shows that the program runs under that limit: `listed` prints
+    /// the listed file there and ends 0. Where it does not, the case judges nothing, and it fails where
+    /// `KESTRIKE_REQUIRE_BODY` is set, as a case whose body cannot run does.
+    #[test]
+    fn compare_writes_each_verdict_as_it_decides_it_and_holds_no_report() {
+        const PROGRAM: &str = env!("CARGO_BIN_EXE_kestrike-inspect");
+        let files = Files::new("streamed");
+        let long = format!("family={} reads=1-1 writes=1-1", "x".repeat(1 << 18));
+        let whole = print(BUILD_A, ROWS);
+        files.write("listed", &format!("{whole}{long}\n"));
+        files.write("printed", &whole.repeat(1000));
+        let before = listing(&files.0);
+        let limited = |words: &[&str]| {
+            Command::new("/bin/sh")
+                .env_clear()
+                .current_dir(&files.0)
+                .args(["-c", "ulimit -v 262144 && exec \"$@\"", "sh", PROGRAM])
+                .args(words)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let premise = limited(&["formats", "listed", "listed"])
+            .wait_with_output()
+            .unwrap();
+        if status(&premise) != Some(0) {
+            let reason = "the program does not run under an address space limit of 256 MiB";
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+            );
+            eprintln!("not run: {reason}");
+            return;
+        }
+        let mut run = limited(&["formats", "compare", "listed", "printed"]);
+        let mut report = BufReader::new(run.stdout.take().unwrap());
+        let name = long.split(' ').next().unwrap();
+        let verdict = [
+            format!("{BUILD_A} differs {name} held=listed\n"),
+            format!("listed {long}\n"),
+        ];
+        let (mut line, mut lines) = (String::new(), 0);
+        while report.read_line(&mut line).unwrap() > 0 {
+            assert!(line == verdict[lines % 2], "line {lines} of the report");
+            lines += 1;
+            line.clear();
+        }
+        assert_eq!(status(&run.wait_with_output().unwrap()), Some(1));
+        assert_eq!(
+            lines, 2000,
+            "one verdict of two lines for each printed build"
+        );
+        assert_eq!(listing(&files.0), before, "a run changed the directory");
+    }
+
     /// `compatible` over two files with these texts.
     fn compatible(files: &Files, first: &str, second: &str) -> Said {
         let (first, second) = (files.write("first", first), files.write("second", second));
@@ -1851,7 +1974,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     /// `compatible` ends 2, with no verdict, for a file that is no build's whole set of the 21 families,
     /// whichever of the two it is: a print that lacks a family, one that names a family beyond the 21, a
     /// file of two prints, and a row whose writes hold a version outside its reads, each of which `compare`
-    /// reads.
+    /// reads: held to itself, the print that lacks a family ends 1 there and each of the others 0.
     #[test]
     fn compatible_ends_2_for_a_file_that_is_no_whole_set() {
         let files = Files::new("partial");
@@ -1863,11 +1986,11 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
             BUILD_A,
             &rows_with(CENSUS, "family=Census reads=1-1 writes=1-2"),
         );
-        for (file, refusal) in [
-            (&lacking, "Missing(Census)"),
-            (&beyond, "Line(23)"),
-            (&two, "Line(23)"),
-            (&outside, "Set(Range(Census))"),
+        for (file, refusal, compared) in [
+            (&lacking, "Missing(Census)", 1),
+            (&beyond, "Line(23)", 0),
+            (&two, "Line(23)", 0),
+            (&outside, "Set(Range(Census))", 0),
         ] {
             assert_eq!(
                 compatible(&files, file, &whole),
@@ -1882,7 +2005,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
             let (status, ..) = compare(&files, file, file);
             assert_eq!(
                 status,
-                Some(0),
+                Some(compared),
                 "premise: compare reads the file: {refusal}"
             );
         }
@@ -1912,13 +2035,13 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
             assert_eq!(files.said(&words), usage, "{line:?}");
         }
         fs::write(files.0.join("binary"), [0x62, 0x75, 0xff, 0x0a]).unwrap();
-        fs::write(files.0.join("long"), vec![b'\n'; (1 << 20) + 1]).unwrap();
-        fs::write(files.0.join("bound"), vec![b'\n'; 1 << 20]).unwrap();
+        fs::write(files.0.join("long"), vec![b'\n'; BOUND + 1]).unwrap();
+        fs::write(files.0.join("bound"), vec![b'\n'; BOUND]).unwrap();
         for (name, cause) in [
             ("absent", "No such file or directory (os error 2)"),
             (".", "Is a directory (os error 21)"),
             ("binary", "stream did not contain valid UTF-8"),
-            ("long", "the file holds more than 1048576 bytes"),
+            ("long", "the file holds more than 8390656 bytes"),
         ] {
             for words in [
                 ["listed", name, name],

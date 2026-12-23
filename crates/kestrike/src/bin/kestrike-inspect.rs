@@ -656,11 +656,12 @@ mod formats {
     //!   every listed entry of that digest holds the build's rows; and otherwise `differs` with the first family
     //!   in which the build differs from the first listed entry of that digest, in the file's order, that holds
     //!   other rows, and with the side that holds it, `listed`,
-    //!   `printed` or `both`. Two entries hold equal rows only family by family, in the read range and in the
-    //!   write range, over each family of the set in the set's order and then each further family either entry
-    //!   names; a family that one side alone holds is a difference. Under a `differs` line stands the row each
-    //!   side holds of that family, behind the side's name. A printed file that holds no build gets the one line
-    //!   `absent: the printed file states no build`.
+    //!   `printed`, `both` or `neither`. Two entries hold equal rows only family by family, in the read range and
+    //!   in the write range, over each family of the set in the set's order and then each further family either
+    //!   entry names; a family that one side alone holds is a difference, and so is a family of the set that
+    //!   neither holds, so two entries are equal only where each holds every family of the set. Under a
+    //!   `differs` line stands the row each side holds of that family, behind the side's name. A printed file
+    //!   that holds no build gets the one line `absent: the printed file states no build`.
     //! - `compatible` reads each file as one build's own print through that module's `read`, which takes a whole
     //!   set of the families through the set's constructor, and prints the two builds and then what the gate's
     //!   rule (`kestrike::failover::rollout::compatible`) returns in each direction: `compatible`, or `refused`
@@ -671,26 +672,35 @@ mod formats {
     //! verdict; 2 for a refused command line, a file that cannot be read as text of at most [`LIMIT`] bytes, a
     //! file its reader refuses and a report that cannot be written, at the process's file size limit too, where
     //! no signal ends the run. Each word opens the files it is given for
-    //! reading and writes to its two standard streams alone.
+    //! reading and writes to its two standard streams alone. A word reads its files whole and refuses them
+    //! ahead of its first write, and then writes each entry or verdict as it decides it, so it holds no report:
+    //! a report that cannot be written can end 2 behind the lines that were.
 
     use std::ffi::{OsStr, OsString};
     use std::fs::File;
-    use std::io::{self, Read, Write};
+    use std::io::{self, BufWriter, Read, Write};
     use std::os::fd::AsFd;
     use std::path::Path;
     use std::process::ExitCode;
 
     use kestrike::failover::rollout::print::{self, Entry};
     use kestrike::failover::rollout::{Family, compatible};
+    use kestrike::failover::zone_loop::directory::MAX_HOSTS;
 
     const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats compatible <printed file> <printed file>";
 
-    /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A print
-    /// holds under 2 KiB.
-    const LIMIT: u64 = 1 << 20;
+    /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
+    /// lists at most `MAX_HOSTS + 1` format sets, one for each host a directory lists and one for its target,
+    /// and a print of the set's families holds under 2 KiB, so a file of a release's whole list stands within
+    /// the bound: 8,390,656 bytes.
+    const LIMIT: u64 = (MAX_HOSTS as u64 + 1) * 2048;
 
-    /// A word's report with its exit status, or the sentence that refuses the run with status 2.
-    type Verdict = Result<(String, u8), String>;
+    /// What a word writes behind its files, which it has read and has not refused: it writes its report to the
+    /// writer it is given, each entry or verdict as it decides it, and returns its exit status.
+    type Report = Box<dyn FnOnce(&mut dyn Write) -> io::Result<u8>>;
+
+    /// A word's report, or the sentence that refuses the run with status 2.
+    type Verdict = Result<Report, String>;
 
     /// The text of the file at `path`. `Debug` escapes the bytes a path holds that are not UTF-8, so a refusal
     /// names the path exactly.
@@ -712,12 +722,18 @@ mod formats {
     }
 
     fn listed(path: &Path) -> Verdict {
-        let report = entries(path)?.iter().map(Entry::to_string).collect();
-        Ok((report, 0))
+        let entries = entries(path)?;
+        Ok(Box::new(move |out| {
+            for entry in &entries {
+                write!(out, "{entry}")?;
+            }
+            Ok(0)
+        }))
     }
 
     /// The `differs` verdict on the first family in which `listed` and `printed` differ, with the row each
-    /// holds of it on a line of its own; none where the two hold equal rows.
+    /// holds of it on a line of its own; none where the two hold equal rows. A family of the set that neither
+    /// holds is a difference with no row under it.
     fn difference(listed: &Entry, printed: &Entry) -> Option<String> {
         let held = |entry: &Entry, family: &str| {
             let row = entry.rows.iter().find(|(name, _)| name == family);
@@ -725,9 +741,10 @@ mod formats {
         };
         let known = Family::ALL.map(|family| format!("{family:?}"));
         let further = listed.rows.iter().chain(&printed.rows);
+        let differs = |family: &&String| held(listed, family) != held(printed, family);
         let family = (known.iter())
-            .chain(further.map(|(name, _)| name))
-            .find(|family| held(listed, family) != held(printed, family))?;
+            .find(|family| differs(family) || held(listed, family).is_none())
+            .or_else(|| further.map(|(name, _)| name).find(differs))?;
         let row = |side: &str, entry: &Entry| {
             let versions = held(entry, family)?;
             Some(format!("\n{side} {}", print::row(family, versions)))
@@ -736,7 +753,8 @@ mod formats {
         let holder = match (&listed, &printed) {
             (Some(_), None) => "listed",
             (None, Some(_)) => "printed",
-            _ => "both",
+            (Some(_), Some(_)) => "both",
+            (None, None) => "neither",
         };
         Some(format!(
             "differs family={family} held={holder}{}{}",
@@ -747,24 +765,27 @@ mod formats {
 
     fn compare(listed: &Path, printed: &Path) -> Verdict {
         let (listed, printed) = (entries(listed)?, entries(printed)?);
-        if printed.is_empty() {
-            return Ok(("absent: the printed file states no build\n".to_owned(), 1));
-        }
-        let (mut report, mut status) = (String::new(), 0);
-        for build in &printed {
-            let named = |entry: &&Entry| build.build.is_some() && entry.build == build.build;
-            let same: Vec<&Entry> = listed.iter().filter(named).collect();
-            // The verdict other than `equal`, where the build has one.
-            let other = if same.is_empty() {
-                Some("absent".to_owned())
-            } else {
-                same.iter().find_map(|entry| difference(entry, build))
-            };
-            status |= u8::from(other.is_some());
-            let line = print::build_line(build.build.as_ref());
-            report.push_str(&format!("{line} {}\n", other.as_deref().unwrap_or("equal")));
-        }
-        Ok((report, status))
+        Ok(Box::new(move |out| {
+            if printed.is_empty() {
+                out.write_all(b"absent: the printed file states no build\n")?;
+                return Ok(1);
+            }
+            let mut status = 0;
+            for build in &printed {
+                let named = |entry: &&Entry| build.build.is_some() && entry.build == build.build;
+                let same: Vec<&Entry> = listed.iter().filter(named).collect();
+                // The verdict other than `equal`, where the build has one.
+                let other = if same.is_empty() {
+                    Some("absent".to_owned())
+                } else {
+                    same.iter().find_map(|entry| difference(entry, build))
+                };
+                status |= u8::from(other.is_some());
+                let line = print::build_line(build.build.as_ref());
+                writeln!(out, "{line} {}", other.as_deref().unwrap_or("equal"))?;
+            }
+            Ok(status)
+        }))
     }
 
     fn compatible_both_ways(first: &Path, second: &Path) -> Verdict {
@@ -792,7 +813,10 @@ mod formats {
             };
             report.push_str(&format!("present={present} target={target} {result}\n"));
         }
-        Ok((report, status))
+        Ok(Box::new(move |out| {
+            out.write_all(report.as_bytes())?;
+            Ok(status)
+        }))
     }
 
     /// Runs the word `args` name, the command line behind `formats`, and returns its exit status.
@@ -811,13 +835,19 @@ mod formats {
             (Some("compatible"), [first, second]) => compatible_both_ways(first, second),
             _ => Err(USAGE.to_owned()),
         };
-        // The report goes out whole through a duplicate of standard output, whose write returns the error the
-        // process's own handle hides for a descriptor open for reading alone.
-        let written = verdict.and_then(|(report, status)| {
-            (io::stdout().as_fd().try_clone_to_owned())
-                .and_then(|out| File::from(out).write_all(report.as_bytes()))
-                .map(|()| status)
-                .map_err(|error| format!("writing the report: {error}"))
+        // The report goes out through a buffered writer over a duplicate of standard output, whose write returns
+        // the error the process's own handle hides for a descriptor open for reading alone. The duplicate is
+        // taken behind the read of every file, so a refused file is reported ahead of a stream that takes no
+        // byte.
+        let written = verdict.and_then(|report| {
+            let reported = || {
+                let out = io::stdout().as_fd().try_clone_to_owned()?;
+                let mut out = BufWriter::new(File::from(out));
+                let status = report(&mut out)?;
+                out.flush()?;
+                Ok(status)
+            };
+            reported().map_err(|error: io::Error| format!("writing the report: {error}"))
         });
         match written {
             Ok(status) => ExitCode::from(status),
