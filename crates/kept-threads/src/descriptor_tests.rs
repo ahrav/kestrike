@@ -85,6 +85,31 @@ fn only_minus_one_beside_a_kernel_error_number_reads_as_an_os_error() {
 }
 
 #[test]
+fn a_minus_one_beside_an_errno_that_the_raw_call_left_unwritten_reads_as_no_os_error() {
+    let stale = |errno: libc::c_int| {
+        // SAFETY: `__errno_location` returns the address of the calling
+        // thread's `errno`, which lives as long as the thread.
+        unsafe { *libc::__errno_location() = errno };
+    };
+    stale(libc::ESRCH);
+    // SAFETY: `SYS_getpid` ignores all six argument slots.
+    let own = unsafe { crate::descriptor::raw(libc::SYS_getpid, [0; 6]) };
+    assert_eq!(
+        (own > 0, crate::descriptor::decoded(-1)),
+        (true, Err(crate::descriptor::UNDECODED)),
+        "a -1 beside the `errno` of a call that succeeded beside a stale `ESRCH`"
+    );
+    stale(libc::ESRCH);
+    // SAFETY: `close` takes a descriptor number by value, and -1 names none.
+    let failed = unsafe { crate::descriptor::raw(libc::SYS_close, [-1, 0, 0, 0, 0, 0]) };
+    assert_eq!(
+        (failed, crate::descriptor::decoded(failed)),
+        (-1, Err(libc::EBADF)),
+        "a call that fails beside a stale `ESRCH`"
+    );
+}
+
+#[test]
 fn a_failed_call_carries_an_os_code_only_beside_its_own_error_number() {
     let read = |errno: libc::c_int, call: &str, result: libc::c_long| {
         // SAFETY: `__errno_location` returns the address of the calling

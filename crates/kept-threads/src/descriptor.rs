@@ -207,6 +207,9 @@ const _: () = assert!(size_of::<usize>() == size_of::<Word>());
 /// code borrows in the state its owner and the borrow rely on.
 pub(crate) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
+    // SAFETY: `__errno_location` returns the address of the calling
+    // thread's `errno`, which lives as long as the thread.
+    unsafe { *libc::__errno_location() = 0 };
     // SAFETY: the caller's contract covers the words the call uses, and
     // the kernel ignores each word past the call's own arguments.
     unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
