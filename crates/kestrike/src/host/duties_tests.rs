@@ -392,7 +392,8 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
         let mut active_at = None;
         let mut get: Option<(RequestId, Vec<u8>)> = None;
         let mut hit: Option<(u64, Fetched)> = None;
-        let mut purges: Vec<u64> = Vec::new();
+        // Each INVALIDATE the transport took, as its round and its request field.
+        let mut purges: Vec<(u64, u64)> = Vec::new();
         let mut answers: Vec<u64> = Vec::new();
         let mut puts: Vec<(RequestId, bool)> = Vec::new();
         let mut outcomes: [Option<(u64, UploadOutcome)>; 2] = [None; 2];
@@ -422,7 +423,7 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                     && let Ok(request) =
                         client.invalidate(object_key(PURGED), interval.0, interval.1)
                 {
-                    purges.push(request);
+                    purges.push((since, request));
                 }
                 while let Some(invalidated) = client.take_invalidated() {
                     answers.push(invalidated.request);
@@ -452,7 +453,8 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                 if since >= HELD {
                     running.set(true);
                 }
-                let acknowledged = (purges.get(2)).is_some_and(|third| answers.contains(third));
+                let acknowledged =
+                    (purges.get(2)).is_some_and(|third| answers.contains(&third.1));
                 if (acknowledged && outcomes[1].is_some()) || since >= 40 * HELD {
                     stop.store(true, Ordering::Release);
                 }
@@ -483,9 +485,13 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
             "the restored object is a hit while the open is held: {hit:?}"
         );
         assert_eq!(purges.len(), 3, "the transport took three INVALIDATEs");
+        assert!(
+            purges[..2].iter().all(|&(since, _)| since < HELD),
+            "the transport took the first two INVALIDATEs inside the held rounds: {purges:?}"
+        );
         assert_eq!(
             answers,
-            [purges[2]],
+            [purges[2].1],
             "only the INVALIDATE behind the open drew an INVALIDATED, of {purges:?}"
         );
         let [refused, published] = outcomes;
