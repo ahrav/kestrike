@@ -516,12 +516,11 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
 }
 
 /// The control of `b-client-program-refuses-a-word-by-its-name`: a reader
-/// that names the first missing word alone, as a parse that leaves each
-/// missing word to the reader that asks for it does, is handed to the
-/// table's check in the parse's place, and the check fails at the line that
-/// lacks thirteen words. The control runs the check the standing case runs,
-/// [`names_each`], so it fails only while that check holds a refusal to its
-/// whole sentence.
+/// that cuts a refusal of several missing words down to its first is handed
+/// to the table's check in the parse's place, and the check fails at the
+/// line that lacks thirteen words. The control runs the check the standing
+/// case runs, [`names_each`], so it fails only while that check holds a
+/// refusal to its whole sentence.
 #[test]
 #[should_panic(expected = "a line that lacks thirteen words: --state is required")]
 fn negative_control_a_refusal_that_names_the_first_missing_word_alone_fails_the_table_s_check() {
@@ -540,8 +539,8 @@ fn negative_control_a_refusal_that_names_the_first_missing_word_alone_fails_the_
 /// value belongs, at the line's first word, in its middle and ahead of its
 /// last word, and a stop's `--` in that place: the refusal names the word
 /// that lacks its value, where a
-/// reader that took the next word as the value names a value the line gave
-/// rightly. A line that lacks its last word alone, and one that lacks
+/// reader that took the next word as the value names a value or a word the
+/// line gave rightly. A line that lacks its last word alone, and one that lacks
 /// thirteen words, the state word among them, and gives its three in
 /// another order than the usage's: one refusal
 /// names each, in the usage's order, where readers that each ask for their

@@ -625,7 +625,7 @@ impl Words {
                 return Err(format!("{name} is no word of this step"));
             }
             let value = args.next().ok_or_else(|| format!("{name} takes a value"))?;
-            // WORDS: a word of the step, or the `--` that ends its options, where a value belongs is that value left out. Read as the value, it would move each later word by one, and the refusal would name a value the line gave rightly.
+            // WORDS: a word of the step, or the `--` that ends its options, where a value belongs is that value left out. Read as the value, it would move each later word by one, and the refusal would name a value or a word the line gave rightly.
             let a_word = |value: &&str| *value == "--" || known.contains(value);
             if let Some(word) = value.to_str().filter(a_word) {
                 return Err(format!("{name} takes a value, not the word {word}"));
