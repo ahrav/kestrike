@@ -2803,16 +2803,20 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             }),
             Ok(Some(records)) => {
                 let ends = zone.ends(records);
+                let waits = |host: Host| zone.end_waits(&records.active, host);
                 // UNITS: a refused `Step::End` for the same shard and host suppresses the slot claim and turns an
                 // in-flight `Step::Attach` for that host into `Work::Idle`.
                 let barred = |host| {
                     let shard = records.record.shard;
                     zone.refused.contains(&Step::End { shard, host })
-                        || (ends.contains(&host) && zone.end_waits(&records.active, host))
+                        || (ends.contains(&host) && waits(host))
                 };
                 let claim = zone.holds_slot(records);
                 let claim = claim.filter(|(slot, _)| !barred(slot.host));
-                let (mut plan, work) = zone.assess(records, &ends);
+                let running: Vec<Host> = (ends.iter().copied())
+                    .filter(|&host| !waits(host))
+                    .collect();
+                let (mut plan, work) = zone.assess(records, &running);
                 let work = match work {
                     Work::InFlight(_, Step::Attach { host, .. }) if barred(host) => Work::Idle,
                     work => work,

@@ -2247,6 +2247,10 @@ fn plant_entry(cell: &Cell, kind: EventKind) -> Host {
     let attached = hosts_of(&cell.volume(1));
     let mut hosts = (1..=cell.fixture.hosts).rev().map(host);
     let third = hosts.find(|host| !attached.contains(host)).unwrap();
+    plant_entry_of(cell, kind, third)
+}
+
+fn plant_entry_of(cell: &Cell, kind: EventKind, third: Host) -> Host {
     plant_volume(cell, 1, |held| {
         held.events.push(AttachmentEvent {
             seq: held.next,
@@ -2891,8 +2895,7 @@ fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the
     assert_eq!(ran, Some((Verdict::Advance, Some(Reclaim::Ended))));
 }
 
-#[test]
-fn a_slot_whose_end_waits_for_an_unread_listing_holds_no_unit() {
+fn waiting_end_holds_no_unit(third: bool) {
     let mut config = config_of(8);
     config.attach_stuck_us = 120 * S;
     config.enroll_inflight_max = 1;
@@ -2901,6 +2904,12 @@ fn a_slot_whose_end_waits_for_an_unread_listing_holds_no_unit() {
     cell.run_until(100, |cell| hosts_of(&cell.volume(1)).len() == 2);
     let candidate = hosts_of(&cell.volume(1))[1];
     rebind(&cell, candidate, None);
+    if third {
+        let other = plant_entry_of(&cell, EventKind::Attach, host(7));
+        cell.fixture.world.attach(volume(1), instance(other.get()));
+        cell.tick();
+        assert!(cell.volume(1).enrolled(other).is_some());
+    }
     assert_eq!(cell.shard(2).standby, None);
     let mut rows = cell.fixture.world.volumes.iter_mut();
     let row = rows.find(|row| row.volume == volume(1)).unwrap();
@@ -2915,6 +2924,8 @@ fn a_slot_whose_end_waits_for_an_unread_listing_holds_no_unit() {
         let mut rows = survey.plan().shards.iter();
         rows.find(|row| row.shard == shard(1)).unwrap().unit
     };
+    let reserving =
+        |step: &Step| matches!(step, Step::Reserve { shard: of, .. } if *of == shard(1));
     let mut waits = 0;
     while cell.now_us - started < stuck_us + 300 * S {
         let at = cell.now_us;
@@ -2928,11 +2939,12 @@ fn a_slot_whose_end_waits_for_an_unread_listing_holds_no_unit() {
             let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
             assert_eq!(ran, Some((Verdict::Wait(Reason::Unlisted), None)), "{at}");
             assert_eq!(unit(&survey), Unit::Absent, "{at}: {:?}", plan.shards);
+            assert!(!plan.steps.iter().any(reserving), "{at}: {:?}", plan.steps);
             waits += 1;
         }
     }
     assert!(waits > 20, "{waits}");
-    assert!(cell.shard(2).standby.is_some());
+    assert!(cell.shard(2).standby.is_some(), "{third}");
     assert_eq!(cell.volume(1), before);
     assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(candidate));
 
@@ -2945,6 +2957,12 @@ fn a_slot_whose_end_waits_for_an_unread_listing_holds_no_unit() {
     let ran = outcomes.iter().find(|outcome| outcome.step == end);
     let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
     assert_eq!(ran, Some((Verdict::Advance, Some(Reclaim::Ended))));
+}
+
+#[test]
+fn a_slot_whose_end_waits_for_an_unread_listing_holds_no_unit() {
+    waiting_end_holds_no_unit(false);
+    waiting_end_holds_no_unit(true);
 }
 
 #[test]
