@@ -2959,33 +2959,37 @@ fn a_failed_sync_of_the_state_directory_refuses_ahead_of_any_record() {
     remove(&state);
 }
 
-/// A failed directory sync behind a publication refuses the first run and rolls nothing back: the rename already
-/// ran, so the published entry stands in the store directory with its durability unconfirmed. The second
+/// The second
 /// directory sync of a first run follows the watermark's publication, the third its reload and the fourth the
 /// first page's publication.
 #[test]
-fn a_failed_sync_behind_a_publication_refuses_and_leaves_the_published_entry() {
+fn a_failed_sync_behind_a_publication_refuses_with_the_watermark_in_place_and_a_record_s_name_removed()
+ {
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
     let eio = "Input/output error (os error 5)";
     let renamed = (RecordStep::Rename, None);
     let synced = (RecordStep::DirectorySync, Some(Scripted::Pass));
-    for (passed, ahead, published, refusal) in [
+    let unlinked = Some((RecordStep::Unlink, None));
+    for (passed, ahead, behind, published, refusal) in [
         (
             1,
             renamed,
+            None,
             vec!["watermark"],
             format!("soak watermark: {eio}"),
         ),
         (
             2,
             synced,
+            None,
             vec!["watermark"],
             format!("soak watermark: {eio}"),
         ),
         (
             3,
             renamed,
-            vec!["page-1-0", "watermark"],
+            unlinked,
+            vec!["watermark"],
             "soak store: Unknown".to_owned(),
         ),
     ] {
@@ -3006,21 +3010,113 @@ fn a_failed_sync_behind_a_publication_refuses_and_leaves_the_published_entry() {
             "premise: the run reached each scripted sync"
         );
         let faulted = (RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)));
+        let mut last = vec![ahead, (RecordStep::DirectoryOpen, None), faulted];
+        last.extend(behind);
         assert_eq!(
-            script.reached.last_chunk::<3>(),
-            Some(&[ahead, (RecordStep::DirectoryOpen, None), faulted]),
-            "{passed}: the faulted sync is the run's last step: a publication's follows its rename, the reload's the publication's passed sync"
+            script
+                .reached
+                .last_chunk::<4>()
+                .map(|tail| &tail[4 - last.len()..]),
+            Some(&last[..]),
+            "{passed}: the run's last steps: a publication's faulted sync follows its rename, the reload's the publication's passed sync, and a record's create unlinks its name behind its faulted sync"
         );
         assert_eq!(refused, Err(refusal), "{passed}");
         let standing = entries(&state.join(STORE_DIR));
         assert_eq!(
             standing.keys().map(|name| &**name).collect::<Vec<_>>(),
             published,
-            "{passed}: the published entries stand and no later record is written"
+            "{passed}: the published watermark stands, a record's name is removed and no later record is written"
         );
         drop(lock);
         remove(&state);
     }
+}
+
+/// The fifth directory sync of a first run follows the shard record's publication. The run that fails it
+/// removes `shard-1`, so the next run in the same boot republishes `shard-1` and syncs the directory before its
+/// watermark marks the record.
+#[test]
+fn a_run_behind_a_shard_publication_whose_directory_sync_failed_publishes_the_record_again() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let state = state("sync-shard-publication");
+    let store = state.join(STORE_DIR);
+    let mut lock = lock(&state);
+    let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Pass); 4];
+    outcomes.push((RecordStep::DirectorySync, Scripted::Errno(libc::EIO)));
+    SCRIPT.set(Some(Script {
+        outcomes,
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let failed = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    let script = SCRIPT.take().expect("the script this case set");
+    assert_eq!(
+        script.outcomes,
+        [],
+        "premise: the run reached each scripted sync"
+    );
+    let shard = Shard::new(SHARD).unwrap();
+    let marked = {
+        let log = store.join("watermark");
+        move || {
+            let mark = FileLog::new(log.clone()).and_then(|log| log.load());
+            mark.map(|mark| mark.shard_mark(shard).is_some())
+                .map_err(|error| error.kind())
+        }
+    };
+    let behind = (
+        failed,
+        entries(&store).into_keys().collect::<Vec<_>>(),
+        marked(),
+    );
+    let record = store.join("shard-1");
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (steps, look) = (std::rc::Rc::clone(&seen), marked.clone());
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            steps.borrow_mut().push((step, record.exists(), look()));
+        }),
+    }));
+    let next = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    drop(SCRIPT.take());
+    let published = seen.borrow().last_chunk::<3>().cloned();
+    let after = (entries(&store).into_keys().collect::<Vec<_>>(), marked());
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        behind,
+        (
+            Err("soak store: Unknown".to_owned()),
+            vec!["page-1-0".to_owned(), "watermark".to_owned()],
+            Ok(false)
+        ),
+        "the failed run's answer, the entries it leaves and whether the watermark marks the shard"
+    );
+    assert_eq!(
+        published,
+        Some([
+            (RecordStep::Rename, false, Ok(false)),
+            (RecordStep::DirectoryOpen, true, Ok(false)),
+            (RecordStep::DirectorySync, true, Ok(false)),
+        ]),
+        "the next run's last record steps, each with whether the shard record stands and whether the \
+         watermark marks it: the publication's rename and directory sync precede the mark"
+    );
+    assert!(next.is_ok(), "the next run opens: {next:?}");
+    assert_eq!(
+        after,
+        (
+            vec![
+                "page-1-0".to_owned(),
+                "shard-1".to_owned(),
+                "watermark".to_owned()
+            ],
+            Ok(true)
+        ),
+        "the next run's entries and its mark of the shard"
+    );
 }
 
 /// `HeldDir::at` admits each name the store builds and panics on a name that is not one plain path component,

@@ -94,6 +94,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
+use crate::bind::record_step::{RecordStep, step};
 #[cfg(any(test, kestrike_lab))]
 use crate::bind::{
     AUTHORITY_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
@@ -515,6 +516,14 @@ impl LocalStore {
         Ok(())
     }
 
+    fn withdrawn(&self, name: &OsStr, written: &[u8]) {
+        let held = (self.held.regular_placed(name, false))
+            .and_then(|file| Mappings::read_opened(&file, written.len() as u64, |_| true));
+        if held.is_ok_and(|held| held == written) {
+            let _ = step(RecordStep::Unlink, || self.held.unlink(name));
+        }
+    }
+
     /// `created` writes `value` as the record of `key` at [`Version::FIRST`] through the crate's atomic writer. It
     /// returns the slot's offset and version once [`LocalStore::admits`] passes the file the writer installed.
     ///
@@ -534,6 +543,9 @@ impl LocalStore {
             Ok(file) => file,
             Err(error) => {
                 let installed = Unconfirmed::of(&error) == Some(Unconfirmed::Installed);
+                if Unsynced::of(&error) {
+                    self.withdrawn(&name, &slot(0, &item));
+                }
                 if Unsynced::of(&error) || Unlooked::of(&error) || installed {
                     self.unsynced.insert(*key);
                     self.unsynced.append(&mut self.unnamed);
@@ -1790,7 +1802,6 @@ fn unguarded(
     stored: (&[String], &[(u64, u64)]),
     recorded: &[(std::ffi::OsString, (u64, u64))],
 ) -> Result<(), String> {
-    use crate::bind::record_step::{RecordStep, step};
     use crate::failover::records::{CoveragePage, Record};
 
     /// Whether `name`, an entry of the store directory, is a staging entry of the watermark's that the sweep
@@ -2084,7 +2095,6 @@ fn unguarded(
 pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Result<usize, String> {
     use std::os::unix::ffi::OsStrExt;
 
-    use crate::bind::record_step::{RecordStep, step};
     // The file of `kept` that an entry is, by the numbers its metadata reads.
     let kept_as = |entry: &std::fs::Metadata| {
         let entry = (entry.dev(), entry.ino());
