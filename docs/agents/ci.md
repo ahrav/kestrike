@@ -1416,10 +1416,13 @@ when the step's test selection or the nightly pin changes.
   lane's header lists them. The artifact reference among those inputs
   (`KESTRIKE_GUEST_ARTIFACT`) is written by the hardware build's own
   program, which stands outside this repository. At its start the lane
-  copies the reference into its evidence directory as
-  `artifact-reference.json`, and each later read of the lane and of the
+  copies the reference into a directory of its own, which `mktemp -d` makes
+  under `RUNNER_TEMP` and the lane removes behind the envelope or at its
+  exit, and each later read of the lane and of the
   envelope writer takes that copy, so a reference replaced during a run
-  changes no field of that run's `pins.txt` or envelope. Its member
+  changes no field of that run's `pins.txt` or envelope. The evidence
+  directory holds no copy of the reference, and a refusal names the
+  provisioned path. Its member
   `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
   SHA-256 of the bytes of the `native-archive-rows.txt` that a successful
   `crates/spdk-sys/native/install.sh measure` wrote into its DIR. The file

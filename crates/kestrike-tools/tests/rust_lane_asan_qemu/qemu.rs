@@ -517,6 +517,14 @@ fn reasons(credit: &Value) -> Vec<String> {
         .collect()
 }
 
+fn private_copies(fx: &Fixture) -> Vec<String> {
+    std::fs::read_dir(fx.lane.path("tmp"))
+        .expect("the lane's temporary directory lists")
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("guest-reference."))
+        .collect()
+}
+
 /// A reference that holds `archives_sha256` binds the row of each archive of its install. A
 /// `libisal.a` rebuilt behind such a reference ends the lane before any build, while the
 /// reference's `archives` still equals the digest of the SPDK and DPDK rows.
@@ -706,13 +714,14 @@ fn the_qemu_lane_refuses_an_archives_sha256_that_is_null_empty_or_a_number() {
             &fx.lane.read("evidence/failure.txt"),
             &format!(
                 "{FOREIGN_ROWS}the artifact reference {} holds an archives_sha256 that is no SHA-256 digest",
-                fx.lane.path("evidence/artifact-reference.json").display()
+                fx.lane.path("artifact.json").display()
             ),
         );
         assert!(
             !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
             "{member}: the refusal came before any build"
         );
+        assert_eq!(private_copies(&fx), [] as [&str; 0], "{member}");
     }
 }
 
@@ -923,7 +932,36 @@ fn the_qemu_lane_reads_its_copy_of_a_reference_replaced_behind_its_start() {
         string(member(&envelope, "native"), "archives_sha256"),
         fx.rows_digest()
     );
-    assert_eq!(fx.lane.read("evidence/artifact-reference.json"), first);
+    assert!(
+        !fx.lane
+            .path("evidence/artifact-reference.json")
+            .try_exists()
+            .unwrap(),
+        "the evidence holds no copy of the reference"
+    );
+    assert_eq!(private_copies(&fx), [] as [&str; 0]);
+}
+
+/// A reference that the inputs file names at `evidence/artifact-reference.json` keeps its bytes
+/// through a credited run of the lane.
+#[test]
+fn a_reference_provisioned_in_the_evidence_directory_stands_behind_the_lane() {
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Pass);
+    let reference = fx.lane.read("artifact.json");
+    fx.write("evidence/artifact-reference.json", &reference);
+    let first = fx.lane.path("artifact.json").display().to_string();
+    let provisioned = fx.lane.path("evidence/artifact-reference.json");
+    let inputs = fx.lane.read(INPUTS);
+    contains(&inputs, &first);
+    let named = inputs.replacen(&first, &provisioned.display().to_string(), 1);
+    replaced(&fx.lane.path(INPUTS), named.as_bytes());
+    std::fs::remove_file(fx.lane.path("artifact.json")).expect("the first reference is removed");
+    let (lane, credit) = attempt(&fx, &env, 0);
+    success(&lane);
+    refusal_codes(&credit, &[], "a reference in the evidence directory");
+    assert_eq!(fx.lane.read("evidence/artifact-reference.json"), reference);
+    assert_eq!(private_copies(&fx), [] as [&str; 0]);
 }
 
 #[test]
