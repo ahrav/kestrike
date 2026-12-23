@@ -209,6 +209,43 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A bind that names an ENI and no peer, or a peer and no ENI, is refused with the line that names the option
+/// it misses, ahead of the privilege check. A release beside a manifest, and one beside an ENI with no peer,
+/// names two actions and keeps the line of that conflict. A program that answers a bind's missing peer with
+/// `choose one action` fails the first two rows, and one that reads the peers ahead of the actions fails the
+/// last.
+#[test]
+fn an_eni_without_a_peer_and_a_peer_without_an_eni_name_the_missing_option() {
+    let dir = scratch("eni-peer");
+    let (state, manifest) = (dir.join("state"), dir.join("manifest.json"));
+    let common: [&OsStr; 4] = [
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+        "--wc-manifest".as_ref(),
+        manifest.as_os_str(),
+    ];
+    let eni = "eni-0123456789abcdef0";
+    for (request, line) in [
+        (&["--eni", eni][..], "--eni needs at least one --peer"),
+        (
+            &["--volume", "vol-0123456789abcdef0", "--peer", "10.0.0.2"],
+            "--peer needs --eni",
+        ),
+        (&["--release"], "choose one action"),
+        (&["--release", "--eni", eni], "choose one action"),
+    ] {
+        let words = request.iter().map(OsStr::new);
+        let args: Vec<&OsStr> = common.iter().copied().chain(words).collect();
+        let output = bind(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{request:?}: {stderr}");
+        let opens = format!("kestrike-bind: {line}; give --wc-manifest");
+        assert!(stderr.starts_with(&opens), "{request:?}: {stderr}");
+        assert!(!state.exists(), "{request:?} created the state directory");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_exits_with_usage() {
     let dir = scratch("kind-serial");

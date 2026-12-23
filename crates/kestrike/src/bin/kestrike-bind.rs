@@ -673,13 +673,18 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
     let state_dir = state_dir.unwrap_or_else(|| PathBuf::from("/run/kestrike"));
     let binding = volume.is_some() || eni.is_some();
     let stated = kind.is_some() || serial.is_some();
-    // Peers come with an ENI, and an ENI with at least one peer.
-    let peers_fit = eni.is_some() != peers.is_empty();
     if release == binding
         || (release && (allow_no_iommu || manifest.is_some() || !peers.is_empty() || stated))
-        || (binding && !peers_fit)
     {
         return Err(usage("choose one action"));
+    }
+    // Peers come with an ENI, and an ENI with at least one peer. A release reaches here with neither.
+    if eni.is_some() == peers.is_empty() {
+        return Err(usage(if eni.is_some() {
+            "--eni needs at least one --peer"
+        } else {
+            "--peer needs --eni"
+        }));
     }
     if stated && volume.is_none() {
         return Err(usage("--kind and --serial need --volume"));
