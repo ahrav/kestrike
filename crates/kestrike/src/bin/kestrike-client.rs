@@ -232,17 +232,19 @@
 //! descriptor open for reading alone does.
 //!
 //! Every step exits 2 for words it refuses, with the usage line, before any
-//! effect. Three of those refusals name the word behind them. A word of the
-//! step that stands where a value belongs is refused under the word that
-//! takes the value, as `--page takes a value, not the word --node`, so a
+//! effect. Beside the refusals of a word's own grammar, three of those
+//! refusals name the word at fault. A word of the step that stands where a
+//! value belongs, the `--` that ends a step's options among them, is
+//! refused under the word that takes the value, as
+//! `--page takes a value, not the word --node`, so a
 //! word whose value was left out is named itself. No step needs a value of
 //! that spelling: a value is an absolute path, a number or a fixed token,
 //! or, behind `--peer` and `--pool`, an address with its port and a pool's
 //! kind with its size, which no word of a step spells. A start's line that
 //! lacks several of its words is refused once, with each of them in the
 //! usage's order. And `--pool` words that give the arena no valid
-//! configuration are refused with the validator's own line behind the
-//! word's name. A start, a stop and a check exit 1 where the step could not run
+//! configuration are refused with the hosted client's line for the
+//! validator's refusal behind the word's name. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
@@ -276,8 +278,9 @@
 //! stages and not the client fails at), `held` (the release stage that held, or `none`), `page`
 //! (the `--page` size, `2048kB` or `1048576kB`), `backing` (the pages of
 //! that size the `--pool` words back the arena with; a step reads `none`
-//! there too, which a start writes for no command line, since words
-//! that give the arena no valid configuration are refused at 2), `first`,
+//! there too, as the record of a start that did not meet its rule, and a
+//! start writes it for no command line, since words that give the arena
+//! no valid configuration are refused at 2), `first`,
 //! `arena`, `environment`, `share`, `second`, `third`, `stayed`, the stages' times again and, last, `ok`. A step that reads
 //! a record takes only one the program can have written: a regular file
 //! that root or the step's user owns and no other user can write, each key once,

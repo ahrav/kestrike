@@ -474,6 +474,9 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     }
     let named = with("--pool", "packets:8x16384").unwrap_err();
     assert_eq!(named, "--pool does not take \"packets:8x16384\"");
+    // A value that opens as a word does and is no word of the step is read as a value, by its word's grammar.
+    let near = with("--page", "--nodes").unwrap_err();
+    assert_eq!(near, "--page does not take \"--nodes\"");
     let line = |words: &[&str]| parse(words.iter().map(OsString::from));
     for refused in [
         &[][..],
@@ -506,7 +509,9 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     assert_eq!(line(&["check", "--state", "/s"]), Ok(Step::Check { state }));
     names_each(parse);
     // The usage states the rule of a pool's bytes with the validator's own unit of I/O.
-    let rule = format!("<bytes> is a power of two, at least {IO_UNIT}, that divides the page size");
+    let rule = format!(
+        "a pool's <bytes> is a power of two, at least {IO_UNIT}, that divides the page size"
+    );
     assert!(USAGE.contains(&rule), "{USAGE}");
 }
 
@@ -518,7 +523,7 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
 /// [`names_each`], so it fails only while that check holds a refusal to its
 /// whole sentence.
 #[test]
-#[should_panic(expected = "a line that lacks thirteen words: --mappings is required")]
+#[should_panic(expected = "a line that lacks thirteen words: --state is required")]
 fn negative_control_a_refusal_that_names_the_first_missing_word_alone_fails_the_table_s_check() {
     names_each(|words| {
         parse(words).map_err(|refusal| match refusal.split_once(", ") {
@@ -533,13 +538,16 @@ fn negative_control_a_refusal_that_names_the_first_missing_word_alone_fails_the_
 /// The command lines the parse refuses by a word's name, each with what the
 /// row shows and the sentence its refusal reads. A word of the step where a
 /// value belongs, at the line's first word, in its middle and ahead of its
-/// last word: the refusal names the word that lacks its value, where a
+/// last word, and a stop's `--` in that place: the refusal names the word
+/// that lacks its value, where a
 /// reader that took the next word as the value names a value the line gave
 /// rightly. A line that lacks its last word alone, and one that lacks
-/// thirteen words, given in another order than the usage's: one refusal
-/// names each, in the usage's order. And one line
+/// thirteen words, the state word among them, and gives its three in
+/// another order than the usage's: one refusal
+/// names each, in the usage's order, where readers that each ask for their
+/// own word ask for the mappings ahead of the state. And one line
 /// for each refusal of the arena's validator that a word can cause, which
-/// reads the validator's own line behind `--pool`.
+/// reads the hosted module's line for that refusal behind `--pool`.
 fn named_rows() -> Vec<(&'static str, Vec<OsString>, &'static str)> {
     let state = Path::new("/var/lib/kestrike/client/state");
     let good = words("serve", state, ROUTED);
@@ -557,7 +565,8 @@ fn named_rows() -> Vec<(&'static str, Vec<OsString>, &'static str)> {
         words[at + 1] = page.into();
         words
     };
-    let lacking = ["serve", "--port", "7000", "--state", "/s", "--page", "2M"];
+    let lacking = ["serve", "--port", "7000", "--node", "0", "--page", "2M"];
+    let stop = ["stop", "--state", "--", "systemctl", "stop", "unit"];
     // 4,294,967,295 buffers of 1 GiB are 2^62 - 2^30 bytes. Three such pools are 13,835,058,052,060,938,240 bytes, above the 2^63 - 1 one mapping spans and inside a count of bytes; the fifth passes 2^64.
     let huge = [
         "read-response:4294967295x1073741824",
@@ -583,6 +592,11 @@ fn named_rows() -> Vec<(&'static str, Vec<OsString>, &'static str)> {
             "--teardown-ms takes a value, not the word --no-iommu",
         ),
         (
+            "a stop's --state with no value, ahead of --",
+            stop.map(OsString::from).to_vec(),
+            "--state takes a value, not the word --",
+        ),
+        (
             "a line that lacks its last word alone",
             good[..good.len() - 2].to_vec(),
             "--no-iommu is required",
@@ -590,7 +604,7 @@ fn named_rows() -> Vec<(&'static str, Vec<OsString>, &'static str)> {
         (
             "a line that lacks thirteen words",
             lacking.map(OsString::from).to_vec(),
-            "--mappings, --peer, --shard, --pool, --node, --reserve, --descriptors, --batch, --hugepage-dir, --engine-bytes, --recovery-ms, --teardown-ms, --no-iommu are required",
+            "--state, --mappings, --peer, --shard, --pool, --reserve, --descriptors, --batch, --hugepage-dir, --engine-bytes, --recovery-ms, --teardown-ms, --no-iommu are required",
         ),
         (
             "a pool kind given twice",

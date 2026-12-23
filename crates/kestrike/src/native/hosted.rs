@@ -34,10 +34,12 @@
 //!   holds its directories, its records and the mappings file to the one
 //!   rule, and is refused where it cannot read it. Each step opens the
 //!   state directory once and reaches its
-//!   records through that descriptor. Three refusals of the parse name
-//!   the word behind them, each ahead of every lock and record. A word of
-//!   the step where a value belongs is refused under the word that takes
-//!   the value, so a word whose value was left out is named itself. No
+//!   records through that descriptor. Beside the refusals of a word's own
+//!   grammar, three refusals of the parse name the word at fault, each
+//!   ahead of every lock and record. A word of the step where a value
+//!   belongs, the `--` that ends a step's options among them, is refused
+//!   under the word that takes the value, so a word whose value was left
+//!   out is named itself. No
 //!   step needs a value of that spelling: a value is an absolute path, a
 //!   number or a fixed token, or, behind `--peer` and `--pool`, an address
 //!   with its port and a pool's kind with its size, which no word of a
@@ -46,8 +48,8 @@
 //!   give the arena no valid configuration are refused by the arena's own
 //!   validator, the one function the bring-up and the hosted
 //!   configuration call, under the word that gave the value, which is
-//!   `--pool` for every refusal a command line can cause: the parse adds
-//!   no bound of its own.
+//!   `--pool` for every refusal a command line can cause, with the hosted
+//!   module's line for the refusal: the parse adds no bound of its own.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its
@@ -300,7 +302,7 @@ use trust::{client_inventory, outside_proc, owned, private, trust};
 use worded::Worded;
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; <bytes> is a power of two, at least 4096, that divides the page size; --batch takes at most 65535; a value spelled as a word of its step is refused, and no step needs that spelling";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; a pool's <bytes> is a power of two, at least 4096, that divides the page size; --batch takes at most 65535; a value spelled as a word of its step, or as --, is refused, and no step needs that spelling";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail or check";
@@ -362,7 +364,7 @@ const LOCK_TURN: Duration = Duration::from_millis(10);
 /// The record value of an arena's backing where the configuration is not
 /// valid. WORDS refuses the words that give such a configuration, so a
 /// start writes this value for no command line; a reader takes a record
-/// that holds it, which a build without that refusal wrote.
+/// that holds it, as the record of a start that did not meet its rule.
 const UNBACKED: &str = "none";
 /// The principal of the program's own client, with its key and the key's
 /// epoch. The words name none of the three, and the program needs none:
@@ -390,7 +392,8 @@ const RETRY_US: u64 = 1_000_000;
 const BACKOFF_CEILING_US: u64 = (CONFIRM_REPEATS as u64 + 2) * RETRY_US;
 const SILENCE_FLOOR_US: u64 = RETRY_US;
 
-/// The words a start takes.
+/// The words a start takes, in the usage's order, which the refusal of the
+/// words a line lacks follows.
 pub(crate) const START_WORDS: [&str; 16] = [
     "--state",
     "--mappings",
@@ -609,7 +612,7 @@ struct Words {
 }
 
 impl Words {
-    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`. A word of `known` where a value belongs is refused under the name of the option it stands behind.
+    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`. A word of `known`, or `--`, where a value belongs is refused under the name of the option it stands behind.
     fn read(mut args: impl Iterator<Item = OsString>, known: &[&str]) -> Result<Self, String> {
         let mut options = Vec::new();
         while let Some(name) = args.next() {
@@ -622,8 +625,9 @@ impl Words {
                 return Err(format!("{name} is no word of this step"));
             }
             let value = args.next().ok_or_else(|| format!("{name} takes a value"))?;
-            // WORDS: a word of the step where a value belongs is that value left out. Read as the value, it would move each later word by one, and the refusal would name a value the line gave rightly.
-            if let Some(word) = value.to_str().filter(|value| known.contains(value)) {
+            // WORDS: a word of the step, or the `--` that ends its options, where a value belongs is that value left out. Read as the value, it would move each later word by one, and the refusal would name a value the line gave rightly.
+            let a_word = |value: &&str| *value == "--" || known.contains(value);
+            if let Some(word) = value.to_str().filter(a_word) {
                 return Err(format!("{name} takes a value, not the word {word}"));
             }
             options.push((name, value));
@@ -701,9 +705,10 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 ///
 /// # Errors
 ///
-/// The first word that is no step, repeated, unknown to its step, given
-/// where a value belongs or outside its grammar, every word a start's line
-/// lacks, or the word whose value the arena's validator refuses, as a
+/// The first word that is no step, repeated, unknown to its step, left
+/// without a value, given where a value belongs or outside its grammar,
+/// every word a start's line lacks, the `--state` a stop's or a check's
+/// line lacks, or the word whose value the arena's validator refuses, as a
 /// sentence for the program's error stream.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();

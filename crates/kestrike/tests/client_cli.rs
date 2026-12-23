@@ -314,8 +314,8 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 /// unknown word, with a word outside its grammar or with words behind `--`,
 /// a stop without its words, and a check with a word it does not take or
 /// with a state directory that is no absolute path. Three further lines
-/// are refused by a word's name, each with its sentence ahead of the usage,
-/// which states the rule of a pool's bytes: a word whose value was left
+/// are refused by a word's name, each with its sentence ahead of the usage:
+/// a word whose value was left
 /// out, a `serve` with the state word alone, which lacks fifteen words, and
 /// a pool whose buffers the arena's validator refuses.
 #[test]
@@ -392,16 +392,14 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             "--pool: the `PacketReceive` pool's buffers of 2048 bytes are no power of two of at least 4096 bytes that divides the page size, `dataplane.page`",
         ),
     ];
-    let rule = "<bytes> is a power of two, at least 4096, that divides the page size";
     // A failure names every line that ended otherwise, with its status, the directory's entries and what it wrote, so one run shows each.
     let mut otherwise = Vec::new();
     for (line, sentence) in named {
         let output = client(&line);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let opens = format!("kestrike-client: {sentence}\nusage: kestrike-client serve|start-fail");
-        let said = stderr.starts_with(&opens) && stderr.contains(rule);
         let untouched = output.stdout.is_empty() && files(&dir) == stood;
-        if output.status.code() != Some(2) || !said || !untouched {
+        if output.status.code() != Some(2) || !stderr.starts_with(&opens) || !untouched {
             let (status, left) = (output.status.code(), entries(&dir));
             otherwise.push(format!(
                 "{sentence}: status {status:?}, entries {left:?}, {stderr}"
