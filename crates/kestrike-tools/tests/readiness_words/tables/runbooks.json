@@ -22,7 +22,8 @@
           "A release and a new bind put the record right, and neither writes a byte of the namespace: the release returns the controller to `nvme`, and the new bind reads the size the namespace then has and records it.",
           "Make that release as the item below makes the release behind a refused attach, under each of its conditions, with this line in the place of `ExtendedReportUnsupported`:",
           "Behind a release that printed `released` and exited 0, start again at step 1, whatever its read had printed.",
-          "Where the attach behind the new bind prints this line again, run no second release and escalate to `{escalation_owner}` with both outputs."
+          "Where the attach behind the new bind prints this line again, run no second release and escalate to `{escalation_owner}` with both outputs.",
+          "Where the release prints `RecordChanged`, run no release again from this item and escalate to `{escalation_owner}` with its output, since another bind's record may stand in the directory by then."
          ],
    "order": ["verdict=refused reason=SpdkAttachError::Geometry`", "Any other refusal, each a refusal of the host's state"]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",

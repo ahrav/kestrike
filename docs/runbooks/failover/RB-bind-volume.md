@@ -1712,10 +1712,12 @@ What the read does not see:
     the new bind reads the size the namespace then has and records it. Make that release as the item below makes the
     release behind a refused attach, under each of its conditions, with this line in the place of
     `ExtendedReportUnsupported`: the owner's notice of a kept controller bars it, the owner's operator confirms the
-    attach's detach and the process's own exit within `{bind_wait}`, and a release that prints anything but
-    `released` or exits with another status than 0 goes where that item sends it. Behind a release that printed
-    `released` and exited 0, start again at step 1, whatever its read had printed. Where the attach behind the new
-    bind prints this line again, run no second release and escalate to `{escalation_owner}` with both outputs.
+    attach's detach and the process's own exit within `{bind_wait}`, and a release that ends another way than
+    `released` and exit 0 goes where that item sends it, except one that prints `RecordChanged`. Where the release
+    prints `RecordChanged`, run no release again from this item and escalate to `{escalation_owner}` with its
+    output, since another bind's record may stand in the directory by then. Behind a release that printed `released`
+    and exited 0, start again at step 1, whatever its read had printed. Where the attach behind the new bind prints
+    this line again, run no second release and escalate to `{escalation_owner}` with both outputs.
   - `kestrike-bind: instance metadata: <error>`, with exit 1, for a bind that takes the ENI: the tool could not open
     its session with the instance metadata service, ahead of the bind's checks and of every device write.
     `kestrike-bind: Eni(Metadata("<path>"))`: the session stood, and the service gave no answer for that path. Run
