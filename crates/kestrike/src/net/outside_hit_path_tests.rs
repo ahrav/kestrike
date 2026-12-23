@@ -401,6 +401,21 @@ fn setting(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
+/// The median, over `batches` batches of a hundred calls of `work`, of a batch's ticks for a call.
+fn batch_ticks(batches: usize, mut work: impl FnMut(usize)) -> f64 {
+    let mut ticks: Vec<u64> = (0..batches)
+        .map(|batch| {
+            let from = stamps::counter();
+            for call in 0..100 {
+                work(batch * 100 + call);
+            }
+            stamps::counter() - from
+        })
+        .collect();
+    ticks.sort_unstable();
+    ticks[batches / 2] as f64 / 100.0
+}
+
 /// The median ticks of `calls` calls of `work`.
 fn median_ticks(calls: usize, mut work: impl FnMut(usize)) -> u64 {
     let mut ticks: Vec<u64> = (0..calls)
@@ -414,7 +429,7 @@ fn median_ticks(calls: usize, mut work: impl FnMut(usize)) -> u64 {
     ticks[calls / 2]
 }
 
-/// Prints the median ticks of the checksum and of the data digest over `len` bytes: over one buffer again and
+/// Prints a call's ticks of the checksum and of the data digest over `len` bytes: over one buffer again and
 /// again, and over each buffer of 256 MiB in turn.
 fn kernels(len: usize) {
     let crc = crate::storage::Crc32c::detect();
@@ -423,16 +438,16 @@ fn kernels(len: usize) {
     let near = &far[..len];
     let strides = far.len() / len;
     let mut sink = 0u64;
-    let crc_near = median_ticks(20_001, |_| sink ^= u64::from(crc.checksum(near)));
-    let crc_far = median_ticks(strides, |call| {
+    let crc_near = batch_ticks(201, |_| sink ^= u64::from(crc.checksum(near)));
+    let crc_far = batch_ticks(strides / 100, |call| {
         sink ^= u64::from(crc.checksum(&far[call * len..][..len]));
     });
-    let digest_near = median_ticks(20_001, |_| sink ^= u64::from(hash.digest([near, &[]])[0]));
-    let digest_far = median_ticks(strides, |call| {
+    let digest_near = batch_ticks(201, |_| sink ^= u64::from(hash.digest([near, &[]])[0]));
+    let digest_far = batch_ticks(strides / 100, |call| {
         sink ^= u64::from(hash.digest([&far[call * len..][..len], &[]])[0]);
     });
     println!(
-        "kernels len {len} crc {crc_near} far {crc_far} digest {digest_near} far {digest_far} sink {sink}"
+        "kernels len {len} crc {crc_near:.1} far {crc_far:.1} digest {digest_near:.1} far {digest_far:.1} sink {sink}"
     );
 }
 
@@ -532,7 +547,7 @@ fn outside_probe_prints_the_owner_clock_of_a_hit() {
     }
 }
 
-/// Prints the median ticks of one chain of SHA-256 compressions over one block and over four.
+/// Prints a call's ticks of one chain of SHA-256 compressions over one block and over four.
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
 fn sha_blocks() {
     if !super::sha_one::detected() {
@@ -540,15 +555,15 @@ fn sha_blocks() {
     }
     let blocks = [[0x5A_u8; 64]; 4];
     let mut state = super::SHA256_IV;
-    let four = median_ticks(20_001, |_| {
+    let four = batch_ticks(201, |_| {
         // SAFETY: `detected` returned true above, so the CPU has every feature `compress` enables.
         unsafe { super::sha_one::compress(&mut state, &blocks) }
     });
-    let one = median_ticks(20_001, |_| {
+    let one = batch_ticks(201, |_| {
         // SAFETY: `detected` returned true above, so the CPU has every feature `compress` enables.
         unsafe { super::sha_one::compress(&mut state, &blocks[..1]) }
     });
-    println!("kernels sha one {one} four {four} state {}", state[0]);
+    println!("kernels sha one {one:.1} four {four:.1} state {}", state[0]);
 }
 
 #[cfg(not(all(target_arch = "aarch64", target_endian = "little", not(miri))))]
