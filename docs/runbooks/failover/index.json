@@ -2382,6 +2382,16 @@
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "fn seal",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/arbiter.rs",
+     "symbol": "pub fn nominate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/detect/host.rs",
+     "symbol": "fn braked",
+     "sha256": null
     }
    ],
    "alarms": [

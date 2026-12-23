@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -337,10 +337,16 @@ For the shard of each role, the named host:
    for the shard counts the same, and that includes the report
    of a host whose owner process stopped publishing: the planner reads the last accepted report alone, names
    such a host on its kept attach, and the shard then reads `Protected` behind a standby with no waiting
-   process. Behind a takeover, read the named standby's last accepted report for the entry its waiting process
+   process for the bound of the `standby-silent` row of
+   [RB-route-standby-capacity](RB-route-standby-capacity.md), and carries the blocker `StandbySilent` past it.
+   Behind a takeover, read the named standby's last accepted report for the entry its waiting process
    seals: an entry for the shard and its active volume whose `entries.phase` reads `standby`, with no
    `entries.tenure` and no `entries.serving`, in a report sealed since the takeover. The role alone does not
    tell a waiting process from a deposed owner's last entry, which can carry the role `standby` too;
+   a host whose last three accepted reports of one boot each read `health` `unhealthy` is counted for no shard,
+   and takes no step of an enrollment it holds, until a report of it reads `healthy`, since such a host
+   nominates no takeover (`Zone::choose` in `failover/zone_loop/plan.rs`, and the `standby-silent` row of that
+   guide);
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
    planner's stuck set once its last attach request is `attach_stuck_us` old (900 s), or once the provider's
    listing has shown its instance for `enroll_stuck_us` (300 s); an entry with no request time counts
