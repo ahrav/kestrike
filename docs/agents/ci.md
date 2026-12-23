@@ -5751,7 +5751,14 @@ pull request that cites a mutation report, follow
   passed, `reproduced: reproduced on attempt K` means that the case failed on
   attempt K, and each other verdict names a run that reached neither.
   `not reproduced` covers
-  single-test isolation only. `--lane` names the run and sets nothing, so the
+  single-test isolation only. A count of attempts shows how rare a failure
+  the run could still miss, and this rule sets no floor for it. Where a case
+  fails one run in 320, the rate a commit message of this tree reports, and
+  each attempt fails independently of the others, the tool
+  reads `not reproduced in 20 attempts` in 94 of 100 such runs and
+  `not reproduced in 1000 attempts` in 4 of 100, since
+  (319/320) to the power 20 is 0.94 and to the power 1,000 is 0.04.
+  `--lane` names the run and sets nothing, so the
   caller puts the lane's variables listed below into the run's environment,
   and a run with the plain profile reads `not reproduced` for a case that
   fails under the lane's variables alone. `--target` takes `lib` or an
