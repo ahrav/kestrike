@@ -110,18 +110,10 @@ fn collect(findings: &mut Vec<Finding>) -> impl FnMut(Finding) -> io::Result<()>
 }
 
 fn scan(bytes: &[u8], start: u64, end: u64) -> Scan {
-    let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
     let tracked = Tracked::new(bytes);
     let window = Window::new(start, end, bytes.len() as u64).unwrap();
     let mut findings = Vec::new();
-    let report = inspect(
-        &tracked,
-        window,
-        Crc32c::detect(),
-        &config,
-        collect(&mut findings),
-    )
-    .unwrap();
+    let report = inspect(&tracked, window, Crc32c::detect(), collect(&mut findings)).unwrap();
     assert_eq!(report.candidates, findings.len() as u64);
     assert_eq!(
         report.valid,
@@ -159,6 +151,7 @@ fn the_scan_reports_each_golden_record_with_its_pinned_facts_and_preserves_the_i
             verdict: Verdict::Valid,
             identity: Some(IDENTITY),
             lengths: Some((vector.metadata_len, vector.body_len)),
+            chunk_len: Some(CHUNK),
             record_len: Some(vector.bytes.len() as u64),
             header_crc: Some(vector.header_crc),
             chunk_crcs: vector.chunk_crcs.to_vec(),
@@ -168,7 +161,7 @@ fn the_scan_reports_each_golden_record_with_its_pinned_facts_and_preserves_the_i
     assert!(scan.report.verified());
     assert_eq!(
         scan.findings[0].to_string(),
-        "record at 0 metadata 0 body 0 len 112 key \
+        "record at 0 metadata 0 body 0 chunk-len 4096 len 112 key \
          090000000000000000000000000000000000000000000000000000000000003f slot 4 incarnation 1 \
          session 4294991446 version 7 header-crc 8b968813 chunk-crcs [] valid"
     );
@@ -206,7 +199,6 @@ impl Image for FailingFrom<'_> {
 #[test]
 fn a_read_error_inside_a_candidate_ends_the_scan_after_the_sink_received_the_earlier_findings() {
     let (image, offsets) = image();
-    let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
     let failing = FailingFrom {
         bytes: &image,
         from: offsets[1],
@@ -214,14 +206,7 @@ fn a_read_error_inside_a_candidate_ends_the_scan_after_the_sink_received_the_ear
     };
     let window = Window::new(0, image.len() as u64, image.len() as u64).unwrap();
     let mut findings = Vec::new();
-    let error = inspect(
-        &failing,
-        window,
-        Crc32c::detect(),
-        &config,
-        collect(&mut findings),
-    )
-    .unwrap_err();
+    let error = inspect(&failing, window, Crc32c::detect(), collect(&mut findings)).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Other);
     let received: Vec<_> = findings.iter().map(|f| (f.offset, f.verdict)).collect();
     assert_eq!(received, [(offsets[0], Verdict::Valid)]);
@@ -230,11 +215,10 @@ fn a_read_error_inside_a_candidate_ends_the_scan_after_the_sink_received_the_ear
 #[test]
 fn a_sink_error_ends_the_scan_before_it_reads_the_next_unit() {
     let (image, offsets) = image();
-    let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
     let tracked = Tracked::new(&image);
     let window = Window::new(0, image.len() as u64, image.len() as u64).unwrap();
     let mut received = Vec::new();
-    let error = inspect(&tracked, window, Crc32c::detect(), &config, |finding| {
+    let error = inspect(&tracked, window, Crc32c::detect(), |finding| {
         received.push(finding.offset);
         Err(io::ErrorKind::BrokenPipe.into())
     })
@@ -454,7 +438,7 @@ fn scan_to(record: &[u8], cut: u64) -> Scan {
     scan(&bytes, START, AT + cut)
 }
 
-/// The header bytes the fixed fields of `record` claim under the scan's configuration.
+/// The header bytes the fixed fields of `record` claim under the chunk length they state.
 fn claimed_header(record: &[u8]) -> u64 {
     let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
     claimed_extent(&config, record)
@@ -476,6 +460,7 @@ fn verified(record: &Vector, verdict: Verdict, chunk_crcs: &[u32]) -> Finding {
         verdict,
         identity: Some(IDENTITY),
         lengths: Some((record.metadata_len, record.body_len)),
+        chunk_len: Some(CHUNK),
         record_len: Some(record.bytes.len() as u64),
         header_crc: Some(record.header_crc),
         chunk_crcs: chunk_crcs.to_vec(),
@@ -720,7 +705,6 @@ impl Image for Zeros {
 
 #[test]
 fn a_window_at_the_top_of_the_offset_space_ends_the_scan_without_wrapping() {
-    let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
     let top = u64::MAX - UNIT as u64 + 1;
     for (start, magic_at, units) in [
         (u64::MAX - 100, None, 0),
@@ -734,14 +718,7 @@ fn a_window_at_the_top_of_the_offset_space_ends_the_scan_without_wrapping() {
         };
         let window = Window::new(start, u64::MAX, u64::MAX).unwrap();
         let mut findings = Vec::new();
-        let report = inspect(
-            &image,
-            window,
-            Crc32c::detect(),
-            &config,
-            collect(&mut findings),
-        )
-        .unwrap();
+        let report = inspect(&image, window, Crc32c::detect(), collect(&mut findings)).unwrap();
         assert_eq!(report.units, units);
         assert!(image.reads.get() == 0 || image.lowest.get() >= start);
         match magic_at {

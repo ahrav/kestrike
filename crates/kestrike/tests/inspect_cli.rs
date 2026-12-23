@@ -54,14 +54,9 @@ fn status(output: &Output) -> Option<i32> {
     output.status.code()
 }
 
-/// The arguments that scan `image` with the fixture's chunk length.
+/// The arguments that scan the whole of `image`.
 fn scan(image: &Path) -> Output {
-    inspect(&[
-        "--image".as_ref(),
-        image.as_os_str(),
-        "--chunk-len".as_ref(),
-        "4096".as_ref(),
-    ])
+    inspect(&["--image".as_ref(), image.as_os_str()])
 }
 
 /// A verified image at a path whose bytes are not UTF-8 is read through
@@ -100,8 +95,6 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     let empty = inspect(&[
         "--image".as_ref(),
         image.as_os_str(),
-        "--chunk-len".as_ref(),
-        "4096".as_ref(),
         "--range".as_ref(),
         "0:0".as_ref(),
     ]);
@@ -134,8 +127,6 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     let past = inspect(&[
         "--image".as_ref(),
         image.as_os_str(),
-        "--chunk-len".as_ref(),
-        "4096".as_ref(),
         "--range".as_ref(),
         "0:8192".as_ref(),
     ]);
@@ -147,18 +138,11 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     );
     let non_utf8 = OsStr::from_bytes(b"\xff");
     for args in [
-        vec!["--image".as_ref(), image.as_os_str()],
+        vec![],
+        vec!["--range".as_ref(), "0:0".as_ref()],
         vec![
             "--image".as_ref(),
             image.as_os_str(),
-            "--chunk-len".as_ref(),
-            non_utf8,
-        ],
-        vec![
-            "--image".as_ref(),
-            image.as_os_str(),
-            "--chunk-len".as_ref(),
-            "4096".as_ref(),
             "--range".as_ref(),
             non_utf8,
         ],
@@ -166,7 +150,7 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
             "--image".as_ref(),
             image.as_os_str(),
             "--chunk-len".as_ref(),
-            "four".as_ref(),
+            "4096".as_ref(),
         ],
         vec![non_utf8, image.as_os_str()],
         vec!["--image".as_ref()],
@@ -178,8 +162,6 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
         vec![
             "--image".as_ref(),
             image.as_os_str(),
-            "--chunk-len".as_ref(),
-            "4096".as_ref(),
             "--range".as_ref(),
             range.as_ref(),
         ]
@@ -209,12 +191,7 @@ fn a_writerless_fifo_is_refused_without_blocking() {
     assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
     let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
         .env_clear()
-        .args([
-            "--image".as_ref(),
-            fifo.as_os_str(),
-            "--chunk-len".as_ref(),
-            "4096".as_ref(),
-        ])
+        .args(["--image".as_ref(), fifo.as_os_str()])
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -235,6 +212,153 @@ fn a_writerless_fifo_is_refused_without_blocking() {
         "{stderr}"
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_report_that_standard_output_refuses_exits_2_and_names_the_write() {
+    let dir = scratch("full-output");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("premise: /dev/full opens for writing");
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args(["--image".as_ref(), image.as_os_str()])
+        .stdout(full)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(2), "{stderr}");
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+    assert_eq!(fs::read(&image).unwrap(), golden());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Image V represents the start of a volume: root blocks at 0 and 4,096, zeros to 32,768, then three
+/// checkpoint units, two delta blocks and three objects, each padded to whole units. The first object
+/// states a chunk length of 8,192 bytes and every other record 4,096.
+mod volume {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use kestrike::storage::Crc32c;
+
+    use super::{BODY, UNIT, inspect, scan, scratch, status};
+
+    const ROOT_A: &[u8] = include_bytes!("../src/sim/fixtures/root-empty-range-v8004.block");
+    const ROOT_B: &[u8] = include_bytes!("../src/sim/fixtures/root-one-block-range-v8004.block");
+    const CHECKPOINT: &[u8] = include_bytes!("../src/storage/recovery/fixtures/checkpoint-1.slot");
+    const DELTA: &[u8] = include_bytes!("../src/storage/recovery/fixtures/delta-1.blocks");
+    const MIXED: &[u8] = include_bytes!("../src/storage/record/fixtures/mixed.rec");
+    const BOUNDARY: &[u8] = include_bytes!("../src/storage/record/fixtures/boundary.rec");
+
+    /// `ROOTS` measures the root area's length in bytes.
+    const ROOTS: usize = 32_768;
+    /// Each record's offset and the chunk length its header states at bytes 80 to 84.
+    const RECORDS: [(usize, u32); 8] = [
+        (ROOTS, 4096),
+        (ROOTS + UNIT, 4096),
+        (ROOTS + 2 * UNIT, 4096),
+        (ROOTS + 3 * UNIT, 4096),
+        (ROOTS + 4 * UNIT, 4096),
+        (ROOTS + 5 * UNIT, 8192),
+        (ROOTS + 6 * UNIT, 4096),
+        (ROOTS + 8 * UNIT, 4096),
+    ];
+
+    fn body_at_8192() -> Vec<u8> {
+        let mut record = BODY.to_vec();
+        record[80..84].copy_from_slice(&8192u32.to_le_bytes());
+        record[12..16].fill(0);
+        let crc = Crc32c::detect().checksum(&record[..116]);
+        record[12..16].copy_from_slice(&crc.to_le_bytes());
+        record
+    }
+
+    fn image_v() -> Vec<u8> {
+        let mut image = [ROOT_A, ROOT_B].concat();
+        image.resize(ROOTS, 0);
+        for part in [CHECKPOINT, DELTA, &body_at_8192(), MIXED, BOUNDARY] {
+            image.extend_from_slice(part);
+            image.resize(image.len().next_multiple_of(UNIT), 0);
+        }
+        assert_eq!(
+            image.len(),
+            ROOTS + 10 * UNIT,
+            "premise: the fixtures fill ten units"
+        );
+        image
+    }
+
+    fn written(name: &str, bytes: &[u8]) -> (PathBuf, PathBuf) {
+        let dir = scratch(&format!("volume-{name}"));
+        let image = dir.join("volume.img");
+        fs::write(&image, bytes).unwrap();
+        (dir, image)
+    }
+
+    fn word<'a>(line: &'a str, label: &str) -> &'a str {
+        let (_, rest) = line
+            .split_once(&format!(" {label} "))
+            .unwrap_or_else(|| panic!("no {label} in {line}"));
+        rest.split(' ').next().unwrap()
+    }
+
+    fn records(stdout: &str) -> Vec<&str> {
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("record at "))
+            .collect()
+    }
+
+    #[test]
+    fn image_v_exits_0_and_each_line_prints_its_own_chunk_length() {
+        let (dir, image) = written("v", &image_v());
+        let output = scan(&image);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            status(&output),
+            Some(0),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let seen: Vec<(usize, u32, bool)> = records(&stdout)
+            .iter()
+            .map(|line| {
+                (
+                    word(line, "at").parse().unwrap(),
+                    word(line, "chunk-len").parse().unwrap(),
+                    line.ends_with(" valid"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            RECORDS.map(|(at, chunk_len)| (at, chunk_len, true)),
+            "{stdout}"
+        );
+
+        let refused = inspect(&[
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--chunk-len".as_ref(),
+            "4096".as_ref(),
+        ]);
+        assert_eq!(status(&refused), Some(2));
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            "kestrike-inspect: unknown argument --chunk-len; give --image <path> [--range <start>:<end>]\n"
+        );
+        assert_eq!(refused.stdout, b"");
+        assert_eq!(
+            fs::read(&image).unwrap(),
+            image_v(),
+            "the image keeps its bytes"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 /// `kestrike-inspect clock-probe` over a segment and a marker device that each case writes in a scratch
@@ -1241,13 +1365,13 @@ mod clock_probe {
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
                 format!(
-                    "kestrike-inspect: unknown argument {named}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]\n"
+                    "kestrike-inspect: unknown argument {named}; give --image <path> [--range <start>:<end>]\n"
                 ),
                 "{args:?}"
             );
             assert_eq!(output.stdout, b"", "{args:?}");
         };
-        unknown(&["--chunk-len", "4096", "clock-probe"], "clock-probe");
+        unknown(&["--range", "0:0", "clock-probe"], "clock-probe");
         for first in [
             "clock-probes",
             "clock-probe=",

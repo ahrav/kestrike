@@ -36,9 +36,10 @@ const B: usize = 3 * UNIT;
 /// The image's length: B fills two units and one unit of zeros follows.
 const LEN: usize = 6 * UNIT;
 
-/// One record of `metadata_len` and `body_len` bytes, encoded and padded with zeros to whole units.
-fn record(tag: u8, metadata_len: u32, body_len: u32) -> Vec<u8> {
-    let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
+/// One record of `metadata_len` and `body_len` bytes under `chunk_len`-byte chunks, encoded and padded with
+/// zeros to whole units.
+pub(super) fn record(chunk_len: u32, tag: u8, metadata_len: u32, body_len: u32) -> Vec<u8> {
+    let config = RecordConfig { chunk_len }.validate().unwrap();
     let layout = config.layout(metadata_len, body_len);
     let mut bytes = vec![0; layout.record_units() as usize * UNIT];
     bytes[layout.header_bytes()..layout.record_len() as usize].fill(0x40 | tag);
@@ -62,8 +63,8 @@ fn record(tag: u8, metadata_len: u32, body_len: u32) -> Vec<u8> {
 fn image() -> Vec<u8> {
     let mut image = vec![0; UNIT];
     image.extend_from_slice(&[0xA5; UNIT]);
-    let a = record(1, 16, 100);
-    let b = record(2, 0, 6000);
+    let a = record(CHUNK, 1, 16, 100);
+    let b = record(CHUNK, 2, 0, 6000);
     assert_eq!(
         (a.len(), b.len()),
         (UNIT, 2 * UNIT),
@@ -95,19 +96,12 @@ type Findings = Vec<(usize, Verdict)>;
 
 /// The scan's result and the offset and verdict of each finding its sink received.
 fn scan<I: Image + ?Sized>(image: &I, start: usize, end: usize) -> (io::Result<Report>, Findings) {
-    let config = RecordConfig { chunk_len: CHUNK }.validate().unwrap();
     let window = Window::new(start as u64, end as u64, LEN as u64).unwrap();
     let mut findings = Vec::new();
-    let result = inspect(
-        image,
-        window,
-        Crc32c::detect(),
-        &config,
-        |finding: Finding| {
-            findings.push((finding.offset as usize, finding.verdict));
-            Ok(())
-        },
-    );
+    let result = inspect(image, window, Crc32c::detect(), |finding: Finding| {
+        findings.push((finding.offset as usize, finding.verdict));
+        Ok(())
+    });
     (result, findings)
 }
 

@@ -15,6 +15,14 @@
 //!   compares a header against an index entry and a reader's session and runs
 //!   on a volume read alone, so a volume read can refuse a record the scan
 //!   reports valid.
+//! - Each candidate verifies under the chunk length its own header states,
+//!   which the header crc covers. A volume holds records of more than one
+//!   chunk length: its objects under the volume's configured length, and the
+//!   checkpoint units and delta blocks of its metadata area under one I/O
+//!   unit. A stated length that is zero or no multiple of the I/O unit is no
+//!   chunk length of a record. Its candidate is checked under one I/O unit
+//!   and fails: at the chunk parameters, which name the stated length, or at
+//!   an earlier check.
 //! - A finding is an observation of bytes. A record that verifies is
 //!   reported valid with the identity it names; whether it is live or
 //!   recoverable needs the recovery owner's separate authority.
@@ -24,10 +32,11 @@ use std::os::unix::fs::FileExt;
 
 use super::super::layout::IO_UNIT;
 use super::crc32c::Crc32c;
+use super::header::CHUNK_LEN;
 use super::header::{
     HEADER_MAGIC, HeaderMismatch, RecordIdentity, claim_header, claimed_extent, claimed_lengths,
 };
-use super::layout::{CHUNK_TABLE, ValidRecordConfig};
+use super::layout::{CHUNK_TABLE, RecordConfig, ValidRecordConfig};
 use crate::bind::RELEASE_SCOPE;
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -117,6 +126,8 @@ pub struct Finding {
     pub identity: Option<RecordIdentity>,
     /// The metadata and body lengths the fixed fields claim, when the window holds them.
     pub lengths: Option<(u32, u32)>,
+    /// The chunk length the fixed fields state, when the window holds them.
+    pub chunk_len: Option<u32>,
     /// The record's bytes from header start to its last payload byte, once its header verified.
     pub record_len: Option<u64>,
     /// The header crc32c a verified header stores.
@@ -159,7 +170,6 @@ pub fn inspect<I: Image + ?Sized>(
     image: &I,
     window: Window,
     crc: Crc32c,
-    config: &ValidRecordConfig,
     mut sink: impl FnMut(Finding) -> io::Result<()>,
 ) -> io::Result<Report> {
     let mut report = Report {
@@ -183,7 +193,7 @@ pub fn inspect<I: Image + ?Sized>(
             offset = next;
             continue;
         }
-        let finding = candidate(image, offset, room, &fixed, crc, config)?;
+        let finding = candidate(image, offset, room, &fixed, crc)?;
         let advance = match (finding.verdict, finding.record_len) {
             (Verdict::Valid, Some(len)) => len.div_ceil(UNIT) * UNIT,
             _ => UNIT,
@@ -199,6 +209,24 @@ pub fn inspect<I: Image + ?Sized>(
     Ok(report)
 }
 
+/// The chunk length the fixed fields at the start of `fixed` state, or `None`
+/// when `fixed` ends before the fixed fields.
+fn stated_chunk_len(fixed: &[u8]) -> Option<u32> {
+    let field = fixed.get(..CHUNK_TABLE)?[CHUNK_LEN..].first_chunk::<4>()?;
+    Some(u32::from_le_bytes(*field))
+}
+
+/// The configuration a candidate that states `stated` verifies under: the
+/// stated chunk length where it is a chunk length of a record, else one I/O
+/// unit.
+fn stated_config(stated: Option<u32>) -> ValidRecordConfig {
+    let admitted = |chunk_len| RecordConfig { chunk_len }.validate().ok();
+    stated
+        .and_then(admitted)
+        .or_else(|| admitted(IO_UNIT as u32))
+        .expect("one I/O unit is a chunk length of a record")
+}
+
 /// Verifies the candidate at `offset`, whose first bytes `fixed` holds and
 /// after which the window has `room` bytes.
 fn candidate<I: Image + ?Sized>(
@@ -207,14 +235,16 @@ fn candidate<I: Image + ?Sized>(
     room: u64,
     fixed: &[u8],
     crc: Crc32c,
-    config: &ValidRecordConfig,
 ) -> io::Result<Finding> {
     let lengths = claimed_lengths(fixed);
+    let chunk_len = stated_chunk_len(fixed);
+    let config = &stated_config(chunk_len);
     let mut finding = Finding {
         offset,
         verdict: Verdict::Valid,
         identity: None,
         lengths,
+        chunk_len,
         record_len: None,
         header_crc: None,
         chunk_crcs: Vec::new(),
@@ -271,6 +301,9 @@ impl std::fmt::Display for Finding {
         write!(f, "record at {}", self.offset)?;
         if let Some((metadata, body)) = self.lengths {
             write!(f, " metadata {metadata} body {body}")?;
+        }
+        if let Some(chunk_len) = self.chunk_len {
+            write!(f, " chunk-len {chunk_len}")?;
         }
         if let Some(len) = self.record_len {
             write!(f, " len {len}")?;

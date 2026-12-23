@@ -1,5 +1,5 @@
 //! ```text
-//! kestrike-inspect --image <path> --chunk-len <bytes> [--range <start>:<end>]
+//! kestrike-inspect --image <path> [--range <start>:<end>]
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
 //! ```
@@ -11,12 +11,16 @@
 //! The process exits with status 1 when a candidate fails and status 2 for
 //! a usage, open, size, read, or write error. Sizing accepts only a regular
 //! file or a block device.
-//! The scan covers the whole image by default.
+//! The scan covers the whole image by default. Each candidate verifies under
+//! the chunk length its own header states, and its line prints that length:
+//! a volume's objects stand under the volume's configured chunk length, and
+//! the checkpoint units and delta blocks of its metadata area under one I/O
+//! unit.
 //!
 //! Arguments are read as OS strings: `--image` takes any path the OS can
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
-//! `--chunk-len` is a decimal `u32`, and `--range` is two decimal `u64`
-//! offsets with `start <= end <=` the image length.
+//! and `--range` is two decimal `u64` offsets with `start <= end <=` the
+//! image length.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
 
@@ -28,7 +32,7 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use kestrike::storage::{Crc32c, RecordConfig, Window, inspect};
+use kestrike::storage::{Crc32c, Window, inspect};
 
 mod clock_probe {
     //! `kestrike-inspect clock-probe`: the three preflight reads of the bounded-clock reader, on one host.
@@ -628,9 +632,7 @@ mod clock_probe {
 }
 
 fn usage(message: &str) -> ExitCode {
-    eprintln!(
-        "kestrike-inspect: {message}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]"
-    );
+    eprintln!("kestrike-inspect: {message}; give --image <path> [--range <start>:<end>]");
     ExitCode::from(2)
 }
 
@@ -648,12 +650,12 @@ fn main() -> ExitCode {
 
 /// The image scan over `args`, the command line behind the program's name.
 fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
-    let (mut image, mut chunk_len, mut range) = (None::<PathBuf>, None, None);
+    let (mut image, mut range) = (None::<PathBuf>, None);
     while let Some(arg) = args.next() {
         let Some(name) = arg.to_str() else {
             return usage(&format!("unknown argument {}", arg.display()));
         };
-        if !matches!(name, "--image" | "--chunk-len" | "--range") {
+        if !matches!(name, "--image" | "--range") {
             return usage(&format!("unknown argument {name}"));
         }
         let Some(value) = args.next() else {
@@ -669,13 +671,6 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 image = Some(PathBuf::from(&value));
                 Ok(())
             }
-            "--chunk-len" => text().and_then(|text| match text.parse::<u32>() {
-                Ok(len) => {
-                    chunk_len = Some(len);
-                    Ok(())
-                }
-                Err(_) => Err(usage("--chunk-len needs a byte count")),
-            }),
             "--range" => text().and_then(|text| {
                 match text
                     .split_once(':')
@@ -688,22 +683,18 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                     None => Err(usage("--range needs <start>:<end> byte offsets")),
                 }
             }),
-            _ => unreachable!("the name check above admits only these three"),
+            _ => unreachable!("the name check above admits only these two"),
         };
         if let Err(code) = parsed {
             return code;
         }
     }
-    let (Some(path), Some(chunk_len)) = (image, chunk_len) else {
-        return usage("--image and --chunk-len are required");
+    let Some(path) = image else {
+        return usage("--image is required");
     };
     // `Debug` escapes the bytes a path holds that are not UTF-8, so the
     // message names the path exactly.
     let shown = format!("{path:?}");
-    let config = match (RecordConfig { chunk_len }).validate() {
-        Ok(config) => config,
-        Err(error) => return usage(&format!("--chunk-len {chunk_len}: {error:?}")),
-    };
     // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
     // the file-type check below refuses it. Reads of a regular file or a
     // block device are unaffected by the flag.
@@ -750,7 +741,7 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut emit =
         |line: &dyn Display| writeln!(out, "{line}").inspect_err(|_| output_failed = true);
     let result = emit(&format_args!("image {shown} ({len} bytes)"))
-        .and_then(|()| inspect(&file, window, Crc32c::detect(), &config, |f| emit(&f)))
+        .and_then(|()| inspect(&file, window, Crc32c::detect(), |f| emit(&f)))
         .and_then(|report| emit(&report).map(|()| report));
     let result = result.and_then(|report| {
         out.flush()

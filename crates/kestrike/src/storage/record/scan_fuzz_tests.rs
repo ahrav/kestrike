@@ -7,14 +7,17 @@
 //! [`literal_scan`] scans the same image from the format alone: each
 //! unit's fixed-field read, the header a candidate's fixed fields claim,
 //! clipped to the window, the literal parser's claim, the chunks of a
-//! verified header that fits the window and its advance. The judge checks
-//! the observed reads before comparing the two scans whole:
+//! verified header that fits the window and its advance. A candidate is
+//! read under the chunk length its fixed fields state, or under one unit
+//! where that length is zero or no multiple of the unit ([`stated`]). The
+//! judge checks the observed reads before comparing the two scans whole:
 //!
 //! - every read lies inside the window, `start <= offset` and
 //!   `offset + len <= end`;
 //! - each unit's fixed read and a candidate's header read are at most the
 //!   fixed fields or the header its lengths claim, clipped to the window,
-//!   and a chunk read is at most `min(1 MiB, chunk_len)` bytes;
+//!   and a chunk read is at most `min(1 MiB, chunk_len)` bytes of the
+//!   candidate's own chunk length;
 //! - each finding after the first lies at least one unit, or the rounded
 //!   units of a valid record, past the one before;
 //! - the scan examines at most the window's unit-aligned offsets, and a
@@ -29,7 +32,7 @@ use super::fuzz_tests::{
     apply, claimed_payload, crc32c, header_len, literal_claim, read_bytes, u32_at,
 };
 use super::geometry_fuzz_tests::Geometry;
-use super::{Crc32c, Finding, Image, RecordConfig, Report, Verdict, Window, inspect};
+use super::{Crc32c, Finding, Image, Report, Verdict, Window, inspect};
 use crate::sim::fuzz::Class;
 
 const UNIT: u64 = 4096;
@@ -102,12 +105,11 @@ impl Image for Logged<'_> {
 /// How a scan ended: its report, or the kind of the error that stopped it.
 type Outcome = Result<Report, io::ErrorKind>;
 
-/// One scan input: the image, the window, the chunk length, and the read
-/// and sink call, counting from one, that fail.
+/// One scan input: the image, the window, and the read and sink call,
+/// counting from one, that fail.
 struct Case {
     image: Sparse,
     window: (u64, u64),
-    chunk_len: u32,
     fail_read: Option<usize>,
     fail_sink: Option<usize>,
 }
@@ -127,11 +129,6 @@ impl Case {
 
     /// [`inspect`] over the logged image, at most `budget` reads.
     fn inspected(&self, budget: usize) -> Scanned {
-        let config = RecordConfig {
-            chunk_len: self.chunk_len,
-        }
-        .validate()
-        .expect("an admitted chunk length");
         let events = RefCell::new(Vec::new());
         let image = Logged {
             image: &self.image,
@@ -141,20 +138,14 @@ impl Case {
             budget,
         };
         let sinks = Cell::new(0);
-        let outcome = inspect(
-            &image,
-            self.window(),
-            Crc32c::detect(),
-            &config,
-            |finding| {
-                events.borrow_mut().push(Event::Sink(finding));
-                sinks.set(sinks.get() + 1);
-                if Some(sinks.get()) == self.fail_sink {
-                    return Err(io::ErrorKind::BrokenPipe.into());
-                }
-                Ok(())
-            },
-        )
+        let outcome = inspect(&image, self.window(), Crc32c::detect(), |finding| {
+            events.borrow_mut().push(Event::Sink(finding));
+            sinks.set(sinks.get() + 1);
+            if Some(sinks.get()) == self.fail_sink {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            Ok(())
+        })
         .map_err(|error| error.kind());
         Scanned {
             events: events.into_inner(),
@@ -185,13 +176,32 @@ fn magic_at(case: &Case, offset: u64) -> bool {
     end - offset >= 8 && case.image.slice(offset, 8).as_deref() == Some(&b"IMGCREC1"[..])
 }
 
+/// The chunk length a candidate with the fixed fields `fixed` is read
+/// under: the `u32` at byte 80 where it is a positive multiple of the unit,
+/// else one unit.
+fn stated(fixed: &[u8]) -> u32 {
+    let chunk_len = u32_at(fixed, 80);
+    if chunk_len != 0 && u64::from(chunk_len).is_multiple_of(UNIT) {
+        chunk_len
+    } else {
+        UNIT as u32
+    }
+}
+
+/// The fixed fields of the candidate at `offset`, when the case's window
+/// holds them.
+fn fixed_at(case: &Case, offset: u64) -> Option<Vec<u8>> {
+    let room = case.window.1 - offset;
+    case.image.slice(offset, FIXED).filter(|_| room >= FIXED)
+}
+
 /// The header bytes the fixed fields at `offset` claim, clipped to the
 /// case's window, or the fixed fields themselves when the window ends
 /// inside them.
 fn header_read(case: &Case, offset: u64) -> u64 {
     let room = case.window.1 - offset;
-    match case.image.slice(offset, FIXED).filter(|_| room >= FIXED) {
-        Some(fixed) => header_len(claimed_payload(&fixed), case.chunk_len).min(room),
+    match fixed_at(case, offset) {
+        Some(fixed) => header_len(claimed_payload(&fixed), stated(&fixed)).min(room),
         None => room.min(FIXED),
     }
 }
@@ -269,20 +279,28 @@ impl LiteralScan<'_> {
     /// Examines the candidate at `offset`, hands its finding to the sink
     /// and returns its advance.
     fn candidate(&mut self, offset: u64) -> Result<u64, io::ErrorKind> {
-        let (end, chunk) = (self.case.window.1, u64::from(self.case.chunk_len));
+        let end = self.case.window.1;
         let room = end - offset;
         let header = self.read(offset, header_read(self.case, offset))?;
+        // A window that ends inside the fixed fields holds no stated length.
+        let chunk_len = if room >= FIXED {
+            stated(&header)
+        } else {
+            UNIT as u32
+        };
+        let chunk = u64::from(chunk_len);
         let mut finding = Finding {
             offset,
             verdict: Verdict::Valid,
             identity: None,
             lengths: (room >= FIXED).then(|| (u32_at(&header, 72), u32_at(&header, 76))),
+            chunk_len: (room >= FIXED).then(|| u32_at(&header, 80)),
             record_len: None,
             header_crc: None,
             chunk_crcs: Vec::new(),
         };
         let mut chunks = 0;
-        match literal_claim(&header, self.case.chunk_len) {
+        match literal_claim(&header, chunk_len) {
             Err(mismatch) => finding.verdict = Verdict::Header(mismatch),
             Ok(claim) => {
                 chunks = claim.chunk_count;
@@ -348,7 +366,8 @@ enum Next {
 /// literal scan whole; the first property that fails names itself.
 fn envelope(case: &Case, literal: &Literal, actual: &Scanned) -> Result<(), String> {
     let (start, end) = case.window;
-    let chunk_read = CHUNK_READ.min(u64::from(case.chunk_len));
+    // The chunk-read bound of the candidate whose header was read last.
+    let mut chunk_read = CHUNK_READ.min(UNIT);
     let mut next = Next::Fixed;
     // The previous finding's offset and the advance the literal scan takes
     // past it.
@@ -367,6 +386,8 @@ fn envelope(case: &Case, literal: &Literal, actual: &Scanned) -> Result<(), Stri
                 let (kind, bound) = match next {
                     Next::Header { at } if at == offset => {
                         next = Next::Chunk;
+                        let chunk_len = fixed_at(case, offset).map_or(UNIT as u32, |f| stated(&f));
+                        chunk_read = CHUNK_READ.min(u64::from(chunk_len));
                         ("header", header_read(case, offset))
                     }
                     Next::Chunk | Next::Header { .. } => ("chunk", chunk_read),
@@ -477,7 +498,6 @@ fn case(input: &[u8], reseal: bool) -> Option<Case> {
     Some(Case {
         image: Sparse { base, bytes, len },
         window: (base - pre, end),
-        chunk_len: geometry.chunk_len,
         fail_read: nonzero(fault & 15),
         fail_sink: nonzero(fault >> 4),
     })
