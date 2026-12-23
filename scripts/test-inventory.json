@@ -5280,7 +5280,7 @@
             "storage::portable::boot_tests::a_load_restores_from_the_floor_its_direct_predecessor_stamped",
             "storage::portable::boot_tests::a_load_without_its_direct_predecessor_s_stamp_restores_nothing",
             "storage::portable::boot_tests::a_stamp_vouches_only_on_its_own_host_boot_and_marker_and_ahead_of_a_suspend",
-            "storage::portable::boot_tests::a_writer_below_the_floor_or_with_no_stamp_is_not_restored",
+            "storage::portable::boot_tests::a_writer_below_the_floor_is_not_restored",
             "storage::portable::contract_provider_tests::a_contract_naming_another_provider_refuses_by_name_and_recovers_no_pair",
             "storage::portable::expiry_tests::seeded_pairs_never_outlive_the_live_deadline_through_the_rate_bound",
             "storage::portable::recovery_tests::a_backward_step_withholds",
