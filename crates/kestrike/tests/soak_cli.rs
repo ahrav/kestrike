@@ -946,13 +946,22 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
         let printed: Vec<&str> = stderr.lines().collect();
         if case == "boot" {
             let state = fs::canonicalize(&*dir).unwrap();
-            let release = format!(
-                "kestrike-soak: remedy: run kestrike-bind --release --state-dir {}, ",
-                state.display()
+            let state = state.to_str().expect("premise: a scratch path of UTF-8");
+            let bare = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte);
+            assert!(
+                state.bytes().all(bare),
+                "premise: the scratch path {state:?} holds letters, digits and /._- alone"
             );
             assert_eq!(printed.len(), 2, "{stderr}");
             assert_eq!(printed[0], "kestrike-soak: mappings: Boot");
-            assert!(printed[1].starts_with(&release), "{stderr}");
+            let opening =
+                "kestrike-soak: remedy: the record is of an earlier boot of this instance; ";
+            assert!(printed[1].starts_with(opening), "{stderr}");
+            let hold = "keep every other bind, release and client start off the directory from this \
+                        line until the release has returned";
+            assert!(printed[1].contains(hold), "{stderr}");
+            let release = format!(": kestrike-bind --release --state-dir {state}");
+            assert!(printed[1].ends_with(&release), "{stderr}");
         } else {
             assert_eq!(printed, ["kestrike-soak: mappings: Instance"]);
         }

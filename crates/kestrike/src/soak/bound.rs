@@ -851,10 +851,17 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
                         .to_owned(),
                 };
                 format!(
-                    "mappings: Boot\nkestrike-soak: remedy: run {release}, with each \
-                     --other-state-dir the bind gave, which clears a record of an earlier boot of \
-                     this instance whose devices are on their kernel drivers; once it prints \
-                     that it cleared the record, run the bind again and then the soak"
+                    "mappings: Boot\nkestrike-soak: remedy: the record is of an earlier boot of \
+                     this instance; a release clears such a record where each device it names is \
+                     on its kernel driver, and restores the devices of a record of this boot \
+                     instead, so keep every other bind, release and client start off the \
+                     directory from this line until the release has returned; where a bind or a \
+                     release has run there since this line, or that hold cannot be kept, release \
+                     nothing and escalate with this output to the owner of the host's bindings; \
+                     where the release prints cleared the record of the earlier boot, run the \
+                     bind again and then the soak, and where it prints anything else, run no \
+                     bind and escalate with its output; the release, to which each other owner's \
+                     state directory on this host is added as --other-state-dir: {release}"
                 )
             }
             error => format!("mappings: {error:?}"),

@@ -2074,14 +2074,31 @@ fn each_single_reach_row_ends_by_its_reach_code(
 
 const EARLIER_RECEIPT: &[u8] = b"an earlier run's receipt\n";
 
+const REMEDY: &str = "kestrike-soak: remedy: the record is of an earlier boot of this instance; a release clears \
+    such a record where each device it names is on its kernel driver, and restores the devices of a record of this \
+    boot instead, so keep every other bind, release and client start off the directory from this line until the \
+    release has returned; where a bind or a release has run there since this line, or that hold cannot be kept, \
+    release nothing and escalate with this output to the owner of the host's bindings; where the release prints \
+    cleared the record of the earlier boot, run the bind again and then the soak, and where it prints anything \
+    else, run no bind and escalate with its output; the release, to which each other owner's state directory on \
+    this host is added as --other-state-dir: ";
+
+#[track_caller]
+fn plain(path: &Path) -> &str {
+    let text = path.to_str().expect("premise: a scratch path of UTF-8");
+    let bare = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte);
+    assert!(
+        text.bytes().all(bare),
+        "premise: the scratch path {text:?} holds letters, digits and /._- alone, so a shell takes it bare"
+    );
+    text
+}
+
 pub(super) fn another_boot(state: &Path) -> String {
     let state = fs::canonicalize(state).unwrap();
     format!(
-        "mappings: Boot\nkestrike-soak: remedy: run kestrike-bind --release --state-dir {}, with each \
-         --other-state-dir the bind gave, which clears a record of an earlier boot of this instance whose \
-         devices are on their kernel drivers; once it prints that it cleared the record, run the bind again \
-         and then the soak",
-        state.display()
+        "mappings: Boot\n{REMEDY}kestrike-bind --release --state-dir {}",
+        plain(&state)
     )
 }
 
@@ -2103,28 +2120,36 @@ fn the_remedy_of_a_record_of_another_boot_names_its_directory_as_one_shell_word_
         fs::remove_dir_all(&dir).unwrap();
         refused.unwrap_err()
     };
+    let above = plain(&state);
+    let command = "kestrike-bind --release --state-dir";
     assert_eq!(
         refused("plain"),
-        another_boot(&state).replacen(", with each", "/plain, with each", 1),
-        "a name of letters stands as it is"
+        format!("mappings: Boot\n{REMEDY}{command} {above}/plain"),
+        "a name of letters stands as it is, and the line ends behind it"
     );
-    let quoted = refused("a $HOME `b` it's");
-    let word = format!(
-        " --state-dir '{}/a $HOME `b` it'\\''s', with each",
-        state.display()
-    );
-    assert!(quoted.contains(&word), "{quoted}");
-    assert_eq!(quoted.lines().count(), 2, "{quoted}");
+    let rows = [
+        ("a$b", format!("'{above}/a$b'")),
+        ("a`b", format!("'{above}/a`b'")),
+        ("a,", format!("{above}/a,")),
+        (
+            "a $HOME `b` it's",
+            format!("'{above}/a $HOME `b` it'\\''s'"),
+        ),
+    ];
+    for (name, word) in rows {
+        assert_eq!(
+            refused(name),
+            format!("mappings: Boot\n{REMEDY}{command} {word}"),
+            "{name:?} prints as one shell word, and the line ends behind the word"
+        );
+    }
     let worded = refused("a\nkestrike-soak: remedy: forged");
     assert_eq!(
-        worded.lines().collect::<Vec<_>>(),
-        [
-            "mappings: Boot",
-            "kestrike-soak: remedy: run kestrike-bind --release with --state-dir naming the directory of \
-             KESTRIKE_MAPPINGS, with each --other-state-dir the bind gave, which clears a record of an \
-             earlier boot of this instance whose devices are on their kernel drivers; once it prints that it \
-             cleared the record, run the bind again and then the soak",
-        ],
+        worded,
+        format!(
+            "mappings: Boot\n{REMEDY}kestrike-bind --release with --state-dir naming the directory of \
+             KESTRIKE_MAPPINGS"
+        ),
         "a name with a control character prints in no line"
     );
 }
