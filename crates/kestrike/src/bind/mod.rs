@@ -405,9 +405,12 @@ pub use binder::{
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-pub(crate) use held_directory::{HeldDirectory, OPEN_RETRIES, Place};
+pub use held_directory::reaches_held;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use held_directory::reopened_regular;
+pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, UNREPORTED};
+pub(crate) use held_directory::{INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -441,4 +444,4 @@ pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub(crate) use tool::{Word, raw};
-pub use wc::{KernelFault, ManifestStep, ModuleLine, WcError, WcManifest, WcModule};
+pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};

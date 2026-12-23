@@ -70,7 +70,7 @@ pub use inputs::{Given, InForce, environment_refusal, no_iommu};
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 pub use receipt::Receipt;
 #[cfg(test)]
-pub(crate) use scripted::{FAULT, Fault};
+pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 #[cfg(test)]
 pub(crate) use store::{gated_client, recorded_tenure_authority, tenancy, tenure_authority};
 
