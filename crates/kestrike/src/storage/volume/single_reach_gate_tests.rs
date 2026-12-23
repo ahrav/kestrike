@@ -125,9 +125,49 @@ fn a_future_expiry_under_a_pending_record_fence_is_held_to_the_authority_s_sampl
             false => assert_eq!(
                 expired,
                 Some(u64::MAX),
-                "control: a pending report fence steps the expiry verbatim"
+                "control: a pending report fence keeps the expiry's stamp as the recorded close"
             ),
         }
+    }
+}
+
+/// In `PreBoundary` with `pending_fence` set to `None`, the dispatcher reads the driver's single-reach statement once per `Expire`. A statement present at that read holds a future expiry to the authority's sample even if the statement ends immediately afterward; a statement that ended before the read leaves the expiry at its supplied stamp.
+#[test]
+fn a_future_expiry_with_no_fence_reads_the_driver_s_single_reach_statement_once() {
+    use crate::failover::serving::{Event, State as Serving};
+    for ends_behind_read in [true, false] {
+        let (arena, storage) = (super::gate_fixture::arena(), super::gate_fixture::storage());
+        let (mut volume, control, registry) =
+            super::gate_fixture::attach_reserving(&storage, &arena, ServingAuthority::fixture());
+        control.state_single_reach(
+            super::gate_fixture::own(),
+            crate::failover::records::Reach::Instance,
+        );
+        assert_eq!(
+            (
+                volume.authority_state(),
+                volume.window_basis(),
+                volume.authority.pending_fence.is_none(),
+                volume.table.single_reach().is_some()
+            ),
+            (Serving::PreBoundary, None, true, true),
+            "premise: before the crossing with no pending fence, the driver's statement is the basis"
+        );
+        match ends_behind_read {
+            true => registry.borrow_mut().reach_ends_behind_read = Some(control.clone()),
+            false => control.end_single_reach(),
+        }
+        let reads = control.statement_reads();
+        volume.authority_event(Event::Expire { now: u64::MAX });
+        let (_, _, expired) = volume.serving_window();
+        let own = volume.serving_sample();
+        assert!(own < u64::MAX, "premise: the stamp lies ahead of {own}");
+        assert_eq!(
+            (control.statement_reads() - reads, expired),
+            (1, Some(if ends_behind_read { own } else { u64::MAX })),
+            "{ends_behind_read}: one read of the statement decides the basis: a statement that stood at that read \
+             holds the expiry to the own sample {own}, and one that had ended keeps the stamp as the recorded close"
+        );
     }
 }
 
