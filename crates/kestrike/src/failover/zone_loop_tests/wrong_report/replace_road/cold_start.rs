@@ -135,6 +135,17 @@ enum Owner {
     Lists(Listing),
     Holds,
     Down,
+    Runs { ends: Option<usize> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Process {
+    #[default]
+    Unstarted,
+    Ended,
+    Parked,
+    Serving,
+    Deposed,
 }
 
 #[derive(Debug)]
@@ -247,6 +258,10 @@ struct Case {
     reopens: bool,
     asks: bool,
     syncs: bool,
+    restarts_at: Option<usize>,
+    forgets: bool,
+    loses: [Option<usize>; 2],
+    ends_again: Option<usize>,
 }
 
 fn case(owner: Owner) -> Case {
@@ -260,6 +275,10 @@ fn case(owner: Owner) -> Case {
         reopens: false,
         asks: false,
         syncs: false,
+        restarts_at: None,
+        forgets: false,
+        loses: [None; 2],
+        ends_again: None,
     }
 }
 
@@ -288,6 +307,13 @@ struct Start {
     covered_since: Option<usize>,
     state: Vec<String>,
     verdict: String,
+    disks: BTreeMap<VolumeId, first_second::Disk>,
+    process: Process,
+    dark: bool,
+    starts: Vec<String>,
+    stops: Vec<String>,
+    late: usize,
+    taken: Vec<String>,
 }
 
 impl Start {
@@ -325,6 +351,13 @@ impl Start {
             covered_since: None,
             state: Vec::new(),
             verdict: String::new(),
+            disks: BTreeMap::new(),
+            process: Process::Unstarted,
+            dark: false,
+            starts: Vec::new(),
+            stops: Vec::new(),
+            late: 0,
+            taken: Vec::new(),
         }
     }
 
@@ -413,7 +446,9 @@ impl Start {
 
 impl Start {
     fn round(&mut self) {
-        self.road.succeed();
+        if !self.runs() {
+            self.road.succeed();
+        }
         let (survey, outcomes) = self.road.lab.round();
         self.road.tick += 1;
         let first = self.road.script.first;
@@ -541,6 +576,7 @@ impl Start {
                 }
             }
             Owner::Down => self.road.lab.mute = Some((host, first)),
+            Owner::Runs { ends } => self.begin(ends),
             _ => self.attempt(),
         }
         self.state
@@ -583,6 +619,10 @@ impl Start {
         }
         if self.case.returns_after == Some(since) {
             self.road.start(named);
+        }
+        if self.runs() {
+            self.supervise(since);
+            return;
         }
         let record = self.road.lab.cell.shard(first);
         if self.current != Some(record.active) {
@@ -657,8 +697,11 @@ impl Start {
         let (fenced, _) = fence_of(&lab.cell, first);
         let live = !lab.dead.contains(&record.owner.get());
         let stated = lab.deposed.filter(|stated| stated.shard.get() == first);
-        let owned =
-            live && record.attempts > 0 && fenced == record.generation.get() && stated.is_none();
+        let owned = live
+            && record.attempts > 0
+            && fenced == record.generation.get()
+            && stated.is_none()
+            && !self.dark;
         if owned {
             self.owned_since.get_or_insert(tick);
         } else {
@@ -824,6 +867,7 @@ impl Start {
         for (label, count) in &shown.rows {
             println!("   row {count:>4} x {label}");
         }
+        self.show_starts();
         for (label, count) in &self.classes {
             println!("   class {count:>4} x {label}");
         }
@@ -1389,3 +1433,5 @@ fn a_living_host_whose_process_is_down_keeps_the_shard_initial_and_its_report_co
     assert_eq!(fresh.signal(UNSTARTED), 0);
     assert_eq!(fresh.rows("Initial, None"), RUN_TICKS);
 }
+
+mod first_second;

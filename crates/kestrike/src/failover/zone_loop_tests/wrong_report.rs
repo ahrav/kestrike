@@ -150,6 +150,10 @@ struct Lab {
     syncs: bool,
     mute: Option<(u64, u32)>,
     missing: BTreeMap<u64, usize>,
+    unwell: BTreeMap<u64, usize>,
+    ailing: Vec<u64>,
+    refusals: usize,
+    starting: Vec<(u64, u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +208,10 @@ impl Lab {
             syncs: false,
             mute: None,
             missing: BTreeMap::new(),
+            unwell: BTreeMap::new(),
+            ailing: Vec::new(),
+            refusals: 0,
+            starting: Vec::new(),
         }
     }
 
@@ -240,6 +248,7 @@ impl Lab {
 
     fn round(&mut self) -> (Survey, Vec<Outcome>) {
         self.turn();
+        self.ailing.clear();
         for number in 1..=self.cell.fixture.hosts {
             if self.cell.silent.contains(&number) {
                 continue;
@@ -512,10 +521,14 @@ fn agent_of(number: u64, hosts: u64, era: u32) -> Agent {
     let writer = Writer::new(own, &host_key(number), period).unwrap();
     let digest = Some([0xB1; 32]);
     let build = BuildIdentity { era, digest };
+    let bounds = match hosts > 12 {
+        true => own_word::bounds(),
+        false => watch_bounds(),
+    };
     let agent = Agent::new(
         &HostGate::qualified(),
         (own, boot_of(own), 500),
-        watch_bounds(),
+        bounds,
         keys(own, &peers),
         (writer, build),
     );
@@ -541,7 +554,7 @@ impl Lab {
     }
 
     fn seal(&mut self, number: u64, stated: Headroom, entries: &[VolumeEntry]) {
-        let statuses: Vec<Status> = (entries.iter())
+        let mut statuses: Vec<Status> = (entries.iter())
             .map(|entry| Status {
                 tenure: entry.tenure,
                 entry: Some(*entry),
@@ -554,6 +567,15 @@ impl Lab {
                 )
             })
             .collect();
+        let (begun, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.starting)
+            .into_iter()
+            .partition(|(host, _)| *host == number);
+        self.starting = later;
+        for (_, begun) in begun {
+            let active = self.cell.shard(begun).active;
+            let starting = Status::idle(shard(begun), active, run(begun), Phase::Starting);
+            statuses.push(starting);
+        }
         let known = Gauge::known(1, 4);
         let headroom = Headroom {
             ram: known,
@@ -588,10 +610,19 @@ impl Lab {
         };
         let agent = self.agents.as_mut().unwrap().get_mut(&number).unwrap();
         let out = agent.turn(now_us, inputs);
+        self.refusals += out.refused.len();
         let report = out.report.expect("the agent seals a report each period");
         let key = |_| Some(ReportKey::derive(&host_key(number)));
         let read = Reader::default().accept(&report, key).unwrap();
         assert_eq!(read.entries.len(), entries.len(), "host {number}");
+        if read
+            .host
+            .health
+            .is_some_and(|health| format!("{health:?}") == "Unhealthy")
+        {
+            *self.unwell.entry(number).or_default() += 1;
+            self.ailing.push(number);
+        }
         if matches!(read.host.producer_missing, Members::Known { used, .. } if used > 0) {
             *self.missing.entry(number).or_default() += 1;
         }

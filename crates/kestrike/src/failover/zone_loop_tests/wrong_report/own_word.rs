@@ -13,7 +13,7 @@ use crate::storage::{LoadCause, LoadRefusal};
 const H: u64 = 1_000_000;
 const STEP: u64 = H / 2;
 
-fn bounds() -> WatchBounds {
+pub(super) fn bounds() -> WatchBounds {
     WatchBounds {
         detect: DetectBounds {
             h: H,
