@@ -1594,13 +1594,22 @@ impl Session<'_> {
                 return Ok(Worked::Stopped);
             };
             self.standing(&control)?;
+            let handed = intake::handed(&control, OsStr::new("w"), &job)?;
             if !reports_counters(&log).map_err(held)? {
                 return Err(uncounted(&job.log, &ended));
             }
             if !ended.failed() {
                 return Ok(Worked::Passed);
             }
-            let failure = Failure::of("planted", &control, OsStr::new("w"), &job, &ended, &log)?;
+            let failure = Failure::of(
+                "planted",
+                &control,
+                OsStr::new("w"),
+                &job,
+                &ended,
+                &log,
+                handed,
+            );
             let base = Base {
                 dir: &control,
                 path: &base,
@@ -1740,10 +1749,19 @@ impl Session<'_> {
                 break;
             };
             self.standing_run(&run)?;
+            let handed = intake::handed(&run, OsStr::new(&name), &job)?;
             let failed = one.failed();
             if failed {
                 let count = self.failed.fetch_add(1, Ordering::Relaxed) + 1;
-                let failure = Failure::of("campaign", &run, OsStr::new(&name), &job, &one, &log)?;
+                let failure = Failure::of(
+                    "campaign",
+                    &run,
+                    OsStr::new(&name),
+                    &job,
+                    &one,
+                    &log,
+                    handed,
+                );
                 let filed =
                     self.intake(&self.base(), &self.origin(), &failure, Some((pen, slot)))?;
                 one.filed = Some(filed);
@@ -1826,7 +1844,16 @@ impl Session<'_> {
                 return Ok(None);
             };
             self.standing_run(&run)?;
-            let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended, &log)?;
+            let handed = intake::handed(&run, OsStr::new("merge"), &job)?;
+            let failure = Failure::of(
+                "campaign",
+                &run,
+                OsStr::new("merge"),
+                &job,
+                &ended,
+                &log,
+                handed,
+            );
             ended.filed = self.drained(&self.origin(), &failure, Some((pen, slot)))?;
             Ok(Some((ended, attempts(&log))))
         })?;

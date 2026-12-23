@@ -5909,6 +5909,68 @@ fn an_artifact_directory_removed_and_made_again_is_held_whatever_inode_it_takes(
 
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn an_artifact_directory_replaced_under_a_process_that_exits_0_is_held() {
+    let _processes = processes();
+    let replaced = "mv \"$artifacts\" \"$artifacts.aside\"\nmkdir \"$artifacts\"";
+    let refused = |held: &Result<String, Error>, name: &str| {
+        let reason = format!("{name} is another directory");
+        matches!(held, Err(Error::Held(text)) if text.contains(&reason))
+    };
+    crate::sys::block_interruptions().unwrap();
+    {
+        let host = Delegation::new("artifacts-zero-worker");
+        let case = Case::new();
+        let plan = plan(&case, 1);
+        let fuzz = format!("case $artifacts in */w0) {replaced};; esac\n{PASSING}");
+        let worker = worker_with(&case, "zero.sh", &fuzz, COPYING, "exit 1");
+        let locked = claim(&plan.root).unwrap();
+        let session = started(&plan, &worker, PEN, &locked).unwrap();
+        let held = session
+            .fuzzed(&host.root())
+            .map(|ran| ran.ending.to_owned());
+        assert!(refused(&held, "w0"), "the worker: {held:?}");
+        assert!(plan.root.join("runs/0/w0.aside").is_dir());
+        assert!(!plan.root.join("runs/0/merge").exists());
+    }
+    {
+        let host = Delegation::new("artifacts-zero-control");
+        let case = Case::new();
+        let plan = plan(&case, 1);
+        let locked = claim(&plan.root).unwrap();
+        let single = format!("echo '{REPORT}' >&2\n{replaced}\nexit 0");
+        let (held, _) = controlled(&case, &plan, &host, "zero.sh", &single, &locked);
+        let held = held.map(|control| format!("{control:?}"));
+        assert!(refused(&held, "w"), "the control: {held:?}");
+        assert_eq!(controls(&plan.root), (0, 0, false));
+    }
+    let host = Delegation::new("artifacts-zero-rerun");
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let single = format!("{replaced}\nexit 0");
+    let worker = worker_with(&case, "worker.sh", PASSING, COPYING, &single);
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
+    let artifacts = left(&session, "w0", &[("first-failure.input", "the input")]);
+    let (run, arguments) = (session.held_run().unwrap(), ["--fuzz".into()]);
+    let failure = Failure::new("campaign", &arguments, &run, OsStr::new("w0")).unwrap();
+    let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
+    let slot = std::sync::Mutex::new(None);
+    let (base, origin) = (session.base(), session.origin());
+    let held = session.intake(&base, &origin, &failure, Some((&pen, &slot)));
+    drop(slot);
+    let pen = Arc::into_inner(pen).expect("the case holds the pen alone");
+    pen.remove().unwrap();
+    let held = held.map(|filed| format!("{filed:?}"));
+    assert!(refused(&held, "rerun"), "the rerun: {held:?}");
+    let key = "worker: input without a claim";
+    assert!(!plan.root.join("failures").join(id(key)).exists());
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(count(&plan.root, key), None);
+    assert_eq!(names(&artifacts), ["first-failure.input"]);
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_artifact_directory_replaced_under_its_rerun_is_held_with_no_verdict() {
     let _processes = processes();
     let host = Delegation::new("artifacts-replaced-rerun");

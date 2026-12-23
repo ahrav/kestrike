@@ -144,6 +144,12 @@ fn created(artifacts: &HeldDir, name: &OsStr, made: &NewDir) -> Result<(), Error
     )))
 }
 
+pub(super) fn handed(beside: &HeldDir, name: &OsStr, job: &Job) -> Result<HeldDir, Error> {
+    let artifacts = entered(beside, name)?;
+    created(&artifacts, name, job.artifacts)?;
+    Ok(artifacts)
+}
+
 impl<'a> Failure<'a> {
     pub(super) fn new(
         target: &'a str,
@@ -163,9 +169,6 @@ impl<'a> Failure<'a> {
         })
     }
 
-    /// # Errors
-    ///
-    /// As [`Failure::new`].
     pub(super) fn of(
         target: &'a str,
         beside: &'a HeldDir,
@@ -173,15 +176,18 @@ impl<'a> Failure<'a> {
         job: &'a Job,
         ended: &Ended,
         log: &'a Opened,
-    ) -> Result<Self, Error> {
-        let failure = Self {
+        artifacts: HeldDir,
+    ) -> Self {
+        Self {
+            target,
+            arguments: &job.arguments,
+            beside,
+            name,
+            artifacts,
             killed: ended.killed.is_some(),
             memory: ended.out_of_memory,
             log: Some(log),
-            ..Self::new(target, &job.arguments, beside, name)?
-        };
-        created(&failure.artifacts, name, job.artifacts)?;
-        Ok(failure)
+        }
     }
 
     fn tail(&self) -> Vec<u8> {
@@ -1394,11 +1400,10 @@ impl Session<'_> {
             return Ok("not run");
         };
         standing_under(stage.base, "failures", stage.name, staged)?;
+        let artifacts = handed(staged, OsStr::new("rerun"), &job)?;
         if !ended.failed() {
             return Ok("unreproduced");
         }
-        let artifacts = entered(staged, OsStr::new("rerun"))?;
-        created(&artifacts, OsStr::new("rerun"), job.artifacts)?;
         let mut again = evidence(&artifacts, ended.killed.is_some(), ended.out_of_memory)?;
         let unclaimed = again.claim.take().is_none();
         let same = if !first.claimed || again.key != first.key {
