@@ -38,7 +38,7 @@
 //!   identifier its reset left until the install. Ahead of the install the driver sends no reservation command,
 //!   a Report included, no read or write, and no command that formats, sanitizes or manages a namespace. It
 //!   reads no canary and holds no canary buffer. The driver binds no controller reset, no subsystem reset and
-//!   no reconnect (`withheld_tests::the_driver_resets_a_controller_at_its_stop_alone`), and its stop disables
+//!   no reconnect (`withheld_tests::the_driver_binds_one_disconnect_as_its_only_reset`), and its stop disables
 //!   the controller once more, on every role, whether or not this host holds the volume's reservation.
 //! - PENDING-REFUSES: until the install, the attached driver refuses every read and every write `NotVerified`,
 //!   refuses every reservation command `NotVerified` ahead of the native layer, since it holds no pair, and

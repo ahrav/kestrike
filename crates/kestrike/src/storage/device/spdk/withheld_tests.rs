@@ -2163,7 +2163,7 @@ fn source(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// The limit the withheld module states: the controller keeps the identifier an install confirmed until its
+/// The fact the module comment of `mod.rs` states: the controller keeps the identifier an install confirmed until its
 /// reset.
 #[test]
 fn the_driver_binds_one_disconnect_as_its_only_reset() {

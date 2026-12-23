@@ -107,11 +107,14 @@ impl SpdkConfig {
 }
 
 /// Why attach refused. A refusal after a successful connect detaches the
-/// controller and frees its address; when SPDK refuses that detach, the
+/// controller once a register read shows CC.EN and CSTS.RDY clear, and frees
+/// its address. When `timeout_admin_us` or the attach's deadline ends the wait
+/// for that read, or SPDK refuses the detach, the
 /// controller stays attached with no arena-backed queue and its address
 /// marked attached, so no later driver in the process reaches it, and the
 /// registration keeps a lease for it that nothing returns, so neither the
 /// registration's undo nor the environment's finish runs under it.
+/// A controller that `timeout_admin_us` or the deadline left attached can still be enabled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpdkAttachError {
     /// A timeout threshold or the depth is zero.

@@ -61,7 +61,7 @@
 //!   again behind a reset where the connect's options held none, so the
 //!   identifier that Get Features confirmed, at the attach or at the install
 //!   on a withheld attachment, holds for every reservation command of the
-//!   driver only because the driver resets at its stop alone.
+//!   driver.
 //! - Detach runs only on a stopped driver after the registration was undone,
 //!   and a detach SPDK refuses leaves the driver stopped with its address
 //!   reserved.
