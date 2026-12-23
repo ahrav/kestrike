@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. |
@@ -1265,12 +1265,14 @@ What the read does not see:
     attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands: the
     controller stays on `vfio-pci` until the release of this step's Rollback, with the same `--other-state-dir`
     arguments as the bind, returns it to `nvme`. Where the owner also printed
-    `kestrike: the refused attach kept the controller attached with its stop unproven; custody stays held until the host is contained`
+    `kestrike: the refused attach kept the controller attached with its stop unproven; custody stays held until the host is contained`,
+    `kestrike: the refused attach kept the controller attached behind a refused detach; custody stays held until the host is contained`
     or
-    `kestrike: the refused attach kept the controller attached behind a refused detach; custody stays held until the host is contained`,
+    `kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,
     the attach kept its controller. Under the first line the controller's registers did not show it disabled
     within the attach's bound, so the controller can still reach the memory of that process. Under the second
-    the registers showed it disabled and the attach's own detach then failed. Under either line that process
+    the registers showed it disabled and the attach's own detach then failed. The third line names no cause
+    and does not show the controller disabled. Under each of the three lines that process
     does not end by itself and keeps the controller. Leave the
     process and the bind as they are, run no release, and escalate to `{escalation_owner}` at once, whatever
     step 1's read had printed, with that read as recorded and the owner's lines. Where the owner printed no such
