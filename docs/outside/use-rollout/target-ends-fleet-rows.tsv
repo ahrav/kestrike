@@ -1,0 +1,48 @@
+planned-ended	gate	0	1	Held	Some("Rebuilding")
+planned-ended	gate	20	1	Verifying	None
+planned-ended	gate	52	1	Held	Some("Enrolling")
+planned-ended	gate	54	1	Verifying	None
+planned-ended	gate	160	1	Halted	Some("Takeover")
+planned-ended	transfer	20	1001	1006	Some(22)	Some(49)	None
+planned-ended	designation	52	3	1001	Need(Fresh)	true
+planned-ended	designation	166	3	1003	Need(Standby)	false
+planned-ended	takeover	3	1001	None
+planned-ended	park	3	1006	Refused(Restart(Local(Ended)))
+planned-ended	row	372	owner-attach-ended	1	ticket
+planned-ended	row	378	owner-stalled	7	ticket
+planned-ended	row	378	shard-silent	1	ticket
+planned-ended	row	388	producer-missing	1	ticket
+planned-ended	row	480	wave-halted	1	page
+scripted-ended	designation	22	6	1005	Need(Fresh)	true
+scripted-ended	designation	116	6	1003	Need(Standby)	false
+scripted-ended	takeover	6	1005	None
+scripted-ended	park	6	1002	Refused(Restart(Local(Ended)))
+scripted-ended	row	324	need-fresh	1	ticket
+scripted-ended	row	324	owner-attach-ended	1	ticket
+scripted-ended	row	348	producer-missing	1	ticket
+scripted-ended	row	348	shard-silent	1	ticket
+scripted-ended	row	378	owner-stalled	5	ticket
+planned	gate	0	1	Held	Some("Rebuilding")
+planned	gate	20	1	Verifying	None
+planned	gate	62	1	Held	Some("Enrolling")
+planned	gate	64	1	Verifying	None
+planned	gate	80	1	Idle	Some("NoWave")
+planned	transfer	20	1001	1006	Some(22)	Some(49)	Some((70, Tenure { g: 3, a: 14 }, Lineage, Some(Completed)))
+planned	designation	62	3	1001	Need(Standby)	true
+planned	row	378	owner-stalled	5	ticket
+planned	row	378	shard-silent	1	ticket
+target-dies	gate	0	1	Held	Some("Rebuilding")
+target-dies	gate	20	1	Verifying	None
+target-dies	gate	74	1	Held	Some("Enrolling")
+target-dies	gate	76	1	Verifying	None
+target-dies	gate	78	1	Held	Some("Enrolling")
+target-dies	gate	80	1	Halted	Some("Takeover")
+target-dies	transfer	20	1001	1006	Some(22)	Some(49)	None
+target-dies	designation	74	3	1001	Need(Fresh)	true
+target-dies	designation	78	5	1005	Need(Standby)	false
+target-dies	designation	86	3	1003	Need(Standby)	false
+target-dies	takeover	3	1001	None
+target-dies	row	378	shard-silent	2	ticket
+target-dies	row	380	host-silent	1	ticket
+target-dies	row	400	wave-halted	1	page
+target-dies	row	408	owner-stalled	5	ticket

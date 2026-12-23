@@ -183,6 +183,8 @@ mod serving_tests;
 #[cfg(test)]
 mod successive_tests;
 #[cfg(test)]
+mod target_end_tests;
+#[cfg(test)]
 pub(super) mod tests;
 #[cfg(test)]
 mod volume_tests;
