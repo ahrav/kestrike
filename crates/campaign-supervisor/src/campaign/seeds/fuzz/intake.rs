@@ -426,9 +426,10 @@ const RUNTIMES: [&str; 13] = [
     "__rust",
 ];
 
-/// Functions of the C library's abort, signal, exit and start paths and
-/// libFuzzer's entry points.
-const PATHS: [&str; 17] = [
+/// Functions of the C library's abort, signal, exit and start paths,
+/// libFuzzer's entry points, and the C allocation functions that Rust's
+/// system allocator calls.
+const PATHS: [&str; 22] = [
     "abort",
     "raise",
     "gsignal",
@@ -446,7 +447,15 @@ const PATHS: [&str; 17] = [
     "__libc_start_main",
     "__libc_start_call_main",
     "_start",
+    "malloc",
+    "calloc",
+    "realloc",
+    "free",
+    "posix_memalign",
 ];
+
+/// The trait part of a `GlobalAlloc` impl's function name.
+const ALLOCATOR: &str = " as core::alloc::global::GlobalAlloc>::";
 
 fn behind(text: &str, digit: fn(&char) -> bool) -> Option<&str> {
     let rest = text.trim_start_matches(|character| digit(&character));
@@ -499,9 +508,10 @@ fn function(frame: &str) -> Option<String> {
 /// to the first word on that line that equals `on`, `after`, or `at` or
 /// contains an ASCII digit. The trace is the first run of [`frame`]
 /// lines behind that line. The function is the first [`function`] of the
-/// trace outside [`PATHS`] and, read behind its leading `<` characters,
-/// outside the prefixes of [`RUNTIMES`]. An empty error type or a trace
-/// with no such function yields `None`.
+/// trace outside [`PATHS`], [`ALLOCATOR`] impls and the [`RUNTIMES`]
+/// prefixes. The runtime-prefix check skips leading `<` characters in
+/// the function name. An empty error type or a trace with no such
+/// function yields `None`.
 fn place(report: &str) -> Option<(String, String)> {
     let (_, reported) = report.rsplit_once("ERROR: ")?;
     let mut lines = reported.lines();
@@ -520,6 +530,7 @@ fn place(report: &str) -> Option<(String, String)> {
     let passed = |function: &String| {
         let path = function.trim_start_matches('<');
         PATHS.contains(&function.as_str())
+            || function.contains(ALLOCATOR)
             || RUNTIMES.iter().any(|runtime| path.starts_with(runtime))
     };
     let place = lines

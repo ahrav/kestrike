@@ -1574,7 +1574,13 @@ function is `abort`, `raise`, `gsignal`, `pthread_kill`,
 `__pthread_kill_implementation`, `__restore_rt`, `__kernel_rt_sigreturn`,
 `_sigtramp`, `exit`, `_exit`, `__run_exit_handlers`,
 `LLVMFuzzerTestOneInput`, `rust_fuzzer_test_input`, `main`,
-`__libc_start_main`, `__libc_start_call_main` or `_start`. A function is
+`__libc_start_main`, `__libc_start_call_main` or `_start`. The allocator's
+frames are passed over as well, so a double free is keyed at the
+function that frees: `malloc`, `calloc`, `realloc`, `free` and
+`posix_memalign`, under which names the sanitizer prints its
+interceptors of the calls Rust's system allocator makes, and an impl of
+`core::alloc::global::GlobalAlloc`, the global allocator a crate sets. A
+function is
 read up to its file or module, with a symbol version behind `@`, a
 trailing offset `+0xHEX`, a trailing hash `::h` of 16 hexadecimal digits
 and a `[HEX]` behind a crate's name taken off, so one function has one

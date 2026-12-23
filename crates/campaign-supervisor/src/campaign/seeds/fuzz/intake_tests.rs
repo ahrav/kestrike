@@ -434,6 +434,18 @@ fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
         trace(&[" in __interceptor_free (/archive/worker+0x1b78b70) (BuildId: 7c8acc58)"]),
         trace(&[" in kestrike::k::freeing /src/k.rs:1:1"])
     );
+    let freeing = [
+        " in free (/archive/worker+0x1b74cac) (BuildId: 9ad5eb9a)",
+        " in <kestrike::instrument::CountingAlloc as core::alloc::global::GlobalAlloc>::dealloc \
+         /src/instrument.rs:240:25",
+        " in __rustc::__rust_dealloc /src/instrument.rs:182:16",
+        " in alloc::alloc::dealloc /rustc/dc3f/library/alloc/src/alloc.rs:169:14",
+        " in kestrike::p::freeing /src/p.rs:176:9",
+    ];
+    let double = format!(
+        "==7==ERROR: AddressSanitizer: attempting double-free on 0xfc1f8ea14410 in thread T0:\n{}",
+        trace(&freeing)
+    );
     let dumped = "ALARM: working on the last Unit for 61 seconds\nMS: 1 ChangeBit-; base unit: \
                   adc83b19\n0x50,0x4c,\nPL\nartifact_prefix='w/'; Test unit written to \
                   w/timeout-1\nBase64: UEw=\n";
@@ -521,6 +533,14 @@ fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
                 &[" in kestrike::l::eleventh /src/l.rs:11:1"],
             ),
             Some(("kestrike::l::eleventh", "Sanitizer: wild jump")),
+        ),
+        (
+            "a double free, whose trace starts in the allocator",
+            double,
+            Some((
+                "kestrike::p::freeing",
+                "AddressSanitizer: attempting double-free",
+            )),
         ),
         ("a start frame with a symbol version", signal(&start), None),
         (
