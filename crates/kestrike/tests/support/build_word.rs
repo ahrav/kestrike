@@ -20,8 +20,19 @@ pub fn declared_rows() -> String {
 /// Starts `program` with the one word `build`, an empty environment and no standard input, and holds the run
 /// to the word's contract: exit status 0, nothing on standard error, and on standard output a build line with
 /// a digest of 64 lowercase hexadecimal digits ahead of the rows of the set this build declares, with nothing
-/// behind them. Returns the digest's text, which a target that can hash the program's file compares with it.
+/// behind them. A second run, on a standard output opened for reading alone, is held to exit status 1: a
+/// program that printed through the process's own handle, which reports such a write as done, would end 0
+/// there. Returns the digest's text, which a target that can hash the program's file compares with it.
 pub fn printed_digest(program: &std::path::Path) -> String {
+    let unwritable = std::fs::File::open(program).unwrap();
+    let unwritten = std::process::Command::new(program)
+        .env_clear()
+        .arg("build")
+        .stdin(std::process::Stdio::null())
+        .stdout(unwritable)
+        .output()
+        .unwrap();
+    assert_eq!(unwritten.status.code(), Some(1), "{program:?}");
     let output = std::process::Command::new(program)
         .env_clear()
         .arg("build")

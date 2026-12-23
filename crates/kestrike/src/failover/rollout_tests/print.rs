@@ -225,7 +225,8 @@ fn read_refuses_a_missing_family_by_that_family() {
 }
 
 /// `read` refuses a family's second row by that family: directly behind the first, behind the last row, and
-/// in the place of another family's row, where the print lacks that other family as well.
+/// in the place of another family's row, where the print lacks that other family as well; and a second row
+/// with other ranges, valid by themselves, as it refuses a second copy of the first.
 #[test]
 fn read_refuses_a_repeated_family_by_that_family() {
     let lines = lines();
@@ -242,10 +243,13 @@ fn read_refuses_a_repeated_family_by_that_family() {
         read(&joined(&behind)),
         Err(PrintRefusal::Repeated(Family::Census))
     );
-    assert_eq!(
-        read(&with_line(9, &census)),
-        Err(PrintRefusal::Repeated(Family::Census))
-    );
+    for second in [census.as_str(), "family=Census reads=1-2 writes=1-1"] {
+        assert_eq!(
+            read(&with_line(9, second)),
+            Err(PrintRefusal::Repeated(Family::Census)),
+            "{second}"
+        );
+    }
 }
 
 /// `read` refuses a print that holds each family's one row with two rows exchanged, by the family whose row
@@ -359,15 +363,19 @@ fn entries_refuses_a_line_that_is_no_build_line_and_no_row_under_one() {
     }
 }
 
-/// `entries` refuses, by its number, a row that names a family a second time in its entry, and a row with a
+/// `entries` refuses, by its number, a row that names a family a second time in its entry, a second copy of
+/// the first row and a row with other ranges that are valid by themselves alike, and a row with a
 /// range that runs high to low, also where that row's family stands in its entry already.
 #[test]
 fn entries_refuses_a_repeated_family_and_a_range_that_runs_high_to_low() {
     let census = lines()[4].clone();
-    assert_eq!(
-        entries(&with_line(9, &census)),
-        Err(RowRefusal::Repeated(9))
-    );
+    for second in [census.as_str(), "family=Census reads=1-2 writes=1-1"] {
+        assert_eq!(
+            entries(&with_line(9, second)),
+            Err(RowRefusal::Repeated(9)),
+            "{second}"
+        );
+    }
     for row in [
         "family=Other reads=2-1 writes=1-1",
         "family=Other reads=1-1 writes=2-1",

@@ -384,13 +384,16 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
 /// `kestrike-client build` prints the program's own build and exits 0. The word addresses no client: the run
 /// is given no state directory and no mappings file, so it reads none and takes no lock. A word behind
 /// `build` ends 2 where the refusal's line cannot be written, on a device that takes no byte and at the
-/// process's file size limit.
+/// process's file size limit. The runs start while no other case of the target forks a child, as each start
+/// of the program here does, so no child of theirs inherits a sibling case's lock descriptor.
 #[test]
 fn build_prints_the_client_s_build_and_addresses_no_client() {
-    build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-client").as_ref());
-    build_refusal::ends_2_where_standard_error_takes_no_byte(
-        env!("CARGO_BIN_EXE_kestrike-client").as_ref(),
-    );
+    alone(|| {
+        build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-client").as_ref());
+        build_refusal::ends_2_where_standard_error_takes_no_byte(
+            env!("CARGO_BIN_EXE_kestrike-client").as_ref(),
+        );
+    });
 }
 
 /// `count` with one page fewer of the 2048 kB size, the pages an end

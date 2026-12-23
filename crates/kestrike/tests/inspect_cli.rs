@@ -1640,8 +1640,8 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     }
 
     /// `compare` ends 1 with the first family in which the two sets differ, in the read range or in the write
-    /// range, and prints the row of each side: the first of two changed families is the one that stands
-    /// first in the set's order.
+    /// range, at a range's low bound or at its high one, and prints the row of each side: the first of two
+    /// changed families is the one that stands first in the set's order.
     #[test]
     fn compare_ends_1_with_the_first_family_whose_ranges_differ() {
         let files = Files::new("changed");
@@ -1650,6 +1650,8 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         for changed in [
             "family=Watermark reads=2-3 writes=3-3",
             "family=Watermark reads=2-4 writes=2-2",
+            "family=Watermark reads=1-3 writes=2-2",
+            "family=Watermark reads=2-3 writes=1-2",
         ] {
             let rows = rows_with(watermark, changed)
                 .replace("family=Probe reads=1-1", "family=Probe reads=1-2");
@@ -1716,12 +1718,26 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     }
 
     /// A family beyond the 21 that one side alone names is no refused file: `compare` ends 1 and names that
-    /// family and the side that holds it as the first difference, with that side's row.
+    /// family and the side that holds it as the first difference, with that side's row. Where both sides name
+    /// the family with other ranges, it is held by both and both rows stand under the verdict.
     #[test]
     fn compare_ends_1_with_a_family_beyond_the_set_and_the_side_that_holds_it() {
         let files = Files::new("beyond");
         let whole = print(BUILD_A, ROWS);
         let beyond = print(BUILD_A, &format!("{ROWS}{STATUS}\n"));
+        let wider = "family=Status reads=1-2 writes=1-1";
+        assert_eq!(
+            compare(
+                &files,
+                &beyond,
+                &print(BUILD_A, &format!("{ROWS}{wider}\n"))
+            ),
+            differs(
+                "Status",
+                "both",
+                &format!("listed {STATUS}\nprinted {wider}\n")
+            )
+        );
         assert_eq!(
             compare(&files, &beyond, &whole),
             differs("Status", "listed", &format!("listed {STATUS}\n"))
@@ -1941,7 +1957,9 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     /// reads and writes 2 to 4, ends 0 with `compatible` twice, though the two sets are not equal. A build one
     /// version ahead in one family ends 1 and names the refusal of each direction with that family: the
     /// present build does not read what the target writes, and then the target does not read what the
-    /// present build writes.
+    /// present build writes. Two builds of which neither reads the other's version of one family end 1 with
+    /// the same refusal in each direction, since in each the present build does not read what the target
+    /// writes: a word that judged one direction and named the other side for the second line would differ.
     #[test]
     fn compatible_prints_the_gate_s_rule_in_both_directions_with_each_refusal_s_family() {
         let files = Files::new("compatible");
@@ -1966,6 +1984,16 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
                 1,
                 &format!(
                     "{builds}present=first target=second refused PresentReads(Frame)\npresent=second target=first refused TargetReads(Frame)\n"
+                )
+            )
+        );
+        let apart = rows_with(frame, "family=Frame reads=4-4 writes=4-4");
+        assert_eq!(
+            compatible(&files, &whole, &print(BUILD_B, &apart)),
+            reported(
+                1,
+                &format!(
+                    "{builds}present=first target=second refused PresentReads(Frame)\npresent=second target=first refused PresentReads(Frame)\n"
                 )
             )
         );
@@ -2043,16 +2071,12 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
             ("binary", "stream did not contain valid UTF-8"),
             ("long", "the file holds more than 8390656 bytes"),
         ] {
-            for words in [
-                ["listed", name, name],
-                ["compare", name, "whole"],
-                ["compatible", "whole", name],
-            ] {
-                let words = if words[0] == "listed" {
-                    &words[..2]
-                } else {
-                    &words[..]
-                };
+            let lines: [&[&str]; 3] = [
+                &["listed", name],
+                &["compare", name, "whole"],
+                &["compatible", "whole", name],
+            ];
+            for words in lines {
                 let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
                 assert_eq!(
                     files.said(&words),
@@ -2087,12 +2111,12 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         the_limit_s_signal_ends_a_write_to(fs::File::create(&report).unwrap());
         let limited = fs::OpenOptions::new().write(true).open(&report).unwrap();
         let shell = ["-c", "ulimit -f 0; exec \"$@\"", "sh", PROGRAM];
-        let before = listing(&files.0);
         for (program, ahead, out) in [
             (PROGRAM, &shell[..0], full),
             (PROGRAM, &shell[..0], unwritable),
             ("/bin/sh", &shell[..], limited),
         ] {
+            let before = listing(&files.0);
             let output = Command::new(program)
                 .env_clear()
                 .current_dir(&files.0)
@@ -2108,7 +2132,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
                 stderr.starts_with("kestrike-inspect: formats: writing the report: "),
                 "{stderr}"
             );
+            assert_eq!(listing(&files.0), before, "a run changed the directory");
         }
-        assert_eq!(listing(&files.0), before, "a run changed the directory");
     }
 }

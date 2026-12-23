@@ -41,27 +41,34 @@ fn bind(args: &[&OsStr]) -> Output {
 /// `kestrike-bind build` prints the binder's own build and exits 0 ahead of the privilege check, so a user
 /// other than root reads it, and a word behind `build` is refused with status 2 and no print, also where the
 /// refusal's line cannot be written, on a device that takes no byte and at the process's file size limit.
-/// `build` behind `--release` is an unknown argument.
+/// `build` behind `--release` is an unknown argument. The two refused command lines that name a release name
+/// a state directory of the case's own, which stays absent: a binder that took either for a release would
+/// work on that directory and on no other.
 #[test]
 fn build_prints_the_binder_s_build_with_no_privilege_and_refuses_a_word_behind_it() {
     build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-bind").as_ref());
     build_refusal::ends_2_where_standard_error_takes_no_byte(
         env!("CARGO_BIN_EXE_kestrike-bind").as_ref(),
     );
-    let refused = bind(&["build".as_ref(), "--release".as_ref()]);
+    let dir = scratch("build-refused");
+    let state = dir.join("state");
+    let named: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
+    let refused = bind(&["build".as_ref(), "--release".as_ref(), named[0], named[1]]);
     assert_eq!(refused.status.code(), Some(2));
     assert_eq!(refused.stdout, b"");
     assert_eq!(
         String::from_utf8_lossy(&refused.stderr),
         "kestrike-bind: build takes no argument\n"
     );
-    let behind = bind(&["--release".as_ref(), "build".as_ref()]);
+    let behind = bind(&[named[0], named[1], "--release".as_ref(), "build".as_ref()]);
     assert_eq!(behind.status.code(), Some(2));
     assert_eq!(behind.stdout, b"");
     assert!(
         String::from_utf8_lossy(&behind.stderr).contains("unknown argument build"),
         "{behind:?}"
     );
+    assert!(!state.exists(), "a refused command line made {state:?}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `--release` accepts `--other-state-dir`: the request passes argument
