@@ -1092,7 +1092,7 @@
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"cells": "load-refused", "cell": 2}],
    "order": ["where the load's stage recorded one, the account `entries.retention`.",
-             "A bring-up held on a load that ended `collided` or `metadata-failed` behind its stage's account hands over a final status too: its entry reads that `entries.metadata`, a null `entries.load_refusal` and `entries.load_cause` and the account, so this row and `load-refused-clock` fire on no such entry, and `retention-damage` fires on it where the account names a first damage ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states what reads that entry).",
+             "A bring-up held on a load that ended `collided` or `metadata-failed` behind its stage's account can offer a final status too if this build accepts its held-load entry: its entry reads that `entries.metadata`, a null `entries.load_refusal` and `entries.load_cause` and the account, so this row and `load-refused-clock` fire on no such entry, and `retention-damage` fires on it where the account names a first damage ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states what reads that entry).",
              "A refusal the cold fallback covers reopens cold at the next incarnation"]},
   {"case": "a_committed_hold_on_a_collided_or_metadata_failed_load_hands_over_its_account",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
