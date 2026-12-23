@@ -2030,5 +2030,7 @@
           "`NOT_MET`: the rehearsal did not reach the outcome.",
           "`INVALID`: the rehearsal does not count",
           "A `MET` rehearsal that leaves a step, a branch of a step or the rollback of a mutating step unexercised records `VERIFIED WITH LIMITATIONS` and names each in `limitations`.",
-          "`check` refuses an entry that reads `VERIFIED` while its `paths` leave out the anchor of a `### Step` heading of its file."]}
+          "`check` refuses an entry that reads `VERIFIED` while its `paths` leave out the anchor of a `### Step` heading of its file.",
+          "A line that holds three or more `#` and then the word `step` in any case, with no letter and no digit between them, looks like a step heading.",
+          "Each such line is a step heading the rule counts, or `check` refuses the plain `VERIFIED` entry and names the first such line by its number and its text."]}
 ]}

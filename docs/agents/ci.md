@@ -2246,10 +2246,9 @@ naming at least one path, or without each action source's SHA-256, an entry
 that reads VERIFIED, with no stale reason, while its `paths` leave out the
 anchor of a `### Step` heading of its file (an entry that reads VERIFIED WITH
 LIMITATIONS may, and a step added after the rehearsal reads the entry STALE), an
-entry that reads VERIFIED over a page whose step headings the check's scan
-reads only in part (a comment opener, a run of three backticks or tildes off
-the first column of a line, a `### Step` heading behind a quote or list
-marker), since the step rule reads the step headings that scan reads, and a
+entry that reads VERIFIED over a page with a line that looks like a step
+heading and is none the step rule counts, as "Recording a rehearsal" of
+`docs/runbooks/failover/README.md` states both forms, and a
 rehearsal executed by its author, and a paging catalog row whose `runbook`
 names no index entry. It lists a runbook whose bytes, or whose action source's bytes,
 changed after verification as STALE, and so one whose linked sections of

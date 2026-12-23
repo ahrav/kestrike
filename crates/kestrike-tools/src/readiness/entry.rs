@@ -14,8 +14,8 @@ use super::record::{keyed, listed, refused_index};
 use super::{
     ACTION_KEYS, ENTRY_KEYS, INDEX, INPUT_LIMIT, README, REHEARSAL_KEYS, RESULTS, RUNBOOK_INDEX,
     RUNGS, STATUSES, Sections, Seen, VERIFIED, anchors, bound_sources, check_action, cited_anchors,
-    cited_readings, cited_sections, dated, filled, inset, lifted, lines, marks, need_index,
-    rested_digest, runbook_file, runbook_slug, same_person, stated_status, unresolved, visible,
+    cited_readings, cited_sections, dated, filled, lines, marks, need_index, rested_digest,
+    runbook_file, runbook_slug, same_person, stated_status, unresolved,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -26,10 +26,14 @@ use crate::recovery_packages;
 use crate::text::{Text, text};
 
 /// A step heading as the README's step contract writes it, `### Step N: <name>`: a heading of level
-/// three whose text opens with `Step` and a label of letters, if any, and then a digit, as `1`,
-/// `G2` and `4 (exit A)` are.
+/// three whose text opens with `Step` and a label of letters, digits and hyphens that holds a
+/// digit, as `1`, `G2`, `P-2` and the `4` of `4 (exit A)` are.
 static STEP: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(r"\A {0,3}###[ \t]+Step[ \t]+[A-Za-z]*[0-9]"));
+    LazyLock::new(|| classes::compiled(r"\A {0,3}###[ \t]+Step[ \t]+[A-Za-z-]*[0-9]"));
+/// A line that looks like a step heading, wherever it stands on a page: a run of three or more
+/// `#` and then the word `step` in any case, with no letter and no digit between them.
+static STEPLIKE: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(r"#{3,}[^\p{L}\p{N}]*(?i:step)(?:\P{L}|\z)"));
 static GUIDE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:RB-route-[A-Za-z0-9][A-Za-z0-9_-]*\.md)\z"));
 
@@ -404,8 +408,8 @@ fn verified_status(
 /// shape, the runbook's unplaced Rust sources, untracked links, lines read in part, shared tails and
 /// loose citations, its alarms, with `linked` its unknown alarms and its alarms against the catalog's
 /// rows, its digest, its revision, its rungs, its paths and limitations, and, behind every other
-/// rule and for an entry with no stale reason alone, the step headings a `VERIFIED` entry's paths
-/// leave out. It propagates each
+/// rule and for an entry with no stale reason alone, a line of a `VERIFIED` entry's page that looks
+/// like a step heading and is none, and the step headings its paths leave out. It propagates each
 /// callee's refusal or fault with its own subject: [`runbook_file`] after the file's rule,
 /// [`check_action`] for each action in the actions' order after their shape, [`cited_readings`] ahead of
 /// the unplaced sources, [`check_rehearsal`] after the paths and limitations, and after
@@ -532,17 +536,15 @@ pub fn check_entry(
 }
 
 /// `unexercised` refuses an entry that reads `VERIFIED` while its `paths` leave out the anchor of a
-/// step heading of `content`, the text of its runbook at `path`: a heading that `STEP` matches,
-/// as the README's step contract writes `### Step N: <name>`. A heading of level three that
-/// opens with another word, as `### Step-down of a host` does, is no step. The
+/// step heading of `content`, the text of its runbook at `path`, as [`steps`] reads them. The
 /// refusal lists the anchors left out in the page's order. An entry of another status passes, so
 /// an entry that reads `VERIFIED WITH LIMITATIONS` may list part of its file's steps.
 /// [`check_entry`] runs the rule on an entry with no stale reason, whose recorded digests cover the
 /// page it reads: a step added to the page after the rehearsal reads the entry `STALE`.
 ///
-/// The rule reads the step headings that [`marks`] reads. Ahead of it, `unexercised` refuses a
-/// `VERIFIED` entry over a page whose step headings that scan reads only in part ([`partly_read`]),
-/// with a sentence that names the form and says nothing of the rehearsal.
+/// Ahead of that count, `unexercised` refuses a `VERIFIED` entry over a page that holds a line
+/// which looks like a step heading and is none the rule counts, with a sentence that names the
+/// first such line by its number, counted from 1, and its text and says nothing of the rehearsal.
 fn unexercised(
     name: &Text,
     entry: &Object,
@@ -553,24 +555,27 @@ fn unexercised(
     if !among(status, &["VERIFIED"]) {
         return Ok(());
     }
-    if let Some(form) = partly_read(content) {
-        return Err(refused_index(text!(
+    let steps = steps(content).map_err(|(number, line)| {
+        refused_index(text!(
             "runbook ",
             name,
-            " reads VERIFIED, and the check reads the step headings of ",
+            " reads VERIFIED, and line ",
+            number.to_string(),
+            " of ",
             path,
-            " only in part: the page holds ",
-            form,
-            ". An entry that reads VERIFIED WITH LIMITATIONS is taken over such a page"
-        )));
-    }
+            " looks like a step heading that the check counts as none: ",
+            Text::from(line).repr(),
+            ". The check counts a line that opens with `### Step` and a label of letters, digits ",
+            "and hyphens that holds a digit, outside fenced blocks and comments: write a step so ",
+            "and reword any other line. An entry that reads VERIFIED WITH LIMITATIONS is taken ",
+            "over such a page"
+        ))
+    })?;
     let paths = member(entry, "paths")?;
-    let page = lines(content);
-    let left: Vec<Value> = marks(content)
+    let left: Vec<Value> = steps
         .into_iter()
-        .filter(|(line, _, level)| *level == 3 && STEP.is_match(page[*line]))
-        .filter(|(_, anchor, _)| holds(paths, anchor) != Some(true))
-        .map(|(_, anchor, _)| Value::String(Text::from(anchor.as_str())))
+        .filter(|anchor| holds(paths, anchor) != Some(true))
+        .map(|anchor| Value::String(Text::from(anchor.as_str())))
         .collect();
     need_index(left.is_empty(), || {
         text!(
@@ -585,23 +590,35 @@ fn unexercised(
     })
 }
 
-/// `partly_read` names the form of `content` under which [`marks`] may read other step headings
-/// than the rendered page shows, by the tests the header's effect and the README's sections are
-/// read with: a comment opener anywhere; a run of three backticks or tildes off the first column
-/// of a line ([`inset`]), where a fence nested in a list or a quote can open or close; and, among
-/// the [`visible`] lines, a `### Step` heading behind a quote marker, a list marker or more than
-/// three spaces ([`lifted`]). It returns `None` for a page with none of the three.
-fn partly_read(content: &str) -> Option<&'static str> {
-    if content.contains("<!--") {
-        return Some("a comment opener");
+/// `steps` returns the anchors of the step headings of `content` in the page's order: each
+/// heading of level three that [`marks`] reads on a line `STEP` matches, so a heading inside a
+/// fenced block or a comment block of that scan, or one that opens with another word, as
+/// `### Step-down of a host` does, is none.
+///
+/// # Errors
+///
+/// `steps` reads every line of `content` as raw text, inside a fence, a comment, a quote and a
+/// list as well, and returns the first line `STEPLIKE` matches that is no such heading, with its
+/// number counted from 1. So each line of a page that looks like a step heading is a step the
+/// caller counts, whatever the scan of the page hides or the page renders.
+fn steps(content: &str) -> Result<Vec<String>, (usize, &str)> {
+    let page = lines(content);
+    let mut counted = BTreeSet::new();
+    let mut anchors = Vec::new();
+    for (line, anchor, level) in marks(content) {
+        if level == 3 && STEP.is_match(page[line]) {
+            counted.insert(line);
+            anchors.push(anchor);
+        }
     }
-    if lines(content).iter().any(|line| inset(line)) {
-        return Some("a run of three backticks or tildes off the first column of a line");
-    }
-    visible(content)
+    let stray = page
         .iter()
-        .any(|(_, line)| lifted(line) && line.contains("### Step"))
-        .then_some("a step heading behind a quote or list marker")
+        .enumerate()
+        .find(|(at, line)| STEPLIKE.is_match(line) && !counted.contains(at));
+    match stray {
+        Some((at, line)) => Err((at + 1, line)),
+        None => Ok(anchors),
+    }
 }
 
 /// `folder` returns the directory of `path`, a file that [`runbook_file`] admitted under the runbooks'

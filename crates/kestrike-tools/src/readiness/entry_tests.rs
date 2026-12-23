@@ -2429,9 +2429,10 @@ const LIMITED: (&str, [&str; 1]) = (
 /// The page holds two step headings and the entry's own paths name neither. A rule that holds
 /// every verified status to the steps refuses the entry with limitations, one that reads the
 /// first step alone passes the entry whose paths name it, and one that runs ahead of the digest
-/// refuses the row whose steps were added after its digest was recorded. The last page holds two
-/// headings of level three that open with `Step` and are no steps beside a lettered step: a rule
-/// that takes every anchor that opens with `step-` asks for all three.
+/// refuses the row whose steps were added after its digest was recorded. The last page holds a
+/// heading of level three that opens with another word, beside a lettered step and a step whose
+/// label holds a hyphen: a rule that takes every anchor that opens with `step` asks for all
+/// three, and one that takes a label of letters and one digit alone leaves the third out.
 #[test]
 fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
     let planted = planted();
@@ -2454,64 +2455,166 @@ fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
     assert_eq!(stepped(plain, &[], &both, STEPS, true), Ok(false));
     assert_eq!(stepped(LIMITED.0, &LIMITED.1, &[], STEPS, true), Ok(false));
     assert_eq!(stepped(plain, &[], &[], STEPS, false), Ok(true));
-    let titled = "\n### Step-down of a host\n\n### Step notes\n\n### Step G2: Act\n";
-    let lettered = left("['step-g2-act']");
-    assert_eq!(stepped(plain, &[], &[], titled, true), lettered);
+    let titled = "\n### Steps of a rollback\n\n### Step G2: Act\n\n### Step P-2: Close\n";
+    let labelled = left("['step-g2-act', 'step-p-2-close']");
+    assert_eq!(stepped(plain, &[], &[], titled, true), labelled);
+    let hyphened = left("['step-p-2-close']");
     assert_eq!(
         stepped(plain, &[], &["step-g2-act"], titled, true),
-        Ok(false)
+        hyphened
     );
+    let labels = ["step-g2-act", "step-p-2-close"];
+    assert_eq!(stepped(plain, &[], &labels, titled, true), Ok(false));
 }
 
-/// The first page holds its second step behind a fence that a list item opens at two columns and
-/// closes at four, so the scan of the page's headings reads the first step alone, and the entry's
-/// paths name that step. A rule that trusts the scan takes the plain `VERIFIED` entry. The other
-/// pages hold a comment opener and a step heading behind a list marker. The control's fence
-/// opens and closes at the first column, and its page reads as a page with no fence does.
+/// `held` is the refusal of the plain `VERIFIED` entry of [`stepped`] over a page whose line
+/// `number`, counted from 1, looks like a step heading and is none; `line` is that line's text as
+/// the refusal quotes it.
+fn held(number: usize, line: &str) -> Result<bool, Refusal> {
+    Err(Refusal::refused(Text::from(format!(
+        "malformed runbook index: runbook RB-hold-device reads VERIFIED, and line {number} of \
+         docs/runbooks/failover/hold-device.md looks like a step heading that the check counts \
+         as none: {line}. The check counts a line that opens with `### Step` and a label of \
+         letters, digits and hyphens that holds a digit, outside fenced blocks and comments: \
+         write a step so and reword any other line. An entry that reads VERIFIED WITH \
+         LIMITATIONS is taken over such a page"
+    ))))
+}
+
+/// Each page stands behind the recorded body of 23 lines and opens with an empty line, so its
+/// first step is line 25, and the entry's paths name that step alone. On each held page a second
+/// step, or a line written as one, stands where the scan of the page's headings does not read a
+/// step: behind a quote marker with two blanks, behind a list marker, below a run of backticks
+/// in a raw HTML block, below a fence that a list item opens at two columns and closes at four,
+/// under emphasis marks, with a label of no digit, in lower case, in a comment, and in a fence
+/// as an example. A rule that counts the steps the scan reads takes each of those entries as
+/// naming every step, and one that looks for the literal `### Step` behind a marker passes the
+/// first. The controls hold a comment and a first-column fence with no such line and a heading
+/// that names a step behind other words: a rule that holds every comment, every fence or every
+/// heading with the word refuses them.
 #[test]
-fn a_plain_verified_entry_is_held_over_a_page_whose_step_headings_are_read_in_part() {
+fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and_is_none() {
     let planted = planted();
-    let held = |form: &str| {
-        Err(Refusal::refused(Text::from(format!(
-            "malformed runbook index: runbook RB-hold-device reads VERIFIED, and the check reads \
-             the step headings of docs/runbooks/failover/hold-device.md only in part: the page \
-             holds {form}. An entry that reads VERIFIED WITH LIMITATIONS is taken over such a page"
-        ))))
-    };
     let first = ["step-1-read"];
-    let nested = "\n### Step 1: Read\n\n- run:\n\n  ```\n  command\n    ```\n\n### Step 2: Act\n";
-    let fence = held("a run of three backticks or tildes off the first column of a line");
-    assert_eq!(
-        stepped(&planted, "VERIFIED", &[], &first, nested, true),
-        fence
-    );
-    let limited = stepped(&planted, LIMITED.0, &LIMITED.1, &first, nested, true);
+    let plain = |steps: &str| stepped(&planted, "VERIFIED", &[], &first, steps, true);
+    let page = |rest: &str| format!("\n### Step 1: Read\n\n{rest}\n");
+    let rows = [
+        ("> ###  Step 2: Act", 27, "'> ###  Step 2: Act'"),
+        ("- ### Step 2: Act", 27, "'- ### Step 2: Act'"),
+        (
+            "<pre>\n```\n</pre>\n\n### Step 2: Act",
+            31,
+            "'### Step 2: Act'",
+        ),
+        (
+            "- run:\n\n  ```\n  command\n    ```\n\n### Step 2: Act",
+            33,
+            "'### Step 2: Act'",
+        ),
+        ("### **Step 2**: Act", 27, "'### **Step 2**: Act'"),
+        ("### Step A: Act", 27, "'### Step A: Act'"),
+        ("### step 2: Act", 27, "'### step 2: Act'"),
+        ("<!--\n### Step 2: Act\n-->", 28, "'### Step 2: Act'"),
+        ("```\n### Step 9: Example\n```", 28, "'### Step 9: Example'"),
+    ];
+    let read: Vec<_> = rows.iter().map(|(rest, ..)| plain(&page(rest))).collect();
+    let asked: Vec<_> = rows.iter().map(|(_, at, line)| held(*at, line)).collect();
+    assert_eq!(read, asked);
+    let nested = page("- run:\n\n  ```\n  command\n    ```\n\n### Step 2: Act");
+    let limited = stepped(&planted, LIMITED.0, &LIMITED.1, &first, &nested, true);
     assert_eq!(limited, Ok(false));
-    let commented = "\n### Step 1: Read\n\n<!-- a note -->\n";
-    let comment = held("a comment opener");
-    assert_eq!(
-        stepped(&planted, "VERIFIED", &[], &first, commented, true),
-        comment
-    );
-    let lifted = "\n### Step 1: Read\n\n- ### Step 2: Act\n";
-    let marker = held("a step heading behind a quote or list marker");
-    assert_eq!(
-        stepped(&planted, "VERIFIED", &[], &first, lifted, true),
-        marker
-    );
-    let plain = "\n### Step 1: Read\n\n```\ncommand\n```\n\n### Step 2: Act\n";
+    let noted = page("<!-- a note -->\n\n```\ncommand\n```\n\n### Before step 2");
+    assert_eq!(plain(&noted), Ok(false));
+    let fenced = page("```\ncommand\n```\n\n### Step 2: Act");
     let both = ["step-1-read", "step-2-act"];
     assert_eq!(
-        stepped(&planted, "VERIFIED", &[], &both, plain, true),
+        stepped(&planted, "VERIFIED", &[], &both, &fenced, true),
         Ok(false)
     );
-    let second = stepped(&planted, "VERIFIED", &[], &first, plain, true);
-    let sentence = second
-        .expect_err("the second step is left out")
-        .sentence()
-        .to_string();
+    let second = plain(&fenced).expect_err("the second step is left out");
+    let sentence = second.sentence().to_string();
     assert!(
         sentence.contains("leave out the steps ['step-2-act']"),
         "{sentence}"
     );
+}
+
+/// `committed` reads each runbook of the checkout's `docs/runbooks/failover/`, every Markdown
+/// file there but the README, as its name and its text, in the order of the names.
+fn committed() -> Vec<(String, String)> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover");
+    let mut pages = Vec::new();
+    for found in fs::read_dir(&folder).expect("the runbooks' directory is read") {
+        let name = found
+            .expect("an entry of the directory is read")
+            .file_name();
+        let name = name.to_str().expect("a runbook's name is UTF-8").to_owned();
+        if name.ends_with(".md") && name != "README.md" {
+            let text = fs::read_to_string(folder.join(&name)).expect("a runbook is read");
+            pages.push((name, text));
+        }
+    }
+    pages.sort();
+    pages
+}
+
+/// The anchor of each line of `page` that opens with `### Step `, worked apart from the scan: the
+/// heading's text in lower case, each space as a hyphen and every mark other than a letter, a
+/// digit, `-` and `_` left out, as the README writes a path. It holds for a page whose step
+/// headings differ and hold no link.
+fn written_steps(page: &str) -> Vec<String> {
+    page.lines()
+        .filter_map(|line| line.strip_prefix("### "))
+        .filter(|words| words.starts_with("Step "))
+        .map(|words| {
+            let kept = |mark: &char| mark.is_alphanumeric() || matches!(mark, '-' | '_' | ' ');
+            let slug: String = words.trim().to_lowercase().chars().filter(kept).collect();
+            slug.replace(' ', "-")
+        })
+        .collect()
+}
+
+/// `recorded_over` runs the step rule on a plain `VERIFIED` entry of `paths` over `page`.
+fn recorded_over(page: &str, paths: &[String]) -> Result<(), Refusal> {
+    let paths = paths
+        .iter()
+        .map(|path| Value::String(Text::from(path.as_str())));
+    let mut entry = Object::new();
+    entry.insert("paths", Value::Array(paths.collect()));
+    let (name, file) = (Text::from("RB-page"), Text::from("the page"));
+    let status = Value::String(Text::from("VERIFIED"));
+    super::unexercised(&name, &entry, &status, page, &file)
+}
+
+/// Each committed runbook is read from the directory, so a page added later is held to the rule:
+/// every line of it that looks like a step heading is a step the rule counts, and the steps the
+/// rule counts are the lines written `### Step `, each of which a record must name. A rule that
+/// holds a page for a fence off the first column refuses `RB-orphan-cleanup.md`, whose fence
+/// opens and closes at two columns, and one that counts no step behind such a fence takes the
+/// record without a later step. The case names each page whose records read otherwise.
+#[test]
+fn a_full_record_of_each_committed_runbook_passes_the_step_rule() {
+    let pages = committed();
+    let orphan = pages
+        .iter()
+        .find(|(name, _)| name == "RB-orphan-cleanup.md");
+    let (_, orphan) = orphan.expect("the directory holds RB-orphan-cleanup.md");
+    assert!(written_steps(orphan).len() > 1, "the page holds its steps");
+    let mut wrong = Vec::new();
+    for (name, page) in &pages {
+        let written = written_steps(page);
+        if let Err(refusal) = recorded_over(page, &written) {
+            wrong.push(format!("{name}: {}", refusal.sentence()));
+        }
+        for (at, step) in written.iter().enumerate() {
+            let mut others = written.clone();
+            others.remove(at);
+            let named = format!("leave out the steps ['{step}'] of the page");
+            match recorded_over(page, &others) {
+                Err(refusal) if refusal.sentence().to_string().contains(&named) => {}
+                other => wrong.push(format!("{name} without {step}: {other:?}")),
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }

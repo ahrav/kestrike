@@ -300,12 +300,6 @@ pub fn sectioned_joined(readme: &str) -> bool {
     formed(readme, true)
 }
 
-/// Whether `line` holds an ATX heading that [`heading`] does not read: a run of one to six `#`
-/// behind quote markers, list markers or more than three spaces.
-pub fn lifted(line: &str) -> bool {
-    heading(line).is_none() && LIFTED.is_match(line)
-}
-
 fn formed(readme: &str, joined: bool) -> bool {
     let parts = lines(readme);
     let opened = parts.iter().filter(|line| line.starts_with("<!--")).count();
@@ -323,7 +317,7 @@ fn formed(readme: &str, joined: bool) -> bool {
         }
         let worded = match heading(line) {
             Some(_) => WORDED.is_match(line),
-            None => !lifted(line),
+            None => !LIFTED.is_match(line),
         };
         let underlined = UNDERLINE.is_match(line)
             && (at == 0 || !parts[at - 1].trim_matches([' ', '\t', '>']).is_empty());
