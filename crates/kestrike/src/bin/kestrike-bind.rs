@@ -1402,14 +1402,6 @@ fn located<'a>(
 }
 
 #[cfg(test)]
-#[path = "../bind/local_fs.rs"]
-mod local_fs;
-
-#[cfg(test)]
-#[path = "../scratch.rs"]
-mod scratch;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use kestrike::bind::DeviceState;
@@ -1922,7 +1914,11 @@ mod tests {
     fn a_module_file_names_its_absence_or_which_of_owner_and_mode_fails() {
         // SAFETY: `geteuid` has no caller-side safety preconditions.
         let owner = unsafe { libc::geteuid() };
-        let dir = scratch::own_dir(&scratch::temp_base(owner), "bind-module-file", 0o700);
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("kestrike-bind-module-file-{}", std::process::id()));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .expect("premise: a fresh directory of this case");
         let first = |path: &Path| {
             format!(
                 "kestrike-bind: {} must be root-owned and writable by root only",
