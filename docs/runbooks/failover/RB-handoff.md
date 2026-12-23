@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -713,7 +713,12 @@
 The owner's volume check of the target and the transfer write are two requests, so a transfer can commit naming
 a target whose attach of the active volume just ended (ENDED-GRANTS-NOTHING in `host/lane.rs`). The named owner's
 restart then refuses `Local::Ended` and parks, and publishes no status (an owner's ruling for this feature; no
-production caller of `Status::parked` exists on this tree to show it). The zone counts `need-fresh` and `owner-attach-ended`
+production caller of `Status::parked` exists on this tree to show it). One park of it publishes: where the
+volume's record names another shard at the park's first role read, while the shard record still names this host
+owner and that volume active, the park publishes a parked status and the host reads healthy, until a role read
+returns the restart role again. That read ends the park, the supervisor starts the process's next incarnation
+behind its backoff, and its restart refuses and parks again, with no status once the name is gone. The zone
+counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
 whole host's health bit: once the loop names a standby for the shard, the parked owner with no status reads
 unreported past `RESTART_GRACE_US`, and the bit turns false for every shard that host owns
