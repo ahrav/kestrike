@@ -342,6 +342,10 @@ pub enum Check {
     /// with nobody holding, so the volume stays active and retained and the shard stays unavailable until an operator
     /// acts or the volume is lost. A rerun whose device step fails holds as well (DEVICE-FAILURE-HOLD).
     Unheld,
+    /// Report #1 identifies another host's recorded pair as the holder. The pair pins an `Ended` entry, and
+    /// `VolumeRecord::preemptable` returns false for that pair. The restart retains the volume and carries the
+    /// record's target in [`Refused::recovery`].
+    Unfenced,
     /// Step 1: the shard record holds `E = 0`, so the volume awaits its fresh first acquisition.
     Fresh,
     /// Step 1: the shard record names this reach, which the single-reach restart serves; the refusal comes before any
@@ -998,9 +1002,13 @@ impl Restart<'_> {
             .map_err(|_| Check::RecordedHolder)?;
             let named = preempt.preempted();
             let holder = volume.pairs.iter().find(|held| held.pair.key == named);
-            return match holder.is_some_and(|held| volume.preemptable(held)) {
-                true => Ok(Some(preempt)),
-                false => Err(Check::RecordedHolder),
+            let latest = |host| volume.latest_entry(host).map(|(seq, _)| seq);
+            return match holder {
+                Some(held) if volume.preemptable(held) => Ok(Some(preempt)),
+                Some(held) if volume.pins_ended(held) && latest(held.host) == Some(held.attach) => {
+                    Err(Check::Unfenced)
+                }
+                _ => Err(Check::RecordedHolder),
             };
         }
         if crate::storage::unheld_among_recorded(report, &census, own, &self.bounds) {
@@ -1275,6 +1283,7 @@ pub(crate) fn disposition(check: &Check) -> Disposition {
         | Check::RecordedHolder
         | Check::Lineage(_)
         | Check::Unheld
+        | Check::Unfenced
         | Check::Unobserved
         | Check::Driver(_)
         | Check::Coverage(_)

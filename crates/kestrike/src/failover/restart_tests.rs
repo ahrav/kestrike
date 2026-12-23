@@ -1402,6 +1402,7 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::Exhausted(SessionRefusal::GenerationExhausted),
         Check::Exhausted(SessionRefusal::AttemptsExhausted),
         Check::Unobserved,
+        Check::Unfenced,
         Check::Driver(Driver::LiveQueues),
         Check::Driver(Driver::KernelBinding),
         Check::Bump(StoreError::Unavailable),
@@ -1462,6 +1463,7 @@ fn a_restart_flips_only_on_observed_evidence() {
             Check::RecordedHolder
             | Check::Lineage(_)
             | Check::Unheld
+            | Check::Unfenced
             | Check::Unobserved
             | Check::Driver(_)
             | Check::Coverage(_)
@@ -3975,7 +3977,7 @@ fn a_host_attached_again_after_its_entry_went_restarts() {
 /// A holder under a dropped ended key at Report #1 refuses `NotHolding(ForeignHolder)` with the flip, as an unrecorded
 /// holder does, and stops at Report #1 with no bump. A pair still recorded for a format-3 ended entry that holds is a
 /// recorded pair of another host with neither a live attach nor a fence mark, so the restart holds at Report #1 with
-/// `RecordedHolder`, returns `None` for the flip, and preserves the shard record.
+/// `Unfenced`, returns `None` for the flip, and preserves the shard record.
 #[test]
 fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
     let (dropped, late) = with_ended_late();
@@ -3995,7 +3997,7 @@ fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
         (
             kept,
             crate::failover::records::Registration::Recorded,
-            Some((Check::RecordedHolder, None)),
+            Some((Check::Unfenced, None)),
         ),
     ] {
         assert_eq!(record.registrant(&late), class);
@@ -4026,6 +4028,50 @@ fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
         assert_eq!(card.log, FULL[..4], "{class:?}");
         assert_eq!(shard_now(&store).attempts, 4, "{class:?}");
     }
+}
+
+#[test]
+fn a_restart_refused_unfenced_preempts_its_holder_once_the_fence_has_marked_it() {
+    let (mut kept, late) = with_ended_late();
+    let holding = Host::new(host().get() + 7).unwrap();
+    kept.pairs.push(RecordedPair {
+        host: holding,
+        pair: late,
+        attach: 2,
+    });
+    let store = store(shard_record(4), kept);
+    let entries = vec![
+        Registrant {
+            cntlid: 1,
+            pair: own(),
+            holder: false,
+        },
+        holder(late, 2),
+    ];
+    let mut card = Card::new();
+    card.entries = entries.clone();
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    let read = Some(Target::of(&shard_record(4)));
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Unfenced, None, read)
+    );
+    assert_eq!(card.log, FULL[..4]);
+    assert!(card.preempted.is_empty());
+    assert_eq!(shard_now(&store).attempts, 4);
+    crate::failover::takeover::tests::rewrite_volume(&store, |volume| {
+        volume.push(EventKind::Detach, holding, ERA).unwrap();
+    });
+    let mut card = Card::new();
+    card.entries = entries;
+    let restarted = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .expect("the lineage arm preempts the marked holder");
+    assert!(restarted.lineage());
+    assert_eq!(card.preempted, [late.key]);
+    assert_eq!(shard_now(&store).attempts, 5);
 }
 
 /// Under `N_reg` below the reservation limits, a Report #1 whose count the own pair and a late Register under an ended
