@@ -7134,6 +7134,18 @@ fn a_paused_runner_keeps_its_stored_record_fresh() {
             "a put starts at least every half stint length: {starts:?}"
         );
     }
+    let stopped = stored_record(&case, RECORD).expect("the stopped record");
+    assert_eq!(
+        (&stopped["phase"], &stopped["reason"]),
+        (&json!("stopped"), &Value::Null),
+        "a planned stop behind a pause names no reason: {stopped:#}"
+    );
+    let (code, printed) = case.status();
+    let reasons = printed["reasons"].as_array().expect("the reasons");
+    assert!(
+        code == Some(2) && reasons.contains(&json!("phase stopped")),
+        "status names the phase with no cause: {printed:#}"
+    );
 }
 
 /// After a stop signal during a sweep, one put of the record follows the

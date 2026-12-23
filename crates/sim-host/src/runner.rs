@@ -411,7 +411,10 @@ impl Runner {
             outcome = self.stint();
         }
         let code = match outcome {
-            Ok(()) => 0,
+            Ok(()) => {
+                self.reason = None;
+                0
+            }
             Err(error) => {
                 eprintln!("sim-host run: {error}");
                 self.reason = Some(error);
