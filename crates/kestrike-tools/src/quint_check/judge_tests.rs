@@ -3588,3 +3588,57 @@ fn a_progress_line_hides_no_text_below_the_stuttering_marker() {
         assert_eq!(traced(&temporal, &states), length(2), "{states}");
     }
 }
+
+#[test]
+fn the_average_is_read_whole_and_a_replay_s_longest_trace_and_action_counts_stay_within_its_actions()
+ {
+    let refused = |sentence: &str| Err(Refused::Mismatch(sentence.to_owned()));
+    let simulation = recorded_row("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let log = text(get(simulation, "log"));
+    let whole = rejudged(simulation, log);
+    assert!(whole.is_ok(), "{whole:?}");
+    let lengths = "Trace length statistics: max=41, min=41, average=41.00\n";
+    assert_eq!(log.matches(lengths).count(), 1);
+    let unread = "simulation: the simulation reported no trace lengths or other witnesses";
+    for tail in ["x", " or so", ", median=41", "e9", " "] {
+        let longer = format!("{}{tail}\n", lengths.trim_end());
+        assert_eq!(
+            rejudged(simulation, &log.replace(lengths, &longer)),
+            refused(unread),
+            "{tail:?}"
+        );
+    }
+    let power = "Trace length statistics: max=41, min=41, average=41e2\n";
+    assert_eq!(
+        rejudged(simulation, &log.replace(lengths, power)),
+        refused(unread)
+    );
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let log = text(get(connect, "log"));
+    let whole = rejudged(connect, log);
+    assert!(whole.is_ok(), "{whole:?}");
+    let longest = "actions=2050 longest=41 ";
+    let init = "per_action=init:3,";
+    for held in [longest, init] {
+        assert_eq!(log.matches(held).count(), 1, "{held}");
+    }
+    assert_eq!(
+        rejudged(connect, &log.replace(longest, "actions=2050 longest=2051 ")),
+        refused(
+            "connect-replay: the replay's longest trace holds 2051 actions, more than the \
+             replay's 2050 actions"
+        )
+    );
+    assert!(rejudged(connect, &log.replace(longest, "actions=2050 longest=2050 ")).is_ok());
+    assert_eq!(
+        rejudged(connect, &log.replace(init, "per_action=init:2051,")),
+        refused(
+            "connect-replay: the replay ran the action 'init' 2051 times, more than its 2050 \
+             actions"
+        )
+    );
+    assert!(rejudged(connect, &log.replace(init, "per_action=init:2050,")).is_ok());
+}

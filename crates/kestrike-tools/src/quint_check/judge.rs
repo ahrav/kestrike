@@ -144,7 +144,7 @@ patterns! {
     ERROR = "(?i)error";
     CORE = r"\Acore replay: traces=(\d+) actions=(\d+) agreement=all\z";
     CONNECT = r"\Aq1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all\z";
-    LENGTHS = r"\ATrace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
+    LENGTHS = r"\ATrace length statistics: max=(\d+), min=(\d+), average=([\d.]+)\z";
     WITNESSED = r"\A(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
     WITNESS = r"\A\w+ was witnessed in";
     RESULT = r"\Atest result: ok\. 1 passed;(?: 0 failed(?:; \d+ ignored(?:; \d+ measured(?:; \d+ filtered out(?:; finished in [\d.]+s)?)?)?)?;?)?\z";
@@ -802,12 +802,17 @@ fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     let read = |at| number(&report[at]);
     let (traces, actions, longest) = (read(1)?, read(2)?, read(3)?);
     let mut per_action = Object::new();
+    let mut over = None;
     for pair in report[4].split(',') {
         let [action, count] = pair.split(':').collect::<Vec<_>>()[..] else {
             let pair = python::repr(&Value::String(pair.into()));
             refuse! { Value, name, "per_action holds {pair} in place of an action and its count" }
         };
-        per_action.insert(action, Value::Integer(int(count)?));
+        let count = int(count)?;
+        if over.is_none() && count > actions {
+            over = Some((action, count.clone()));
+        }
+        per_action.insert(action, Value::Integer(count));
     }
     let zero = Value::Integer(Integer::from(0u64));
     let reached = |action: &String| per_action.get(action).is_some_and(|count| *count != zero);
@@ -820,6 +825,13 @@ fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     let most = Integer::sum(std::iter::repeat_n(&longest, count));
     if most.is_some_and(|most| actions > most) {
         refuse! { Mismatch, name, "the replay ran {traces} traces of {actions} actions, more than {traces} traces of its longest, {longest} actions, hold" }
+    }
+    if longest > actions {
+        refuse! { Mismatch, name, "the replay's longest trace holds {longest} actions, more than the replay's {actions} actions" }
+    }
+    if let Some((action, count)) = over {
+        let action = quoted(action);
+        refuse! { Mismatch, name, "the replay ran the action {action} {count} times, more than its {actions} actions" }
     }
     let [traces, actions, longest] = [traces, actions, longest].map(Value::Integer);
     let mut facts = members([("traces", traces), ("actions", actions)]);
