@@ -726,6 +726,12 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
         _ => return Err(Error::Rejected("unknown campaign command".into())),
     };
     crate::store::given_ancestors(&path).map_err(Error::input_path)?;
+    if !matches!(action, Action::Configure(_)) && !crate::store::present_host(&path)? {
+        return Err(Error::Rejected(format!(
+            "--state {} names no directory; `campaign configure` makes a state directory",
+            path.display()
+        )));
+    }
     crate::store::create_dirs(&path).map_err(|e| Error::Held(e.to_string()))?;
     let store = Store::open(&path)?;
     store.check_path()?;
