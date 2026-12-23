@@ -1192,8 +1192,12 @@ fn a_retired_state_write_that_commits_behind_a_discarded_survey_is_resumed_by_th
 /// The next actuation reports a `ForeignVolume` alarm and clears the `owed` entry.
 #[test]
 fn a_settled_spare_whose_record_names_no_shard_ends_its_entry_at_the_next_actuation() {
-    let (mut cell, _) = lost_zone();
+    let (mut cell, lost) = lost_zone();
     let replacement = named(&mut cell);
+    for id in cell.listed(1) {
+        let attached = InstanceId::new(&id).expect("a listed instance");
+        cell.fixture.world.detach(lost.active, attached);
+    }
     plant_record(&cell, replacement, |held| {
         held.state = VolumeState::Retired;
         held.shard = None;
