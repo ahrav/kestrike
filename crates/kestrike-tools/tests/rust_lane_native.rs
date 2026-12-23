@@ -143,7 +143,9 @@ fn entries(directory: &Path) -> Vec<OsString> {
 }
 
 fn record_head(machine: &str, digest: &str) -> String {
-    format!("Target: {machine}-unknown-linux-gnu. {FLAGS}\nHeader digest: {digest}\nOutput: o\n")
+    format!(
+        "Target: {machine}-unknown-linux-gnu. {FLAGS}\nHeader digest: {digest}\nOutput: 0123456789abcdef\n"
+    )
 }
 
 fn stub_record(krate: &Path, machine: &str) -> PathBuf {
@@ -343,8 +345,9 @@ const PATCH_SET: [(&str, &str); 2] = [
 /// `bash scripts/rust-lane.sh preflight` there with `STUB_EXIT=0` under [`PREFLIGHT`]. The root
 /// holds a copy of the checkout's lane script, links to the checkout's test inventory,
 /// `scripts/tool.sh` and install
-/// script, the output `o`, `native/patches/`, and one install record `stub`: the target line of
-/// `machine` with [`FLAGS`], the `Header digest:` line, `Output: o`, then `lineage`. Where
+/// script, one output directory, `native/patches/`, and one install record `stub`: the target
+/// line of `machine` with [`FLAGS`], the `Header digest:` line, the `Output:` line of that
+/// directory's name, then `lineage`. Where
 /// `patches` is `Some`, `native/patches/` holds each of its files by name and text, as
 /// `0001-fix.patch` and `0002-fix.patch` of [`PATCH_SET`]; otherwise it is a link to the
 /// checkout's `crates/spdk-sys/native/patches`. The lane's `GITHUB_OUTPUT` names
@@ -389,7 +392,7 @@ fn preflight_under(
         linked(&top().join(PATCHES), &native.join("patches"));
     }
     let generated = root.join("crates/spdk-sys/src/generated");
-    made(&generated.join("outputs/o"));
+    made(&generated.join("outputs/0123456789abcdef"));
     made(&generated.join("installs"));
     let record = generated.join("installs/stub");
     let head = record_head(machine, &"1".repeat(64));
@@ -2156,7 +2159,9 @@ impl Recorder {
     }
 
     fn generated(&self) -> Vec<OsString> {
-        entries(&self.krate.join("src/generated"))
+        let mut names = entries(&self.krate.join("src/generated"));
+        names.sort();
+        names
     }
 }
 
@@ -2298,7 +2303,7 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     );
     assert_eq!(
         recorder.generated(),
-        [OsString::from("installs")],
+        [OsString::from("installs"), OsString::from("lock")],
         "record left its temporary file"
     );
     let step = recorder.run(None);
@@ -2355,7 +2360,7 @@ fn record_refuses_a_record_that_holds_a_field_behind_a_carriage_return() {
     for ahead in ["Note: n", "Source: SPDK old DPDK old", "Patches: old"] {
         let kept = format!("{}{ahead}\r{}", recorder.head, Recorder::gone());
         written(&recorder.record, kept);
-        recorder.refused_keeping("field behind a carriage return, where its readers start a line");
+        recorder.refused_keeping("is no install record: a record holds one `Output: ` line");
     }
 }
 
@@ -2402,7 +2407,7 @@ fn record_leaves_the_record_as_it_stood_behind_a_copy_that_fails_midway() {
     );
     assert_eq!(
         recorder.generated(),
-        [OsString::from("installs")],
+        [OsString::from("installs"), OsString::from("lock")],
         "the failed write left a file"
     );
 }
@@ -3191,7 +3196,7 @@ fn digest(lane: &Lane, krate: &Path, prefixes: Option<[&str; 2]>, install: &Path
 fn relocatable_head(machine: &str, root: &str, digest: &str) -> String {
     format!(
         "Target: {machine}-unknown-linux-gnu. Flags: -I{root} {RELOCATABLE_FLAGS} -Inative\n\
-         Header digest: {digest}\nOutput: o\n"
+         Header digest: {digest}\nOutput: 0123456789abcdef\n"
     )
 }
 
@@ -3872,7 +3877,7 @@ fn a_flag_that_holds_a_no_break_space_stays_one_word_for_record() {
     };
     let against = |flag: &str| {
         let head = format!(
-            "{}\nHeader digest: {}\nOutput: o\n",
+            "{}\nHeader digest: {}\nOutput: 0123456789abcdef\n",
             with(&first, flag),
             pair.digest
         );
@@ -3916,7 +3921,7 @@ fn a_record_line_of_several_include_roots_gives_its_first_to_record() {
         let against = |digest: &str| {
             let head = format!(
                 "Target: {machine}-unknown-linux-gnu. Flags: -I{root} {RELOCATABLE_FLAGS} -I/b/include -Inative\n\
-                 Header digest: {digest}\nOutput: o\n"
+                 Header digest: {digest}\nOutput: 0123456789abcdef\n"
             );
             written(&pair.record, head);
             let mut command = record_command(&lane, &pair.krate, &pair.second);
