@@ -723,3 +723,92 @@ fn a_prototype_that_frees_the_unit_of_a_receipt_whose_attach_host_ended_serves_t
     assert_eq!((held.flipped(1), held.flipped(2)), (None, None));
     assert!(held.rows(2, "ReplacementHeld, Some(CorrelatedHold)") >= 590);
 }
+
+impl Road {
+    fn line(&self, name: &str) -> String {
+        let (first, second) = (self.script.first, self.script.second);
+        format!(
+            "{name:<34} {:<11} first: flip {:>4} sound {:>4} attempt {} alarms {:>3} waits {:>3} abandons {} | second: flip {:>4} held {:>3} open {:>3} | made {}",
+            format!("{:?}", self.script.stage),
+            self.flipped(first)
+                .map_or("-".to_owned(), |at| at.to_string()),
+            self.served(first)
+                .map_or("-".to_owned(), |at| at.to_string()),
+            self.attempt(first),
+            self.steps(first, "Alarm(Attacher)"),
+            self.steps(first, "Wait(Attacher)"),
+            self.steps(first, "Abandoned"),
+            self.flipped(second)
+                .map_or("-".to_owned(), |at| at.to_string()),
+            self.rows(second, "ReplacementHeld"),
+            self.rows(second, "Replacing { phase: Open }"),
+            self.lab.cell.fixture.world.provider.created.len(),
+        )
+    }
+}
+
+#[test]
+fn the_road_on_this_tree_in_one_table() {
+    let stages = [
+        Stage::Created,
+        Stage::Recorded,
+        Stage::Requested,
+        Stage::Unanswered,
+        Stage::Attached,
+        Stage::Named,
+        Stage::Flipped,
+    ];
+    let mut lines = Vec::new();
+    for stage in stages {
+        let plain = script(SMALL, stage, Fault::None);
+        let ends = script(SMALL, stage, Fault::HostEnds);
+        let stops = Fault::HostStops { back_after: 120 };
+        let rows = [
+            ("twin", plain),
+            ("host ends", ends),
+            (
+                "host ends, ABANDONS",
+                Script {
+                    abandons: true,
+                    ..ends
+                },
+            ),
+            (
+                "host ends, release",
+                Script {
+                    releases_after: Some(30),
+                    ..ends
+                },
+            ),
+            (
+                "host ends, release, FREES",
+                Script {
+                    frees: true,
+                    releases_after: Some(30),
+                    ..ends
+                },
+            ),
+            (
+                "owner holds, host ends",
+                Script {
+                    holds: true,
+                    ..ends
+                },
+            ),
+            ("reports stop", script(SMALL, stage, Fault::HostSilent)),
+            ("host stops, back at 120", script(SMALL, stage, stops)),
+            (
+                "replacement volume lost",
+                script(SMALL, stage, Fault::VolumeLost),
+            ),
+        ];
+        for (name, row) in rows {
+            lines.push(Road::run(row).line(name));
+        }
+    }
+    lines.push(Road::run(script(LARGE, Stage::Recorded, Fault::HostEnds)).line("large, host ends"));
+    lines.push(Road::run(script(LARGE, Stage::Named, Fault::HostEnds)).line("large, host ends"));
+    for line in lines {
+        println!("{line}");
+    }
+}
