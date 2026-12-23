@@ -167,6 +167,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_restart_takes_its_confirm_wait_from_the_source,
     ),
     (
+        "a_restart_keeps_the_stint_of_the_copy_in_force_while_the_source_is_refused",
+        a_restart_keeps_the_stint_of_the_copy_in_force_while_the_source_is_refused,
+    ),
+    (
         "no_confirm_starts_without_a_new_suspect_line",
         no_confirm_starts_without_a_new_suspect_line,
     ),
@@ -2230,11 +2234,14 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
                 .as_str()
                 .is_some_and(|reason| reason.contains("did not start"))
     });
+    let started = case.events("sweep", "start").len();
     let restored = fake::now_ms();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the execute bit");
-    case.wait_for("the retry", |case| case.events("sweep", "start").len() >= 2);
+    case.wait_for("the retry", |case| {
+        case.events("sweep", "start").len() > started
+    });
     stop(runner);
-    let start = time(&case.events("sweep", "start")[1]);
+    let start = time(&case.events("sweep", "start")[started]);
     assert!(
         start - restored >= 1_500,
         "the retry came {} ms after the fake returned",
@@ -2623,6 +2630,35 @@ fn a_restart_takes_its_confirm_wait_from_the_source() {
         (2_000..15_000).contains(&waited),
         "the retry came {waited} ms after the restart"
     );
+}
+
+fn a_restart_keeps_the_stint_of_the_copy_in_force_while_the_source_is_refused() {
+    let case = Case::new("refused-restart");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 2);
+    case.script("sweep.suspects", "1 1 1 1");
+    case.script("confirm.codes", "3 0");
+    let runner = case.start();
+    case.wait_for("a recorded outcome", |case| {
+        case.current()["confirmation"]["state"] == "failed"
+    });
+    runner.kill();
+    wait_unlocked(&case.state().join("runner.lock"));
+    case.wait_for("the orphaned children to end", all_children_ended);
+    case.script("capabilities.refused", "x");
+    case.assign(&build, &["x"], 40);
+    let restarted = fake::now_ms();
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "the confirm retry", |case| {
+        case.events("confirm", "start").len() >= 2
+    });
+    stop(runner);
+    let waited = time(&case.events("confirm", "start")[1]) - restarted;
+    assert!(
+        (2_000..20_000).contains(&waited),
+        "the retry came {waited} ms after the restart, outside the 2 s stint in force"
+    );
+    assert_eq!(probed(&case), ["a", "x"]);
 }
 
 fn no_confirm_starts_without_a_new_suspect_line() {

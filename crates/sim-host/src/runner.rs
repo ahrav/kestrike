@@ -217,6 +217,7 @@ struct Fetching {
 struct Probing {
     pair: Pair,
     handle: JoinHandle<Result<Verdict, String>>,
+    stale: bool,
 }
 
 enum RootChoice {
@@ -250,9 +251,6 @@ pub struct Runner {
     docs: Option<JoinHandle<Result<(Document, Commit), String>>>,
     fetch: Option<Fetching>,
     fetch_after: Option<Instant>,
-    /// The verdict of each probed pair whose build is the candidate's or
-    /// the build of the copy in force. `load_copy` records the stored
-    /// copy's pair as admitted.
     probed: BTreeMap<Pair, Verdict>,
     probe: Option<Probing>,
     /// The pair whose probe gave no verdict, and when its next probe may
@@ -393,7 +391,10 @@ fn start(options: Run) -> Result<(Runner, std::os::unix::net::UnixDatagram), Str
 impl Runner {
     fn serve(&mut self) -> u8 {
         let mut outcome = self.restore_assignment();
-        let after = deadline(self.read_stint());
+        let after = deadline(
+            self.stint_seconds()
+                .map_or_else(|| self.read_stint(), Duration::from_secs),
+        );
         for (campaign, root) in &self.state.roots {
             if root.instance == self.instance
                 && (root.confirmation != Confirmation::Idle || root.pending)
@@ -423,8 +424,8 @@ impl Runner {
     }
 
     /// Loads the recorded assignment copy, then reads the store's documents
-    /// for at most [`DOCS_WAIT`] and composes the copy, so
-    /// [`Runner::read_stint`] is the stint of that read's document when
+    /// for at most [`DOCS_WAIT`] and composes the copy, so the copy in
+    /// force, or else that read's document, gives the stint from which
     /// `serve` sets the restart waits. No poll runs during that read, so no
     /// `confirm` starts before those waits are set.
     fn restore_assignment(&mut self) -> Result<(), String> {
@@ -444,8 +445,9 @@ impl Runner {
         self.stint_seconds().map_or(IDLE, Duration::from_secs)
     }
 
-    /// Restart waits and fetch retries use the latest parsed document's
-    /// stint even when an earlier assignment remains in force.
+    /// Fetch retries use the latest parsed document's stint even when an
+    /// earlier assignment remains in force. Restart waits use it while no
+    /// copy is in force.
     fn read_stint(&self) -> Duration {
         self.latest
             .as_ref()
@@ -528,23 +530,25 @@ impl Runner {
     }
 
     /// `compose` pairs the latest read's document with the selected commit,
-    /// even when that commit comes from an earlier read.
-    fn commit(&self) -> Option<&Commit> {
+    /// even when that commit comes from an earlier read. The flag marks a
+    /// commit selected from the latest read.
+    fn commit(&self) -> Option<(&Commit, bool)> {
         let (_, latest) = self.latest.as_ref()?;
         if self.usable(latest) {
-            return Some(latest);
+            return Some((latest, true));
         }
         if let Some(fetched) = &self.fetched
             && self.usable(fetched)
         {
-            return Some(fetched);
+            return Some((fetched, false));
         }
-        self.assignment.as_ref().map(|previous| &previous.commit)
+        let previous = self.assignment.as_ref()?;
+        Some((&previous.commit, false))
     }
 
     fn wanted(&self) -> Option<Pair> {
         let (document, _) = self.latest.as_ref()?;
-        Some(Pair::new(&self.commit()?.build, &document.profiles))
+        Some(Pair::new(&self.commit()?.0.build, &document.profiles))
     }
 
     /// Puts in force the copy of the latest read's document with the
@@ -554,17 +558,10 @@ impl Runner {
     /// be stored is refused: the previous copy stays in force, and
     /// `copy_error` names the refusal until a later call accepts a copy.
     fn compose(&mut self) -> Result<(), String> {
-        if self
-            .latest
-            .as_ref()
-            .is_some_and(|(_, latest)| self.usable(latest))
-        {
-            self.fetched = None;
-        }
         let Some((document, _)) = &self.latest else {
             return Ok(());
         };
-        let Some(commit) = self.commit() else {
+        let Some((commit, latest)) = self.commit() else {
             return Ok(());
         };
         let assignment = Assignment {
@@ -572,10 +569,9 @@ impl Runner {
             commit: commit.clone(),
         };
         let pair = Pair::of(&assignment);
-        let in_force = self.assignment.as_ref().map(Assignment::build);
-        self.probed.retain(|probed, _| {
-            probed.build == pair.build || Some(probed.build.as_str()) == in_force
-        });
+        let serving = self.assignment.as_ref().map(Pair::of);
+        self.probed
+            .retain(|probed, _| *probed == pair || Some(probed) == serving.as_ref());
         let note = match self.probed.get(&pair) {
             None => return Ok(()),
             Some(Verdict::Refused(reason)) => {
@@ -615,6 +611,9 @@ impl Runner {
         }
         self.assignment = Some(assignment);
         self.copy_error = note;
+        if latest {
+            self.fetched = None;
+        }
         Ok(())
     }
 
@@ -818,6 +817,20 @@ impl Runner {
             .map_err(|_| "the build fetch panicked".to_owned())?;
         match fetched {
             Ok(()) => {
+                let build = &fetching.commit.build;
+                self.probed.retain(|pair, _| pair.build != *build);
+                if self
+                    .probe_after
+                    .as_ref()
+                    .is_some_and(|(pair, _)| pair.build == *build)
+                {
+                    self.probe_after = None;
+                }
+                if let Some(probing) = &mut self.probe
+                    && probing.pair.build == *build
+                {
+                    probing.stale = true;
+                }
                 self.fetched = Some(fetching.commit);
                 self.fetch_error = None;
                 self.adopted = true;
@@ -836,20 +849,43 @@ impl Runner {
         if self.probe.is_some() || signal::stopping() {
             return;
         }
-        let Some(pair) = self.wanted() else {
+        let Some((document, _)) = &self.latest else {
             return;
         };
+        let Some((commit, _)) = self.commit() else {
+            return;
+        };
+        let pair = Pair::new(&commit.build, &document.profiles);
         let waits = self
             .probe_after
             .as_ref()
             .is_some_and(|(failed, after)| *failed == pair && Instant::now() < *after);
-        if waits || self.probed.contains_key(&pair) {
+        if waits || self.probed.contains_key(&pair) || !self.usable(commit) {
             return;
         }
         let state = self.options.state.clone();
         let probed = pair.clone();
-        let handle = std::thread::spawn(move || probe::probe(&state, &probed, Halt::OnStop));
-        self.probe = Some(Probing { pair, handle });
+        let spawned =
+            std::thread::Builder::new().spawn(move || probe::probe(&state, &probed, Halt::OnStop));
+        match spawned {
+            Ok(handle) => {
+                self.probe = Some(Probing {
+                    pair,
+                    handle,
+                    stale: false,
+                });
+            }
+            Err(error) => self.no_verdict(pair, &format!("its thread did not start: {error}")),
+        }
+    }
+
+    fn no_verdict(&mut self, pair: Pair, error: &str) {
+        self.copy_error = Some(format!(
+            "the profile probe of builds/{} gave no verdict: {error}",
+            pair.build
+        ));
+        self.probe_after = Some((pair, deadline(self.stint_length())));
+        self.write_health();
     }
 
     fn poll_probe(&mut self) -> Result<(), String> {
@@ -865,7 +901,7 @@ impl Runner {
             .handle
             .join()
             .map_err(|_| "the profile probe panicked".to_owned())?;
-        if signal::stopping() || self.wanted().as_ref() != Some(&probing.pair) {
+        if probing.stale || signal::stopping() || self.wanted().as_ref() != Some(&probing.pair) {
             return Ok(());
         }
         match judged {
@@ -873,14 +909,7 @@ impl Runner {
                 self.probed.insert(probing.pair, verdict);
                 self.adopted = true;
             }
-            Err(error) => {
-                self.copy_error = Some(format!(
-                    "the profile probe of builds/{} gave no verdict: {error}",
-                    probing.pair.build
-                ));
-                self.probe_after = Some((probing.pair, deadline(self.stint_length())));
-                self.write_health();
-            }
+            Err(error) => self.no_verdict(probing.pair, &error),
         }
         Ok(())
     }
@@ -1096,6 +1125,7 @@ impl Runner {
             return Ok(());
         }
         self.poll_fetch()?;
+        self.poll_probe()?;
         self.compose()?;
         self.observe_current();
         self.start_pass();
@@ -2642,6 +2672,12 @@ mod tests {
         }
         runner.poll_fetch().expect("the fetch is joined");
         runner.compose().expect("the stint composes");
+        assert!(
+            runner.assignment.is_none(),
+            "the returned fetch's build waits for its probe"
+        );
+        admit(&mut runner, &document, &commit);
+        runner.compose().expect("the stint composes");
         assert_eq!(
             runner
                 .assignment
@@ -2669,6 +2705,215 @@ mod tests {
     fn admit(runner: &mut Runner, document: &Document, commit: &Commit) {
         let pair = Pair::new(&commit.build, &document.profiles);
         runner.probed.insert(pair, Verdict::Admitted);
+    }
+
+    fn build_on_disk(state: &Path, content: &str) -> Commit {
+        let build = crate::file::sha256(content.as_bytes());
+        let archive = build::archive(state, &build);
+        std::fs::create_dir_all(&archive).expect("the archive directory");
+        std::fs::write(archive.join("build"), content).expect("the build record");
+        std::fs::write(build::campaign(state, &build), "c").expect("the binary");
+        let commit = Commit {
+            format: 1,
+            commit: "a".repeat(40),
+            build: build.clone(),
+            campaign: crate::file::sha256(b"c"),
+        };
+        let record = serde_json::to_vec(&commit).expect("the commit record");
+        std::fs::write(build::record(state, &build), record).expect("the commit record");
+        commit
+    }
+
+    fn in_force(runner: &Runner) -> Option<&Commit> {
+        runner
+            .assignment
+            .as_ref()
+            .map(|assignment| &assignment.commit)
+    }
+
+    #[test]
+    fn a_fetched_build_stays_the_candidate_while_its_copy_waits_for_a_verdict() {
+        let dir = crate::file::scratch("fetched-kept");
+        let mut runner = runner(&dir);
+        crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
+        let first = installed(&mut runner);
+        let second = build_on_disk(&dir, "second");
+        let read = document(vec!["a".into()]);
+        admit(&mut runner, &read, &first);
+        runner.latest = Some((read.clone(), first.clone()));
+        runner.compose().expect("the stint composes");
+        assert_eq!(in_force(&runner), Some(&first));
+
+        runner.fetched = Some(second.clone());
+        runner.latest = Some((read.clone(), second.clone()));
+        runner.compose().expect("the stint composes");
+        assert_eq!(in_force(&runner), Some(&first), "the verdict is pending");
+
+        admit(&mut runner, &read, &second);
+        let absent = Commit {
+            build: crate::file::sha256(b"absent"),
+            ..second.clone()
+        };
+        runner.latest = Some((read.clone(), absent));
+        runner.compose().expect("the stint composes");
+        assert_eq!(
+            in_force(&runner),
+            Some(&second),
+            "the admitted fetched build is adopted behind a moved source"
+        );
+
+        runner.latest = Some((read, second.clone()));
+        runner.compose().expect("the stint composes");
+        assert_eq!(
+            runner.fetched, None,
+            "a copy of the latest build took force"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn the_kept_verdicts_are_those_of_the_wanted_pair_and_of_the_pair_in_force() {
+        let dir = crate::file::scratch("kept-verdicts");
+        let mut runner = runner(&dir);
+        crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
+        let commit = installed(&mut runner);
+        let first = document(vec!["a".into()]);
+        let serving = Pair::new(&commit.build, &first.profiles);
+        admit(&mut runner, &first, &commit);
+        runner.latest = Some((first, commit.clone()));
+        runner.compose().expect("the stint composes");
+        for name in ["b", "c", "d"] {
+            let next = document(vec![name.into()]);
+            let wanted = Pair::new(&commit.build, &next.profiles);
+            runner
+                .probed
+                .insert(wanted.clone(), Verdict::Refused("refused".to_owned()));
+            runner.latest = Some((next, commit.clone()));
+            runner.compose().expect("the stint composes");
+            let kept: Vec<&Pair> = runner.probed.keys().collect();
+            assert_eq!(kept.len(), 2, "{name}: {kept:?}");
+            assert!(
+                kept.contains(&&serving) && kept.contains(&&wanted),
+                "{name}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn no_probe_starts_on_a_build_whose_fetch_is_running() {
+        let dir = crate::file::scratch("probe-behind-fetch");
+        let mut runner = runner(&dir);
+        crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
+        let commit = installed(&mut runner);
+        let first = document(vec!["a".into()]);
+        admit(&mut runner, &first, &commit);
+        runner.latest = Some((first, commit.clone()));
+        runner.compose().expect("the stint composes");
+        assert_eq!(in_force(&runner), Some(&commit));
+
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        runner.fetch = Some(super::Fetching {
+            commit: commit.clone(),
+            handle: std::thread::spawn(move || {
+                let _ = released.recv();
+                Ok(())
+            }),
+        });
+        runner.latest = Some((document(vec!["b".into()]), commit));
+        runner.start_probe();
+        let started = runner.probe.take();
+        release.send(()).expect("the fetch returns");
+        if let Some(probing) = started {
+            let _ = probing.handle.join();
+            panic!("a probe started on the build being fetched");
+        }
+        assert!(runner.probe_after.is_none(), "no retry wait is set");
+        assert_eq!(runner.copy_error, None);
+        while !runner
+            .fetch
+            .as_ref()
+            .is_some_and(|fetch| fetch.handle.is_finished())
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        runner.poll_fetch().expect("the fetch is joined");
+        runner.start_probe();
+        let probing = runner
+            .probe
+            .take()
+            .expect("the returned fetch's build is probed");
+        let _ = probing.handle.join();
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_returned_fetch_drops_the_verdicts_and_the_retry_wait_of_its_build() {
+        let dir = crate::file::scratch("fetch-drops-verdicts");
+        let mut runner = runner(&dir);
+        let commit = installed(&mut runner);
+        let read = document(vec!["a".into()]);
+        let pair = Pair::new(&commit.build, &read.profiles);
+        let other = Pair::new(&crate::file::sha256(b"other"), &read.profiles);
+        runner.latest = Some((read, commit.clone()));
+        for kept in [&pair, &other] {
+            runner.probed.insert(
+                kept.clone(),
+                Verdict::Refused("the archive is refused".to_owned()),
+            );
+        }
+        runner.probe_after = Some((pair.clone(), Instant::now() + Duration::from_secs(600)));
+        runner.probe = Some(Probing {
+            pair: pair.clone(),
+            handle: finished(Ok(Verdict::Refused("the archive is refused".to_owned()))),
+            stale: false,
+        });
+        runner.fetch = Some(super::Fetching {
+            commit,
+            handle: finished(Ok(())),
+        });
+        runner.poll_fetch().expect("the fetch is joined");
+        assert!(
+            !runner.probed.contains_key(&pair),
+            "the verdict of the replaced tree is dropped"
+        );
+        assert!(runner.probed.contains_key(&other), "another build's stays");
+        assert!(
+            runner.probe_after.is_none(),
+            "the build's retry wait is dropped"
+        );
+        runner.poll_probe().expect("the probe is joined");
+        assert!(
+            runner.probe.is_none() && !runner.probed.contains_key(&pair),
+            "a probe that ran across the fetch is dropped"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn a_probe_thread_the_system_refuses_is_named_and_waits_as_a_failed_probe_does() {
+        let dir = crate::file::scratch("probe-thread-refused");
+        let mut runner = runner(&dir);
+        let commit = installed(&mut runner);
+        runner.latest = Some((document(vec!["a".into()]), commit.clone()));
+        kept_threads::starts::refuse_start_after(0, || {});
+        runner.start_probe();
+        assert!(runner.probe.is_none(), "no probe runs");
+        let named = runner.copy_error.clone().expect("the refusal is named");
+        let start = format!(
+            "the profile probe of builds/{} gave no verdict: ",
+            commit.build
+        );
+        assert!(named.starts_with(&start), "{named}");
+        assert!(runner.probed.is_empty(), "no verdict is recorded");
+        runner.start_probe();
+        assert!(runner.probe.is_none(), "the failed pair waits");
+        runner.latest = Some((document(vec!["b".into()]), commit));
+        runner.start_probe();
+        let probing = runner.probe.take().expect("another pair is probed");
+        let _ = probing.handle.join();
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     /// While a probe runs, `compose` keeps the previous copy in force with
@@ -2706,20 +2951,21 @@ mod tests {
                     let _ = released.recv();
                     verdict
                 }),
+                stale: false,
             });
             runner.compose().expect("the stint composes");
             assert_eq!(runner.assignment, previous, "the previous copy stays");
             assert_eq!(runner.copy_error, None, "the error reads as before");
+
+            let third = document(vec!["c".into()]);
+            runner.latest = Some((third.clone(), commit.clone()));
             runner.start_probe();
             assert_eq!(
                 runner.probe.as_ref().map(|probing| &probing.pair),
                 Some(&pair),
                 "one probe runs at a time"
             );
-
-            let third = document(vec!["c".into()]);
             admit(&mut runner, &third, &commit);
-            runner.latest = Some((third, commit));
             release.send(()).expect("the probe returns");
             while !runner
                 .probe
@@ -2750,6 +2996,7 @@ mod tests {
             handle: finished(Err(
                 "campaign sim capabilities exited 3: a failure".to_owned()
             )),
+            stale: false,
         });
         runner.poll_probe().expect("the probe is joined");
         assert_eq!(
@@ -2873,6 +3120,10 @@ mod tests {
                 refused,
                 "{refusal:?}: the record of a fetch that ends in that poll"
             );
+            // The build needs a fresh probe after its fetch returns.
+            let probing = runner.probe.take().expect("the build is probed again");
+            let _ = probing.handle.join();
+            admit(&mut runner, &next, &commit);
 
             runner.docs = Some(finished(Err("assignment.json: refused".to_owned())));
             runner.tick().expect("the poll");
