@@ -664,3 +664,58 @@ fn the_loaded_replacement_layout_is_the_one_the_file_states_field_by_field() {
     });
     assert_eq!(loaded, stated);
 }
+
+#[test]
+fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_seconds() {
+    let scratch = Scratch::new("times-each");
+    let path = scratch.config(|config| {
+        config["report_period_us"] = json!(12_000);
+        config["tick_us"] = json!(7_000);
+        config["stopped_dwell_us"] = json!(310);
+        config["impaired_dwell_us"] = json!(190);
+        config["attach_settle_us"] = json!(31);
+        config["attach_stuck_us"] = json!(910);
+        config["detach_settle_us"] = json!(320_000_000);
+        config["debt_max_us"] = json!(1_000_000_000);
+        config["enroll_stuck_us"] = json!(330);
+        config["create_settle_us"] = json!(340);
+        config["standby_target_us"] = json!(650_000);
+        config["create_backoff_us"] = json!(61);
+        config["create_backoff_max_us"] = json!(620);
+        config["attach_window_us"] = json!(630);
+    });
+    assert_eq!(
+        load(&path).unwrap().times(),
+        "times in force, in microseconds and in seconds: report_period_us=12000 (0.012 s), \
+         tick_us=7000 (0.007 s), stopped_dwell_us=310 (0.00031 s), impaired_dwell_us=190 (0.00019 s), \
+         attach_settle_us=31 (0.000031 s), attach_stuck_us=910 (0.00091 s), detach_settle_us=320000000 (320 s), \
+         debt_max_us=1000000000 (1000 s), enroll_stuck_us=330 (0.00033 s), create_settle_us=340 (0.00034 s), \
+         standby_target_us=650000 (0.65 s), create_backoff_us=61 (0.000061 s), \
+         create_backoff_max_us=620 (0.00062 s), attach_window_us=630 (0.00063 s); windows: \
+         fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); owner, in the owners' unit: \
+         window=36, report_deadline=10, report_period=20, clock_error=5"
+    );
+    for (us, text) in [
+        (0, "0 s"),
+        (1, "0.000001 s"),
+        (1_000_000, "1 s"),
+        (1_500_000, "1.5 s"),
+        (u64::MAX, "18446744073709.551615 s"),
+    ] {
+        assert_eq!(super::seconds(us), text);
+    }
+}
+
+#[test]
+fn a_tick_written_as_a_count_of_seconds_is_refused_by_the_tick_floor() {
+    let scratch = Scratch::new("tick-floor");
+    for tick_us in [10, 999] {
+        let error = refusal(&scratch, |config| config["tick_us"] = json!(tick_us));
+        assert_eq!(error.to_string(), "zone configuration refused: TickFloor");
+    }
+    let admitted = scratch.config(|config| {
+        config["tick_us"] = json!(1_000);
+        config["report_period_us"] = json!(100_000);
+    });
+    assert_eq!(load(&admitted).unwrap().bounds.config().tick_us, 1_000);
+}

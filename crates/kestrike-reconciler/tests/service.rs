@@ -395,10 +395,20 @@ mod init {
         let config = scratch.config(|_| {});
         let first = command("init", &config);
         assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let printed = String::from_utf8(first.stdout).unwrap();
+        let opens = format!(
+            "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: times in force, in \
+             microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), ",
+            scratch.path().join("state").display()
+        );
+        assert!(printed.starts_with(&opens), "{printed}");
+        assert!(printed.ends_with("clock_error=5\n"), "{printed}");
+        assert_eq!(printed.lines().count(), 2, "{printed}");
         let watermark = scratch.path().join("state").join("watermark");
         let recorded = fs::read(&watermark).unwrap();
         let second = command("init", &config);
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
+        assert!(second.stdout.is_empty(), "{second:?}");
         assert!(
             stderr(&second).contains("a watermark is already recorded"),
             "{}",
@@ -660,6 +670,7 @@ mod runs {
         .unwrap();
         let empty = command("run", &config);
         assert_eq!(empty.status.code(), Some(4), "{}", stderr(&empty));
+        assert!(!stderr(&empty).contains("times in force"), "{empty:?}");
         assert!(
             stderr(&empty).contains("no watermark is recorded"),
             "{}",
@@ -823,6 +834,10 @@ mod runs {
                     && log.contains("longer than tick_us (50000 us)"),
                 "{name}: {log}"
             );
+            let opens = "kestrike-reconciler: times in force, in microseconds and in seconds: \
+                         report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
+            assert!(log.starts_with(opens), "{name}: {log}");
+            assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
 
             let (exit, calls) = calls(&scratch);
             assert_eq!(exit, json!("Stopped"));

@@ -242,6 +242,7 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
+    cli::report(format_args!("{}", service.times()));
     loop {
         if signal::stopping() {
             return Exit::Stopped;
