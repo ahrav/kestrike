@@ -15,6 +15,12 @@
 //! credited one. A signal that ends the parent without unwinding skips this
 //! cleanup, and the child can outlive the parent.
 //!
+//! Cleanup attempts `SIGKILL` if the supervisor is unsettled.
+//! If the supervisor remains unsettled after the `SIGKILL` attempt, cleanup polls for the child's exit until a deadline of [`GRACE`], which it checks between waits.
+//! After a refused `SIGKILL` and a poll that leaves the child unreaped, the handoff to `UNREAPED` makes one more nonblocking reap attempt.
+//! Cleanup moves a child that it leaves unreaped to `UNREAPED`, and
+//! [`ExactChild::finish`] returns [`Outcome::Unreaped`] for that child.
+//!
 //! A start creates its child through a [`Launch`], which takes the child's
 //! process descriptor from the word that `clone3` writes at the child's
 //! creation, so the descriptor names that child whatever its process ID
@@ -168,6 +174,9 @@ static READERS: Kept<()> = Kept::new();
 /// child's exit record exists.
 pub const GRACE: Duration = Duration::from_secs(5);
 
+/// [`UNREAPED`] holds each [`Launched`] that a failed launch, a failed wait
+/// or a cleanup left unreaped, with the process descriptor it owns.
+///
 /// At startup, each supervisor tries to reap exited children from
 /// [`UNREAPED`].
 ///
@@ -178,6 +187,9 @@ static UNREAPED: Mutex<Vec<Launched>> = Mutex::new(Vec::new());
 
 /// `reap_unreaped` returns `true` when `kept` stays in [`UNREAPED`]. It
 /// calls `Launched::released` outside the [`UNREAPED`] lock.
+/// Each call makes one nonblocking reap attempt per child taken from [`UNREAPED`] and one for the child in `kept`, if present.
+/// [`UNREAPED`] keeps a child that still runs, a traced child at a stop, and a child whose attempt fails with an error other than
+/// `ECHILD`, so a later call repeats the attempt.
 fn reap_unreaped(kept: Option<Launched>) -> bool {
     let mut held = std::mem::take(&mut *UNREAPED.lock().unwrap_or_else(PoisonError::into_inner));
     held.retain_mut(|launched| !launched.released());
@@ -367,7 +379,7 @@ pub struct ExactChild {
     started: Option<Launched>,
     pid: u32,
     /// True once a wait for the child returned its status or failed, a
-    /// signal to the child failed with `ESRCH`, or a cleanup moved the
+    /// signal to the child failed with `ESRCH` and `released` returned `true`, or a cleanup moved the
     /// child to [`UNREAPED`]. The supervisor signals the
     /// child through its process descriptor only while `settled` is false.
     settled: bool,
@@ -519,6 +531,7 @@ impl ExactChild {
     /// fails before `deadline`, the supervisor immediately attempts
     /// `SIGKILL`.
     /// If the clock read for [`GRACE`] fails after the `SIGKILL` attempt, `reaped_within` returns the result of one `released` call.
+    /// For [`Outcome::Unreaped`], `finish` mutes both pipes with a budget of 64 KiB of lines per pipe.
     ///
     /// # Panics
     ///
@@ -628,6 +641,8 @@ impl ExactChild {
     /// returned an error other than `ECHILD`, `paused` returned false, or
     /// a clock read failed,
     /// and the child moved to [`UNREAPED`].
+    /// If a refused kill leaves `self.settled` false and `reaped_within(GRACE)` returns `false`, `reap_unreaped` makes one nonblocking reap attempt for the child in `self.started`, if present.
+    /// For that child, `kill_and_reap` returns the result of `Launched::released`.
     fn kill_and_reap(&mut self) -> bool {
         if self.settled {
             return true;
@@ -649,6 +664,8 @@ impl ExactChild {
         !reap_unreaped(self.started.take())
     }
 
+    /// `signal` settles the supervisor when the kill fails with `ESRCH` and
+    /// `released` confirms that a wait reaped the child or found it released.
     fn signal(&mut self) -> io::Result<()> {
         let sent = self.child().kill();
         let gone = sent
@@ -693,6 +710,7 @@ impl Lines {
         Self::queued(mpsc::channel().1)
     }
 
+    /// The caller retains responsibility for feeding `lines`.
     fn queued(lines: Receiver<String>) -> Self {
         Self {
             lines,
@@ -794,6 +812,9 @@ impl Lines {
                 Ok(line) => drained.push(line),
                 Err(RecvTimeoutError::Timeout) => return (drained, true),
                 Err(RecvTimeoutError::Disconnected) => {
+                    // The reader thread's closure owns the channel's `Sender`, so
+                    // `Disconnected` means `state.read` has finished and the closure has dropped `send`, so
+                    // the join waits for the thread's exit alone.
                     if let Some(reader) = self.reader.take() {
                         forget_payload(reader.join());
                     }
