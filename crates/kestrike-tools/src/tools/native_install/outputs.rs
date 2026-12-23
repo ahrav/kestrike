@@ -22,13 +22,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::tools::json_field::document::Stop;
+use crate::verify_receipts::{Link, open_nowait};
 
 const OUTPUT: &[u8] = b"Output: ";
 
@@ -79,11 +80,8 @@ pub(super) fn named(bytes: &[u8]) -> Option<&str> {
 /// symbolic-link entry fail with `ELOOP`, which `read` reports as [`Refused::Irregular`].
 /// `O_NONBLOCK` makes opening a FIFO return without a writer.
 pub(super) fn read(entry: &Path) -> Result<Vec<u8>, Refused> {
-    let mut opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(entry)
-        .map_err(|error| match error.raw_os_error() {
+    let mut opened =
+        open_nowait(entry, Link::Refused).map_err(|error| match error.raw_os_error() {
             Some(libc::ELOOP) => Refused::Irregular,
             _ => Refused::Unread(error),
         })?;
