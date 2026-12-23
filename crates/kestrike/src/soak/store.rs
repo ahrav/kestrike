@@ -907,8 +907,15 @@ const SHARD: u32 = 1;
 const HOST: u64 = 1;
 const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzero namespace");
 
+fn worded(error: &io::Error) -> String {
+    match Misplaced::of(error) {
+        Some(_) => format!("{error}; {UNPLACED}"),
+        None => error.to_string(),
+    }
+}
+
 fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
-    let failed = |error: io::Error| format!("soak store: {error}");
+    let failed = |error: io::Error| format!("soak store: {}", worded(&error));
     let ruled = |cause: std::fmt::Arguments<'_>| {
         format!(
             "soak store: the state directory must be {}: {cause}",
@@ -920,7 +927,8 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
         .map_err(|error| ruled(format_args!("{error:?}")))?;
     #[cfg(test)]
     behind(Admission::Rule);
-    let state = HeldDir::open(lock.state_dir()).map_err(|error| ruled(format_args!("{error}")))?;
+    let state = HeldDir::open(lock.state_dir())
+        .map_err(|error| ruled(format_args!("{}", worded(&error))))?;
     #[cfg(test)]
     behind(Admission::Open);
     let meta = state.0.metadata().map_err(failed)?;
@@ -1223,7 +1231,7 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 /// Other reload I/O errors retain their original messages.
 fn unopened(error: io::Error) -> Unopened {
     if Misplaced::of(&error).is_some() {
-        return Unopened::other(format!("soak watermark: {error}; {UNPLACED}"));
+        return Unopened::other(format!("soak watermark: {}", worded(&error)));
     }
     let step = match error.kind() {
         _ if Linked::of(&error) => UNLINK,
@@ -1252,9 +1260,9 @@ impl Unopened {
     }
 
     fn unread(error: &io::Error) -> Self {
-        let text = format!("soak store: {error}");
+        let text = format!("soak store: {}", worded(error));
         if Misplaced::of(error).is_some() {
-            return Self::Other(format!("{text}; {UNPLACED}"));
+            return Self::Other(text);
         }
         let step = match UnfitRecord::of(error) {
             Some(UnfitRecord::Linked(_)) => UNLINK_RECORD,

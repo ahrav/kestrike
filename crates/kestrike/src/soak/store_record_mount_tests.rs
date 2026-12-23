@@ -181,16 +181,17 @@ fn directory_behind_mounts(root: &Path) -> Result<Vec<String>, i32> {
 }
 
 fn reported(root: &Path, rows: fn(&Path) -> Result<Vec<String>, i32>) -> i32 {
+    let report = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join("report"));
     let rows = match rows(root) {
         Ok(rows) => rows,
         Err(code) => return code,
     };
-    let written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(root.join("report"))
-        .and_then(|mut report| io::Write::write_all(&mut report, rows.join("\n").as_bytes()));
+    let written =
+        report.and_then(|mut report| io::Write::write_all(&mut report, rows.join("\n").as_bytes()));
     match written {
         Ok(()) => 0,
         Err(_) => NO_REPORT,
@@ -569,6 +570,64 @@ fn a_store_directory_s_open_under_a_covered_descriptor_directory_is_refused() {
                 "the open of a store directory whose descriptor path reaches another directory"
             );
             assert!(before == after, "the other store keeps its entries");
+        },
+    );
+}
+
+fn state_and_store_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
+    let lock = super::locked_under(root)?;
+    let landed = Rc::new(std::cell::Cell::new(Err(NO_REPORT)));
+    let lands = Rc::clone(&landed);
+    BEHIND.set(Some((
+        Admission::Made,
+        Box::new(move || {
+            let beside = Path::new("/beside");
+            lands.set(covered(-1, beside, beside));
+        }),
+    )));
+    let told = |opened: Result<(HeldDir, u32), String>| {
+        opened.map(|_| "opened").map_err(|line| {
+            (
+                line.starts_with("soak store: the state directory must be "),
+                line.contains("the path reached another directory than the held one"),
+                line.ends_with(UNPLACED),
+            )
+        })
+    };
+    let store = told(store_dir(&lock));
+    drop(BEHIND.take());
+    landed.get()?;
+    let state = told(store_dir(&lock));
+    Ok(vec![
+        format!("the store directory: {store:?}"),
+        format!("the state directory: {state:?}"),
+    ])
+}
+
+#[test]
+fn a_soak_whose_directory_is_opened_under_a_covered_descriptor_directory_is_told_to_escalate() {
+    run_body(
+        "soak::store::tests::record_mount::a_soak_whose_directory_is_opened_under_a_covered_descriptor_directory_is_told_to_escalate",
+        DEADLINE,
+        || {
+            let root = super::mount_root("directory-descriptor-cover");
+            DirBuilder::new()
+                .mode(0o700)
+                .create(root.join("beside").join(STORE_DIR))
+                .unwrap();
+            let seen = rows_of(&root, state_and_store_under_covered_descriptors);
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            assert_eq!(
+                seen,
+                [
+                    "the store directory: Err((false, true, true))",
+                    "the state directory: Err((true, true, true))",
+                ],
+                "each refusal: (it states the state directory's rule, it names the cause, it ends in the act)"
+            );
         },
     );
 }
