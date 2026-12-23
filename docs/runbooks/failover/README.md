@@ -328,6 +328,56 @@ only on the form it can read in full, and every other form is held:
 
 Procedures name these reads instead of repeating them.
 
+### Reading a host you were just given
+
+These reads change nothing on the host. Take them in this order where no page and no planned action
+names a runbook, as on a first day on a host or behind a shift change. Each stands in the place named
+here; the two reads of a bind that already stands are given whole.
+
+1. **The control plane.** `systemctl status kestrike-reconciler`, then the first line of
+   [Reading the reconciler status](#reading-the-reconciler-status) twice, two tick periods apart
+   (`tick_us`, default 10 s). The service publishes where the second document's `tick` is above the
+   first's. [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+   reads the rest.
+2. **The volume's driver.** As root, the block of
+   [RB-bind-volume step 1](RB-bind-volume.md#step-1-read-the-volumes-type-and-name-the-controller-and-the-namespace)
+   with `{volume_id}`. A line with one controller, one namespace, one address and a link that ends in
+   `/nvme`: the volume is on the kernel's driver and no bind stands on it. A line with an empty
+   controller name, `controller:  namespace:  address: device driver: `: no controller on the kernel's
+   driver carries that serial. That line alone shows no bind, since a volume that is not attached
+   prints the same. Then list the addresses on the userspace driver and count, for each, the lines of
+   the bind's record that name it:
+
+   ```sh
+   for d in /sys/bus/pci/drivers/vfio-pci/*:*:*.*; do
+     [ -e "$d" ] || continue
+     printf '%s on vfio-pci; lines of the record that name it: ' "${d##*/}"
+     LC_ALL=C grep -a -c -x -F -- "nvme.bdf=${d##*/}" '{bind_state_dir}/mappings'
+   done
+   ```
+
+   One line that ends in `1`: that address is on `vfio-pci` and the record of `{bind_state_dir}` names
+   it as its volume's address. No line: no device of this host is on `vfio-pci`. Any other print: stop
+   and escalate with it.
+3. **The bind's record.** `LC_ALL=C stat -c '%F %s' -- '{bind_state_dir}/mappings'` prints
+   `regular file` and a size where a record stands, and an error where none does.
+   `LC_ALL=C grep -a -c -x -F -- 'nvme.volume={volume_id}' '{bind_state_dir}/mappings'` prints `1`
+   where the record names `{volume_id}`. The record's text stays undisplayed. Over a directory that
+   holds no record, `kestrike-bind` with a volume is the bind itself
+   ([RB-bind-volume step 3](RB-bind-volume.md#step-3-bind)), so it serves as no read.
+4. **The store.** The commands of [Reading a store record](#reading-a-store-record) with the key
+   `volume#{volume_id}`: the volume record's `shard:` line names the shard. Then the same commands with
+   `shard#<shard>`: `owner:` names the owner by its fleet number.
+5. **The clock.** On an AArch64 host the shipped reader reads untrusted with the daemon or without it
+   (check 12.12 of [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)),
+   so a warm restart trusts no clock there and the question needs no probe. On an x86-64 host the read
+   is [the clock probe](#reading-the-clock-probe); its four words that have no default take the values
+   the owner's process was started with, and no runbook names a read of those values.
+6. **The device acceptance and the soak.** The programs that run now:
+   `ps -ww -C kestrike-bind,kestrike-client,kestrike-soak -o pid,user,lstart,args`. No runbook holds a
+   read of a device acceptance record or of a soak's receipt: where the answer is needed, ask
+   `{escalation_owner}`.
+
 ### Reading the reconciler status
 
 The zone reconciler service replaces `status.json` in its state directory on
