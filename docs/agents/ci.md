@@ -1414,7 +1414,69 @@ when the step's test selection or the nightly pin changes.
   and a qemu receipt names its harness scripts/guest-binder.py in
   `tool.name`, the name each stored qemu receipt holds. Runner
   provisioning owns its inputs file, `/etc/kestrike/guest-inputs.env`, as the
-  lane's header lists them. The provisioned initrd holds the guest's init as
+  lane's header lists them. The artifact reference among those inputs
+  (`KESTRIKE_GUEST_ARTIFACT`) is written by the hardware build's own
+  program, which stands outside this repository. At its start the lane
+  copies the reference into a directory of its own, which `mktemp -d` makes
+  under `RUNNER_TEMP` and the lane removes behind the envelope or at its
+  exit, and each later read of the lane and of the
+  envelope writer takes that copy, so a reference replaced during a run
+  changes no field of that run's `pins.txt` or envelope. The evidence
+  directory holds no copy of the reference, and a refusal names the
+  provisioned path. Its member
+  `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
+  SHA-256 of the bytes of the `native-archive-rows.txt` that a successful
+  `crates/spdk-sys/native/install.sh measure` wrote into its DIR. The file
+  holds one `Archive: ` row for each entry of the install's libdir whose
+  name ends in `.a` and starts with another byte than `.`, in the byte
+  order of the names, each row ended by one line feed;
+  [the tool `native-install`](tools.md#the-tool-native-install) states the
+  form of a row. The digest names the archives as measured before the
+  lane's build. The
+  reference's `archives` is the SHA-256 of `native-archives.txt`, which
+  holds the `sha256sum` lines of the `libspdk_` archives and then of the
+  `librte_` archives, with no `Archive: ` prefix. The lane
+  measures the install the reference names and starts the word
+  `artifact-rows` of the tool `lane-read` on the reference, the
+  `native-archive-rows.txt` it measured and the SHA-256 it took of the
+  `Archive: ` rows that `measure` printed: it ends before any build where
+  the SHA-256 of that file differs from that digest or from the reference's
+  `archives_sha256`. A
+  reference without the member reads as unprotected: the lane compares
+  `archives` alone, goes on, and writes into its `pins.txt` that the
+  reference holds no `archives_sha256`, so an archive of the install outside
+  `native-archives.txt`, ISA-L's among them, can change under such a
+  reference. The protection holds for a reference that carries the member
+  and for no other. The envelopes of the QEMU and ASan lanes carry the
+  digest as `native.archives_sha256` beside `native.archives`. The lanes
+  pass the file to the envelope writer as `--archive-rows` and the digest
+  they measured as `--archive-rows-sha256`. The writer takes the two options
+  together and, ahead of every other read, refuses a file whose SHA-256
+  differs from that digest or that holds a line off the form of an
+  `Archive: ` row. For the ASan lane the writer writes the file's SHA-256; a
+  run without the options writes an envelope without the member. For the
+  QEMU lane the writer requires the options where the reference holds
+  `archives_sha256` and writes the reference's
+  member once it equals the file's SHA-256. For a reference without the
+  member it writes no `native.archives_sha256`. A receipt binds the
+  SHA-256 of `native-archive-rows.txt` in its `inputs`, and the receipt
+  verifier refuses, as `unqualified`, bound rows that are off the
+  form of an archive-rows file, whatever the envelope holds. It reads an
+  envelope's `native.archives_sha256` together with the bound rows and, for
+  the QEMU lane, with the lines of the receipt's `tool.provenance` that
+  start with `- artifact reference `, which the word `artifact-rows` printed
+  into `pins.txt` ahead of the build. It credits three states. In the
+  first the envelope holds the member, the member is the SHA-256 the receipt
+  binds for the rows, and a QEMU receipt's one such line is the comparison
+  line of that digest. In the second, of the QEMU lane alone, the envelope
+  holds no member, the receipt binds the rows, and the one such line is the
+  line for a reference without `archives_sha256`. In the third the envelope
+  holds no member, the receipt binds no rows file and a QEMU receipt holds
+  no such line: evidence written before the member. Every other state is
+  refused as `unqualified`, a QEMU receipt with two such lines among them.
+  An envelope without the member is named unprotected in the second and
+  third states: the credit's report carries the member `unprotected` and
+  its summary a line of the same words. The provisioned initrd holds the guest's init as
   `/init`, and the lane appends the library test executable at
   `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
   `KESTRIKE_GUEST_*` inputs and the case's exact ID
@@ -5695,8 +5757,9 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
-  `rust-lane.sh kani`, `rust-lane.sh genmc`, `rust-lane.sh miri` and
-  `rust-lane.sh sweep`, `rust-lane.sh toolchains`, which a job runs ahead
+  `rust-lane.sh kani`, `rust-lane.sh genmc`, `rust-lane.sh miri`,
+  `rust-lane.sh sweep`, `rust-lane.sh asan` and `rust-lane.sh qemu`,
+  `rust-lane.sh toolchains`, which a job runs ahead
   of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
   word or none behind it end with exit 2 and one line on
   standard error, ahead of their cleanup, of the default summary path inside
