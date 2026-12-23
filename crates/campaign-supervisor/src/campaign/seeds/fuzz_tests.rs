@@ -3056,6 +3056,77 @@ fn a_record_parses_to_the_form_it_was_written_in() {
 }
 
 #[test]
+fn a_record_names_the_state_of_each_hold_that_writes_nothing() {
+    const ORIGINAL: Option<&str> = Some("corpus.new gives the recorded original");
+    const VACANT: Option<&str> = Some("the root holds no corpus");
+    const OTHER: Option<&str> =
+        Some("the corpus directories are other directories than the recorded ones");
+    const BESIDE: Option<&str> =
+        Some("corpus.new holds a directory beside the recorded merged directory");
+    let (merged, original, theirs) = (Some(7), Some(9), Some(11));
+    let both = Swap::Full {
+        merged: 7,
+        original: 9,
+    };
+    let kept = |backup| Swap::Kept { kept: 7, backup };
+    let (filled, emptied) = (Backup::Filled(9), Backup::Emptied(9));
+    let rows = [
+        (both, merged, original, None, None),
+        (both, merged, None, None, None),
+        (both, original, None, None, None),
+        (both, None, original, None, None),
+        (both, merged, original, theirs, None),
+        (both, original, None, merged, None),
+        (both, merged, None, original, ORIGINAL),
+        (both, None, None, original, ORIGINAL),
+        (both, theirs, None, original, ORIGINAL),
+        (both, None, None, None, VACANT),
+        (both, None, None, merged, VACANT),
+        (both, theirs, None, None, OTHER),
+        (both, original, merged, None, OTHER),
+        (both, None, merged, None, OTHER),
+        (Swap::Merged(7), merged, None, None, None),
+        (Swap::Merged(7), merged, None, theirs, BESIDE),
+        (Swap::Merged(7), merged, original, None, OTHER),
+        (Swap::Merged(7), merged, original, theirs, OTHER),
+        (Swap::Merged(7), None, None, merged, VACANT),
+        (Swap::Merged(7), theirs, None, None, OTHER),
+        (Swap::Merged(7), None, merged, None, OTHER),
+        (Swap::Earlier(7), merged, None, None, None),
+        (Swap::Earlier(7), merged, original, None, None),
+        (Swap::Earlier(7), merged, None, theirs, BESIDE),
+        (Swap::Earlier(7), merged, original, theirs, BESIDE),
+        (Swap::Earlier(7), None, original, None, OTHER),
+        (Swap::Earlier(7), theirs, None, None, OTHER),
+        (Swap::Original(9), original, None, None, None),
+        (Swap::Original(9), None, original, None, None),
+        (Swap::Original(9), original, None, theirs, None),
+        (Swap::Original(9), None, original, theirs, None),
+        (Swap::Original(9), original, theirs, None, OTHER),
+        (Swap::Original(9), theirs, None, None, OTHER),
+        (Swap::Original(9), None, None, original, VACANT),
+        (kept(None), merged, None, None, None),
+        (kept(None), merged, None, theirs, None),
+        (kept(None), merged, original, None, OTHER),
+        (kept(None), None, None, None, VACANT),
+        (kept(Some(filled)), merged, original, None, None),
+        (kept(Some(filled)), merged, original, theirs, None),
+        (kept(Some(filled)), merged, None, None, None),
+        (kept(Some(filled)), merged, theirs, None, OTHER),
+        (kept(Some(emptied)), merged, original, theirs, None),
+        (kept(Some(emptied)), theirs, original, None, OTHER),
+    ];
+    for (record, here, there, spare, state) in rows {
+        assert_eq!(
+            record.unresolved(here, there, spare),
+            state,
+            "{record:?} with {here:?} at `corpus`, {there:?} at `corpus.old` and {spare:?} at \
+             `corpus.new`"
+        );
+    }
+}
+
+#[test]
 fn a_failed_count_of_a_merge_s_output_reads_as_no_entry_that_is_no_regular_file() {
     const ID: &str = "campaign::seeds::fuzz::tests::\
         a_failed_count_of_a_merge_s_output_reads_as_no_entry_that_is_no_regular_file";

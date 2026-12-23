@@ -526,6 +526,29 @@ impl Swap {
             _ => false,
         }
     }
+
+    fn unresolved(
+        self,
+        here: Option<u64>,
+        there: Option<u64>,
+        spare: Option<u64>,
+    ) -> Option<&'static str> {
+        match self {
+            Self::Full { original, .. } if spare == Some(original) => {
+                Some("corpus.new gives the recorded original")
+            }
+            _ if !self.names(here, there) => Some(match (here, there) {
+                (None, None) => "the root holds no corpus",
+                _ => "the corpus directories are other directories than the recorded ones",
+            }),
+            // The names check confirms that `corpus` names the recorded merged
+            // directory.
+            Self::Merged(_) | Self::Earlier(_) if spare.is_some() => {
+                Some("corpus.new holds a directory beside the recorded merged directory")
+            }
+            _ => None,
+        }
+    }
 }
 
 fn entry(text: &str) -> crate::store::Name {
@@ -675,10 +698,6 @@ fn unbacked(
 fn recovered(root: &Path) -> io::Result<()> {
     let held = crate::store::HeldDir::open(root)?;
     let (corpus, old, new) = (entry("corpus"), entry("corpus.old"), entry("corpus.new"));
-    let unresolved = |state: &str| {
-        let reason = format!("{PENDING} stands and {state}: every corpus directory is kept");
-        io::Error::new(io::ErrorKind::InvalidData, reason)
-    };
     let recorded = pending(&held)?;
     let (current, backup) = (held.directory(&corpus)?, held.directory(&old)?);
     let stale = held.directory(&new)?;
@@ -701,25 +720,9 @@ fn recovered(root: &Path) -> io::Result<()> {
         let reason = "two corpus names give one directory: every name is kept";
         return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
     }
-    if let Some(Swap::Full { original, .. }) = recorded
-        && spare == Some(original)
-    {
-        return Err(unresolved("corpus.new gives the recorded original"));
-    }
-    if recorded.is_some_and(|swap| !swap.names(here, there)) {
-        return Err(unresolved(match (here, there) {
-            (None, None) => "the root holds no corpus",
-            _ => "the corpus directories are other directories than the recorded ones",
-        }));
-    }
-    // The names check confirms that `corpus` names the recorded merged
-    // directory.
-    if let Some(Swap::Merged(_) | Swap::Earlier(_)) = recorded
-        && spare.is_some()
-    {
-        return Err(unresolved(
-            "corpus.new holds a directory beside the recorded merged directory",
-        ));
+    if let Some(state) = recorded.and_then(|swap| swap.unresolved(here, there, spare)) {
+        let reason = format!("{PENDING} stands and {state}: every corpus directory is kept");
+        return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
     }
     let Some(kept) = current.as_ref().or(backup.as_ref()) else {
         if let Some(spare) = spare {
