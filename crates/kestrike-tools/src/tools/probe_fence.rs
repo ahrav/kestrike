@@ -5,7 +5,10 @@
 //! ```
 //!
 //! The tool reads the fence's row from the ledger and removes the fence's receipt,
-//! `chaos/receipts/fences/<fence-id>.json` under the checkout's top. It then starts the row's
+//! `chaos/receipts/fences/<fence-id>.json` under the checkout's top. Ahead of the removal, and
+//! again ahead of the write, it holds the receipt's directory to its place: under
+//! `chaos/receipts/` of the top, with no link on the way down to it. The removal and the write
+//! take the receipt by its name. Behind the removal the tool starts the row's
 //! `probe.identity` and its `probe.command`, in that order: each string is split into words as a
 //! POSIX shell splits a line and started with no shell, in the checkout's top, with the tool's own
 //! environment and standard input. A command's output is its standard output with its standard
@@ -18,7 +21,8 @@
 //! the fence with no receipt, a failed write apart, so a receipt the tool wrote records its row's
 //! two strings as the tool started them and a refusal. An ending ahead of the removal starts no
 //! command and leaves an earlier receipt as it stands: words, an id, a ledger or a row the tool
-//! cannot read, a fence the ledger does not hold, and a receipt the tool cannot remove. The tool
+//! cannot read, a fence the ledger does not hold, a receipts' directory that is absent or that
+//! stands outside its place or behind a link, and a receipt the tool cannot remove. The tool
 //! compares no receipt with a row: whether a stored receipt is stale is the validator's judgment.
 //!
 //! A receipt holds the fence's id, the two strings, the identity's output with the white space at
@@ -28,7 +32,8 @@
 //!
 //! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1 for a
 //! probe that was not refused, and 2 for words it cannot read, an id of another form than the
-//! ledger's ids, a ledger or a row it cannot read, a receipt it cannot remove or write, a command
+//! ledger's ids, a ledger or a row it cannot read, a receipts' directory out of its place, a
+//! receipt it cannot remove or write, a command
 //! that does not start or runs past 120 seconds, and an identity command that fails or prints
 //! nothing, which ends the tool ahead of the probe. Each of those exits writes one line on
 //! standard error. A write that fails can leave its new file, `.<fence-id>.json.new`, in the
@@ -55,8 +60,8 @@ mod recorder {
     use crate::chaos_contract::{as_dict, get, rows_by_id, text};
     use crate::chaos_harness::reach::DEADLINE;
     use crate::chaos_harness::{read_json, replace_file};
-    use crate::chaos_judges::core::LEDGER_BYTES;
     use crate::chaos_judges::core::receipt::stamp_now;
+    use crate::chaos_judges::core::{LEDGER_BYTES, receipt_directory};
     use crate::json::{self, Integer, Object, Text, Value};
     use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld};
     use crate::python::returncode;
@@ -137,6 +142,18 @@ mod recorder {
         let receipt = top
             .join("chaos/receipts/fences")
             .join(format!("{fence}.json"));
+        // The removal and the write take the receipt by its name, so each stands behind this
+        // judgment of the way to it: the receipt's directory lies under `chaos/receipts/` of the
+        // top, and no name from there down to it is a link.
+        let placed = || match receipt_directory(top, &Text::from_os(receipt.as_os_str())) {
+            Ok(_) => Ok(()),
+            Err(refused) => {
+                let shown = receipt.display();
+                let words = refused.words;
+                Err(unrecorded(format!("cannot place {shown}: {words}")))
+            }
+        };
+        placed()?;
         match fs::remove_file(&receipt) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 let shown = receipt.display();
@@ -177,6 +194,7 @@ mod recorder {
         members.insert("ran", Value::String(Text::from(stamp_now())));
         members.insert("refused", Value::Bool(true));
         let written = json::indented_by_nonfinite(&Value::Object(members), 2) + "\n";
+        placed()?;
         replace_file(&receipt, &written).map_err(|fault| {
             let shown = receipt.display();
             unrecorded(format!("cannot write {shown}: {}", fault.words()))

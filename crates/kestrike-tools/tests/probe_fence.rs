@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -21,8 +22,9 @@ const RUN: Duration = Duration::from_secs(60);
 
 const FENCE: &str = "one-fence";
 const EXPECT: &str = "is not authorized";
-/// The stand-in identity. Each stand-in's string holds two blanks between its words, so a
-/// receipt that records the words joined again records another string than the row's.
+/// The stand-in identity: it makes the file [`ASKED`] and prints its text. Each stand-in's string
+/// holds two blanks between its words, so a receipt that records the words joined again records
+/// another string than the row's.
 const IDENTITY: &str = "/bin/sh  identity.sh";
 /// The stand-in probe that is refused: it makes the file [`STARTED`], its refusal stands on its
 /// standard error and its other line on its standard output, and it exits 3.
@@ -35,6 +37,8 @@ const FAILED: &str = "/bin/sh  failed.sh";
 const SILENT: &str = "/bin/sh  silent.sh";
 /// A program that no tree holds.
 const ABSENT: &str = "./absent-program";
+/// The file [`IDENTITY`] makes in the top level as it starts.
+const ASKED: &str = "identity.started";
 /// The file [`REFUSED`] makes in the top level as it starts.
 const STARTED: &str = "refused.started";
 /// The fence's receipt, from the top level.
@@ -77,7 +81,10 @@ fn tree(identity: &str, command: &str, expect: &str) -> Scratch {
     fs::create_dir_all(top.join("chaos/receipts/fences")).expect("the receipts' directory is made");
     let files = [
         ("chaos/ledger.json", ledger(identity, command, expect)),
-        ("identity.sh", "echo 'unix user stand-in'\n".to_owned()),
+        (
+            "identity.sh",
+            format!(": > {ASKED}\necho 'unix user stand-in'\n"),
+        ),
         (
             "refused.sh",
             format!(
@@ -162,10 +169,10 @@ fn judged(top: &Path) -> Vec<String> {
 
 const NONE: [&str; 0] = [];
 
-/// `ended` holds a run that left no receipt to its exit status and to one line of cause on
-/// standard error, behind the tool's name, with nothing on standard output.
+/// `stopped` holds a run to its exit status and to one line of cause on standard error, behind
+/// the tool's name, with nothing on standard output.
 #[track_caller]
-fn ended(ran: &Output, top: &Path, code: i32, row: &str) {
+fn stopped(ran: &Output, code: i32, row: &str) {
     let cause = text(&ran.stderr);
     assert_eq!(
         (ran.status.code(), text(&ran.stdout).as_str()),
@@ -176,6 +183,12 @@ fn ended(ran: &Output, top: &Path, code: i32, row: &str) {
         cause.starts_with("probe-fence: ") && cause.ends_with('\n') && cause.lines().count() == 1,
         "{row}: {cause}"
     );
+}
+
+/// `ended` holds a run to [`stopped`] and to no entry in the fences' receipt directory.
+#[track_caller]
+fn ended(ran: &Output, top: &Path, code: i32, row: &str) {
+    stopped(ran, code, row);
     assert_eq!(receipts(top), NONE, "{row}");
 }
 
@@ -331,4 +344,36 @@ fn a_refusal_is_read_from_the_output_a_receipt_keeps() {
     written(fits + 1);
     let row = "a refusal that ends behind the kept output";
     ended(&probed(&tree.0, FENCE), &tree.0, 1, row);
+}
+
+/// The tool takes the receipt's directory at its place alone: under `chaos/receipts/` of its top,
+/// with no link on the way down to it. Where the fences' directory is a link to a directory
+/// outside the tree that holds a receipt of an earlier attempt, and where the tree holds no
+/// fences' directory, the tool ends with status 2 and one line ahead of its removal and of both
+/// commands: the file behind the link stands as it was, and neither stand-in made its file. A
+/// tool that removes by name takes the file behind the link away ahead of the identity and
+/// writes its receipt there, and in a tree with no such directory it starts both commands.
+#[test]
+fn a_fences_directory_that_is_a_link_or_absent_ends_the_tool_ahead_of_both_commands() {
+    let outside = Scratch::within(scratch_root(), "probe-fence-outside");
+    let behind = outside.0.join("one-fence.json");
+    fs::write(&behind, "{}\n").expect("the receipt behind the link is written");
+    let rows = [
+        ("a link at the fences' directory", true),
+        ("no fences' directory", false),
+    ];
+    for (row, linked) in rows {
+        let tree = tree(IDENTITY, REFUSED, EXPECT);
+        let fences = tree.0.join("chaos/receipts/fences");
+        fs::remove_dir(&fences).expect("the empty directory is removed");
+        if linked {
+            symlink(&outside.0, &fences).expect("the link is made");
+        }
+        stopped(&probed(&tree.0, FENCE), 2, row);
+        let kept = fs::read_to_string(&behind).ok();
+        assert_eq!(kept.as_deref(), Some("{}\n"), "{row}");
+        for made in [ASKED, STARTED] {
+            assert!(!tree.0.join(made).exists(), "{row}: {made}");
+        }
+    }
 }

@@ -137,7 +137,8 @@ command failed. Either writes one line of cause on standard error. Exit 1 leaves
 fence with no receipt, and so does an exit 2 behind the tool's removal of the earlier
 receipt. An exit 2 ahead of the removal starts no command and leaves an earlier receipt
 as it stands: the tool could not read its words, the ledger or the row, the ledger holds
-no such fence, or the receipt could not be removed. Behind an exit 2 whose line reads
+no such fence, the directory `chaos/receipts/fences/` is absent or is reached through a
+link, or the receipt could not be removed. Behind an exit 2 whose line reads
 `cannot write`, list `chaos/receipts/fences/`: a failed write can leave its new file,
 `.<fence-id>.json.new`, there or, where it failed behind the rename, the receipt.
 A receipt records
