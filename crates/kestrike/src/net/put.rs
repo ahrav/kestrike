@@ -573,7 +573,7 @@ pub(super) struct PutCore<'m> {
     lending: bool,
     /// Whether a PUT of a peer below its share found no write command it may take this turn; the next turn then lends nothing.
     short: bool,
-    /// An under-share peer's PUT sets both `awaits_command` and `short` when it ends a visit waiting for a write command or room in the turn ([`Wait::Command`]).
+    /// An under-share peer's PUT sets both `awaits_command` and `short` when it records a wait for a write command or room in the turn ([`Wait::Command`]).
     awaits_command: bool,
     lanes: Box<[Lane<'m>]>,
     free: Vec<u16>,
@@ -967,7 +967,7 @@ impl<'m> PutCore<'m> {
         self.copy = WorkBudget::with_io(0, usize::MAX, self.config.copy_bytes);
     }
 
-    /// Returns `true` after a turn in which an under-share peer's PUT ended a visit waiting for a write command or room in the turn ([`Wait::Command`]).
+    /// Returns `true` after a turn in which an under-share peer's PUT recorded a wait for a write command or room in the turn ([`Wait::Command`]).
     pub(super) fn waits_for_command(&self) -> bool {
         self.awaits_command
     }

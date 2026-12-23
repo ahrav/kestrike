@@ -15,6 +15,8 @@ const UNIT: u32 = IO_UNIT as u32;
 
 const SEGMENT_UNITS: u32 = BUFFER / UNIT;
 
+const _: () = assert!(BUFFER == 4 * UNIT);
+
 const UPLOAD: u8 = 7;
 
 const PEER: usize = 1;
@@ -126,8 +128,16 @@ fn buffer_wait(join: u32, refused_receive: bool) {
             "{context}, premise: the upload placed one of its three fragments, found no buffer for the next and took no command"
         );
         local.offer_taken(&mut scene, &context);
-        if scene.owner.volume_report().writes_submitted == device {
+        let joined = scene.owner.volume_report().writes_submitted == device;
+        assert_eq!(
+            joined,
+            join == 4 * UNIT,
+            "{context}: the four-unit segment waits in a run at a join of four units and is its own command at the offer at a smaller join"
+        );
+        let mut polls = 0;
+        if joined {
             scene.turns(1);
+            polls += 1;
         }
         assert_eq!(
             (
@@ -138,7 +148,6 @@ fn buffer_wait(join: u32, refused_receive: bool) {
             "{context}: the fill's segment is at the device within one poll of its offer, ahead of any command of the upload"
         );
         let mut refused = 0;
-        let mut polls = 0;
         while !(scene.visible(UPLOAD) && scene.owner.fill_progress(&local.fill).is_ready()) {
             assert!(
                 polls < 2 * PUBLISH_POLLS,
@@ -228,6 +237,10 @@ fn refused_submits(judged_as_a_buffer_wait: bool) {
                 ),
                 (1, 0),
                 "the upload's segment is at the device in the turn behind the refusals, ahead of the local fill's"
+            );
+            local.offer_taken(
+                &mut scene,
+                "behind the turn in which the upload took its command",
             );
             local.fill.abort();
         },
