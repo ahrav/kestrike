@@ -1563,10 +1563,13 @@ What the read does not see:
     lines other than four or six; another exit status than 0; or a word that has not returned three minutes behind
     its start. Make no release, start no bind in that directory, and escalate to `{escalation_owner}` with the
     bind's refusal and the read's whole output, which holds both reads, of the record and of each device's driver;
-    behind a word that has not returned, leave its shell as it is and escalate from another. This runbook makes no
-    release behind `AlreadyBound`: a release takes the directory alone, reads the record that stands there under its
-    own lock and attempts to restore the devices that record names, and no read a person makes ahead of it holds at
-    that moment.
+    behind a word that has not returned, leave its shell as it is and escalate from another. Behind this refusal the
+    tool prints a `remedy:` line that names a release, `kestrike-bind --release` with this directory and with
+    `--other-state-dir` for each other owner's state directory, for a record that names this bind's devices and no
+    other with their dataplane stopped. This step does not run that release, and its fix holds over the remedy line:
+    a release takes the directory alone, reads the record that stands there under its own lock and attempts to
+    restore the devices that record names, and no read a person makes ahead of it holds at that moment. Whether that
+    release is made is the escalation's to rule.
   - A line
     `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3`
     on standard error, one for each entry: the owner lock's sweep found an entry at a staging name of one of the
@@ -1740,8 +1743,9 @@ What the read does not see:
     other than `choose one action` names its slip ahead of its semicolon and prints neither, and so do
     `must run as root` and `must run in the host's PID namespace`. Where a fix below differs from the remedy line,
     the fix below holds: no step of this runbook loads or unloads a module, sets the parameter, writes the manifest,
-    a module file or a state directory, or boots a kernel. The tool wrote no driver attribute ahead of any of them,
-    but in a bind that takes the ENI too, where `Posture`, `Wc(Loaded("<name>"))`, `Eni(NotFound)` and
+    a module file or a state directory, or boots a kernel, and none makes a release that a remedy line names, as the
+    remedies of `AlreadyBound` and of `identity: not-found` do. The tool wrote no driver attribute ahead of any of
+    them, but in a bind that takes the ENI too, where `Posture`, `Wc(Loaded("<name>"))`, `Eni(NotFound)` and
     `Eni(Primary)` can come from the ENI's second check behind the controller's move to `vfio-pci` and its return to
     `nvme`: there run step 1 again ahead of step 2, since the controller's name can change. Make the fix, then run
     step 2 and this step again, with step 1's first block ahead of them where the fix changed `--volume`, and its
