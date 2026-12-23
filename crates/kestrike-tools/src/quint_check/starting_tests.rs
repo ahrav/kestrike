@@ -152,13 +152,6 @@ fn sentence(refused: Result<Object, Refused>) -> String {
     }
 }
 
-/// The judge credits a completed safety search at the depth of `BOUND` steps and a witness trace of two
-/// states to `BOUND + 1`, and refuses a completed search of another depth and a trace of more states, each
-/// with the counts and the end lines of a run it would credit. The depth is the one the line directly behind
-/// the last state-count summary states whole: the bound's depth behind an earlier summary, in a later line
-/// that quotes the sentence, and ahead of a fraction is no depth of the search. A trace's states are its
-/// headers of the form `State <label>: `: a trace one state past the bound whose last header holds a tab
-/// behind its colon, or ends at the colon, is refused by that header and not counted as one state shorter.
 #[test]
 fn the_judge_refuses_a_safety_search_off_the_bound_s_depth_and_a_witness_trace_off_the_bound() {
     let cases = listed();
@@ -183,10 +176,6 @@ fn the_judge_refuses_a_safety_search_off_the_bound_s_depth_and_a_witness_trace_o
             ),
             "5",
         ),
-        (
-            format!("{SUMMARY}{}{END}", depth_line(&format!("{bound}.5"))),
-            "None",
-        ),
     ] {
         assert_eq!(
             sentence(judged(safety, &log, 0)),
@@ -194,6 +183,15 @@ fn the_judge_refuses_a_safety_search_off_the_bound_s_depth_and_a_witness_trace_o
             "{log}"
         );
     }
+    let fraction = depth_line(&format!("{bound}.5"));
+    assert_eq!(
+        sentence(judged(safety, &format!("{SUMMARY}{fraction}{END}"), 0)),
+        format!(
+            "starting-safety: the log's depth line is '{}', not one of the form 'The depth of the \
+             complete state graph search is <depth>'",
+            fraction.trim_end()
+        )
+    );
     for witness in WITNESSES {
         let reach = case_named(&cases, &format!("starting-reach-{witness}"));
         for states in [2, deep + 1] {

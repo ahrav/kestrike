@@ -1886,7 +1886,7 @@ fn watermark_round_trips_through_its_file_log() {
     };
     owner.replace(&read, fenced).unwrap();
     let mark = owner.watermark().clone();
-    let bytes = mark.encode();
+    let bytes = mark.encode().unwrap();
     assert_eq!(
         bytes.len(),
         64 * (1 + 64),
@@ -2005,7 +2005,7 @@ fn file_log_refuses_a_path_that_an_open_by_path_cannot_take() {
     let refused = FileLog::new(past.clone())
         .map(drop)
         .map_err(|error| error.kind());
-    let written = crate::bind::Mappings::write_kept(&past, &mark.encode())
+    let written = crate::bind::Mappings::write_kept(&past, &mark.encode().unwrap())
         .map(drop)
         .map_err(|error| error.kind());
     let opened = std::fs::File::open(&past)
@@ -2090,8 +2090,8 @@ fn file_log_raises_each_mark_in_place() {
         .unwrap();
     assert_eq!(FileLog::new(fresh).unwrap().load().unwrap(), mark);
 
-    let mut bytes = Watermark::encode(&mark);
-    let free = Watermark::default().encode();
+    let mut bytes = Watermark::encode(&mark).unwrap();
+    let free = Watermark::default().encode().unwrap();
     bytes[64 * 2..64 * 3].copy_from_slice(&free[64 * 2..64 * 3]);
     assert_eq!(Watermark::decode(&bytes), Err(CodecError::Flag));
     std::fs::remove_dir_all(&directory).unwrap();

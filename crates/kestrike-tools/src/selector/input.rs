@@ -152,12 +152,26 @@ fn read_through(
     reading: impl FnMut(&File, &mut [u8]) -> io::Result<usize>,
     closing: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Text, Error> {
-    let file = OpenOptions::new()
+    read_open(opened(path)?, path, bound, strip, reading, closing)
+}
+
+fn opened(path: &Path) -> Result<File, Error> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(path)
-        .map_err(|error| unreadable(path, error))?;
-    read_open(file, path, bound, strip, reading, closing)
+        .map_err(|error| unreadable(path, error))
+}
+
+/// `read_verbatim` opens, bounds and decodes `path` as [`read`] does and returns the decoded
+/// text with each `\r` and each terminal control sequence in place.
+///
+/// # Errors
+///
+/// `read_verbatim` shares the errors of [`read`].
+pub(super) fn read_verbatim(path: &Path) -> Result<String, Error> {
+    let reading = |mut file: &File, buffer: &mut [u8]| file.read(buffer);
+    decoded(opened(path)?, path, READ_BYTES, reading, close)
 }
 
 /// `read_open` hands the open `file` and each buffer of [`in_blocks`] to `reading`, and closes the file
@@ -168,19 +182,27 @@ fn read_open(
     path: &Path,
     bound: u64,
     strip: bool,
-    mut reading: impl FnMut(&File, &mut [u8]) -> io::Result<usize>,
+    reading: impl FnMut(&File, &mut [u8]) -> io::Result<usize>,
     closing: impl FnOnce(File) -> io::Result<()>,
 ) -> Result<Text, Error> {
+    let lines = text::newlines(decoded(file, path, bound, reading, closing)?);
+    Ok(Text::from(if strip { without_ansi(lines) } else { lines }))
+}
+
+fn decoded(
+    file: File,
+    path: &Path,
+    bound: u64,
+    mut reading: impl FnMut(&File, &mut [u8]) -> io::Result<usize>,
+    closing: impl FnOnce(File) -> io::Result<()>,
+) -> Result<String, Error> {
     let outcome = status_of(&file)
         .map_err(|error| unreadable(path, error))
         .and_then(|status| bytes_of(path, &status, bound, |buffer| reading(&file, buffer)));
     if let Err(error) = closing(file) {
         return Err(unreadable(path, error));
     }
-    let decoded =
-        String::from_utf8(outcome?).map_err(|error| unreadable(path, error.utf8_error()))?;
-    let lines = text::newlines(decoded);
-    Ok(Text::from(if strip { without_ansi(lines) } else { lines }))
+    String::from_utf8(outcome?).map_err(|error| unreadable(path, error.utf8_error()))
 }
 
 /// `normalized` gives a decoded text as [`read`] and [`read_bytes`] give it.
@@ -418,7 +440,7 @@ fn unfit(path: &Path, bytes: usize) -> Error {
     ))
 }
 
-fn refused(path: &Path, words: impl Piece) -> Error {
+pub(super) fn refused(path: &Path, words: impl Piece) -> Error {
     Error::Refused(Refusal::new(
         TOOL_FAILURE,
         text!("unreadable input ", path, ": ", words),

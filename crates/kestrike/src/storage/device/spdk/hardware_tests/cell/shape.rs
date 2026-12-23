@@ -54,8 +54,15 @@ pub(crate) struct Values {
     pub(crate) buffer_bytes: u32,
     /// The command table's depth at each attach.
     pub(crate) table_depth: u16,
-    /// The plan's metadata commands, and the maintenance pool's count.
+    /// The maintenance pool holds at least `metadata_commands` buffers.
     pub(crate) metadata_commands: u32,
+    /// A zero `write_join` preserves the six-member JSON form.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) write_join: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl Values {
@@ -67,6 +74,7 @@ impl Values {
             buffer_bytes: BUFFER_BYTES,
             table_depth: TABLE_DEPTH,
             metadata_commands: METADATA_COMMANDS,
+            write_join: 0,
         }
     }
 
@@ -77,12 +85,33 @@ impl Values {
         held.max(4).checked_add(4)
     }
 
-    /// `pools` returns `None` if the `ReadResponse` or `ReceiveWrite` buffer count exceeds `u32::MAX`.
+    /// The plan uses `table_depth` to bound warm-read demand on the maintenance pool, at most [`READ_DEPTH`] reads.
+    ///
+    /// [`READ_DEPTH`]: crate::storage::checkpoint::READ_DEPTH
+    pub(crate) fn warm_reads(&self) -> u32 {
+        (crate::storage::checkpoint::READ_DEPTH as u32).min(u32::from(self.table_depth))
+    }
+
+    /// The measurement cell reserves enough maintenance buffers for either metadata commands or warm reads.
+    pub(crate) fn maintenance(&self) -> u32 {
+        self.metadata_commands.max(self.warm_reads())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pools(&self) -> Option<Result<ValidatedBufferConfig, String>> {
+        self.pools_holding(self.metadata_commands)
+    }
+
+    pub(crate) fn cell_pools(&self) -> Option<Result<ValidatedBufferConfig, String>> {
+        self.pools_holding(self.maintenance())
+    }
+
+    /// `pools_holding` returns `None` if the `ReadResponse` or `ReceiveWrite` buffer count exceeds `u32::MAX`.
     ///
     /// # Errors
     ///
-    /// `pools` returns `Some(Err(_))` if `NodeMask::from_nodes(&[0])` returns `None` or `BufferConfig::validate` rejects the configuration.
-    pub(crate) fn pools(&self) -> Option<Result<ValidatedBufferConfig, String>> {
+    /// `pools_holding` returns `Some(Err(_))` if `NodeMask::from_nodes(&[0])` returns `None` or `BufferConfig::validate` rejects the configuration.
+    fn pools_holding(&self, maintenance: u32) -> Option<Result<ValidatedBufferConfig, String>> {
         use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
         let slots = self.read_buffers()?;
         let receive = slots.checked_mul(2)?;
@@ -94,11 +123,7 @@ impl Values {
         let pools = [
             pool(PoolKind::ReadResponse, slots, self.buffer_bytes),
             pool(PoolKind::ReceiveWrite, receive, self.buffer_bytes),
-            pool(
-                PoolKind::Maintenance,
-                self.metadata_commands,
-                self.buffer_bytes,
-            ),
+            pool(PoolKind::Maintenance, maintenance, self.buffer_bytes),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
         ];
         let Some(nodes) = crate::storage::placement::NodeMask::from_nodes(&[0]) else {
@@ -138,7 +163,8 @@ where
 }
 
 impl Record {
-    /// `parse` reads one JSON object with exactly the six members, each a digits-only whole number of its type.
+    /// `parse` reads one JSON object with exactly the six members and an optional seventh, `write_join`, each a
+    /// digits-only whole number of its type. An absent `write_join` reads 0.
     ///
     /// # Errors
     ///
@@ -147,21 +173,27 @@ impl Record {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let read = || {
             let root = json::parse(bytes)?;
-            let [
-                read_ops,
-                read_commands,
-                read_ahead,
-                buffer_bytes,
-                table_depth,
-                metadata_commands,
-            ] = Field::root(&root).members([
-                "read_ops",
-                "read_commands",
-                "read_ahead",
-                "buffer_bytes",
-                "table_depth",
-                "metadata_commands",
-            ])?;
+            let (
+                [
+                    read_ops,
+                    read_commands,
+                    read_ahead,
+                    buffer_bytes,
+                    table_depth,
+                    metadata_commands,
+                ],
+                [write_join],
+            ) = Field::root(&root).members_with(
+                [
+                    "read_ops",
+                    "read_commands",
+                    "read_ahead",
+                    "buffer_bytes",
+                    "table_depth",
+                    "metadata_commands",
+                ],
+                ["write_join"],
+            )?;
             Ok(Values {
                 read_ops: whole(&read_ops, u32::MAX)?,
                 read_commands: whole(&read_commands, u32::MAX)?,
@@ -169,6 +201,7 @@ impl Record {
                 buffer_bytes: whole(&buffer_bytes, u32::MAX)?,
                 table_depth: whole(&table_depth, u16::MAX)?,
                 metadata_commands: whole(&metadata_commands, u32::MAX)?,
+                write_join: write_join.map_or(Ok(0), |join| whole(&join, u32::MAX))?,
             })
         };
         let values = read().map_err(|error: String| format!("{VARIABLE}: {error}"))?;
@@ -422,22 +455,41 @@ pub(crate) fn budgeted(pools: &ValidatedBufferConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Input checks must calculate the dry attach charge and hugepage count for the arena the run builds: `Cell` for `device::cell_arena`, `Stand` for `device::arena`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arena {
+    Cell,
+    #[cfg(test)]
+    Stand,
+}
+
+impl Arena {
+    pub(crate) fn pools(self, shape: &Shape) -> Result<ValidatedBufferConfig, String> {
+        match self {
+            Self::Cell => shape.cell_pools(),
+            #[cfg(test)]
+            Self::Stand => shape.pools(),
+        }
+    }
+}
+
 /// `charged` returns the bytes `Volume::attach_charge` computes for a storage of the shape's plan, a heap arena
-/// of its pools and a [`Dry`] driver. With a warm guard the storage holds the warm plan's recovery limits and
-/// the authority carries a warm source over a one-unit checkpoint. When `shape.guard()?` yields `None`, the
-/// storage holds the cold plan.
+/// of the pools `arena` selects and a [`Dry`] driver. With a warm guard, the storage holds the warm plan's
+/// recovery limits and the authority carries a warm source over a one-unit checkpoint. When `shape.guard()?`
+/// yields `None`, the storage holds the cold plan.
 ///
 /// # Errors
 ///
 /// `charged` returns validation errors from the plan, pools or arena, errors from [`budgeted`], or the
 /// attach error variant. `held` prefixes these errors with `REFUSED` and `: `.
-pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
+pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
     let values = shape.values();
     let layout = shape.admitted()?;
-    budgeted(&shape.pools()?)?;
+    let pools = arena.pools(shape)?;
+    budgeted(&pools)?;
     let warm = shape.guard()?.is_some();
     let storage = shape.storage(warm)?;
-    let arena = shape.try_arena(TestPlatform::heap(PAGE))?;
+    let arena = unbudgeted_arena(&pools, TestPlatform::heap(PAGE))?;
     let limits = limits().map_err(|limits| limits.code)?;
     let disk = Dry::new(shape.bytes, &values, limits)?;
     let mut authority = ServingAuthority::fixture_limits_under(limits, session_at(1, 0));
@@ -462,12 +514,12 @@ pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
 /// # Errors
 ///
 /// Every error starts with `REFUSED`.
-pub(crate) fn dry_checked(shape: &Shape) -> Result<(), String> {
-    held(shape, ENGINE_BUDGET)
+pub(crate) fn dry_checked(shape: &Shape, arena: Arena) -> Result<(), String> {
+    held(shape, ENGINE_BUDGET, arena)
 }
 
 /// `held` applies the checks of [`dry_checked`] with an attach budget of `budget` bytes.
-pub(crate) fn held(shape: &Shape, budget: usize) -> Result<(), String> {
+pub(crate) fn held(shape: &Shape, budget: usize, arena: Arena) -> Result<(), String> {
     let read_ops = shape.values().read_ops;
     let refused = |why: String| format!("{REFUSED}: {why}");
     if read_ops < shape.concurrency {
@@ -476,6 +528,6 @@ pub(crate) fn held(shape: &Shape, budget: usize) -> Result<(), String> {
             "read_ops {read_ops} is below rates.concurrency {floor}"
         )));
     }
-    let charge = EngineBudget::new(budget).charge(charged(shape).map_err(refused)?);
+    let charge = EngineBudget::new(budget).charge(charged(shape, arena).map_err(refused)?);
     charge.map_err(|over| refused(variant(&AttachError::Envelope(over))))
 }

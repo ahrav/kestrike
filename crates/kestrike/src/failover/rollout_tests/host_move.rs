@@ -7,7 +7,7 @@ use super::handover::canary_on_basic;
 use super::rules::{gate_with, handoff, logged, retried};
 use super::*;
 
-fn ownerless() -> World {
+pub(super) fn ownerless() -> World {
     let mut world = World::new();
     world.records.remove(&shard(4));
     let owned = |number| (world.records.values()).any(|record| record.owner == host(number));

@@ -11,6 +11,10 @@
 //! `zone_loop::tests::tick`. `instances-unread` compares the zone part's instance flag with its control pair there,
 //! over a tick whose instance listing alone fails, and judges the parts the loop built with
 //! [`super::fired_on_parts`].
+//! `retirement-parked-fresh` and `fresh-refused` assert their recovery parts in `host::recover_tests`, over the
+//! fresh first acquisition's own sequence, and `owner-stalled` its served counts in `net::owner_entry_tests`;
+//! `host::duties::status_tests` judges that row on the entry a serving tenure's duties published, with the phase
+//! its status carries.
 //! `status-absent` asserts, in the reconciler service's `runs` tests, one sealed status a tick, the default tick
 //! period inside the row's window, and that a run whose second tick fails to publish keeps the first tick's sealed
 //! status, which a reader that accepted that status refuses as a duplicate. Those tests re-execute their test binary
@@ -827,6 +831,8 @@ mod survey {
             verdict,
             answered: true,
             report: report.map(std::sync::Arc::new),
+            advanced_us: None,
+            preceded_us: None,
             down: verdict == HostEvidence::Lost,
         }
     }
@@ -1255,6 +1261,9 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         let mut memory = Memory::default();
         let mut status = survey::zone(Some(0));
         status.complete.store = store;
+        if !store {
+            status.unnamed = None;
+        }
         Tick {
             status,
             hosts: vec![(survey::view(11, HostEvidence::Live, None), false)],
@@ -1294,6 +1303,7 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         0,
         "an unavailable budget leaves the row silent"
     );
+    let budgets = fault.budgets;
     let again = [fault.clone(), unread, fault.clone(), clean, fault];
     assert_eq!(
         fired(&again),
@@ -1301,10 +1311,28 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         "an unavailable tick and a tick below the edge each end a run"
     );
     let store_down = crate::failover::zone_loop::observe::Source::Store(StoreError::Unavailable);
-    let mut failed = survey::row(ShardState::Unobserved(store_down), None, false);
+    let blocked = crate::failover::zone_loop::status::Blocker::StoreUnavailable;
+    let mut failed = survey::row(ShardState::Unobserved(store_down), Some(blocked), false);
     failed.shard = crate::net::ownership::Shard::new(2).unwrap();
-    let partial = built(false, vec![shard_at(1, edge), (failed, None)]);
+    let (row, read) = shard_at(1, edge);
+    let read = read.map(|mut records| {
+        records.judgement.complete = false;
+        records
+    });
+    let partial = built(false, vec![(row, read), (failed, None)]);
     assert!(!partial.flags.store, "the tick's store flag reads false");
+    assert_eq!(
+        (
+            partial.blockers[blocked.position()],
+            partial.unnamed_volumes
+        ),
+        (1, None),
+        "the failed shard read is counted as its blocker and leaves the unnamed count unavailable"
+    );
+    assert_eq!(
+        partial.budgets, budgets,
+        "a shard read at the edge beside a shard whose read failed keeps its three budgets"
+    );
     assert_eq!(
         partial.budgets.lsn,
         controls::budget_lsn().fault,
@@ -1482,4 +1510,51 @@ fn the_status_builder_gives_the_wave_halted_row() {
     let halted = gate(State::Halted, Some(Reason::ProgressUnverified));
     let verifying = gate(State::Verifying, None);
     assert_eq!(twin(halted, verifying), controls::wave_halted());
+}
+
+/// `owner-ended-fault` and `metadata-unsupported`: the labels the report derives give each row's control pair. An
+/// incarnation that ended on a fault reads the label `fault` and one that ended for a rerun the clean twin's, and
+/// an attach that found a block of another encoding version, which this build reads as foreign, reads
+/// `unsupported` where one that opened reads the clean twin's. A request to retire reads `retire`, the value
+/// `retirement-parked-fresh` names. The label is the exit of the owner's last incarnation, and the next
+/// incarnation carries it on every status it publishes, so the entry that reads `fault` beside phase `serving` is
+/// the successor's: `owner-ended-fault` reads the label and no phase, fires once on that serving entry however
+/// many reports hold it, and stays silent on the successor of a rerun.
+#[test]
+fn an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows() {
+    use crate::failover::report::{Ended, Metadata, Phase, VolumeEntry};
+    use crate::host::{Exit, Rerun};
+    use crate::storage::{MetadataOutcome, Slot};
+    let label = |exit: &Exit| Some(Ended::from(exit));
+    let fault = label(&Exit::Fault("a refused root area".to_owned()));
+    let rerun = label(&Exit::Rerun(Rerun::Unwound));
+    assert_eq!(twin(fault, rerun), controls::owner_ended_fault());
+    let ended = |ended| VolumeEntry {
+        ended,
+        phase: Some(Phase::Serving),
+        ..controls::owner()
+    };
+    assert_eq!(
+        super::fired_on_entries("owner-ended-fault", &[ended(fault); 3]),
+        1,
+        "the serving successor of a faulted incarnation"
+    );
+    assert_eq!(
+        super::fired_on_entries("owner-ended-fault", &[ended(rerun); 3]),
+        0
+    );
+    let request = Exit::Retire(crate::failover::retire::Target::of(&shard_record(4)));
+    assert_eq!(
+        super::signal_on_entry("retirement-parked-fresh", ended(label(&request))),
+        serde_json::json!("retire")
+    );
+    let refused = MetadataOutcome::Unsupported {
+        slot: Slot::A,
+        version: 0x8003,
+    };
+    let metadata = |outcome: &MetadataOutcome| Some(Metadata::from(outcome));
+    assert_eq!(
+        twin(metadata(&refused), metadata(&MetadataOutcome::Open)),
+        controls::metadata_unsupported()
+    );
 }

@@ -1032,15 +1032,15 @@ fn restart_falling(
     let (slot, falling) = (Rc::clone(&fell), store.clone());
     let keeps = attempt == 1 && PLANTED.get() == Some(Planted::Kept);
     REFUSED.with(|observer| {
-        observer.replace(Some(Box::new(move |unbrought| {
+        observer.replace(Some(Box::new(move |unbrought, given| {
             let refusal = match &unbrought.custody {
                 Custody::Owner(owner) => owner.open_reason().to_string(),
                 Custody::Driver { .. } | Custody::Volume { .. } => "no owner".to_owned(),
             };
             let mut client = crate::storage::store_tests::client(&falling);
             let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
-            let fall =
-                move || fall_back(&HostGate::qualified(), unbrought, &mut client, &mut status);
+            let gate = HostGate::qualified();
+            let fall = move || fall_back(&gate, unbrought, &mut client, given, &mut status);
             let answer = keeping(keeps, fall);
             slot.replace(Some(Fell {
                 refusal,

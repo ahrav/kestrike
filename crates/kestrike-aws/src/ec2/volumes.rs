@@ -24,7 +24,21 @@
 //!   `Unlisted` keeps, for `VolumeSource::sighted`, the attachment entries of
 //!   each row whose volume ID and attachment set it read ahead of its
 //!   refusal, an `in-use` row with no attachment record as one empty entry.
-//!   The zone filter
+//!   The view holds every row the replies hold, whatever zone a row names,
+//!   and refuses none for its zone. The listing reads no zone from a row, and
+//!   the zone loop selects rows by the volume ID a record of its zone names.
+//!   So a row of another zone whose volume ID no record of the zone names can
+//!   add a hold, as one more listed volume that reads impaired, and never an
+//!   act, and a row that carries a recorded volume's ID counts as that
+//!   volume's evidence whatever zone it names. That claim is about a row a
+//!   reply holds. It does not cover a row a reply lacks: a reply that holds
+//!   another zone's rows where the zone's own should stand reads as a whole
+//!   listing without the zone's volumes, and the zone loop reads a volume's
+//!   attachment as absent from a whole listing that omits the volume
+//!   (`zone_loop::plan`). The listing holds no guard against such a reply.
+//!   A refusal on a row of another
+//!   zone would make the view `Unlisted` and take the whole listing from the
+//!   zone for as long as the reply holds the row. The zone filter
 //!   selects the account's volumes of every workload, so the page bound
 //!   covers all of them. The loop judges the volumes its records name. On an
 //!   observation call that can reach a loss decision it also reads the store

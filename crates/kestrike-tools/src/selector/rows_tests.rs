@@ -31,6 +31,8 @@ const SURROGATE: &str = "the library returns a fault in its own words for a line
 const UNASSIGNED: &str = "the library writes a code point that Unicode 13.0 leaves unassigned as it is, where the script escapes it";
 const DEPTH: &str = "the library reads a gap list nested to 1000 levels, where the script reads to the interpreter s recursion limit, which its call met below that";
 const NUL: &str = "custom_harnesses passes on the refusal of read for a path with a NUL byte, where the script raises";
+const TYPED: &str = "custom_harnesses reads the test table as TOML declares it, where the script s line patterns miss it";
+const UNTAKEN: &str = "custom_harnesses refuses a manifest that is no TOML or whose test table Cargo takes no target from, with the manifest s path, where the script reads its lines";
 const GRAMMAR: &str = "the library returns a fault for a pattern outside the matcher s grammar, where the script searches with it";
 const PATTERN_SURROGATE: &str = "the library returns a fault for a pattern that holds a lone surrogate, where the script searches with it";
 const STEPS: &str = "the library returns a fault for a search past the matcher s bound of steps, where the script searches without a bound";
@@ -38,7 +40,7 @@ const MEMBERS: &str = "the library returns a fault for members that are no list 
 
 /// Each tuple gives the table name, total row count, and count of rows with `stated`.
 const TABLES: [(&str, usize, usize); 6] = [
-    ("custom_harnesses", 52, 7),
+    ("custom_harnesses", 52, 24),
     ("libtest_lane", 29, 14),
     ("test_outputs", 114, 6),
     ("judge_fleet_cycles", 97, 4),
@@ -502,7 +504,7 @@ fn each_table_holds_its_rows_under_names_of_their_own_with_one_recorded_result()
 
 #[test]
 fn custom_harnesses_names_the_test_tables_that_declare_harness_false() {
-    assert_eq!(compared("custom_harnesses"), 52 - 7);
+    assert_eq!(compared("custom_harnesses"), 52 - 24);
     let committed = at(
         row("custom_harnesses", "the committed manifest of kestrike"),
         "script",
@@ -518,6 +520,87 @@ fn the_checkout_s_manifest_declares_the_worker_s_target_a_custom_harness() {
     let found = custom_harnesses(&top, &Text::from("kestrike")).expect("the manifest reads");
     assert!(found.contains(&Text::from("sim_worker")), "{found:?}");
     assert!(!found.contains(&Text::from("kestrike")), "{found:?}");
+    let custom = [
+        ("campaign-supervisor", &["custody", "sim_launch"][..]),
+        ("kestrike", &["sim_worker"][..]),
+        ("sim-host", &["host"][..]),
+    ];
+    let mut crates = 0;
+    for entry in std::fs::read_dir(top.join("crates")).expect("the crates list") {
+        let entry = entry.expect("the crates list");
+        if !entry.path().join("Cargo.toml").is_file() {
+            continue;
+        }
+        let krate = entry.file_name();
+        let krate = krate.to_str().expect("a crate name of scalar values");
+        let found = custom_harnesses(&top, &Text::from(krate)).expect("the manifest reads");
+        let declared = custom.iter().find(|(name, _)| *name == krate);
+        let declared = declared.map_or(&[][..], |(_, targets)| *targets);
+        let named: Vec<Text> = declared.iter().map(|target| Text::from(*target)).collect();
+        assert_eq!(found.into_iter().collect::<Vec<Text>>(), named, "{krate}");
+        crates += 1;
+    }
+    assert!(crates > custom.len(), "{crates} crates");
+}
+
+fn composed(manifest: &[u8]) -> (Top, Result<Vec<Text>, Error>) {
+    let top = Top::new();
+    top.write("composed", manifest);
+    let found = custom_harnesses(top.path(), &Text::from("composed"));
+    (top, found.map(|names| names.into_iter().collect()))
+}
+
+#[test]
+fn a_custom_harness_is_a_test_table_of_the_parsed_manifest_and_no_line_of_a_string() {
+    let named = |manifest: &str| composed(manifest.as_bytes()).1.expect("the manifest reads");
+    let table = "[[test]]\nname = \"a\"\nharness = false\n";
+    for quote in ["\"\"\"", "'''"] {
+        let quoted = format!("[package]\nname = \"p\"\ndescription = {quote}\n{table}{quote}\n");
+        assert_eq!(named(&quoted), Vec::<Text>::new(), "{quoted}");
+        let beside = format!("{quoted}\n[[test]]\nname = \"b\"\nharness = false # its own\n");
+        assert_eq!(named(&beside), [Text::from("b")], "{beside}");
+    }
+    assert_eq!(named(table), [Text::from("a")]);
+    let inline = "test = [{ name = \"a\", harness = false }, { name = \"b\" }]\n";
+    assert_eq!(named(inline), [Text::from("a")]);
+    let returned = table.replace('\n', "\r\n");
+    assert_eq!(named(&returned), [Text::from("a")]);
+    let refused = [
+        ("test = 5\n", "test is no array of tables"),
+        ("test = [5]\n", "test is no array of tables"),
+        ("[test]\nname = \"a\"\n", "test is no array of tables"),
+        (
+            "[[test]]\nname = 5\nharness = false\n",
+            "a [[test]] table holds no name that is a string",
+        ),
+        (
+            "[[test]]\nharness = false\n",
+            "a [[test]] table holds no name that is a string",
+        ),
+        (
+            "[[test]]\nname = \"a\"\nharness = \"false\"\n",
+            "the [[test]] table a holds a harness that is no boolean",
+        ),
+        (
+            "[[test]]\nname = \"a\"\rharness = false\n",
+            "line 2: a carriage return with no line feed behind it",
+        ),
+        ("[[test]\nname = \"a\"\n", ""),
+    ];
+    for (manifest, words) in refused {
+        let (top, found) = composed(manifest.as_bytes());
+        let Err(Error::Refused(refusal)) = found else {
+            panic!("{manifest:?} gives {found:?}");
+        };
+        assert_eq!(refusal.code(), TOOL_FAILURE, "{manifest:?}");
+        let reason = top.named(refusal.reason());
+        let reason = reason.to_str().expect("a reason of scalar values");
+        let start = "unreadable input <top>/crates/composed/Cargo.toml: ";
+        let rest = reason.strip_prefix(start);
+        let rest = rest.unwrap_or_else(|| panic!("{manifest:?}: {reason}"));
+        assert!(!rest.is_empty(), "{manifest:?}");
+        assert!(words.is_empty() || rest == words, "{manifest:?}: {rest}");
+    }
 }
 
 #[test]
@@ -530,6 +613,35 @@ fn libtest_lane_is_false_for_a_target_among_its_crate_s_custom_harnesses() {
     assert_eq!(
         *returns("the committed lane search-nightly"),
         Value::Bool(true)
+    );
+}
+
+#[test]
+fn a_lane_s_target_and_a_hyphenated_custom_harness_match_by_the_executable_key() {
+    let top = Top::new();
+    let tables = "[[test]]\nname = \"pro-be\"\nharness = false\n\n[[test]]\nname = \"plain\"\n";
+    top.write(
+        "composed",
+        format!("[package]\nname = \"composed\"\n\n{tables}").as_bytes(),
+    );
+    let libtest = |target: &str| {
+        let lane = format!(r#"{{"crate": "composed", "target": "{target}"}}"#);
+        let lane = json::parse(&lane).expect("the lane is JSON");
+        libtest_lane(top.path(), &lane).expect("the manifest reads")
+    };
+    for (target, expected) in [
+        ("pro-be", false),
+        ("pro_be", false),
+        ("plain", true),
+        ("probe", true),
+        ("pro", true),
+    ] {
+        assert_eq!(libtest(target), expected, "{target}");
+    }
+    let custom = custom_harnesses(top.path(), &Text::from("composed")).expect("the manifest reads");
+    assert_eq!(
+        custom.into_iter().collect::<Vec<Text>>(),
+        [Text::from("pro-be")]
     );
 }
 
@@ -639,6 +751,9 @@ fn unescaped(value: &Value) -> Value {
 /// `UNASSIGNED` compares against `unescaped(script)`. `DEPTH` checks that the last reason ends with
 /// `lists gaps ` followed by 1,000 opening and 1,000 closing brackets where the recorder printed
 /// `None`. `FAULT` checks that the recorder raised an exception and accepts any fault text.
+/// `TYPED` checks that the recorder returned an empty list and `custom_harnesses` returns only
+/// `a`. `UNTAKEN` checks for a `TOOL_FAILURE` refusal that names the composed manifest when the
+/// recorder returned a list.
 #[test]
 fn each_stated_row_differs_from_its_recorded_result_as_it_states() {
     let mut seen = 0;
@@ -680,6 +795,21 @@ fn each_stated_row_differs_from_its_recorded_result_as_it_states() {
                     assert_eq!(str_of(at(script, "raised")), "ValueError", "{place}");
                     let code = index(at(at(&found, "refused"), "code"));
                     assert_eq!(code, TOOL_FAILURE as usize, "{place}");
+                }
+                TYPED => {
+                    assert_eq!(*at(script, "returns"), texts([]), "{place}");
+                    let named = texts([Text::from("a")]);
+                    assert_eq!(*at(&found, "returns"), named, "{place}");
+                }
+                UNTAKEN => {
+                    assert!(member(script, "returns").is_some(), "{place}");
+                    let ours = at(&found, "refused");
+                    assert_eq!(index(at(ours, "code")), TOOL_FAILURE as usize, "{place}");
+                    let start = "unreadable input <top>/crates/composed/Cargo.toml: ";
+                    assert!(
+                        text_of(at(ours, "reason")).starts_with(&Text::from(start)),
+                        "{place}: {ours:?}"
+                    );
                 }
                 SURROGATE | PATTERN_SURROGATE => {
                     assert!(member(script, "raised").is_none(), "{place}");

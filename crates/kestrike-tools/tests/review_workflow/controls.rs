@@ -5,12 +5,13 @@
 
 use super::workflow::Workflow;
 use super::{
-    fenced_reads, generated_diff, held_bodies, held_prompt, isolated_runner, listed_comments,
-    no_nested_quotes, no_shell, pinned, posted_summary, rustfmt_alone, superseded, token_reach,
-    token_writes, unlocked,
+    failed_class, fenced_reads, generated_diff, held_bodies, held_prompt, isolated_runner,
+    listed_comments, no_nested_quotes, no_shell, pinned, posted_summary, rustfmt_alone, superseded,
+    token_reach, token_writes, unlocked,
 };
 
-const MODEL: &str = "            --model claude-opus-5-5\n";
+const MODEL: &str = "            --model claude-opus-5-6\n";
+const FALLBACK: &str = "            --fallback-model claude-opus-5-5\n";
 const EFFORT: &str = "            --effort xhigh\n";
 const ALLOWED: &str = "            --allowedTools \"Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment\"\n";
 const DENIED: &str = "            --disallowedTools \"Bash,Read(./.git/**),Read(//proc/**)\"\n";
@@ -830,7 +831,7 @@ fn an_input_beside_or_behind_the_six_committed_lines_is_refused() {
 /// The action drops a comment line, adds the words of a second `--allowedTools` to the first, and
 /// honors an added `--permission-mode bypassPermissions` flag.
 #[test]
-fn a_block_outside_the_seven_flags_is_refused() {
+fn a_block_outside_the_held_flags_is_refused() {
     let shape = "the arguments pass each flag the cases hold once";
     let comment = "          # --allowedTools \"Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment\"\n          claude_args: |\n";
     let inside = format!("            # {}{ALLOWED}", ALLOWED.trim_start());
@@ -910,10 +911,21 @@ fn a_widened_value_is_refused() {
         ),
     ];
     refuses(fenced_reads, &rows);
-    let rows: [Row; 4] = [
+    let rows: [Row; 6] = [
         (
-            &[(MODEL, "            --model claude-opus-5-5 --add-dir /\n")],
+            &[(MODEL, "            --model claude-opus-5-6 --add-dir /\n")],
             "the whole value of --model",
+        ),
+        (
+            &[(MODEL, "            --model claude-opus-5-5\n")],
+            "the whole value of --model",
+        ),
+        (
+            &[(
+                FALLBACK,
+                "            --fallback-model claude-opus-5-5,claude-fable-5-2\n",
+            )],
+            "the whole value of --fallback-model",
         ),
         (
             &[(EFFORT, "            --effort xhigh #\n")],
@@ -923,7 +935,7 @@ fn a_widened_value_is_refused() {
             &[(EFFORT, "            --effort xhigh \n")],
             "the whole value of --effort",
         ),
-        (&[("071210b\n", "071210b0\n")], FRAMED),
+        (&[("6e58a10\n", "6e58a100\n")], FRAMED),
     ];
     refuses(pinned, &rows);
     let schema: Row = (
@@ -1102,11 +1114,96 @@ fn a_body_with_a_guarded_command_or_a_further_line_is_refused() {
     let guarded = "          false && gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/";
     let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
     let more = format!("{made}          echo '{{}}' > \"$HOME/.claude/settings.json\"\n");
-    let rows: [Row; 2] = [
+    let result: &[(&str, &str)] = &[(
+        "select(.type == \"result\")] | last) as $r",
+        "select(.type == \"user\")] | first) as $r",
+    )];
+    let shape: &[(&str, &str)] = &[(
+        r#"(if length == 1 and (.[0] | type == "array" and all(.[]; type == "object" and (.type | type) == "string")) then .[0] else error("no one array of messages") end) as $m"#,
+        r#"(.[0] | if type == "array" then . else [] end) as $m"#,
+    )];
+    let tail: &[(&str, &str)] = &[(
+        "else $m[$answered + 1:] end) as $tail",
+        "else $m end) as $tail",
+    )];
+    let paired: &[(&str, &str)] = &[(
+        "$r.api_error_status == null or $r.api_error_status == $attempt.error_status",
+        "true",
+    )];
+    let class = "`Class of a failed model call` changed";
+    let rows: [Row; 6] = [
         (&[(listing, guarded)], "`Existing review comments` changed"),
         (&[(made, &more)], "`Diff of the reviewed commits` changed"),
+        (result, class),
+        (shape, class),
+        (tail, class),
+        (paired, class),
     ];
     refuses(held_bodies, &rows);
+    for accepted in [result, shape, tail, paired] {
+        failed_class(&Workflow::of(changed(&Workflow::read().text, accepted)));
+    }
+}
+
+/// jq diagnostics can quote input values.
+#[test]
+fn a_class_step_that_could_print_more_than_checked_scalar_values_is_refused() {
+    let condition = "        if: failure() && steps.review.outcome == 'failure'\n";
+    let harmless = "        continue-on-error: true\n";
+    let file = "          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}\n";
+    let token = format!("{file}          GH_TOKEN: ${{{{ secrets.GITHUB_TOKEN }}}}\n");
+    let locale = "          export LC_ALL=C\n";
+    let second = format!("{locale}          jq . \"$RUNNER_TEMP/claude-execution-output.json\"\n");
+    let quoted = format!("{locale}          : \"\n          # $(jq . \"$file\")\n          \"\n");
+    let error_type = r#"error_type=\(($error // $retry.error) | word)""#;
+    let call = "the body names jq once, in a call whose error text it discards";
+    let reads = "the fields the program reads by name";
+    let filters = "the program defines the four filters the case holds, and no other";
+    let pairs = "the line the program prints holds the five pairs";
+    let end = "the body's first line sets the C locale";
+    refuses(
+        failed_class,
+        &[
+            (&[(condition, "        if: always()\n")], FRAMED),
+            (&[(condition, "")], FRAMED),
+            (&[(harmless, "")], FRAMED),
+            (&[(file, &token)], FRAMED),
+            (&[(" 2>/dev/null) && [ -n", ") && [ -n")], call),
+            (&[("jq -rs '", "jq -r '")], call),
+            (&[(" && [ -n \"$line\" ]; then", "; then")], call),
+            (&[(locale, &second)], call),
+            (&[(locale, &quoted)], call),
+            (&[("$r.num_turns | count", "$r.stop_reason | word")], reads),
+            (&[("{0,63}", "{0,6300}")], filters),
+            (&[(r#"{0,63}\\z"#, "{0,63}$")], filters),
+            (
+                &[("def flag:", "def text: tostring;\n              def flag:")],
+                filters,
+            ),
+            (
+                &[(error_type, r#"error_type=\(($error // $retry.error))""#)],
+                pairs,
+            ),
+            (
+                &[(
+                    error_type,
+                    r#"error_type=\(($error // $retry.error) | word) subtype=\($r.subtype)""#,
+                )],
+                pairs,
+            ),
+            (
+                &[(
+                    error_type,
+                    r#"error_type=\(($error // $retry.error) | word) \($r | tojson)""#,
+                )],
+                pairs,
+            ),
+            (&[(locale, "")], end),
+            (&[("*[!a-z0-9_=\\ ]*)", "*[!a-z0-9_=\\ .:]*)")], end),
+            (&[("%s\\n' \"$class\"\n", "%s\\n' \"$class $line\"\n")], end),
+            (&[("          exit 0\n", "          exit 1\n")], end),
+        ],
+    );
 }
 
 /// The prompt cases search for the texts they name, and a changed word beside those texts keeps them.

@@ -799,8 +799,24 @@ impl<K: Kernel> Binder<K> {
     /// its removal error outranks the refusal, which the next run
     /// reproduces. `Unrestored` keeps the record for `--release`.
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
-        let lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
-            .map_err(BindError::Lock)?;
+        self.bind_kept(request).0
+    }
+
+    /// `bind_kept` returns the staging entries the owner lock's sweep retained, even if the bind later fails.
+    pub fn bind_kept(
+        &self,
+        request: &BindRequest<'_>,
+    ) -> (Result<Mappings, BindError>, Vec<super::KeptStaging>) {
+        match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
+            Ok(mut lock) => {
+                let kept = lock.take_kept();
+                (self.bound(request, lock), kept)
+            }
+            Err(error) => (Err(BindError::Lock(error)), Vec::new()),
+        }
+    }
+
+    fn bound(&self, request: &BindRequest<'_>, lock: OwnerLock) -> Result<Mappings, BindError> {
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
             match lock.directory().link_metadata(record) {
@@ -1336,7 +1352,11 @@ impl<K: Kernel> Binder<K> {
     /// command at the first listing and ahead of every route command at the
     /// route read. A rename keeps the index and the address and fails
     /// neither. A device that takes the index behind the route read, or
-    /// one that was given the recorded MAC, takes the commands that follow.
+    /// an Ethernet device given the recorded MAC, takes the commands that follow.
+    ///
+    /// The check compares the recorded MAC with the hardware address
+    /// following `link/ether` in the link-type field. A `link/ipip` or
+    /// `link/none` line fails the MAC check, whatever its alias reads.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
             step: "network",
@@ -1553,8 +1573,24 @@ impl<K: Kernel> Binder<K> {
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
-        let lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
-            .map_err(BindError::Lock)?;
+        self.release_kept(others).0
+    }
+
+    /// `release_kept` returns the staging entries the owner lock's sweep retained, even if release later fails.
+    pub fn release_kept(
+        &self,
+        others: &[PathBuf],
+    ) -> (Result<(), BindError>, Vec<super::KeptStaging>) {
+        match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
+            Ok(mut lock) => {
+                let kept = lock.take_kept();
+                (self.released(others, lock), kept)
+            }
+            Err(error) => (Err(BindError::Lock(error)), Vec::new()),
+        }
+    }
+
+    fn released(&self, others: &[PathBuf], lock: OwnerLock) -> Result<(), BindError> {
         let mappings =
             checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
@@ -1718,14 +1754,21 @@ pub(super) fn held_elsewhere(listing: &str, word: &str, index: u32) -> bool {
 /// another device only once the device that held it has left the network
 /// namespace, so the line of a device that took the ENI's index names
 /// another address, unless that device was given the ENI's.
+///
+/// The parser recognizes `link/ether` only in the line's link-type field,
+/// which `ip -o` prints after the backslash that separates the link
+/// header from the address fields, with the MAC as the next word.
+/// `ip` prints a link's alias after the link-layer address information.
 pub(super) fn index_holds_mac(listing: &str, index: u32, mac: [u8; 6]) -> bool {
     listing.lines().any(|line| {
         let mut words = line.split_ascii_whitespace();
+        let mut separated = false;
         words.next().and_then(link_index) == Some(index)
-            && words
-                .skip_while(|word| *word != "link/ether")
-                .nth(1)
-                .and_then(parse_mac)
-                == Some(mac)
+            && words.find(|word| {
+                let field = separated && word.starts_with("link/");
+                separated = word.ends_with('\\');
+                field
+            }) == Some("link/ether")
+            && words.next().and_then(parse_mac) == Some(mac)
     })
 }

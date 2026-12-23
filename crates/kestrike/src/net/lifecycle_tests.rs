@@ -450,7 +450,7 @@ fn a_get_whose_device_queue_was_full_waits_and_completes() {
     });
 }
 
-/// With every read-response buffer drawn by another holder, a GET ends `RetransmissionPressure`; once the buffers return, a GET completes. Start refuses a request table larger than the volume's read records, so a started owner keeps read-operation pressure out of reach. `Contended` requires a compare-exchange lost to a concurrent thread. Receive pressure is the client's own `GetRefused::ReceivePressure`, covered above.
+/// With every read-response buffer drawn by another holder, a GET ends `RetransmissionPressure`; once the buffers return, a GET completes. Start holds the request slots past the PUT cap to the volume's read records and GET admission holds the live GET records to the read-backed count, so a started owner keeps read-operation pressure out of reach. `Contended` requires a compare-exchange lost to a concurrent thread. Receive pressure is the client's own `GetRefused::ReceivePressure`, covered above.
 #[test]
 fn the_response_buffers_recover_once_returned() {
     scene(8, |mut scene| {

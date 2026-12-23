@@ -814,24 +814,21 @@ impl Case {
     /// A case under the scratch root `root`, or why none is made there, with nothing made. The
     /// root's links are resolved first, and the case's directory is made under the resolved
     /// path: that is the path the case keeps and that its drop removes with all under it. A
-    /// root is refused where the library's `shared_directories` names a member of its resolved
-    /// lineage, a directory that another user than this one and root owns or that its group or
-    /// other users can write: such a user can put another directory at a name of that lineage,
+    /// root is refused where the test support's `judgment` refuses its resolved lineage for a
+    /// member that another user than this one and root owns or that its group or other users
+    /// can write: such a user can put another directory at a name of that lineage,
     /// the case's own among them, between the case's making and its removal, and the removal
     /// would then take a directory that is none of the case's.
     fn rooted(root: &Path, tmp: impl AsRef<OsStr>) -> Result<Self, String> {
         let resolved = root
             .canonicalize()
             .map_err(|error| format!("the scratch root {}: {error}", root.display()))?;
-        let shared = kestrike_tools::ownership::shared_directories(&resolved)
-            .map_err(|error| error.to_string())?;
-        if !shared.is_empty() {
-            return Err(format!(
-                "no case is made under the scratch root {}: another user owns or can write \
-                 {shared:?}; build under a target directory of your own",
+        let resolved = crate::scratch_support::judgment(&resolved).map_err(|refusal| {
+            format!(
+                "no case is made under the scratch root {}: {refusal}",
                 resolved.display()
-            ));
-        }
+            )
+        })?;
         let dir = make_temp_dir("suite-with-selection-", &resolved)
             .expect("the case's directory is made");
         let tmp = dir.join(tmp.as_ref());

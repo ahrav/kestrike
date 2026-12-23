@@ -296,15 +296,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if resent.is_none_or(|resent_us| resent_us >= bounds.progress_us()) {
             return Err(OpenRefusal::RetryWindow);
         }
-        let reopened = self.deploy.take();
-        if reopened.is_some() {
-            self.survey.revoke();
-        }
-        let gate = match &reopened {
-            Some(deploy) => Gate::succeeding(bounds, &deploy.gate),
-            None => Gate::new(bounds),
+        let (gate, commands) = match self.deploy.take() {
+            Some(reopened) => {
+                self.survey.revoke();
+                (Gate::succeeding(bounds, &reopened.gate), reopened.commands)
+            }
+            None => (Gate::new(bounds), Vec::new()),
         };
-        let commands = reopened.map_or_else(Vec::new, |deploy| deploy.commands);
         self.deploy = Some(Deploy {
             gate,
             started_s,

@@ -206,6 +206,32 @@ pub(crate) enum Unwind {
     LossQuery,
 }
 
+/// A pick that delivers a device completion arms the act scripted by [`SimControl::at_sample`] for the next call to [`SimControl::sampled_now`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AtSample {
+    /// The device latches its loss.
+    Gone,
+    /// The device's next [`Disk::lost`] query unwinds.
+    UnwindLossQuery,
+}
+
+/// When a pick delivers a device completion, the volume's next deadline sample triggers the act scripted by [`SimControl::at_sample`].
+pub(crate) struct Sampled {
+    control: SimControl,
+    clock: Box<dyn crate::storage::ServingClock>,
+}
+
+impl crate::storage::ServingClock for Sampled {
+    fn now_us(&self) -> Option<u64> {
+        self.control.sampled_now();
+        self.clock.now_us()
+    }
+
+    fn clear_suspend(&mut self) {
+        self.clock.clear_suspend();
+    }
+}
+
 /// How the device answers a quiesce request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuiesceMode {
@@ -616,7 +642,11 @@ struct Core {
     loss: super::disk::LossLatch,
     latch: bool,
     latch_pick: bool,
+    /// The next refused submit marks the device gone before returning the original refusal.
+    latch_refusal: bool,
     latch_read: Option<usize>,
+    /// The act `at_sample` scripted, and whether a pick delivered a device completion after the script.
+    at_sample: Option<(AtSample, bool)>,
     /// The last pick delivered every open posted completion.
     drained: bool,
     quiesce: QuiesceMode,
@@ -625,6 +655,8 @@ struct Core {
     events: VecDeque<Event>,
     capture: Capture,
     capture_bound: usize,
+    /// The count of captured events at the device's first loss latch since the capture was last emptied.
+    lost_at: Option<usize>,
     /// Events the ring dropped to make room, over the device's life.
     evicted: u64,
     /// Calls the disk half received: submits, picks, services and quiesces.
@@ -912,7 +944,9 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         loss: super::disk::LossLatch::default(),
         latch: false,
         latch_pick: false,
+        latch_refusal: false,
         latch_read: None,
+        at_sample: None,
         drained: false,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
         block_size: SECTOR as u32,
@@ -923,6 +957,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
             overflow: false,
             accepted: 0,
         },
+        lost_at: None,
         capture_bound: CAPTURE_BOUND,
         evicted: 0,
         calls: 0,
@@ -1025,6 +1060,9 @@ impl Drop for Restore {
 
 impl Core {
     fn turn_gone(&mut self) {
+        if !self.gone && self.lost_at.is_none() {
+            self.lost_at = Some(self.capture.events.len());
+        }
         self.gone = true;
         self.loss.latch();
     }
@@ -1304,6 +1342,9 @@ impl Core {
                 reason: refused.reason,
                 origin,
             });
+            if std::mem::take(&mut self.latch_refusal) {
+                self.turn_gone();
+            }
             return Err(refused);
         }
         self.pending.push(Command {
@@ -1962,6 +2003,9 @@ unsafe impl Disk for SimDisk {
                     if core.latch_read.take_if(latched).is_some() {
                         core.turn_gone();
                     }
+                    if let Some((_, picked)) = core.at_sample.as_mut() {
+                        *picked = true;
+                    }
                     core.capture(Captured::Delivered {
                         token: posted.completion.token,
                         status: posted.completion.status,
@@ -2070,6 +2114,11 @@ impl SimControl {
         }
     }
 
+    /// `lost_at` returns the captured event count at the device's first loss latch since the capture was last emptied.
+    pub(crate) fn lost_at(&self) -> Option<usize> {
+        self.0.borrow().lost_at
+    }
+
     /// Lowers the capture's bound, the most events it holds before flagging overflow, to at most its reserved room.
     pub(crate) fn set_capture_bound(&self, bound: usize) {
         self.0.borrow_mut().capture_bound = bound.min(CAPTURE_BOUND);
@@ -2080,6 +2129,7 @@ impl SimControl {
         let mut core = self.0.borrow_mut();
         core.capture.events.clear();
         core.capture.overflow = false;
+        core.lost_at = None;
     }
 
     /// Restarts the device's event log, capture, command counts and acceptance ordinals as for a device whose life begins now, for a test that observes only the commands after a volume's bootstrap; the clock continues.
@@ -2101,6 +2151,7 @@ impl SimControl {
         core.events.clear();
         core.capture.events.clear();
         core.capture.overflow = false;
+        core.lost_at = None;
         core.evicted = 0;
         core.calls = 0;
         core.loss_queries = 0;
@@ -2613,6 +2664,11 @@ impl SimControl {
         (core.unwind, core.unwind_skips) = (at, skips);
     }
 
+    pub(crate) fn scripted_unwind(&self) -> (Option<Unwind>, usize) {
+        let core = self.0.borrow();
+        (core.unwind, core.unwind_skips)
+    }
+
     /// Sets the block size the geometry reports, for a table built afterwards.
     ///
     /// # Panics
@@ -2662,6 +2718,35 @@ impl SimControl {
 
     pub(crate) fn latch_gone_at_pick(&self) {
         self.0.borrow_mut().latch_pick = true;
+    }
+
+    /// The next refused submit marks the device gone before returning the original refusal.
+    pub(crate) fn latch_gone_at_refusal(&self) {
+        self.0.borrow_mut().latch_refusal = true;
+    }
+
+    /// Scripts `act` for the first call to [`sampled_now`](Self::sampled_now) after a pick delivers a device completion; a call before that pick leaves it scripted.
+    pub(crate) fn at_sample(&self, act: AtSample) {
+        self.0.borrow_mut().at_sample = Some((act, false));
+    }
+
+    pub(crate) fn sampled(&self, clock: Box<dyn crate::storage::ServingClock>) -> Sampled {
+        Sampled {
+            control: self.clone(),
+            clock,
+        }
+    }
+
+    /// `sampled_now` consumes and applies the scripted act if a pick has delivered a device completion since [`at_sample`](Self::at_sample) scripted it.
+    pub(crate) fn sampled_now(&self) {
+        let mut core = self.0.borrow_mut();
+        match core.at_sample.take_if(|(_, picked)| *picked) {
+            Some((AtSample::Gone, _)) => core.turn_gone(),
+            Some((AtSample::UnwindLossQuery, _)) => {
+                (core.unwind, core.unwind_skips) = (Some(Unwind::LossQuery), 0);
+            }
+            None => {}
+        }
     }
 
     /// The device latches loss while delivering the `nth` read completion.

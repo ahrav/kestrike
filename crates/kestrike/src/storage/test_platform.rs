@@ -650,7 +650,6 @@ impl super::Storage<TestPlatform> {
     #[cfg(test)]
     pub(crate) fn probe_append(&self, now: u64) -> Option<Result<u64, super::SuffixRefusal>> {
         use super::recovery::delta::Cause;
-        #[cfg(test)]
         use super::recovery::delta_tests::{remove, wide};
         let record = remove(&wide(0, 8, 1), Cause::Invalidate);
         self.with_suffix(|log| log.append(now, &record)).ok()

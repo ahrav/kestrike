@@ -160,6 +160,58 @@ fn a_null_namespace_structure_captures_nothing() {
     assert!(unsafe { IdentifyRaw::capture(&c, std::ptr::null(), 1) }.is_none());
 }
 
+/// The comparison in place holds every bit [`IdentifyFacts::decode`] reads and no other: over a capture, each
+/// single bit of either structure whose flip changes what the decode returns also ends the hold, so no decoded
+/// fact can change behind it, and the bits it holds are the 699 of the controller's spans and the 216 of the
+/// namespace's, counted by hand from the fields' sizes. The namespace's count of used blocks is none of them.
+/// The live structures read as the bytes a capture of them holds, and a null namespace reads as none.
+#[test]
+fn the_comparison_in_place_holds_every_bit_the_decode_reads_and_no_other() {
+    let (c, n) = (controller(SERIAL), namespace(1 << 21, 9));
+    let kept = captured(&c, &n);
+    // SAFETY: both references are readable structures that nothing writes during the calls, and a null namespace
+    // pointer is never read.
+    let (live, null) = unsafe {
+        (
+            IdentifyRaw::live(&c, &*n),
+            IdentifyRaw::live(&c, std::ptr::null()),
+        )
+    };
+    assert_eq!(live, Some((kept.controller(), kept.namespace())));
+    assert!(null.is_none(), "a null namespace structure");
+    let facts = IdentifyFacts::decode(&kept).unwrap();
+    let mut held = [0usize; 2];
+    for of_controller in [true, false] {
+        for at in 0..IDENTIFY_LEN {
+            for bit in 0..8 {
+                let (mut controller, mut namespace) = (*kept.controller(), *kept.namespace());
+                let page = if of_controller {
+                    &mut controller
+                } else {
+                    &mut namespace
+                };
+                page[at] ^= 1 << bit;
+                let holds = kept.decoded_bytes_hold(facts.lba_format, &controller, &namespace);
+                let changed = IdentifyRaw::from_parts(1, Box::new(controller), Box::new(namespace));
+                assert!(
+                    !holds || IdentifyFacts::decode(&changed).as_ref() == Ok(&facts),
+                    "bit {bit} of byte {at} changes the decode and is not held (controller: {of_controller})"
+                );
+                held[usize::from(of_controller)] += usize::from(!holds);
+            }
+        }
+    }
+    // The controller's spans: 87 whole bytes and the three bits of VWC. The namespace's: 26 whole bytes, with the
+    // active format's three, the two bits of NSFEAT and the six of the format index.
+    assert_eq!(held, [26 * 8 + 2 + 6, 87 * 8 + 3]);
+    let mut used = *kept.namespace();
+    used[16] ^= 0xFF;
+    assert!(
+        kept.decoded_bytes_hold(facts.lba_format, kept.controller(), &used),
+        "the count of used blocks is no decoded fact"
+    );
+}
+
 #[test]
 fn decode_reads_each_cache_and_applicability_bit_on_its_own() {
     let mut c = controller(SERIAL);

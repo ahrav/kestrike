@@ -266,8 +266,9 @@ impl Fleet<'_> {
             serving.scripts_conflict = false;
             self.planted = true;
         }
-        // The first deposed tenure holds its INVALIDATE before its FILL, while its authority still reads Serving, so
-        // its coverage write meets the successor's fence; the others offer the FILL first, whose device command meets
+        // The first deposed tenure holds its INVALIDATE before its FILL, while its authority still reads Serving: over
+        // the offer its duties send one read of the shard record and no request on a coverage page, and its
+        // authority withdraws on the recorded holder. The others offer the FILL first, whose device command meets
         // Reservation Conflict.
         let invalidate_first = self.degraded.successive.deposed.is_empty();
         let world = &mut self.cells[at].world;

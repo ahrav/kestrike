@@ -33,9 +33,11 @@ fn the_shard_deadline_outlasts_each_declared_case() {
         )
         .unwrap();
     let cases = crate::quint_check::DISPATCH.cases(&source).unwrap();
+    let recorded = crate::quint_check::names_tests::rows("names").len();
+    let added = crate::quint_check::names_tests::ADDED.len();
     let born = crate::quint_check::names_tests::born();
     let born: usize = born.iter().map(|family| family.cases).sum();
-    assert_eq!(cases.len(), 2723 + born);
+    assert_eq!(cases.len(), recorded + added + born);
     for case in &cases {
         let fields = case.fields();
         let limit = deadline(fields.deadline.as_ref(), CASE_SECONDS).unwrap();

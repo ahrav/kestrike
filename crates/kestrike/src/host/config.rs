@@ -127,7 +127,7 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
         .custom_flags(libc::O_NONBLOCK)
         .open(held);
     let read = opened.and_then(|file| {
-        Mappings::read_opened(file, FILE_BYTES, |meta| {
+        Mappings::read_opened(&file, FILE_BYTES, |meta| {
             admitted = admit(meta.uid(), meta.mode(), meta.len(), user);
             admitted.is_ok()
         })
@@ -236,8 +236,9 @@ pub struct Client {
 pub struct Config {
     /// The absolute state directory, by its text outside `/run` and `/var/run` and with no `..` component. A
     /// link into either root, and a second mount of a root itself, is the owner lock's directory check to
-    /// refuse. A bind mount of a directory below a root passes that check, as its doc states, so that the
-    /// state directory stands on storage that outlasts a boot is the operator's to hold.
+    /// refuse. A bind mount of a directory below a root passes the path and identity rules; the tmpfs check
+    /// rejects state directories on tmpfs, including bind mounts of subdirectories of a tmpfs-backed `/run`.
+    /// On other file systems, the operator must ensure the state directory survives a reboot.
     pub state: PathBuf,
     /// The absolute path of the principal key file. The key source holds the file, and the directories above
     /// it, to the file rules. A writer gives each revision of the keys a file name of its own and never

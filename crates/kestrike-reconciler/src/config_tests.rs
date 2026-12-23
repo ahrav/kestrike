@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use kestrike::failover::arbiter::Partition;
 use kestrike::failover::records::Host;
@@ -598,4 +598,69 @@ fn a_status_key_other_than_64_hexadecimal_digits_is_refused() {
         load(&path).err().unwrap(),
         ConfigError::StatusKey(FileError::Shared)
     ));
+}
+
+/// The load's order, by the one check each load names: the configuration's own values, the directory file, the
+/// zone's values, the status key file, then the fit of the zone's name to the region. The case adds the faults
+/// from the last check toward the first, so each line shows its check ahead of every check an earlier line of
+/// this case names. The load holds
+/// the directory file to no directory admitted before it: a file relisted at one `version`, which a running loop
+/// refuses by succession, passes, and the load still names the status key file. Each mode is set through a handle
+/// on the file the fixture wrote, opened through no link.
+#[test]
+fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
+    let scratch = Scratch::new("order");
+    let widen = |name: &str, mode: u32| {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(scratch.path().join(name))
+            .unwrap();
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .unwrap();
+    };
+    let shared =
+        "a key file must belong to this process's user and grant no group or other permission";
+    let named = |path: &std::path::Path| load(path).err().unwrap().to_string();
+    let path = scratch.config(|config| config["name"] = json!("eu-west-1a"));
+    assert_eq!(named(&path), "configuration field \"name\": invalid value");
+    widen("status.key", 0o640);
+    assert_eq!(named(&path), format!("status key file: {shared}"));
+    scratch.directory(|directory| directory["zone_hold"] = json!(true));
+    assert_eq!(named(&path), format!("status key file: {shared}"));
+    scratch.config(|config| {
+        config["name"] = json!("eu-west-1a");
+        config["tick_us"] = json!(0);
+    });
+    widen("status.key", 0o640);
+    assert_eq!(named(&path), "zone configuration refused: Zero(TickUs)");
+    widen("directory.json", 0o640);
+    assert_eq!(named(&path), format!("directory file: {shared}"));
+    scratch.config(|config| {
+        config["name"] = json!("eu-west-1a");
+        config["tick_us"] = json!(0);
+        config["table"] = json!("x");
+    });
+    widen("status.key", 0o640);
+    widen("directory.json", 0o640);
+    assert_eq!(named(&path), "configuration field \"table\": invalid value");
+}
+
+/// The loaded replacement layout is the file's, field by field: a layout whose four fields differ from each other
+/// and from the fixture's loads with each value in its own field.
+#[test]
+fn the_loaded_replacement_layout_is_the_one_the_file_states_field_by_field() {
+    let scratch = Scratch::new("replacement");
+    let stated = json!({ "units": 128, "slots": 5, "slot_units": 4, "entries": 96 });
+    let path = scratch.config(|config| config["replacement"] = stated.clone());
+    let layout = load(&path).unwrap().bounds.config().replacement;
+    let (units, slots) = (layout.units, layout.slots);
+    let (slot_units, entries) = (layout.slot_units, layout.entries);
+    let loaded = json!({
+        "units": units,
+        "slots": slots,
+        "slot_units": slot_units,
+        "entries": entries,
+    });
+    assert_eq!(loaded, stated);
 }

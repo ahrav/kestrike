@@ -22,7 +22,7 @@ fn unnamed(fx: &Fixture, input: &str) -> super::push::Tool {
 #[test]
 fn checks_run_on_the_pushed_commit_not_the_working_tree() {
     let fx = Fixture::checking();
-    let held = fx.commit(&[(VALIDATOR, "import sys\nsys.exit(4)\n")]);
+    let held = fx.commit(&[(VALIDATOR, "# exit 4\n")]);
     let head = fx.commit(&[("chaos/notes.md", "n\n")]);
     fs::write(fx.repo.join(VALIDATOR), STUB).expect("the working copy is written");
     let run = fx.push(&[(&head, &held)]);

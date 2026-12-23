@@ -629,7 +629,7 @@ pub(crate) fn trace_case(recipe: &[&str]) -> String {
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let model = forms::mutate(case, read_model(&source.join(MODEL))?)?;
+    let model = forms::mutate(case, read_model(&forms::pure_joined(source, MODEL))?)?;
     Ok(vec![
         (MODEL.into(), model),
         ("case.qnt".into(), instance(case)?),

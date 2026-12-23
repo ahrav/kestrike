@@ -191,6 +191,11 @@ impl WarmSource {
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
+
+    /// The checkpoint the source names, the one a warm load from it reads.
+    pub(crate) fn named(&self) -> NamedCheckpoint {
+        self.named
+    }
 }
 
 /// The inputs of a warm read, which attach computes once from the storage and the driver: the limits the decode checks
@@ -238,15 +243,18 @@ impl Planned {
                 .ok()?;
         let touched =
             (u64::from(source.named.units) * IO_UNIT as u64).div_ceil(read_len) as usize + 1;
+        let units = (source.named.units, source.layout.slot_units);
+        let windows =
+            touched + super::super::recovery::checkpoint::split_reads(units.0, units.1, touched);
         let lanes = storage.recovery.helpers.max(1) as usize;
         let groups = storage
             .index()
             .map_or(1, |index| groups_of(&index.geometry).1);
         let load = (
             limits.n_max,
-            (touched + 1)
+            (windows + 1)
                 .checked_mul(destinations)?
-                .checked_add(touched - 1)?,
+                .checked_add(windows - 1)?,
             destinations,
         );
         let shared = storage

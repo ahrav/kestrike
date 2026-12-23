@@ -13,9 +13,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::OsStringExt as _;
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, symlink};
+use std::os::unix::fs::{
+    FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _, symlink,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -660,15 +662,7 @@ impl Tree {
 
     /// `build_with` is [`Tree::build`] with `writer` for each executable file.
     pub fn build_with(document: &Document, row: &Object, writer: Writer<'_>) -> Self {
-        let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
-        let scratch = fresh(&parent, "chaos-recorded-");
-        let root = scratch.join("tree");
-        fs::create_dir(&root).expect("the tree's directory is made");
-        let mut tree = Self {
-            scratch,
-            root,
-            commit: None,
-        };
+        let mut tree = Self::empty();
         let base = document.base(text_of(row, "base"));
         for file in items_of(base, "files") {
             let file = object(file).expect("a base file is an object");
@@ -702,6 +696,18 @@ impl Tree {
             tree.edit(object(edit).expect("an edit is an object"), writer);
         }
         tree
+    }
+
+    pub fn empty() -> Self {
+        let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+        let scratch = fresh(&parent, "chaos-recorded-");
+        let root = scratch.join("tree");
+        fs::create_dir(&root).expect("the tree's directory is made");
+        Self {
+            scratch,
+            root,
+            commit: None,
+        }
     }
 
     /// `plain` accepts `.hidden` and `a/./b` because `Path::components` yields only normal
@@ -1213,4 +1219,38 @@ pub fn replayed(
         faults.join("\n")
     );
     executed
+}
+
+/// `regular` opens `path` once and returns an error if its final component is a symbolic link.
+/// The nonblocking open lets `regular` reject a FIFO even before a writer connects. It reads
+/// regular files of at most `bound` bytes and returns an error for a longer file and for every
+/// other file type.
+pub fn regular(path: &Path, bound: u64) -> io::Result<Vec<u8>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the entry is no regular file"));
+    }
+    capped(file, bound)
+}
+
+/// `capped` uses the first byte beyond `bound` to detect oversized input.
+pub fn capped(reader: impl io::Read, bound: u64) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader
+        .take(bound.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > bound {
+        let error = format!("the file holds more than {bound} bytes");
+        return Err(io::Error::other(error));
+    }
+    Ok(data)
+}
+
+/// An entry that already stands at `path`, a symbolic link included, makes `created` fail with
+/// `AlreadyExists` and leaves that entry and any file it links to unchanged.
+pub fn created(path: &Path, data: &[u8]) -> io::Result<()> {
+    fs::File::create_new(path)?.write_all(data)
 }

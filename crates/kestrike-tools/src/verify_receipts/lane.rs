@@ -1,7 +1,7 @@
 //! Whether the workspace lane's test build compiles a test or a module on each of its two
 //! architectures, read from a crate root's text and its module files, and the witnesses and
-//! ignores that build lists. Every answer holds for the one architecture asked, and a `cfg` the
-//! lane's tables hold no value for refuses the answer.
+//! ignores that build lists. Every answer holds for the one architecture asked, and a `cfg`
+//! refuses the answer where the options with a value leave its predicate undecided.
 //!
 //! A [`Fault`] of this module carries one of three kinds by its class: [`unweighed`] holds for a
 //! `cfg` the reader cannot weigh, [`no_scope`] for a module path or a name that leads to no
@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -18,12 +18,17 @@ use regex::Regex;
 
 use super::fault::Fault;
 use super::items::{ATTRIBUTE, Items, Kind};
+use super::shared::spelled;
 use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled};
-use crate::control_text::{Declared, Formula, Input, Refusal, cfg_formula, cfg_truth, walk};
+use crate::control_text::{
+    Declared, Formula, Input, Refusal, Root, Siblings, attributed, body_opens_inner, cfg_formula,
+    cfg_truth, cfg_weigh, gated_listing_walk, inner_attributes,
+};
 use crate::json::Value;
 use crate::python;
-use crate::text::{Text, words};
+use crate::rust_text::Lexeme;
+use crate::text::{Text, text, words};
 
 /// An architecture of the hosts that run the workspace lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -46,18 +51,25 @@ impl Arch {
 }
 
 /// The options the lane's test build sets or leaves unset: the dev profile with its debug
-/// assertions, outside Miri and loom.
-pub(super) const LANE_OPTIONS: [(&str, bool); 4] = [
+/// assertions, outside Miri and loom, on a target of the Unix family.
+pub(super) const LANE_OPTIONS: [(&str, bool); 6] = [
     ("test", true),
     ("debug_assertions", true),
     ("miri", false),
     ("loom", false),
+    ("unix", true),
+    ("windows", false),
 ];
 
-/// The values of each key-value option on a 64-bit Linux host of either architecture. The
-/// tables hold `target_arch` apart, as the architecture's own name.
-pub(super) const LANE_VALUES: [(&str, &[&str]); 3] = [
+/// The values of each key-value option on a 64-bit Linux host of either architecture, whose
+/// target is `<arch>-unknown-linux-gnu`. The tables hold `target_arch` apart, as the
+/// architecture's own name.
+pub(super) const LANE_VALUES: [(&str, &[&str]); 7] = [
     ("target_os", &["linux"]),
+    ("target_family", &["unix"]),
+    ("target_env", &["gnu"]),
+    ("target_vendor", &["unknown"]),
+    ("target_endian", &["little"]),
     ("target_pointer_width", &["64"]),
     ("target_has_atomic", &["8", "16", "32", "64", "ptr"]),
 ];
@@ -107,27 +119,33 @@ pub(super) fn weighed(predicate: &str) -> Result<Formula, Fault> {
 pub(super) const LANE_FEATURES_OFF: [&str; 1] = ["measure"];
 
 /// Returns whether `predicate`, the text between the parentheses of a `cfg` attribute, holds in
-/// the lane's test build on a host of `arch`.
+/// the lane's test build on a host of `arch`. A predicate holds or fails where its parts
+/// decide it, whatever an option the tables hold no value for would add: `any(test, kani)`
+/// holds, and `all(miri, feature = "wide")` does not.
 ///
 /// # Errors
 ///
 /// An [`unweighed`] fault with the formula reader's sentence for a predicate it refuses, and with
 /// `cfg(<predicate>) names <name>, which the workspace lane's build declares no value for` for
 /// the first option outside [`LANE_OPTIONS`] or key outside [`LANE_VALUES`], `target_arch` and
-/// `feature` when its value appears in [`LANE_FEATURES_OFF`].
+/// `feature` when its value appears in [`LANE_FEATURES_OFF`], of a predicate that the options
+/// with a value leave undecided.
 pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
     let formula = weighed(predicate)?;
+    let known = move |name: &str, value: Option<&str>| match value {
+        None => LANE_OPTIONS
+            .iter()
+            .find(|(option, _)| *option == name)
+            .map(|&(_, held)| held),
+        Some(value) if name == "target_arch" => Some(value == arch.name()),
+        Some(value) if name == "feature" && LANE_FEATURES_OFF.contains(&value) => Some(false),
+        Some(value) => lane_values(name, arch).map(|values| values.contains(&value)),
+    };
+    if let Some(held) = cfg_weigh(&formula, known) {
+        return Ok(held);
+    }
     cfg_truth(&formula, |name, value| {
-        let held = match value {
-            None => LANE_OPTIONS
-                .iter()
-                .find(|(option, _)| *option == name)
-                .map(|&(_, held)| held),
-            Some(value) if name == "target_arch" => Some(value == arch.name()),
-            Some(value) if name == "feature" && LANE_FEATURES_OFF.contains(&value) => Some(false),
-            Some(value) => lane_values(name, arch).map(|values| values.contains(&value)),
-        };
-        held.ok_or_else(|| {
+        known(name, value).ok_or_else(|| {
             Fault::new(
                 UNWEIGHED,
                 format!(
@@ -138,33 +156,89 @@ pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
     })
 }
 
+/// The opening of a direct `cfg` attribute in masked code, inner or outer, through the
+/// parenthesis that opens its predicate. Blanks may stand between its tokens.
 static CFG_ATTRIBUTE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"#!?\[{SPACE}*cfg{SPACE}*\(")));
+    LazyLock::new(|| compiled(&format!(r"#{SPACE}*!?{SPACE}*\[{SPACE}*cfg{SPACE}*\(")));
 
 /// `cfg` and its `(`; the search holds the match to a word edge ahead of `cfg`.
 static APPLIED_CFG: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"cfg{SPACE}*\(")));
 
-/// Returns whether every `cfg` attribute in `attributes` holds on a host of `arch`. Each
-/// `#[cfg(` or `#![cfg(` opens a predicate that runs to its closing parenthesis, and every
-/// predicate goes to [`cfg_holds`] for evaluation.
+/// `MASKED_PATH` matches a direct `path` attribute in masked code, where its literal is blank.
+static MASKED_PATH: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"#\[{SPACE}*path{SPACE}*={SPACE}*\]")));
+
+/// U+200E and U+200F, which the Rust lexer reads as white space between tokens and the
+/// patterns of this module do not: a run of attributes that holds one in its code is read
+/// by neither gate.
+const MARKS: [char; 2] = ['\u{200e}', '\u{200f}'];
+
+/// `text` with each comment blank and each literal as written: the text a build weighs. A
+/// byte offset of the answer is the same offset of `text`.
+fn commentless(text: &str) -> String {
+    let mut live = text.to_owned();
+    for (kind, start, end) in crate::rust_text::lexemes(text) {
+        if matches!(kind, Lexeme::Comment | Lexeme::Unclosed) {
+            live.replace_range(start..end, &crate::rust_text::blank(&text[start..end]));
+        }
+    }
+    live
+}
+
+/// Returns whether every `cfg` attribute in `attributes` holds on a host of `arch`. A direct
+/// `cfg` attribute is found on the masked code of `attributes`, where each comment and each
+/// literal is blank: its `#`, an inner attribute's `!`, its `[`, the word and the parenthesis
+/// that opens its predicate, with blanks between them. The text of an attribute inside a
+/// literal or a comment so opens no predicate. The predicate runs to its closing parenthesis
+/// in masked code, so a parenthesis inside a quoted value closes nothing, and it goes to
+/// [`cfg_holds`] as the source writes it, with each comment blank and each value kept.
 ///
 /// # Errors
 ///
 /// The first fault of [`cfg_holds`]. Then an [`unweighed`] fault where the text outside those
 /// attributes holds `target_arch` (`an attribute that is no cfg names target_arch: <text>`) or
 /// applies a `cfg(` (`an attribute that is no cfg applies one: <text>`), with `<text>` the words
-/// of `attributes` joined by one space.
+/// of `attributes` joined by one space. That search reads each comment and each direct `path`
+/// attribute, `#[path = "<file>"]`, as blank, since its literal names a file and gates
+/// nothing; the same text inside another attribute's literal is searched. Ahead of both, an
+/// [`unweighed`] fault (`an attribute holds U+200E or U+200F between its tokens: <text>`)
+/// for a run that names `cfg` and holds one of those marks in its masked code: the lexer
+/// reads each as white space, so one can stand between the tokens of a `cfg` that the
+/// patterns then do not find. A mark inside a literal or a comment is no code.
 pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
+    let named = attributes.contains("cfg");
+    if !named && !attributes.contains("target_arch") {
+        return Ok(true);
+    }
     let mut held = true;
     let mut rest = String::new();
     let mut at = 0;
-    // Both patterns hold the word `cfg`, so a text without it is read by neither.
-    let named = attributes.contains("cfg");
-    let found = named.then(|| CFG_ATTRIBUTE.find_iter(attributes));
+    // A blanked span keeps its length in bytes, so an offset of `attributes` is the same
+    // offset of `masked`, of `live` and of `searched`.
+    let masked = crate::rust_text::code(attributes);
+    let joined = || words(attributes).collect::<Vec<_>>().join(" ");
+    if named && masked.contains(MARKS) {
+        let marked = "an attribute holds U+200E or U+200F between its tokens: ";
+        return Err(Fault::new(UNWEIGHED, format!("{marked}{}", joined())));
+    }
+    let live = commentless(attributes);
+    let mut searched = std::borrow::Cow::Borrowed(live.as_str());
+    // Every `MASKED_PATH` match holds the word `path`.
+    if attributes.contains("path") {
+        for found in MASKED_PATH.find_iter(&masked) {
+            let blank = crate::rust_text::blank(&attributes[found.range()]);
+            searched.to_mut().replace_range(found.range(), &blank);
+        }
+    }
+    let found = named.then(|| CFG_ATTRIBUTE.find_iter(&masked));
     for opened in found.into_iter().flatten() {
+        // An opening inside an earlier predicate is no attribute of the run.
+        if opened.start() < at {
+            continue;
+        }
         let mut depth = 1_usize;
         let (mut last, mut end) = (opened.end(), opened.end());
-        for (offset, c) in attributes[opened.end()..].char_indices() {
+        for (offset, c) in masked[opened.end()..].char_indices() {
             if depth == 0 {
                 break;
             }
@@ -178,13 +252,11 @@ pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
         }
         // The predicate ends ahead of the last character read: its closing parenthesis, or the
         // text's last character where the parenthesis never closes.
-        held = cfg_holds(&attributes[opened.end()..last], arch)? && held;
-        // A `cfg(` inside an earlier predicate starts ahead of `at` and adds nothing here.
-        rest.push_str(attributes.get(at..opened.start()).unwrap_or(""));
+        held = cfg_holds(&live[opened.end()..last], arch)? && held;
+        rest.push_str(&searched[at..opened.start()]);
         at = end;
     }
-    rest.push_str(&attributes[at..]);
-    let joined = || words(attributes).collect::<Vec<_>>().join(" ");
+    rest.push_str(&searched[at..]);
     if rest.contains("target_arch") {
         return Err(Fault::new(
             UNWEIGHED,
@@ -209,14 +281,52 @@ static LINE_INNER: LazyLock<Regex> =
 
 static TEST_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^[ \t]*#\[test\]"));
 
-/// One module scope: its code, its items over its masked code, and each inner attribute at a
-/// line's start that stands outside every brace block.
+/// One attribute of an item's attribute lines in masked code.
+static DIRECT_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| compiled(ATTRIBUTE));
+
+/// Whether one direct attribute of `masked`, an item's attribute lines in masked code, is the
+/// whole `#[test]`. The same text inside another attribute's brackets or in a literal is no
+/// attribute of the item.
+fn marked(masked: &str) -> bool {
+    let mut direct = DIRECT_ATTRIBUTE.find_iter(masked);
+    direct.any(|attribute| attribute.as_str() == "#[test]")
+}
+
+/// One module scope: its code, its items over its masked code, and its inner attributes: each
+/// one at a line's start that stands outside every brace block, and the run at the scope's
+/// head as the build's tokens give it.
 pub struct ScopeViews {
     code: String,
     items: Items,
     inner: Vec<Range<usize>>,
     /// Each brace's offset with the count of `{` less the count of `}` through that brace.
     braces: Vec<(usize, isize)>,
+}
+
+/// Why the listing reader takes no answer from one declaration: the forms that the
+/// control-text reader refuses for a function's test status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unowned {
+    /// An attribute stands directly ahead of the declaration's attribute lines, on a line
+    /// that is none of them: behind code on its line, or with a blank behind its `#`.
+    Run,
+    /// The function's body opens with an inner attribute.
+    Body,
+}
+
+impl Unowned {
+    fn clause(self) -> &'static str {
+        match self {
+            Self::Run => {
+                "behind an attribute on a line that is no line of its run of attributes: one \
+                 item owns one whole run, and the reader takes no part of it for the whole"
+            }
+            Self::Body => {
+                "with a body that opens with an inner attribute, which the reader weighs for \
+                 no function"
+            }
+        }
+    }
 }
 
 impl ScopeViews {
@@ -253,6 +363,13 @@ impl ScopeViews {
                 })
                 .collect();
         }
+        // The run at the scope's head is read token by token, as the build reads it: blanks
+        // may stand between `#`, `!` and the bracket, and an attribute may share a line with
+        // the scope's opening brace, where no line's start finds it.
+        let head = inner_attributes(masked);
+        if !head.is_empty() && !views.inner.contains(&head) {
+            views.inner.push(head);
+        }
         views
     }
 
@@ -264,42 +381,223 @@ impl ScopeViews {
         &self.items
     }
 
-    /// The code of each inner attribute of the scope itself, in order.
+    /// The code of each inner attribute of the scope itself, in order, and behind them the
+    /// run of inner attributes at the scope's head where no line's start finds it whole.
     pub fn inner(&self) -> impl Iterator<Item = &str> {
         self.inner.iter().map(|span| &self.code[span.clone()])
     }
 
-    /// Whether as many `{` as `}` stand ahead of `at` in the masked code.
+    /// Whether as many `{` as `}` stand ahead of `at` in the masked code. Parentheses and
+    /// brackets count toward no depth, so an item inside a macro call's parentheses or brackets
+    /// is outside every block.
     pub fn outside_blocks(&self, at: usize) -> bool {
         let ahead = self.braces.partition_point(|&(brace, _)| brace < at);
         ahead == 0 || self.braces[ahead - 1].1 == 0
     }
 
-    fn declared(&self, kind: Kind, name: &str) -> Vec<&str> {
-        let whole = 0..self.items.masked().len();
-        self.items
-            .direct_matches(&whole, kind, name, false)
-            .into_iter()
-            .filter(|item| self.outside_blocks(item.span().start))
-            .map(|item| &self.code[item.attributes()])
-            .collect()
+    /// The attribute lines of each `kind` item that libtest lists as `name` and that the scope
+    /// declares directly and outside every brace block, with whether one of its direct
+    /// attributes is the whole `#[test]`. The name is compared with the one spelling libtest
+    /// prints for the declaration: `probe` finds `fn r#probe`, and `r#probe` finds none.
+    ///
+    /// One item owns one whole run of attributes. `Err` where a declaration of the name
+    /// stands in a form the reader takes no answer from, as the control-text reader refuses
+    /// it: an attribute directly ahead of its attribute lines, on a line that is none of
+    /// them, and a function's body that opens with an inner attribute. No other declaration
+    /// of the name answers in its place.
+    fn declared(&self, kind: Kind, name: &str) -> Result<Vec<(&str, bool)>, Unowned> {
+        let masked = self.items.masked();
+        let whole = 0..masked.len();
+        let mut found = Vec::new();
+        for item in self.items.listed_matches(&whole, kind, name, false) {
+            if !self.outside_blocks(item.span().start) {
+                continue;
+            }
+            let lines = item.attributes();
+            if attributed(&masked[..lines.start]) {
+                return Err(Unowned::Run);
+            }
+            if kind == Kind::Fn && body_opens_inner(masked, item.name().end) {
+                return Err(Unowned::Body);
+            }
+            let test = marked(&masked[lines.clone()]);
+            found.push((&self.code[lines], test));
+        }
+        Ok(found)
     }
 }
 
-/// [`LaneRoot::lane_witness`] attempts at most `WITNESS_SCOPES` scope lookups, counting the
-/// starting module.
+/// [`LaneRoot::lane_witness`] enqueues at most `WITNESS_SCOPES` module paths, counting the
+/// starting module: it attempts at most that many scope lookups, and its frontier never holds
+/// more paths than that.
 pub const WITNESS_SCOPES: usize = 1 << 16;
 
 type Read = Result<Rc<ScopeViews>, Fault>;
 
-/// The crate root caches resolved scopes and [`no_scope`] faults by module path. A later lookup
-/// retries the walk after any other fault. The cached results hold while the module files under
-/// the directory stay as they are.
+/// One build a placed read of the admission asks: the test build on a host of `arch` that the
+/// citing lane runs, as `mode` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Build {
+    pub arch: Arch,
+    pub mode: Mode,
+}
+
+/// The kind of build a lane's command compiles its tests in. Each sets the options of
+/// [`LANE_OPTIONS`] as the workspace lane has them, but for the options it is named for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Mode {
+    /// The workspace lane's test build, which the lanes that name no build of their own run.
+    Plain,
+    /// The test build under Miri, as the lanes `miri` and `sweep` run it: `miri` is set.
+    Miri,
+    /// The test build of the `loom` lane: `loom` is set, and `debug_assertions` is not, since
+    /// the lane builds its tests with `--release` and the release profile leaves them off.
+    Loom,
+    /// The build of the `kani` lane's harnesses: `kani` is set and `test` is not, since the
+    /// lane compiles the package's library and no test target.
+    Kani,
+    /// The test build of the `asan` lane, under address sanitizer: the build script of a
+    /// package of [`SANITIZED`] sets that package's flag for such a build.
+    Asan,
+}
+
+/// One attribute of a run in masked code, inner or outer, with blanks around the `!`.
+static GATE_ATTRIBUTE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"#{SPACE}*!?{SPACE}*{}", &ATTRIBUTE[1..])));
+
+/// The head of a direct `cfg` attribute in masked code, through the parenthesis that opens its
+/// predicate.
+static GATE_CFG: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"\A#{SPACE}*!?{SPACE}*\[{SPACE}*cfg{SPACE}*\(")));
+
+/// The tail of a direct `cfg` attribute behind its predicate.
+static GATE_CLOSE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A\){SPACE}*\]\z")));
+
+/// The `cfg` that the build script of a package sets for a build under address sanitizer,
+/// by the package's directory: each flag is its own package's, and the build of another
+/// package declares none of it.
+pub(super) const SANITIZED: [(&str, &str); 2] =
+    [("kestrike", "kestrike_asan"), ("spdk-sys", "spdk_sys_asan")];
+
+impl Build {
+    /// The name a reader keeps this build's scopes under.
+    pub(super) fn name(self) -> &'static str {
+        match (self.arch, self.mode) {
+            (Arch::X86_64, Mode::Plain) => "x86_64",
+            (Arch::Aarch64, Mode::Plain) => "aarch64",
+            (Arch::X86_64, Mode::Miri) => "x86_64 under miri",
+            (Arch::Aarch64, Mode::Miri) => "aarch64 under miri",
+            (Arch::X86_64, Mode::Loom) => "x86_64 under loom",
+            (Arch::Aarch64, Mode::Loom) => "aarch64 under loom",
+            (Arch::X86_64, Mode::Kani) => "x86_64 under kani",
+            (Arch::Aarch64, Mode::Kani) => "aarch64 under kani",
+            (Arch::X86_64, Mode::Asan) => "x86_64 under asan",
+            (Arch::Aarch64, Mode::Asan) => "aarch64 under asan",
+        }
+    }
+
+    /// What this build of the package `krate` holds for one option, derived from the build's
+    /// target, its package and its mode: the lane's tables for the target, with `miri`,
+    /// `loom`, `kani`, `test` and `debug_assertions` as the build's mode has them and the
+    /// package's sanitizer flag of [`SANITIZED`] set under address sanitizer and unset in
+    /// every other build of the package. `None` for an option the tables declare no value
+    /// for, which stays undecided: a feature, a flag a command line passes, and a sanitizer
+    /// flag of another package, which no build of `krate` declares.
+    fn held(self, krate: &str, name: &str, value: Option<&str>) -> Option<bool> {
+        let sanitized = || {
+            let own = SANITIZED.iter().find(|(_, flag)| *flag == name)?;
+            (own.0 == krate).then_some(self.mode == Mode::Asan)
+        };
+        match value {
+            None if name == "miri" => Some(self.mode == Mode::Miri),
+            None if name == "loom" => Some(self.mode == Mode::Loom),
+            None if name == "kani" => Some(self.mode == Mode::Kani),
+            None if SANITIZED.iter().any(|(_, flag)| *flag == name) => sanitized(),
+            None if name == "test" => Some(self.mode != Mode::Kani),
+            None if name == "debug_assertions" => Some(self.mode != Mode::Loom),
+            None => {
+                let found = LANE_OPTIONS.iter().find(|(option, _)| *option == name);
+                found.map(|&(_, held)| held)
+            }
+            Some(value) if name == "target_arch" => Some(value == self.arch.name()),
+            Some(value) => lane_values(name, self.arch).map(|values| values.contains(&value)),
+        }
+    }
+
+    /// Whether this build of the package `krate` compiles what stands below `attributes`, a
+    /// run of outer attributes
+    /// or the inner attributes of a scope as the source writes them, or `None` where the run
+    /// holds a condition the build's tables give no answer for. Each direct attribute is
+    /// weighed alone. A direct `cfg` attribute holds where its predicate does: the predicate
+    /// is read as the source writes it, with each comment blank and each value kept, and an
+    /// option the
+    /// tables hold no value for leaves the predicate undecided unless the rest decides it, as
+    /// `any(miri, feature = "wide")` holds under Miri. An attribute that is no `cfg` and holds the tokens
+    /// of one, as a `cfg_attr` that applies a `cfg`, is undecided, since the reader expands
+    /// none. Every other attribute gates nothing. A run with one attribute that does not hold
+    /// is not compiled, whatever else it holds; otherwise one undecided attribute leaves the
+    /// run undecided, which is no answer of `true`. A run that names `cfg` and holds U+200E
+    /// or U+200F in its masked code is undecided whole: the lexer reads each as white space,
+    /// and one between the tokens of a `cfg` hides it from the patterns.
+    pub(super) fn compiles(self, krate: &str, attributes: &str) -> Option<bool> {
+        if !attributes.contains("cfg") {
+            return Some(true);
+        }
+        let masked = crate::rust_text::code(attributes);
+        // A mark the lexer reads as white space can stand between the tokens of a `cfg`.
+        if masked.contains(MARKS) {
+            return None;
+        }
+        let live = commentless(attributes);
+        let mut undecided = false;
+        let mut at = 0;
+        let mut outside = String::new();
+        for direct in GATE_ATTRIBUTE.find_iter(&masked) {
+            outside.push_str(&masked[at..direct.start()]);
+            at = direct.end();
+            let Some(opened) = GATE_CFG.find(direct.as_str()) else {
+                undecided |= captures_bounded(&APPLIED_CFG, direct.as_str(), 0).is_some();
+                continue;
+            };
+            let inside = &direct.as_str()[opened.end()..];
+            let mut depth = 1_usize;
+            let closed = inside.bytes().position(|byte| {
+                depth += usize::from(byte == b'(');
+                depth -= usize::from(byte == b')');
+                depth == 0
+            });
+            let whole = closed.filter(|&close| GATE_CLOSE.is_match(&inside[close..]));
+            let predicate = whole.map(|close| {
+                let start = direct.start() + opened.end();
+                &live[start..start + close]
+            });
+            let formula = predicate.and_then(|predicate| cfg_formula(predicate).ok());
+            match formula.and_then(|formula| cfg_weigh(&formula, |n, v| self.held(krate, n, v))) {
+                Some(true) => {}
+                Some(false) => return Some(false),
+                None => undecided = true,
+            }
+        }
+        outside.push_str(&masked[at..]);
+        undecided |= captures_bounded(&APPLIED_CFG, &outside, 0).is_some();
+        (!undecided).then_some(true)
+    }
+}
+
+/// The crate root caches resolved scopes and [`no_scope`] faults by module path and
+/// architecture. A later lookup retries the walk after any other fault. The cached results hold
+/// while the module files under the directory stay as they are.
 pub struct LaneRoot<'a> {
     text: &'a str,
+    /// Each span of `text` that holds the text of a sibling file the root includes, with
+    /// that file's path.
+    inserted: &'a [(Range<usize>, PathBuf)],
+    /// The sibling files of the root, from which a walk splices the includes of an inline
+    /// module it selects.
+    siblings: Option<&'a Siblings>,
     directory: &'a Path,
     source: &'a Path,
-    scopes: RefCell<HashMap<Vec<String>, Read>>,
+    scopes: RefCell<HashMap<(Vec<String>, Arch), Read>>,
     declared: RefCell<Declared>,
 }
 
@@ -309,6 +607,8 @@ impl<'a> LaneRoot<'a> {
     pub fn new(text: &'a str, directory: &'a Path, source: &'a Path) -> Self {
         Self {
             text,
+            inserted: &[],
+            siblings: None,
             directory,
             source,
             scopes: RefCell::new(HashMap::new()),
@@ -316,29 +616,74 @@ impl<'a> LaneRoot<'a> {
         }
     }
 
-    /// The one scope the module path `names` leads to from the root.
+    /// This root as `root` holds it beside its text: each span of the text that holds the
+    /// text of a sibling file it includes, with that file's path, so that a fault of a
+    /// declaration inside such a span names the sibling file; and the root's sibling files,
+    /// from which each walk splices the includes of an inline module it selects.
+    pub(super) fn with_siblings(mut self, root: &'a Root) -> Self {
+        self.inserted = &root.inserted;
+        self.siblings = root.siblings.as_ref();
+        self
+    }
+
+    /// The one scope the module path `names` leads to from the root in the lane's build on a
+    /// host of `arch`. The walk weighs the attributes of each module declaration on the way
+    /// with [`attributes_hold`], ahead of opening the declaration's file, and follows the
+    /// declarations that build compiles alone: a file that only the other architecture's
+    /// build reads is not opened, and two declarations of one name that the two builds divide
+    /// lead to one scope each.
     ///
     /// # Errors
     ///
     /// A [`no_scope`] fault with `the module path '<path>' resolves to <n> module scopes` where
-    /// the walk gives no scope text or two that differ. The walk's fault for a module file it
+    /// the walk reaches no scope or more than one: the scopes are counted as the walk reaches
+    /// them behind its gates, so two declarations of a module that one build compiles are
+    /// two scopes, with one text or with two. The fault of [`attributes_hold`] for a
+    /// declaration on the way whose attributes it cannot weigh, with the path of the file
+    /// that holds the declaration ahead of its reason: the root, a module file, or the
+    /// sibling file whose text stands in the place of its include. The walk's fault for a module
+    /// file it
     /// fails to read and for a path of 128 names or more, and the views' fault for a block
-    /// comment that never closes.
-    pub fn scope_views(&self, names: &[&str]) -> Result<Rc<ScopeViews>, Fault> {
-        let key: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+    /// comment that never closes. If the walk finds a lone carriage return in a module file, it
+    /// returns a fault with the file's path and the line containing the carriage return.
+    pub fn scope_views(&self, names: &[&str], arch: Arch) -> Result<Rc<ScopeViews>, Fault> {
+        let path: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+        let key = (path, arch);
         if let Some(read) = self.scopes.borrow().get(&key) {
             return read.clone();
         }
-        let first = Input::Body(
-            self.text.to_owned(),
+        let first = Input::Root(
+            Root {
+                text: self.text.to_owned(),
+                inserted: self.inserted.to_vec(),
+                siblings: self.siblings.cloned(),
+            },
             self.directory.to_owned(),
             self.source.to_owned(),
         );
-        let texts = walk(first, names, &mut self.declared.borrow_mut())?;
-        let distinct: HashSet<&str> = texts.iter().map(String::as_str).collect();
+        let mut refused = None;
+        let mut gate = |attributes: &str| {
+            // The predicates are weighed on the run's code, with each comment blank.
+            let run = rust_views(attributes, &Text::default(), true).ok()?;
+            let held = attributes_hold(run.code(), arch);
+            held.map_err(|fault| refused = Some(fault)).ok()
+        };
+        let declared = &mut self.declared.borrow_mut();
+        let walked = gated_listing_walk(first, names, declared, &mut gate);
+        if let Some(fault) = refused {
+            // The walk names the file that holds the declaration its gate refused.
+            let Err(error) = &walked else {
+                return Err(fault);
+            };
+            let reason = text!(spelled(error.path()), ": ", *fault.reason());
+            return Err(Fault::new(fault.class(), reason));
+        }
+        let texts = walked?;
         let path = names.join("::");
-        let read = match distinct.iter().next() {
-            Some(scope) if distinct.len() == 1 => {
+        // One build holds one module of a name: each scope the walk reaches behind its gates
+        // is one instance, and two instances of one text are still two.
+        let read = match texts.as_slice() {
+            [scope] => {
                 let views = rust_views(scope, &Text::from(path), false)?;
                 Ok(Rc::new(ScopeViews::new(views.code(), views.masked())))
             }
@@ -347,7 +692,7 @@ impl<'a> LaneRoot<'a> {
                 format!(
                     "the module path {} resolves to {} module scopes",
                     python::repr_3_9(&Value::String(Text::from(path))),
-                    distinct.len()
+                    texts.len()
                 ),
             )),
         };
@@ -360,7 +705,10 @@ impl<'a> LaneRoot<'a> {
     /// holds there. The way is the inner attributes of each scope from the root down and the
     /// attribute lines of one declaration of each name, so a name declared twice counts where
     /// either declaration's attributes hold. A declaration stands directly in its scope and
-    /// outside every brace block.
+    /// outside every brace block. The function a test id names counts where one and the same
+    /// declaration holds on `arch` and carries the attribute `#[test]`, whole and direct: a
+    /// function with no such attribute is no test, and the attribute on another declaration
+    /// of the name, one that does not hold on `arch`, marks none that does.
     ///
     /// # Errors
     ///
@@ -371,7 +719,7 @@ impl<'a> LaneRoot<'a> {
     pub fn lane_compiles(&self, test: &str, arch: Arch, module: bool) -> Result<bool, Fault> {
         let names: Vec<&str> = test.split("::").collect();
         for depth in 0..names.len() + usize::from(module) {
-            let scope = self.scope_views(&names[..depth])?;
+            let scope = self.scope_views(&names[..depth], arch)?;
             if !every(scope.inner(), arch)? {
                 return Ok(false);
             }
@@ -383,7 +731,19 @@ impl<'a> LaneRoot<'a> {
             } else {
                 (Kind::Fn, "fn")
             };
-            let declared = scope.declared(kind, name);
+            let declared = scope.declared(kind, name).map_err(|unowned| {
+                let path = names[..depth].join("::");
+                let place = if path.is_empty() {
+                    "the crate root"
+                } else {
+                    &path
+                };
+                let clause = unowned.clause();
+                Fault::new(
+                    UNWEIGHED,
+                    format!("{place} declares the {word} {name} for {test} {clause}"),
+                )
+            })?;
             if declared.is_empty() {
                 let path = names[..depth].join("::");
                 let place = if path.is_empty() {
@@ -397,8 +757,9 @@ impl<'a> LaneRoot<'a> {
                 ));
             }
             let mut any = false;
-            for attributes in declared {
-                any = attributes_hold(attributes, arch)? || any;
+            for (attributes, test) in declared {
+                let held = attributes_hold(attributes, arch)?;
+                any = held && (kind == Kind::Mod || test) || any;
             }
             if !any {
                 return Ok(false);
@@ -419,37 +780,52 @@ impl<'a> LaneRoot<'a> {
     /// # Errors
     ///
     /// A scope read can return a fault other than [`no_scope`]. The search also returns a fault
-    /// when it dequeues path number [`WITNESS_SCOPES`] + 1, counting `module` first. The search
+    /// where a scope declares the module that would be path number [`WITNESS_SCOPES`] + 1 of
+    /// the search, counting `module` first: a path is charged where it is enqueued, ahead of
+    /// any test of the scope that declares it. The search
     /// propagates a [`no_scope`] fault when `lane_compiles` returns it for a candidate.
     pub fn lane_witness(&self, module: &str, arch: Arch) -> Result<Option<String>, Fault> {
         self.witness_within(module, arch, WITNESS_SCOPES)
     }
 
-    /// [`LaneRoot::lane_witness`] with `scopes` as its bound on scope lookups.
+    /// How many scope lookups this root holds an answer for: the cases count them.
+    #[cfg(test)]
+    pub(super) fn lookups(&self) -> usize {
+        self.scopes.borrow().len()
+    }
+
+    /// [`LaneRoot::lane_witness`] with `scopes` as its bound on the paths it enqueues.
     pub(super) fn witness_within(
         &self,
         module: &str,
         arch: Arch,
         scopes: usize,
     ) -> Result<Option<String>, Fault> {
+        let over = || {
+            Fault::new(
+                "Crash",
+                format!("the module {module} holds more than {scopes} module scopes"),
+            )
+        };
+        if scopes == 0 {
+            return Err(over());
+        }
         let mut pending = vec![module.to_owned()];
         let mut next = 0;
         while let Some(path) = pending.get(next).cloned() {
             next += 1;
-            if next > scopes {
-                return Err(Fault::new(
-                    "Crash",
-                    format!("the module {module} holds more than {scopes} module scopes"),
-                ));
-            }
             let names: Vec<&str> = path.split("::").collect();
-            let scope = match self.scope_views(&names) {
-                Err(fault) if no_scope(&fault) => continue,
+            let scope = match self.scope_views(&names, arch) {
+                Err(fault) if no_scope(&fault) || unweighed(&fault) => continue,
                 read => read?,
             };
-            for (kind, name, found) in scope.items.index() {
+            for (kind, name, found) in scope.items.listed_index() {
                 let test = format!("{path}::{name}");
                 if kind == Kind::Mod {
+                    // The path is charged ahead of the push, so the frontier stays in the bound.
+                    if pending.len() >= scopes {
+                        return Err(over());
+                    }
                     pending.push(test);
                     continue;
                 }

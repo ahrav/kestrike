@@ -2,10 +2,10 @@
 //! argv and each input text's file name and SHA-256 digest.
 //! Each `strays` row stores a mutant row outside its form and the refusal it gets.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use super::super::case_tests::{array, object, text};
+use super::super::case_tests::{array, fields, object, text};
 use super::super::forms_tests::{probe_unbound_argv, probe_unbound_replay};
 use super::super::recorded_tests::{self, control};
 use super::super::{Command, DISPATCH, Dispatch};
@@ -52,6 +52,67 @@ fn mint_dispatch() -> Dispatch {
 fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_and_each_changed_row_fails()
  {
     control(DOCUMENT, "mint", 41);
+}
+
+const ADDED: &str = "mint-mutant-write-skips-a-version-at-the-write";
+const FREE: &str = "mint-mutant-write-skips-a-version";
+const DIRECTED: &str = "mint-mutant-write-moves-the-binding";
+
+#[test]
+fn the_added_directed_skip_holds_the_recorded_search_of_one_case_and_mutation_of_another() {
+    let recorded = |member: &str, name: &str| {
+        let found = rows(member)
+            .into_iter()
+            .find(|row| text(object(row).get("name").unwrap()) == name);
+        found.unwrap_or_else(|| panic!("{member} records {name}"))
+    };
+    assert!(
+        rows("cases")
+            .iter()
+            .all(|row| text(object(row).get("name").unwrap()) != ADDED)
+    );
+    let mut wanted = fields(&recorded("cases", DIRECTED));
+    wanted.name = ADDED.into();
+    wanted.mutations = fields(&recorded("cases", FREE)).mutations;
+    let case = named(ADDED);
+    assert_eq!(case.fields(), &wanted);
+
+    let input = recorded("inputs", DIRECTED);
+    let argv: Vec<OsString> = array(object(&input).get("argv").unwrap())
+        .iter()
+        .map(|word| text(word).into())
+        .collect();
+    let (quint, directory) = (OsStr::new("quint"), Path::new("/evidence"));
+    assert_eq!(
+        DISPATCH.command(&case, quint, directory, Some(9999), None),
+        Ok(argv)
+    );
+
+    let digest = |name: &str, file: &str| {
+        let input = recorded("inputs", name);
+        let found =
+            array(object(&input).get("texts").unwrap())
+                .iter()
+                .find_map(|pair| match array(pair) {
+                    [named, digest] if text(named) == file => Some(text(digest).to_owned()),
+                    _ => None,
+                });
+        (
+            file.to_owned(),
+            found.unwrap_or_else(|| panic!("{name} records {file}")),
+        )
+    };
+    let texts = [digest(FREE, "mint.qnt"), digest(DIRECTED, "case.qnt")];
+    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
+    let (_, model) = blobs
+        .iter()
+        .find(|(path, _)| path == "quint/mint.qnt")
+        .unwrap();
+    let same = recorded_tests::other_blob(&source().join("mint.qnt"), model).is_none();
+    assert_eq!(
+        recorded_tests::row_holds(&case, &texts, &source(), "mint.qnt", same),
+        Ok(())
+    );
 }
 
 #[test]

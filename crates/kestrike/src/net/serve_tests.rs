@@ -36,7 +36,8 @@ impl<C: Retaining> Core<C> {
     ) -> Result<Self, EngineBudgetExceeded> {
         assert_eq!(table.peers(), peers);
         let requests = Requests::new(table, config.slots, budget)?;
-        let serve = ServeCore::new(config, &requests, batch, now_us, windows, 0, budget)?;
+        let reads = (windows, 0, requests.table().slots());
+        let serve = ServeCore::new(config, &requests, batch, now_us, reads, budget)?;
         Ok(Self { serve, requests })
     }
 
@@ -45,7 +46,7 @@ impl<C: Retaining> Core<C> {
         let mut budget = EngineBudget::new(1 << 20);
         let requests = Requests::new(RequestTable::new(4, 2, 2), CONFIG.slots, &mut budget)
             .expect("the budget holds the namespace");
-        let serve = ServeCore::new(CONFIG, &requests, 128, 0, 4, ahead, &mut budget)
+        let serve = ServeCore::new(CONFIG, &requests, 128, 0, (4, ahead, 4), &mut budget)
             .expect("the budget holds the core");
         Self { serve, requests }
     }
@@ -2520,7 +2521,7 @@ fn a_debug_build_stops_a_sent_reply_that_names_an_active_put() {
     let mut budget = EngineBudget::new(1 << 20);
     let table = RequestTable::<Request<Chunk, ()>>::new(4, 2, 2);
     let mut requests = Requests::new(table, CONFIG.slots, &mut budget).unwrap();
-    let mut serve = ServeCore::new(CONFIG, &requests, 128, 0, 4, 0, &mut budget).unwrap();
+    let mut serve = ServeCore::new(CONFIG, &requests, 128, 0, (4, 0, 4), &mut budget).unwrap();
     let (peer, wire) = (PeerId(0), RequestId::from_wire(1 << 48 | 1));
     let id = requests.admit(peer, wire, || Request::Put(())).unwrap();
     let error = PutReply {
@@ -3584,6 +3585,16 @@ fn an_empty_object_and_a_late_read_end_complete_in_order() {
     assert!(poll(&mut core, 0).is_empty(), "the read has not ended");
     core.read_done(id, ReadEnd::Complete(manifest), 0);
     assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 1)]);
+}
+
+/// A copy of a core keeps its count of live GET records, so a twin history the copy runs is admitted against the same count. With one GET live the copy reads a count of one and passes the index check, which holds the count to the table's GET records.
+#[test]
+fn a_copy_of_a_core_with_a_live_get_keeps_its_count_of_live_gets() {
+    let mut core = core();
+    started(&mut core, &get(2, 4, 2), 2);
+    let copy = core.clone();
+    assert_eq!(copy.serve.live_gets(), 1);
+    copy.check_indexes();
 }
 
 /// A new GET at the last generation is refused CounterExhausted; a lower generation after a higher one was admitted drops.

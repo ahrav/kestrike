@@ -29,7 +29,10 @@ mod pointer;
 mod row;
 mod row_selection;
 mod runner;
-use runner::{Seam, control, document, escaping, planting, refusing, replayed};
+pub(crate) use runner::manifests;
+use runner::{
+    Seam, control, document, escaping, manifesting, planting, refusing, replayed, scanning,
+};
 
 /// Removes its directory on drop.
 struct Removed(PathBuf);
@@ -242,6 +245,16 @@ fn the_runner_refuses_a_document_it_cannot_vouch_for_before_it_starts_the_tool()
 #[test]
 fn the_runner_plants_no_member_through_a_symbolic_link() {
     planting(&CommandLine, "aggregate", CHILDREN);
+}
+
+#[test]
+fn the_runner_writes_no_manifest_through_a_symbolic_link() {
+    manifesting(&CommandLine);
+}
+
+#[test]
+fn the_runner_fails_where_it_cannot_list_the_crates_and_passes_a_checkout_without_them() {
+    scanning(&CommandLine);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use super::*;
 use crate::json::{self, Object, Value};
 
 /// The digest covers the whole text of the names recording, its JSON whitespace included.
-const NAMES_SHA256: &str = "513f468a503759697533428737807736f5bfe68823b40080e86e7bfcdfc7f4f1";
+const NAMES_SHA256: &str = "191d76b0f6e908ac09bbe3407a68b6744dc9c5e4ab16a2ff65af638222b33700";
 
 fn pinned(text: &str) -> Result<&str, String> {
     let whole = crate::python::hexdigest(text.as_bytes());
@@ -61,6 +61,33 @@ pub(super) fn recorded<T>(items: Vec<T>, family: impl Fn(&T) -> &str) -> Vec<T> 
     items.into_iter().filter(|item| !listed(item)).collect()
 }
 
+pub(super) struct Added {
+    pub(super) family: String,
+    pub(super) name: String,
+    /// `after` names a case in the same family, either from the recording or from an earlier
+    /// `added_cases.json` row.
+    pub(super) after: String,
+}
+
+pub(super) static ADDED: LazyLock<Vec<Added>> = LazyLock::new(|| {
+    let document = json::parse_unique(include_str!("added_cases.json")).unwrap();
+    array(object(&document).get("cases").unwrap())
+        .iter()
+        .map(|row| {
+            let member = |key| text(object(row).get(key).unwrap()).to_owned();
+            Added {
+                family: member("family"),
+                name: member("name"),
+                after: member("after"),
+            }
+        })
+        .collect()
+});
+
+pub(super) fn added(name: &str) -> bool {
+    ADDED.iter().any(|case| case.name == name)
+}
+
 static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
     let rows = rows("names");
     assert_eq!(
@@ -69,7 +96,8 @@ static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
         "recorded name count differs from the reviewed count"
     );
     let mut seen = BTreeSet::new();
-    rows.iter()
+    let mut names: Vec<(String, String)> = rows
+        .iter()
         .map(|v| {
             let [family, name] = array(v) else {
                 panic!("expected family and name")
@@ -78,7 +106,21 @@ static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
             assert!(seen.insert(name), "duplicate recorded name {name}");
             (text(family).into(), name.into())
         })
-        .collect()
+        .collect();
+    for case in &*ADDED {
+        let name = case.name.as_str();
+        assert!(
+            seen.insert(name),
+            "a recording or an earlier row holds {name}"
+        );
+        let at = names
+            .iter()
+            .position(|(_, recorded)| *recorded == case.after)
+            .unwrap_or_else(|| panic!("{name} stands behind no listed case {}", case.after));
+        assert_eq!(names[at].0, case.family, "{name}");
+        names.insert(at + 1, (case.family.clone(), case.name.clone()));
+    }
+    names
 });
 
 fn source() -> std::path::PathBuf {

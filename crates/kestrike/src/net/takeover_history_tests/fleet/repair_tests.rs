@@ -2657,6 +2657,7 @@ fn each_repair_outcome_fails_by_its_rule_and_the_unaltered_run_passes() {
             commands: Vec::new(),
             round: 0,
             firings: 0,
+            consumed: None,
         };
         report.hosts.takeovers.push(attempt);
     };

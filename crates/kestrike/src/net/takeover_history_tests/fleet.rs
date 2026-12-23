@@ -14,7 +14,8 @@
 //! `settle` (`Fleet::rise`). Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
 //! its start from that core, and each status the fleet builds for the process carries the run the start gave. A
 //! standby's takeover in a host scenario (`hosts`) runs
-//! one `host::stand_by` view period (`owners::stand_by`) through a fencer over the standby's device double, and its
+//! one view period of the standby branch of `begin` (`owners::stand_by`, `host::incarnation::standby`), whose
+//! `host::stand_by` takes over through a fencer over the standby's device double, and its
 //! tenure starts through the same production bring-up (`Fleet::rise`). The `actors` module holds the owner turn and
 //! the reconciler tick.
 //!
@@ -1220,6 +1221,10 @@ impl Config {
         Self::repair(root, Scenario::ImpairedBrief)
     }
 
+    pub(crate) fn impaired_reread(root: u64) -> Self {
+        Self::repair(root, Scenario::ImpairedReread)
+    }
+
     pub(crate) fn stall(root: u64) -> Self {
         Self::repair(root, Scenario::Stall)
     }
@@ -1521,7 +1526,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v108-a-supervisor-core-numbers-each-run-and-a-host-s-agent-receives-the-statuses-its-incarnations-publish";
+    b"fleet-v109-a-successor-of-a-hold-carries-the-held-label-and-a-drawn-stall-charges-a-takeover-of-each-shard-its-host-holds";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1536,6 +1541,7 @@ pub(crate) struct Recovered {
     pub(crate) rounds: u64,
     /// The objects the sweep counted eligible and how many of them it received with exact bytes. The sweep sends a
     /// GET of every object of the shard's world.
+    /// A cold sweep after a checkpoint drop can count an object the cold tenure served.
     pub(crate) sweep: Option<(u32, u32)>,
     pub(crate) share: HostShare,
     pub(crate) peak_bytes: u64,
@@ -1572,8 +1578,6 @@ pub(crate) struct ShardReport {
     pub(crate) requested: Vec<u8>,
     /// The objects whose INVALIDATE a tenure of the shard acknowledged.
     pub(crate) invalidated: BTreeSet<u8>,
-    /// Each eligible object a sweep's exact count excludes, with the sweeping tenure, in send order. A sweep's
-    /// exact count is its eligible count less its entries here.
     pub(crate) unserved: Vec<(Tenure, u8)>,
     /// Each tenure of the shard that activated, with the host that restarted it, in activation order.
     pub(crate) activated: Vec<(Tenure, Host)>,
@@ -1874,7 +1878,8 @@ impl Report {
     pub(crate) fn judged(&self) -> Verdicts {
         let (config, rows) = (&self.config, (&self.shards[..], &self.evidence));
         let faults = (&self.volumes, &self.end_faults());
-        judge(config, self.crashes, rows, &self.recon, faults)
+        let tenures = (&self.duties, &self.hosts);
+        judge(config, self.crashes, rows, tenures, &self.recon, faults)
     }
 
     /// The volume-side faults in force when the run ended, as the script of the report's configuration, the firing
@@ -2314,6 +2319,7 @@ fn judge(
     config: &Config,
     crashes: u32,
     (shards, evidence): (&[ShardReport], &Evidence),
+    (duties, hosts): (&DutyLog, &HostLog),
     recon: &ReconLog,
     faults: (&volumes::VolumeLog, &oracles::EndFaults),
 ) -> Verdicts {
@@ -2334,33 +2340,61 @@ fn judge(
         let Some(shard) = placed(row.shard) else {
             return false;
         };
-        let logged = (evidence.activations.iter()).filter(|(of, ..)| *of == row.shard);
-        let mut open: Vec<(Tenure, Host)> =
-            logged.map(|&(_, tenure, host)| (tenure, host)).collect();
+        let dropped: Vec<Tenure> = (evidence.drops.iter())
+            .filter(|drop| drop.shard == row.shard)
+            .map(|drop| drop.tenure)
+            .collect();
+        let lists = |log: &[(u32, Tenure)], tenure| log.contains(&(row.shard.get(), tenure));
+        let mut open: Vec<(Tenure, Host)> = (evidence.activations.iter())
+            .filter(|(of, ..)| *of == row.shard)
+            .map(|&(_, tenure, host)| (tenure, host))
+            .filter(|(tenure, _)| !dropped.contains(tenure))
+            .filter(|(tenure, _)| !lists(&hosts.deposed_unopened, *tenure))
+            .collect();
+        let lined = (duties.lines.iter())
+            .filter(|(of, _)| *of == row.shard.get())
+            .all(|(_, tenure)| open.iter().any(|(logged, _)| logged == tenure));
         let takes = |recovered: &Recovered| {
             let entry = (recovered.tenure, recovered.host);
             let at = open.iter().position(|logged| *logged == entry);
             at.map(|at| open.swap_remove(at)).is_some()
         };
+        let taken = shard.recoveries.iter().all(takes);
+        let served = open
+            .iter()
+            .filter(|(tenure, _)| lists(&duties.lines, *tenure));
+        let counted = shard.recoveries.len() + served.count() <= row.activations;
         let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
-        let behind_a_drop = |tenure: Tenure| {
-            let mut drops = (evidence.drops.iter()).filter(|drop| drop.shard == row.shard);
-            drops.any(|drop| drop.tenure < tenure)
+        let mut histories = (evidence.histories.iter()).filter(|(of, _)| *of == row.shard);
+        let history = match (histories.next(), histories.next()) {
+            (Some((of, versions)), None) if versions.iter().all(|v| v.shard == *of) => {
+                Some(&versions[..])
+            }
+            _ => None,
+        };
+        let behind_a_drop = |tenure: Tenure| dropped.iter().any(|drop| *drop < tenure);
+        let behind = shard.recoveries.iter().any(|r| behind_a_drop(r.tenure));
+        let sourced = history.is_some() || !behind;
+        let cold_behind_a_drop = |tenure: Tenure| {
+            let loaded = first_naming(history.unwrap_or_default(), tenure);
+            behind_a_drop(tenure) && loaded.is_some_and(|version| version.checkpoint.is_none())
         };
         let listed = |recovered: &Recovered| {
             let missed = (shard.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
             let missed = missed.count() as u64;
-            (recovered.sweep).is_none_or(|(asked, served)| {
-                match asked == 0 && behind_a_drop(recovered.tenure) {
-                    true => missed == 0,
-                    false => u64::from(served) + missed == u64::from(asked),
+            match recovered.sweep {
+                None => missed == 0,
+                Some((asked, _)) if cold_behind_a_drop(recovered.tenure) => {
+                    asked == 0 && missed == 0
                 }
-            })
+                Some((asked, served)) => u64::from(served) + missed == u64::from(asked),
+            }
         };
         let swept_by = |tenure: Tenure| shard.recoveries.iter().any(|r| r.tenure == tenure);
         let accounted = shard.recoveries.iter().all(listed)
             && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure));
-        shard.recoveries.iter().all(takes) && sweeps.eq(row.sweeps.iter().copied()) && accounted
+        let backed = sweeps.eq(row.sweeps.iter().copied());
+        lined && taken && counted && backed && sourced && accounted
     };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,
@@ -2369,13 +2403,21 @@ fn judge(
             let at = format!("retention rows of shards {rostered:?} in a shape of {shards}");
             Verdict::Fail(oracles::RETENTION_ROWS, at)
         }
-        judged => match evidence.retention.iter().find(|row| !swept(row)) {
-            Some(row) => Verdict::Fail(
-                oracles::RETENTION_BACKING,
-                format!("shard {}", row.shard.get()),
-            ),
-            None => judged,
-        },
+        judged => {
+            let unbacked = evidence.retention.iter().find(|row| !swept(row));
+            let mut named = shards.iter().map(|shard| shard.placement.shard.get());
+            let unretained = named.find(|shard| !rostered.contains(shard));
+            match (unbacked, unretained) {
+                (Some(row), _) => Verdict::Fail(
+                    oracles::RETENTION_BACKING,
+                    format!("shard {}", row.shard.get()),
+                ),
+                (None, Some(shard)) => {
+                    Verdict::Fail(oracles::UNRETAINED_ROW, format!("shard {shard}"))
+                }
+                (None, None) => judged,
+            }
+        }
     };
     let mut settling: Vec<u32> = (evidence.settle.iter())
         .map(|row| row.shard.get())
@@ -2457,6 +2499,11 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
+    let seeded = volumes::SEEDED.get();
+    assert!(
+        seeded.is_none(),
+        "the replacement media are seeded, and a shared run stands for zeroed media: {seeded:?}"
+    );
     static RUNS: std::sync::Mutex<SharedRuns> = std::sync::Mutex::new(Vec::new());
     let once = {
         let mut runs = RUNS
@@ -2858,9 +2905,10 @@ struct Cell {
     /// The coverage pages the seeded shard record declares.
     pages: u16,
     recoveries: Vec<Recovered>,
-    /// Each tenure of the shard that a crash of its host dropped while its bring-up ran, before its client session
-    /// opened (`Fleet::lose_host`): it entered no activation in the shard's history and reached no sweep, so the
-    /// retained-set check counts no sweep due from it ([`Retention::activations`]).
+    /// Each tenure whose bring-up ended before its client session opened, by its host's crash
+    /// (`Fleet::lose_host`) or by a committed takeover that deposed it (`Fleet::take_over`). Such a tenure admitted
+    /// nothing and reaches no sweep: the retained-set check counts no activation of it (`Retention::activations`),
+    /// so it asks no sweep of it.
     dropped_rising: Vec<Tenure>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
@@ -2939,7 +2987,8 @@ struct Cell {
     /// `host::recover::standing` built from that period's role read. A named standby's wait and an unnamed host's
     /// wait of one cell each keep their own.
     published: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
-    /// Whether the last `owners::stand_by` period of the cell published a status to its period's status cell.
+    /// Whether the last view period of a wait of the cell (`owners::stand_by`, `owners::unnamed`) published a
+    /// status to its period's status cell.
     period_published: std::cell::Cell<bool>,
     /// What the cell's supervisors and the incarnations of its owner processes did, in order
     /// ([`supervised::Supervised`]).
@@ -3578,11 +3627,18 @@ fn restored_a_suffix(history: &[ShardRecord], recoveries: &[Recovered]) -> bool 
         return false;
     };
     recoveries.iter().skip(1).any(|recovered| {
-        let Tenure { g, a } = recovered.tenure;
-        (history.iter())
-            .find(|record| (record.generation.get(), u64::from(record.attempts) * 2) == (g, a))
+        first_naming(history, recovered.tenure)
             .is_some_and(|bump| bump.checkpoint == seed.checkpoint)
     })
+}
+
+/// A tenure loads the checkpoint named by its first matching `ShardRecord`, or starts cold where that record names
+/// none.
+fn first_naming(history: &[ShardRecord], tenure: Tenure) -> Option<&ShardRecord> {
+    let named = |record: &&ShardRecord| {
+        (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a)
+    };
+    history.iter().find(named)
 }
 
 fn accounted(accounts: &[Preserved], recoveries: &[Recovered]) -> bool {
@@ -3626,7 +3682,7 @@ pub(super) struct Flight {
     pages: Vec<usize>,
     /// The route's high-water and whether the client admitted the response, read at the turn the client first
     /// surfaced a byte: a read cut short is judged as of then.
-    surfaced: Option<(Option<Tenure>, bool)>,
+    surfaced: Option<super::Surfaced>,
     /// The open loss whose watch drew the GET, for a neighbour GET of the host loop (`Fleet::watching`).
     loss: Option<usize>,
 }
@@ -3634,9 +3690,15 @@ pub(super) struct Flight {
 impl Flight {
     /// Keeps the route's high-water and the client's admission at the first turn that surfaced a byte; the client
     /// admitted the response while its route refused no frame since the send.
-    fn surface(&mut self, unrouted: u32, high_water: Option<Tenure>) {
+    fn surface(
+        &mut self,
+        unrouted: u32,
+        high_water: Option<Tenure>,
+        events: &mut Vec<super::Event>,
+    ) {
         if self.surfaced.is_none() && !self.bytes.is_empty() {
-            self.surfaced = Some((high_water, unrouted == self.unrouted));
+            let accepted = unrouted == self.unrouted;
+            self.surfaced = Some(super::Surfaced::reserve(events, high_water, accepted));
         }
     }
 }
@@ -3758,6 +3820,7 @@ where
         now,
         tenure,
         turn,
+        restores,
         ..
     } = serving;
     let gate = crate::host::HostGate::qualified();
@@ -3784,7 +3847,15 @@ where
     let accepted = accepted_by(&control);
     let clock = release_clock((&now, &control), &mut conflicted, turn, fenced);
     let bounded = (clock, TEARDOWN_ROUNDS * ROUND_US);
-    let settled = settle(&gate, unbrought, client, recovery, (status, tries), bounded);
+    let settled = settle(
+        &gate,
+        unbrought,
+        client,
+        restores,
+        recovery,
+        (status, tries),
+        bounded,
+    );
     assert_eq!(
         accepted_by(&control),
         accepted,
@@ -4960,7 +5031,8 @@ impl<'c> Fleet<'c> {
             }
             let serving = live[flight.at].as_mut().expect("a flight's shard serves");
             collect(&mut serving.client, flight.id, &mut flight.bytes);
-            flight.surface(serving.unrouted, self.cells[flight.at].world.high_water());
+            let world = &mut self.cells[flight.at].world;
+            flight.surface(serving.unrouted, world.high_water(), &mut world.events);
             let Some(outcome) = serving.client.outcome(flight.id) else {
                 self.flights.push(flight);
                 continue;
@@ -4974,10 +5046,14 @@ impl<'c> Fleet<'c> {
                 ..
             } = flight;
             let accepted = serving.unrouted == flight.unrouted;
-            let exact = outcome == Fetched::Complete && flight.bytes == content(n, first(n));
+            let whole = flight.bytes == content(n, first(n));
+            let exact = outcome == Fetched::Complete && whole;
+            let admitted_first = flight.surfaced.is_some_and(|first| first.accepted);
+            let cut = matches!(outcome, Fetched::Incomplete(_)) && whole && admitted_first;
             let world = &mut self.cells[at].world;
-            serving.record(world, n, &[first(n)], (outcome, flight.bytes, accepted));
-            if exact && accepted {
+            let got = (outcome, flight.bytes, accepted);
+            serving.record(world, n, &[first(n)], got, flight.surfaced);
+            if exact && accepted || cut {
                 assert_eq!(
                     serving.tenure, flight.tenure,
                     "a GET settles under the tenure it was sent to"
@@ -6820,8 +6896,10 @@ fn duties_ended(serving: &mut Serving<'_>) {
 
 /// Steps `serving` with its serving duties, at most [`OPEN_ROUNDS`] rounds, until a turn's duties acknowledge the
 /// held INVALIDATE of object `n`: its coverage write's acknowledged commit, which the duties adopted (ACK-ON-COMMIT).
-/// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties named an exit acknowledges
-/// nothing. `turn` runs each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
+/// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties had named an exit before
+/// the call takes no turn and acknowledges nothing; the acknowledgments of a turn that ran are read ahead of that
+/// turn's exit, so a turn that acknowledges the held key and names an exit reads as acknowledged. `turn` runs
+/// each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
 /// last round's time. The World's capture observation ([`note_capture`]) follows each round, the round that ends at
 /// an exit included, so a Publish the tenure committed is recorded before the call returns.
 fn duties_acknowledged(
@@ -6849,14 +6927,17 @@ fn duties_acknowledged_each(
         if pending.is_empty() {
             break;
         }
-        let exited = serving.duty_exit.is_some() || turn(serving).is_some();
+        // A tenure that had exited takes no turn, and its last turn's list is no acknowledgment of this offer.
+        let ran = serving.duty_exit.is_none();
+        let exited = !ran || turn(serving).is_some();
         note_capture(world, serving);
-        if exited {
+        if !ran {
             break;
         }
         let Some(duties) = serving.duties.as_ref() else {
             break;
         };
+        // The turn that ran is read ahead of the break on its exit: a turn may adopt the commit and name an exit.
         let adopted = duties.acknowledged();
         let committed = |n: &u8| {
             let key = crate::storage::warm_sim::object_key(*n);
@@ -6868,6 +6949,9 @@ fn duties_acknowledged_each(
             let tenure = Some(serving.tenure);
             world.events.push(super::Event::Invalidate { n, tenure });
             acknowledged.push(n);
+        }
+        if exited {
+            break;
         }
     }
     acknowledged

@@ -29,7 +29,7 @@ pub(super) const CONFIG: &str = ".cargo/mutants.toml";
 const MAIN: &str = "refs/remotes/origin/main";
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
-pub(super) const DEFAULT_TESTS: [&str; 14] = [
+pub(super) const DEFAULT_TESTS: [&str; 18] = [
     "--lib",
     "--test",
     "net_unit",
@@ -37,13 +37,17 @@ pub(super) const DEFAULT_TESTS: [&str; 14] = [
     "failover_unit",
     "--test",
     "storage_unit",
+    "--test",
+    "cell_unit",
     "--",
     "--skip",
     "bind::",
     "--skip",
     "native::",
     "--skip",
-    "soak",
+    "soak::",
+    "--skip",
+    "soak_tests::",
 ];
 
 /// What step 1 fixed: the top level, the report's first fields, the artifacts directory, the

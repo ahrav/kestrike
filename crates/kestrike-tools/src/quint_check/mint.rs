@@ -108,6 +108,8 @@ const LATE: (&str, &str) = (ACCEPTED,
     r#"val accepted = target == slot and (i.phase == "issued" or i.end == "Unknown") and i.sent == 0"#);
 #[rustfmt::skip]
 const BINDS: (&str, &str) = ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 1, bind: 1}}}");
+#[rustfmt::skip]
+const SKIPS: (&str, &str) = ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 2}}}");
 
 #[rustfmt::skip]
 const fn free(name: &'static str, invariant: &'static str, after: u64, mutation: (&'static str, &'static str))
@@ -144,8 +146,8 @@ const MUTANTS: &[Mutant<'static>] = &[
         ("bind: slot}", "bind: if (st.rec.bind > NOBODY) st.rec.bind else slot}")),
     free("mint-mutant-commit-keeps-the-value", "InDomain", 3,
         ("rec: {e: i.e + 1, ver: st.rec.ver + 1, bind: slot}", "rec: {...st.rec, ver: st.rec.ver + 1}")),
-    free("mint-mutant-write-skips-a-version", "InDomain", 1,
-        ("rec: {...st.rec, ver: st.rec.ver + 1}}}", "rec: {...st.rec, ver: st.rec.ver + 2}}}")),
+    free("mint-mutant-write-skips-a-version", "InDomain", 1, SKIPS),
+    directed("mint-mutant-write-skips-a-version-at-the-write", "InDomain", &["write"], 1, SKIPS),
     directed("mint-mutant-write-moves-the-binding", "InDomain", &["write"], 1, BINDS),
     directed("mint-mutant-write-moves-the-fresh-binding", "InDomain", &["write"], 0, BINDS),
     free("mint-mutant-epoch-off-the-rule", "InDomain", 6,

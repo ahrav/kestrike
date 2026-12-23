@@ -82,6 +82,11 @@ fn manifests(workspace: &str) -> Top {
 
 fn checkout(files: &[(&str, &str)]) -> Top {
     let top = manifests(PACKAGE);
+    // The listing the check reads is whole only with the file it takes from outside the packages.
+    let outside = crate::kani::INCLUDED[0];
+    if files.iter().all(|(name, _)| *name != outside) {
+        put(&top, outside, b"");
+    }
     for (name, text) in files {
         put(&top, name, text.as_bytes());
     }
@@ -435,6 +440,13 @@ fn a_file_without_kani_or_with_another_extension_skips_every_check() {
         refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
         "crates/spdk-sys/build.rs:1 starts with a `#!` line other than `#![`, which rustc can \
          drop as a shebang while the comment lexer reads it as code"
+    );
+    // The file a build of the two packages includes from outside them is read as their own are.
+    let outside = crate::kani::INCLUDED[0];
+    let top = checkout(&[(outside, "fn f() {}\nfn g() { kani::any(); }\n")]);
+    assert_eq!(
+        refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
+        format!("{outside}:2 uses kani:: outside the declared sources")
     );
 }
 

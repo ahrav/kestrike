@@ -40,7 +40,7 @@ use super::frame::{
     Direction, Frame, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status, encode, encode_with_body_crc,
     mac_input_for, parse, seal,
 };
-use super::ownership::{OwnershipBody, Shard};
+use super::ownership::{OwnershipBody, Shard, Tenure};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
 use super::serve::header;
@@ -83,7 +83,7 @@ pub struct ClientConfig {
     pub caps: Caps,
     pub fetch: FetchConfig,
     pub upload: UploadConfig,
-    /// Microseconds between bootstrap resends. The interval must be at or above the slowest time from a bootstrap frame's send to this client's read of its reply, the owner's answering turn within it: a poll receives ahead of its own bootstrap resend, so a reply read in the poll at which that resend falls due still answers the frame it echoes, and a CHALLENGE or an activating READY that a poll reads behind the draw of the next bootstrap frame cannot change the handshake. The module text of the request driver's session policy (`net/driver/policy.rs`) states that limit and what a service reads beyond it.
+    /// Microseconds between bootstrap resends. For every opening to activate before it first fails, whichever HELLO is answered, the interval must be at or above the slowest time from a HELLO's send to this client's read of its CHALLENGE, the owner's answering turn within it: a poll receives ahead of its own bootstrap resend, so a CHALLENGE read in the poll at which that resend falls due still answers the HELLO it echoes, and a CHALLENGE that a poll reads behind the draw of the next bootstrap frame cannot change the handshake. A READY has longer: it activates the pending handshake where it echoes any CONFIRM of that handshake, one the client has since repeated among them, so it counts until a draw drops the handshake: the HELLO of the next opening, the draw of an abandonment, or, where `bootstrap_attempts` is above [`CONFIRM_REPEATS`](super::CONFIRM_REPEATS), the HELLO behind the CONFIRM's spent repeats, which under polls at each due time and a transport that takes each repeat in the turn that draws it comes `CONFIRM_REPEATS` + 1 intervals behind the send of the first CONFIRM. Over a path whose CHALLENGE comes later than the interval, the opening first fails with its HELLOs spent and the CHALLENGE to the last of them resumes the handshake: with one reply time for the CHALLENGE and for the READY to the first CONFIRM, the session opens `bootstrap_attempts × bootstrap_retry_us + 2 × reply time` behind the opening's first HELLO, which passes twice the opening time where twice the reply time passes `(bootstrap_attempts + 2) × bootstrap_retry_us`. The module text of the request driver's session policy (`net/driver/policy.rs`) states those limits and what a service reads beyond them.
     pub bootstrap_retry_us: u64,
     /// Bootstrap resends per opening or accepted CHALLENGE before the opening fails. The first [`CONFIRM_REPEATS`](super::CONFIRM_REPEATS) resends after a CHALLENGE repeat its CONFIRM and later ones send a fresh HELLO, so a restart needs a limit above that bound.
     pub bootstrap_attempts: u32,
@@ -251,6 +251,27 @@ pub struct Invalidated {
     pub high: u64,
 }
 
+/// What [`Client::observe`] reads of the client's session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionObserved {
+    pub state: SessionState,
+    /// The activating READYs the client accepted over its life. A copy of the standing session's READY is none.
+    pub activations: u64,
+    /// The active session, as its READY declared it; `None` while the session table holds no active session. A session whose send sequence was spent is gone from the table, so this reads `None` there while `state` still reads `Active`.
+    pub active: Option<ActiveSession>,
+}
+
+/// The active session as the READY that activated it declared it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveSession {
+    /// The owner's boot nonce, which differs between two boots of one owner.
+    pub owner_nonce: [u8; 16],
+    /// The shard the READY named, which the client merged into the shard routes on that READY.
+    pub shard: Shard,
+    /// The tenure the READY named.
+    pub tenure: Tenure,
+}
+
 impl<'m, D: Datagrams<'m>> Client<'m, D> {
     /// Initializes a client over `transport` with `keys` at `key_epoch`, drawing a boot nonce and charging its keys, sessions and request structures to `budget`. The send scratch it charges holds `batch` staged frames. The caller supplies a `transport` whose sends carry a header of up to [`MAX_PACKED_GETS`] frames of [`HEADER_LEN`] bytes whole; the checks below cover the receive pool and leave that header length to the caller.
     ///
@@ -410,7 +431,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         }
     }
 
-    /// Ends a pending opening and leaves the active session; a client with no opening pending is left as it is. The waiting bootstrap frame is discarded and the state reads [`SessionState::Failed`]. The session table draws the next bootstrap sequence for a HELLO that is never sent, which also drops the pending handshake, so no CHALLENGE or READY that answers a frame of the ended opening echoes the last sequence, and none reopens or completes it; the next [`session`](Self::session) starts a handshake of its own. At the session table's last bootstrap sequence that draw retires the peer, which ends the active session too, as the next opening's own draw would.
+    /// Ends a pending opening and leaves the active session; a client whose state is not [`SessionState::Opening`] is left as it is, a `Failed` one among them, whose session table can still hold the handshake of a resend train that ended in a CONFIRM: a READY to a CONFIRM of that train still activates behind the call, as it does through the backoff. The waiting bootstrap frame is discarded and the state reads [`SessionState::Failed`]. The session table draws the next bootstrap sequence for a HELLO that is never sent, which also drops the pending handshake, so each CHALLENGE that answers a HELLO of the ended opening is refused as stale and each READY of it as a mismatch, and the opening stays ended; the next [`session`](Self::session) starts a handshake of its own. At the session table's last bootstrap sequence that draw retires the peer instead, which refuses every reply as `Retired` and ends the active session too, as the next opening's own draw would.
     pub fn abandon_opening(&mut self) {
         if self.state != SessionState::Opening {
             return;
@@ -1220,6 +1241,23 @@ impl<D> Client<'_, D> {
     /// The fetch core's counters over the client's life.
     pub fn fetch_report(&self) -> FetchReport {
         self.fetch.report()
+    }
+
+    /// The session as it stands: the state, the count of activating READYs, and the active session's owner boot nonce with the shard and the tenure its READY declared. The count and the active session's values come from what the READY handler stored at its one decode of that READY, and `state` is the engine's state at this call; the read changes nothing.
+    pub fn observe(&self) -> SessionObserved {
+        let active = (self.sessions.nonces(OWNER))
+            .zip(self.sessions.tenure(OWNER))
+            .zip(self.shard)
+            .map(|(((owner_nonce, _), tenure), shard)| ActiveSession {
+                owner_nonce,
+                shard,
+                tenure,
+            });
+        SessionObserved {
+            state: self.state,
+            activations: self.sessions.report().activations,
+            active,
+        }
     }
 
     /// GETs refused at admission over the client's life, one count per refused call, by cause. A refused GET

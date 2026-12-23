@@ -1152,3 +1152,89 @@ fn a_survey_that_counts_a_second_unit_or_steps_a_waiting_slot_breaks_the_propert
         "{robbed}"
     );
 }
+
+/// HOLD-UNDER-NAMED-SHARD in the plan (UNITS). Two shards each need a standby under `enroll_inflight_max = 1` and
+/// one store write a tick, with no census entry. With no name on shard 1's volume record, as a shard's first
+/// volume has it, and with the shard's own, shard 1's start takes the unit and the write, and shard 2 waits. Where
+/// the record names another shard, the plan holds no step for shard 1 and names its `Reserve` among the refused
+/// lines: the tick reports that line `Wait(Moved)` and writes shard 1 no reservation, and the one unit and the one
+/// write reserve shard 2's host. A slot of shard 1 that was reserved before the name landed claims no unit
+/// either: the next survey marks no unit for it, names its step among the refused lines and starts shard 2.
+#[test]
+fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_its_write_to_the_next_start()
+ {
+    use crate::failover::zone_loop::actuate::Reason;
+    let reserving = |steps: &[Step]| -> Vec<_> {
+        let reserved = steps.iter().filter(|step| reserves(step));
+        reserved.map(Step::shard).collect()
+    };
+    for (named, started) in [(None, 1), (Some(shard(1)), 1), (Some(shard(3)), 2)] {
+        let mut config = config_of(8);
+        config.enroll_inflight_max = 1;
+        config.writes_per_tick = 1;
+        let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+        plant_volume(&cell, 1, |held| held.shard = named);
+        let refused = match started {
+            1 => vec![],
+            _ => vec![shard(1)],
+        };
+        let mut starts = None;
+        for _ in 0..40 {
+            let survey = cell.survey();
+            let plan = survey.plan();
+            if reserving(&plan.steps).is_empty() && reserving(&plan.refused).is_empty() {
+                cell.actuate(&survey);
+                cell.after_actuate();
+                continue;
+            }
+            starts = Some(survey);
+            break;
+        }
+        let survey = starts.expect("a survey that reads both needs");
+        let plan = survey.plan();
+        assert_eq!(
+            (
+                reserving(&plan.steps),
+                reserving(&plan.refused),
+                plan.inflight
+            ),
+            (vec![shard(started)], refused.clone(), 0),
+            "naming {named:?}: {plan:?}"
+        );
+        let outcomes = cell.actuate(&survey);
+        let verdict = |number: u32| {
+            let line = (outcomes.iter())
+                .find(|outcome| reserves(&outcome.step) && outcome.step.shard() == shard(number));
+            line.map(|outcome| outcome.verdict)
+        };
+        assert_eq!(verdict(started), Some(Verdict::Advance), "naming {named:?}");
+        if started == 2 {
+            assert_eq!(
+                verdict(1),
+                Some(Verdict::Wait(Reason::Moved)),
+                "naming {named:?}: the refused line reads the conflict"
+            );
+        }
+        let census = census_of(cell.store()).unwrap();
+        assert_eq!(
+            (census.len(), census.slot(shard(started)).is_some()),
+            (1, true),
+            "naming {named:?}: the one reservation"
+        );
+        if named.is_some() {
+            continue;
+        }
+        // Shard 1 holds the reservation and the unit; another shard's name then lands on its volume record.
+        cell.after_actuate();
+        plant_volume(&cell, 1, |held| held.shard = Some(shard(3)));
+        let survey = cell.survey();
+        let plan = survey.plan();
+        assert_eq!(
+            (plan.shards[0].unit, plan.inflight, reserving(&plan.steps)),
+            (Unit::Absent, 0, vec![shard(2)]),
+            "a slot behind the name: {plan:?}"
+        );
+        let held_back: Vec<_> = plan.refused.iter().map(Step::shard).collect();
+        assert_eq!(held_back, [shard(1)], "{plan:?}");
+    }
+}

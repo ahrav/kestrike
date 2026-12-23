@@ -38,16 +38,19 @@
 //! rows; `rates`, for each closed-loop phase its rows of every outcome a second over its span,
 //! a whole number rounded down, so a phase of less than one row a second reads 0 as a phase
 //! of no row does, and `null` for a phase that spans no time; `in_flight`, for each phase the
-//! file opens, the count of requests in flight at one instant that the stamps and the order of
-//! the rows force, as `run::in_flight` counts it: a request counts from
+//! file opens, a count of requests in flight at one instant. For the steady phase of a
+//! driver's file it is the greatest `in_flight` among the phase's rows, the driver's own count
+//! of the requests its client held admitted directly behind an admission, which `schedule`
+//! holds between the least count that the phase's stamps force and the most that they admit;
+//! the count is 0 for a steady phase that holds no row. For every other phase it is the count
+//! that the stamps and the order of the rows force, as `run::in_flight` counts it: a request
+//! counts from
 //! its start to the instant before its end, ends are applied ahead of starts at one stamp, and
-//! a request of no length holds one slot beside the requests that span its stamp and, where
-//! the rows stand in the order of their admission, beside those that start there on an
-//! earlier row. A driver's two closed loops and the cell admit in the rows' order. A driver's
-//! steady loop does not: its rows stand in the tape's order with each fill behind its miss,
-//! and a call the client answers `busy` can be admitted behind a call on a later row, so in
-//! that phase a request of no length counts beside the requests that span its stamp alone.
-//! The stamps are whole microseconds, and the count is the least that the file forces: no
+//! a request of no length holds one slot beside the requests that span its stamp and beside
+//! those that start there on an
+//! earlier row and end later; several requests of no length at one stamp count as one. A
+//! driver's two closed loops and the cell admit in the rows' order.
+//! The stamps are whole microseconds, and that count is the least that the file forces: no
 //! run that wrote the file held fewer requests at once, so the count is never above the
 //! run's own. The count is 0 for a phase that holds no row; the hit
 //! gate's file opens no phase, and its one member `steady` counts every GET from its
@@ -55,7 +58,8 @@
 //! most requests that the stamps admit in flight at one instant, whatever the order of the
 //! rows, as `run::in_flight_most` counts it: a request counts from its start through its end
 //! and starts are applied ahead of ends at one stamp, so no run that wrote the file held
-//! more requests at once. `in_flight` and `in_flight_most` are the lower and the upper bound
+//! more requests at once. In a driver's two closed loops `in_flight` and `in_flight_most` are
+//! the lower and the upper bound
 //! of the run's own count, which is exact where the two are equal; for a driver's file
 //! `in_flight_mean`, for each of its two closed-loop phases the mean count of requests in
 //! flight, the sum of each row's end less its start over the phase's span, as a number of at
@@ -69,7 +73,30 @@
 //! row is held to, as `rows` states, written also where the row gives no line, and rounded
 //! up so that a share above the twentieth a line allows never reads at it; for a driver's
 //! file `debug_assertions`, the header's
-//! word on the driver's build, which is `true` for a rehearsal that gives no line, and behind
+//! word on the driver's build, which is `true` for a rehearsal that gives no line; for a
+//! driver's file `counters`, what the phase lines state of the client's port: for each of the
+//! three phases the six counts at its `begin`, read ahead of the phase, and at its `end`, read
+//! behind it, in the file's order, the port's five allowance counts, of inbound bandwidth,
+//! outbound bandwidth, packets a second, tracked connections and link-local traffic, and then
+//! the receiving port's count of missed frames, with each count's `difference`, in that same
+//! order, the later reading less the
+//! earlier. A count is `null` where its line states `null`, and a difference is `null` where
+//! either reading is missing or the later is the lower, as `run::risen` holds it: a count
+//! that was not read is never 0, and a count that was reset and passed its earlier reading
+//! again gives a difference under its true rise. The member is `null` for a file of the earlier
+//! form, whose phase lines state no counters. The record names no regime and no tenth of a
+//! phase, and neither the read-back's two lines nor the client's own counters of a phase line
+//! enter it. For a driver's file read beside the client class's sustained rate, which the
+//! command requires, `sustained_bits_per_second`, that rate as given, and `throughput`: for
+//! each of the three phases, in the file's order, the `cap` that applies to it, as `cap`
+//! derives it from that rate and the workload file, the fills' cap for the load and the hits'
+//! cap for the steady phase and for the saturation, and `uncapped`, the phase's body bytes a
+//! second as `rows::rate` computes them from the file, over the load's acknowledged fills and
+//! over the steady phase's and the saturation's hits, and `null` for a phase that spans no
+//! time. The load's and the saturation's figures are those of their throughput rows, which a
+//! row's line prints where it stands at or under the cap; the steady phase gives no throughput
+//! row, and its figure enters no line; for a driver's file
+//! `owner_port`, the sentence that the owner's port is not read, and behind
 //! it, where the header states one, `caller`, the header's word on how the driver takes the
 //! client's decisions, as the header states it: a record without the member is of a header
 //! without it and states nothing of the caller's form; and, for
@@ -78,9 +105,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::rows::{ROWS, held_share, tallies};
+use super::cap::Caps;
+use super::rows::{ROWS, held_share, rate, tallies};
 use super::run::{
-    Form, Order, Run, Stage, in_flight, in_flight_most, numbered, object, thousandths,
+    Form, Run, Stage, in_flight, in_flight_most, numbered, object, risen, thousandths,
 };
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
@@ -103,8 +131,31 @@ const COMPARISON: &str = "the cell gives a GET the stratum hit only behind its o
                           every returned byte with the record it generates, and its samples file \
                           holds no count of compared bytes";
 
+/// The sentence of a driver's record on the owner's side of the run.
+const OWNER_PORT: &str = "the owner's port is not read in a driven run: an owner reports no \
+                          counters to a client, and the members of the run's order stand for \
+                          the owner's side";
+
 fn number(value: Option<u64>) -> String {
     value.map_or("null".to_owned(), |value| value.to_string())
+}
+
+/// The record's `counters` of a driver's run: for each phase the port's six counts at its two
+/// bounds and each count's difference, and `null` where the file's phase lines state none.
+fn counters(run: &Run) -> String {
+    let listed = |counts: [Option<u64>; 6]| format!("[{}]", counts.map(number).join(", "));
+    let phases = run.phases.iter().map(|phase| {
+        let [ahead, behind] = phase.counters.as_ref()?;
+        let rise = std::array::from_fn(|at| risen(ahead.port[at], behind.port[at]));
+        let bounds = [
+            ("begin".to_owned(), listed(ahead.port)),
+            ("end".to_owned(), listed(behind.port)),
+            ("difference".to_owned(), listed(rise)),
+        ];
+        Some((phase.stage.word().to_owned(), object(bounds)))
+    });
+    let phases: Option<Vec<(String, String)>> = phases.collect();
+    phases.map_or("null".to_owned(), object)
 }
 
 /// The count and the quantiles of `latencies`, in microseconds.
@@ -123,12 +174,14 @@ fn figures(latencies: impl Iterator<Item = u64>) -> String {
 
 /// The record of `run`, the run of a samples file whose bytes have the SHA-256 `samples_sha256`,
 /// with `plan_sha256`, the SHA-256 of the plan file the command held for a driver's run, where
-/// it was given one.
+/// it was given one, read beside `wire`, the client class's sustained rate in bits a second
+/// with the caps it gives the workload's mix, where the command was given one.
 pub(super) fn text(
     workload: &Workload,
     run: &Run,
     samples_sha256: &str,
     plan_sha256: Option<&str>,
+    wire: Option<(u64, Caps)>,
 ) -> String {
     let staged = |stage: Stage| {
         run.requests
@@ -166,18 +219,18 @@ pub(super) fn text(
     });
     let gets = staged(Stage::Steady).filter(|request| !request.fill);
     let stages: Vec<Stage> = match run.form {
-        Form::Driven { .. } => run.spans.iter().map(|(stage, ..)| *stage).collect(),
+        Form::Driven { .. } => run.phases.iter().map(|phase| phase.stage).collect(),
         Form::Gate { .. } => vec![Stage::Steady],
     };
-    // A driver's steady loop admits a later call ahead of one it keeps waiting, and every
+    // A driver's steady rows state the count: its loop admits a later call ahead of one it
+    // keeps waiting, so the order of its rows says nothing of two starts at one stamp. Every
     // other loop admits in the rows' order.
     let flown = |stage: Stage| {
-        let order = match (&run.form, stage) {
-            (Form::Driven { .. }, Stage::Steady) => Order::Tape,
-            _ => Order::Admission,
-        };
-        let flights = staged(stage).map(|request| (request.start_us, request.end_us));
-        in_flight(flights, order)
+        let stated = run.phases.iter().find(|phase| phase.stage == stage);
+        match stated {
+            Some(phase) if stage == Stage::Steady => phase.in_flight,
+            _ => in_flight(staged(stage).map(|request| (request.start_us, request.end_us))),
+        }
     };
     let most = |stage: Stage| {
         in_flight_most(staged(stage).map(|request| (request.start_us, request.end_us)))
@@ -188,9 +241,9 @@ pub(super) fn text(
     };
     // The two closed-loop phases of a driver's file, each with its span in microseconds.
     let closed = || {
-        let closed = run.spans.iter();
-        let closed = closed.filter(|(stage, ..)| *stage != Stage::Steady);
-        closed.map(|&(stage, begin_us, end_us)| (stage, u128::from(end_us - begin_us)))
+        let closed = run.phases.iter();
+        let closed = closed.filter(|phase| phase.stage != Stage::Steady);
+        closed.map(|phase| (phase.stage, u128::from(phase.end_us - phase.begin_us)))
     };
     let or_null = |figure: Option<String>| figure.unwrap_or("null".to_owned());
     let rates = closed().map(|(stage, span)| {
@@ -266,6 +319,25 @@ pub(super) fn text(
             members.push(("held_share".to_owned(), object(shares)));
             let built = debug_assertions.to_string();
             members.push(("debug_assertions".to_owned(), built));
+            members.push(("counters".to_owned(), counters(run)));
+            if let Some((bits, caps)) = wire {
+                members.push(("sustained_bits_per_second".to_owned(), bits.to_string()));
+                let rows = [
+                    (Stage::Load, Outcome::Acked, caps.fill),
+                    (Stage::Steady, Outcome::Hit, caps.hit),
+                    (Stage::Saturation, Outcome::Hit, caps.hit),
+                ];
+                let rows = rows.map(|(stage, outcome, cap)| {
+                    let uncapped = rate(run, stage, outcome).map(|rate| rate.to_string());
+                    let both = [
+                        ("cap".to_owned(), cap.to_string()),
+                        ("uncapped".to_owned(), or_null(uncapped)),
+                    ];
+                    (stage.word().to_owned(), object(both))
+                });
+                members.push(("throughput".to_owned(), object(rows)));
+            }
+            members.push(("owner_port".to_owned(), quoted(OWNER_PORT)));
             if let Some(caller) = caller {
                 members.push(("caller".to_owned(), quoted(caller)));
             }
