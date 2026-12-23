@@ -1162,6 +1162,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             && volume_state(record, volume) == Ok(VolumeState::Active);
         let (_, region) = required_history(record, &layout);
         let admits = layout.check_floor().is_ok() && self.bounds.step <= region;
+        let admits = admits && self.bounds.margin < region;
         let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();
         let bound = match &self.possible {
             Set::Here(possible) => *possible.layout() == layout,
