@@ -1098,7 +1098,7 @@ fn assert_unstopped(error: &std::io::Error, pid: u32, stream: &str, errno: libc:
     );
 }
 
-fn stop_record(error: &std::io::Error) -> Option<Stopped> {
+pub(super) fn stop_record(error: &std::io::Error) -> Option<Stopped> {
     error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<Stopped>())

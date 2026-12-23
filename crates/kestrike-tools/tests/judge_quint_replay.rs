@@ -168,6 +168,8 @@ const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
 const REGISTRY_SHA256: &str = "69fa149a902c3e443e55b3a9179be5e51b33656d76741cbaae8f01836350c70b";
+/// `QUINT_INSTALL` is the registry's `quint.install` digest for the recorded rows.
+const QUINT_INSTALL: &str = "7e5d51b424ed8be7f29b2d930374c3b55a530a6869efca9b1f8ddec9a2fb6754";
 const ENTRIES_SHA256: &str = "029565fb065d13053a84652716c03142dfb4e91775cecdea580e81f8990f019e";
 /// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
 /// from, where it stood beside the paths of `over`.
@@ -785,12 +787,37 @@ fn checkout_digest(path: &str) -> String {
     digest
 }
 
-/// [`Declaration`] pairs the registry text from [`narrowed`] with its SHA-256 digest and uses its
-/// `tests` names as the roster.
+/// [`Declaration`] pairs the registry text from [`recorded_tree`] and [`narrowed`] with its SHA-256
+/// digest and uses its `tests` names as the roster.
 struct Declaration {
     registry: String,
     digest: String,
     names: Vec<String>,
+}
+
+/// `recorded_tree` returns the registry `text` with [`QUINT_INSTALL`] as `quint.install` and every
+/// other byte unchanged.
+///
+/// # Panics
+///
+/// `recorded_tree` panics unless `text` is a JSON object with a text `quint.install` that `text`
+/// contains exactly once in the literal form `"install": "<value>"`.
+fn recorded_tree(text: &str) -> String {
+    let install = json::parse_unique(text)
+        .map_err(|error| format!("the registry is no JSON: {error:?}"))
+        .and_then(|parsed| {
+            let of = "the registry";
+            let quint = object_of(member(object_of(&parsed, of)?, "quint", of)?, "quint")?;
+            text_of(member(quint, "install", "quint")?, "quint.install")
+        })
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
+    let declared = format!("\"install\": \"{install}\"");
+    assert_eq!(
+        text.matches(&declared).count(),
+        1,
+        "the registry spells quint.install other than once"
+    );
+    text.replacen(&declared, &format!("\"install\": \"{QUINT_INSTALL}\""), 1)
 }
 
 /// `narrowed` returns the registry `text` as [`json::line`] writes it, with each of `names`
@@ -851,7 +878,7 @@ fn declaration() -> &'static Declaration {
     DECLARATION.get_or_init(|| {
         let whole = fs::read_to_string(top().join(REGISTRY))
             .unwrap_or_else(|error| panic!("{REGISTRY}: {error}"));
-        let registry = narrowed(&whole, &crate::quint_cases::added());
+        let registry = narrowed(&recorded_tree(&whole), &crate::quint_cases::added());
         let names = tests_of(&registry);
         Declaration {
             digest: hexdigest(registry.as_bytes()),
@@ -4274,14 +4301,14 @@ fn the_fixture_holds_the_declared_cases_of_the_recorded_families() {
 }
 
 #[test]
-fn the_registry_without_the_listed_cases_is_the_recorded_registry() {
+fn the_registry_under_the_recorded_tree_and_without_the_listed_cases_is_the_recorded_registry() {
     let whole = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
     let listed = born().cases.iter().map(|case| case.name.as_str());
     let made = made_cases().iter().map(String::as_str);
     let added = crate::quint_cases::added();
     let added = added.iter().map(String::as_str);
     let beside: Vec<&str> = listed.chain(made).chain(added).collect();
-    let mut text = whole.clone();
+    let mut text = recorded_tree(&whole);
     for name in &beside {
         let declared = format!(", \"{name}\"");
         assert_eq!(text.matches(&declared).count(), 1, "{name}");
@@ -4733,7 +4760,7 @@ fn a_row_with_an_altered_verdict_fails_the_replay() {
 }
 
 #[test]
-fn the_declaration_is_the_checkout_s_registry_without_the_added_cases() {
+fn the_declaration_is_the_checkout_s_registry_under_the_recorded_tree_without_the_added_cases() {
     let added = crate::quint_cases::added();
     let whole = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
     let Ok(Value::Object(whole)) = json::parse_unique(&whole) else {
@@ -4770,10 +4797,22 @@ fn the_declaration_is_the_checkout_s_registry_without_the_added_cases() {
     }
     for (member, value) in whole.iter() {
         let member = member.to_str().expect("a UTF-8 member");
-        if !["tests", "cases", "blocked"].contains(&member) {
+        if !["tests", "cases", "blocked", "quint"].contains(&member) {
             assert_eq!(narrowed.get(member), Some(value), "{member}");
         }
     }
+    let tree = |registry: &Object| match registry.get("quint") {
+        Some(Value::Object(tree)) => tree.clone(),
+        _ => panic!("the registry pins the Quint tree"),
+    };
+    let (mut pinned, mut laid) = (tree(&whole), tree(&narrowed));
+    let install = |tree: &mut Object| {
+        let digest = tree.remove("install").expect("the tree's digest");
+        text_of(&digest, "quint.install")
+    };
+    assert!(install(&mut pinned).is_ok());
+    assert_eq!(install(&mut laid), Ok(QUINT_INSTALL.to_owned()));
+    assert_eq!(laid, pinned);
     assert_eq!(narrowed.len(), whole.len());
     let mut gates = whole.get("blocked").cloned();
     if let Some(Value::Object(gates)) = &mut gates {
@@ -4845,6 +4884,28 @@ fn a_narrowed_registry_refuses_a_name_its_cases_lack() {
 }
 
 #[test]
+fn the_recorded_tree_replaces_the_quint_install_and_no_other_byte() {
+    let text = r#"{"node": {"install": "aa"},
+        "quint": {"version": "1", "install": "bb"}, "cases": {"install": {}}}"#;
+    let recorded = text.replace("\"bb\"", &format!("\"{QUINT_INSTALL}\""));
+    assert_ne!(recorded, text);
+    assert_eq!(recorded_tree(text), recorded);
+    assert_eq!(recorded_tree(&recorded), recorded);
+}
+
+#[test]
+#[should_panic(expected = "the registry spells quint.install other than once")]
+fn the_recorded_tree_refuses_a_registry_that_spells_the_quint_install_twice() {
+    recorded_tree(r#"{"node": {"install": "aa"}, "quint": {"install": "aa"}}"#);
+}
+
+#[test]
+#[should_panic(expected = "quint holds no install")]
+fn the_recorded_tree_refuses_a_registry_whose_quint_holds_no_install() {
+    recorded_tree(r#"{"node": {"install": "aa"}, "quint": {"version": "1"}}"#);
+}
+
+#[test]
 fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
     apart(
         stringify!(a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it),
@@ -4887,6 +4948,7 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
             added.sort_unstable();
             let missing: Vec<String> = added.iter().map(|name| format!("'{name}'")).collect();
             let whole = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
+            let whole = recorded_tree(&whole);
             let unnarrowed = Laid::new(&whole, &tests_of(&whole));
             let misses = format!(
                 "the results miss [{}], add [] or repeat a case",

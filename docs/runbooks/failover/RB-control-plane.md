@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -45,7 +45,9 @@
 - **Effect:** READ-ONLY
 - **Precondition:** an entry point of this runbook fired, or [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)
   referred `shard-blocked` here at its timeout beside an empty list, with the document's `format`, `zone`, `tick`
-  and `observed_at_us` and the record that no document that differs from it was read inside the window.
+  and `observed_at_us` and the record that no document that differs from it was read inside the window. For the
+  comparisons that steps 1 and 2 make with the unit's start, the `systemctl` of `{reconciler_host}` takes
+  `--timestamp=unix`, as that of systemd 252 does.
 - **Target proof:** the unit on `{reconciler_host}` whose configuration names `{zone_name}`.
 - **Action:** `systemctl status kestrike-reconciler` and
   `journalctl -u kestrike-reconciler --since '{since}'`. Read the last status line and the last
@@ -66,13 +68,25 @@
   one `systemctl show` reply at each boundary; count no document or comparison on an incomplete reading, a
   non-active unit or a changed ID, and apply the start-time, publication and clock checks only for the same
   identified active invocation. The reply is that of
-  `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp kestrike-reconciler`; it identifies
+  `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`;
+  it identifies
   the unit at its read and no longer, and a reply that lacks one of the three values is a reading that
   failed. This step's boundaries are ahead of the document's read and behind it. Read the start of that
   process ahead of the document, in the first reply; it prints in whole seconds: the document
   counts as that process's only where its `observed_at_us`, the tick's start on the wall clock
   ([the reconciler guide](../../agents/reconciler.md#status-output)), falls at or behind the end of the second
-  that the start prints, so that a document dated inside the start's second does not count. Read the start
+  that the start prints, so that a document dated inside the start's second does not count. Hold the two as
+  counts of seconds since the Unix epoch, which read the same in every time zone: `--timestamp=unix` prints
+  the start as `ExecMainStartTimestamp=@<seconds>`, `observed_at_us` counts microseconds since that epoch, and
+  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a document's `tick`, its whole seconds
+  and its time in UTC, a line each. Take those lines from the read of the document that the branch is taken
+  on, since a second read can meet a later tick's document. The document falls at or behind the end of that
+  second only where its whole
+  seconds read above the start's seconds. Both counts are readings of one clock, the wall clock of
+  `{reconciler_host}`. Record each count with its time in UTC, which that `jq` line prints for the document
+  and `date -u -d @<seconds>` for the start. A date that this step's Action prints for a time, from
+  `systemctl status` or from `journalctl`, stands in the time zone of the shell that asks: hold no such text
+  against a document. Read the start
   again behind the document. The first reply holds the `InvocationID` to record, and the second the
   `InvocationID` and the state to hold it to. The document counts only while the unit reads
   `active` and its `InvocationID` equals the one recorded ahead of the document. An `InvocationID` that
@@ -102,7 +116,9 @@
   the unit's running invocation, which each run prints once, ahead of the status line of the first tick whose
   sealed status it published
   (`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`),
-  and `systemctl show -p ActiveEnterTimestamp kestrike-reconciler`. Each start of the unit is one invocation, so
+  and `systemctl show -p ActiveEnterTimestamp --timestamp=unix kestrike-reconciler`, which prints that start as
+  `ActiveEnterTimestamp=@<seconds>`, a count of seconds since the Unix epoch. Each start of the unit is one
+  invocation, so
   the match leaves out a line that an earlier run printed, a run of another build among them. Where the match
   prints no line, the run has published no sealed status, the running build prints none or the journal has
   dropped it: record the schema as unread.
@@ -111,10 +127,13 @@
   `Schema { found: <n> }`, while the unit, the line and `status.json` read as on any other day, and from that
   start `status-absent` is the one row of the status that fires
   ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). Record the line,
-  the start's time and whether the start followed a change of the binary; the service runs as built, so
+  the start's count with its time in UTC, which `date -u -d @<seconds>` prints, and whether the start
+  followed a change of the binary, with the time of that change held to the start as a count of the same
+  epoch; the service runs as built, so
   leave the unit running. The reads of `status.sealed`, of its
   collection and of the evaluator's acceptance are `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}`
-  with the journal and, where read, the `status_schema=` line and the start's time, for the evaluator's reader
+  with the journal and, where read, the `status_schema=` line and the start's time in UTC, for the evaluator's
+  reader
   to take the schema the service seals.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
@@ -167,7 +186,10 @@
   `{escalation_security}` by a protected channel or withhold it if none is available. The capture is the
   operator's own shell's and changes no `sudo` rule: make the file first (`mktemp` gives its owner alone
   access) and name it behind `2>` at the end of the command line, so that no run's standard error reaches the
-  terminal. The command builds the volume listing with the service's constructor, from
+  terminal. Ahead of every run, the one permitted retry included, read `date -u +%s` on `{reconciler_host}`
+  and record the count it prints: the Deviation's test of whether `{config}` changed after a run holds the
+  change times of `{config}` to that reading. The command builds the volume listing with the service's
+  constructor, from
   `{config}` as the file stands at the run: at most `pages` pages of each describe action and the listing's one
   deadline for both. It calls the listing once and prints the result on standard output, the first line and
   the volume lines this step reads (`fn report` in `crates/kestrike-reconciler/src/verdict.rs`; `fn verdict`
@@ -229,8 +251,11 @@
   and a CLI listing that passes can hold them as well. Neither the journal, `status.json` nor the run's first
   line tells one cause from another, except that the tick's duration can rule the deadline out for the
   reconciler's own listings: `status.json` reads it as `ended_us - observed_us`
-  ([the reconciler guide](../../agents/reconciler.md#tick-timing)), a listing that ended at its deadline ran
-  for the whole of it (10 s) inside its tick, and so a tick shorter than that deadline did not end a listing
+  ([the reconciler guide](../../agents/reconciler.md#tick-timing)), a difference in microseconds of two
+  readings of the loop's clock, which counts from the run's start and gives no time of day, and
+  `jq '(.ended_us - .observed_us) / 1000000'` on the document prints that difference in seconds; a listing
+  that ended at its deadline ran for the whole of it (10 s, 10000000 in the difference) inside its tick, and
+  so a tick shorter than that deadline did not end a listing
   there. A longer tick rules nothing out. Name a denial only where a call's error shows one: it means the
   principal lost an action. A listing that ran past
   `pages` in one of its describe actions, or past its deadline, rests on the setting or the provider's pace: EC2
@@ -255,16 +280,21 @@
   again; where it still reads false, or the unit publishes none inside the timeout, escalate as above with the
   documents and the run's first line. A denial, a failed instance listing and an owner's failed listing are
   escalated as above without that wait. Whether `{config}` changed after the unit's start is read behind the
-  run, from three readings: `sudo stat -c '%F %z' -- {config}` and `sudo stat -L -c '%z' -- {config}`, the
+  run, from three readings: `sudo stat -c '%F %Z' -- {config}` and `sudo stat -L -c '%Z' -- {config}`, the
   last change of the name and of the file it resolves to (its content, owner or mode), of which the later
   counts, and the start of the unit's process, which loads `{config}` once, at that start. Take the start
   once ahead of the document read before the run and once behind the last document this comparison uses,
   each time together with the unit's state and `InvocationID` in one reply, as step 1's rule for both steps
-  has it: `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp kestrike-reconciler`. The
+  has it:
+  `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`.
+  Each of the three readings is a count of whole seconds since the Unix epoch, which reads the same in every
+  time zone: `%Z` prints a change so, and `--timestamp=unix` prints the start as
+  `ExecMainStartTimestamp=@<seconds>`. The
   run can have read another configuration than
   the unit's, or the documents can be of two runs of the unit, in each of six cases: the later change is at
   or after the start, which prints in whole seconds, so that a change inside the start's second counts as
-  after it; the two readings of the start differ; a reading fails; a step of the wall clock between the
+  after it, and on counts that is a later change that reads at or above the start's
+  seconds; the two readings of the start differ; a reading fails; a step of the wall clock between the
   times cannot be ruled out, since each of these times is that clock's; a document this comparison uses
   is older than the start; or at either reading the unit does not read `active`, or its `InvocationID` at the
   second differs from the first reading's. Two equal readings of the start, with one `InvocationID` and the
@@ -274,10 +304,24 @@
   where its `observed_at_us`, the tick's start on the wall clock
   ([the reconciler guide](../../agents/reconciler.md#status-output)), falls at or behind the end of the
   second that the start read ahead of it prints, so that a document dated inside the start's second does not
-  count. In each of the first four cases escalate on the unit's documents and record the run apart. In the
-  fifth, wait inside this step's timeout for the unit's next document and compare with that one, or escalate
+  count. Hold a document to the start on counts, as step 1 does:
+  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'`, on the read of the document that the
+  comparison uses, prints its `tick`, its whole seconds and its time in UTC, a line each; the document counts
+  only where its whole seconds read above the seconds of the start read ahead of it, and every other document
+  is held as older than the start, the fifth case. The changes, the start and `observed_at_us` are readings
+  of one clock, the wall clock of `{reconciler_host}`, where `{config}` stands on a file system of that host:
+  a change that a file server stamped is no such reading and shows no order. Record
+  each count with its time in UTC, which `date -u -d @<seconds>` prints for a change and for the start. In
+  each of the first four cases escalate on the unit's documents and record the run apart. In the
+  fifth, for the closing document, wait inside this step's timeout for the unit's next document and compare
+  with that one, or escalate
   on the unit's documents and record the run apart; take step 1's directory branch on no document older
-  than the start. In the sixth this step's Precondition no longer holds: the comparison counts for nothing,
+  than the start. The document read before the run has no such wait behind the run, since a document that
+  is published behind the run can be of a tick that began on either side of it and so cannot stand for the
+  reading ahead of the run: hold that document to the
+  start ahead of the run and, where it does not count, make no run yet and read the unit's next document in
+  its place. Where a finished run has no document read before it that counts, record the run with no
+  comparison. In the sixth this step's Precondition no longer holds: the comparison counts for nothing,
   record the run apart, and take step 1 again to classify the unit before any repair. A run that prints no
   first line and exits 2 or 1 made no volume read: keep what it printed on standard error, which is one line
   or, for a refused command line, that line and the usage under it, and which for a refused `{config}`, or an
@@ -348,11 +392,25 @@
   at the run: its directory file is the file that `directory` of `{config}` names, and its status key file
   the one that `status_key` names (`fn load` in `crates/kestrike-reconciler/src/config.rs`). Read the
   value that names the line's file from `{config}` ahead of the `stat`, and read the owner, group, mode, type
-  and size of the file at that path with the same `stat`, which shows no content; read, print or copy no part
-  of the file. Where the path that `directory` names differs from `{directory_file}`, say so in the evidence
-  and attach no reading of `{directory_file}` to the run's line. Where `{config}` changed after the run, by
-  its change times as read above, or the value or the `stat` is not to be had, record the file's metadata as
-  not read and route by the line alone; every report the line itself owes stays owed. A file that its group
+  and size of the file at that path with `sudo stat -L -c '%U %G %a %F %s'` on that path, which shows no
+  content; read, print or copy no part
+  of the file. The `-L` reads the file that the run opened: the loader opens the file through a final link,
+  and a `stat` that does not follow one reads the link's own mode, 777, as a key file that others can read.
+  Where that reading fails, record the metadata as not read. Where the path that `directory` names differs
+  from `{directory_file}`, say so in the evidence
+  and attach no reading of `{directory_file}` to the run's line. Read the two change times of `{config}`
+  last, behind the value and the file's metadata, with the two `stat` commands of the comparison with the
+  start, and take no earlier reading of them for this check: a change of `{config}` between an earlier
+  reading and the value would pass it. Where `{config}` changed after the run, by
+  those change times, or the value or the `stat` is not to be had, record the file's metadata as
+  not read and route by the line alone; every report the line itself owes stays owed. `{config}` is held to
+  have changed after the run where the later of those changes reads at or above the second before a reading
+  of `date -u +%s`
+  taken on `{reconciler_host}` ahead of that run, that is at or above the reading less 1, where no such
+  reading was taken, and where a step of the
+  wall clock between that reading and the `stat` cannot be ruled out. The second of room covers the kernel,
+  which stamps a file's change from a coarser clock than `date` reads: a change just behind the reading can
+  print the second before it. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
   as it stands at that read, and the run's line keeps no mode. Where the line reads
@@ -384,7 +442,8 @@
   configuration refusal, an unclassified diagnostic or an abnormal termination, the status, standard output
   with no line of it read as a first line or a verdict, and for standard error only its fixed label, or
   "diagnostic withheld", and its disposition, a further run that classifies itself being recorded as its own
-  branch records it; with these, the readings of the change times of `{config}` and the reply of
+  branch records it; with these, the reading of `date -u +%s` ahead of each run, or that none was taken, the
+  readings of the change times of `{config}` and the reply of
   `systemctl show` at each boundary (`ActiveState`, `InvocationID` and `ExecMainStartTimestamp`),
   each as read; for a
   `sudo` that started no run, its line; for a run that exits 2 over `{config}`, the directory file or the
