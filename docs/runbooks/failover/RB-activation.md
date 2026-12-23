@@ -1332,9 +1332,9 @@ file under such a name, as a staging name.
     Every other restart of a tenure whose record names a checkpoint needs a trusted physical clock, which no
     reading gives there: a restart on another host or behind a reboot, a suspend or a change of the marker, one in
     another time namespace or with an ID that is absent, empty, malformed or under a mount, one behind a tenure
-    that left no stamp and the first one behind a rollout of this build end unloadable with the cause `clock`,
-    with admission closed and the host held short of live, with the media and the record kept; this is no
-    unattended cold fallback. The instance ID is the board asset tag of the host's DMI table and the boot ID is
+    that left no stamp and the first one behind a rollout of this build end unloadable with the cause `clock`
+    where no earlier refusal ends the load, with admission closed and the host held short of live, with the
+    media and the record kept; this is no unattended cold fallback. The instance ID is the board asset tag of the host's DMI table and the boot ID is
     the kernel's own: two processes in different network or user namespaces of one host read one pair and share
     its clocks, which is the same boot; a process in another time namespace reads the same pair with shifted
     clocks and is given no witness; two hosts started from one disk image read two boot IDs, since each kernel
