@@ -106,7 +106,9 @@
 //!   pinger takes a datagram only under its own word, its slot's sequence and object bytes and the kind its
 //!   slot awaits. A hit of a rate part is a held exchange, which its request says by its kind. Both ends of a
 //!   pair run one build of this module and no word of a datagram says which: a responder of a build that
-//!   knows no such kind drops the request, and the exchange ends as a row `lost`. The responder
+//!   knows no such kind drops the request, and the exchange would end as a row `lost`; a build that knows
+//!   no held kind knows no ask either, so a run against it ends at its first rate part, ahead of its first
+//!   held request, as the rule COUNTERS states. The responder
 //!   sends a held exchange's DATA datagrams only while the ones it sent, less the greatest count a receipt
 //!   named, stand under [`WINDOW`]. The pinger owes a receipt from each receive that counted a DATA datagram
 //!   of a held exchange and did not end it, and sends it in its place of the sending order, with a batch its
@@ -135,7 +137,7 @@
 //!   moves at most [`BATCH`]
 //!   datagrams. A responder's turn makes one receive and at most one send of its queued runs, with one more
 //!   for the answer of an ask it took, at most one a turn, which the rule COUNTERS keeps outside every part
-//!   but where the responder takes the ask late, and a pinger's turn one receive or,
+//!   that the asking pinger starts, and a pinger's turn one receive or,
 //!   where it hands a waiting batch of receipts on ahead of a start, none, at
 //!   most one send of a batch and one send for each request it starts. A port's receive ring on the pair
 //!   surely holds 448
@@ -208,42 +210,88 @@
 //!   storage are reserved and touched before a part starts, the rows' storage before the port is brought up, and
 //!   a part runs inside that memory.
 //! - COUNTERS: the pinger takes one snapshot of both ports' allowance counters ahead of each rate part's
-//!   begin read and one behind its end read, and reads no port and sends no datagram of the exchange below
-//!   between the two. A snapshot holds, for each port, the five counts the port's read gives, in the port's
+//!   begin read and one behind the end read of each rate part it writes, and reads no port and sends no
+//!   datagram of the exchange below between the two. A part the run refuses is written on no line and takes
+//!   no snapshot behind it. A snapshot holds, for each port, the five counts the port's read gives, in the port's
 //!   order, or none where the read gave none. It holds the values the read returned and vouches for no more:
-//!   not for a delay with which the device publishes a count, and not for a count where the device's
-//!   statistics command failed without a reset, which the port's read does not tell from one that
-//!   succeeded. The pinger reads its own port by the function its caller gives
+//!   not for a delay with which the device publishes a count. A read whose statistics command failed gives
+//!   none where the end's executable linked a native install built from its commit's patch set, whose ENA
+//!   driver counts no allowance counter as read behind a failed command. The two patch sets of the header
+//!   line's `facts` state that of the pinger's executable, and nothing states it of the responder's. The
+//!   pinger reads its own port by the function its caller gives
 //!   the run, as it reads the clock by its caller's. The responder's port it asks for by one exchange of two
 //!   headers. The ask is a header alone under slot 0 and the pinger's word and names, where a request holds
-//!   its sequence, which of the run's eight bounds it is, counted from one. The responder reads its port on
-//!   the turn that takes an ask in that form, by the function its case gave its end, and answers on that
+//!   its sequence, which of the run's eight bounds it is, counted from one. The responder answers the asks
+//!   of the pinger whose requests it serves and of no other: the pinger of the exchange that slot 0 holds.
+//!   An ask stands under slot 0 and leaves on that slot's flow, and a run's first request takes slot 0, so
+//!   a run's asks follow a request of their pinger on that slot, on a path that keeps a slot's order. The
+//!   responder reads its port on
+//!   the turn that takes an ask of the pinger it serves, in that form, by the function its case gave its
+//!   end, and answers on that
 //!   turn by one send of its own: a header alone under slot 0 and the ask's bound and word, which says at
 //!   its place whether the read gave the counts and holds them at [`COUNTS_AT`]. It answers each bound once:
-//!   it keeps the word and the highest bound of each pinger it answered an ask of, four at the most, as a
-//!   slot keeps the pingers it took a request of, and forgets none. An ask gets no read and no answer where
-//!   its bound is not above the bound kept under its word, and where its word is one the end keeps none of
-//!   and no entry is free: a fifth pinger's asks get none, as its requests get no run. Of the asks one
-//!   receive returns, the turn answers one pinger's alone, the first it admits, at that pinger's highest
-//!   bound. The
+//!   it keeps the word and the highest bound of each pinger it answered an ask of and forgets none,
+//!   [`PINGERS`] at the most, as many as slot 0 takes the requests of, so a bound stays answered where the
+//!   slot changes hands and back. An ask gets no read and no answer where
+//!   its bound is not above the bound kept under its word, and where slot 0 holds no exchange of its
+//!   pinger: at an end that took no request on slot 0, as a copy of an ended run's ask finds the next
+//!   run's responder, and as a run's own ask does where its first request was dropped on the way and its
+//!   open part ended before it took slot 0 again; behind another pinger's request that took the slot and
+//!   holds it behind the receive,
+//!   whichever of the two one receive
+//!   returns first; and under the word of a pinger whose requests slot 0 drops, a fifth pinger's among
+//!   them, whose asks get none because its requests on that slot get no run. Of the asks one receive
+//!   returns, the turn answers one at the most, an ask of the pinger slot 0 serves behind that receive:
+//!   that pinger's highest bound among its asks that found its exchange on the slot as the turn read
+//!   them, also where the slot went to another pinger and back between them. The
 //!   pinger takes the first answer in that form under its word and the bound it asked at, and holds none for
-//!   a port whose answer says so or has not arrived inside the ask's second. The second runs from the clock
+//!   a port whose answer says so. The ask's second runs from the clock
 //!   read that follows the ask's first offer and is tested at each turn's clock read, [`LOST_US`] behind it,
-//!   and an answer that the receive of a turn inside the second returns is taken. An ask takes no slot's
+//!   and an answer that the receive of a turn inside the second returns is taken. An ask whose second ran
+//!   out shows nothing of the responder's read: the ask can still be on the way, and the read under way.
+//!   So a rate part whose opening ask got no answer inside its second is not started: the run ends there
+//!   with a refusal that names the part, its place among the run's parts and the bound, ahead of the
+//!   pinger's own read and of the part's begin read, with no line of the part written. An answer that says
+//!   the read gave none starts its part. A closing bound whose answer did not arrive holds none for the
+//!   responder's port, and the next part starts behind the answer of its own opening ask. An ask takes no
+//!   slot's
 //!   exchange, no sequence and no row, and an answer no place of the sending order, so a held run keeps its
 //!   place and its window through both. The pinger hands the transport an ask until it takes it and sends
 //!   none behind that, and a responder whose transport does not take an answer drops it. An ask offered
-//!   again behind a post the device left uncertain can reach the responder twice: the second copy gets no
-//!   read and no answer. Ahead of a part
+//!   again behind a post the device left uncertain can reach the responder twice: each arrival is held to
+//!   the same tests and an answered bound is kept, so the responder answers one of the two at the most.
+//!   Ahead of a part
 //!   the exchange stands first and the pinger's own read behind it, next to the begin read; behind a part
-//!   the own read stands first, next to the end read. What can still fall inside the next part's clocks is
-//!   the rest of an exchange whose second ran out: an answer the path delivers late, which the pinger drops
-//!   as a datagram of no exchange in flight, a frame of the kind that the rule WINDOW takes off a ring's
-//!   count first; and, where the responder takes the ask behind the pinger's second or its read lasts past
-//!   it, that read of the responder's port and the send of its answer. The bound's line then holds
-//!   `"owner":null` and says no more of it. Both ends of a pair run one build of this module: a responder
-//!   of a build that knows no ask answers none, and each of the run's eight bounds then holds
-//!   `"owner":null`, as it does where each answer was lost. An end runs once.
+//!   the own read stands first, next to the end read. The responder's read for an ask and the send of its
+//!   answer stand inside no part that the asking pinger starts: a part starts behind the answer of its
+//!   opening ask, and the responder, whose turn makes one read, has made its read for the closing ask of
+//!   the part before ahead of that answer, or makes none for it. Of the asking pinger's exchanges, what can
+//!   still fall inside a part's clocks is a datagram of one that is over: the ask or the answer of an
+//!   earlier closing bound whose ask got no answer in time, where the path delivers it late, and a copy
+//!   that the path delivers of an ask or
+//!   of an answer that ended in time. The pinger drops such an answer as a datagram of no exchange in
+//!   flight, and the responder gives such an ask no read and no answer; each is a frame of the kind that
+//!   the rule WINDOW takes off a ring's count first. Two datagrams of the exchange stand outside the part's
+//!   clocks and
+//!   between the responder's two reads of the part: the answer of the opening ask, which leaves behind the
+//!   read ahead of the part, and the closing ask, which arrives ahead of the read behind it. So what the
+//!   responder's two reads of a part span, where it made both, holds those two datagrams beside the part's
+//!   own. A closing bound whose
+//!   answer did not arrive holds `"owner":null` and says no more of it. Three inputs still give an ask of
+//!   another run a read, each made of datagrams of an earlier run that the path delivers late. A responder
+//!   that outlives its pinger answers a late ask of that pinger, above its kept bound, until the next
+//!   pinger's first request takes slot 0. A late copy of an ended run's request on slot 0 starts a run at
+//!   the next responder, and a copy of that run's ask behind it is answered until the live pinger's request
+//!   takes slot 0. And inside the live pinger's run, a late request of an earlier pinger that takes slot 0,
+//!   followed by a late ask of that pinger above its kept bound, gets a read and an answer until the live
+//!   pinger's next request on slot 0 takes the slot back. In the third, the live pinger's exchange that the
+//!   late request replaced ends as a row `lost` unless the responder had sent its last datagram; a late
+//!   request that falls between two exchanges of the live pinger on slot 0 shows on no row; and an ask of
+//!   the live pinger that arrives while the earlier pinger holds slot 0 gets none, which refuses an opening
+//!   and writes a closing as `"owner":null`. A run of the order gives a responder one pinger and no earlier
+//!   one. Both ends of a pair run one build
+//!   of this module: a responder of a build that knows no ask answers none, and the run then ends at its
+//!   first rate part, whose opening ask gets no answer. An end runs once.
 //!
 //! The samples file opens with one header line, which repeats the tape header's kind, seed and workload digest,
 //! names the commit under `built_from` and states under `facts` each class's DATA datagrams and, as
@@ -346,6 +394,10 @@ const _: () = assert!(49 * (1 + WINDOW) <= 448 && 448 < 50 * (1 + WINDOW));
 // The module's text states the window as the datagrams of one call of the transport, and a turn's part of
 // the bound by that count.
 const _: () = assert!(WINDOW as usize == BATCH);
+/// The pingers a slot takes requests of in a responder's life: its exchange's and the others it keeps beside
+/// it. The end keeps an answered bound for as many, the pingers that slot 0, which an ask stands under, can
+/// serve.
+const PINGERS: usize = 4;
 /// The rows a rate part reserves for each second it runs, [`PART_ROWS`] at most: the figure the raw volume case
 /// reserves a second for the volume's commands, and no measured bound of the pair's ports. A rate part that
 /// fills the storage ends the run with that reason, so a pair whose ports carry more exchanges a second shows
@@ -833,7 +885,7 @@ struct Slot {
     /// three at the most: of each exchange that a request of another pinger replaced. An entry whose sequence
     /// is zero is free, a pinger's sequences being one and above. No entry is forgotten: a request of a
     /// pinger the slot does not know is dropped where none is free.
-    past: [(u64, u32); 3],
+    past: [(u64, u32); PINGERS - 1],
     /// The datagrams of the slot's run the end has still to send, and the payload bytes they carry in all.
     out: u32,
     out_bytes: u32,
@@ -870,7 +922,7 @@ enum Arrival {
 type Counters = Option<[u64; COUNTERS]>;
 
 /// Both ports' allowance counters at one bound of a rate part: the pinger's own port's and the responder's,
-/// which is `None` as well where the responder's answer did not arrive.
+/// which is `None` as well where the answer of a closing bound did not arrive.
 struct Snapshot {
     client: Counters,
     owner: Counters,
@@ -960,7 +1012,8 @@ impl Slot {
 /// One end of the raw wire: the transport, its receive pool, the buffer every DATA payload is a range of, its
 /// slots with the order in which their runs leave, the headers of one batch of a queued run's datagrams, the
 /// read of its port's allowance counters that it answers a pinger's ask by, and the word and the highest
-/// bound of each pinger it answered an ask of, four at the most. An entry whose bound is zero is free, an
+/// bound of each pinger it answered an ask of. It answers the pinger whose exchange slot 0 holds, and keeps
+/// an entry for each pinger that slot can serve, [`PINGERS`]. An entry whose bound is zero is free, an
 /// ask's bounds being one and above. No entry is forgotten.
 struct End<'p, 'a, D> {
     link: D,
@@ -970,7 +1023,7 @@ struct End<'p, 'a, D> {
     sending: VecDeque<u32>,
     heads: [[u8; HEADER_LEN]; BATCH],
     counters: fn(&D) -> Counters,
-    answered: [(u64, u32); 4],
+    answered: [(u64, u32); PINGERS],
 }
 
 impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
@@ -994,7 +1047,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             pinger: 0,
             sequence: 0,
             total: 0,
-            past: [(0, 0); 3],
+            past: [(0, 0); PINGERS - 1],
             out: 0,
             out_bytes: 0,
             queued: false,
@@ -1013,7 +1066,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             sending: VecDeque::with_capacity(SLOTS as usize),
             heads: [[0; HEADER_LEN]; BATCH],
             counters: |_| None,
-            answered: [(0, 0); 4],
+            answered: [(0, 0); PINGERS],
         }
     }
 
@@ -1037,7 +1090,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         self.counters = read;
     }
 
-    /// Answers `ask`, the ask a turn admitted: reads the port's allowance counters and hands the transport
+    /// Answers `ask`, the ask a turn answers: reads the port's allowance counters and hands the transport
     /// one header under the ask's bound and word, which holds what [`mark`] writes of the read. The header is
     /// the end's first batch header, which the
     /// turn's batch writes anew behind it. An answer the transport does not take is dropped, and the
@@ -1186,13 +1239,24 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     /// slot as it was. A slot that took none takes any, a pinger's first sequence being one. A receipt raises
     /// the count of its slot's held exchange where it is a header alone under the exchange's word, sequence
     /// and object bytes and names more than the count heard and no more than the DATA datagrams the run sent,
-    /// and moves nothing otherwise. An ask moves no run and no count, whatever exchange its slot holds. The
-    /// turn answers one, as [`End::tell`] answers it, behind its receive and ahead of its send of the queued
-    /// runs, and keeps its bound under its pinger's word. It admits an ask that is a header alone under slot
-    /// 0 with a bound of the run's [`BOUNDS`], no object bytes and no place, where that bound stands above
-    /// the bound the end keeps under the ask's word, or where the end keeps none under that word and an
-    /// entry is free. Of the asks it received it answers one pinger's, the first it admits, at the highest
-    /// bound that pinger asked. Every other ask gets no read and no answer. A
+    /// and moves nothing otherwise. An ask moves no run and no count. The end answers the asks of the pinger
+    /// whose requests it serves and of no other: the pinger of the exchange that slot 0 holds, the slot an
+    /// ask stands under and a run's first request takes. The turn answers one ask at the most, as
+    /// [`End::tell`] answers it, behind its receive and ahead of its send of the queued runs, and keeps its
+    /// bound under its pinger's word. It notes an ask that is a header alone under slot 0 with a bound of
+    /// the run's [`BOUNDS`], no object bytes and no place, where slot 0 holds an exchange of the ask's
+    /// pinger as the turn reads the ask. Behind the receive it answers, of the asks it noted, the highest
+    /// bound of the pinger whose exchange slot 0 then holds, where that bound stands above the bound the
+    /// end keeps under the pinger's word, a word it keeps
+    /// none of taking a free entry. The end's table holds an entry for each pinger slot 0 can serve, so a
+    /// served word finds its own or a free one; an ask that found none would get no read and no answer.
+    /// Every other ask gets no read and no answer: one of a pinger whose exchange slot 0 does not hold as
+    /// the turn reads the ask,
+    /// ahead of that pinger's first request on the slot or behind another pinger's, one of a pinger whose
+    /// exchange the slot holds no longer behind the receive, a lower bound of the answered pinger in the
+    /// same receive, and
+    /// one at or below
+    /// the bound kept under its word. A
     /// datagram the transport cut, one of another peer than the pinger's and any other datagram is dropped.
     ///
     /// # Panics
@@ -1204,8 +1268,8 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         let mut meta = [Received::default(); BATCH];
         let got = self.link.receive(self.pool, &mut into, &mut meta);
         let got = got.unwrap_or_else(|error| panic!("the transport failed a receive: {error:?}"));
-        let mut asked: Option<(usize, Stamped)> = None;
-        for (lease, meta) in into.iter_mut().zip(&meta).take(got) {
+        let mut asked: [Option<Stamped>; BATCH] = [None; BATCH];
+        for ((lease, meta), noted) in into.iter_mut().zip(&meta).zip(&mut asked).take(got) {
             let Some(lease) = lease.take() else { continue };
             if meta.truncated || meta.peer != Some(PeerId(0)) {
                 continue;
@@ -1286,25 +1350,28 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                 ASK if lease.bytes().len() == HEADER_LEN => {
                     let formed = (read.slot, read.total, read.place) == (0, 0, 0)
                         && (1..=BOUNDS).contains(&read.sequence);
-                    // The entry of the ask's pinger, or a free one for a pinger the end keeps none of.
-                    let kept = |kept: &(u64, u32)| kept.1 > 0 && kept.0 == read.pinger;
-                    let known = self.answered.iter().position(kept);
-                    let free = || self.answered.iter().position(|kept| kept.1 == 0);
-                    let above = known.is_none_or(|at| read.sequence > self.answered[at].1);
-                    // The turn answers one pinger: an ask behind the first it admitted is that pinger's.
-                    let turn = asked.is_none_or(|(_, ask): (usize, Stamped)| {
-                        ask.pinger == read.pinger && read.sequence > ask.sequence
-                    });
-                    if let Some(entry) = known.or_else(free).filter(|_| formed && above && turn) {
-                        asked = Some((entry, read));
+                    // The end serves the pinger of slot 0's exchange: the turn notes an ask of that pinger
+                    // as it reads the ask.
+                    let serving = &self.slots[0];
+                    if formed && serving.sequence > 0 && serving.pinger == read.pinger {
+                        *noted = Some(read);
                     }
                 }
                 _ => {}
             }
         }
-        if let Some((entry, ask)) = asked {
-            self.answered[entry] = (ask.pinger, ask.sequence);
-            self.tell(ask);
+        // Of the noted asks the turn answers the highest bound of the pinger whose exchange slot 0 holds
+        // behind the receive, where it stands above the bound kept under that word, zero in a free entry.
+        let served = self.slots[0].pinger;
+        let noted = asked.iter().flatten().filter(|ask| ask.pinger == served);
+        if let Some(&ask) = noted.max_by_key(|ask| ask.sequence) {
+            let known = |(word, bound): &(u64, u32)| *bound > 0 && *word == ask.pinger;
+            let entry = self.answered.iter().position(known);
+            let entry = entry.or_else(|| self.answered.iter().position(|(_, bound)| *bound == 0));
+            if let Some(entry) = entry.filter(|at| ask.sequence > self.answered[*at].1) {
+                self.answered[entry] = (ask.pinger, ask.sequence);
+                self.tell(ask);
+            }
         }
         self.flush();
     }
@@ -1549,8 +1616,9 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     }
 
     /// Asks the responder for its port's allowance counters at the next bound of a rate part, as the rule
-    /// COUNTERS states the exchange, and returns what its answer holds: the port's counts, or `None` where
-    /// the answer says that the port's read gave none and where no answer arrived inside the ask's second.
+    /// COUNTERS states the exchange, and returns what its answer holds, as [`told`] reads it: the port's
+    /// counts, or `Some(None)` where the answer says that the port's read gave none. Returns `None` where no
+    /// answer arrived inside the ask's second, which shows nothing of the responder's read.
     /// The second runs from the clock read that follows the ask's first offer and is tested at each turn's
     /// clock read, [`LOST_US`] behind it; an answer that the receive of a turn inside the second returns is
     /// taken, so an answer can be taken up to one turn behind the second. The ask leaves the end's first
@@ -1563,7 +1631,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// # Panics
     ///
     /// When the transport fails the send or the receive.
-    fn ask(&mut self, clock: &impl Fn() -> u64) -> Counters {
+    fn ask(&mut self, clock: &impl Fn() -> u64) -> Option<Counters> {
         self.asked += 1;
         let word = self.end.slots[0].pinger;
         let head = &mut self.end.heads[0];
@@ -1599,7 +1667,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
                     continue;
                 }
                 if let Some(counts) = told(lease.bytes(), word, self.asked) {
-                    return counts;
+                    return Some(counts);
                 }
             }
         }
@@ -1843,13 +1911,18 @@ fn patch_sets(installed: Option<&str>, committed: &str) -> String {
 /// each part, ahead of the next part's begin. A rate part's two lines hold the snapshots of both ports'
 /// allowance counters that the run takes at the part's two bounds, as the rule COUNTERS states them: its own
 /// port's by `counters`, a function over the transport, which the end owns through the run, and the
-/// responder's by [`Pinger::ask`]. An end runs once: a run numbers its bounds from one, and the responder
+/// responder's by [`Pinger::ask`]. A rate part starts behind the answer of its opening ask alone: an ask
+/// whose second ran out does not show that the responder's read is done, so the run ends there, ahead of its
+/// own port's read and of the part's begin read. A closing ask with no answer leaves the responder's port of
+/// that bound at none. An end runs once: a run numbers its bounds from one, and the responder
 /// answers no bound of a pinger's word a second time.
 ///
 /// # Errors
 ///
 /// What [`totals`] refuses, a storage shorter than the open part, an open part whose due request the transport
-/// did not take for [`PATIENCE_US`], a rate part that filled the storage of its rows, a part with a row that
+/// did not take for [`PATIENCE_US`], a rate part whose opening ask got no answer inside its second, refused
+/// with its name, its place among the run's parts and the bound, a rate part that filled the storage of its
+/// rows, a part with a row that
 /// ended below its send or more than `u32::MAX` microseconds behind it, refused once the part ended with none
 /// of its rows written, and a failed write to `out`. Only the first two stand ahead of the header line.
 fn run<'a, D: Datagrams<'a>>(
@@ -1896,15 +1969,25 @@ fn run<'a, D: Datagrams<'a>>(
     let open = Beside::Open(&tape.open);
     part(out, ("open", 0), steady, &pinger.rows, &open).map_err(unwritten)?;
     let duration_us = plan.saturation_s.saturating_mul(1_000_000);
-    for (name, section, fill, depth) in [
+    for ((name, section, fill, depth), place) in [
         ("hit-1", &tape.saturation, false, 1),
         ("hit", &tape.saturation, false, plan.concurrency),
         ("fill-1", &tape.load, true, 1),
         ("fill", &tape.load, true, plan.concurrency),
-    ] {
+    ]
+    .into_iter()
+    .zip(2..)
+    {
         // The exchange with the responder stands outside the pinger's own two reads, which stand next to the
-        // part's begin read and its end read inside `closed`.
-        let owner = pinger.ask(clock);
+        // part's begin read and its end read inside `closed`. A part is refused here, ahead of both, where
+        // its opening ask got no answer: the responder's read can then still be under way.
+        let Some(owner) = pinger.ask(clock) else {
+            return Err(format!(
+                "the part {name}, part {place} of the run's 5, is not started: the ask of its opening bound, bound {} of the run's {BOUNDS}, got no answer within {} second",
+                pinger.asked,
+                LOST_US / 1_000_000
+            ));
+        };
         let ahead = Snapshot {
             client: counters(&pinger.end.link),
             owner,
@@ -1923,7 +2006,7 @@ fn run<'a, D: Datagrams<'a>>(
         let client = counters(&pinger.end.link);
         let behind = Snapshot {
             client,
-            owner: pinger.ask(clock),
+            owner: pinger.ask(clock).flatten(),
         };
         let bounds = Beside::Rate([ahead, behind]);
         part(out, (name, depth), span, &pinger.rows, &bounds).map_err(unwritten)?;
@@ -2240,8 +2323,9 @@ fn closing(
 }
 
 /// The responder of the raw wire: it brings the owner host's port up, writes [`READY`] to standard error and
-/// answers each request of the pinger from prepared buffers, and each ask of the pinger with a read of its
-/// port's allowance counters, until a SIGTERM or the serving time ends it, then
+/// answers each request of the pinger from prepared buffers, and each bound that the pinger whose exchange
+/// its slot 0 holds asks at, once, with a read of its
+/// port's allowance counters, as the rule COUNTERS states, until a SIGTERM or the serving time ends it, then
 /// stops the port with its proof and tears down in order, with the pools' ops reports held to
 /// [`PoolRule::Pressure`] at its transport's `exhausted` count. It reads `KESTRIKE_PEER` and the peer's next
 /// hop ahead of the port's start, and reads the allowance counters and the pools' ops reports behind its last
@@ -2312,8 +2396,8 @@ fn the_owner_answers_prepared_datagrams() {
 /// checks the samples path and the file's second name, paths with no entry below directories no other user owns
 /// or can write, reads its inputs and reserves the rows' storage, as [`admitted`] does, draws its word, and reads
 /// `KESTRIKE_PEER` and the peer's next hop. It creates the samples file under its second name once the port is
-/// started. What ends the run behind that, a file that is not created or not written, an open part whose due
-/// request the transport does not take and a rate part that fills the rows' storage, is written to standard
+/// started. What ends the run behind that, a samples file that is not created or not synced and each error
+/// that [`run`] states, a rate part whose opening ask got no answer among them, is written to standard
 /// error ahead of the teardown and fails the case behind it, as a recovery of the port inside the run does, and
 /// the case writes its last line, `observe: raw-wire samples written`, only where none of them did, as
 /// [`verdict`] decides. Behind that verdict, as its last act, the case gives the file its final name, as

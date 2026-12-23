@@ -2,6 +2,8 @@
 //! this crate stands in, whose root is two directories above `CARGO_MANIFEST_DIR`, beside the
 //! inventory and the catalog that the case gives it, most often that checkout's with the
 //! case's edits.
+//! The case of a strict read whose parse finds no room reads one file alone, which it writes
+//! into an empty scratch top.
 //! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
 //! The cases of a citation's place read the checkout itself.
 //! The case of the `saved-join-only` list and the case of the `blocked` mapping read a scratch
@@ -26,12 +28,14 @@ use rustix::fs::{CWD, FileType, Mode, mknodat};
 use super::{
     Checkout, QUINT, WORKFLOW, limited, quint_shards_uploaded, read_strict, saved_join_only,
 };
+use crate::heap::{self, refusals};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::selector::{READ_BYTES, load_inventory, read_committed};
 use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::records::{keyed, malformed};
 use crate::verify_receipts::shared::READ_LIMIT;
+use crate::verify_receipts::test_support::{ROOM, no_room, wide};
 
 const INVENTORY: &str = "scripts/test-inventory.json";
 const REGISTRY: &str = "scripts/test-registry.json";
@@ -992,4 +996,36 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
         assert_eq!(named(&scratch.0), Ok(Vec::new()), "{paths:?}");
     }
+}
+
+/// A valid file whose parse finds no room is a crash that names the file and the reservation:
+/// under the thread's limit the reader is refused the one reservation of the file's wide
+/// array, and with the limit lifted the same file is read. The control is a file that is no
+/// JSON ahead of its wide array, which is the crash of its own fault under the limit, on no
+/// refused request, and without it. The crash names the file and the parser's reservation, so
+/// the case rejects a split form that words a refused reservation as a file that is no
+/// document, or that leaves the reservation out of its sentence.
+#[test]
+fn a_strict_read_whose_parse_finds_no_room_is_a_crash_of_the_file_and_the_reservation() {
+    let scratch = Scratch::new("verify-receipts-admit-no-room");
+    let catalog = |first: &str| format!(r#"{{"records": [], "samples": {}}}"#, wide(first, "0"));
+    let path = scratch.0.join("catalog.json");
+    let shown = path.display();
+    let read = || {
+        let read = read_strict(&scratch.0, "catalog.json", limited);
+        read.map(|read| matches!(read, Value::Object(_)))
+            .map_err(|fault| fault.to_string())
+    };
+
+    fs::write(&path, catalog("0")).expect("the catalog is written");
+    let fault = format!("Crash: unreadable {shown}: {}", no_room(&catalog("0")));
+    assert_eq!(refusals(|| heap::limited(ROOM, read)), (Err(fault), 1));
+    assert_eq!(read(), Ok(true));
+
+    fs::write(&path, catalog("NaN")).expect("the catalog is written");
+    let blamed = Err(format!(
+        "Crash: unreadable {shown}: holds NaN, which is no JSON value"
+    ));
+    assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed.clone(), 0));
+    assert_eq!(read(), blamed);
 }

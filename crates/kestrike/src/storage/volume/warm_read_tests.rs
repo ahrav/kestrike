@@ -1384,17 +1384,19 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                 maintenance,
                 source,
                 |storage, volume, control| {
-                    for _ in 0..staged {
-                        control.refuse_next(full);
-                    }
                     let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    if staged > 0 {
+                        control.tick(staged as u32);
+                        control.refuse_next(full);
+                        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    }
                     assert_eq!(
                         (
                             prefix_reads(control).len(),
                             control.outstanding(),
                             volume.metadata.staged as usize
                         ),
-                        (flight, flight, staged),
+                        (flight + staged, flight, staged),
                         "{cut:?}: {flight} slot reads at the device and {staged} staged over {maintenance} buffers"
                     );
                     match cut {
@@ -1428,7 +1430,7 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                     assert_eq!(volume.recovery_report().warm.installed, 0, "{cut:?}");
                     assert_eq!(writes(control), 0, "{cut:?}");
                     let peak = volume.recovery_report().warm_reads_peak as usize;
-                    assert_eq!(peak, flight, "{cut:?}");
+                    assert_eq!(peak, flight + staged, "{cut:?}");
                 },
             );
             assert!(*store.borrow() == before, "{cut:?}: the media is unchanged");
@@ -2541,6 +2543,189 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
     );
 }
 
+/// `split_compact` returns the decoded load, the read plan, and the reader's estimate. Each data unit before the last
+/// holds 48 rows, so a one-unit read splits each 48-row unit. Entries cycle through the four destinations.
+fn split_compact(
+    storage: &Storage<TestPlatform>,
+    template: &CaptureEntry,
+) -> (Vec<u8>, NamedCheckpoint, Layout, super::Planned, usize) {
+    use super::super::super::checkpoint::tests::{Inline, layout as slot_layout, prefix};
+    use super::super::super::recovery::checkpoint::HELD;
+    use super::super::super::recovery::compact_unit_tests::compact_slot;
+    let index = storage.index().unwrap();
+    let destinations = index.geometry.enabled().len();
+    assert_eq!(destinations, 4);
+    let write = crate::storage::device::BlockWrite::Atomic;
+    let mut keys: [Vec<[u8; 32]>; 4] = Default::default();
+    for n in 0u64.. {
+        if keys.iter().all(|keys| keys.len() >= 62) {
+            break;
+        }
+        let mut key = [0x3c; 32];
+        key[..8].copy_from_slice(&n.to_le_bytes());
+        let mut words = [0; crate::index::LANES];
+        (index.hasher).fingerprints(std::slice::from_ref(&key), &mut words);
+        keys[crate::index::reduce(words[0], destinations)].push(key);
+    }
+    let entries: Vec<CaptureEntry> = (0..246)
+        .map(|at: usize| CaptureEntry {
+            key: keys[at % 4][at / 4],
+            allocation: (at as u64) << 32 | 1,
+            extents: vec![
+                crate::storage::extent::ExtentLocator::new(20 + at as u64, 1)
+                    .unwrap()
+                    .bits(),
+            ],
+            ..template.clone()
+        })
+        .collect();
+    let layout = slot_layout(7);
+    assert_eq!(layout.entries, 246);
+    let session = template.session;
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session,
+        capture: 9,
+    };
+    let mut plan = vec![(0, 48); 5];
+    plan.push((0, 6));
+    let units = compact_slot(write, checkpoint, &entries, &plan);
+    let named = NamedCheckpoint {
+        slot: 2,
+        session,
+        capture: 9,
+        units: units.len() as u32,
+    };
+    let bytes = prefix(&layout, named.slot, &units);
+    let authority = crate::storage::ServingAuthority::fixture().session;
+    let record = manifest(named, 0, &[], authority.generation().get());
+    let source = WarmSource::new(&record, layout, &authority, &fenced(&[])).unwrap();
+    let planned = super::Planned::of(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+    assert_eq!(planned.read_len, IO_UNIT as u64);
+    let mut slot = super::super::super::checkpoint::SlotReader::with_read_len(
+        (Crc32c::detect(), write),
+        &layout,
+        shard(),
+        (named, 0, &[]),
+        authority.get(),
+        (planned.limits, &EngineBudget::unlimited()),
+        (index.hasher.clone(), planned.destinations),
+        planned.read_len,
+    )
+    .unwrap();
+    HELD.set(Some(Vec::new()));
+    while !slot.done() {
+        let range = slot.next_read().unwrap();
+        let start = range.start() as usize;
+        slot.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    let estimate = slot.bytes();
+    let wide = slot_layout(1000);
+    let at = |units: u32| {
+        let named = NamedCheckpoint { units, ..named };
+        let record = manifest(named, 0, &[], authority.generation().get());
+        let source = WarmSource::new(&record, wide, &authority, &fenced(&[])).unwrap();
+        let planned = super::Planned::of(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+        let opened = super::super::super::checkpoint::SlotReader::with_read_len(
+            (Crc32c::detect(), write),
+            &wide,
+            shard(),
+            (named, 0, &[]),
+            authority.get(),
+            (planned.limits, &EngineBudget::unlimited()),
+            (index.hasher.clone(), planned.destinations),
+            planned.read_len,
+        );
+        opened.unwrap().bytes() as i128
+    };
+    let step = |units: u32| at(units + 1) - at(units);
+    assert_eq!(
+        (step(7) - step(12), step(10) - step(12), step(2) - step(12)),
+        (1536, -8 * 1536, 1536),
+        "the reader's estimate counts 384 bytes a destination for each read `split_reads` counts"
+    );
+    let load = slot.load();
+    let held = HELD.take().unwrap();
+    let splits = held.iter().filter(|&&(_, skip, _)| skip > 0).count();
+    assert_eq!(
+        splits, 5,
+        "every read of a data unit before the last splits: {held:?}"
+    );
+    assert_eq!((load.verdict, load.slot_found), (Ok(()), 246));
+    let touched = units.len() + 1;
+    let chunks: usize = load.shards.iter().map(Vec::len).sum();
+    assert!(
+        chunks > (touched + 1) * destinations + touched - 1,
+        "the load's {chunks} chunks pass one window a read"
+    );
+    let split = super::super::super::recovery::checkpoint::split_reads(
+        named.units,
+        layout.slot_units,
+        touched,
+    );
+    let windows = touched + split;
+    assert!(
+        chunks < (windows + 1) * destinations + windows,
+        "the load's {chunks} chunks stay within the plan's"
+    );
+    (bytes, named, layout, planned, estimate)
+}
+
+#[test]
+fn a_compact_slot_whose_reads_split_stages_within_the_planned_envelope_and_installs_every_entry() {
+    use super::super::super::checkpoint::tests::layout as slot_layout;
+    let four_shards = || {
+        use super::super::super::publish_tests::{
+            PAGE, index_config, storage_config, storage_from,
+        };
+        let index = crate::index::IndexConfig {
+            fills: &[2; 4],
+            ..index_config(&[64; 4], (1, 1), 1)
+        };
+        let mut config = storage_config(300);
+        super::super::super::owner_fixture::grow_prefix(&mut config.volume, slot_layout(7).units);
+        let jobs = (super::super::super::checkpoint::WINDOWS + 5) as u32;
+        (config.volume.recovery.jobs, config.volume.recovery.adopt) = (jobs, jobs);
+        let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+        storage.platform.ticks(&[Some(1)]);
+        storage
+    };
+    let (store, entries, _) = super::tests::written_in(four_shards, 1);
+    let storage = four_shards();
+    let (bytes, named, layout, planned, estimate) = split_compact(&storage, &entries[0]);
+    let first = crate::failover::records::FIRST_SLOT_UNIT as usize
+        + named.slot as usize * layout.slot_units as usize;
+    let slot = first * IO_UNIT..(first + named.units as usize) * IO_UNIT;
+    store.borrow_mut()[slot.clone()].copy_from_slice(&bytes[slot]);
+    let source = |session: &crate::storage::Session| {
+        let record = manifest(named, 0, &[], session.generation().get());
+        WarmSource::new(&record, layout, session, &fenced(&[]))
+    };
+    relaunched(
+        storage,
+        (&store, 1, true),
+        source,
+        |storage, volume, control| {
+            for _ in 0..8 {
+                if volume.metadata.reading.is_some() {
+                    break;
+                }
+                super::tests::tick(volume, control);
+            }
+            assert!(volume.metadata.reading.is_some(), "the warm read began");
+            assert_eq!(
+                (volume.budget.limit(), volume.budget.used()),
+                (planned.envelope, estimate),
+                "the warm bootstrap charges the reader's estimate to a budget of the planned envelope"
+            );
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert_eq!(volume.readiness(), State::Loaded);
+            assert_eq!(resident(storage), 246);
+        },
+    );
+}
+
 /// Each predecessor suffix certifies to the lowest hole inside its own LSN range, or to its recorded end when none
 /// lies there, and a suffix already certified to that end raises nothing: a tail hole in the earlier suffix leaves the
 /// later certified to its end, a hole in the later leaves the earlier at its end, and a cut above a suffix's start
@@ -2771,7 +2956,7 @@ fn a_warm_load_above_the_recovery_io_share_defers_its_slot_reads_and_installs_ev
 
 /// Slot reads take the recovery I/O share as they reach the device: while the device turns every submit away as full
 /// for five intervals from the attach's first tick, both slot reads wait staged in the two metadata cells and each
-/// refusal returns its charge, so both cells' submits reach the device at every tick of the span. The tick after the
+/// refusal returns its charge. A tick ends its submits at the first one the device queue refuses as full, so the first cell's submit reaches the device at every tick of the span and the second waits behind it. The tick after the
 /// last scripted refusal is consumed, the first read reaches the device, and the second waits until the first read's
 /// bytes drain from the share's bucket, which holds one slot read beside the suffix reserve, so the two staged reads
 /// never land together. The load installs every captured entry with the writer's units.
@@ -2812,8 +2997,8 @@ fn slot_reads_staged_behind_a_full_device_queue_keep_the_share_s_spacing() {
             }
             let consumed = control.refused(Origin::Script);
             if now < 1 + 5 * INTERVAL {
-                // Two refusals queued at each tick's start refuse both staged cells' submits of that tick.
-                while queued < consumed + 2 {
+                // One refusal queued at each tick's start refuses the first staged cell's submit, which ends that tick's submits.
+                while queued < consumed + 1 {
                     control.refuse_next(full);
                     queued += 1;
                 }
@@ -2843,8 +3028,8 @@ fn slot_reads_staged_behind_a_full_device_queue_keep_the_share_s_spacing() {
             }
         }
         assert!(
-            control.refused(Origin::Script) >= 10 * INTERVAL as usize - 2,
-            "the device refused both staged reads at every tick of the full span"
+            control.refused(Origin::Script) >= 5 * INTERVAL as usize - 1,
+            "the device refused the first staged read at every tick of the full span"
         );
         let reopened = reopened.expect("the scripted refusals were consumed");
         assert_eq!(
@@ -7451,7 +7636,7 @@ const CASES: [Case; 26] = [
         row: "unit-data-content",
         mark: Mark::Planted(Walk {
             touched: Touched::Units(&[2]),
-            apply: |written, _| written.plant(2, |payload, _, _| payload[4] = 1),
+            apply: |written, _| written.plant(2, |payload, _, _| payload[6] = 1),
             shows: (OPEN, [43, 9, 43, 0], Form::Installs),
             class: |shown| shown.warm.first_damage == Some(UnitDamage::Content { unit: 2 }),
         }),
@@ -7475,7 +7660,7 @@ const CASES: [Case; 26] = [
         row: "unit-0-counts",
         mark: Mark::Planted(Walk {
             touched: Touched::Units(&[0]),
-            apply: |written, _| written.plant(0, |payload, _, _| payload[20] = 1),
+            apply: |written, _| written.plant(0, |payload, _, _| payload[20] = 2),
             shows: (STALE, [0, 0, 52, 52], Form::Drop),
             class: |shown| shown.warm.first_damage == Some(UnitDamage::Content { unit: 0 }),
         }),

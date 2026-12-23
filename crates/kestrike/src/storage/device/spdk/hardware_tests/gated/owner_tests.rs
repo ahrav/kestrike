@@ -5056,6 +5056,28 @@ fn a_record_that_names_the_host_standby_ends_the_tenure_stopped_at_its_first_vie
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
 }
 
+/// A record that names the host standby, beside a shape whose storage the sizing refuses, ends the gated tenure
+/// on that sizing, with its reason and no driver. A named standby waits inside its incarnation and may take
+/// over, which needs the storage, so a tenure that sized none ran no wait: an end coded as a role that waits
+/// tells of a wait that did not run. A host the records name in no role still ends so under the same shape,
+/// since it runs no sequence.
+#[test]
+fn a_named_standby_whose_storage_the_sizing_refuses_ends_on_the_sizing_and_not_as_a_role_that_waits()
+ {
+    let setup = owner_setup();
+    let named = |record: &mut ShardRecord| {
+        record.standby = Some(record.owner);
+        record.owner = Host::new(2).unwrap();
+    };
+    seeded_for(&setup, named, true);
+    let run = Run {
+        shape: starved(),
+        ..Run::of(1)
+    };
+    let refused = refused_with_no_driver(&setup, run, "sizing-storage");
+    assert!(refused.reason.is_some(), "the sizing's reason: {refused:?}");
+}
+
 #[test]
 fn a_clock_that_fails_at_the_reading_the_duties_are_built_at_starts_no_lane_and_runs_no_turn() {
     let arena = shape().arena(TestPlatform::heap(4096));

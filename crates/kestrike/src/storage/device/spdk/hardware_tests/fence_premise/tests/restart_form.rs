@@ -1,26 +1,38 @@
 //! The restart's form without hardware: which of the earlier incarnation's writes count as in flight at its
-//! disable, and what its record's header states the form does not show. Each writing case's writer is of the
-//! restart's form, whose meeting is the disable: the writes the stop ended, which have no status, are what that
-//! meeting holds.
+//! disable, what its record's header states the form does not show, what the form's last stop leaves at each
+//! end of the form, how a finish at each end ends where it outlasts its deadline, and how the cases' shared
+//! finish ends where it is refused with its watchdog at its deadline. Each writing case's writer is of the
+//! restart's form, whose meeting is the disable: the writes the stop ended, which have no status, are what
+//! that meeting holds.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::super::cases::ended;
+use super::super::cases::{ended, finish, last_stop};
 use super::super::reading::{Trial, Word};
 use super::super::reserve::Steps;
 use super::super::session::{Side, limits, pair, take};
 use super::super::stamp::Form;
 use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
-use crate::native::{Environment, registration_tests};
+use crate::host::fencer::Release;
+use crate::native::{Environment, Supervisor, Watchdog, registration_tests, watchdog_tests};
+use crate::storage::device::identify_tests::SERIAL;
 use crate::storage::device::sim::{Fault, Stage};
-use crate::storage::device::spdk::disk_tests::SCRIPT;
+use crate::storage::device::spdk::attach_tests::{configure, script};
+use crate::storage::device::spdk::connect;
+use crate::storage::device::spdk::disk::address_attached;
+use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted};
 use crate::storage::device::spdk::hardware_tests::{
-    StopFailure, arena_on, census, masks, script_disable, scripted, scripted_table,
+    AbortOnUnwind, StopFailure, arena_on, census, masks, script_disable, scripted, scripted_table,
     stop_outstanding, witness,
 };
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{Failure, Operation, PoolKind, QuiesceProgress, Quiesced, Terminal};
+use crate::storage::{
+    BufferArena, Failure, Operation, PoolKind, QuiesceProgress, Quiesced, Terminal,
+};
 
 /// The restart's form counts as in flight the writes its disable ended. Of two kept writes, the one whose
 /// terminal came ahead of the disable is a success and the one the proven stop ended was in flight, so the trial
@@ -383,8 +395,8 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
 }
 
 /// A trial of the restart's form that would read `counted` over a table that read a loss reads `failure`.
-/// Each history runs a ready writer over the scripted driver through the earlier incarnation's end, with two
-/// writes outstanding unless it says otherwise, and each stop is proven.
+/// Each history runs a writer over the scripted driver through the earlier incarnation's end, ready in a
+/// round ahead of the stop and with two writes outstanding unless it says otherwise, and each stop is proven.
 ///
 /// In the first two the stop's first poll runs one write's callback, under generic status 0x05, an abort for
 /// a power loss notification, or under 0x08, a submission queue's deletion, and answers an error: the driver
@@ -396,36 +408,56 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
 /// and by itself reads `counted`; the table read the loss in that round, so the trial takes the fault.
 ///
 /// A meeting that reads `apart` keeps its word. In the fourth the stop's first poll delivers 0x08 and answers
-/// no error: the table read a loss, the meeting holds the event, and the trial reads `apart` with no fault. In
-/// the fifth that poll delivers 0x05, from which the table reads no loss, and the trial reads `apart`. In the
-/// control it runs no callback and answers no error: the table read no loss and the trial reads `counted`. A
-/// stop that did not read its table would count the first three, and one that gave every table that read a
-/// loss the fault would fail the fourth.
+/// no error: the table read a loss, the delivered write ended ahead of the disable and is its veto, the
+/// meeting holds the other write alone, with no end, and the trial reads `apart` with no fault. In the fifth
+/// that poll delivers 0x05, from which the table reads no loss, and the trial reads `apart` by its veto the
+/// same way. In the control it runs no callback and answers no error: the table read no loss and the trial
+/// reads `counted`. A stop that did not read its table would count the first three, and one that gave every
+/// table that read a loss the fault would fail the fourth. The abort request of the third history, which a
+/// round ahead of the stop delivered, is in no veto.
+///
+/// The seventh and the eighth stand on the second history's stop: its first poll runs one write's callback
+/// under 0x08 and answers an error, so the table read the loss, the meeting holds two writes with no end and
+/// the veto is empty. In the seventh no round ran ahead of the stop, so the writer was not ready in an
+/// earlier round and the trial's first two writes are the ones outstanding: the meeting reads `apart` by
+/// itself, and the trial takes no fault from the loss and reads `apart`. In the eighth the trial enters the
+/// end with a fault of its writing, a deadline its writer passed: it reads `failure`, and its fault is that
+/// earlier one and not the loss. An end that read the veto alone, and not the writer's reading of the
+/// trial as apart, would give the seventh the loss as its fault, and one that set the loss over a fault the
+/// trial held would name the loss in the eighth.
 #[test]
 fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure() {
     let lost = "the earlier incarnation's table read a loss of its device behind its proven stop";
-    // A history's name; the status that a round ahead of the stop delivers for one write; and the status of
-    // the one callback the stop's first poll runs, with whether that poll then answers an error.
+    // The fault of a writing that passed its deadline.
+    let passed = "the writer passed its deadline";
+    // A history's name; whether a round ahead of the stop left the writer ready, and whether the trial holds
+    // that fault of its writing as it enters the end; the status that a round ahead of the stop delivers for
+    // one write; and the status of the one callback the stop's first poll runs, with whether that poll then
+    // answers an error.
     let histories = [
-        ("failed-0x05", None, Some((0x05, true))),
-        ("failed-0x08", None, Some((0x08, true))),
-        ("earlier-0x07", Some(0x07), None),
-        ("delivered-0x08", None, Some((0x08, false))),
-        ("delivered-0x05", None, Some((0x05, false))),
-        ("quiet", None, None),
+        ("failed-0x05", (true, false), None, Some((0x05, true))),
+        ("failed-0x08", (true, false), None, Some((0x08, true))),
+        ("earlier-0x07", (true, false), Some(0x07), None),
+        ("delivered-0x08", (true, false), None, Some((0x08, false))),
+        ("delivered-0x05", (true, false), None, Some((0x05, false))),
+        ("quiet", (true, false), None, None),
+        ("unready-0x08", (false, false), None, Some((0x08, true))),
+        ("faulted-0x08", (true, true), None, Some((0x08, true))),
     ];
     // What each history's line holds: its word, its fault, whether its side ended at status 0, and its
-    // meeting's count in flight with its endings under `event`, `none` and `other`.
+    // meeting's count in flight with its endings under `event`, `none` and `other` and the trial's veto.
     let expected = json!([
-        ["failed-0x05", "failure", lost, false, [2, [0, 2, 0]]],
-        ["failed-0x08", "failure", lost, false, [2, [0, 2, 0]]],
-        ["earlier-0x07", "failure", lost, false, [1, [0, 1, 0]]],
-        ["delivered-0x08", "apart", null, true, [2, [1, 1, 0]]],
-        ["delivered-0x05", "apart", null, true, [2, [0, 1, 1]]],
-        ["quiet", "counted", null, true, [2, [0, 2, 0]]],
+        ["failed-0x05", "failure", lost, false, [2, [0, 2, 0], []]],
+        ["failed-0x08", "failure", lost, false, [2, [0, 2, 0], []]],
+        ["earlier-0x07", "failure", lost, false, [1, [0, 1, 0], []]],
+        ["delivered-0x08", "apart", null, true, [1, [0, 1, 0], [2]]],
+        ["delivered-0x05", "apart", null, true, [1, [0, 1, 0], [2]]],
+        ["quiet", "counted", null, true, [2, [0, 2, 0], []]],
+        ["unready-0x08", "apart", null, true, [2, [0, 2, 0], []]],
+        ["faulted-0x08", "failure", passed, false, [2, [0, 2, 0], []]],
     ]);
     let mut read = Vec::new();
-    for (history, ahead, first) in histories {
+    for (history, (ready, faulted), ahead, first) in histories {
         let (env, arena) = (
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),
@@ -439,13 +471,15 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
         let mut trial = Trial::new(0, side.inputs.region_of(0));
         let mut writer = side.writer(0, 2);
         writer.start(&mut table, &arena, &rig.pace);
-        let rounded = writer.round(&mut table, &arena, &rig.pace);
-        assert_eq!(
-            rounded,
-            Ok(2),
-            "{history}: the first round ends both writes"
-        );
-        assert_eq!(writer.tokens().len(), 2, "{history}: two more are set up");
+        if ready {
+            let rounded = writer.round(&mut table, &arena, &rig.pace);
+            assert_eq!(
+                rounded,
+                Ok(2),
+                "{history}: the first round ends both writes"
+            );
+            assert_eq!(writer.tokens().len(), 2, "{history}: two more are set up");
+        }
         if let Some(code) = ahead {
             SCRIPT.with_borrow_mut(|script| {
                 script.finished.push_back(1);
@@ -468,6 +502,8 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
             None if ahead.is_some() => {}
             None => script.poll.push_back((0, false)),
         });
+        // A fault of the writing stands on the trial as it enters the end.
+        trial.fault = faulted.then(|| passed.to_owned());
         let stop = ended(&mut side, (registration, table), &arena, &mut trial, writer);
         assert_eq!(stop, None, "{history}: the stop and the detach are clean");
         side.record.trial(&trial);
@@ -486,8 +522,315 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
         assert!(notes.iter().any(noted), "{history}: {notes:?}");
         let met = &line["writes"]["fence_met"];
         let ends = ["event", "none", "other"].map(|end| &met["endings"][end]);
-        let held = (&met["in_flight"], ends);
+        let held = (&met["in_flight"], ends, &line["writes"]["veto"]);
         read.push(json!([history, line["word"], line["fault"], clean, held]));
     }
     assert_eq!(Value::Array(read), expected);
+}
+
+/// The census of the restart's disable holds the writes still held behind the stop's first poll, and a write
+/// that this poll returned with a failure that is not the fence's is the disable's veto, a fact apart from
+/// the census. Each history runs a ready writer over the scripted driver through the earlier incarnation's
+/// end, with its third and fourth writes outstanding, sequence numbers 2 and 3, and the stop's first poll
+/// answers no error.
+///
+/// In the first, that poll returns the third write with a data transfer error, generic status 0x04, and the
+/// proven disable ends the fourth with no status. The stop ended one write: the meeting holds one in flight,
+/// under `none`, and nothing under `event` or `other`; the third write's row reads `failed` with its status,
+/// and the veto names it; the `TRIAL` line counts one write failed and one in flight; and the trial reads
+/// `apart`, where the witness alone would count it. In the second the poll returns both writes with that
+/// status, so the stop ended none: the meeting holds none in flight and no witness, both rows read `failed`,
+/// the veto names both, and the trial reads `apart`.
+///
+/// A disable that counted a returned write as in flight would hold two writes in flight in each history, one
+/// of them under `other` in the first and both in the second, with each returned write's row `in-flight`. A
+/// disable that left the returned write out and kept no veto would read the first history `counted`.
+#[test]
+fn the_restarts_disable_counts_the_writes_still_held_and_names_a_returned_failure_as_its_veto() {
+    let error = format!("{:?}", status(0x04));
+    // A history's name, and the count of its two outstanding writes that the stop's first poll returns,
+    // each with a data transfer error.
+    let histories = [("mixed", 1), ("all-returned", 2)];
+    // What each history's line holds: its word and its fault; its meeting's count in flight with its endings
+    // under `event`, `none` and `other`; its veto; and the sequence number, the class and the status of its
+    // third and of its fourth write's row. Behind them, the counts its `TRIAL` line says.
+    let expected = json!([
+        [
+            "mixed",
+            ["apart", null],
+            [1, [0, 1, 0]],
+            [2],
+            [[2, "failed", error], [3, "in-flight", null]],
+            "writes=4 not-submitted=0 success=2 failed=1 in-flight=1"
+        ],
+        [
+            "all-returned",
+            ["apart", null],
+            [0, [0, 0, 0]],
+            [2, 3],
+            [[2, "failed", error], [3, "failed", error]],
+            "writes=4 not-submitted=0 success=2 failed=2 in-flight=0"
+        ],
+    ]);
+    let mut read = Vec::new();
+    for (history, returned) in histories {
+        let (env, arena) = (
+            Environment::detached(),
+            arena_on(TestPlatform::heap(4096), 16, 5),
+        );
+        let mut registration = registration_tests::ready(&env, &arena);
+        let address = format!("scripted:restart-veto-{history}");
+        let mut table = scripted_table(&arena, &mut registration, &address);
+        let (rig, _) = Rig::new();
+        let mut side = rig.side(1, 9, PLAN);
+        side.form = Form::Restart;
+        let mut trial = Trial::new(0, side.inputs.region_of(0));
+        let mut writer = side.writer(0, 2);
+        writer.start(&mut table, &arena, &rig.pace);
+        let rounded = writer.round(&mut table, &arena, &rig.pace);
+        assert_eq!(
+            rounded,
+            Ok(2),
+            "{history}: the first round ends both writes"
+        );
+        assert_eq!(writer.tokens().len(), 2, "{history}: two more are set up");
+        SCRIPT.with_borrow_mut(|script| {
+            script.finished.push_back(returned);
+            let errors = std::iter::repeat_n(0x04 << 1, returned);
+            script.status.extend(errors);
+        });
+        let stop = ended(&mut side, (registration, table), &arena, &mut trial, writer);
+        assert_eq!(stop, None, "{history}: the stop and the detach are clean");
+        side.record.trial(&trial);
+        let (_, lines) = rig.record("holder");
+        let [_, line] = lines.as_slice() else {
+            panic!("a header and the trial's line: {lines:?}");
+        };
+        let met = &line["writes"]["fence_met"];
+        let ends = ["event", "none", "other"].map(|end| &met["endings"][end]);
+        let rows = [2, 3].map(|row| &line["writes"]["rows"][row]);
+        let rows = rows.map(|row| json!([row[0], row[4], row[5]]));
+        let said = rig.said();
+        let mut trials = said.lines().filter(|line| line.starts_with("TRIAL "));
+        let counts = trials.next().and_then(|line| line.split_once(" writes="));
+        let counts = counts.map(|(_, counts)| format!("writes={counts}"));
+        assert!(trials.next().is_none(), "{history}: one `TRIAL` line");
+        read.push(json!([
+            history,
+            [line["word"], line["fault"]],
+            [met["in_flight"], ends],
+            line["writes"]["veto"],
+            rows,
+            counts
+        ]));
+    }
+    assert_eq!(Value::Array(read), expected);
+}
+
+/// The words that end the line the connect module's hold writes on standard error as it parks.
+const HELD: &str = "custody stays held until the host is contained";
+/// What a child of the finish case reports as it enters the cases' finish.
+const FINISHING: &str = "the child enters the finish";
+/// The time a child of a finish case has to report its entry into the finish and its park, or its containment.
+const EXPIRY: Duration = Duration::from_secs(120);
+/// How long behind the last such report a finish case reads whether each child still runs.
+const PARKED_FOR: Duration = Duration::from_secs(1);
+/// The life of a child of the finish cases that no parent reaps. A parent that a signal ended leaves its parked
+/// children behind, and each then ends by itself.
+const STRAY: Duration = Duration::from_secs(600);
+/// The ends of the restart's form that its last stop takes: a successor's driver, the driver of a restart that
+/// failed, a fencer released unconnected, and no stop.
+const ENDS: [&str; 4] = ["successor", "failed", "unconnected", "none"];
+
+/// Ends the calling child with status 4 behind [`STRAY`], from a thread of its own.
+fn end_a_stray_child() {
+    std::thread::spawn(|| {
+        std::thread::sleep(STRAY);
+        std::process::exit(4);
+    });
+}
+
+/// Gives the end `end` of [`ENDS`] to the form's last stop, over the scripted driver at `bdf` where the end
+/// holds one and over a registration on `env`, and returns the watchdog the last stop returned.
+fn last_stop_at(
+    end: &str,
+    bdf: &str,
+    env: &Environment,
+    arena: &BufferArena<TestPlatform>,
+) -> Watchdog {
+    let attached = || {
+        let mut registration = registration_tests::ready(env, arena);
+        script(bdf, SERIAL, 9);
+        let disk = configure(bdf, &mut registration).unwrap();
+        (disk, registration)
+    };
+    match end {
+        "successor" => last_stop(Some(attached()), None),
+        "failed" => {
+            let (disk, registration) = attached();
+            last_stop(None, Some((Release::Driver(disk), registration)))
+        }
+        "unconnected" => {
+            let registration = registration_tests::registered(env, arena);
+            last_stop::<Scripted>(None, Some((Release::Unconnected, registration)))
+        }
+        "none" => last_stop::<Scripted>(None, None),
+        other => panic!("no end of the restart's form is named {other}"),
+    }
+}
+
+/// A finish of the restart's form that outlasts its deadline ends parked, at each end of the form: behind a
+/// successor's stop, behind the stop of a restart that failed, behind the unregistration of a fencer released
+/// unconnected, and where no stop stands. A child for each end gives that end to the form's last stop, over
+/// the scripted driver where the end holds one, waits until the watchdog it got back has expired, and runs
+/// the cases' finish under that watchdog, as the form does, over the stand-in environment its registration
+/// stood on. The child's standard error is a pipe from ahead of the last stop, and a thread it
+/// starts behind the last stop reports the pipe by the line: the hold's line is reported whenever the
+/// watchdog's supervisor wrote it, and a hold inside the stop, which parks the child ahead of that thread, is
+/// never reported. Each child reports that it enters the finish and the line of the hold, which the
+/// watchdog's supervisor writes as it parks, and still runs a second behind the last of those lines: its
+/// finish waits on the park and does not reach the guard. A `last_stop` that dropped its stop's watchdog and
+/// returned one whose supervisor unwinds would report no hold's line at any end and end each child by the
+/// guard's abort. No child runs the form itself: that `restart` hands the watchdog `last_stop` returned to
+/// its finish is read from the code. A child that no parent reaps ends by itself behind [`STRAY`].
+#[test]
+fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_end() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    const END: &str = "KESTRIKE_FENCE_RESTART_END";
+    const BDF: &str = "scripted:restart-last-stop";
+    let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::restart_form";
+    let name = "a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_end";
+    let id = format!("{tests}::{name}");
+    if is_child(&id) {
+        use std::io::BufRead;
+        use std::os::fd::AsFd;
+        report(&entered(&id));
+        end_a_stray_child();
+        let (reader, writer) = std::io::pipe().unwrap();
+        let ran = crate::exact_child::on_standard_error(writer.as_fd(), move || {
+            let (env, arena) = (
+                Environment::detached(),
+                arena_on(TestPlatform::heap(4096), 16, 5),
+            );
+            let end = std::env::var(END).expect("the child names the end it runs");
+            let watchdog = last_stop_at(&end, BDF, &env, &arena);
+            std::thread::spawn(move || {
+                let lines = std::io::BufReader::new(reader).lines();
+                lines.map_while(Result::ok).for_each(|line| report(&line));
+            });
+            while !watchdog.due() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            report(FINISHING);
+            finish(env, watchdog, AbortOnUnwind, true);
+        });
+        if let Err(panic) = ran {
+            std::panic::resume_unwind(panic);
+        }
+        return;
+    }
+    let spawned = |end: &str| ExactChild::spawn(&id, &[(END, end)]).expect("the child starts");
+    let mut children = ENDS.map(spawned);
+    let until = Instant::now() + EXPIRY;
+    let parked = children.each_mut().map(|child| {
+        let (mut finishing, mut held) = (false, false);
+        while !(finishing && held) {
+            match child.next_report(until) {
+                Some(line) if line == FINISHING => finishing = true,
+                Some(line) if line.ends_with(HELD) => held = true,
+                Some(_) => {}
+                None => break,
+            }
+        }
+        finishing && held
+    });
+    let until = Instant::now() + PARKED_FOR;
+    let ended = children.map(|child| child.finish(until));
+    let runs = |outcome: &Outcome| matches!(outcome, Outcome::Stalled { .. });
+    let read: Vec<(&str, bool, bool)> = (0..ENDS.len())
+        .map(|end| (ENDS[end], parked[end], runs(&ended[end])))
+        .collect();
+    assert_eq!(read, ENDS.map(|end| (end, true, true)), "{ended:?}");
+}
+
+/// The form's last stop ends what its end holds, at each end: behind it no driver of the process holds the
+/// scripted address, and the stand-in environment, which counts its registrations, finishes under the
+/// watchdog returned, whose deadline has time left, with no native finalizer run. An unconnected arm that left
+/// its registration standing, where the form ends it through the connect module's unregistration, would have
+/// that finish refused as registered. The finish case does not tell such an arm: each of its children finishes
+/// under an expired watchdog, whose drop parks ahead of the finish's result.
+#[test]
+fn the_restarts_last_stop_leaves_no_driver_attached_and_no_registration_live_at_each_end() {
+    const BDF: &str = "scripted:restart-last-stop-ends";
+    for end in ENDS {
+        let (env, arena) = (
+            Environment::detached(),
+            arena_on(TestPlatform::heap(4096), 16, 5),
+        );
+        let watchdog = last_stop_at(end, BDF, &env, &arena);
+        assert!(
+            !address_attached(BDF),
+            "{end}: the last stop detached its driver"
+        );
+        let finished = env.finish_with(&watchdog, |_| {});
+        assert!(
+            finished.is_ok(),
+            "{end}: the environment finishes behind the last stop: {finished:?}"
+        );
+    }
+}
+
+/// What the supervisor of the refused finish case's watchdog reports as it is asked to contain.
+const CONTAINED: &str = "the supervisor was asked to contain";
+
+/// The supervisor of the refused finish case's watchdog. It reports that it was asked to contain and then
+/// holds its caller for good through the connect module's hold, as the supervisor of a teardown watchdog does.
+struct Holds;
+
+impl Supervisor for Holds {
+    fn contain(&self) {
+        crate::exact_child::report(CONTAINED);
+        connect::hold("the refused finish stood at its deadline");
+    }
+}
+
+/// A finish that the environment refuses for a registration still standing, with its watchdog at its deadline
+/// and the watchdog's worker still in its wait, ends in the watchdog's containment and not by the unwind. The
+/// environment refuses such a finish ahead of any reading of the clock, so the cases' finish disarms the
+/// watchdog ahead of its drop: the disarm reads the clock and latches the deadline that passed, and the drop
+/// then waits for the supervisor, which for a teardown watchdog parks. A child counts one registration on a
+/// stand-in environment, puts a scripted clock at the deadline of a watchdog whose worker stays in its wait,
+/// and runs the cases' finish under the abort guard. It reports that its supervisor was asked to contain and
+/// still runs a second later. A finish that dropped the watchdog with no disarm would end the unlatched
+/// deadline by that drop: no containment is asked, the refusal unwinds under the guard, and the child ends by
+/// the abort with no such report.
+#[test]
+fn a_finish_refused_for_a_live_registration_at_its_deadline_ends_in_the_watchdogs_containment() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::restart_form";
+    let name = "a_finish_refused_for_a_live_registration_at_its_deadline_ends_in_the_watchdogs_containment";
+    let id = format!("{tests}::{name}");
+    if is_child(&id) {
+        report(&entered(&id));
+        end_a_stray_child();
+        let (watchdog, deadline) = watchdog_tests::scripted(Arc::new(Holds));
+        let env = Environment::detached();
+        env.registered();
+        deadline.cross();
+        assert!(!watchdog.expired(), "the worker published no expiry");
+        finish(env, watchdog, AbortOnUnwind, true);
+        return;
+    }
+    let mut child = ExactChild::spawn(&id, &[]).expect("the child starts");
+    let until = Instant::now() + EXPIRY;
+    let contained = loop {
+        match child.next_report(until) {
+            Some(line) if line == CONTAINED => break true,
+            Some(_) => {}
+            None => break false,
+        }
+    };
+    let ended = child.finish(Instant::now() + PARKED_FOR);
+    let runs = matches!(ended, Outcome::Stalled { .. });
+    assert_eq!((contained, runs), (true, true), "{ended:?}");
 }
