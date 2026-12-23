@@ -148,6 +148,7 @@ mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
+mod pair_histories;
 mod report_match;
 mod second_load;
 mod stale_owner;
@@ -3144,6 +3145,16 @@ fn serve<R>(
     source: Source,
     body: impl for<'w> FnOnce(&mut World, &mut Serving<'w>, MetadataOutcome) -> R,
 ) -> R {
+    serve_rounds(world, taken, source, |_, serving| _ = serving.step(), body)
+}
+
+fn serve_rounds<R>(
+    world: &mut World,
+    taken: Restarted,
+    source: Source,
+    mut round: impl for<'w> FnMut(&mut World, &mut Serving<'w>),
+    body: impl for<'w> FnOnce(&mut World, &mut Serving<'w>, MetadataOutcome) -> R,
+) -> R {
     let grounds = Grounds::over(storage(1));
     let pools = Pools::new(&grounds);
     let mut serving = open(world, (&grounds, &pools), taken, source, 0);
@@ -3157,7 +3168,7 @@ fn serve<R>(
             break;
         }
         world.arm_lies(&serving);
-        serving.step();
+        round(world, &mut serving);
     }
     drop(inline);
     assert!(

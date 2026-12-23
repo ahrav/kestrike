@@ -8,6 +8,8 @@ use super::delta_replay::Hole;
 use super::{CaptureEntry, GuardedLoad};
 use crate::failover::records::Suffix;
 
+mod pair_histories;
+
 /// The device's content of one block at rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rest {
@@ -46,15 +48,27 @@ impl Journal {
     /// holds.
     fn load(
         &self,
-        mut decode: SlotDecode,
+        decode: SlotDecode,
         reads: &[(u64, u64)],
         wrong: impl Fn(u64, usize) -> bool,
     ) -> (SlotLoad, Vec<usize>) {
+        let image =
+            |lsn: u64, issue: usize| wrong(lsn, issue).then(|| misread(&self.rest[lsn as usize]));
+        self.load_images(decode, reads, image)
+    }
+
+    /// [`load`](Self::load) where a block returns `image(lsn, issue)` on each zero-based issue that names bytes and
+    /// its bytes at rest on every other issue.
+    fn load_images(
+        &self,
+        mut decode: SlotDecode,
+        reads: &[(u64, u64)],
+        image: impl Fn(u64, usize) -> Option<Vec<u8>>,
+    ) -> (SlotLoad, Vec<usize>) {
         let bytes = |(lsn, count): (u64, u64), issue: usize| -> Vec<u8> {
-            let blocks = (lsn..lsn + count).map(|lsn| match wrong(lsn, issue) {
-                true => misread(&self.rest[lsn as usize]),
-                false => self.rest[lsn as usize].clone(),
-            });
+            let rest = |lsn: u64| self.rest[lsn as usize].clone();
+            let blocks =
+                (lsn..lsn + count).map(|lsn| image(lsn, issue).unwrap_or_else(|| rest(lsn)));
             blocks.flatten().collect()
         };
         for &(lsn, count) in reads {
