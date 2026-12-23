@@ -342,6 +342,188 @@ fn a_kind_reads_as_1_to_32_bytes_of_lower_case_letters_digits_and_hyphens() {
     }
 }
 
+fn composed(member: &str) -> String {
+    changed(
+        "\"seeds\":[1,2]}",
+        &format!("\"seeds\":[1,2],\"composition\":{member}}}"),
+    )
+}
+
+const COMPOSITION: &str = r#"{"retired_units":531,"invalidate_share":0.01,"replace_share":0.125,"attach_budget_bytes":536870912}"#;
+
+#[test]
+fn a_file_reads_with_no_composition_and_with_one_reads_its_four_figures() {
+    let absent = Workload::read(base().as_bytes()).expect("the base reads");
+    assert_eq!(absent.composition(), None);
+    let workload = Workload::read(composed(COMPOSITION).as_bytes()).expect("the member reads");
+    let composition = workload.composition().expect("the file holds the member");
+    assert_eq!(composition.retired_units(), 531);
+    let shares = [composition.invalidate_share(), composition.replace_share()];
+    let parts = shares.map(|share| (share.numerator(), share.denominator()));
+    assert_eq!(parts, [(1, 100), (125, 1000)]);
+    assert_eq!(composition.attach_budget_bytes(), 1 << 29);
+    assert_eq!(workload.seeds(), absent.seeds());
+}
+
+#[test]
+fn a_composition_admits_its_edges_and_refuses_one_past_them() {
+    let with = |from: &str, to: &str| {
+        assert_eq!(COMPOSITION.matches(from).count(), 1, "{from:?} stands once");
+        composed(&COMPOSITION.replacen(from, to, 1))
+    };
+    let read = |text: String| {
+        let workload = Workload::read(text.as_bytes());
+        workload.map(|workload| workload.composition().expect("the member"))
+    };
+    let path = |key: &str| format!("composition.{key}");
+    for (units, admitted) in [
+        ("1", true),
+        ("4294967295", true),
+        ("0", false),
+        ("4294967296", false),
+    ] {
+        let read = read(with(
+            "\"retired_units\":531",
+            &format!("\"retired_units\":{units}"),
+        ));
+        assert_eq!(read.is_ok(), admitted, "retired_units {units}");
+        if let Err(refusal) = read {
+            let range = Problem::Range {
+                low: 1,
+                high: u64::from(u32::MAX),
+            };
+            assert_eq!(
+                (refusal.path(), refusal.problem()),
+                (path("retired_units").as_str(), &range)
+            );
+        }
+    }
+    for (bytes, admitted) in [
+        ("268435456", true),
+        ("4294967296", true),
+        ("134217728", false),
+        ("8589934592", false),
+        ("402653184", false),
+        ("536870913", false),
+        ("\"536870912\"", false),
+        ("0.5", false),
+    ] {
+        let from = "\"attach_budget_bytes\":536870912";
+        let read = read(with(from, &format!("\"attach_budget_bytes\":{bytes}")));
+        assert_eq!(read.is_ok(), admitted, "attach_budget_bytes {bytes}");
+        if let Err(refusal) = read {
+            let expected = (path("attach_budget_bytes"), Problem::Budget);
+            assert_eq!(
+                (refusal.path().to_owned(), refusal.problem().clone()),
+                expected
+            );
+        }
+    }
+    let shares = |invalidate: &str, replace: &str| {
+        let text = with(
+            "\"invalidate_share\":0.01",
+            &format!("\"invalidate_share\":{invalidate}"),
+        );
+        text.replacen(
+            "\"replace_share\":0.125",
+            &format!("\"replace_share\":{replace}"),
+            1,
+        )
+    };
+    for (invalidate, replace) in [
+        ("0", "0"),
+        ("0.5", "0.5"),
+        ("0.999999999", "0.000000001"),
+        ("0.25", "0.750"),
+    ] {
+        assert!(
+            read(shares(invalidate, replace)).is_ok(),
+            "{invalidate} and {replace} sum to at most 1"
+        );
+    }
+    for (invalidate, replace) in [
+        ("0.5", "0.51"),
+        ("0.999999999", "0.000000002"),
+        ("0.9", "0.9"),
+    ] {
+        let refusal = read(shares(invalidate, replace)).expect_err("a sum above 1 is refused");
+        let expected = (path("replace_share"), Problem::Shares);
+        assert_eq!(
+            (refusal.path().to_owned(), refusal.problem().clone()),
+            expected
+        );
+    }
+    for (key, value) in [
+        ("invalidate_share", "1"),
+        ("replace_share", "1.0"),
+        ("invalidate_share", "\"0.1\""),
+    ] {
+        let from = match key {
+            "invalidate_share" => "\"invalidate_share\":0.01",
+            _ => "\"replace_share\":0.125",
+        };
+        let refusal = read(with(from, &format!("\"{key}\":{value}"))).expect_err("no share");
+        assert_eq!(
+            (refusal.path().to_owned(), refusal.problem().clone()),
+            (path(key), Problem::Share)
+        );
+    }
+}
+
+#[test]
+fn a_composition_of_another_form_is_refused_by_its_member() {
+    let text = |member: &str| composed(member);
+    assert_eq!(
+        refused(&text("531")),
+        ("composition".to_owned(), Problem::Type("an object"))
+    );
+    assert_eq!(
+        refused(&text("null")),
+        ("composition".to_owned(), Problem::Type("an object"))
+    );
+    let extra = COMPOSITION.replacen('{', "{\"low_units\":1004,", 1);
+    assert_eq!(
+        refused(&text(&extra)),
+        ("composition.low_units".to_owned(), Problem::Unknown)
+    );
+    for key in [
+        "retired_units",
+        "invalidate_share",
+        "replace_share",
+        "attach_budget_bytes",
+    ] {
+        let members: Vec<&str> = COMPOSITION[1..COMPOSITION.len() - 1].split(',').collect();
+        let kept: Vec<&str> = members
+            .into_iter()
+            .filter(|member| !member.contains(key))
+            .collect();
+        assert_eq!(kept.len(), 3, "{key}");
+        let lacking = format!("{{{}}}", kept.join(","));
+        assert_eq!(
+            refused(&text(&lacking)),
+            (format!("composition.{key}"), Problem::Missing)
+        );
+    }
+    let misplaced = changed(
+        "\"raw_flush\":false",
+        &format!("\"raw_flush\":false,\"composition\":{COMPOSITION}"),
+    );
+    assert_eq!(
+        refused(&misplaced),
+        ("rates.composition".to_owned(), Problem::Unknown)
+    );
+    let refusal = Workload::read(composed(&COMPOSITION.replace("536870912", "3")).as_bytes());
+    assert_eq!(
+        refusal.expect_err("a budget of 3 bytes").to_string(),
+        "composition.attach_budget_bytes: is not a power of two from 268435456 to 4294967296"
+    );
+    let refusal = Workload::read(composed(&COMPOSITION.replace("0.125", "0.995")).as_bytes());
+    assert_eq!(
+        refusal.expect_err("shares of 1.005").to_string(),
+        "composition.replace_share: sums with invalidate_share to more than 1"
+    );
+}
+
 const SHAPE: &str = r#"{"read_ops": 8, "read_commands": 3, "read_ahead": 0, "buffer_bytes": 8192, "table_depth": 5, "metadata_commands": 1}"#;
 
 fn shape_refused(text: &str) -> (String, Problem) {
