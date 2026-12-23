@@ -1788,10 +1788,8 @@ impl VolumeRecord {
 
     /// TAKEOVER-FENCE: after the format-2 check, `fenced_beside` returns `Ok` if every host other than `host`
     /// satisfies the fence: the host's latest entry is `Gone`, or is `Ended` with the takeover-fence mark as the
-    /// host's latest event, whether or not a recorded pair pins the entry. A host whose latest event is a `Detach`
-    /// or `Force` other than a mark passes only when the record holds no pair of the host and
-    /// [`VolumeRecord::ended`] returns false for the host. A host's later `Attach` is a new entry, so the mark of
-    /// the host's earlier entry passes only the earlier entry.
+    /// host's latest event, whether or not a recorded pair pins the entry. A host's later `Attach` is a new entry,
+    /// so a mark satisfies the fence only for its own entry.
     ///
     /// # Errors
     ///
@@ -1801,21 +1799,23 @@ impl VolumeRecord {
         if self.legacy_first().is_some() {
             return Err(Unmarked::Legacy);
         }
-        let fenced = |other: Host| {
-            let latest = self.latest(other).map(|(seq, _)| seq);
-            let entry = self.latest_entry(other);
-            entry.is_some_and(|(seq, entry)| match entry.kind {
-                EventKind::Gone => true,
-                EventKind::Ended => Some(seq) != latest,
-                EventKind::Attach => false,
-                EventKind::Detach | EventKind::Force => {
-                    !self.records_pair_of(other) && !self.ended(other)
-                }
-            })
-        };
         let mut others = self.events.iter().map(|event| event.host);
-        let unmarked = others.find(|&other| other != host && !fenced(other));
+        let unmarked = others.find(|&other| other != host && !self.fenced(other));
         unmarked.map_or(Ok(()), |other| Err(Unmarked::Host(other)))
+    }
+
+    pub(crate) fn fenced(&self, host: Host) -> bool {
+        let latest = self.latest(host).map(|(seq, _)| seq);
+        let entry = self.latest_entry(host);
+        entry.is_some_and(|(seq, entry)| match entry.kind {
+            EventKind::Gone => true,
+            EventKind::Ended => Some(seq) != latest,
+            EventKind::Attach | EventKind::Force => false,
+            EventKind::Detach => {
+                let mut own = self.events.iter().filter(|event| event.host == host);
+                own.all(|event| matches!(event.kind, EventKind::Detach | EventKind::Gone))
+            }
+        })
     }
 
     /// `has_attach_event` returns true while the record retains an event of `host` whose kind satisfies
@@ -2066,7 +2066,7 @@ impl VolumeRecord {
     }
 
     /// Whether `recorded` pins an entry of kind [`EventKind::Ended`].
-    fn pins_ended(&self, recorded: &RecordedPair) -> bool {
+    pub(crate) fn pins_ended(&self, recorded: &RecordedPair) -> bool {
         self.event(recorded.attach)
             .is_some_and(|event| event.kind == EventKind::Ended)
     }
@@ -4977,7 +4977,7 @@ mod tests {
         };
         let paired = [recorded(12, 0xE2, 1)];
         let unmarked = Err(Unmarked::Host(other));
-        let cases: [(&str, Vec<AttachmentEvent>, &[RecordedPair], _); 16] = [
+        let cases: [(&str, Vec<AttachmentEvent>, &[RecordedPair], _); 19] = [
             (
                 "a gone entry",
                 vec![event(1, Gone, other, bound)],
@@ -5009,16 +5009,38 @@ mod tests {
                 Ok(()),
             ),
             (
+                "an earlier mark, then a mark alone",
+                vec![event(1, Detach, other, None), event(3, Detach, other, None)],
+                &[],
+                Ok(()),
+            ),
+            (
+                "a gone entry, its mark, then a mark alone",
+                vec![
+                    event(1, Gone, other, bound),
+                    event(2, Detach, other, None),
+                    event(4, Detach, other, None),
+                ],
+                &[],
+                Ok(()),
+            ),
+            (
+                "a force detach alone",
+                vec![event(2, Force, other, None)],
+                &[],
+                unmarked,
+            ),
+            (
                 "a detach after an attach with no pair",
                 vec![event(1, Attach, other, None), event(2, Detach, other, None)],
                 &[],
-                Ok(()),
+                unmarked,
             ),
             (
                 "a force detach after an attach with no pair",
                 vec![event(1, Attach, other, None), event(2, Force, other, None)],
                 &[],
-                Ok(()),
+                unmarked,
             ),
             (
                 "a live attach",
