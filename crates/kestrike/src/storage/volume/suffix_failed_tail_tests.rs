@@ -18,9 +18,10 @@
 //!   `storage::recovery::delta_replay`). An invalidated or evicted key answers `Missing`, and a replaced key
 //!   serves its second publication.
 
-use crate::failover::restart::tests::shard_now;
+use crate::failover::restart::Restarted;
+use crate::failover::restart::tests::{Stored, shard_now};
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, d_host, designate_fresh_host, stored_c, takeover_of,
 };
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::device::{BlockWrite, Operation};
@@ -162,6 +163,9 @@ struct Seen {
     named: bool,
     live: bool,
     answers: Vec<(u8, Answer)>,
+    /// When `outcome` differs from `MetadataOutcome::Open`, `next` records a fresh host's start on the same media.
+    /// Each suffix read by that host returns the bytes at rest.
+    next: Option<Box<Seen>>,
 }
 
 /// `hole` reports the replay's `open` error for suffix block `(session, lsn)` on `media` under reader session
@@ -244,120 +248,135 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
     let recorded = shard_now(&records).ancestry.as_slice().first().copied();
     let owner = recorded.expect("premise: the record names the owner's suffix");
 
-    let mut card = Card::new(c_pair(), &a_holds_c_registered());
-    let taken = takeover_of(&records, c_host())
-        .run(&mut client(&records), &stored_c(), &mut card)
-        .expect("the takeover");
-    let own = taken.fenced().own();
-    let taken_over = manifest(&records);
-    let (authority, fencing) =
-        ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
-    let reader = authority.session().get();
-    let (named, version) = (object_key(NAMED), CacheVersion(0));
-    let fenced = fencing.coverage().is_some();
-    let covers = fencing
-        .coverage()
-        .is_some_and(|coverage| coverage.covers(&named, version));
-    let admits = fencing.admits(&named, version);
-    let before = hole(&a.media, (owner.session, LAST), reader);
-
-    let storage = storage(1);
-    MAINTENANCE_LEN.with(|len| len.set(history.buffer));
-    let buffers = arena_with(4, 9);
-    MAINTENANCE_LEN.with(|len| len.set(0));
-    let (mut volume, control, _) = attach_successor(&storage, &buffers, &a.media, authority, own);
     let unit_at = |lsn: u64| block_unit(lsn) as usize * IO_UNIT;
     let lsns = START..START + suffix.len() as u64;
     let rest: Vec<Vec<u8>> = lsns
         .clone()
         .map(|lsn| a.media.borrow()[unit_at(lsn)..unit_at(lsn) + IO_UNIT].to_vec())
         .collect();
-    let image = |lsn: u64, issue: usize| match (history.returned)(lsn, issue) {
-        Returned::Rest => rest[(lsn - START) as usize].clone(),
-        Returned::Misread => (rest[(lsn - START) as usize].iter())
-            .map(|byte| byte ^ 0x5A)
-            .collect(),
-        Returned::Other => {
-            let block = Block {
-                shard: shard(),
-                session: owner.session,
-                lsn,
-            };
-            packed_at(block, [(lsn, &removal_of(captured(OTHER)))])[0].to_vec()
-        }
-    };
-    PARK.with(|park| park.set(true));
-    for _ in 0..128 {
-        if !volume.readiness().initializing() {
-            break;
+    let start = |taken: Restarted, returned: fn(u64, usize) -> Returned| {
+        let own = taken.fenced().own();
+        let taken_over = manifest(&records);
+        let (authority, fencing) =
+            ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
+        let reader = authority.session().get();
+        let (named, version) = (object_key(NAMED), CacheVersion(0));
+        let fenced = fencing.coverage().is_some();
+        let covers = fencing
+            .coverage()
+            .is_some_and(|coverage| coverage.covers(&named, version));
+        let admits = fencing.admits(&named, version);
+        let before = hole(&a.media, (owner.session, LAST), reader);
+
+        let storage = storage(1);
+        MAINTENANCE_LEN.with(|len| len.set(history.buffer));
+        let buffers = arena_with(4, 9);
+        MAINTENANCE_LEN.with(|len| len.set(0));
+        let (mut volume, control, _) =
+            attach_successor(&storage, &buffers, &a.media, authority, own);
+        let image = |lsn: u64, issue: usize| match returned(lsn, issue) {
+            Returned::Rest => rest[(lsn - START) as usize].clone(),
+            Returned::Misread => (rest[(lsn - START) as usize].iter())
+                .map(|byte| byte ^ 0x5A)
+                .collect(),
+            Returned::Other => {
+                let block = Block {
+                    shard: shard(),
+                    session: owner.session,
+                    lsn,
+                };
+                packed_at(block, [(lsn, &removal_of(captured(OTHER)))])[0].to_vec()
+            }
+        };
+        PARK.with(|park| park.set(true));
+        for _ in 0..128 {
+            if !volume.readiness().initializing() {
+                break;
+            }
+            for lsn in lsns.clone() {
+                if let Some(issue) = reads_of(&control, lsn).checked_sub(1) {
+                    a.media.borrow_mut()[unit_at(lsn)..unit_at(lsn) + IO_UNIT]
+                        .copy_from_slice(&image(lsn, issue));
+                }
+            }
+            tick(&mut volume, &control);
         }
         for lsn in lsns.clone() {
-            if let Some(issue) = reads_of(&control, lsn).checked_sub(1) {
-                a.media.borrow_mut()[unit_at(lsn)..unit_at(lsn) + IO_UNIT]
-                    .copy_from_slice(&image(lsn, issue));
+            a.media.borrow_mut()[unit_at(lsn)..unit_at(lsn) + IO_UNIT]
+                .copy_from_slice(&rest[(lsn - START) as usize]);
+        }
+        let outcome = volume.metadata_outcome();
+        let warm = volume.recovery_report().warm;
+        let reads = reads_of(&control, LAST);
+        let issues = lsns.clone().map(|lsn| reads_of(&control, lsn)).collect();
+        let covered = fencing.coverage();
+        let late = (
+            covered.is_some_and(|coverage| coverage.covers(&named, version)),
+            fencing.admits(&named, version),
+        );
+        let after = hole(&a.media, (owner.session, LAST), reader);
+        let live = outcome == MetadataOutcome::Open
+            && match volume.begin_replay(storage.feed_contract(), 0) {
+                Ok(Readiness::Replaying) => volume.complete_replay() == Ok(Readiness::Live),
+                began => began == Ok(Readiness::Live),
+            };
+        let mut answers = Vec::new();
+        if live {
+            let mut reader = storage.register().expect("a registration");
+            for n in 1..=COUNT {
+                let answer = match lookup(&mut reader, &object_key(n), 4) {
+                    Ok(lease) => {
+                        let delivered = read_back(&mut volume, &control, &lease);
+                        match delivered.status {
+                            ReadStatus::Complete => Answer::Bytes(delivered.bytes),
+                            other => Answer::Other(format!("{other:?}")),
+                        }
+                    }
+                    Err(LookupError::Missing) => Answer::Missing,
+                    Err(other) => Answer::Other(format!("{other:?}")),
+                };
+                answers.push((n, answer));
             }
         }
-        tick(&mut volume, &control);
-    }
-    for lsn in lsns.clone() {
-        a.media.borrow_mut()[unit_at(lsn)..unit_at(lsn) + IO_UNIT]
-            .copy_from_slice(&rest[(lsn - START) as usize]);
-    }
-    let outcome = volume.metadata_outcome();
-    let warm = volume.recovery_report().warm;
-    let reads = reads_of(&control, LAST);
-    let issues = lsns.map(|lsn| reads_of(&control, lsn)).collect();
-    let covered = fencing.coverage();
-    let late = (
-        covered.is_some_and(|coverage| coverage.covers(&named, version)),
-        fencing.admits(&named, version),
-    );
-    let after = hole(&a.media, (owner.session, LAST), reader);
-    let live = outcome == MetadataOutcome::Open
-        && match volume.begin_replay(storage.feed_contract(), 0) {
-            Ok(Readiness::Replaying) => volume.complete_replay() == Ok(Readiness::Live),
-            began => began == Ok(Readiness::Live),
-        };
-    let mut answers = Vec::new();
-    if live {
-        let mut reader = storage.register().expect("a registration");
-        for n in 1..=COUNT {
-            let answer = match lookup(&mut reader, &object_key(n), 4) {
-                Ok(lease) => {
-                    let delivered = read_back(&mut volume, &control, &lease);
-                    match delivered.status {
-                        ReadStatus::Complete => Answer::Bytes(delivered.bytes),
-                        other => Answer::Other(format!("{other:?}")),
-                    }
-                }
-                Err(LookupError::Missing) => Answer::Missing,
-                Err(other) => Answer::Other(format!("{other:?}")),
-            };
-            answers.push((n, answer));
+        PARK.with(|park| park.set(false));
+        Seen {
+            reserved: appended.unreserved.is_none(),
+            sealed: appended.blocks.iter().map(|(lsn, _)| *lsn).collect(),
+            certified: Some(owner.certified),
+            holes: [before, after],
+            reads,
+            issues,
+            fenced,
+            covers,
+            admits,
+            late,
+            outcome,
+            damage: warm.suffix_damage,
+            tails: warm.suffix_tails,
+            unread: warm.suffix_unread,
+            omitted: warm.omitted,
+            installed: warm.installed,
+            named: manifest(&records) == taken_over,
+            live,
+            answers,
+            next: None,
         }
+    };
+    let reservation = a_holds_c_registered();
+    let mut card = Card::new(c_pair(), &reservation);
+    let taken = takeover_of(&records, c_host())
+        .run(&mut client(&records), &stored_c(), &mut card)
+        .expect("the takeover");
+    let mut seen = start(taken, history.returned);
+    if seen.outcome != MetadataOutcome::Open {
+        let fresh = designate_fresh_host(&records);
+        let mut card = Card::new(fresh.pair(), &reservation);
+        let taken = takeover_of(&records, d_host())
+            .run(&mut client(&records), &Stored(Ok(fresh)), &mut card)
+            .expect("the fresh host's takeover");
+        seen.next = Some(Box::new(start(taken, |_, _| Returned::Rest)));
     }
-    PARK.with(|park| park.set(false));
-    Seen {
-        reserved: appended.unreserved.is_none(),
-        sealed: appended.blocks.iter().map(|(lsn, _)| *lsn).collect(),
-        certified: Some(owner.certified),
-        holes: [before, after],
-        reads,
-        issues,
-        fenced,
-        covers,
-        admits,
-        late,
-        outcome,
-        damage: warm.suffix_damage,
-        tails: warm.suffix_tails,
-        unread: warm.suffix_unread,
-        omitted: warm.omitted,
-        installed: warm.installed,
-        named: manifest(&records) == taken_over,
-        live,
-        answers,
-    }
+    seen
 }
 
 struct Expected {

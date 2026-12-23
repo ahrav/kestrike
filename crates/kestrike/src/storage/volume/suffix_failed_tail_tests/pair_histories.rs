@@ -14,7 +14,7 @@
 
 use super::{
     AT_REST, Answer, BYSTANDER, COUNT, History, LATER, NAMED, OTHER, Removal, Returned, START,
-    Tail, content, recovered_under, second,
+    Seen, Tail, content, recovered_under, second,
 };
 use crate::storage::{LoadRefusal, MetadataOutcome};
 
@@ -207,53 +207,65 @@ fn a_block_read_twice_with_two_images_holds_and_a_block_misread_alike_revives_no
             let fencing = (seen.covers, seen.admits, seen.late);
             let fenced = fencing == (covers, !covers, (covers, !covers));
             let twice = seen.issues.iter().all(|issues| *issues <= 2);
-            let (tails, lost) = match row.end {
+            // The answers of a load that opened, and the entries it installed: `lost` holds whether it installed
+            // without the removal of block 1, and `other` whether it applied the REMOVE of `OTHER`'s entry.
+            let answers = |lost: bool, other: bool| {
+                let named = match (removal, lost) {
+                    (Removal::Invalidated, _) | (Removal::Evicted, false) => Answer::Missing,
+                    (Removal::Evicted | Removal::Replaced, true) => Answer::Bytes(content(NAMED)),
+                    (Removal::Replaced, false) => Answer::Bytes(second()),
+                };
+                let answers: Vec<_> = (1..=COUNT)
+                    .map(|n| match n {
+                        NAMED => (n, named.clone()),
+                        BYSTANDER => (n, Answer::Missing),
+                        LATER if row.history.later => (n, Answer::Missing),
+                        OTHER if other => (n, Answer::Missing),
+                        _ => (n, Answer::Bytes(content(n))),
+                    })
+                    .collect();
+                let served = answers
+                    .iter()
+                    .filter(|(_, answer)| *answer != Answer::Missing);
+                let installed = served.count() as u64;
+                (answers, installed)
+            };
+            let opened = |seen: &Seen, tails: u32, (lost, other): (bool, bool)| {
+                let (answers, installed) = answers(lost, other);
+                let load = (
+                    seen.outcome,
+                    seen.live,
+                    (seen.damage, seen.tails, seen.unread),
+                    (seen.omitted, seen.installed),
+                );
+                let wanted = (
+                    MetadataOutcome::Open,
+                    true,
+                    (0, tails, 0),
+                    (u64::from(covers && lost), installed),
+                );
+                load == wanted && seen.answers == answers && seen.next.is_none()
+            };
+            let passes = match row.end {
                 End::Held => {
                     let held = seen.outcome == MetadataOutcome::Unloadable(LoadRefusal::Unreadable)
                         && !seen.live
                         && seen.answers.is_empty()
                         && seen.unread > 0
                         && (seen.omitted, seen.installed) == (0, 0);
-                    if !(held && seen.named && fenced && twice) {
-                        failures.push(format!("{what}: {seen:?}"));
-                    }
-                    continue;
+                    let next = seen.next.as_deref();
+                    let served = next.is_some_and(|next| {
+                        opened(next, 0, (false, false))
+                            && next.issues.iter().all(|issues| *issues == 1)
+                    });
+                    held && seen.named && twice && served
                 }
-                End::Opens { tails, lost } => (tails, lost),
+                End::Opens { tails, lost } => {
+                    let other = (row.history.returned)(START + 1, 0) == Returned::Other;
+                    opened(&seen, tails, (lost, other)) && seen.issues == row.issues
+                }
             };
-            let named = match (removal, lost) {
-                (Removal::Invalidated, _) | (Removal::Evicted, false) => Answer::Missing,
-                (Removal::Evicted | Removal::Replaced, true) => Answer::Bytes(content(NAMED)),
-                (Removal::Replaced, false) => Answer::Bytes(second()),
-            };
-            let other = (row.history.returned)(START + 1, 0) == Returned::Other;
-            let answers: Vec<_> = (1..=COUNT)
-                .map(|n| match n {
-                    NAMED => (n, named.clone()),
-                    BYSTANDER => (n, Answer::Missing),
-                    LATER if row.history.later => (n, Answer::Missing),
-                    OTHER if other => (n, Answer::Missing),
-                    _ => (n, Answer::Bytes(content(n))),
-                })
-                .collect();
-            let served = answers
-                .iter()
-                .filter(|(_, answer)| *answer != Answer::Missing);
-            let load = (
-                seen.outcome,
-                seen.live,
-                (seen.damage, seen.tails, seen.unread),
-                (seen.omitted, seen.installed),
-            );
-            let wanted = (
-                MetadataOutcome::Open,
-                true,
-                (0, tails, 0),
-                (u64::from(covers && lost), served.count() as u64),
-            );
-            if (load, &seen.issues[..], fenced, &seen.answers)
-                != (wanted, row.issues, true, &answers)
-            {
+            if !(passes && fenced) {
                 failures.push(format!("{what}: {seen:?}"));
             }
         }

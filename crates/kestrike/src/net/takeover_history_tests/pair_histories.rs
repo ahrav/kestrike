@@ -64,6 +64,9 @@ struct Held {
     named: bool,
     /// `thrice` is true when the bootstrap submitted a third read of a block.
     thrice: bool,
+    /// `next` holds a fresh host's start over the same media, each read returning the bytes at rest: its
+    /// outcome, its tails, its omitted and installed entries, and whether its GET of [`NAMED`] missed.
+    next: Option<(MetadataOutcome, u32, u64, u64, bool)>,
 }
 
 fn reads_of(control: &SimControl, lsn: u64) -> usize {
@@ -148,7 +151,7 @@ fn filled_behind(later: bool, returned: fn(u64, usize) -> Returned) -> Result<Se
             world.land(block_unit(lsn), rest);
         }
     };
-    serve_rounds(
+    let seen = serve_rounds(
         &mut world,
         taken,
         Source::Named,
@@ -163,6 +166,7 @@ fn filled_behind(later: bool, returned: fn(u64, usize) -> Returned) -> Result<Se
                     installed: warm.installed,
                     named: world.evidence().0 == taken_over,
                     thrice: issues.iter().any(|issues| *issues > 2),
+                    next: None,
                 });
             }
             assert!(
@@ -206,7 +210,26 @@ fn filled_behind(later: bool, returned: fn(u64, usize) -> Returned) -> Result<Se
                 bystander: (filled, served),
             })
         },
-    )
+    );
+    seen.map_err(|held| {
+        world.designate_fresh();
+        let next = serve_taken(&mut world, d_host(), |world, serving, outcome| {
+            let warm = serving.owner.recovery_report().warm;
+            let open = outcome == MetadataOutcome::Open;
+            let missed = open && !serving.read(world, NAMED, &[first(NAMED)]);
+            (
+                outcome,
+                warm.suffix_tails,
+                warm.omitted,
+                warm.installed,
+                missed,
+            )
+        });
+        Held {
+            next: Some(next),
+            ..held
+        }
+    })
 }
 
 /// `refused` is the row of a load that opens: no damage, both GETs miss, the FILL is refused at its receive and at
@@ -225,19 +248,28 @@ fn refused(issues: &[usize], tails: u32, omitted: u64, installed: u64) -> Result
     })
 }
 
-/// `held` is the row of a load that holds.
-fn held() -> Result<Seen, Held> {
+/// `held` is the row of a load that holds and whose next start installs `installed` entries.
+fn held(installed: u64) -> Result<Seen, Held> {
     Err(Held {
         outcome: MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
         installed: 0,
         named: true,
         thrice: false,
+        next: Some((MetadataOutcome::Open, 0, 0, installed, true)),
     })
 }
 
+/// A history's name, whether a third block stands, the bytes each read returns, and the row it shows.
+type Row = (
+    &'static str,
+    bool,
+    fn(u64, usize) -> Returned,
+    Result<Seen, Held>,
+);
+
 #[test]
 fn a_block_read_twice_with_two_images_holds_and_a_lost_invalidate_s_fill_is_refused() {
-    let rows: [(&str, bool, fn(u64, usize) -> Returned, Result<Seen, Held>); 8] = [
+    let rows: [Row; 8] = [
         (
             "block 1 misread alike twice, block 0 misread once",
             false,
@@ -245,7 +277,7 @@ fn a_block_read_twice_with_two_images_holds_and_a_lost_invalidate_s_fill_is_refu
                 (0, 0) | (1, 0 | 1) => Returned::Misread,
                 _ => Returned::Rest,
             },
-            held(),
+            held(4),
         ),
         (
             "block 1 misread alike twice, block 0 right",
@@ -263,7 +295,7 @@ fn a_block_read_twice_with_two_images_holds_and_a_lost_invalidate_s_fill_is_refu
                 (1, 0) => Returned::Misread,
                 _ => Returned::Rest,
             },
-            held(),
+            held(4),
         ),
         (
             "block 1 fails, then returns another record",
@@ -273,7 +305,7 @@ fn a_block_read_twice_with_two_images_holds_and_a_lost_invalidate_s_fill_is_refu
                 (1, 1) => Returned::Other,
                 _ => Returned::Rest,
             },
-            held(),
+            held(3),
         ),
         (
             "block 1 fails, then returns another record on every later read",
@@ -283,7 +315,7 @@ fn a_block_read_twice_with_two_images_holds_and_a_lost_invalidate_s_fill_is_refu
                 (1, _) => Returned::Other,
                 _ => Returned::Rest,
             },
-            held(),
+            held(3),
         ),
         (
             "block 1 returns another record on its one read",

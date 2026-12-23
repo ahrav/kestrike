@@ -1,7 +1,8 @@
 //! A load installs only where every block and every slot unit that it read more than once came back with the same
 //! bytes each time. Two completed reads of a block or a unit that differ leave it unread, and the load holds: it
-//! installs nothing. The load issues each read at most twice. Block `n` of a [`Journal`] holds the REMOVE of entry
-//! `n`, so each case names the applied records by the entries the load leaves out.
+//! installs nothing. A second read that ends short of a block counts as a read that differs. The load issues each
+//! read at most twice. Block `n` of a [`Journal`] holds the REMOVE of entry `n`, so each case names the applied
+//! records by the entries the load leaves out.
 //!
 //! One limit stays: two reads that return the same failing bytes for a whole block at or above the certified end
 //! class it the tail, and the load installs without its record. A whole block of another record that the device
@@ -87,6 +88,17 @@ fn a_damaged_block_between_two_blocks_misread_once_holds() {
     let once = |lsn: u64, issue: usize| issue == 0 && lsn != 1;
     let load = journal.load(journal.decode(1), &reads, once);
     holds(&seen(&journal, load), &[0], "blocks 0 and 2 misread once");
+    let load = journal.load(journal.decode(1), &reads, |_, _| false);
+    let damaged = Seen {
+        installs: false,
+        damage: vec![1],
+        ..whole(&[0, 2], &[2, 1])
+    };
+    assert_eq!(
+        seen(&journal, load),
+        damaged,
+        "the next load reads block 1's damage at rest"
+    );
 
     let journal = Journal::of(&[Whole; 3]);
     let load = journal.load(journal.decode(1), &reads, |_, _| false);
@@ -141,7 +153,7 @@ fn a_whole_block_misread_alike_twice_is_the_tail_where_every_other_block_read_al
         assert_eq!(
             seen(&journal, load),
             whole(&[0, 1], &once),
-            "{what}: control"
+            "{what}: the next load, with every read right"
         );
     }
 }
@@ -218,7 +230,7 @@ fn a_block_read_twice_that_opens_with_another_record_on_one_read_holds() {
         assert_eq!(
             seen(&journal, load),
             whole(&[0, 1, 2], &[1, 1]),
-            "certified {certified}: control"
+            "certified {certified}: the next load, with every read right"
         );
     }
 }
@@ -260,48 +272,48 @@ fn a_slot_unit_that_fails_its_check_and_opens_on_its_second_read_is_unread() {
     }
 }
 
-/// The four images a read returns for a block: its bytes at rest, those bytes with every byte changed, a whole
-/// block of its LSN with another record, and its bytes at rest with the last byte changed.
+/// What one issue of a read returns for a block: its bytes at rest, those bytes with every byte changed, a whole
+/// block of its LSN with another record, its bytes at rest with the last byte changed, or no byte, where the read
+/// ends short at the block or ahead of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Image {
     Right,
     Wrong,
     Fitting,
     Torn,
+    Absent,
 }
 
-/// Over every split of three whole blocks into reads and every first and second image of each block: where the
-/// load installs, each block it read twice returned one image twice, and its records are those the first images
-/// hold up to the first image that fails; where a block's two reads differ, the load holds; and no read is issued a
-/// third time.
-#[test]
-fn a_load_installs_the_first_reads_records_or_holds_over_every_pair_of_reads_of_three_blocks() {
-    use Image::{Fitting, Right, Torn, Wrong};
-    let splits: [&[(u64, u64)]; 4] = [
-        &[(0, 3)],
-        &[(0, 1), (1, 2)],
-        &[(0, 2), (2, 1)],
-        &[(0, 1), (1, 1), (2, 1)],
-    ];
+/// Over every first image of each of three whole blocks read in `reads`, and every second image, a read that ends
+/// short among them: where the load installs, each block it read twice returned one image twice, and its records
+/// are those the first images hold up to the first image that fails; where a block's second read differs from its
+/// first or does not complete, the load holds; and no read is issued a third time.
+fn installs_the_first_reads_records_or_holds(reads: &[(u64, u64)]) {
+    use Image::{Absent, Fitting, Right, Torn, Wrong};
     let journal = Journal::of(&[Whole; 3]);
-    let bytes = |image: Image, lsn: u64| match image {
-        Right => journal.rest[lsn as usize].clone(),
-        Wrong => misread(&journal.rest[lsn as usize]),
-        Fitting => fitting(&journal, lsn),
+    let bytes = |image: Image, lsn: usize| match image {
+        Right => journal.rest[lsn].clone(),
+        Wrong => misread(&journal.rest[lsn]),
+        Fitting => fitting(&journal, lsn as u64),
         Torn => {
-            let mut torn = journal.rest[lsn as usize].clone();
+            let mut torn = journal.rest[lsn].clone();
             torn[UNIT_LEN - 1] ^= 1;
             torn
         }
+        Absent => Vec::new(),
     };
-    let images: Vec<Vec<Vec<u8>>> = (0..3)
-        .map(|lsn| {
-            [Right, Wrong, Fitting, Torn]
-                .map(|image| bytes(image, lsn))
-                .to_vec()
-        })
+    let firsts = [Right, Wrong, Fitting, Torn];
+    let seconds = [Right, Wrong, Fitting, Torn, Absent];
+    let pairs: Vec<(Image, Image)> = (firsts.iter())
+        .flat_map(|first| seconds.iter().map(move |second| (*first, *second)))
         .collect();
-    let pairs: Vec<(usize, usize)> = (0..4).flat_map(|a| (0..4).map(move |b| (a, b))).collect();
+    let read_of = |lsn: usize| {
+        let holds = |(first, count): &(u64, u64)| (*first..first + count).contains(&(lsn as u64));
+        reads
+            .iter()
+            .position(holds)
+            .expect("a read holds each block")
+    };
     let (mut installed, mut held) = (0, 0);
     for (&zero, &one, &two) in pairs
         .iter()
@@ -309,46 +321,74 @@ fn a_load_installs_the_first_reads_records_or_holds_over_every_pair_of_reads_of_
         .flat_map(|(a, b)| pairs.iter().map(move |c| (a, b, c)))
     {
         let chosen = [zero, one, two];
-        for reads in splits {
-            let image = |lsn: u64, issue: usize| {
-                let (first, second) = chosen[lsn as usize];
-                let at = if issue == 0 { first } else { second };
-                Some(images[lsn as usize][at].clone())
-            };
-            let seen = seen(
-                &journal,
-                journal.load_images(journal.decode(1), reads, image),
-            );
-            let what = format!("{chosen:?} in {reads:?}: {seen:?}");
-            assert!(seen.issues.iter().all(|issues| *issues <= 2), "{what}");
-            let twice = |lsn: u64| {
-                let read = reads
-                    .iter()
-                    .position(|(first, count)| (*first..first + count).contains(&lsn));
-                seen.issues[read.expect("a read holds each block")] >= 2
-            };
-            let differs =
-                (0..3).any(|lsn| twice(lsn) && chosen[lsn as usize].0 != chosen[lsn as usize].1);
-            if differs {
-                assert!(!seen.installs, "{what}");
-            }
-            if seen.installs {
-                // Images 0 and 2 open: the block's own record and the fitting block's.
-                let opened = (0..3).take_while(|lsn| chosen[*lsn].0 % 2 == 0);
-                let mut records: Vec<usize> = opened
-                    .map(|lsn| if chosen[lsn].0 == 0 { lsn } else { 50 + lsn })
-                    .collect();
-                records.sort_unstable();
-                assert_eq!(seen.removed, records, "{what}");
-                installed += 1;
+        // A read that ends short returns no byte of its first absent block or of a block behind it.
+        let second = |lsn: usize| {
+            let first = reads[read_of(lsn)].0 as usize;
+            let short = (first..=lsn).any(|at| chosen[at].1 == Absent);
+            if short { Absent } else { chosen[lsn].1 }
+        };
+        let image = |lsn: u64, issue: usize| {
+            let lsn = lsn as usize;
+            let image = if issue == 0 {
+                chosen[lsn].0
             } else {
-                held += 1;
-            }
+                second(lsn)
+            };
+            Some(bytes(image, lsn))
+        };
+        let seen = seen(
+            &journal,
+            journal.load_images(journal.decode(1), reads, image),
+        );
+        let what = format!("{chosen:?} in {reads:?}: {seen:?}");
+        assert!(seen.issues.iter().all(|issues| *issues <= 2), "{what}");
+        let differs =
+            (0..3).any(|lsn| seen.issues[read_of(lsn)] >= 2 && chosen[lsn].0 != second(lsn));
+        if differs {
+            assert!(!seen.installs, "{what}");
+        }
+        if seen.installs {
+            let opens = |lsn: &usize| [Right, Fitting].contains(&chosen[*lsn].0);
+            let mut records: Vec<usize> = (0..3)
+                .take_while(opens)
+                .map(|lsn| {
+                    if chosen[lsn].0 == Right {
+                        lsn
+                    } else {
+                        50 + lsn
+                    }
+                })
+                .collect();
+            records.sort_unstable();
+            assert_eq!(seen.removed, records, "{what}");
+            installed += 1;
+        } else {
+            held += 1;
         }
     }
-    assert_eq!(installed + held, 4096 * 4);
+    assert_eq!(installed + held, 20 * 20 * 20);
     assert!(
         installed > 0 && held > 0,
         "{installed} loads install and {held} hold"
     );
+}
+
+#[test]
+fn three_blocks_in_one_read_install_the_first_reads_records_or_hold() {
+    installs_the_first_reads_records_or_holds(&[(0, 3)]);
+}
+
+#[test]
+fn three_blocks_in_a_read_of_one_and_a_read_of_two_install_the_first_reads_records_or_hold() {
+    installs_the_first_reads_records_or_holds(&[(0, 1), (1, 2)]);
+}
+
+#[test]
+fn three_blocks_in_a_read_of_two_and_a_read_of_one_install_the_first_reads_records_or_hold() {
+    installs_the_first_reads_records_or_holds(&[(0, 2), (2, 1)]);
+}
+
+#[test]
+fn three_blocks_in_a_read_each_install_the_first_reads_records_or_hold() {
+    installs_the_first_reads_records_or_holds(&[(0, 1), (1, 1), (2, 1)]);
 }
