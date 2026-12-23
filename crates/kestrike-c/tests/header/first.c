@@ -17,8 +17,10 @@
  * returned and the number the header states for that refusal. A record
  * that names the mappings' file of a bound device goes on to the start's
  * native stages, each of which can still refuse with its
- * KESTRIKE_START_STAGE_* number; behind KESTRIKE_OK the program goes on
- * through the calls below.
+ * KESTRIKE_START_STAGE_* number. Behind the four of those numbers that the
+ * header's table reads "stays alive" the program keeps itself alive, with
+ * no line written; behind every other it ends. Behind KESTRIKE_OK it goes
+ * on through the calls below.
  */
 
 #include <kestrike.h>
@@ -223,8 +225,24 @@ int main(void)
 	/* A panicked start: the process stays alive, with no line written. */
 	if (answer == KESTRIKE_PANICKED)
 		stay_alive();
+	/*
+	 * A stage refused from the environment's to the port's attach: the
+	 * environment's probe may have reached the device, and the number
+	 * shows no proven stop of it. The start returned, so this program
+	 * keeps the process alive itself, with no line written.
+	 */
+	if (answer == KESTRIKE_START_STAGE_ENVIRONMENT ||
+	    answer == KESTRIKE_START_STAGE_REGISTRATION ||
+	    answer == KESTRIKE_START_STAGE_CALLER_ATTACH ||
+	    answer == KESTRIKE_START_STAGE_PORT_ATTACH)
+		stay_alive();
 	printf("start %" PRId32 " %d\n", answer, KESTRIKE_START_CONFIG_MAPPINGS);
-	/* Every other refusal of a first start lets the process end. */
+	/*
+	 * Every other refusal of a first start lets the process end: one
+	 * ahead of any native step, a stage ahead of the environment's probe,
+	 * and a stage whose number is returned only behind the port's proven
+	 * stop.
+	 */
 	if (answer != KESTRIKE_OK)
 		return 0;
 

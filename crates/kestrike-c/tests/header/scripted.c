@@ -10,8 +10,10 @@
  * A script is a word in KESTRIKE_SCRIPT_START, KESTRIKE_SCRIPT_GET or
  * KESTRIKE_SCRIPT_STOP. A call whose variable is not set answers as a
  * runtime does that came up with no owner in reach and stops with nothing
- * held. The stand-in ends the process with a status of its own in two
- * places, so the case reads each with no bound in wall-clock time:
+ * held. A start's script can also be the word of a stage in `stages`, and
+ * the start then returns that stage's number as a refused one. The
+ * stand-in ends the process with a status of its own in two places, so the
+ * case reads each with no bound in wall-clock time:
  * SCRIPTED_UNGUARDED where the start finds the action of SIGPIPE, of
  * SIGXFSZ, of SIGTERM or of SIGINT at anything but ignore, and
  * SCRIPTED_HELD from its own `pause`, which a program that holds itself
@@ -62,9 +64,30 @@ __attribute__((constructor)) static void defaulted(void)
 	signal(SIGINT, SIG_DFL);
 }
 
+/*
+ * The stages a start's script can name, each with the header's number for
+ * it: the first and the last of each run of numbers that the header's table
+ * reads alike, and the four it reads "stays alive".
+ */
+static const struct {
+	const char *word;
+	int32_t number;
+} stages[] = {
+	{ "thread", KESTRIKE_START_STAGE_THREAD },
+	{ "arena", KESTRIKE_START_STAGE_ARENA },
+	{ "environment", KESTRIKE_START_STAGE_ENVIRONMENT },
+	{ "registration", KESTRIKE_START_STAGE_REGISTRATION },
+	{ "caller-attach", KESTRIKE_START_STAGE_CALLER_ATTACH },
+	{ "port-attach", KESTRIKE_START_STAGE_PORT_ATTACH },
+	{ "map", KESTRIKE_START_STAGE_MAP },
+	{ "driver", KESTRIKE_START_STAGE_DRIVER },
+};
+
 int32_t kestrike_start(const kestrike_config *config,
 		       kestrike_start_result *result)
 {
+	size_t stage;
+
 	(void)config;
 	if (!ignored(SIGPIPE) || !ignored(SIGXFSZ) || !ignored(SIGTERM) ||
 	    !ignored(SIGINT))
@@ -73,6 +96,9 @@ int32_t kestrike_start(const kestrike_config *config,
 		return KESTRIKE_PANICKED;
 	if (scripted("KESTRIKE_SCRIPT_START", "refused"))
 		return KESTRIKE_START_CONFIG_MAPPINGS;
+	for (stage = 0; stage < sizeof stages / sizeof stages[0]; stage++)
+		if (scripted("KESTRIKE_SCRIPT_START", stages[stage].word))
+			return stages[stage].number;
 	result->runtime.slot = 0;
 	result->runtime.generation = 1;
 	return KESTRIKE_OK;

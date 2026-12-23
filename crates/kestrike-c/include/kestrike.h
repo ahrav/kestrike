@@ -122,11 +122,18 @@ extern "C" {
  * mapped, enabled and reset each device the client's inventory names: the
  * number does not show that such a release ended. A returned stage's number
  * shows neither that native memory was released nor that each device the
- * environment probed has lost its reach of the memory that release keeps. The
- * process may end behind a returned stage's number all the same, as the
- * table at the calls states and as the client program ends its own behind
- * one: kestrike_start holds its caller itself wherever the hosted client's
- * rule keeps a process alive behind a refused stage. A
+ * environment probed has lost its reach of the memory that release keeps.
+ * So the number decides whether the process may end, as the table at the
+ * calls states. KESTRIKE_START_STAGE_THREAD and KESTRIKE_START_STAGE_ARENA
+ * are returned ahead of the environment's probe, and the numbers from
+ * KESTRIKE_START_STAGE_MAP on only where the port's stop is proven: behind
+ * each of those the process may end. The four between them,
+ * KESTRIKE_START_STAGE_ENVIRONMENT, KESTRIKE_START_STAGE_REGISTRATION,
+ * KESTRIKE_START_STAGE_CALLER_ATTACH and KESTRIKE_START_STAGE_PORT_ATTACH,
+ * show no proven stop of a device that probe may have reached: behind each
+ * of them the caller keeps the process alive itself, until the host or the
+ * device is confirmed contained from outside. That hold keeps what a held
+ * release kept, and it stops no device. A
  * release held behind the port's attach with the port's stop unproven
  * leaves memory the device may still reach, and kestrike_start then returns
  * no number: it does not return, as below. A later start in the process may
@@ -636,9 +643,23 @@ uint32_t kestrike_version(void);
  *                               cannot tell the two apart, and this call
  *                               did not spend the process's start under
  *                               either
- *     KESTRIKE_START_STAGE_*    may end: where a refused stage's release
- *                               keeps the process alive, the call does not
- *                               return
+ *     KESTRIKE_START_STAGE_THREAD,
+ *     KESTRIKE_START_STAGE_ARENA
+ *                               may end: the start ended ahead of the
+ *                               environment's probe
+ *     KESTRIKE_START_STAGE_ENVIRONMENT,
+ *     KESTRIKE_START_STAGE_REGISTRATION,
+ *     KESTRIKE_START_STAGE_CALLER_ATTACH,
+ *     KESTRIKE_START_STAGE_PORT_ATTACH
+ *                               stays alive: the number shows no proven
+ *                               stop of a device the environment's probe
+ *                               may have reached, and the caller keeps
+ *                               the process alive itself
+ *     KESTRIKE_START_STAGE_MAP through
+ *     KESTRIKE_START_STAGE_DRIVER, by their numbers
+ *                               may end: such a number is returned only
+ *                               where the port's stop is proven. Where
+ *                               it is not, the call does not return
  *     KESTRIKE_PANICKED         stays alive
  *   kestrike_start does not return
  *                               stays alive

@@ -115,13 +115,17 @@ type Script = (
 
 /// What the first program does behind each answer of the start, of the get
 /// and of the stop, read off the header's table "When the process may end".
-/// It holds behind a panicked start, behind a stop that panicked or was
-/// refused, which shows no stopped runtime, and behind a stop that left a
-/// stage held with no outcome, and it prints no line between such an answer
-/// and its hold. Behind every other answer it ends: with 0 where each call
-/// answered, a refused start among them, and with 1 behind a get the hosted
-/// client refused, whose cause it prints.
-const SCRIPTS: [Script; 8] = [
+/// It holds behind a panicked start, behind a refused stage of the start
+/// that the table reads "stays alive", from the environment's to the port's
+/// attach, behind a stop that panicked or was refused, which shows no
+/// stopped runtime, and behind a stop that left a stage held with no
+/// outcome, and it prints no line between such an answer and its hold.
+/// Behind every other answer it ends: with 0 where each call answered, a
+/// start refused ahead of any native step or at a stage the table reads
+/// "may end" among them, and with 1 behind a get the hosted client refused,
+/// whose cause it prints. The refused stages are the first and the last of
+/// each run of numbers the table reads alike.
+const SCRIPTS: [Script; 16] = [
     (&[("KESTRIKE_SCRIPT_START", "panicked")], HELD, &[]),
     (&[("KESTRIKE_SCRIPT_START", "refused")], 0, &["start"]),
     (&[], 0, &["start", "get-outcome", "stop-outcome-present"]),
@@ -150,6 +154,14 @@ const SCRIPTS: [Script; 8] = [
         0,
         &["start", "get-outcome", "stop-outcome-present"],
     ),
+    (&[("KESTRIKE_SCRIPT_START", "thread")], 0, &["start"]),
+    (&[("KESTRIKE_SCRIPT_START", "arena")], 0, &["start"]),
+    (&[("KESTRIKE_SCRIPT_START", "environment")], HELD, &[]),
+    (&[("KESTRIKE_SCRIPT_START", "registration")], HELD, &[]),
+    (&[("KESTRIKE_SCRIPT_START", "caller-attach")], HELD, &[]),
+    (&[("KESTRIKE_SCRIPT_START", "port-attach")], HELD, &[]),
+    (&[("KESTRIKE_SCRIPT_START", "map")], 0, &["start"]),
+    (&[("KESTRIKE_SCRIPT_START", "driver")], 0, &["start"]),
 ];
 
 /// The directory of the header, which a program names to its compiler.
@@ -571,11 +583,13 @@ mod interface {
     /// compiler reads it, is refused by both compilers under the ladder's
     /// checks, with the constant's name. The first program with one of its
     /// decisions taken out ends with another status than the header's table
-    /// asks under the script that decision answers, the four that each set
-    /// no action of one of `SIGPIPE`, `SIGXFSZ`, `SIGTERM` and `SIGINT`
-    /// among them, each of which begins with its signal ignored as every
-    /// run does. The copy with no budget of a first program whose mappings'
-    /// path counts its NUL prints two numbers that differ.
+    /// asks under the script that decision answers: the one with no hold
+    /// behind a stage the table reads "stays alive" ends with 0 behind a
+    /// refused registration, and each of the four that set no action of one
+    /// of `SIGPIPE`, `SIGXFSZ`, `SIGTERM` and `SIGINT` begins with its
+    /// signal ignored, as every run does, and ends with the stand-in's
+    /// status all the same. The copy with no budget of a first program whose
+    /// mappings' path counts its NUL prints two numbers that differ.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -714,6 +728,12 @@ mod interface {
                 "\tif (answer == KESTRIKE_PANICKED)\n\t\tstay_alive();\n",
                 "",
                 0,
+                0,
+            ),
+            (
+                "\tif (answer == KESTRIKE_START_STAGE_ENVIRONMENT ||\n\t    answer == KESTRIKE_START_STAGE_REGISTRATION ||\n\t    answer == KESTRIKE_START_STAGE_CALLER_ATTACH ||\n\t    answer == KESTRIKE_START_STAGE_PORT_ATTACH)\n\t\tstay_alive();\n",
+                "",
+                11,
                 0,
             ),
             (
