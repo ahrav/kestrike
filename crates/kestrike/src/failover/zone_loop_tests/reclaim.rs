@@ -21,7 +21,7 @@ use crate::storage::store::sim::Arm;
 
 use super::actuate::{
     After, Cell, Faults, Hook, census_of, hosts_of, keeps_volume, owner, plant_shard, plant_volume,
-    reconciler_client, shard,
+    reconciler_client, shard, stored,
 };
 use super::config::config_of;
 use super::directory::instance;
@@ -2259,6 +2259,16 @@ fn one_survey_refuses_or_runs_an_end_and_a_first_record_of_one_volume() {
     assert_eq!(cell.volume(1), before);
 
     cell.fixture.world.detach(volume(1), own);
+    let store = cell.store().clone();
+    let first = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let written = first.clone();
+    *cell.after.borrow_mut() = Some((
+        Key::Volume(volume(1)),
+        Box::new(move || {
+            let held = stored::<VolumeRecord>(&store, Key::Volume(volume(1)));
+            *written.borrow_mut() = Some(held);
+        }),
+    ));
     let at = cell.now_us;
     let (survey, outcomes) = cell.tick();
     let steps = &survey.plan().steps;
@@ -2267,6 +2277,13 @@ fn one_survey_refuses_or_runs_an_end_and_a_first_record_of_one_volume() {
     let ending = steps.iter().position(|step| *step == end);
     assert!(record.is_some() && record < ending, "{steps:?}");
     assert_eq!(recorded(&outcomes, 1), [Verdict::Advance]);
+    let first = first.borrow_mut().take().unwrap();
+    assert!(first.live(fresh).is_some());
+    let unended = first.event(entry.1).unwrap();
+    assert_eq!(
+        (unended.kind, unended.instance),
+        (EventKind::Attach, Some(instance(99)))
+    );
     let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
     let ended = Some((Verdict::Advance, Some(Reclaim::Ended)));
     assert_eq!(named(&seen, at, end), ended);
