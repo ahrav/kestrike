@@ -3272,16 +3272,18 @@ pub(crate) fn bind_listed(
     const CONFLICT: ReconcileError = ReconcileError::Conflict;
     let listed = listing.unwrap_or_default();
     let mut filled = held.clone();
-    let mut binds = false;
+    let (mut binds, mut collides) = (false, false);
     for (seq, live) in held.live_attaches() {
         let entry = filled.events.iter_mut().find(|event| event.seq == seq);
         let entry = entry.ok_or(CONFLICT)?;
         if entry.instance.is_none() {
-            entry.instance = row_of(rows, live);
+            let given = row_of(rows, live);
+            collides |= given.is_some_and(|given| lookup_of_another(held, rows, live, given));
+            entry.instance = given;
             binds = true;
         }
     }
-    let fills = bindings_hold(&filled);
+    let fills = bindings_hold(&filled) && !collides;
     let accounted = |row: InstanceId| match fills {
         true => bound(&filled, row) || looked_up(held, rows, row),
         false => bound(held, row),
@@ -3312,14 +3314,17 @@ pub(crate) fn end_refused(
 ) -> bool {
     let accounted = |row: InstanceId| bound(held, row) || looked_up(held, rows, row);
     let stray = |id: &String| InstanceId::new(id).is_none_or(|row| !accounted(row));
-    let own = row_of(rows, host);
-    let shared = |(seq, live): (u32, Host)| {
-        let unbound = held
-            .event(seq)
-            .is_some_and(|event| event.instance.is_none());
-        live != host && unbound && own.is_some() && row_of(rows, live) == own
+    let shared = || row_of(rows, host).is_some_and(|own| lookup_of_another(held, rows, host, own));
+    listing.iter().any(stray) || shared()
+}
+
+fn lookup_of_another(held: &VolumeRecord, rows: &[Peer], host: Host, instance: InstanceId) -> bool {
+    let names = |peer: &Peer| {
+        peer.host != host
+            && held.bound_by_lookup(peer.host)
+            && row_of(rows, peer.host) == Some(instance)
     };
-    listing.iter().any(stray) || held.live_attaches().any(shared)
+    rows.iter().any(names)
 }
 
 /// Whether `rows` agree on `row` for a host [`VolumeRecord::bound_by_lookup`] admits.

@@ -10755,11 +10755,15 @@ fn a_standby_attach_reads_no_listed_instance_from_two_rows_of_a_host_that_disagr
     };
     let (owner, named) = (peer(OWNER, wrong), peer(older, older_instance));
     let listing = [older_instance.as_str().to_owned()];
-    let cases: [(&[Peer], Result<(), ReconcileError>); 3] = [
+    let cases: [(&[Peer], Result<(), ReconcileError>); 4] = [
         (&[owner, named], Ok(())),
         (&[owner, named, named], Ok(())),
         (
             &[owner, named, peer(older, other)],
+            Err(ReconcileError::RowUnlisted),
+        ),
+        (
+            &[peer(OWNER, older_instance), named],
             Err(ReconcileError::RowUnlisted),
         ),
     ];
@@ -12046,11 +12050,15 @@ fn end_attach_bound_reads_no_listed_instance_from_two_rows_of_a_host_that_disagr
         instance_of_host(host(named)).as_str().to_owned(),
         older_instance.as_str().to_owned(),
     ];
-    let cases: [(&[Peer], Result<(), ReconcileError>); 3] = [
+    let cases: [(&[Peer], Result<(), ReconcileError>); 4] = [
         (&[stuck, listed], Ok(())),
         (&[stuck, listed, listed], Ok(())),
         (
             &[stuck, listed, peer(older, other)],
+            Err(ReconcileError::RowUnlisted),
+        ),
+        (
+            &[peer(third, older_instance), listed],
             Err(ReconcileError::RowUnlisted),
         ),
     ];
