@@ -969,6 +969,10 @@ impl<'s, 'a, D: crate::storage::Disk> Tenure<'s, 'a, D> {
     pub(super) fn parts(&mut self) -> (&mut RigVolume<'s, 'a, D>, &mut Marks) {
         (&mut self.volume, &mut self.marks)
     }
+
+    pub(super) fn composed(&self) -> bool {
+        self.shape.composition.is_some()
+    }
 }
 
 impl OwnerFile {

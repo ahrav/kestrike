@@ -4603,3 +4603,276 @@ pub(crate) fn made_full(
         composition = composition,
     )
 }
+
+const FULL_BYTES: u64 = 64 << 20;
+
+fn full_workload(population: u64, retired_units: u64, concurrency: u32) -> String {
+    made_full((1, population), concurrency, Some((retired_units, 1 << 28)))
+}
+
+fn full_tape(workload: &str, population: u64) -> String {
+    let mut draws = crate::storage::seeded::SplitMix64::new(FULL_SEED);
+    let class = |key: u64| crate::storage::seeded::SplitMix64::new(key ^ 0x5eed).next_u64() % 4;
+    let digest = super::tools::sha256_of(workload.as_bytes());
+    let mut text = format!(
+        "{{\"form\":1,\"kind\":\"made-full\",\"seed\":{FULL_SEED},\"workload_sha256\":\"{digest}\"}}\n"
+    );
+    text.push_str(&format!("{{\"section\":\"load\",\"rows\":{population}}}\n"));
+    for key in 0..population {
+        text.push_str(&format!("[null,\"fill\",{key},{},1]\n", class(key)));
+    }
+    let rows = FULL_RATE * 4;
+    text.push_str(&format!(
+        "{{\"section\":\"open\",\"rows\":{rows},\"rate\":{FULL_RATE}}}\n"
+    ));
+    let mut misses = 0;
+    for i in 0..rows {
+        let offset = i * 1_000_000 / FULL_RATE;
+        let (point, key) = (draws.next_u64() % 100, draws.next_u64() % population);
+        let (word, key, version) = match point {
+            ..5 => {
+                misses += 1;
+                ("get", population + misses - 1, 1)
+            }
+            5..10 => ("invalidate", key, 1),
+            10..20 => ("replace", key, i + 2),
+            20.. => ("get", key, 1),
+        };
+        text.push_str(&format!(
+            "[{offset},\"{word}\",{key},{},{version}]\n",
+            class(key)
+        ));
+    }
+    text.push_str(&format!(
+        "{{\"section\":\"saturation\",\"rows\":{population}}}\n"
+    ));
+    for _ in 0..population {
+        let key = draws.next_u64() % population;
+        text.push_str(&format!("[null,\"get\",{key},{},1]\n", class(key)));
+    }
+    text
+}
+
+fn full_plan(population: u64, retired_units: u64, concurrency: u32) -> Plan {
+    let text = full_workload(population, retired_units, concurrency);
+    let workload = super::inputs::Workload::parse(text.as_bytes()).unwrap();
+    workload.plan("made-full-1", FULL_BYTES, 3_600_000_000)
+}
+
+fn full_run(population: u64, retired_units: u64, concurrency: u32) -> (Plan, Ran) {
+    use super::inputs::Workload;
+    let text = full_workload(population, retired_units, concurrency);
+    let workload = Workload::parse(text.as_bytes()).unwrap();
+    let tape = Tape::parse(&full_tape(&text, population)).unwrap();
+    let plan = full_plan(population, retired_units, concurrency);
+    let plan = workload.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let ran = five_phases(&mut rig, Scratch::new().path(), &plan, &tape, || {
+        now += STEP_US;
+        Some(now)
+    });
+    (plan, ran)
+}
+
+fn ruled(retired_units: u64, concurrency: u32) -> u64 {
+    use super::inputs::Workload;
+    let held = |population: u64| {
+        let text = full_workload(population, retired_units, concurrency);
+        let workload = Workload::parse(text.as_bytes()).unwrap();
+        workload
+            .held(&full_plan(population, retired_units, concurrency).shape)
+            .is_ok()
+    };
+    let (mut low, mut high) = (1, 4096);
+    assert!(held(low) && !held(high));
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        match held(middle) {
+            true => low = middle,
+            false => high = middle,
+        }
+    }
+    low
+}
+
+fn issued(phased: &super::phases::Phased, op: super::ops::Op) -> u64 {
+    phased.tally.issued[op as usize]
+}
+
+fn phased<'r>(ran: &'r Ran, phase: &str) -> &'r super::phases::Phased {
+    let composed = ran.composition.as_ref().expect("a composition");
+    let found = composed.phases.iter().find(|(name, _)| *name == phase);
+    &found.unwrap_or_else(|| panic!("{phase} ran")).1
+}
+
+#[test]
+fn a_composition_s_record_states_each_phase_s_open_its_rows_issued_and_ended_by_word_and_its_counts()
+ {
+    let population = ruled(531, 8);
+    let (_, ran) = full_run(population, 531, 8);
+    let inputs = super::measure_tests::inputs(Scratch::new().path());
+    let provenance = super::measure_tests::provenance();
+    let ended = super::record::ended(
+        (&inputs, "made-full"),
+        Ok(&ran),
+        Ok("ok".to_owned()),
+        || Ok(Vec::new()),
+        provenance,
+    );
+    let stated = &ended.record["composition"];
+    let figures = [
+        "retired_units",
+        "reserve_units",
+        "low_units",
+        "attach_budget_bytes",
+    ];
+    assert_eq!(
+        figures.map(|key| stated[key].as_u64()),
+        [531, 1, 1 + 8 * 59 + 531, 1 << 28].map(Some)
+    );
+    let phases = stated["phases"].as_object().unwrap();
+    assert_eq!(
+        phases.keys().collect::<Vec<_>>(),
+        ["load", "refill", "restart", "saturation", "steady"]
+    );
+    let opens = PHASES.map(|phase| phases[phase]["open"].as_u64());
+    assert_eq!(opens, [0, 0, 0, 1, 2].map(Some));
+    assert_eq!(ended.record["opens"].as_array().unwrap().len(), 3);
+    for (phase, value) in phases {
+        let phased = phased(&ran, phase);
+        let members: Vec<&String> = value.as_object().unwrap().keys().collect();
+        let named = [
+            "absent",
+            "elapsed_us",
+            "evicted",
+            "history",
+            "issued",
+            "maintain_us",
+            "maintained",
+            "open",
+            "outcomes",
+            "refused",
+        ];
+        assert_eq!(members, named, "{phase}");
+        for op in super::ops::Op::ALL {
+            let (word, issued) = (op.word(), issued(phased, op));
+            let stated = value["issued"].get(word).and_then(Value::as_u64);
+            assert_eq!(stated.unwrap_or(0), issued, "{phase} {word}");
+            let ended = value["outcomes"].get(word).and_then(Value::as_object);
+            let counts = ended.into_iter().flat_map(|ended| ended.values());
+            let sum: u64 = counts.map(|count| count.as_u64().unwrap()).sum();
+            assert_eq!(sum, issued, "{phase} {word}");
+            assert_eq!(stated.is_some(), issued > 0, "{phase} {word}");
+        }
+        assert_eq!(value["evicted"].as_u64(), Some(phased.tally.evicted));
+        assert_eq!(value["history"].as_u64(), Some(phased.tally.history));
+        let busy = ran.busy_in(phase).unwrap();
+        assert_eq!(
+            value["maintained"]["open"].as_u64(),
+            Some(busy.turns.maintained)
+        );
+        assert_eq!(value["maintained"].as_object().unwrap().len(), 1);
+        assert_eq!(value["maintain_us"].as_u64(), Some(busy.turns.maintain_us));
+        assert_eq!(value["elapsed_us"].as_u64(), Some(busy.span_us));
+        assert!(busy.turns.maintain_us > 0 && busy.turns.maintain_us < busy.span_us);
+    }
+    let restart = &phases["restart"];
+    let issued = restart["issued"]["replace"].as_u64().unwrap();
+    assert!(issued > 0 && restart["outcomes"]["replace"]["refused"].as_u64() == Some(issued));
+    assert!(restart["outcomes"]["replace"].get("acked").is_none());
+    let steady = &phases["steady"];
+    let acked = steady["outcomes"]["replace"]["acked"].as_u64();
+    assert_eq!(acked, steady["issued"]["replace"].as_u64());
+}
+
+#[test]
+fn a_run_of_the_fixture_workload_with_no_composition_calls_no_maintenance_and_holds_today_s_record()
+{
+    let plan = planned(200_000);
+    assert_eq!(plan.shape.composition, None);
+    let workload = super::inputs::Workload::parse(WARM_WORKLOAD.as_bytes()).unwrap();
+    assert_eq!(
+        workload
+            .plan(&plan.run, plan.shape.bytes, u64::MAX)
+            .shape
+            .composition,
+        None
+    );
+    let (scratch, tape) = (Scratch::new(), Tape::parse(WARM_TAPE).unwrap());
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let now = Cell::new(FIRST_US);
+    let mut rig = Watched::new(&arena, &plan.shape, &now);
+    let readings = Cell::new(0u64);
+    let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || {
+        readings.set(readings.get() + 1);
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    });
+    assert_eq!(ran.cut, None);
+    let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => 21_568,
+        false => 21_538,
+    };
+    assert_eq!(readings.get(), expected);
+    assert_eq!(ran.composition, None);
+    for phase in PHASES {
+        let turns = ran.busy_in(phase).unwrap().turns;
+        assert_eq!((turns.maintained, turns.maintain_us), (0, 0), "{phase}");
+    }
+    let inputs = super::measure_tests::inputs(scratch.path());
+    let ended = super::record::ended(
+        (&inputs, "made-warm"),
+        Ok(&ran),
+        Ok("ok".to_owned()),
+        || Ok(Vec::new()),
+        super::measure_tests::provenance(),
+    );
+    let members: Vec<&str> = (ended.record.as_object().unwrap().keys())
+        .map(String::as_str)
+        .collect();
+    assert_eq!(members, RECORD_MEMBERS);
+}
+
+const RECORD_MEMBERS: [&str; 39] = [
+    "authority",
+    "class",
+    "commit",
+    "coverage",
+    "cpus",
+    "cut",
+    "cycle",
+    "executable_sha256",
+    "exit",
+    "form",
+    "generator",
+    "gets_reported_from_draining",
+    "hugepages",
+    "io",
+    "judge",
+    "kernel_read",
+    "kind",
+    "limit",
+    "load_end",
+    "load_source",
+    "load_start",
+    "measures",
+    "opens",
+    "payload_writes",
+    "release",
+    "restart_wait_us",
+    "run",
+    "rustc",
+    "samples_sha256",
+    "seed",
+    "shape",
+    "targets_sha256",
+    "teardown",
+    "tools_sha256",
+    "unstopped",
+    "verdict",
+    "warm",
+    "wc_manifest_sha256",
+    "workload_sha256",
+];

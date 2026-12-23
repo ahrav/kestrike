@@ -5,7 +5,7 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
 }
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -754,6 +754,49 @@ struct Record {
     exit: u64,
     #[serde(default, deserialize_with = "marked")]
     unsynced: Option<String>,
+    #[serde(default, deserialize_with = "composed")]
+    composition: Option<Keyed<Composition>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Composition {
+    retired_units: u64,
+    reserve_units: u64,
+    low_units: u64,
+    attach_budget_bytes: u64,
+    phases: BTreeMap<String, Keyed<Phased>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    dead_code,
+    reason = "a member the merge reads no value of is decoded for its JSON type alone"
+)]
+struct Phased {
+    open: u64,
+    issued: BTreeMap<String, u64>,
+    outcomes: BTreeMap<String, BTreeMap<String, u64>>,
+    refused: BTreeMap<String, u64>,
+    history: u64,
+    absent: u64,
+    evicted: u64,
+    maintained: BTreeMap<String, u64>,
+    #[serde(deserialize_with = "stated")]
+    maintain_us: Option<u64>,
+    #[serde(deserialize_with = "stated")]
+    elapsed_us: Option<u64>,
+}
+
+fn composed<'de, D: serde::Deserializer<'de>>(
+    source: D,
+) -> Result<Option<Keyed<Composition>>, D::Error> {
+    Keyed::deserialize(source).map(Some)
 }
 
 #[derive(Deserialize)]

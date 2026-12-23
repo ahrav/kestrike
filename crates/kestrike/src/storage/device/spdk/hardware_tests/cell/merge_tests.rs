@@ -97,6 +97,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         written: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
+        composition: None,
         cut: None,
     };
     let judged = || Ok(Vec::new());
@@ -1503,6 +1504,67 @@ fn an_invalidate_and_a_replace_are_rows_of_a_unit_s_samples_with_a_fill_s_three_
         }
     }
 }
+
+fn composition() -> Value {
+    let phase = json!({
+        "open": 0,
+        "issued": {"fill": 2, "replace": 1},
+        "outcomes": {"fill": {"acked": 1, "refused": 1}, "replace": {"acked": 1}},
+        "refused": {"reserve CleanReserve": 1},
+        "history": 0,
+        "absent": 0,
+        "evicted": 3,
+        "maintained": {"open": 9},
+        "maintain_us": 40,
+        "elapsed_us": Value::Null,
+    });
+    json!({
+        "retired_units": 531,
+        "reserve_units": 1,
+        "low_units": 1004,
+        "attach_budget_bytes": 536_870_912,
+        "phases": {"load": phase},
+    })
+}
+
+#[test]
+fn a_record_that_states_a_composition_merges_and_one_of_another_form_is_refused() {
+    let mut pair = Pair::golden();
+    for unit in [0, 1] {
+        set(&mut pair, unit, "composition", composition());
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let other = "cell-record is not of the form the measure command writes";
+    let load = |change: &dyn Fn(&mut Value)| {
+        let mut stated = composition();
+        change(&mut stated["phases"]["load"]);
+        stated
+    };
+    let whole = |change: &dyn Fn(&mut Value)| {
+        let mut stated = composition();
+        change(&mut stated);
+        stated
+    };
+    let cases = [
+        Value::Null,
+        json!([531, 1, 1004, 536_870_912, {}]),
+        whole(&|stated| stated["high_units"] = 1.into()),
+        whole(&|stated| drop(stated.as_object_mut().unwrap().remove("low_units"))),
+        whole(&|stated| stated["retired_units"] = "531".into()),
+        load(&|phase| phase["polls"] = 9.into()),
+        load(&|phase| drop(phase.as_object_mut().unwrap().remove("elapsed_us"))),
+        load(&|phase| phase["refused"] = json!({"reserve CleanReserve": "1"})),
+        load(&|phase| phase["outcomes"] = json!({"fill": 2})),
+        load(&|phase| phase["open"] = Value::Null),
+    ];
+    for stated in cases {
+        set(&mut pair, 1, "composition", stated.clone());
+        let refusal = refused(&pair, None);
+        assert!(refusal.ends_with(other), "{stated}: {refusal}");
+    }
+}
+
 #[test]
 fn a_samples_line_of_4096_bytes_is_read_and_one_of_4097_bytes_is_refused() {
     let rest = &SAMPLES[SAMPLES.find('\n').unwrap()..];
