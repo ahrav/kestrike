@@ -244,6 +244,24 @@ fn a_class_reads_none_only_where_the_capture_read_its_listings_whole() {
             whole: false,
         }
     );
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    set(
+        &kernel,
+        LINK6,
+        Some(ENS6_LINK.replace("3: ens6:", "4: ens7:")),
+    );
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Err(EniError::Unverifiable("ip")));
+    assert_eq!(
+        (&classes.defaults, &classes.tables),
+        (&none, &none),
+        "the route listings stand whole beside another device's link line"
+    );
+    assert!(
+        unread(&classes.rules),
+        "no link line of the device lists its altnames: {classes:?}"
+    );
     for (name, addresses, refusal) in [
         (
             "a labeled address",
