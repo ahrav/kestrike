@@ -2275,6 +2275,43 @@ pub(super) fn start_for(get: &Header, total: u64) -> Header {
     }
 }
 
+#[test]
+fn an_owner_s_miss_behind_a_bound_start_ends_the_request_missing_with_its_start_admitted() {
+    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = Fetcher::new(
+        FETCH,
+        RequestTable::new(2, 1, 2),
+        &releases,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .unwrap();
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    client.start(SESSION, &start_for(&get, 100), 1_000);
+    assert_eq!(
+        client.outcome(id),
+        None,
+        "premise: the START bound the manifest"
+    );
+    client.error(
+        SESSION,
+        &Header {
+            kind: Kind::Error,
+            status: Status::Missing as u16,
+            ..get
+        },
+    );
+    let terminal = client.core.terminal(&client.requests, id).unwrap();
+    let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+    assert_eq!(
+        (terminal.outcome, terminal.decided_by, admitted),
+        (Outcome::Missing, Decider::Owner, Some(1)),
+        "the owner's miss ends a request whose START the client admitted and handed no fragment of"
+    );
+}
+
 /// Wire statuses 1 through 24, plus 0 and `u16::MAX`, which lie outside the named range 1 through 28, end a request as the table says: `Incomplete` whenever a fragment was handed out; before that a miss for `Missing` and `Expired`, pressure for the pressure statuses, and failure for the rest. The client reads 0 and `u16::MAX` as `InvalidRequest`; the test spells that status literally, so a decoding that maps either value to a status other than `InvalidRequest` fails the comparison.
 #[test]
 fn every_error_status_maps_to_its_outcome() {

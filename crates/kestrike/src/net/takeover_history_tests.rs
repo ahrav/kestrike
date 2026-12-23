@@ -423,9 +423,9 @@ impl GetRecord {
                 Answer::Failed(self.label(), self.bytes.clone())
             }
             Fetched::Incomplete(_) => Answer::Cut(self.label(), self.bytes.clone()),
+            _ if self.surfaced.is_some() => Answer::Cut(self.label(), Vec::new()),
             Fetched::Failed(Status::IntegrityError) if owner => Answer::Unreadable(self.labels[0]),
             Fetched::Missing if owner => Answer::Missing,
-            _ if self.surfaced.is_some() => Answer::Cut(self.label(), Vec::new()),
             _ if owner => Answer::Refused,
             _ => Answer::Unanswered(decided_by),
         };
@@ -434,7 +434,11 @@ impl GetRecord {
             Some(kept) => {
                 kept.take(events, self.row(kept.high_water, answer));
                 if owner {
-                    events.push(self.row(high_water, Answer::Receipt));
+                    let behind = match outcome {
+                        Fetched::Missing => Answer::Missing,
+                        _ => Answer::Receipt,
+                    };
+                    events.push(self.row(high_water, behind));
                 }
             }
             None => events.push(self.row(high_water, answer)),
@@ -4694,6 +4698,73 @@ fn a_read_cut_short_is_judged_in_the_row_its_first_byte_reserved() {
             (true, _) => judged.unwrap_or_else(|verdict| panic!("{verdict:?}")),
             (false, true) => assert_eq!(violated(judged).1, covered),
             (false, false) => assert_eq!(violated(judged), (Obligation::History, fell)),
+        }
+    }
+}
+
+#[test]
+fn an_owner_s_end_with_no_byte_behind_an_admitted_frame_keeps_the_found_object_in_its_row() {
+    let covered = "a hit of a version an acknowledged invalidation covered";
+    let ends = [
+        Fetched::Missing,
+        Fetched::Pressure(Status::StoragePressure),
+        Fetched::Failed(Status::IntegrityError),
+    ];
+    let arms = ends.into_iter().flat_map(|end| [(end, false), (end, true)]);
+    for (end, invalidated_ahead) in arms {
+        let arm = format!("{end:?}, the invalidation ahead of the admission: {invalidated_ahead}");
+        let mut world = World::new(4, false);
+        serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            let high_water = world.high_water();
+            let invalidation = Event::Invalidate {
+                n: 1,
+                tenure: Some(c.tenure),
+            };
+            let row = match invalidated_ahead {
+                true => {
+                    world.events.push(invalidation);
+                    Surfaced::reserve(&mut world.events, high_water)
+                }
+                false => {
+                    let row = Surfaced::reserve(&mut world.events, high_water);
+                    world.events.push(invalidation);
+                    row
+                }
+            };
+            let events = world.events.len();
+            assert!(!c.record(
+                world,
+                1,
+                &[first(1)],
+                (end, Vec::new(), Decider::Owner),
+                Some(row)
+            ));
+            let found = matches!(
+                &world.events[row.place],
+                Event::Read {
+                    accepted: true,
+                    answer: Answer::Cut(label, bytes),
+                    ..
+                } if *label == first(1) && bytes.is_empty()
+            );
+            assert!(
+                found,
+                "{arm}: the row of the admitted START holds the found object"
+            );
+            let [Event::Read { answer, .. }] = &world.events[events..] else {
+                panic!("{arm}: the owner's end added no single row behind the read");
+            };
+            let behind = match end {
+                Fetched::Missing => matches!(answer, Answer::Missing),
+                _ => matches!(answer, Answer::Receipt),
+            };
+            assert!(behind, "{arm}: the owner's answer stands behind the read");
+        });
+        let judged = world.judged_history().map(drop);
+        match invalidated_ahead {
+            true => assert_eq!(violated(judged).1, covered, "{arm}"),
+            false => judged.unwrap_or_else(|verdict| panic!("{arm}: {verdict:?}")),
         }
     }
 }
