@@ -428,7 +428,14 @@ fn swapped(row: &Object, recorded: &[u8]) -> Vec<u8> {
 pub(super) const BASE: &str = "e2fd2386a1cbab54c08e3cf25c27a15f8b7832f5";
 pub(super) const SCRIPT_BLOB: &str = "6c6ed5860891f8249dce441bfd862da8540253dd";
 const DECLARATION_BLOB: &str = "46d4efd1279c4142d5dbb8fb621af3a5971c9df8";
+/// The Git blob ID of the kept cases' names, one a line in the record's order, as
+/// `jq -r '.cases[].name' replay_recorded.json | git hash-object --stdin` prints it.
+const NAMES_BLOB: &str = "0b5894b15731a1bfa0f556af076be0e71bb10728";
 
+/// The record names the base's script and declaration, counts as many cases as its sources state,
+/// and holds the kept cases by name. A fixture in which the case `demangler crlf` is replaced by a
+/// second copy of `demangler suffix` keeps the count of each source and of the cases, and holds
+/// another list of names.
 #[test]
 fn the_record_names_the_base_s_script_and_declaration_and_counts_its_cases() {
     let text = include_str!("replay_recorded.json");
@@ -460,6 +467,15 @@ fn the_record_names_the_base_s_script_and_declaration_and_counts_its_cases() {
     let cases = array(document().get("cases"));
     assert!(counted > 0);
     assert_eq!(u64::try_from(cases.len()).expect("a count fits"), counted);
+    let names: String = cases
+        .iter()
+        .map(|case| string(object(Some(case)).get("name")) + "\n")
+        .collect();
+    assert_eq!(
+        blob_id::<Sha1>(names.as_bytes()).to_string(),
+        NAMES_BLOB,
+        "the names of the kept cases"
+    );
 }
 
 #[test]
