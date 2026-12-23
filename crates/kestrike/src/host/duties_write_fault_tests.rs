@@ -185,7 +185,7 @@ struct Ran {
 }
 
 impl Ran {
-    fn acked(&self) -> u64 {
+    fn applied(&self) -> u64 {
         self.fills.iter().sum::<u64>() + self.removals.iter().sum::<u64>()
     }
 
@@ -306,7 +306,7 @@ impl<'w> Mutations<'w> {
         self.target = None;
     }
 
-    fn acknowledged(&mut self, storage: &Storage<TestPlatform>, held: &Held) {
+    fn applied(&mut self, storage: &Storage<TestPlatform>, held: &Held) {
         let head = storage.with_suffix(|log| log.head());
         self.states.push((head.unwrap_or(u64::MAX), held.clone()));
         self.target = None;
@@ -354,7 +354,7 @@ impl<'w> Mutations<'w> {
                         if self.cover {
                             self.covers.push(n);
                         }
-                        self.acknowledged(storage, held);
+                        self.applied(storage, held);
                     }
                     Ok(Some(_)) => self.refused("invalidate removed nothing".to_owned()),
                     Ok(None) => self.refused("invalidate contended".to_owned()),
@@ -377,7 +377,7 @@ impl<'w> Mutations<'w> {
                     object.insert(payload);
                     self.here.insert(n);
                     self.fills[phase] += 1;
-                    self.acknowledged(storage, held);
+                    self.applied(storage, held);
                 }
                 Some(Err(refusal)) => self.refused(format!("fill {refusal:?}")),
             },
@@ -387,12 +387,22 @@ impl<'w> Mutations<'w> {
 
 type Probed = (u8, Result<Option<Vec<u8>>, String>);
 
-fn judged(held: &Held, here: &BTreeSet<u8>, (n, got): &Probed) -> (String, Option<String>) {
+fn judged(
+    phase: &str,
+    held: &Held,
+    here: &BTreeSet<u8>,
+    (n, got): &Probed,
+) -> (String, Option<String>) {
     let wanted = held.get(n);
     let origin = match (wanted, here.contains(n)) {
         (None, _) => "absent",
         (Some(_), true) => "filled",
         (Some(_), false) => "restored",
+    };
+    let refusing = matches!(phase, "ended" | "withdrawn" | "drained");
+    let unserved = |ending: &str| {
+        let mark = format!("object {n}: the {phase} GET ended {ending}, held {wanted:?}");
+        (wanted.is_some() && !refusing).then_some(mark)
     };
     let (outcome, mark) = match got {
         Ok(Some(bytes)) if Some(bytes) == wanted => ("hit".to_owned(), None),
@@ -400,10 +410,10 @@ fn judged(held: &Held, here: &BTreeSet<u8>, (n, got): &Probed) -> (String, Optio
             let mark = format!("object {n} served {bytes:?}, held {wanted:?}");
             ("off the ledger".to_owned(), Some(mark))
         }
-        Ok(None) => ("miss".to_owned(), None),
-        Err(other) => (other.clone(), None),
+        Ok(None) => ("miss".to_owned(), unserved("in a miss")),
+        Err(other) => (other.clone(), unserved(other)),
     };
-    (format!("{origin} {outcome}"), mark)
+    (format!("{phase} {origin} {outcome}"), mark)
 }
 
 fn pass_of(duties: &CaptureDuties<'_>) -> &'static str {
@@ -562,10 +572,14 @@ fn tenure(
                 if let Some(shown) = rebased.take() {
                     *held = shown;
                 }
+                let phase = match (mutations.ended, owner.authority_state()) {
+                    (true, _) => "ended",
+                    (false, State::Serving) => "live",
+                    (false, _) => "withdrawn",
+                };
                 for probed in probe_done.borrow_mut().drain(..) {
-                    let (label, mark) = judged(held, &mutations.here, &probed);
+                    let (label, mark) = judged(phase, held, &mutations.here, &probed);
                     marks.extend(mark.map(|mark| format!("t{turn}: {mark}")));
-                    let label = format!("{} {label}", mutations.phase());
                     *probes.entry(label).or_insert(0_u64) += 1;
                     probe_key.set(None);
                 }
@@ -661,9 +675,9 @@ fn tenure(
             },
         );
         for probed in probe_done.borrow_mut().drain(..) {
-            let (label, mark) = judged(held, &mutations.here, &probed);
+            let (label, mark) = judged("drained", held, &mutations.here, &probed);
             marks.extend(mark.map(|mark| format!("teardown: {mark}")));
-            *probes.entry(format!("drained {label}")).or_insert(0_u64) += 1;
+            *probes.entry(label).or_insert(0_u64) += 1;
         }
         if probing.is_some() {
             *probes.entry("unanswered".to_owned()).or_insert(0_u64) += 1;
@@ -819,22 +833,30 @@ fn prefix_behind(
             .map(|(n, bytes)| (*n, bytes.clone()))
             .collect()
     };
-    let later = behind.states.iter().map(|(_, held)| uncovered(held));
-    let prefixes: Vec<Held> = std::iter::once(uncovered(warm)).chain(later).collect();
+    let later = behind.states.iter().map(|(_, held)| held);
+    let states: Vec<&Held> = std::iter::once(warm).chain(later).collect();
     let served = again.served_set();
     let shown = uncovered(&served);
     let whole = again.odd.is_empty() && again.served.len() == 12;
-    let lost: Vec<u8> = (behind.covers[..behind.covers_acked].iter())
+    let (acknowledged, pending) = behind.covers.split_at(behind.covers_acked);
+    let lost: Vec<u8> = (acknowledged.iter())
         .filter(|n| served.contains_key(n))
         .copied()
         .collect();
-    match (durable..prefixes.len()).find(|&prefix| prefixes[prefix] == shown) {
+    let fits = |state: &Held| {
+        let held = |n: &u8| {
+            let got = served.get(n);
+            got.is_none() || got == state.get(n) || got == warm.get(n)
+        };
+        uncovered(state) == shown && pending.iter().all(held)
+    };
+    match (durable..states.len()).find(|&prefix| fits(states[prefix])) {
         Some(prefix) if whole && again.warm && lost.is_empty() => {
             Ok([durable, prefix, behind.states.len()])
         }
         _ => Err(format!(
             "{durable} durable of {}, served {served:?}, {:?}, exit {:?}, warm {}, served behind an \
-             acknowledged covered INVALIDATE {lost:?}",
+             acknowledged covered INVALIDATE {lost:?}, covered with no acknowledgment {pending:?}",
             behind.states.len(),
             again.odd,
             again.exit,
@@ -871,13 +893,70 @@ const FAILED: (Phase, Option<Metadata>, Option<Readiness>) = (
 );
 
 #[test]
+fn a_get_of_a_held_key_that_misses_or_fails_is_a_mark_outside_the_phases_that_may_refuse_it() {
+    let held = Held::from([(1, body(1, 3))]);
+    let here = BTreeSet::from([1]);
+    for phase in ["live", "ended", "withdrawn", "drained"] {
+        let marked = phase == "live";
+        let unserved = [(Ok(None), "miss"), (Err("Failed".to_owned()), "Failed")];
+        for (got, ending) in unserved {
+            let (label, mark) = judged(phase, &held, &here, &(1, got));
+            assert_eq!(label, format!("{phase} filled {ending}"));
+            assert_eq!(mark.is_some(), marked, "{label}");
+        }
+        let absent = judged(phase, &held, &here, &(2, Ok(None)));
+        assert_eq!(absent, (format!("{phase} absent miss"), None));
+        let hit = judged(phase, &held, &here, &(1, Ok(Some(body(1, 3)))));
+        assert_eq!(hit, (format!("{phase} filled hit"), None));
+        let (label, mark) = judged(phase, &held, &here, &(1, Ok(Some(body(1, 4)))));
+        assert_eq!(label, format!("{phase} filled off the ledger"));
+        assert!(mark.is_some(), "{label}");
+    }
+}
+
+#[test]
+fn a_key_under_unacknowledged_coverage_restarts_absent_at_its_prefix_or_at_the_warm_value() {
+    let mut world = World::seeded(1);
+    let warm = world.held.clone();
+    let quiet = Plan::of(NEVER, true, 0);
+    let n = 1_u8;
+    let (kept, refill, planted) = (warm[&n].clone(), body(n, 7), body(n, 99));
+    let mut removed = warm.clone();
+    removed.remove(&n);
+    let mut refilled = removed.clone();
+    refilled.insert(n, refill.clone());
+    let states = vec![(0, removed.clone()), (1, refilled), (2, removed)];
+    let rows = [
+        (0, Some(planted), Err(())),
+        (0, None, Ok([0, 0, 3])),
+        (0, Some(kept.clone()), Ok([0, 0, 3])),
+        (0, Some(refill), Ok([0, 2, 3])),
+        (1, None, Ok([0, 0, 3])),
+        (1, Some(kept), Err(())),
+    ];
+    for (covers_acked, shown, judgment) in rows {
+        let behind = Ran {
+            states: states.clone(),
+            covers: vec![n],
+            covers_acked,
+            ..world.run(Identity::owner(), quiet)
+        };
+        let mut again = world.run(Identity::owner(), quiet);
+        assert_eq!(again.mismatches(&warm), NONE);
+        again.served.insert(n, shown.clone());
+        let verdict = prefix_behind((&behind, 0), &warm, &again).map_err(drop);
+        assert_eq!(verdict, judgment, "{covers_acked} acknowledged, {shown:?}");
+    }
+}
+
+#[test]
 fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with_no_fault() {
     let mut clean = World::seeded(1);
     let warm = clean.held.clone();
     let control = clean.run(Identity::owner(), ROLLS);
     assert_eq!(control.exit, Exit::Rerun(Rerun::Planned));
     assert_eq!(control.rose, Some(State::Serving));
-    assert!(control.acked() > 20, "{}", control.acked());
+    assert!(control.applied() > 20, "{}", control.applied());
     for results in [1_u64, 2] {
         let mut world = World::seeded(1);
         let ran = world.run(Identity::owner(), failing_journal(results));
@@ -885,7 +964,7 @@ fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with
         assert_eq!(ran.ended_at, None, "{results}");
         assert_eq!(ran.exit, Exit::Rerun(Rerun::Planned), "{results}");
         assert!(ran.roll_due.is_some(), "{results}");
-        assert_eq!(ran.acked(), control.acked(), "{results}");
+        assert_eq!(ran.applied(), control.applied(), "{results}");
         assert_eq!(ran.marks, NONE, "{results}");
         let journal = |ran: &Ran| ran.writes.get(&Class::Journal).copied();
         let written = journal(&control).map(|writes| writes + results);
@@ -895,7 +974,7 @@ fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with
             .unwrap();
         assert_eq!(
             kept[1], kept[2],
-            "{results}: the restart serves every acknowledgment"
+            "{results}: the restart serves every applied mutation"
         );
     }
 }
@@ -935,7 +1014,7 @@ fn a_journal_block_past_its_retry_budget_reruns_the_tenure_and_its_restart_serve
     assert_eq!(firing(&ran.entries), []);
     assert_eq!(ran.after.checkpoint, ran.before.checkpoint);
     let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
-    let (again, [durable, prefix, acked]) = restarted.unwrap();
+    let (again, [durable, prefix, applied]) = restarted.unwrap();
     assert_eq!((again.served.len(), again.warm), (12, true));
     assert_eq!(again.before.checkpoint, ran.before.checkpoint);
     let (ending, first) = (ran.ending.expect("an ending status"), again.statuses[0]);
@@ -946,13 +1025,13 @@ fn a_journal_block_past_its_retry_budget_reruns_the_tenure_and_its_restart_serve
     let readiness = again.entries.last().map(|entry| entry.readiness);
     assert_eq!(readiness, Some(Some(Readiness::Live)));
     assert!(
-        durable == prefix && prefix < acked,
-        "{durable} {prefix} {acked}"
+        durable == prefix && prefix < applied,
+        "{durable} {prefix} {applied}"
     );
     let next = world.run(Identity::owner(), ROLLS);
     assert_eq!((next.ended_at, next.marks.len()), (None, 0));
     assert_eq!(next.exit, Exit::Rerun(Rerun::Planned));
-    assert!(next.acked() > 20, "{:?}", next.refusals);
+    assert!(next.applied() > 20, "{:?}", next.refusals);
     assert!(next.probed("live filled hit") > 0, "{:?}", next.probes);
     assert_eq!(next.after.attempts, ran.before.attempts + 3);
 }
@@ -974,13 +1053,13 @@ fn a_burst_of_failed_journal_writes_reruns_the_tenure_once_it_spans_the_retry_bu
         assert_eq!((ran.behind_end, ran.marks.len()), (0, 0), "{turns}");
         assert_eq!(ran.fills[1] + ran.removals[1], 0, "{turns}");
         let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
-        let (_, [durable, prefix, acked]) = restarted.unwrap();
+        let (_, [durable, prefix, applied]) = restarted.unwrap();
         assert_eq!(durable, prefix, "{turns}");
         assert!(
             durable > 0,
             "{turns}: no mutation of the tenure was durable"
         );
-        assert_eq!(prefix < acked, ends, "{turns}: {prefix} of {acked}");
+        assert_eq!(prefix < applied, ends, "{turns}: {prefix} of {applied}");
     }
 }
 
@@ -998,10 +1077,10 @@ fn a_block_that_fails_past_its_budget_under_a_longer_flush_interval_reruns_the_t
         assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{flush_ns}");
         assert_eq!((ran.behind_end, ran.marks.len()), (0, 0), "{flush_ns}");
         let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
-        let (_, [durable, prefix, acked]) = restarted.unwrap();
+        let (_, [durable, prefix, applied]) = restarted.unwrap();
         assert!(
-            durable == prefix && prefix < acked,
-            "{flush_ns}: {durable} {prefix} {acked}"
+            durable == prefix && prefix < applied,
+            "{flush_ns}: {durable} {prefix} {applied}"
         );
     }
 }
@@ -1026,10 +1105,10 @@ fn a_device_that_fails_every_journal_write_reruns_each_tenure_and_spends_one_att
         let ran = world.run(Identity::owner(), plan);
         if let Some(ended) = behind.as_ref() {
             let kept = prefix_behind((ended, ended.durable), &ended.served_set(), &ran);
-            let [durable, prefix, acked] = kept.unwrap();
+            let [durable, prefix, applied] = kept.unwrap();
             assert!(
-                durable == prefix && prefix < acked,
-                "{incarnation}: {durable} {prefix} {acked}"
+                durable == prefix && prefix < applied,
+                "{incarnation}: {durable} {prefix} {applied}"
             );
         }
         let exit = match incarnation {
@@ -1091,17 +1170,17 @@ fn a_restart_and_a_takeover_behind_the_rerun_open_warm_on_the_durable_prefix() {
             }
             false => Identity::owner(),
         };
-        let (again, [durable, prefix, acked]) =
+        let (again, [durable, prefix, applied]) =
             world.restart(identity, (&ran, ran.durable), &warm).unwrap();
         assert_eq!((again.served.len(), again.warm), (12, true), "{taken}");
         assert!(
-            durable == prefix && prefix < acked,
-            "{taken}: {durable} {prefix} {acked}"
+            durable == prefix && prefix < applied,
+            "{taken}: {durable} {prefix} {applied}"
         );
         let next = world.run(identity, ROLLS);
         assert_eq!(next.marks, NONE, "{taken}");
         assert_eq!(next.ended_at, None, "{taken}");
-        assert!(next.acked() > 10, "{taken}: {:?}", next.refusals);
+        assert!(next.applied() > 10, "{taken}: {:?}", next.refusals);
         assert!(
             next.probed("live filled hit") > 0,
             "{taken}: {:?}",
@@ -1189,7 +1268,7 @@ fn a_failed_payload_write_refuses_its_fill_alone() {
     assert_eq!(ran.refusals.get("live fill write failed"), Some(&1));
     assert_eq!(ran.ended_at, None);
     assert_eq!(ran.exit, Exit::Rerun(Rerun::Planned));
-    assert!(ran.acked() > 20, "{:?}", ran.refusals);
+    assert!(ran.applied() > 20, "{:?}", ran.refusals);
     let (_, kept) = world
         .restart(Identity::owner(), (&ran, ran.durable), &warm)
         .unwrap();
@@ -1283,11 +1362,11 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         assert_eq!(ran.after.checkpoint, named.checkpoint, "{from}: {pass}");
         assert_eq!(ran.publications, published, "{from}: {pass}");
         let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
-        let (again, [durable, prefix, acked]) = restarted.unwrap();
+        let (again, [durable, prefix, applied]) = restarted.unwrap();
         assert_eq!(again.before.checkpoint, named.checkpoint, "{from}: {pass}");
         assert_eq!(durable, prefix, "{from}: {pass}");
         covered += ran.covers_acked;
-        given_up += acked - prefix;
+        given_up += applied - prefix;
     }
     assert!(
         passes.get("writing").is_some_and(|runs| *runs >= 10),
