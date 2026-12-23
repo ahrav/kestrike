@@ -682,7 +682,14 @@ fn write_slot(file: &File, bytes: &[u8], at: u64) -> io::Result<()> {
 fn sync_slots(file: &File) -> io::Result<()> {
     #[cfg(test)]
     slot_step(file, SlotStep::Sync)?;
-    file.sync_data()
+    #[cfg(test)]
+    if tests::failed_sync::unsynced() {
+        return Ok(());
+    }
+    file.sync_data()?;
+    #[cfg(test)]
+    slot_synced(file);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -725,6 +732,22 @@ fn slot_wrote(file: &File, at: u64, len: usize) {
     if let Some(mut hook) = SLOT_WROTE.take() {
         hook(file, at, len);
         SLOT_WROTE.set(Some(hook));
+    }
+}
+
+#[cfg(test)]
+type SyncedHook = Box<dyn FnMut(&File)>;
+
+#[cfg(test)]
+thread_local! {
+    static SLOT_SYNCED: std::cell::Cell<Option<SyncedHook>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn slot_synced(file: &File) {
+    if let Some(mut hook) = SLOT_SYNCED.take() {
+        hook(file);
+        SLOT_SYNCED.set(Some(hook));
     }
 }
 

@@ -33,6 +33,7 @@ thread_local! {
     static OTHER: Cell<bool> = const { Cell::new(false) };
     static BOUND: Cell<bool> = const { Cell::new(false) };
     static EMPTY: Cell<u32> = const { Cell::new(0) };
+    static SKIPPED: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(in crate::soak::store) fn returned(item: Item) -> Item {
@@ -63,6 +64,10 @@ pub(in crate::soak::store) fn returned(item: Item) -> Item {
 /// On the calling thread, `planted()` selects the negative control's sync-only `read_settled` path.
 pub(in crate::soak::store) fn planted() -> bool {
     UNWRITTEN.get()
+}
+
+pub(in crate::soak::store) fn unsynced() -> bool {
+    SKIPPED.get()
 }
 
 /// Under [`Plant::short`] on the calling thread, `shortened` returns the first `min(bytes.len(), PAGE as usize)`
@@ -105,6 +110,11 @@ impl Plant {
         EMPTY.set(1);
         Self
     }
+
+    fn unsynced() -> Self {
+        SKIPPED.set(true);
+        Self
+    }
 }
 
 impl Drop for Plant {
@@ -114,12 +124,14 @@ impl Drop for Plant {
         OTHER.set(false);
         BOUND.set(false);
         EMPTY.set(0);
+        SKIPPED.set(false);
     }
 }
 
 fn unhooked() {
     drop(SLOT_STEPS.take());
     drop(SLOT_WROTE.take());
+    drop(SLOT_SYNCED.take());
 }
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -180,7 +192,25 @@ impl Model {
         SLOT_WROTE.set(Some(Box::new(move |file, at, len| {
             writes.borrow_mut().wrote(file, at, len);
         })));
+        let syncs = Rc::clone(&model);
+        SLOT_SYNCED.set(Some(Box::new(move |file| {
+            syncs.borrow_mut().synced(file);
+        })));
         model
+    }
+
+    fn synced(&mut self, file: &File) {
+        let image = self.images.get_mut(&file.metadata().unwrap().ino());
+        let image = image.expect("the slot hook heard the sync ahead of it");
+        let bytes = bytes_of(file);
+        for page in std::mem::take(&mut image.dirty) {
+            let from = usize::try_from(page * PAGE).unwrap().min(bytes.len());
+            let to = (from + PAGE as usize).min(bytes.len());
+            if image.device.len() < to {
+                image.device.resize(to, 0);
+            }
+            image.device[from..to].copy_from_slice(&bytes[from..to]);
+        }
     }
 
     fn wrote(&mut self, file: &File, at: u64, len: usize) {
@@ -207,21 +237,12 @@ impl Model {
         match step {
             SlotStep::Write { .. } => {}
             SlotStep::Sync => {
-                let dirty = std::mem::take(&mut image.dirty);
                 let version = version_of(file);
-                if !dirty.is_empty() && self.fails == Some(version) {
+                if !image.dirty.is_empty() && self.fails == Some(version) {
+                    image.dirty.clear();
                     self.fails = None;
                     self.failed.push(version);
                     return Err(io::Error::from_raw_os_error(libc::EIO));
-                }
-                let bytes = bytes_of(file);
-                for page in dirty {
-                    let from = usize::try_from(page * PAGE).unwrap().min(bytes.len());
-                    let to = (from + PAGE as usize).min(bytes.len());
-                    if image.device.len() < to {
-                        image.device.resize(to, 0);
-                    }
-                    image.device[from..to].copy_from_slice(&bytes[from..to]);
                 }
             }
         }
@@ -347,6 +368,7 @@ fn unheld(reach: Reach, version: u64, altered: Altered) -> Vec<String> {
         Altered::Returned => Some(Plant::other()),
         Altered::Bound => Some(Plant::bound()),
         Altered::Empty => Some(Plant::empty()),
+        Altered::Unsynced => Some(Plant::unsynced()),
         Altered::Unaltered | Altered::Relabelled => None,
     };
     let next = open(&mut lock, reach).map(|opened| opened.read.read().clone());
@@ -410,6 +432,7 @@ enum Altered {
     Returned,
     Bound,
     Empty,
+    Unsynced,
 }
 
 /// `bumps` holds when `opened` stands one version above `read` and equals `read`'s shard record with `E` raised by
@@ -438,6 +461,23 @@ fn each_cut_behind_a_failed_slot_sync_leaves_a_mark_the_device_holds_and_opens_a
         }
     }
     assert_eq!(found, Vec::<String>::new());
+}
+
+#[test]
+fn negative_control_a_store_that_skips_its_data_sync_marks_a_version_the_device_lacks() {
+    for (reach, versions) in LIVES {
+        for version in versions {
+            let found = unheld(reach, version, Altered::Unsynced);
+            let wanted = format!(
+                "the watermark marks version {version} and the device holds version {}; the next open: Err({REGRESSION:?})",
+                version - 1
+            );
+            assert!(
+                found.iter().any(|cut| cut.ends_with(&wanted)),
+                "{reach:?}, the write of version {version}: {found:?}"
+            );
+        }
+    }
 }
 
 /// Negative control: `Plant::set()` makes `read_settled` treat a record-file sync as sufficient to settle the read.
