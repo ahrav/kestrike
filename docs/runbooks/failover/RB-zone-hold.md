@@ -59,7 +59,8 @@ hold.
   links that admitted set to the run that made it and to this file
   without a later admitted clear and records no flag change above this `version`, name that run as setter,
   with its reason; otherwise name no setter and record the reason as unknown. Where a restore kept the hold
-  set over an attempted set of unknown admission, name a run as setter, with its reason, if the Evidence
+  set over an attempted set whose admission the runs' Evidence still leaves unknown, name a run as setter,
+  with its reason, if the Evidence
   shows that it read `false` under the lock before the attempt and made both the attempt and the admitted
   restore, excludes any flag change between them, and links its admitted set to this file by the preceding
   rule. Its clear still waits for the two persons' read of relying runs from the attempted set's `version`
@@ -74,11 +75,13 @@ hold.
   inherited hold, whatever this run recorded earlier.
   A run that reads the hold as inherited and goes on under it relies on the hold, and records that in its
   Evidence under this step before it releases the lock, also where it writes no flag: beside the three things,
-  it names its execution and records the `zone` and `version` it read and that it relies on the hold from that
+  it gives its execution a name unique among the runs that relied on this hold and records the `zone` and
+  `version` it read and that it relies on the hold from that
   read on. Before releasing the lock, the run uses the same search in `{evidence_store}` as for a clear, by
   `zone` starting at the directory `version` it read (inclusive). Several claims can have that `zone` and
   `version`; only the one among the returned claims at that `zone` and `version` that names this execution
-  counts as its read-back. If it cannot read back that claim through that search, it leaves the hold set,
+  counts as its read-back. If it cannot complete that search or read back that claim through it, it leaves
+  the hold set,
   releases the lock and stops. The same run records its
   end there only at its completion or its rollback, not when step 1 ends and the run continues; the
   completion or rollback names the same execution as the claim.
@@ -93,7 +96,8 @@ hold.
   the hold (inclusive), and read the Evidence of every other run that recorded this hold as relied on; if
   the Evidence does not rule out a directory file since that change at a `version` below the start, the
   hold stays set unless the search and read cover all lower versions as well.
-  That search must return each claim recorded under the lock to every later holder of the lock searching the
+  For the read-back and for any clear, this Action's search must return each claim recorded under the lock
+  to every later holder of the lock searching the
   claim's `zone` from its `version` or below. Where the store does not give that search or the operator file
   does not state that property, the search cannot be completed and the hold stays set.
   A run about to clear the hold leaves it set while one of those runs has recorded neither completion nor
@@ -140,7 +144,8 @@ hold.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a restore that returns the flag to its value
   before the refused attempt leaves nothing to return. Where a restore kept the hold set over an attempted set
-  of unknown admission, the run that made the restore leaves the hold set and writes nothing more in the
+  whose admission the reads from the attempt through the restore left unknown, the run that made the restore
+  leaves the hold set and writes nothing more in the
   rollback that wrote the restore. For a later clear by that run, follow the Action's rule for the run it
   names as setter, with the two persons' read of relying runs under the lock first. A run
   that found the hold inherited and wrote nothing returns nothing: the hold stays set, and so does a hold that
