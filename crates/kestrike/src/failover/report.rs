@@ -8,11 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 4 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] 5 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the schema-4 field set and sealed fixtures:
+//! label tables, the unavailable encodings, the schema-5 field set and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
@@ -153,7 +153,7 @@ pub use observed::{Observed, read_defects};
 pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 4;
+pub const SCHEMA: u16 = 5;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -523,6 +523,10 @@ labels! {
 pub struct Captures {
     pub refused: Option<u64>,
     pub abandoned: Option<u64>,
+    /// A pass of the entry's tenure ended abandoned at its side-list bound; bit 6 of the flags byte. The decoder
+    /// accepts a set `side_list` flag only when `abandoned` is `Some(n)` with `n > 0`, because `n` includes that
+    /// pass.
+    pub side_list: bool,
 }
 
 /// Recovery-history pressure: the required delta history, the retained ancestry, the unresolved checkpoint slots in
@@ -1397,6 +1401,7 @@ impl VolumeEntry {
             captures: Captures {
                 refused: None,
                 abandoned: None,
+                side_list: false,
             },
             exit: None,
             pressure: Pressure {
@@ -1553,7 +1558,8 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
         | u8::from(e.quarantine) << 1
         | u8::from(e.flip) << 2
         | cause
-        | u8::from(e.spent) << 5);
+        | u8::from(e.spent) << 5
+        | u8::from(e.captures.side_list) << 6);
     w.label(WITHDRAWALS, e.withdrawal);
     w.label(REFUSALS, e.refusal);
     w.u8(index(ENUMERATIONS, &e.enumeration));
@@ -2011,7 +2017,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     let serving = f.label(SERVING)?;
     out.serving = serving;
     let flags = f.u8();
-    flag((flags >> 6 == 0) & (serving.is_some() | (flags & 0x27 == 0)))?;
+    flag((flags >> 7 == 0) & (serving.is_some() | (flags & 0x27 == 0)))?;
     out.load_cause = match (flags >> 3) & 3 {
         0 => None,
         code => Some(LOAD_CAUSES[usize::from(code) - 1]),
@@ -2045,9 +2051,13 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     let age = f.count()?;
     out.checkpoint_age_us = age;
     field(checkpoint.is_some() | age.is_none())?;
+    let (refused, abandoned) = (f.count()?, f.count()?);
+    let side_list = flags & 0x40 != 0;
+    flag(!side_list | abandoned.is_some_and(|count| count > 0))?;
     out.captures = Captures {
-        refused: f.count()?,
-        abandoned: f.count()?,
+        refused,
+        abandoned,
+        side_list,
     };
     let status = f.label(EXITS)?;
     let operation: [u8; 16] = f.bytes();

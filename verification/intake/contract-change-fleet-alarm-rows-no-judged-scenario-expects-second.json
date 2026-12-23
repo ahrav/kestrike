@@ -1,11 +1,11 @@
 {
   "id": "contract-change-fleet-alarm-rows-no-judged-scenario-expects-second",
   "kind": "contract-change",
-  "changed": "The invariant of fleet-alarm-rows-no-judged-scenario-expects in verification/obligations.json counts forty-one of the catalog's seventy-two rows where it counted forty of seventy-one, and its written list gains shard-recovering behind stale-serving, in catalog order. The list is UNJUDGED of fleet/alarm_tests.rs, which holds the row since the catalog gained it; no fleet scenario and no stated set changes.",
+  "changed": "The invariant of fleet-alarm-rows-no-judged-scenario-expects in verification/obligations.json names forty-one of the catalog's seventy-two rows where it named forty of seventy-one: the catalog gains capture-side-list, which no stated expected set holds and fleet::alarms::IDLE does not hold, so the row enters the written list UNJUDGED of fleet/alarm_tests.rs behind publication-stuck, its place in catalog order.",
   "property_action": {
     "action": "added",
     "place": "obligation",
     "reference": "fleet-alarm-rows-no-judged-scenario-expects",
-    "reason": "The record's case compares the computed list with UNJUDGED name by name, so the invariant's count and list follow the catalog's new row. shard-recovering is on no stated expected set, and its positive control stands with the alarm catalog's own evaluator."
+    "reason": "Its invariant lists the row by name. The listed case the_catalog_rows_no_judged_scenario_expects_are_the_written_list computes the list from the shipped catalog and every scenario's stated set and compares it with the written one, so it fails on the catalog with the new row and the list of forty. No fleet scenario admits a capture policy below the snapshot, so no run sets the flag and the fleet's oracle judges the row by its absence alone, as it does each listed row."
   }
 }
