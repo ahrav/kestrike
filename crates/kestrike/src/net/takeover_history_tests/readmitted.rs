@@ -112,7 +112,7 @@ impl Row {
 }
 
 /// The label of a refill of object `n` at `version`: no label another publication of the history carries.
-fn relabelled(n: u8, version: u64) -> Label {
+pub(super) fn relabelled(n: u8, version: u64) -> Label {
     Label(100 + 10 * version + u64::from(n))
 }
 
@@ -285,7 +285,7 @@ fn flushed<'w>(world: &mut World, serving: &mut Serving<'w>, duties: &mut StageD
 
 /// A fill of object `n` at `version` under `label`, streamed through the owner and published. Returns whether it
 /// published. The history then knows `label` as the object's later label on the unit its entry names.
-fn fill_as(
+pub(super) fn fill_as(
     world: &mut World,
     serving: &mut Serving<'_>,
     n: u8,
@@ -509,7 +509,7 @@ struct Shown {
 
 /// Holds an INVALIDATE of object `n` over the cache versions 0 to `last` in the tenure's coverage, as [`hold`] holds
 /// one over version 0.
-fn hold_to(serving: &mut Serving<'_>, n: u8, last: u64) -> Result<bool, String> {
+pub(super) fn hold_to(serving: &mut Serving<'_>, n: u8, last: u64) -> Result<bool, String> {
     let interval = Interval::new(CacheVersion(0), CacheVersion(last)).expect("an ordered interval");
     let mut budget = WorkBudget::new(1 << 20);
     let held = (serving.owner).invalidate_interval(&object_key(n), interval, 4, &mut budget);
