@@ -51,6 +51,19 @@
     {
      "path": "crates/kestrike/src/failover/loss.rs",
      "symbol": "pub struct Receipt"
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-record.rs",
+     "symbol": "fn decoded"
+    }
+   ]
+  },
+  {
+   "anchor": "reading-the-clock-probe",
+   "sources": [
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run"
     }
    ]
   }
@@ -224,6 +237,16 @@
     {
      "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
      "symbol": "pub(crate) fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn begin",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/portable/expiry.rs",
+     "symbol": "pub fn portable",
      "sha256": null
     }
    ],

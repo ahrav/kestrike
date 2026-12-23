@@ -26,7 +26,7 @@
 //!   too; a delayed report of a boot the reader admits as new stamps once.
 //! - WAITS-SEEN: for each host the memory keeps, per shard and volume, the loop time of the last report it took
 //!   for the host that holds a wait entry of that shard and volume ([`ReportMemory::waited`]): an entry in phase
-//!   `Standby`, which a host agent seals for a waiting process alone (REPORT-PER-PERIOD in `host::agent`). The
+//!   `Standby`, which a host agent seals for a waiting process alone (`Agent::seal` in `host::agent`). The
 //!   memory reads presence only: a report with no such entry changes nothing, whatever left the entry out. It
 //!   stamps every report it records, of the current boot and of each other boot the reader keeps, and keeps the
 //!   loop time of the last one ([`ReportMemory::taken_us`]). [`ReportMemory::expire_waits`] drops a stamp once it

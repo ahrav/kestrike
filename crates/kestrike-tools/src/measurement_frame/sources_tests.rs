@@ -475,7 +475,7 @@ fn empty_content_with_a_path_that_does_not_resolve_starts_no_lister() {
     assert_eq!(
         held,
         Some(Text::from(
-            "src/lib.rs declares no 'pub fn real' outside docstrings and test items"
+            "src/lib.rs declares no 'pub fn real' outside test items"
         ))
     );
     assert_eq!(starts(&planted.stand_ins.rust_log).len(), 1);
@@ -673,7 +673,9 @@ fn a_given_target_that_encodes_to_no_path_is_a_problem_of_the_read() {
 /// The built tool makes its sources with `checkout_sources`. An anchor on a Python file is refused
 /// there with one fixed sentence, and the stand-in named `python3` that leads the given `PATH` is
 /// not started. A tool that looked `python3` up on that `PATH` would start the stand-in, take its
-/// reply and find the anchor valid.
+/// reply and find the anchor valid. The case then starts the stand-in's own file under the name
+/// `spy` and reads its line in the log: a stand-in that wrote its start to no file the case reads
+/// would leave the log empty there too.
 #[test]
 fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
     let scratch = Scratch::new("sources");
@@ -690,6 +692,8 @@ fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
             crate::measurement_frame::test_support::shell_word(&log)
         ),
     );
+    let spy = bin.join("spy");
+    fs::hard_link(bin.join("python3"), &spy).expect("the stand-in takes a second name");
     let mut given = environ();
     crate::environ::set(&mut given, "PATH", bin.into_os_string());
     let mut sources =
@@ -740,6 +744,12 @@ fn the_built_tool_s_sources_refuse_a_python_anchor_and_start_no_interpreter() {
         );
     }
     assert_eq!(starts(&log), Vec::<String>::new());
+    let ran = std::process::Command::new(&spy)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the stand-in starts under its second name");
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(starts(&log), ["python3"]);
 }
 
 /// A producer and a campaign anchor on a path that ends in `.py` each get the one sentence: for a
@@ -833,4 +843,51 @@ fn a_producer_s_python_path_is_refused_ahead_of_the_target_its_caller_gives() {
         Some(&target),
     );
     assert_eq!(found.expect("the Rust path resolves"), None);
+}
+
+/// A path that ends in `.rs` and resolves through a link to a file whose name ends in `.py` gets
+/// the Python file's sentence, which names the link as cited, for a target named `tool.py` and for
+/// one named `.py` alone, and no lister starts. Each target holds a Rust declaration of the symbol.
+/// The cited text ends in `.rs`, so the test of the cited path passes both links, and the test of
+/// the resolved path's last name alone can give that sentence. A check that asked for a resolved
+/// name longer than `.py` would call the target `.py` a source that is neither kind, a check with
+/// no test of the resolved name would say so of both targets, and one that took the kind from the
+/// cited path's ending would start the lister on the target's bytes and call the anchor valid.
+#[test]
+fn an_rs_link_to_a_file_named_for_python_is_refused_as_a_python_file() {
+    let (planted, mut sources) = given();
+    for (link, target, sentence) in [
+        (
+            "alias.rs",
+            "tool.py",
+            "source alias.rs is a Python file, and this check reads Rust sources alone",
+        ),
+        (
+            "dot.rs",
+            ".py",
+            "source dot.rs is a Python file, and this check reads Rust sources alone",
+        ),
+    ] {
+        fs::write(planted.root.join(target), "pub fn real() {}\n").expect("the target is written");
+        symlink(target, planted.root.join(link)).expect("the link is made");
+        for producer in [false, true] {
+            let found = resolve(
+                &mut sources,
+                &anchor(link, "pub fn real"),
+                producer,
+                None,
+                None,
+            );
+            assert_eq!(
+                found.expect("the refusal is no fault"),
+                Some(Text::from(sentence)),
+                "{link} producer {producer}"
+            );
+        }
+        assert_eq!(
+            starts(&planted.stand_ins.rust_log),
+            Vec::<String>::new(),
+            "{link}"
+        );
+    }
 }

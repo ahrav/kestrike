@@ -1,7 +1,7 @@
 //! The loop classifies a named standby as silent when its wait-entry deadline expires for the shard and active volume.
 //!
 //! - SILENT-STANDBY: a host agent seals the entry of a waiting standby process, in phase `Standby`, into each
-//!   report while that process's status is fresh (`standing` in `host::recover`, REPORT-PER-PERIOD in
+//!   report while that process's status is fresh (`standing` in `host::recover`, `Agent::seal` in
 //!   `host::agent`). The loop reads a named standby *silent* where no report of its host that the loop accepted
 //!   inside the bound holds that entry for the shard and the record's active volume (WAITS-SEEN in
 //!   `zone_loop::evidence`). The rule reads presence: a report with no such entry counts the same whatever left
