@@ -2074,7 +2074,7 @@ pub fn run(work: Work) -> Done {
 }
 
 impl ReplayJob {
-    fn replay(self: Box<Self>) -> Replayed {
+    fn replay(self) -> Replayed {
         #[cfg(test)]
         assert!(!REPLAY_PANIC.with(std::cell::Cell::get));
         #[cfg(test)]
