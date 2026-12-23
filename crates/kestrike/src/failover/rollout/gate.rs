@@ -3023,6 +3023,9 @@ impl Gate {
         if self.halt.is_some() {
             return Err(Reason::Halted);
         }
+        if self.changed {
+            return Err(Reason::Takeover);
+        }
         if let Some(reason) = self.hold(observation) {
             return Err(reason);
         }

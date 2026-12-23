@@ -2359,3 +2359,61 @@ fn an_owner_change_that_a_handoff_explains_is_not_noted_on_the_tick_that_abandon
         "the handoff explained the change on the tick that read it, so no takeover follows the resume"
     );
 }
+
+fn noted_under_caps_of_two() -> (Gate, World, Action) {
+    let mut world = solo();
+    let mut gate = gate_with(2, 2);
+    let canary = tick(&mut gate, &mut world, vec![first_rollback()]).admitted[0];
+    world.later(1);
+    world.inputs.store_alarm = true;
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.halt(), Some(Reason::StoreRegression));
+    world.inputs.store_alarm = false;
+    world.later(1);
+    take(&mut world, 2);
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.halt(), Some(Reason::StoreRegression));
+    world.later(1);
+    (gate, world, canary)
+}
+
+#[test]
+fn a_handoff_behind_the_resume_of_one_tick_is_refused_for_the_noted_takeover() {
+    for abandoned in [false, true] {
+        let (mut gate, mut world, canary) = noted_under_caps_of_two();
+        let mut commands = vec![Command::Resume, handoff(&world, 3, 7)];
+        if abandoned {
+            commands.insert(0, Command::Abandon { id: canary.id });
+        }
+        let decided = tick(&mut gate, &mut world, commands);
+        assert_eq!(
+            (
+                decided.decisions.last(),
+                read(&decided),
+                decided.admitted.len()
+            ),
+            (Some(&Decision::Refused(Reason::Takeover)), TAKEOVER, 0),
+            "abandoned {abandoned}: the handoff waits for the takeover that the resume's tick latches"
+        );
+    }
+}
+
+#[test]
+fn a_host_move_behind_the_resume_of_one_tick_is_refused_for_the_noted_takeover() {
+    let (mut gate, mut world, _) = noted_under_caps_of_two();
+    assert!(world.inputs.inventory);
+    let moving = Command::HostMove {
+        host: host(3),
+        id: MoveId::new([3; 16]),
+    };
+    let decided = tick(&mut gate, &mut world, vec![Command::Resume, moving]);
+    assert_eq!(
+        (read(&decided), decided.decisions, gate.host_moves().count()),
+        (
+            TAKEOVER,
+            vec![Decision::Accepted, Decision::Refused(Reason::Takeover)],
+            0
+        ),
+        "the gate takes no move ahead of the takeover that the resume's tick latches"
+    );
+}
