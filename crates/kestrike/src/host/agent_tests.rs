@@ -1266,6 +1266,53 @@ fn peers(out: &Outputs) -> Vec<(VolumeId, Inbound)> {
         .collect()
 }
 
+#[test]
+fn a_peer_read_time_that_advances_is_sent_again_to_each_serving_status() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let statuses = [status(1, Phase::Serving), status(2, Phase::Serving)];
+    let mut agent = synced(&records, &statuses);
+    let entry = beat::Entry {
+        shard: Shard::new(9).unwrap(),
+        generation: ShardGeneration::new(3).unwrap(),
+        epoch: ActivatedEpoch::new(2).unwrap(),
+        volume: VolumeState::Active,
+        report_age_us: 0,
+        read_age_us: Some(0),
+    };
+    let admitted = |agent: &mut Agent, now: u64, sequence: u64| {
+        let header = Header {
+            ack: sequence,
+            ack_boot: BOOT,
+            ..header(11, 1, sequence)
+        };
+        let acking = sealed(&header, &[entry], OWN);
+        let out = agent.turn(
+            now,
+            Inputs {
+                heartbeats: &[&acking],
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        assert!(out.refused.is_empty(), "{:?}", out.refused);
+        (agent.watch().peer_read_at(), peers(&out))
+    };
+    let sent = |read_at: u64| {
+        let read = Inbound::Peer {
+            read_at: Some(read_at),
+        };
+        vec![(statuses[0].volume, read), (statuses[1].volume, read)]
+    };
+    assert_eq!(admitted(&mut agent, 5, 1), (Some(0), sent(0)));
+    let second = at(&mut agent, H, &[]);
+    assert_eq!(peers(&second), [], "an unchanged read time sends nothing");
+    assert_eq!(
+        admitted(&mut agent, H + 5, 2),
+        (Some(H), sent(H)),
+        "the observer's second heartbeat, sent at H, dates the read"
+    );
+}
+
 /// A process that restarts on the same volume, and a process that opens another tenure, are sent the unchanged peer
 /// read time again on the turn their serving status arrives; an unchanged status is sent nothing. The restarted
 /// process has its predecessor's process id and tenure, so its incarnation alone names it another process.
