@@ -147,9 +147,9 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_DATAPLANE_RESERVE 113
 /* a client's `slots` and `window` */
 #define KESTRIKE_START_CONFIG_CLIENTS_CAPS 114
-/* a client's `fetch_retry_us` */
+/* a client's `fetch_retry_us`: at least 1,000 */
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_RETRY_US 115
-/* a client's `fetch_attempts` */
+/* a client's `fetch_attempts`: at least 3 */
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_ATTEMPTS 116
 /* a client's `bootstrap_attempts` */
 #define KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_ATTEMPTS 117
@@ -304,7 +304,10 @@ typedef struct kestrike_peer {
 
 /*
  * The engine's client configuration for one peer. `batch` is 1 through 64
- * and at most the configuration's `reserve`.
+ * and at most the configuration's `reserve`. `fetch_retry_us` and
+ * `fetch_attempts` are a get's retry ladder: at least 1,000 microseconds
+ * and at least 3 resends, and the engine states 3,000 and 30 as the values
+ * a product ships.
  */
 typedef struct kestrike_client {
 	uint64_t fetch_retry_us;
