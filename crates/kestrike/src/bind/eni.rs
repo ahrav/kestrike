@@ -492,8 +492,9 @@ fn in_subnet(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
 
 /// Whether `ip` is an address the dedicated ENI can hold in subnet `cidr`: one inside the subnet that is
 /// neither the unspecified address, which names no host, nor a multicast one, which names a group of them.
-/// The ENI resolver and the mappings reader both hold the ENI's address to this function. It admits the
-/// subnet's network and broadcast addresses, and it compares `ip` with no address the ENI's device carries.
+/// The ENI resolver and the mappings reader both hold the ENI's address to this function. It does not refuse
+/// an address for being its subnet's network or broadcast address, and it compares `ip` with no address the
+/// ENI's device carries.
 pub(super) fn valid_eni_ipv4(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
     in_subnet(cidr, ip) && !ip.is_unspecified() && !ip.is_multicast()
 }
