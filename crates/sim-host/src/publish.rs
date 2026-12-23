@@ -3,18 +3,11 @@
 //! order archive, binary, commit record, and `current.json` is replaced
 //! last, so every commit record names objects already stored. A head that
 //! is refused for its content is skipped while `origin/main` names it.
-//!
-//! The loop keeps the publisher's record at [`RECORD`]. While a pass
-//! runs, a helper thread stores a record with outcome `running` and the
-//! pass's step: once at the pass's start, and again `--interval` seconds
-//! after each of its puts returns. The pass joins the helper before it
-//! stores the record of its own outcome, so that record is the last one
-//! of its pass.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -76,6 +69,13 @@ impl Outcome {
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|outcome| outcome.name() == name)
     }
+
+    pub fn failing(self) -> bool {
+        match self {
+            Self::Refused | Self::Skipped | Self::Failed => true,
+            Self::Running | Self::Published | Self::Current => false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -113,14 +113,39 @@ impl Progress {
     }
 }
 
-/// `Ended` signals pass completion to the helper when `once` returns or
-/// unwinds.
-struct Ended<'a>(&'a Progress);
+struct Joined<'scope, 'pass> {
+    progress: &'pass Progress,
+    helper: Option<std::thread::ScopedJoinHandle<'scope, ()>>,
+}
 
-impl Drop for Ended<'_> {
+impl Drop for Joined<'_, '_> {
     fn drop(&mut self) {
-        self.0.update(|pass| pass.ended = true);
+        self.progress.update(|pass| pass.ended = true);
+        if let Some(helper) = self.helper.take()
+            && helper.join().is_err()
+            && !std::thread::panicking()
+        {
+            eprintln!("sim-host publish: the record's helper thread panicked");
+        }
     }
+}
+
+fn accompanied<T>(
+    progress: &Progress,
+    helper: impl FnOnce() + Send,
+    pass: impl FnOnce() -> T,
+) -> T {
+    std::thread::scope(|scope| {
+        let helper = match std::thread::Builder::new().spawn_scoped(scope, helper) {
+            Ok(helper) => Some(helper),
+            Err(error) => {
+                eprintln!("sim-host publish: the record's helper thread: {error}");
+                None
+            }
+        };
+        let _joined = Joined { progress, helper };
+        pass()
+    })
 }
 
 struct Paths {
@@ -148,32 +173,28 @@ fn put_record(
         .map_err(|error| format!("{RECORD}: {error}"))
 }
 
-fn beat(bucket: &Bucket, state: &Path, interval: u64, progress: &Progress) {
-    let mut pass = progress.pass.lock().unwrap_or_else(PoisonError::into_inner);
-    while !pass.ended && !signal::stopping() {
-        let (step, head) = (pass.step, pass.head.clone());
-        drop(pass);
-        let stored = put_record(
-            bucket,
-            state,
-            interval,
-            head.as_deref(),
-            Outcome::Running,
-            Some(step),
-        );
-        if let Err(error) = stored {
-            eprintln!("sim-host publish: {error}");
-        }
-        let until = Instant::now().checked_add(Duration::from_secs(interval));
-        pass = progress.pass.lock().unwrap_or_else(PoisonError::into_inner);
-        while !pass.ended && !signal::stopping() && until.is_none_or(|until| Instant::now() < until)
-        {
-            let poll = Duration::from_millis(100);
-            pass = progress
-                .changed
-                .wait_timeout(pass, poll)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+fn beat(interval: u64, progress: &Progress, put: impl Fn(&'static str, Option<&str>)) {
+    let mut first = Some(("fetch", None));
+    while !signal::stopping() {
+        let (step, head) = match first.take() {
+            Some(start) => start,
+            None => {
+                let pass = progress.pass.lock().unwrap_or_else(PoisonError::into_inner);
+                if pass.ended {
+                    return;
+                }
+                (pass.step, pass.head.clone())
+            }
+        };
+        put(step, head.as_deref());
+        let pass = progress.pass.lock().unwrap_or_else(PoisonError::into_inner);
+        let wait = Duration::from_secs(interval);
+        let (pass, _) = progress
+            .changed
+            .wait_timeout_while(pass, wait, |pass| !pass.ended)
+            .unwrap_or_else(PoisonError::into_inner);
+        if pass.ended {
+            return;
         }
     }
 }
@@ -215,16 +236,19 @@ pub fn publish(options: &Publish) -> u8 {
     let mut skipped = None;
     while !signal::stopping() {
         let progress = Progress::new();
-        let ended = std::thread::scope(|scope| {
-            let helper = std::thread::Builder::new().spawn_scoped(scope, || {
-                beat(&bucket, &paths.state, options.interval, &progress);
-            });
-            if let Err(error) = helper {
-                eprintln!("sim-host publish: the record's helper thread: {error}");
+        let running = |step: &'static str, head: Option<&str>| {
+            let outcome = Outcome::Running;
+            let interval = options.interval;
+            let stored = put_record(&bucket, &paths.state, interval, head, outcome, Some(step));
+            if let Err(error) = stored {
+                eprintln!("sim-host publish: {error}");
             }
-            let _ended = Ended(&progress);
-            once(&paths, &bucket, &mut skipped, &progress)
-        });
+        };
+        let ended = accompanied(
+            &progress,
+            || beat(options.interval, &progress, running),
+            || once(&paths, &bucket, &mut skipped, &progress),
+        );
         let head = progress.head();
         let kept = || skipped.as_ref().map(|(_, reason)| reason.clone());
         let (outcome, reason) = match ended {
@@ -537,7 +561,112 @@ fn once(
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_record, within};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::{Progress, accompanied, beat, clean_record, within};
+
+    fn waits_for_the_end<'a>(
+        progress: &'a Progress,
+        seen: &'a AtomicBool,
+    ) -> impl FnOnce() + Send + 'a {
+        move || {
+            let pass = progress.pass.lock().expect("the pass");
+            let (pass, _) = progress
+                .changed
+                .wait_timeout_while(pass, Duration::from_secs(10), |pass| !pass.ended)
+                .expect("the pass");
+            seen.store(pass.ended, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_pass_ends_and_joins_its_helper_where_it_returns_and_where_it_panics() {
+        let before = kept_threads::detaches::detaches();
+        let (progress, seen) = (Progress::new(), AtomicBool::new(false));
+        let returned = accompanied(&progress, waits_for_the_end(&progress, &seen), || 7);
+        assert_eq!(returned, 7);
+        assert!(
+            seen.load(Ordering::SeqCst),
+            "the helper saw the end of a pass that returned"
+        );
+        let (progress, seen) = (Progress::new(), AtomicBool::new(false));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            accompanied(&progress, waits_for_the_end(&progress, &seen), || {
+                panic!("a pass that panics")
+            })
+        }));
+        let payload = unwound.expect_err("the pass's panic leaves the scope");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"a pass that panics"),
+            "the pass's own panic"
+        );
+        assert!(
+            seen.load(Ordering::SeqCst),
+            "the helper saw the end of a pass that panicked"
+        );
+        assert_eq!(
+            kept_threads::detaches::detaches() - before,
+            0,
+            "each helper is joined, so this thread detaches none"
+        );
+    }
+
+    #[test]
+    fn the_helpers_first_record_is_the_pass_start_and_the_next_follows_one_interval_later() {
+        type Put = (&'static str, Option<String>, Instant);
+        let record = |puts: &Mutex<Vec<Put>>, step, head: Option<&str>| {
+            let put = (step, head.map(str::to_owned), Instant::now());
+            puts.lock().expect("the puts").push(put);
+        };
+        let advanced = || {
+            let progress = Progress::new();
+            progress.update(|pass| {
+                pass.step = "build";
+                pass.head = Some("head".into());
+            });
+            progress
+        };
+        let progress = advanced();
+        progress.update(|pass| pass.ended = true);
+        let puts = Mutex::new(Vec::new());
+        beat(3600, &progress, |step, head| record(&puts, step, head));
+        let puts = puts.into_inner().expect("the puts");
+        let shown: Vec<_> = puts.iter().map(|(step, head, _)| (*step, head)).collect();
+        assert_eq!(
+            shown,
+            [("fetch", &None)],
+            "a pass that ended before its helper ran still gets its start record, and no other"
+        );
+        let progress = advanced();
+        let puts = Mutex::new(Vec::new());
+        accompanied(
+            &progress,
+            || beat(1, &progress, |step, head| record(&puts, step, head)),
+            || {
+                let until = Instant::now() + Duration::from_secs(10);
+                while puts.lock().expect("the puts").len() < 2 && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            },
+        );
+        let puts = puts.into_inner().expect("the puts");
+        let shown: Vec<_> = puts
+            .iter()
+            .map(|(step, head, _)| (*step, head.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [("fetch", None), ("build", Some("head"))],
+            "the first record is the pass's start, the second the pass as it stands"
+        );
+        assert!(
+            puts[1].2 - puts[0].2 >= Duration::from_secs(1),
+            "the second record waits one interval behind the first"
+        );
+    }
 
     #[test]
     fn an_artifact_past_its_bound_is_refused_and_one_at_it_is_kept() {
