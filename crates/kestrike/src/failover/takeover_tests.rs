@@ -837,14 +837,24 @@ fn a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair() {
 
 #[test]
 fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own_tenure() {
-    for second in [false, true] {
+    for (second, rebound) in [(false, false), (true, false), (false, true), (true, true)] {
+        let at = format!("second: {second}, rebound: {rebound}");
         let store = restart_tests::store(shard_record(), with_c());
         fence_owner(&store);
+        let (seq, read) = volume_now(&store).deposed(owner_host()).unwrap();
+        let other = instance_of(b_host());
+        assert_ne!(read, other, "{at}");
         let reservation = a_holds_c_registered();
         let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
         let st = store.clone();
         let hook: Box<dyn FnOnce()> = Box::new(move || {
             rewrite_volume(&st, |volume| {
+                if rebound {
+                    let mut entries = volume.events.iter_mut();
+                    let ended = entries.find(|event| event.seq == seq).unwrap();
+                    ended.instance = Some(other);
+                    return;
+                }
                 let unmarked = |event: &crate::failover::records::AttachmentEvent| {
                     !(event.host == owner_host() && event.kind == EventKind::Detach)
                 };
@@ -863,19 +873,24 @@ fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own
         assert_eq!(
             (refused.check.clone(), refused.recovery),
             (Check::Unfenced, Some(own_target())),
-            "second: {second}"
+            "{at}"
         );
         let log = if second {
             FULL.to_vec()
         } else {
             TO_REPORT.to_vec()
         };
-        assert_eq!(card.log, log, "second: {second}");
+        assert_eq!(card.log, log, "{at}");
         assert!(matches!(path.next(&refused), Next::Restart(_)));
-        let unmarked = volume_now(&store);
-        assert_eq!(unmarked.deposed(owner_host()), None, "second: {second}");
-        let (_, ended) = unmarked.latest(owner_host()).unwrap();
-        assert_eq!(ended.kind, EventKind::Ended, "second: {second}");
+        let moved = volume_now(&store);
+        let (_, latest) = moved.latest(owner_host()).unwrap();
+        if rebound {
+            assert_eq!(moved.deposed(owner_host()), Some((seq, other)), "{at}");
+            assert_eq!(latest.kind, EventKind::Detach, "{at}");
+        } else {
+            assert_eq!(moved.deposed(owner_host()), None, "{at}");
+            assert_eq!(latest.kind, EventKind::Ended, "{at}");
+        }
     }
 }
 
