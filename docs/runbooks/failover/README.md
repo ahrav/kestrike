@@ -201,7 +201,11 @@ commit. The recorder stages the whole change and runs
 `git diff --cached <verified_revision>` over those files, or commits it and
 runs `git diff <verified_revision> <commit>` over them.
 `git diff <verified_revision>` with neither reads the worktree, and misses
-content that is staged and stands in no file of the worktree. The recorder's
+content that is staged and stands in no file of the worktree. `git diff`
+reads no file that stands in no tree: a deployed file that a rehearsed step
+loads, such as the reconciler's `config.json`, is compared by a version or a
+digest that the rehearsal's evidence holds, or the entry records it as a
+limitation. The recorder's
 own edit of the runbook's `Status` and `Revision` rows is the one difference
 that stands outside the comparison, and a `Revision` raised since the
 rehearsed commit is a change like any other. Every other difference has one
@@ -238,6 +242,12 @@ takes these members:
   names. A run by the runbook's author is no rehearsal and enters no entry:
   `check` refuses an entry whose executor is its author.
 - The `sha256` of each action is the SHA-256 of the file its `path` names.
+
+A page can be the file of more than one entry: `RB-blocker.md` is the file of
+six. The page states one `Status` and has one digest, so one change sets
+`status` and `verified_sha256` on every entry of that file and gives each of
+them the other members its status needs: `check` refuses an entry whose page
+states another status than the entry stores.
 
 A `MET` rehearsal that leaves a step, a branch of a step or the rollback of a
 mutating step unexercised records `VERIFIED WITH LIMITATIONS` and names each
