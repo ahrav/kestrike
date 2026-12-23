@@ -8,7 +8,8 @@
 //! `chaos/receipts/fences/<fence-id>.json` under the checkout's top. Ahead of the removal, and
 //! again ahead of the write, it holds the receipt's directory to its place: under
 //! `chaos/receipts/` of the top, with no link on the way down to it. The removal and the write
-//! take the receipt by its name.
+//! take the receipt by its name, and the removal is synced through the directory that judgment
+//! opened, so that a crash of the host does not bring the earlier receipt back.
 //!
 //! Behind the removal the tool starts the row's `probe.identity` and its `probe.command`, in
 //! that order. Each string is split into words by `split` of the crate's module `shell`, whose
@@ -26,9 +27,10 @@
 //! the fence with no receipt, a failed write apart, so a receipt the tool wrote records its row's
 //! two strings as the tool started them and a refusal. An ending ahead of the removal starts no
 //! command and leaves an earlier receipt as it stands: words, an id, a ledger or a row the tool
-//! cannot read, a fence the ledger does not hold, a receipts' directory that is absent or that
-//! stands outside its place or behind a link, and a receipt the tool cannot remove. The tool
-//! compares no receipt with a row: whether a stored receipt is stale is the validator's judgment.
+//! cannot read, a fence the ledger does not hold, a start with SIGCHLD ignored, a receipts'
+//! directory that is absent or that stands outside its place or behind a link, and a receipt the
+//! tool cannot remove. The tool compares no receipt with a row: whether a stored receipt is stale
+//! is the validator's judgment.
 //!
 //! A receipt holds the fence's id, the two strings, the identity's output with the white space at
 //! its ends stripped, the probe's output and exit status, the time of the write and `refused`,
@@ -38,7 +40,7 @@
 //! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1 for a
 //! probe that was not refused, and 2 for words it cannot read, an id of another form than the
 //! ledger's ids, a ledger or a row it cannot read, a receipts' directory out of its place, a
-//! receipt it cannot remove or write, a command that does not start or
+//! receipt it cannot remove or write, a removal it cannot sync, a command that does not start or
 //! that it does not see end within 120 seconds, and an identity command that fails or prints
 //! nothing, which ends the tool ahead of the probe. Each of those exits writes one line on
 //! standard error. A write that fails can leave its new file, `.<fence-id>.json.new`, in the
@@ -162,28 +164,30 @@ mod recorder {
         let receipt = top
             .join("chaos/receipts/fences")
             .join(format!("{fence}.json"));
+        // The capture's stop of a command past its limit needs this process as the command's
+        // one waiter, which an ignored SIGCHLD takes from it.
+        refuse_ignored_sigchld().map_err(unrecorded)?;
+        let shown = receipt.display();
         // The removal and the write take the receipt by its name, so each stands behind this
         // judgment of the way to it: the receipt's directory lies under `chaos/receipts/` of the
         // top, and no name from there down to it is a link.
-        let placed = || match receipt_directory(top, &Text::from_os(receipt.as_os_str())) {
-            Ok(_) => Ok(()),
-            Err(refused) => {
-                let shown = receipt.display();
-                let words = refused.words;
-                Err(unrecorded(format!("cannot place {shown}: {words}")))
-            }
+        let placed = || {
+            receipt_directory(top, &Text::from_os(receipt.as_os_str()))
+                .map(|(folder, _)| folder)
+                .map_err(|refused| unrecorded(format!("cannot place {shown}: {}", refused.words)))
         };
-        placed()?;
+        let folder = placed()?;
         match fs::remove_file(&receipt) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
-                let shown = receipt.display();
                 return Err(unrecorded(format!("cannot remove {shown}: {error}")));
             }
             _ => {}
         }
-        // The capture's stop of a command past its limit needs this process as the command's
-        // one waiter, which an ignored SIGCHLD takes from it.
-        refuse_ignored_sigchld().map_err(unrecorded)?;
+        // A crash of the host can undo a removal that no sync of its directory followed, and
+        // so bring the earlier receipt back behind an ending that wrote none.
+        folder
+            .sync_all()
+            .map_err(|error| unrecorded(format!("cannot sync the removal of {shown}: {error}")))?;
         let (known, who) = ran(identity, top)?;
         let who = who.strip();
         if known != 0 || who.is_empty() {
