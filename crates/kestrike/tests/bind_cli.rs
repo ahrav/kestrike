@@ -151,6 +151,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
             stderr.starts_with("kestrike-bind: unknown argument --bogus; give --wc-manifest"),
             "{help}: {stderr}"
         );
+        assert_usage_lines(&stderr);
         assert!(!state.exists(), "{help} created the state directory");
     }
     let version = run(&[state_dir[0], state_dir[1], "--version".as_ref()]);
@@ -160,6 +161,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         stderr.contains("unknown argument --version; give --wc-manifest"),
         "{stderr}"
     );
+    assert_usage_lines(&stderr);
     assert!(version.stdout.is_empty());
     let serial = run(&[
         state_dir[0],
@@ -175,6 +177,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         stderr.starts_with("kestrike-bind: choose one action; give --wc-manifest"),
         "{stderr}"
     );
+    assert_usage_lines(&stderr);
     let valued = run(&[
         state_dir[0],
         state_dir[1],
@@ -197,6 +200,10 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
 #[track_caller]
 fn assert_usage_lines(stderr: &str) {
     let lines: Vec<&str> = stderr.lines().collect();
+    assert!(
+        lines[0].ends_with("; --help prints the usage and requirements"),
+        "the usage line names --help: {stderr}"
+    );
     match lines[0].starts_with("kestrike-bind: choose one action; give --wc-manifest") {
         true => {
             assert_eq!(lines.len(), 3, "{stderr}");
@@ -440,11 +447,7 @@ fn a_refused_cause_or_remedy_line_keeps_the_exit_status() {
     let stderr = String::from_utf8_lossy(&taken.stderr);
     assert_eq!(taken.status.code(), Some(2), "{stderr}");
     let lines: Vec<&str> = stderr.lines().collect();
-    assert_eq!(
-        lines.len(),
-        3,
-        "premise: a first line, a cause and a remedy: {stderr}"
-    );
+    assert_usage_lines(&stderr);
     assert!(lines[1].starts_with("kestrike-bind: cause: "), "{stderr}");
     let first = format!("{}\n", lines[0]);
     let bound = u64::try_from(first.len()).unwrap();
@@ -587,6 +590,7 @@ fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
                         ),
                         "{what}: standard error takes the usage line: {stderr}"
                     );
+                    assert_usage_lines(&stderr);
                 }
                 Refused::Errors => assert!(run.stdout.is_empty(), "{what}"),
             }
@@ -767,11 +771,6 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
             "{case:?}: {stderr}"
         );
         assert_usage_lines(&stderr);
-        let usage = stderr.lines().next().unwrap_or_default();
-        assert!(
-            usage.ends_with("; --help prints the usage and requirements"),
-            "{case:?}: the usage line names --help: {usage}"
-        );
         assert!(!state.exists(), "{case:?} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);

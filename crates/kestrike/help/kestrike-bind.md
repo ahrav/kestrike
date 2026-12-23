@@ -605,7 +605,8 @@ as it stands, so a text that holds a line feed runs onto a further line
 with no such start. Ahead of a bind or a release the tool prints these
 lines:
 
-- `<slip>; give --wc-manifest <file> ...`, the usage line, with exit 2.
+- `<slip>; give --wc-manifest <file> ...`, the usage line, with exit 2,
+  which ends `; --help prints the usage and requirements`.
   `<slip>` is `unknown argument <text>`, `<option> needs a value`,
   `<option> needs UTF-8`, `<option> needs` with the grammar of its value,
   `<option> given twice`, `choose one action`,

@@ -3042,10 +3042,14 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 23] = [
+    const OWN: [(&str, &str); 24] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
+        ),
+        (
+            "`; --help prints the usage and requirements`",
+            "and --other-state-dir <dir>...; --help prints the usage and requirements\"",
         ),
         (
             "`unknown argument <text>`",
