@@ -26,7 +26,8 @@ use crate::guest_binder::{
 use crate::json::{Integer, Object, Text, Value};
 use crate::measure::sha256::is_hex;
 use crate::qualified_envelope::{
-    self, Basis, Domain, UNPROTECTED_REFERENCE, deadline_gaps, guest_resource_gaps, host_gaps,
+    self, Basis, Domain, REFERENCE_LINE, UNPROTECTED_REFERENCE, deadline_gaps, guest_resource_gaps,
+    host_gaps, protected_reference,
 };
 use crate::text::{newlines, text};
 use crate::{paths, python};
@@ -142,12 +143,6 @@ const UNPROTECTED: &str = "the envelope holds no native.archives_sha256: unprote
 
 pub(super) fn get<'a>(members: &'a Object, name: &str) -> &'a Value {
     members.get(name).unwrap_or(&Value::Null)
-}
-
-pub(super) fn names_rows(receipt: &Object) -> bool {
-    let envelope = dict_of(get(receipt, "qualified"));
-    let native = dict_of(get(&envelope, "native"));
-    native.get("archives_sha256").is_some()
 }
 
 pub(super) fn filled(members: &Object, name: &str) -> bool {
@@ -549,55 +544,90 @@ pub(super) fn lineage_gaps_with(
     )])
 }
 
-/// `rows_gaps` compares the envelope's `native.archives_sha256` with the SHA-256 that `receipt`
-/// binds for [`ARCHIVE_ROWS`] in its `inputs`. It returns a gap when `archives_sha256` fails the
-/// 64-digit lowercase hexadecimal check, when the receipt binds no digest of the file, and when
-/// the two digests differ. When the envelope omits the member and the receipt binds the rows
-/// file, `rows_gaps` returns a gap, except for a QEMU receipt whose `tool.provenance` holds
-/// [`UNPROTECTED_REFERENCE`].
+fn reference_lines(receipt: &Object) -> Vec<&Text> {
+    let Some(Value::Object(tool)) = receipt.get("tool") else {
+        return Vec::new();
+    };
+    let Some(Value::Array(pins)) = tool.get("provenance") else {
+        return Vec::new();
+    };
+    let prefix = Text::from(REFERENCE_LINE);
+    pins.iter()
+        .filter_map(|pin| match pin {
+            Value::String(pin) if pin.starts_with(&prefix) => Some(pin),
+            _ => None,
+        })
+        .collect()
+}
+
 fn rows_gaps(domain: Domain, receipt: &Object, envelope: &Object) -> Vec<Text> {
     let native = dict_of(get(envelope, "native"));
     let inputs = dict_of(get(receipt, "inputs"));
-    let Some(named) = native.get("archives_sha256") else {
-        let tool = dict_of(get(receipt, "tool"));
-        let pins = get(&tool, "provenance");
-        let unprotected = domain == Domain::Qemu
-            && matches!(pins, Value::Array(pins) if pins.iter().any(
-                |pin| matches!(pin, Value::String(pin) if *pin == UNPROTECTED_REFERENCE)));
-        if inputs.get(ARCHIVE_ROWS).is_none() || unprotected {
-            return Vec::new();
-        }
-        return vec![text!(
-            "the receipt binds ",
-            *ARCHIVE_ROWS,
-            " and the envelope holds no native.archives_sha256"
-        )];
+    let bound = inputs.get(ARCHIVE_ROWS);
+    let lines = match domain {
+        Domain::Qemu => reference_lines(receipt),
+        Domain::Asan => Vec::new(),
     };
-    if !matches!(named, Value::String(named) if named.to_str().is_some_and(is_hex)) {
+    if lines.len() > 1 {
         return vec![text!(
-            "the envelope's archives_sha256 ",
-            shown(named),
-            " is no SHA-256 digest"
+            "the receipt's tool.provenance holds ",
+            lines.len(),
+            " lines for the artifact reference's archives_sha256"
         )];
     }
-    match inputs.get(ARCHIVE_ROWS) {
+    let stated = lines.first().copied();
+    let Some(named) = native.get("archives_sha256") else {
+        return match (stated, bound) {
+            (None, None) => Vec::new(),
+            (Some(line), Some(_)) if *line == UNPROTECTED_REFERENCE => Vec::new(),
+            (_, Some(_)) => vec![text!(
+                "the receipt binds ",
+                *ARCHIVE_ROWS,
+                " and the envelope holds no native.archives_sha256"
+            )],
+            (Some(_), None) => vec![text!(
+                "the receipt's tool.provenance holds a line for the artifact reference's \
+                 archives_sha256, and the receipt binds no digest of ",
+                *ARCHIVE_ROWS
+            )],
+        };
+    };
+    let digest = match named {
+        Value::String(digest) if digest.to_str().is_some_and(is_hex) => digest,
+        _ => {
+            return vec![text!(
+                "the envelope's archives_sha256 ",
+                shown(named),
+                " is no SHA-256 digest"
+            )];
+        }
+    };
+    let mut gaps = match bound {
         None => vec![text!(
             "the envelope names archives_sha256 ",
-            said(named),
+            digest,
             ", and the receipt binds no digest of ",
             *ARCHIVE_ROWS
         )],
         Some(bound) if python::equal(named, bound) => Vec::new(),
         Some(bound) => vec![text!(
             "the envelope's archives_sha256 ",
-            said(named),
+            digest,
             " is not ",
             said(bound),
             ", the SHA-256 of the ",
             *ARCHIVE_ROWS,
             " the receipt binds"
         )],
+    };
+    if domain == Domain::Qemu && stated != Some(&protected_reference(digest)) {
+        gaps.push(text!(
+            "the envelope names archives_sha256 ",
+            digest,
+            ", and no line of the receipt's tool.provenance states it as the artifact reference's"
+        ));
     }
+    gaps
 }
 
 /// `unprotected` returns [`UNPROTECTED`] for a receipt whose `qualified` envelope is an object

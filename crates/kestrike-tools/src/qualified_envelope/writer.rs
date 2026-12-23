@@ -19,7 +19,20 @@ use super::refusal::Refusal;
 
 const INVENTORY: &str = "scripts/test-inventory.json";
 
+/// The return value of [`protected_reference`] and [`UNPROTECTED_REFERENCE`] both start with
+/// `REFERENCE_LINE`.
+pub const REFERENCE_LINE: &str = "- artifact reference ";
+
 pub const UNPROTECTED_REFERENCE: &str = "- artifact reference holds no archives_sha256: unprotected, an archive of its install outside native-archives.txt can change under it";
+
+pub fn protected_reference(digest: &Text) -> Text {
+    text!(
+        REFERENCE_LINE,
+        "archives_sha256 ",
+        digest,
+        ": the SHA-256 of its install's archive rows"
+    )
+}
 
 /// `measured` is the expected SHA-256 of the archive-rows file at `path`.
 #[derive(Clone, Debug)]

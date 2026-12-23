@@ -1456,16 +1456,23 @@ when the step's test selection or the nightly pin changes.
   member once it equals the file's SHA-256. For a reference without the
   member it writes no `native.archives_sha256`. A receipt binds the
   SHA-256 of `native-archive-rows.txt` in its `inputs`, and the receipt
-  verifier refuses, as `unqualified`, an envelope whose
-  `native.archives_sha256` is another value, bound rows that are off the
-  form of an archive-rows file, and an envelope without the member in a
-  receipt that binds the file, unless the receipt is the QEMU lane's and its
-  `tool.provenance` holds the lane's line for a reference without
-  `archives_sha256`. An envelope without the member in a receipt that
-  binds no rows file, an older one, and the QEMU lane's envelope over a
-  reference without `archives_sha256` are read
-  and named unprotected: the credit's report carries the member
-  `unprotected` and its summary a line of the same words. The provisioned initrd holds the guest's init as
+  verifier refuses, as `unqualified`, bound rows that are off the
+  form of an archive-rows file, whatever the envelope holds. It reads an
+  envelope's `native.archives_sha256` together with the bound rows and, for
+  the QEMU lane, with the lines of the receipt's `tool.provenance` that
+  start with `- artifact reference `, which the word `artifact-rows` printed
+  into `pins.txt` ahead of the build. It credits three states. In the
+  first the envelope holds the member, the member is the SHA-256 the receipt
+  binds for the rows, and a QEMU receipt's one such line is the comparison
+  line of that digest. In the second, of the QEMU lane alone, the envelope
+  holds no member, the receipt binds the rows, and the one such line is the
+  line for a reference without `archives_sha256`. In the third the envelope
+  holds no member, the receipt binds no rows file and a QEMU receipt holds
+  no such line: evidence written before the member. Every other state is
+  refused as `unqualified`, a QEMU receipt with two such lines among them.
+  An envelope without the member is named unprotected in the second and
+  third states: the credit's report carries the member `unprotected` and
+  its summary a line of the same words. The provisioned initrd holds the guest's init as
   `/init`, and the lane appends the library test executable at
   `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
   `KESTRIKE_GUEST_*` inputs and the case's exact ID

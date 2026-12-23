@@ -4,7 +4,9 @@
 
 use std::ffi::OsStr;
 
-use crate::qualified_envelope::{ArchiveRows, Refusal, UNPROTECTED_REFERENCE, reference_rows};
+use crate::qualified_envelope::{
+    ArchiveRows, Refusal, UNPROTECTED_REFERENCE, protected_reference, reference_rows,
+};
 use crate::text::{Text, escaped};
 use crate::tools::json_field::document::Stop;
 
@@ -18,9 +20,7 @@ pub fn artifact_rows(artifact: &OsStr, rows: &OsStr, measured: &OsStr) -> Result
         measured: Text::from_os(measured),
     };
     match reference_rows(&Text::from_os(artifact), &rows) {
-        Ok(Some(digest)) => Ok(format!(
-            "- artifact reference archives_sha256 {digest}: the SHA-256 of its install's archive rows\n"
-        )),
+        Ok(Some(digest)) => Ok(format!("{}\n", protected_reference(&digest))),
         Ok(None) => Ok(format!("{UNPROTECTED_REFERENCE}\n")),
         Err(Refusal::Sentence(sentence)) => Err(Stop::exit(1, "").after(format!("{sentence}\n"))),
         Err(Refusal::Fault(fault)) => {

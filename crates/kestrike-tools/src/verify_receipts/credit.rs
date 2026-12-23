@@ -14,8 +14,8 @@ use super::checker::PROFILED;
 use super::completion::Completion;
 use super::controls::control_gaps;
 use super::envelope::{
-    ARCHIVE_ROWS, Executed, console_gaps, evidence_text, filled, get, iterated, names_rows,
-    namespace_ids, qualification_gaps, shown,
+    ARCHIVE_ROWS, Executed, console_gaps, evidence_text, filled, get, iterated, namespace_ids,
+    qualification_gaps, shown,
 };
 use super::evidence::{opened, read_once};
 use super::fault::Fault;
@@ -734,7 +734,6 @@ pub fn credit<'a>(
     }
     if let Some(domain) = enveloped {
         if let Read::Bound(rows) = &judged.rows
-            && names_rows(held)
             && let Some(gap) = archive_rows_gap(rows)
         {
             refusals.refuse("unqualified", gap.sentence(&Text::from(ARCHIVE_ROWS)));

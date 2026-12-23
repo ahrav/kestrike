@@ -510,6 +510,13 @@ fn seconds(minutes: u64) -> u64 {
 const FOREIGN_ROWS: &str = "the artifact reference's archives_sha256 was refused: ";
 const UNPROTECTED: &str = "the envelope holds no native.archives_sha256: unprotected, an archive of its install outside native-archives.txt can change under it";
 
+fn reasons(credit: &Value) -> Vec<String> {
+    array(member(credit, "refusals"))
+        .iter()
+        .map(|row| string(row, "reason").to_owned())
+        .collect()
+}
+
 /// A reference that holds `archives_sha256` binds the row of each archive of its install. A
 /// `libisal.a` rebuilt behind such a reference ends the lane before any build, while the
 /// reference's `archives` still equals the digest of the SPDK and DPDK rows.
@@ -567,6 +574,15 @@ fn the_qemu_lane_names_a_reference_that_omits_archives_sha256_unprotected_and_go
         &fx.lane.read("summary.md"),
         &format!("- qemu: {UNPROTECTED}\n"),
     );
+    replaced(
+        &fx.lane.path("evidence/native-archive-rows.txt"),
+        b"no row\n",
+    );
+    let credit = fx.credit("qemu", 1, &env);
+    assert_eq!(
+        reasons(&credit),
+        ["line 1 of native-archive-rows.txt is no Archive row"]
+    );
 }
 
 #[test]
@@ -592,36 +608,37 @@ fn the_verifier_refuses_archive_rows_changed_behind_the_envelope_and_names_an_ol
     replaced(&rows, &changed);
     let credit = fx.credit("qemu", 1, &env);
     refusal_codes(&credit, &["unqualified"], "changed archive rows");
-    let reasons: Vec<_> = array(member(&credit, "refusals"))
-        .iter()
-        .map(|row| string(row, "reason"))
-        .collect();
     assert_eq!(
-        reasons,
+        reasons(&credit),
         [format!(
             "the envelope's archives_sha256 {named} is not {}, the SHA-256 of the native-archive-rows.txt the receipt binds",
             hexdigest(&changed)
         )]
     );
-    replaced(&rows, &measured);
     let envelope = fx.lane.path("evidence/qualified.json");
     let written = fx.lane.read("evidence/qualified.json");
     let member_line = format!("    \"archives_sha256\": \"{named}\",\n");
     contains(&written, &member_line);
-    let reasons = |credit: &Value| -> Vec<String> {
-        array(member(credit, "refusals"))
-            .iter()
-            .map(|row| string(row, "reason").to_owned())
-            .collect()
+    let unpinned = |digest: &str| {
+        format!(
+            "the envelope names archives_sha256 {digest}, and no line of the receipt's tool.provenance states it as the artifact reference's"
+        )
     };
+    let moved = hexdigest(&changed);
+    replaced(&envelope, written.replacen(&named, &moved, 1).as_bytes());
+    let credit = fx.credit("qemu", 1, &env);
+    assert_eq!(reasons(&credit), [unpinned(&moved)]);
     let malformed = b"no row\n";
     replaced(&rows, malformed);
-    let claimed = written.replacen(&named, &hexdigest(malformed), 1);
-    replaced(&envelope, claimed.as_bytes());
+    let claimed = hexdigest(malformed);
+    replaced(&envelope, written.replacen(&named, &claimed, 1).as_bytes());
     let credit = fx.credit("qemu", 1, &env);
     assert_eq!(
         reasons(&credit),
-        ["line 1 of native-archive-rows.txt is no Archive row"]
+        [
+            "line 1 of native-archive-rows.txt is no Archive row".to_owned(),
+            unpinned(&claimed)
+        ]
     );
     replaced(&rows, &measured);
     replaced(&envelope, written.replacen(&member_line, "", 1).as_bytes());
@@ -633,8 +650,24 @@ fn the_verifier_refuses_archive_rows_changed_behind_the_envelope_and_names_an_ol
         ]
     );
     std::fs::remove_file(&rows).expect("the rows file is removed");
+    let credit = fx.credit("qemu", 1, &env);
+    assert_eq!(
+        reasons(&credit),
+        [
+            "the receipt's tool.provenance holds a line for the artifact reference's archives_sha256, and the receipt binds no digest of native-archive-rows.txt"
+        ]
+    );
+    let stated = fx.lane.read("evidence/pins.txt");
+    let line = format!(
+        "- artifact reference archives_sha256 {named}: the SHA-256 of its install's archive rows\n"
+    );
+    contains(&stated, &line);
+    replaced(
+        &fx.lane.path("evidence/pins.txt"),
+        stated.replacen(&line, "", 1).as_bytes(),
+    );
     let credit = fx.credit("qemu", 0, &env);
-    refusal_codes(&credit, &[], "an envelope written before the member");
+    refusal_codes(&credit, &[], "evidence written before the member");
     assert_eq!(string(&credit, "unprotected"), UNPROTECTED);
 }
 
