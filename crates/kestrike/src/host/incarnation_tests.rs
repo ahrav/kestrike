@@ -7436,6 +7436,27 @@ fn a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_ano
             ending.unpublished.is_none(),
             "{row:?}: no status comes back unpublished"
         );
+        if stamp != Stamp::Leaves {
+            continue;
+        }
+        let (at_stop, again) = (Rc::clone(&link), RefCell::new(Vec::new()));
+        let mut silent = || again.borrow_mut().push(link.status.take());
+        let drive = Drive {
+            run: run(3),
+            stopping: Box::new(move || drop(at_stop.status.take())),
+            park: &mut silent,
+            park_calls: 2,
+            ..Drive::plain()
+        };
+        let next = incarnation(&world, &link, drive);
+        let ending = next
+            .ending
+            .expect("a fresh role and a retired role end their incarnation");
+        assert_eq!(
+            (ending.exit, ending.left, again.take()),
+            (exit, Some(Exit::Stopped), vec![None; 4]),
+            "{row:?}: the next incarnation ends as the first did, and its park publishes nothing to its stop"
+        );
     }
 }
 
