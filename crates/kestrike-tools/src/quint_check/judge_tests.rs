@@ -3349,3 +3349,34 @@ fn a_report_a_result_and_a_witness_line_are_found_by_their_openers_and_read_whol
         }
     }
 }
+
+#[test]
+fn a_witness_line_with_more_hits_than_traces_explored_is_refused_ahead_of_a_later_line_too() {
+    let simulation = recorded_row("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let log = text(get(simulation, "log"));
+    let witness = "witnessHello was witnessed in 400 trace(s) out of 400 explored";
+    assert_eq!(log.matches(witness).count(), 1);
+    let more = "witnessHello was witnessed in 401 trace(s) out of 400 explored";
+    let over = Err(Refused::Mismatch(
+        "simulation: witnessHello was witnessed in 401 traces of 400 explored".into(),
+    ));
+    for ahead in ['\n', '\u{2028}'] {
+        let first = log.replace(witness, &format!("{more}{ahead}{witness}"));
+        assert_eq!(rejudged(simulation, &first), over, "{ahead:?}");
+        let last = log.replace(witness, &format!("{witness}{ahead}{more}"));
+        assert_eq!(rejudged(simulation, &last), over, "{ahead:?}");
+    }
+    let hits = |log: &str| {
+        let facts = rejudged(simulation, log).expect("a credited simulation");
+        match facts.get("witnessed") {
+            Some(Value::Object(seen)) => seen.get("witnessHello").cloned(),
+            other => panic!("the witnessed counts: {other:?}"),
+        }
+    };
+    let count = |hits: u64| Some(Value::Integer(Integer::from(hits)));
+    let fewer = "witnessHello was witnessed in 399 trace(s) out of 400 explored";
+    let first = log.replace(witness, &format!("{fewer}\n{witness}"));
+    assert_eq!(hits(&first), count(400));
+    let last = log.replace(witness, &format!("{witness}\n{fewer}"));
+    assert_eq!(hits(&last), count(399));
+}

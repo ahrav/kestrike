@@ -795,12 +795,16 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     }
     let lengths = only("Trace length statistics:", &LENGTHS, log);
     let (mut counts, mut totals) = (BTreeMap::new(), BTreeSet::new());
+    let mut over = BTreeMap::new();
     for line in lines(log).filter(|line| WITNESS.is_match(line.text)) {
         let Some(found) = WITNESSED.captures(line.text) else {
             refuse! { Mismatch, name, "the simulation reported no trace lengths or other witnesses" }
         };
         let (_, [witness, hit, total]) = found.extract();
         let (hit, total) = (number(hit)?, number(total)?);
+        if hit > total {
+            over.insert(witness, hit.clone());
+        }
         totals.insert(total.clone());
         counts.insert(witness, (hit, total));
     }
@@ -827,7 +831,7 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     if longest < shortest {
         refuse! { Mismatch, name, "the longest trace holds {longest} states, fewer than the shortest, {shortest}" }
     }
-    if let Some((witness, (hit, _))) = counts.iter().find(|(_, (hit, total))| hit > total) {
+    if let Some((witness, hit)) = over.iter().next() {
         refuse! { Mismatch, name, "{witness} was witnessed in {hit} traces of {explored} explored" }
     }
     let [max, min] = [longest, shortest].map(Value::Integer);
