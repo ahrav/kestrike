@@ -137,7 +137,7 @@ pub(crate) fn forward(mut clock: impl FnMut() -> Option<u64>) -> impl FnMut() ->
     }
 }
 
-/// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the latest `end_us` among the operations it handed to `take`, or its last clock reading when it handed over none. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut. The loop reads `start_us` after `Ops::prepare`. An outcome that `Ops::start` returns carries the reading taken after that call. Under `Ends::AtPoll`, a get that ends in `Ops::settle` carries the reading between `Ops::poll` and `Ops::settle`, and a fill or an invalidation carries the reading after `Ops::settle`. Under `Ends::BehindSettle`, every operation that ends in `Ops::settle` carries the reading after `Ops::settle`. A clock reading below the one before it ends the loop with the `clock` cut. A cycle whose starts all end at once unserved for one second with nothing in flight, or that ends with a start and none accepted, ends with the `starts-refused` cut. A replay that reaches its cutoff with an unstarted row due its slack or more before the cutoff ends with the `replay-behind` cut; the slack is the smaller of one second and a tenth of the span from `begin_us` to the cutoff. A cycle that closes at a reading at or past its cutoff returns the later of that `end_us` and the cutoff. An open row whose offset is `None` or passes `u64` ends the loop with `a row past the clock`, and an id from `Ops::settle` that names no operation in flight with `an unknown operation ended`. A reading at or past `bounds.cut_us` ends the loop with the cut `bounds.cut`; with `bounds.filling`, the first fill that does not end `Acked` ends it with a cut that names the phase, the key and the outcome.
+/// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the latest `end_us` among the operations it handed to `take`, or its last clock reading when it handed over none. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut. The loop reads `start_us` after `Ops::prepare`. An outcome that `Ops::start` returns carries the reading taken after that call. Under `Ends::AtPoll`, a get that ends in `Ops::settle` carries the reading between `Ops::poll` and `Ops::settle`, and a fill, an invalidation or a replace carries the reading after `Ops::settle`. Under `Ends::BehindSettle`, every operation that ends in `Ops::settle` carries the reading after `Ops::settle`. A clock reading below the one before it ends the loop with the `clock` cut. A cycle whose starts all end at once unserved for one second with nothing in flight, or that ends with a start and none accepted, ends with the `starts-refused` cut. A replay that reaches its cutoff with an unstarted row due its slack or more before the cutoff ends with the `replay-behind` cut; the slack is the smaller of one second and a tenth of the span from `begin_us` to the cutoff. A cycle that closes at a reading at or past its cutoff returns the later of that `end_us` and the cutoff. An open row whose offset is `None` or passes `u64` ends the loop with `a row past the clock`, and an id from `Ops::settle` that names no operation in flight with `an unknown operation ended`. A reading at or past `bounds.cut_us` ends the loop with the cut `bounds.cut`; with `bounds.filling`, the first fill that does not end `Acked` ends it with a cut that names the phase, the key and the outcome. Where `Ops::COMPOSED` is `true`, the loop calls `Ops::maintain` once per turn after `Ops::settle`, and with `bounds.filling` it starts a fill that ends `Refused` again after the next `Ops::poll` and that turn's `Ops::maintain` call; each other fill that does not end `Acked` ends the loop with that cut.
 #[cfg_attr(
     not(test),
     expect(
@@ -355,6 +355,10 @@ pub(crate) fn counted<O: Ops>(
             let end_us = closed(at, last, (ids, next), accepted)?;
             return Ok((end_us, Turns { hits, ..turns }));
         }
+        let polled = match O::COMPOSED {
+            true => refused.borrow().len(),
+            false => 0,
+        };
         ops.poll();
         open.polled(at, ops.found(), &mut turns);
         if let Some(failure) = ops.failed() {
@@ -392,7 +396,7 @@ pub(crate) fn counted<O: Ops>(
             turns.maintained = turns.maintained.saturating_add(1);
             turns.maintain_us = turns.maintain_us.saturating_add(span);
             open.skip(span);
-            ready.extend(refused.borrow_mut().drain(..));
+            ready.extend(refused.borrow_mut().drain(..polled));
         }
     }
 }
