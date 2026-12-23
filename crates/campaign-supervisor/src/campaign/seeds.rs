@@ -3091,6 +3091,8 @@ const LINE_BOUND: u64 = 16 * BLOCK_BOUND;
 /// [`crate::store::LIST_WAIT`].
 /// `suspects` returns an error if `suspects.jsonl` resolves to a file
 /// other than the one the reader locked.
+/// `suspects` returns [`Error::Held`] if the list holds fewer than `from`
+/// lines.
 pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize), Error> {
     let path = root.join("suspects.jsonl");
     let fewer = |lines: usize| {
