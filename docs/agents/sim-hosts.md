@@ -1105,7 +1105,10 @@ document. Reading the roots first means a host whose first record and
 snapshot land between the two listings has its record read. It reads the
 clock again after each root's `status.json` download and after each host
 record's download, and checks a `written` ahead of the clock against that
-later reading. It reads at most one `status.json` per root, so it
+later reading. It reads the clock once more after the download of the
+publisher's record and after that of the watch's stored report, and
+judges each one's age and a `written` ahead at its own reading. It reads
+at most one `status.json` per root, so it
 prints the same totals however often it runs, and a host that stopped
 contributes its last snapshot. For fixed bucket contents and fixed clock
 readings its output is byte-equal under any listing order. It feeds no
@@ -1248,8 +1251,8 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
      `missing`, exit 1, with a `root` of `null`. Its row names the cause
      under `error` and prints every other member as `unknown`.
   3. Every other record prints its members, with `error` as `null`.
-     `stale` is true once the report's clock, read once before the
-     `roots/` listing, passes `written` by more than twice the `interval`
+     `stale` is true once the report's clock, as read right after the
+     record's download, passes `written` by more than twice the `interval`
      plus 120 seconds; a `written` up to 300 seconds ahead is age 0, and
      an `interval` outside 1 to 4294967295 prints `stale` as `unknown`.
      The record raises `publisher`, exit 2, when its `outcome` is
@@ -1283,7 +1286,7 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
      and one whose `interval` is outside 1 to 4294967295 prints that
      number and `stale` as `unknown`. Neither raises a flag.
   4. Every other stored report prints `stale`, true once the report's
-     clock, read once before the `roots/` listing, passes `written` by
+     clock, as read right after the object's download, passes `written` by
      more than twice the `interval` plus the whole seconds of `seconds`,
      the stored cycle's length; a `written` up to 300 seconds ahead is
      age 0. A stale one raises `watch`, exit 2.
