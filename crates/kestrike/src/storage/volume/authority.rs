@@ -1069,6 +1069,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         };
         let lineage = token.map_or(0, |t| t.lineage);
         let limits = self.table.reservation_limits();
+        let faulted = self.authority.faulted(submitted_at);
         let parsed = match (limits, self.table.reservation_report(command)) {
             (Some(limits), Some(bytes)) => super::super::device::parse_extended_report(
                 bytes,
@@ -1281,7 +1282,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let observed = match refusal.is_some_and(NotSole::observed) {
             true => trigger.is_some(),
             false => judged,
-        };
+        } && !faulted;
         let rejudge = &mut self.authority.rejudge;
         *rejudge =
             rejudge.and_then(|before| (before == Some(command) || !observed).then_some(None));

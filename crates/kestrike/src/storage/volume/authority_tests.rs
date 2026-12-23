@@ -4055,6 +4055,97 @@ fn a_refusal_across_a_clock_fault(plant: Option<&'static std::thread::LocalKey<C
     }
 }
 
+#[test]
+fn a_rejudge_report_in_flight_across_a_clock_fault_leaves_the_rejudge_owed() {
+    use super::HoldState;
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::evidence::RESERVATION_CONFLICT;
+    use crate::failover::serving::Deposing;
+    use crate::storage::PolledRefusal;
+    use crate::storage::device::DeviceStatus;
+    for dispatched in [false, true] {
+        let arm = format!("dispatched {dispatched}");
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(Some(0)));
+        volume.set_serving_clock(Box::new(Faulty(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
+        if dispatched {
+            time.set(Some(1_000));
+            ticks(&mut volume, &control, 8);
+            volume.authority_event(Event::Withdraw(Cause::Status(Deposing::Conflict)));
+        } else {
+            registry.borrow_mut().report_status =
+                Some(DeviceStatus::Nvme(RESERVATION_CONFLICT << 1));
+            time.set(Some(1_000));
+            ticks(&mut volume, &control, 8);
+        }
+        let report = volume.authority_report();
+        assert_eq!(
+            (
+                report.state,
+                report.withdrawal,
+                report.hold,
+                volume.authority.report
+            ),
+            (
+                State::Withdrawn,
+                Some(Cause::Status(Deposing::Conflict)),
+                HoldState::Pending,
+                None
+            ),
+            "{arm}: premise: the status withdrew the tenure and its rejudge is owed"
+        );
+        registry.borrow_mut().budget = Some(0);
+        let due = 1_000 + volume.authority.bounds.report_period();
+        time.set(Some(due));
+        ticks(&mut volume, &control, 2);
+        assert_eq!(
+            volume.authority.report.map(|(_, _, at)| at),
+            Some(due),
+            "{arm}: premise: the rejudge Report is outstanding"
+        );
+        time.set(None);
+        ticks(&mut volume, &control, 1);
+        assert_eq!(
+            volume.authority.faulted_at,
+            Some(due),
+            "{arm}: premise: a clock fault at the rejudge Report's submission reading"
+        );
+        let reports = registry.borrow().reports();
+        registry.borrow_mut().budget = None;
+        time.set(Some(due));
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            (
+                volume.authority.report,
+                volume.authority_report().hold,
+                volume.poll_report().err(),
+                registry.borrow().reports() - reports
+            ),
+            (None, HoldState::Pending, Some(PolledRefusal::UNREADABLE), 0),
+            "{arm}: the own holder's Report submitted at the fault's sample lands, is no evidence for the poll \
+             and leaves the rejudge owed"
+        );
+        time.set(Some(due + 1));
+        volume.authority.next_report = due + 1;
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            (
+                registry.borrow().reports() - reports,
+                volume.authority_report().hold,
+                volume
+                    .poll_report()
+                    .map(|polled| polled.report().submitted_at)
+            ),
+            (1, HoldState::Clear, Ok(due + 1)),
+            "{arm}: the Report submitted past the fault's sample reaches the poll and discharges the rejudge"
+        );
+    }
+}
+
 /// STATUS-IS-DEPOSITION over the reused-key schedule: a recorded attachment's stale preempt aborts the owner's
 /// in-flight read (`0x1B`) and its later write fails with `0x83`. Each status withdraws the owner with no flip
 /// request, and the Report outstanding at the status then decides: a recorded holder beside recorded registrants
