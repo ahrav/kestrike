@@ -2416,7 +2416,18 @@ pub(crate) fn entries_across_an_expiry(
         let mut publish = |owner: &Serving<'_, '_, '_>, refused: bool| {
             let entry = owner.report_entry(world.now(), &Observed::UNAVAILABLE);
             let entry = entry.expect("an entry over the recorded view");
-            let refusal = expired().map(Refusal::from).filter(|_| refused);
+            let (_, record) = shard_now(&world.store);
+            let epoch = crate::net::ownership::ActivatedEpoch::new(2 * record.attempts)
+                .filter(|epoch| epoch.is_activated());
+            let tenure = (record.generation, epoch.expect("an activated attempt"));
+            assert_eq!(
+                (entry.volume, entry.shard, entry.tenure),
+                (record.active, record.shard, Some(tenure)),
+                "the producer's entry names its own record's volume, shard and tenure"
+            );
+            let raw = expired().filter(|_| refused);
+            assert_eq!(owner.authority_report().refusal, raw);
+            let refusal = raw.map(Refusal::from);
             assert_eq!(
                 (entry.serving, entry.refusal),
                 (Some(State::Serving), refusal)
