@@ -2910,8 +2910,8 @@ fn a_lasso_s_event_is_the_record_of_its_state_outside_the_record_s_strings() {
     }
     let event = "/\\ q1case_session_last = [ act |-> \"deliverToOwner\", peer |-> \"c1\",\n  frame";
     assert_eq!(log.matches(event).count(), 1);
-    let framed = "/\\ q1case_session_last = [ frame |-> [ peer |-> \"c1\" ], act |-> \
-                  \"deliverToOwner\", peer |-> \"c9\",\n  frame";
+    let framed = "/\\ q1case_session_last = [ frame |-> [ Some |-> [ peer |-> \"c1\", kind |-> \
+                  \"confirm\" ] ], act |-> \"deliverToOwner\", peer |-> \"c9\",\n  note";
     assert_eq!(
         lasso(&log.replace(event, framed)),
         refused("['c1']", "['c1']", "['c9']")
@@ -3467,6 +3467,16 @@ fn a_lasso_s_event_is_the_session_s_own_variable_and_each_mark_is_a_whole_field(
     ] {
         assert_eq!(lasso(&log.replace(foreign, longer)), unshown, "{longer}");
     }
+    for other in [
+        "kind |-> \"confirm\", frame |-> [ Some |-> [ kind |-> \"data\" ] ], verdict",
+        "frame |-> [ Some |-> [ kind |-> \"data\" ] ], kind |-> \"confirm\", verdict",
+        "kind |-> \"confirm\", frame |-> [None |-> [tag |-> \"UNIT\"]], verdict",
+        "kind |-> \"confirm\", frame |-> FALSE, verdict",
+    ] {
+        assert_eq!(lasso(&log.replace(frame, other)), unshown, "{other}");
+    }
+    let both = "kind |-> \"data\", frame |-> [ Some |-> [ kind |-> \"confirm\" ] ], verdict";
+    assert_eq!(lasso(&log.replace(frame, both)), looped);
 }
 
 #[test]

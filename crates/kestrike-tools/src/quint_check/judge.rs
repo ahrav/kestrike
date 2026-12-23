@@ -140,7 +140,8 @@ patterns! {
     BACK = r"\ABack to state (\d+)(?:\.|: (<.+>))?\z";
     EDGE = &format!(r"\A(?:\s|\p{{Cc}}|\p{{Cf}})*{EDGE_OPENS}");
     PEER = r#"peer \|-> "(\w+)""#;
-    FRAME = r"frame\s*\|->\s*\[\s*Some\s*\|->\s*";
+    FRAME = r"frame\s*\|->\s*";
+    SOME = r"\A\[\s*Some\s*\|->\s*";
     ERROR = "(?i)error";
     CORE = r"\Acore replay: traces=(\d+) actions=(\d+) agreement=all\z";
     CONNECT = r"\Aq1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all\z";
@@ -596,7 +597,7 @@ fn ends(event: &str, at: usize) -> bool {
     event[at..].trim_start().starts_with([',', ']'])
 }
 
-/// `frame` returns the `Some` record of the top-level `frame` field of `event`, or `Ok(None)` when `event` has no such field.
+/// `frame` returns the `Some` record of the top-level `frame` field of `event`, an empty string for a `frame` field of another form, or `Ok(None)` when `event` has no `frame` field.
 ///
 /// # Errors
 ///
@@ -607,8 +608,12 @@ fn frame(event: &str) -> Result<Option<&str>, ()> {
     let Some(member) = members.find(|found| strings.field(found.start()) == Some(1)) else {
         return Ok(None);
     };
-    let some = record(&event[member.end()..]);
-    let behind = event[member.end() + some.len()..].trim_start();
+    let value = &event[member.end()..];
+    let Some(opened) = SOME.find(value) else {
+        return Ok(Some(""));
+    };
+    let some = record(&value[opened.end()..]);
+    let behind = value[opened.end() + some.len()..].trim_start();
     let closed = behind.strip_prefix(']').filter(|_| !some.is_empty());
     match closed {
         Some(field) if ends(field, 0) => Ok(Some(some)),
@@ -628,8 +633,8 @@ fn peers<'e>(events: &[&'e str], own: &[&str], framed: &[&str]) -> BTreeSet<&'e 
             return false;
         };
         let own = own.iter().all(|mark| stands(event, mark));
-        let stood = |mark: &&str| stands(event, mark) || stands(frame.unwrap_or(""), mark);
-        own && framed.iter().all(stood)
+        let kinds = frame.unwrap_or(event);
+        own && framed.iter().all(|mark| stands(kinds, mark))
     };
     let peer = |event: &&'e str| {
         let mut strings = Strings::new(event);
