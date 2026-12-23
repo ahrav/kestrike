@@ -2403,8 +2403,8 @@ fn a_host_move_behind_the_resume_of_one_tick_is_refused_for_the_noted_takeover()
     let (mut gate, mut world, _) = noted_under_caps_of_two();
     assert!(world.inputs.inventory);
     let moving = Command::HostMove {
-        host: host(3),
-        id: MoveId::new([3; 16]),
+        host: host(2),
+        id: MoveId::new([2; 16]),
     };
     let decided = tick(&mut gate, &mut world, vec![Command::Resume, moving]);
     assert_eq!(
@@ -2483,6 +2483,8 @@ fn a_retake_on_the_tick_that_verifies_a_handoff_reads_as_a_takeover() {
         let command = handoff(&world, 1, 7);
         let moved = gate.tick(&world.observation(), vec![command]).admitted;
         assert_eq!(pairs(&moved), [(1, 1)], "{name}");
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
         world.later(1);
         take(&mut world, 1);
         let taken = tick(&mut gate, &mut world, Vec::new());
