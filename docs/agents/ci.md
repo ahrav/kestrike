@@ -63,6 +63,10 @@ Pull requests and pushes to `main` run, in dependency order:
    an aarch64 host on 2026-12-22, where the test process itself read
    2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
    "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
+   A test executable of the `kestrike` crate fixes glibc's trim
+   threshold at 128 KiB at its start, behind which the process of
+   `net_unit` read 2,257 to 2,468 MiB in four runs; the entry of the
+   same date under "Tests" holds that measurement.
    Where
    `bash scripts/tool.sh peak-rss holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain

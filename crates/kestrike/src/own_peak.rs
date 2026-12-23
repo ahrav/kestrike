@@ -20,6 +20,9 @@
 //! terminates the test process or the process exits without running its
 //! `atexit` handlers, and the runner records an empty file as a missing
 //! figure.
+//!
+//! `arrange` sets glibc's trim threshold to [`TRIM_THRESHOLD`] to reduce the
+//! process's own peak RSS.
 
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
@@ -35,6 +38,10 @@ static REGISTERED: AtomicI32 = AtomicI32::new(0);
 /// The length of [`line`]'s buffer: the 20 digits of `u64::MAX` and a line
 /// feed.
 pub(crate) const LINE_MAX: usize = 21;
+
+/// glibc's initial trim threshold in bytes. `mallopt` with this value keeps the threshold fixed.
+#[cfg(target_env = "gnu")]
+const TRIM_THRESHOLD: libc::c_int = 128 << 10;
 
 /// `process_id` accepts one to ten ASCII digits representing a positive
 /// `pid_t`.
@@ -98,6 +105,10 @@ extern "C" fn write_own() {
 }
 
 extern "C" fn arrange() {
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM_THRESHOLD);
+    }
     // SAFETY: each name is a NUL-terminated literal. `.init_array` functions
     // run on the process's first thread, ahead of `main`.
     let (place, runner) = unsafe {
