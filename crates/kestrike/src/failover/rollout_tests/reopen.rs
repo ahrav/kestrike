@@ -2078,6 +2078,17 @@ fn a_late_copy_of_a_handoff_answers_from_the_retry_that_the_gate_holds_alone() {
         (ended.decisions, gate.unreleased().count()),
         (vec![Decision::Accepted], 0)
     );
+    let mut record = world.records[&shard(1)];
+    record.attempts += 1;
+    world.put(record);
+    world.later(1);
+    let renamed = handoff(&world, 1, 7);
+    let other = tick(&mut gate, &mut world, vec![renamed]);
+    assert_eq!(
+        (other.decisions, other.admitted.len()),
+        (vec![Decision::Refused(Reason::Unknown)], 0),
+        "the id names the retry's handoff, so a handoff under it at the record's next attempt is refused"
+    );
     world.later(1);
     let late = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(
