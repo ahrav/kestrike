@@ -88,7 +88,7 @@ fn holds_unreadable(inc: &Inc, what: &str) {
 }
 
 fn holds_on_one_failed_read(inc: &Inc, what: &str) {
-    holds_unreadable(inc, what);
+    held_and_nothing_written(inc, what);
     assert_eq!(
         inc.failed,
         [1, 0],
@@ -382,6 +382,12 @@ fn a_block_the_following_tenure_misread_as_the_tail_holds_each_start_that_cannot
             "{what}: the following tenure serves without the fill or the replacement of the tenure's last block, and \
              an invalidated key stays out: {behind:?}"
         );
+        assert_eq!(
+            behind.lost.contains(&key),
+            one != One::Remove,
+            "{what}: the last block of the replacement holds the key's fill as well, so no version of the key \
+             answers: {behind:?}"
+        );
         holds_on_both_hosts(&mut world, base.last, &followed, &what);
         reads_then_publishes(&mut world, &mut ever, &what);
     }
@@ -430,4 +436,40 @@ fn a_block_behind_blocks_the_following_tenure_misread_holds_where_the_next_start
     }
     let mut ever = base.ever.clone();
     reads_then_publishes(&mut world, &mut ever, &what);
+}
+
+#[test]
+fn an_unreadable_block_behind_three_verified_ones_above_the_certified_end_holds_on_both_hosts() {
+    let plan = Plan {
+        one: Some(One::Remove),
+        ..Plan::of(3_000, 16)
+    };
+    for seed in SEEDS {
+        let base = built(seed, plan);
+        assert_eq!(
+            base.later.len(),
+            3,
+            "seed {seed}: three blocks verify from the certified end on"
+        );
+        for unit in [base.last, base.unwritten] {
+            let mut world = base.world.fork();
+            let before = shard_record(&world.volume.0);
+            let incs = started(&mut world, unreadable(unit), (2, 1));
+            for (start, inc) in incs.iter().enumerate() {
+                let what = format!("seed {seed} unit {unit} start {start}");
+                holds_on_one_failed_read(inc, &what);
+                assert_eq!(
+                    (inc.after.checkpoint, inc.after.ancestry, inc.after.cut),
+                    (before.checkpoint, before.ancestry, before.cut),
+                    "{what}"
+                );
+            }
+            let next = world.incarnate(Identity::standby(), VERIFY, None);
+            assert_eq!(
+                tally(next.ran(), &base.world.held, &base.ever),
+                whole(&base.world.held),
+                "seed {seed} unit {unit}: the start that reads the block serves the ledger"
+            );
+        }
+    }
 }
