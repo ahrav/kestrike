@@ -489,12 +489,13 @@ impl Start {
         }
         let owner = self.road.lab.cell.shard(first).owner.get();
         let gone = self.road.lab.dead.contains(&owner) || self.road.lab.ailing.contains(&owner);
-        if gone && self.road.lab.covered(first) {
+        let nominated = self.case.nominates == Some(since);
+        if (gone || nominated) && self.road.lab.covered(first) {
             self.take_over();
         }
         let owner = self.road.lab.cell.shard(first).owner.get();
-        if owner != named {
-            if self.process != Process::Deposed {
+        if owner != named || self.heir.is_some() {
+            if owner != named && self.process != Process::Deposed {
                 self.process = Process::Deposed;
                 self.road.lab.mute = None;
             }
@@ -529,6 +530,9 @@ impl Start {
         let Some(pair) = volume.enrolled(standby) else {
             return;
         };
+        if self.away.iter().any(|(host, _)| *host == standby.get()) {
+            return;
+        }
         let holder = Holder {
             volume: record.active,
             host: standby,
@@ -623,14 +627,9 @@ impl Start {
             self.road.moves.push((tick, first, from, standby.get()));
             self.road.lab.moved.push(first);
         }
-        if result.is_none() || (completed && ends.is_some()) || rerun {
-            if let Some(earlier) = self.heir {
-                self.road.lab.quiet.retain(|(host, _)| *host != earlier);
-            }
-            self.heir = Some(standby.get());
-            self.heir_process = Process::Ended;
-            self.heir_tick = tick;
-            self.road.lab.quiet.push((standby.get(), first));
+        let ended = result.is_none() || (completed && ends.is_some()) || rerun;
+        if ended || completed {
+            self.succeed(standby.get(), ended);
         }
     }
 

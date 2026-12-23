@@ -136,6 +136,12 @@ impl Start {
         let Some(heir) = self.heir else {
             return;
         };
+        let tick = self.road.tick;
+        let back = |(_, until): &(u64, usize)| tick > *until;
+        for (host, _) in self.away.iter().copied().filter(back) {
+            self.road.lab.quiet.retain(|(quiet, _)| *quiet != host);
+        }
+        self.away.retain(|waits| !back(waits));
         let first = self.road.script.first;
         let owner = self.road.lab.cell.shard(first).owner.get();
         if owner != heir {
@@ -149,7 +155,7 @@ impl Start {
             self.dark = true;
             return;
         }
-        if self.heir_process == Process::Ended && self.road.tick > self.heir_tick + self.wait() {
+        if self.heir_process == Process::Ended && self.road.tick > self.heir_tick {
             let ends = self.case.heir_again.filter(|_| self.heir_starts.is_empty());
             self.heir_begin(ends);
         }
@@ -278,10 +284,26 @@ fn a_takeover_that_ends_behind_each_effect_in_one_table() {
 }
 
 impl Start {
-    fn wait(&self) -> usize {
-        match self.heir_starts.is_empty() {
-            true => self.case.heir_waits,
-            false => 0,
+    pub(super) fn succeed(&mut self, by: u64, ended: bool) {
+        let first = self.road.script.first;
+        let tick = self.road.tick;
+        if let Some(earlier) = self.heir.filter(|earlier| *earlier != by) {
+            match self.heir_process == Process::Ended && self.heir_tick >= tick {
+                true => self.away.push((earlier, self.heir_tick)),
+                false => self.road.lab.quiet.retain(|(host, _)| *host != earlier),
+            }
+        }
+        let waits = match self.takeovers {
+            1 => self.case.heir_waits,
+            _ => 0,
+        };
+        self.heir = Some(by);
+        self.heir_tick = tick + waits;
+        self.road.lab.quiet.retain(|(host, _)| *host != by);
+        self.heir_process = Process::Serving;
+        if ended {
+            self.heir_process = Process::Ended;
+            self.road.lab.quiet.push((by, first));
         }
     }
 }
@@ -470,5 +492,48 @@ fn the_loop_names_a_standby_under_a_successor_that_has_fenced_nothing_and_that_s
 impl Start {
     fn served(&self) -> String {
         self.behind(self.served_since)
+    }
+}
+
+fn alive(ends: Option<usize>) -> Case {
+    Case {
+        loses: [None; 2],
+        nominates: Some(LOSS),
+        ..heir(ends)
+    }
+}
+
+#[test]
+fn a_takeover_over_an_owner_that_lives_in_one_table() {
+    let mut rows = vec![("twin, the takeover does not end".to_owned(), alive(None))];
+    for stop in 1..=TAKEOVER_STOPS.len() {
+        let name = format!("stop {stop}, the first owner lives");
+        rows.push((name, alive(Some(stop))));
+    }
+    for stop in 1..=TAKEOVER_STOPS.len() {
+        let name = format!("stop {stop}, the first owner lives, the successor's host ends");
+        let plain = Case {
+            loses: [None, Some(LOSS + 1)],
+            ..alive(Some(stop))
+        };
+        rows.push((name, plain));
+    }
+    for stop in 1..=TAKEOVER_STOPS.len() {
+        let name = format!("stop {stop}, the first owner lives, the next start is 30 ticks late");
+        let plain = Case {
+            heir_waits: 30,
+            ..alive(Some(stop))
+        };
+        rows.push((name, plain));
+    }
+    let mut lines = Vec::new();
+    for (name, plain) in rows {
+        let run = Start::run(plain);
+        run.show(&name);
+        run.show_heir();
+        lines.push(run.heir_line(&name));
+    }
+    for line in lines {
+        println!("LINE {line}");
     }
 }

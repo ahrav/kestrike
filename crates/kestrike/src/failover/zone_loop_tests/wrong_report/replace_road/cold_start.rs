@@ -266,6 +266,7 @@ struct Case {
     heir_again: Option<usize>,
     heir_waits: usize,
     owner_drops: bool,
+    nominates: Option<usize>,
     returns: Option<usize>,
 }
 
@@ -288,6 +289,7 @@ fn case(owner: Owner) -> Case {
         heir_again: None,
         heir_waits: 0,
         owner_drops: false,
+        nominates: None,
         returns: None,
     }
 }
@@ -333,6 +335,7 @@ struct Start {
     served_since: Option<usize>,
     tables: Vec<String>,
     mark: BTreeMap<String, usize>,
+    away: Vec<(u64, usize)>,
 }
 
 impl Start {
@@ -386,6 +389,7 @@ impl Start {
             served_since: None,
             tables: Vec::new(),
             mark: BTreeMap::new(),
+            away: Vec::new(),
         }
     }
 
