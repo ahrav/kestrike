@@ -358,6 +358,8 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     // The lines go to a duplicate of the descriptor, as the driver's command prints its text.
     let out = || io::stdout().as_fd().try_clone_to_owned().map(File::from);
     let mut err = Behind::new(err);
+    // Streams that were not compared may be one file, where an observation could stand over a line.
+    let observed = if err.compared() { observed } else { Vec::new() };
     written(&ended, &observed, &mut err, out, File::sync_data, close)
 }
 
