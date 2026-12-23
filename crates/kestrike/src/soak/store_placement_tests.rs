@@ -167,7 +167,7 @@ fn the_record_stands_under(fault: Fault, name: &str, refused: (io::ErrorKind, bo
     );
     let unopened = || fault.set(Some(libc::ENOENT));
     unopened();
-    let loaded = store.load(&store.path(&key));
+    let loaded = store.load(&key);
     let loaded = loaded.map_err(|error| (error.kind(), Misplaced::of(&error).is_some()));
     unopened();
     let read = store.read(&key);

@@ -54,7 +54,7 @@ fn answers(store: &mut LocalStore, shard: u32) -> (String, Vec<SlotStep>) {
         value: b"next".to_vec(),
     };
     let wrote = store.write(&key, &exact);
-    let loaded = store.load(&store.path(&key)).map(held).map_err(told);
+    let loaded = store.load(&key).map(held).map_err(told);
     drop(SLOT_STEPS.take());
     (answered(&read, wrote, &loaded), heard.take())
 }
@@ -478,13 +478,15 @@ fn records_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
     let other = root.join("other");
     let mut held = over(&root.join("store"))?;
     covered(held.dir.0.as_raw_fd(), &other, &other.join("shard-1"))?;
-    let loaded = held.load(&held.path(&key(1)));
+    let loaded = held.load(&key(1));
+    let fresh = held.write(&key(9), &Write::Create(b"new".to_vec()));
     Ok(vec![
         format!(
             "the load's cause: {:?}",
             loaded.map(|_| "loaded").map_err(|error| cause(&error))
         ),
         refused("a record under the cover", &mut held, 1),
+        format!("a create under the cover of a record the store does not hold: {fresh:?}"),
     ])
 }
 
@@ -537,11 +539,16 @@ fn a_store_under_a_covered_descriptor_directory_reads_and_writes_its_own_records
                         "a record under the cover: {}; slot steps []",
                         untaken(reached.to_owned())
                     ),
+                    "a create under the cover of a record the store does not hold: Unknown"
+                        .to_owned(),
                 ],
                 "a store reads and writes the record of its held directory or refuses under a cover of \
                  the descriptor directory"
             );
-            assert!(before == after, "the other store keeps its entries");
+            assert!(
+                before == after,
+                "the other store keeps its entries and gains none: {after:?}"
+            );
         },
     );
 }
