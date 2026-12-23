@@ -2117,6 +2117,7 @@
             "failover::zone_loop::tests::replace::barrier::a_second_loop_s_parked_flip_commit_meets_the_relisting_s_barrier",
             "failover::zone_loop::tests::replace::barrier::a_barrier_write_back_that_refuses_or_reads_unknown_sends_no_detach_and_the_next_step_bars_first",
             "failover::zone_loop::tests::replace::barrier::a_same_volume_takeover_inside_the_flip_s_step_keeps_the_new_owner_s_entry_live",
+            "failover::zone_loop::tests::replace::barrier::a_takeover_s_mark_on_the_active_volume_closes_the_loss_path_until_that_takeover_commits",
             "failover::zone_loop::tests::replace::barrier::a_flip_over_a_full_displaced_record_with_no_gone_entry_refuses_with_no_write",
             "failover::zone_loop::tests::replace::barrier::a_record_step_whose_shard_moved_its_version_alone_behind_the_volume_write_waits_with_its_entry_recorded",
             "failover::zone_loop::tests::replace::barrier::an_enrollment_whose_shard_moved_its_version_alone_behind_the_enrollment_write_refuses_tenure",

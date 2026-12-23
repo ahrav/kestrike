@@ -1318,6 +1318,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             Err(Unwitnessed::Refused(error)) => return (self.failed(error), None),
         };
+        if witness.deposed() {
+            return (Verdict::Alarm(Reason::Fence), None);
+        }
         if let Some(overdue) = self.fence_bar_due(tick, shard) {
             self.fence_read(tick, &witness);
             witness = match self.bar(gate, tick, &witness, overdue, None) {

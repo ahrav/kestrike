@@ -1437,6 +1437,57 @@ fn a_fence_made_in_a_step_that_outlasts_its_tick_behind_a_peer_s_detach_holds_th
     flipped_once(&cell, &lost);
 }
 
+fn takeover_marks(cell: &Cell, lost: &Lost) {
+    use crate::failover::records::ERA;
+    super::super::actuate::plant_record(cell, lost.active, |held| {
+        let seq = held.live(lost.owner).expect("the owner's live entry");
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().kind = EventKind::Ended;
+        held.push(EventKind::Detach, lost.owner, ERA).unwrap();
+        assert!(held.deposed(lost.owner).is_some());
+    });
+}
+
+#[test]
+fn a_takeover_s_mark_on_the_active_volume_closes_the_loss_path_until_that_takeover_commits() {
+    for (case, at_flip, spent) in [
+        ("ahead of the fence", false, false),
+        ("on a spent tick", false, true),
+        ("at the flip's tick", true, false),
+    ] {
+        let (mut cell, lost) = match at_flip {
+            true => flip_tick(),
+            false => {
+                let (mut cell, lost) = lost_zone();
+                named(&mut cell);
+                (cell, lost)
+            }
+        };
+        let owner = instance(lost.owner.get());
+        cell.fixture.world.detach(lost.active, owner);
+        takeover_marks(&cell, &lost);
+        let bounds = cell.bounds.clone();
+        if spent {
+            let none = bounds.clone().spent();
+            (cell.bounds, cell.zone.bounds) = (none.clone(), none);
+        }
+        let through = cell.now_us + 3 * SETTLE_US;
+        while cell.now_us < through {
+            let waited = turn(&mut cell);
+            let fence = Some(Verdict::Alarm(Reason::Fence));
+            assert_eq!(verdict(&waited), fence, "{case}: {}", waited.at);
+            assert_eq!(waited.detaches, [], "{case}: {}", waited.at);
+            assert!(!flipped(&cell, &lost), "{case}: {}", waited.at);
+        }
+        (cell.bounds, cell.zone.bounds) = (bounds.clone(), bounds);
+        let successor = cell.shard(1).standby.expect("a named standby");
+        same_volume_takeover(cell.store().clone())();
+        assert_eq!(cell.shard(1).owner, successor, "{case}");
+        turns_to_flip(&mut cell, &lost);
+        flipped_once(&cell, &lost);
+    }
+}
+
 fn latch_hold(store: Shared) -> Box<dyn FnOnce()> {
     Box::new(move || {
         let mut client = reconciler_client(&store);

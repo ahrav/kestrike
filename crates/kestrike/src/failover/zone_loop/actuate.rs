@@ -240,8 +240,8 @@ use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in, debtor,
 };
 use crate::failover::zone_loop::plan::{
-    Plan, Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
-    next_generation, pending, unissuable,
+    Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained, hold_due,
+    listed_layout, next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -1115,6 +1115,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             || refused_listing(view, shard)
             || retiring_row(view, shard)
             || records(view, shard).is_some_and(disowned)
+            || records(view, shard).is_some_and(closed_by_takeover)
     }
 
     /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps. Only a ranked `Replace` step

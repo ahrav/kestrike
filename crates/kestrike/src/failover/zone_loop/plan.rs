@@ -2764,6 +2764,13 @@ pub(crate) fn complete_loss(judged: &VolumeJudgement, needed: u32) -> bool {
     judged.health == Some(Health::Lost) && judged.complete && judged.streak >= needed
 }
 
+/// `closed_by_takeover` checks the active volume's record for a takeover mark.
+pub(crate) fn closed_by_takeover(records: &ShardRecords) -> bool {
+    let made = made(records);
+    let named = (records.record.spare).is_some_and(|(spare, _)| made == Some(spare));
+    named && records.active.deposed(records.record.owner).is_some()
+}
+
 pub(crate) fn next_generation(record: &ShardRecord, receipt: &Receipt) -> bool {
     Some(receipt.request.generation.get()) == record.generation.get().checked_add(1)
 }

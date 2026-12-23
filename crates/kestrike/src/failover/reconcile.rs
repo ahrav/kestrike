@@ -523,6 +523,7 @@ pub struct Displacement {
     shard_version: Version,
     /// The version of the replacement receipt, by the same rule.
     receipt_version: Version,
+    deposed: bool,
 }
 
 impl Displacement {
@@ -556,6 +557,10 @@ impl Displacement {
 
     pub(crate) fn shard_version(&self) -> Version {
         self.shard_version
+    }
+
+    pub(crate) fn deposed(&self) -> bool {
+        self.deposed
     }
 
     /// `bound` returns a [`DisplacedInstance`] when `listed` parses as an `InstanceId` that matches an instance in
@@ -594,6 +599,7 @@ impl Displacement {
             looked_up: Vec::new(),
             shard_version: Version::FIRST,
             receipt_version: Version::FIRST,
+            deposed: false,
         }
     }
 
@@ -1928,6 +1934,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             looked_up,
             shard_version,
             receipt_version,
+            deposed: held.deposed(target.owner).is_some(),
         })
     }
 
