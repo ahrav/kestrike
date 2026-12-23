@@ -1292,6 +1292,11 @@ impl<'h> Rooted<'h> {
         let opened = self.at(relative, |above, name| {
             openat(above, name, flags, Mode::empty())
         });
+        let kind = rustix::fs::fstat(&opened).map(|status| FileType::from_raw_mode(status.st_mode));
+        assert!(
+            matches!(kind, Ok(FileType::RegularFile)),
+            "{relative} is no regular file"
+        );
         let mut bytes = Vec::new();
         fs::File::from(opened)
             .read_to_end(&mut bytes)
@@ -4420,6 +4425,36 @@ fn a_case_file_named_outside_its_directory_is_refused_before_any_write() {
         assert_eq!(written.count(), 0, "{file}");
         fs::remove_dir_all(&path).expect("the cases directory goes");
     }
+}
+
+#[test]
+fn a_digest_token_that_names_a_fifo_is_refused_by_its_path() {
+    let document = recorded();
+    let made = Scratch::within(scratch_root(), "judge-quint-digest");
+    let rooted = Rooted::opened(&made.0);
+    rooted.file("empty", "");
+    let fifo = made.0.join("fifo");
+    let queue = Command::new("mkfifo").arg(&fifo).status();
+    assert!(queue.expect("mkfifo starts").success(), "the fifo is made");
+    let empty = expanded("<sha256:empty>", &rooted, &document.fixture);
+    assert_eq!(empty, hexdigest(b""));
+    let (done, waited) = std::sync::mpsc::channel::<()>();
+    let release = std::thread::spawn(move || {
+        let late = waited.recv_timeout(Duration::from_secs(10)).is_err();
+        if late {
+            let _ = OpenOptions::new().write(true).open(&fifo);
+        }
+        late
+    });
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        expanded("<sha256:fifo>", &rooted, &document.fixture)
+    }));
+    let _ = done.send(());
+    let late = release.join().expect("the release ends");
+    assert!(!late, "the read of the fifo waited past its bound");
+    let panicked = ended.expect_err("a digest of a fifo is refused");
+    let said = panicked.downcast_ref::<String>();
+    assert_eq!(said.expect("a sentence"), "fifo is no regular file");
 }
 
 #[test]
