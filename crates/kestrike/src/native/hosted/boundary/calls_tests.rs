@@ -1095,6 +1095,38 @@ fn a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop() {
     assert_eq!(now_us(token, &mut now), OK);
 }
 
+/// The boundary's counters call leaves no note, and the handle's own call leaves one. Over a shell the case made, whose polling thread takes no note: a call through the boundary with the handle's token and the record's own size returns `OK`, writes its record, the mapping of the handle's copy, and leaves no note where none stood, so a C caller's read of the counters asks the polling thread no read of the port, whose members its record does not map. The handle's own call then leaves its note, and a second call through the boundary leaves that note standing: one take finds it, and a second finds none.
+#[test]
+fn the_boundary_s_counters_call_writes_its_record_and_leaves_no_note_and_the_handle_s_own_call_leaves_one()
+ {
+    let mut made = None;
+    let stated = stated(&config());
+    let mut result = sentinel::<StartResult>();
+    let start = |config: Config| {
+        let shell = Shell::new(Table::new(config.entries, config.limits()));
+        made = Some(Arc::clone(&shell));
+        polled(shell, proven(), |_, _, _| {}, || {})
+    };
+    assert_eq!(start_over(&stated.record, &mut result, start), OK);
+    let shell = made.expect("the start made the shell");
+    let token = handle_of(result.runtime);
+    let own = tables::resolve(token).expect("the token names the handle");
+
+    let mut record = sentinel::<CountersRecord>();
+    assert_eq!(counters(token, COUNTERS, &mut record), OK);
+    assert_ne!(record, sentinel(), "the call wrote its record");
+    assert_eq!(record, calls::snapshot(&own.counters_unnoted()));
+    assert!(!shell.take_note(), "the boundary's call left no note");
+
+    let _ = own.counters();
+    assert_eq!(counters(token, COUNTERS, &mut record), OK);
+    assert!(shell.take_note(), "the handle's own call left its note");
+    assert!(!shell.take_note(), "one note, taken once");
+
+    let mut report = sentinel::<StopReport>();
+    assert_eq!(stop(result.runtime, &mut report), OK);
+}
+
 /// A token that names nothing is refused by every call that takes one, with nothing written: the all-zero token, a slot no runtime holds, and a live runtime's slot at another generation, one above its own and one that differs from it above its low word alone. A null out-parameter is refused the same way.
 #[test]
 fn a_token_that_names_nothing_and_a_null_out_parameter_are_refused_with_nothing_written() {
@@ -1286,7 +1318,7 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
 /// A number above every 32-bit one, so a counter that lost its high half on the way reads another value.
 const WIDE: u64 = 1 << 32;
 
-/// The counters' record holds each counter in the member of its name: every counter of the handle and of the engine's two reports holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero.
+/// The counters' record holds each counter in the member of its name: every counter of the handle and of the engine's two reports holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members hold numbers of their own, which no member of the record holds: the record maps none of them.
 #[test]
 fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
     let counters = Counters {
@@ -1321,6 +1353,13 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         entries_in_use: WIDE + 1,
         busy: WIDE + 2,
         late_results: WIDE + 3,
+        bw_in_allowance_exceeded: Some(WIDE + 24),
+        bw_out_allowance_exceeded: Some(WIDE + 25),
+        pps_allowance_exceeded: Some(WIDE + 26),
+        conntrack_allowance_exceeded: Some(WIDE + 27),
+        linklocal_allowance_exceeded: Some(WIDE + 28),
+        rx_missed: Some(WIDE + 29),
+        port_read_us: Some(WIDE + 30),
     };
     // SAFETY: the record is integers alone, and zero is a value of each.
     let nothing: CountersRecord = unsafe { std::mem::zeroed() };

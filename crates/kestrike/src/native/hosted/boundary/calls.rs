@@ -182,7 +182,7 @@ pub unsafe fn now_us(handle: abi::HandleToken, now_us: *mut u64) -> i32 {
     unsafe { answer(now_us, read) }
 }
 
-/// Writes one snapshot of the runtime's counters through `record`, for a caller whose own size of the record is `size`.
+/// Writes one snapshot of the runtime's counters through `record`, for a caller whose own size of the record is `size`. The call copies the handle's snapshot and leaves no note for the polling thread: the record maps none of the client port's members, so a call through the boundary asks no read of the port.
 ///
 /// Returns [`OK`], or [`REFUSED`] for a `size` that is not the library's own size of the record, for a null or misplaced `record` and for a token that names no handle.
 ///
@@ -199,14 +199,14 @@ pub unsafe fn counters(
             return Err(REFUSED);
         }
         Ok(snapshot(
-            &tables::resolve(handle).ok_or(REFUSED)?.counters(),
+            &tables::resolve(handle).ok_or(REFUSED)?.counters_unnoted(),
         ))
     };
     // SAFETY: the caller's contract.
     unsafe { answer(record, read) }
 }
 
-/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it.
+/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map.
 pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
     let Counters {
         fetch,
@@ -214,6 +214,14 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         entries_in_use,
         busy,
         late_results,
+        // The client port's six counts and the instant of their read: the record maps none of the seven and has no member for them. A C mapping of them is a change of its own, with a test of the record's layout and of the exported symbols.
+        bw_in_allowance_exceeded: _,
+        bw_out_allowance_exceeded: _,
+        pps_allowance_exceeded: _,
+        conntrack_allowance_exceeded: _,
+        linklocal_allowance_exceeded: _,
+        rx_missed: _,
+        port_read_us: _,
     } = *counters;
     let FetchReport {
         get_retries,
