@@ -855,8 +855,8 @@ done
   step 1's device lines, and the second heading holds their kinds and their numbers, in hexadecimal
   `major:minor`, as many as step 1 printed device lines; the two lists can stand in another order.
 - **Action:** as root, in the host's PID namespace, from any directory, first make the revision read:
-  `kestrike-bind --version`, by the name step 3 runs the tool by. The shell resolves that name anew in each step,
-  and no read of this runbook records the path or the digest of the file it finds. The tool's answer opens no file
+  `kestrike-bind --version`, by the name step 3 runs the tool by. Step 3 names the tool again, and no read of
+  this runbook records the path or the digest of the file that name finds. The tool's answer opens no file
   and starts no program of the checkout, and no `git` command runs in the checkout ahead of the two reads below.
   The first line of the answer holds the revision the tool's build recorded, which is its builder's statement, as
   `kestrike-bind --help` says of it, or the word `unrecorded`. Then, only where the revision read holds what the
