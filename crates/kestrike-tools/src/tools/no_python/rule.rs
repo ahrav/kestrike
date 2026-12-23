@@ -652,6 +652,14 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         Some(Piece::Text(text, _)) => Some(text),
         _ => None,
     };
+    // Whether the piece at `index` is the keyword `use`: the word spelled plain. Behind `r#`
+    // the word is a name, and behind `$` a macro's parameter.
+    let keyword = |index: usize| {
+        let plain = |(offset, piece): &(usize, Piece<'_>)| {
+            *piece == Piece::Word(b"use") && held[*offset] == b'u'
+        };
+        pieces.get(index).is_some_and(plain) && !(index > 0 && mark(index - 1, b'$'))
+    };
     // The matching of the source's brackets, which `matched` makes at the first reader that
     // asks where a group ends: a source with no generic list behind a word of a start, no `<`
     // at the head of a part of an argument's path and no `$(` in a `use` asks for none.
@@ -730,8 +738,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 entered.clear();
                 while let Some(piece) = at(read) {
                     match (piece, at(read - 1), at(read + 1)) {
-                        // A word `use` opens an import of its own, which is read from there.
-                        (Piece::Word(b"use"), ..) => break,
+                        // The keyword `use` opens an import of its own, which is read from
+                        // there. A name spelled `r#use` and a parameter `$use` are pieces of
+                        // this import as any other name and parameter.
+                        (Piece::Word(b"use"), ..) if keyword(read) => break,
                         // In a `use` with a repetition, a parameter ahead of `as` names no
                         // name that the source brings.
                         (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {

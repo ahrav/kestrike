@@ -1543,6 +1543,60 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
     }
 }
 
+/// A source of two constants, the first under the name `constant`, each with one of the two
+/// `values`, and a macro whose text holds `text` and a start by `name`. The start's line is
+/// the second that `started` gives.
+fn started(constant: &str, values: [&str; 2], text: &str, name: &str) -> (String, String) {
+    let start = format!("        Command::new({name});");
+    let source = format!(
+        "const {constant}: &str = \"{}\";\nconst OTHER: &str = \"{}\";\n\nmacro_rules! start \
+         {{\n    ($($use:ident),*) => {{\n        {text}\n{start}\n    }};\n}}\n",
+        values[0], values[1]
+    );
+    (source, start)
+}
+
+/// A word `use` opens an import only where it is the keyword. A constant may be named
+/// `r#use` and a macro's parameter `$use`, and in the path of a `use` each is a piece of that
+/// import as any other name and parameter. In the first source the constant `r#use` stands
+/// ahead of a repetition that may stand no time, and in the second a parameter `$use` stands
+/// inside such a repetition behind the constant `PROGRAM`: each start draws its line, written
+/// by hand, and none with the values of the two constants changed about. A reader that ends
+/// the walk of a `use` at each word `use` and reads a new import from there passes both
+/// starts, and one that takes a raw name alone for a piece of the import passes the second.
+#[test]
+fn a_name_and_a_parameter_spelled_use_end_no_use_that_holds_them() {
+    for (constant, import, name) in [
+        ("r#use", "use crate::r#use$(::$m)? as T;", "T"),
+        ("PROGRAM", "use a::PROGRAM$(::$use)? as TOOL;", "TOOL"),
+    ] {
+        let (source, start) = started(constant, ["python3", "git"], import, name);
+        assert_eq!(launched(&source), [start], "{import}");
+        let (source, _) = started(constant, ["git", "python3"], import, name);
+        assert_eq!(launched(&source), [] as [&str; 0], "{import}");
+    }
+}
+
+/// A parameter `$use` ahead of `as` inside a repetition of a `use` brings no name, as any
+/// other parameter there, so the start by the new name draws no line though a constant of
+/// the source is named `r#use` and names the interpreter. A reader that ends the walk at the
+/// parameter's word and reads a new import from there takes the word for a name and refuses
+/// the source. The other two sources hold a cast outside every `use`, by the constant and
+/// by a parameter. Each draws its line, written by hand: outside the walk of a `use` the
+/// reader takes a word `use` for the keyword whatever stands ahead of it, and so reads the
+/// cast as a rename.
+#[test]
+fn a_parameter_spelled_use_brings_no_name_in_a_repetition_of_a_use() {
+    let values = ["python3", "git"];
+    let import = "use crate::bins::{$($use as TOOL),+};";
+    let (source, _) = started("r#use", values, import, "TOOL");
+    assert_eq!(launched(&source), [] as [&str; 0], "{import}");
+    for cast in ["let _ = r#use as TOOL;", "let _ = $use as TOOL;"] {
+        let (source, start) = started("r#use", values, cast, "TOOL");
+        assert_eq!(launched(&source), [start], "{cast}");
+    }
+}
+
 /// A chain of renames brings the interpreter's constant under a new name at each link, and a
 /// start by the chain's last name draws its line whatever order the links stand in: here in
 /// the chain's order and in the reverse. A start by a name that no link brings draws none,
