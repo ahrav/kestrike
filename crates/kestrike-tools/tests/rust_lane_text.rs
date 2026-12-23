@@ -1906,11 +1906,14 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// step's flags and the marker's name from the step's marker, and with those names its two texts are the words
 /// of the owner binary's lab line and the message the gate's file holds for `env!` and for the assertion,
 /// inside the guard's item.
-/// The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, is the
+/// The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, opens under
+/// the lab cfg with one statement that takes the file size limit's signal as a write's error, the call of
+/// `kestrike::soak::limits_as_errors` with its result dropped, which reads and writes nothing, so that the
+/// line's write at that limit fails as a write and no signal ends the start. Behind that statement stands the
 /// one write, under the lab cfg, of the lab line whole, its words, the pair the lab module renders from the
 /// kernel crate's item and the line feed in one buffer, and the default build's two statements behind it, by
 /// its text: a `main` that hands the line to standard error in pieces, as a formatting write does on that
-/// unbuffered stream, fails here.
+/// unbuffered stream, fails here, and so does a `main` with any other statement ahead of the write.
 /// Between that write and those two statements `main` holds one block, under the lab cfg: the match on the
 /// first word, whose arm on `build` calls the lab module's `build` and whose other arm calls its `invoked`,
 /// which answers `init` and `reset`. The literal below holds that block as well, so a default build compiles
@@ -1964,6 +1967,8 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
     );
     let whole = concat!(
         "fn main() -> ExitCode {\n",
+        "    #[cfg(kestrike_lab)]\n",
+        "    let _ = kestrike::soak::limits_as_errors();\n",
         "    #[cfg(kestrike_lab)]\n",
         "    let _ = std::io::stderr()\n",
         "        .lock()\n",

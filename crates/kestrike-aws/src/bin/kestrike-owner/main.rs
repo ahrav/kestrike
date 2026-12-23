@@ -36,16 +36,21 @@ mod lab_tests;
 /// A lab build that answers `init`, `reset` or `build` prints no refusal.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store";
 
-/// The first line a build under the lab cfg prints, ahead of every other act of the process, up to the pair that
-/// ends it: the words that say the program is a lab build and name the cfg, one space and `patches=`. Behind
-/// them the line holds two digests of the native patch set, the one the linked install's build record states
-/// ahead of the one of the checkout the build read, as `lab::pair` writes them. `main` hands the line over in
-/// one buffer, its line feed with it, and one `write_all`, so a stream that takes that write whole shows no
-/// other writer's bytes inside the line.
+/// The first line a build under the lab cfg prints, up to the pair that ends it: the words that say the program
+/// is a lab build and name the cfg, one space and `patches=`. Behind them the line holds two digests of the
+/// native patch set, the one the linked install's build record states ahead of the one of the checkout the
+/// build read, as `lab::pair` writes them. The line is the first line of standard error and the first write of
+/// the process, ahead of every argument, file, table, store and device, behind one statement that changes a
+/// signal's disposition and reads and writes nothing: `main` first takes the file size limit's signal as a
+/// write's error, so with standard error at that limit the line's write fails as it fails on a closed stream,
+/// and no signal ends the start. `main` hands the line over in one buffer, its line feed with it, and one
+/// `write_all`, so a stream that takes that write whole shows no other writer's bytes inside the line.
 #[cfg(kestrike_lab)]
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 fn main() -> ExitCode {
+    #[cfg(kestrike_lab)]
+    let _ = kestrike::soak::limits_as_errors();
     #[cfg(kestrike_lab)]
     let _ = std::io::stderr()
         .lock()
