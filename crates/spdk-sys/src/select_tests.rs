@@ -4769,14 +4769,16 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
 /// script's run did not read. Over a copy of the host's install whose metadata names two more
 /// system libraries, the case's own: the archive of the first stands in the copy's `lib`, and
 /// that of the second in a directory of the case's, which the case hands the link last, as the
-/// linker's own directories stand. Under a record whose row of the first library's archive states
+/// linker's own directories stand. Under a record whose row of the first library's archive, or of
+/// one of the plan's archives, states
 /// another digest than the archive's, a build that states the lane's measure of the record's rows
 /// hands on no digest and names three link search paths, the library directory last, and a build
 /// that states no measure hands on the record's digest, since the copies are held to their rows
 /// under a stated measure alone. Under the rows of the copy's archives as they stand and the
 /// lane's measure of them the build hands on the record's digest and names two paths, the
 /// copies' directory and its output directory, and the first
-/// library's archive stands in the copies' directory byte for byte. The archive in `lib` is then
+/// library's archive stands in the copies' directory byte for byte, with the archive and its
+/// copy among the script's rerun inputs. The archive in `lib` is then
 /// exchanged for an older one of another symbol, an archive of another symbol is made in `lib`
 /// under the second library's name, and a further build under the same measure runs no script. A
 /// program that needs the two first symbols then links, by `rustc` under the script's own search
@@ -4832,19 +4834,27 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
         named
     };
     let rows = archive_rows(&warm.lib);
-    let other = rows.replace(&sha256(&read), APPLIED);
-    assert_ne!(other, rows, "{rows}");
-    let (digest, script) = built(&other, true);
-    assert_eq!(digest.as_deref(), Some(""), "a row of another digest");
-    assert_eq!(script.paths, searched(&script, true));
-    let (digest, script) = built(&other, false);
-    assert_eq!(digest.as_deref(), Some(APPLIED), "no measure stated");
-    assert_eq!(script.paths, searched(&script, false));
+    // A row of another digest, of the first library's archive and then of one of the plan's.
+    for archive in [&read, &warm.lib.join("libspdk_nvme.a")] {
+        let other = rows.replace(&sha256(archive), APPLIED);
+        assert_ne!(other, rows, "{rows}");
+        let (digest, script) = built(&other, true);
+        assert_eq!(digest.as_deref(), Some(""), "{}", archive.display());
+        assert_eq!(script.paths, searched(&script, true));
+        let (digest, script) = built(&other, false);
+        assert_eq!(digest.as_deref(), Some(APPLIED), "no measure stated");
+        assert_eq!(script.paths, searched(&script, false));
+    }
     let (digest, script) = built(&rows, true);
     assert_eq!(digest.as_deref(), Some(APPLIED), "the copy's own rows");
     assert_eq!(script.paths, searched(&script, false));
     let copy = script.out.join("archives/libkestrike_read_row.a");
     assert_eq!(std::fs::read(&copy).ok(), std::fs::read(&read).ok());
+    let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+    for watched in [&read, &copy] {
+        let line = std::format!("cargo::rerun-if-changed={}", watched.display());
+        assert!(lines.lines().any(|held| held == line), "{line}: {lines}");
+    }
     let (exchanged, plan) = (root.join("exchanged.a"), script.out.join("link-plan.txt"));
     archive_of(root, &exchanged, "kestrike_exchanged_row", "rcs");
     let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
