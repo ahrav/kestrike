@@ -1793,18 +1793,7 @@ fn a_step_due_beside_an_outstanding_open_waits_for_the_idle_lane() {
 #[test]
 fn a_due_publication_with_no_capture_policy_sets_roll_due() {
     staged_over(warm_volume_certified(0), |mut stage| {
-        let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
-        let mut duties = Duties::new(
-            (
-                &HostGate::qualified(),
-                crate::failover::reconcile::StandbyGate::qualified(),
-            ),
-            Lane::inline(client, stage.storage),
-            records(),
-            None,
-            wide(),
-            super::tests::periods().with_step(NonZeroU64::new(ROUND_US).unwrap()),
-        );
+        let mut duties = step_duties_every(&stage, None, ROUND_US);
         let storage = stage.storage;
         let mut churn = Churn::new();
         let ended = Cell::new(false);
