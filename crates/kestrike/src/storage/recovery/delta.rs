@@ -197,7 +197,8 @@ impl Change<'_> {
             put_identity(out, &identity_of(entry));
             // The deadline, lifetime, tail and extent count, little-endian, as one 16-byte word.
             let (tail, count) = (u128::from(entry.tail), entry.extents.len() as u128);
-            let timers = u128::from(entry.deadline_ns) | u128::from(entry.lifetime_ms) << 64;
+            let pair = Carried::of((entry.deadline_ns, entry.lifetime_ms)).pair();
+            let timers = u128::from(pair.deadline_ns) | u128::from(pair.lifetime_ms) << 64;
             out.extend_from_slice(&(timers | tail << 96 | count << 112).to_le_bytes());
             for extent in &entry.extents {
                 out.extend_from_slice(&extent.to_le_bytes());

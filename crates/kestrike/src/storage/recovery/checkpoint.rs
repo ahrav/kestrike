@@ -74,7 +74,7 @@ use super::super::record::{
 };
 use super::capture::CaptureEntry;
 use super::delta::{Block, Identity, identity_of, stamp as suffix_stamp};
-use super::delta_replay::{Fate, Patch, Seek, SuffixReport, lsns, patch};
+use super::delta_replay::{Fate, Hole, Patch, Seek, SuffixReport, lsns, patch};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
     fingerprint, key_high, last_fits, shared_key,
@@ -421,6 +421,7 @@ pub(crate) struct Member<'a> {
 
 /// The leading words of `entry`'s rows.
 fn fields(entry: &CaptureEntry) -> [u64; FIELDS] {
+    let pair = Carried::of((entry.deadline_ns, entry.lifetime_ms)).pair();
     let key = |at: usize| {
         let mut word = [0; 8];
         word.copy_from_slice(&entry.key[8 * at..8 * at + 8]);
@@ -434,8 +435,8 @@ fn fields(entry: &CaptureEntry) -> [u64; FIELDS] {
         entry.allocation,
         entry.session,
         entry.version,
-        entry.deadline_ns,
-        u64::from(entry.lifetime_ms) | (u64::from(entry.tail) << 32),
+        pair.deadline_ns,
+        u64::from(pair.lifetime_ms) | (u64::from(entry.tail) << 32),
     ]
 }
 
@@ -839,6 +840,7 @@ struct Row {
     print: u64,
     dest: u32,
     form: Form,
+    folded: bool,
 }
 
 impl Row {
@@ -906,6 +908,7 @@ impl Row {
 
     fn undated(mut self) -> Self {
         let pair = (self.deadline_ns, self.lifetime_ms);
+        self.folded = pair.0 == 0 && pair.1 != 0;
         (self.deadline_ns, self.lifetime_ms) = Carried::stored(pair, 0);
         self
     }
@@ -920,8 +923,8 @@ fn row(bytes: &[u8; ROW_LEN]) -> Option<Row> {
     fields_of(bytes, Form::Rows)
 }
 
-/// `Form::Dated` requires zero in bytes `74..76` and supplies bytes `76..80` to [`Carried::stored`] as a little-endian `u32`.
-fn dated_row(bytes: &[u8; ROW_LEN]) -> Option<Row> {
+/// `Form::Dated` requires zero in bytes `74..76` and supplies bytes `76..80` to [`Carried::stored`] as a little-endian `u32`, or zero when the row's session exceeds `checkpoint`, the session of the row's checkpoint.
+fn dated_row(bytes: &[u8; ROW_LEN], checkpoint: u64) -> Option<Row> {
     let word = u64::from_le_bytes(bytes[72..80].try_into().unwrap());
     let after = u64::from_le_bytes(bytes[88..96].try_into().unwrap());
     if word >> 16 & 0xFFFF != 0 || after != 0 {
@@ -929,7 +932,12 @@ fn dated_row(bytes: &[u8; ROW_LEN]) -> Option<Row> {
     }
     let mut row = fields_of(bytes, Form::Dated)?;
     let pair = (row.deadline_ns, row.lifetime_ms);
-    (row.deadline_ns, row.lifetime_ms) = Carried::stored(pair, (word >> 32) as u32);
+    let live_s = match row.session > checkpoint {
+        true => 0,
+        false => (word >> 32) as u32,
+    };
+    row.folded = pair.0 == 0 && pair.1 != 0;
+    (row.deadline_ns, row.lifetime_ms) = Carried::stored(pair, live_s);
     Some(row)
 }
 
@@ -951,6 +959,7 @@ fn fields_of(bytes: &[u8; ROW_LEN], form: Form) -> Option<Row> {
         print: 0,
         dest: 0,
         form,
+        folded: false,
     })
 }
 
@@ -997,6 +1006,7 @@ fn compact_row(bytes: &[u8], mask: u8, shared: &Shared) -> Option<Row> {
             print: 0,
             dest: 0,
             form: Form::Compact,
+            folded: false,
         }
         .undated()
     })
@@ -2386,18 +2396,44 @@ pub struct SlotDecode {
 
 #[derive(Debug)]
 struct Stamps {
-    checkpoint: (u64, Option<BootStamp>),
-    /// Each row holds a replayed suffix's session, `suffix.start` when the replay range starts there, and any boot stamp read from that block.
-    suffixes: [(u64, Option<u64>, Option<BootStamp>); MAX_CHAIN],
+    checkpoint: (u64, Seen),
+    /// Each row holds a replayed suffix's session, `suffix.start` when the replay range starts there, and the boot stamps read from that block.
+    suffixes: [(u64, Option<u64>, Seen); MAX_CHAIN],
     len: usize,
     past: bool,
+}
+
+/// `Seen` tracks whether reads of one unit agree on an `Option<BootStamp>`, distinguishing zero reads from agreement on `None`.
+#[derive(Debug, Clone, Copy, Default)]
+enum Seen {
+    #[default]
+    Unread,
+    Read(Option<BootStamp>),
+    Differing,
+}
+
+impl Seen {
+    fn note(&mut self, stamp: Option<BootStamp>) {
+        *self = match *self {
+            Self::Unread => Self::Read(stamp),
+            Self::Read(held) if held == stamp => Self::Read(held),
+            _ => Self::Differing,
+        };
+    }
+
+    fn stamp(self) -> Option<BootStamp> {
+        match self {
+            Self::Read(stamp) => stamp,
+            _ => None,
+        }
+    }
 }
 
 impl Stamps {
     fn of(checkpoint: u64, (prefix, cut, ancestry): (&Layout, u64, &[Suffix])) -> Self {
         let mut stamps = Self {
-            checkpoint: (checkpoint, None),
-            suffixes: [(0, None, None); MAX_CHAIN],
+            checkpoint: (checkpoint, Seen::Unread),
+            suffixes: [(0, None, Seen::Unread); MAX_CHAIN],
             len: 0,
             past: false,
         };
@@ -2409,7 +2445,7 @@ impl Stamps {
             let first = (range.start == suffix.start).then_some(suffix.start);
             match stamps.suffixes.get_mut(stamps.len) {
                 Some(row) => {
-                    *row = (suffix.session, first, None);
+                    *row = (suffix.session, first, Seen::Unread);
                     stamps.len += 1;
                 }
                 None => stamps.past = true,
@@ -2418,17 +2454,25 @@ impl Stamps {
         stamps
     }
 
-    fn writers(&self) -> Writers {
+    /// For a suffix in the checkpoint session, `writers` skips the first-block note when `seen.stamp()` is `None` and a replay tail hole starts at that block. Any replayed suffix with `session < checkpoint` voids the writers.
+    fn writers(&self, tails: &[Hole]) -> Writers {
         let mut writers = Writers::default();
-        writers.note(self.checkpoint.0, self.checkpoint.1);
-        for &(session, first, stamp) in &self.suffixes[..self.len] {
+        let (checkpoint, seen) = self.checkpoint;
+        writers.note(checkpoint, seen.stamp());
+        let mut older = false;
+        for &(session, first, seen) in &self.suffixes[..self.len] {
+            older |= session < checkpoint;
+            let stamp = seen.stamp();
+            let unwritten =
+                |first: u64| stamp.is_none() && tails.iter().any(|hole| hole.lsn == first);
             match first {
+                Some(first) if session == checkpoint && unwritten(first) => {}
                 Some(_) => writers.note(session, stamp),
-                None if session != self.checkpoint.0 => writers.note(session, None),
+                None if session != checkpoint => writers.note(session, None),
                 None => {}
             }
         }
-        if self.past {
+        if self.past || older {
             writers.void();
         }
         writers
@@ -2634,9 +2678,10 @@ impl SlotDecode {
     }
 
     fn unit_0(&mut self, bytes: &[u8]) {
-        self.stamps.checkpoint.1 = bytes
+        let stamp = bytes
             .get(..UNIT_LEN)
             .and_then(|unit| self.context.stamp(unit));
+        self.stamps.checkpoint.1.note(stamp);
     }
 
     /// The decode job of units `[first, first + count)`, clipped to the named units, from `bytes`, the whole units a
@@ -2671,7 +2716,7 @@ impl SlotDecode {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
         let context = &self.context;
-        for (session, first, stamp) in &mut self.stamps.suffixes[..self.stamps.len] {
+        for (session, first, seen) in &mut self.stamps.suffixes[..self.stamps.len] {
             let held = first
                 .and_then(|first| first.checked_sub(lsn))
                 .and_then(|at| usize::try_from(at).ok())
@@ -2687,7 +2732,13 @@ impl SlotDecode {
                     lsn: first,
                 };
                 let mut unit = *held;
-                *stamp = suffix_stamp(context.crc, context.write, block, context.reader, &mut unit);
+                seen.note(suffix_stamp(
+                    context.crc,
+                    context.write,
+                    block,
+                    context.reader,
+                    &mut unit,
+                ));
             }
         }
         if let Some(replay) = &mut self.replay {
@@ -3008,7 +3059,9 @@ impl Context {
                     }
                     let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
                     match form {
-                        Form::Dated => decode_rows(write, packed, filled, keep, rows, dated_row),
+                        Form::Dated => decode_rows(write, packed, filled, keep, rows, |bytes| {
+                            dated_row(bytes, self.checkpoint.session)
+                        }),
                         _ => decode_rows(write, packed, filled, keep, rows, |bytes| {
                             row(bytes).map(Row::undated)
                         }),
@@ -3230,6 +3283,7 @@ impl SlotDecode {
                 chunks
             })
             .collect();
+        let writers = self.stamps.writers(&report.tails);
         Some(SlotLoad {
             verdict,
             cause,
@@ -3246,7 +3300,7 @@ impl SlotDecode {
             slot_withheld,
             slot_found: found,
             patch,
-            writers: self.stamps.writers(),
+            writers,
         })
     }
 }
@@ -3283,6 +3337,8 @@ struct Regroup {
     broken: Option<usize>,
     /// A row break contradicts the decoded entry sequence.
     foreign: bool,
+    /// Whether the row that opened the open entry, and the one that opened the cut entry, stored a zero deadline beside a nonzero lifetime.
+    folds: (bool, bool),
 }
 
 impl Regroup {
@@ -3307,6 +3363,7 @@ impl Regroup {
         let Some(rows) = rows else {
             if let Some(open) = self.open.take() {
                 self.cut = Some(open);
+                self.folds.1 = self.folds.0;
             }
             // Entry rows reside in data units (`at > 0`), so only an undecoded data unit can interrupt an entry.
             if at > 0 {
@@ -3323,7 +3380,10 @@ impl Regroup {
             left -= 1;
             let (entry, route) = match self.open.take() {
                 Some((mut entry, route, next, count))
-                    if row.index == next && row.count == count && row.continues(&entry) =>
+                    if row.index == next
+                        && row.count == count
+                        && row.folded == self.folds.0
+                        && row.continues(&entry) =>
                 {
                     entry.extents.push(row.extent);
                     (entry, route)
@@ -3347,6 +3407,7 @@ impl Regroup {
                 }
             };
             if row.index + 1 < row.count {
+                self.folds.0 = row.folded;
                 self.open = Some((entry, route, row.index + 1, row.count));
             } else if !std::mem::take(&mut self.orphan) {
                 let (print, dest) = route;
@@ -3388,7 +3449,9 @@ impl Regroup {
             hidden * counts.most,
         );
         let index = usize::from(row.index);
-        let names_cut = cut.as_ref().is_some_and(|(entry, ..)| row.continues(entry));
+        let folded = self.folds.1;
+        let names_cut =
+            (cut.as_ref()).is_some_and(|(entry, ..)| row.folded == folded && row.continues(entry));
         let gap = cut.as_ref().and_then(|(_, _, next, count)| {
             let gap = index.checked_sub(usize::from(*next))?;
             (names_cut && row.count == *count && (fewest..=run).contains(&gap)).then_some(gap)
@@ -3436,6 +3499,7 @@ impl Regroup {
         );
         (self.open, self.orphan) = (later.open, later.orphan);
         (self.cut, self.hidden) = (later.cut, later.hidden);
+        self.folds = later.folds;
     }
 }
 
@@ -3492,6 +3556,7 @@ mod verification {
             return;
         };
         kani::assume(decoded.count <= 3);
+        kani::assume(decoded.deadline_ns != 0 || decoded.lifetime_ms == 0);
         let entry = CaptureEntry {
             key: decoded.key,
             allocation: decoded.allocation,
