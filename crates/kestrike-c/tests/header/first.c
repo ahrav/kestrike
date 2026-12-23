@@ -55,7 +55,10 @@ static const uint8_t object[KESTRIKE_OBJECT_KEY_LEN] = { 0x11 };
  * reads "stays alive": the device may still reach memory that an exit
  * would hand back, until the host or the device is contained from outside.
  * It does not return. A signal whose handler returns ends one pause, so
- * the pause stands in a loop.
+ * the pause stands in a loop. The hold stands against the four signals
+ * whose action `main` set to ignore. It does not stand against any other
+ * signal whose action ends the process: that one ends the hold and the
+ * process with it.
  */
 static void stay_alive(void)
 {
@@ -202,6 +205,18 @@ int main(void)
 	 */
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR ||
 	    signal(SIGXFSZ, SIG_IGN) == SIG_ERR)
+		return 1;
+	/*
+	 * The two signals a manager and a terminal send, set to ignore as
+	 * well. This program ends by itself behind one get, so it takes
+	 * neither, and its hold then stands against both. A service that runs
+	 * until its manager's signal takes that signal in a handler or a
+	 * waiting thread of its own and calls kestrike_stop in ordinary code,
+	 * as the guide states. Any other signal whose action ends the process
+	 * still ends it with the runtime up.
+	 */
+	if (signal(SIGTERM, SIG_IGN) == SIG_ERR ||
+	    signal(SIGINT, SIG_IGN) == SIG_ERR)
 		return 1;
 
 	answer = kestrike_start(&config, &result);

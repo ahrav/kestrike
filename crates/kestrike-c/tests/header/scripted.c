@@ -12,12 +12,12 @@
  * runtime does that came up with no owner in reach and stops with nothing
  * held. The stand-in ends the process with a status of its own in two
  * places, so the case reads each with no bound in wall-clock time:
- * SCRIPTED_UNGUARDED where the start finds the action of SIGPIPE or of
- * SIGXFSZ at anything but ignore, and SCRIPTED_HELD from its own `pause`,
- * which a program that holds itself alive reaches, and no other. It sets
- * both actions to the default when it is loaded, ahead of the program's
- * `main`, so the start finds what the program set and nothing that the
- * process was started with.
+ * SCRIPTED_UNGUARDED where the start finds the action of SIGPIPE, of
+ * SIGXFSZ, of SIGTERM or of SIGINT at anything but ignore, and
+ * SCRIPTED_HELD from its own `pause`, which a program that holds itself
+ * alive reaches, and no other. It sets the four actions to the default when
+ * it is loaded, ahead of the program's `main`, so the start finds what the
+ * program set and nothing that the process was started with.
  */
 
 #include <kestrike.h>
@@ -50,21 +50,24 @@ static int ignored(int number)
 }
 
 /*
- * Both actions at the default from the load of this library on. A process
- * begins with the actions it was started with, and an ignore among them
- * would answer the start's read for a program that set none.
+ * The four actions at the default from the load of this library on. A
+ * process begins with the actions it was started with, and an ignore among
+ * them would answer the start's read for a program that set none.
  */
 __attribute__((constructor)) static void defaulted(void)
 {
 	signal(SIGPIPE, SIG_DFL);
 	signal(SIGXFSZ, SIG_DFL);
+	signal(SIGTERM, SIG_DFL);
+	signal(SIGINT, SIG_DFL);
 }
 
 int32_t kestrike_start(const kestrike_config *config,
 		       kestrike_start_result *result)
 {
 	(void)config;
-	if (!ignored(SIGPIPE) || !ignored(SIGXFSZ))
+	if (!ignored(SIGPIPE) || !ignored(SIGXFSZ) || !ignored(SIGTERM) ||
+	    !ignored(SIGINT))
 		_exit(SCRIPTED_UNGUARDED);
 	if (scripted("KESTRIKE_SCRIPT_START", "panicked"))
 		return KESTRIKE_PANICKED;

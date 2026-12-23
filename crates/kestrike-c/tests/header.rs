@@ -95,13 +95,14 @@ const FIRST: [&str; 1] = ["start"];
 const HELD: i32 = 77;
 
 /// The status the stand-in's start ends a process with where the action of
-/// `SIGPIPE` or of `SIGXFSZ` is not ignore.
+/// `SIGPIPE`, of `SIGXFSZ`, of `SIGTERM` or of `SIGINT` is not ignore.
 const UNGUARDED: i32 = 78;
 
-/// The words of a shell that sets the action of `SIGPIPE` and of `SIGXFSZ`
-/// to ignore and then replaces itself with the program named behind them,
-/// which so begins with both actions at ignore.
-const IGNORING: &str = "trap '' PIPE XFSZ; exec \"$0\"";
+/// The words of a shell that sets the action of `SIGPIPE`, of `SIGXFSZ`,
+/// of `SIGTERM` and of `SIGINT` to ignore and then replaces itself with
+/// the program named behind them, which so begins with the four actions at
+/// ignore.
+const IGNORING: &str = "trap '' PIPE XFSZ TERM INT; exec \"$0\"";
 
 /// One script of the stand-in: the words its calls read from the
 /// environment, and what the first program then does, its exit status and
@@ -240,10 +241,10 @@ fn copied(library: &Path, compiler: &str, language: &[&str], text: &str) -> Stri
 /// file name in a directory of this call's own, and the program is built
 /// the same way from a copy of `first` there and linked against it. Each
 /// run starts as a shell under [`IGNORING`], from an environment of its
-/// script's words alone, so the program begins with both actions at
-/// ignore. The stand-in sets both to the default at its load, so its start
-/// reads what the program set, and no run's status rests on the actions
-/// this process was started with.
+/// script's words alone, so the program begins with the four actions at
+/// ignore. The stand-in sets the four to the default at its load, so its
+/// start reads what the program set, and no run's status rests on the
+/// actions this process was started with.
 fn scripted(first: &str) -> Vec<(Option<i32>, Vec<String>)> {
     let own = shipped::own_dir("header");
     let (compiler, language) = LANGUAGES[0];
@@ -515,7 +516,7 @@ mod interface {
     /// The first program keeps itself alive or ends as the header's table
     /// "When the process may end" asks, behind each answer of the start, of
     /// the get and of the stop that the stand-in scripts: [`SCRIPTS`] states
-    /// each. Its start finds both signals' actions at ignore, or the
+    /// each. Its start finds the four signals' actions at ignore, or the
     /// stand-in ends the run with a status of its own.
     #[test]
     fn the_first_program_stays_alive_or_ends_as_the_header_s_table_asks() {
@@ -570,11 +571,11 @@ mod interface {
     /// compiler reads it, is refused by both compilers under the ladder's
     /// checks, with the constant's name. The first program with one of its
     /// decisions taken out ends with another status than the header's table
-    /// asks under the script that decision answers, the two that set no
-    /// action of `SIGPIPE` or of `SIGXFSZ` among them, each of which begins
-    /// with its signal ignored as every run does. The copy with no budget
-    /// of a first program whose mappings' path counts its NUL prints two
-    /// numbers that differ.
+    /// asks under the script that decision answers, the four that each set
+    /// no action of one of `SIGPIPE`, `SIGXFSZ`, `SIGTERM` and `SIGINT`
+    /// among them, each of which begins with its signal ignored as every
+    /// run does. The copy with no budget of a first program whose mappings'
+    /// path counts its NUL prints two numbers that differ.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -729,6 +730,8 @@ mod interface {
             ),
             ("signal(SIGPIPE, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
             ("signal(SIGXFSZ, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
+            ("signal(SIGTERM, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
+            ("signal(SIGINT, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
             (
                 "\t\tprintf(\"get-cause %u\\n\", (unsigned)submitted.cause);\n\t\treturn 0;\n",
                 "\t\treturn 1;\n",
