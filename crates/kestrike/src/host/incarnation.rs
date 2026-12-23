@@ -1016,7 +1016,12 @@ type Building<'b, 'l, S, L, P> = (
     &'b mut Option<Duties<'l, S, L, P>>,
 );
 
-fn unserved(serving: &Serving, bounds: &Bounds, mut engine: EngineBudget) -> Option<Exit> {
+fn unserved(
+    serving: &Serving,
+    bounds: &Bounds,
+    mut engine: EngineBudget,
+    arena: bool,
+) -> Option<Exit> {
     if serving.periods.within(bounds).is_err() {
         return Some(Exit::Fault(UNWINDOWED.to_owned()));
     }
@@ -1025,7 +1030,7 @@ fn unserved(serving: &Serving, bounds: &Bounds, mut engine: EngineBudget) -> Opt
     }
     let (config, headroom) = serving.capture?;
     match CapturePolicy::new(config, 0, &mut engine) {
-        Ok(policy) => CaptureRefusal::of(&policy, headroom).map(uncaptured),
+        Ok(policy) => CaptureRefusal::of(&policy, headroom, arena).map(uncaptured),
         Err(refused) => Some(uncaptured(refused)),
     }
 }
@@ -1567,7 +1572,8 @@ where
         // bounds of its inputs, so periods that pass that window start no incarnation: no status is published,
         // no store request is issued and nothing connects; the refused open's line is offered and its caller
         // told at the common end, and the client and the transport return.
-        if let Some(fault) = unserved(&serving, &inputs.bounds(), *budget) {
+        let arena = attachment.storage.has_sequence_arena();
+        if let Some(fault) = unserved(&serving, &inputs.bounds(), *budget, arena) {
             // No phase takes the serving clock of periods that were refused, and none builds a fencer over the
             // device's connect: the clock and then the connect, never called, drop here through `discarded`,
             // each inside an unwind boundary of its own, beside the uncalled step, and an unwind of any of the

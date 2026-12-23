@@ -190,12 +190,23 @@ pub enum CaptureRefusal {
 }
 
 impl CaptureRefusal {
-    pub(in crate::host) fn of(policy: &CapturePolicy, mut budget: EngineBudget) -> Option<Self> {
+    pub(in crate::host) fn of(
+        policy: &CapturePolicy,
+        mut budget: EngineBudget,
+        arena: bool,
+    ) -> Option<Self> {
+        #[cfg(test)]
+        let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let admit_arena = false;
         #[cfg(test)]
         let admit_side_list = ADMIT_SIDE_LIST.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let admit_side_list = false;
         let snapshot = policy.n_max().min(policy.slot_bound());
+        if arena && !admit_arena {
+            return Some(Self::SequenceArena);
+        }
         if policy.side_cap().entries < snapshot && !admit_side_list {
             return Some(Self::SideList);
         }
@@ -270,16 +281,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) -> Result<(), CaptureRefusal> {
         #[cfg(test)]
         super::tests::building(super::tests::Builder::Capturing);
-        #[cfg(test)]
-        let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
-        #[cfg(not(test))]
-        let admit_arena = false;
         let refusal = match self.capture {
             Some(_) => None,
-            None if self.lane.storage().has_sequence_arena() && !admit_arena => {
-                Some(CaptureRefusal::SequenceArena)
+            None => {
+                let arena = self.lane.storage().has_sequence_arena();
+                CaptureRefusal::of(&policy, budget, arena)
             }
-            None => CaptureRefusal::of(&policy, budget),
         };
         if let Some(cause) = refusal {
             return Err(cause);

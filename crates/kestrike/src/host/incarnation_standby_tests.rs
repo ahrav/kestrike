@@ -1790,7 +1790,8 @@ fn serving_inputs_refused_from_the_inputs_alone_end_a_nominated_standby_beside_a
     use crate::host::serve::tests::warm_volume_certified;
     use crate::net::{Outcome as Fetched, SessionState};
     for (text, refused, served) in refused_serving() {
-        for (serving, refuses) in [(refused, true), (served, false)] {
+        let plain = Drive::plain().storage;
+        for ((serving, storage), refuses) in [(refused, true), ((served, plain), false)] {
             let volume = warm_volume_certified(0);
             let store = volume.0.clone();
             staged_over(volume, |mut stage| {
@@ -1843,6 +1844,7 @@ fn serving_inputs_refused_from_the_inputs_alone_end_a_nominated_standby_beside_a
                             let mut idle = || {};
                             let drive = Drive {
                                 serving,
+                                storage,
                                 connecting: Box::new(move || connecting.set(true)),
                                 ..nominated(&mut idle)
                             };

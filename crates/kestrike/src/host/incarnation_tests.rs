@@ -74,7 +74,7 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::storage;
 use crate::storage::{
     AttachError, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason, QuiesceProgress,
-    ServingClock, SpdkAttachError, WarmSource,
+    ServingClock, SpdkAttachError, Storage, WarmSource,
 };
 
 #[path = "incarnation_standby_tests.rs"]
@@ -386,6 +386,7 @@ struct Drive<'d> {
     window_us: u64,
     /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
     persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
+    storage: fn() -> Storage<TestPlatform>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -459,6 +460,7 @@ impl Drive<'_> {
             witness_us: Box::new(|| 0),
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
+            storage: || storage(1),
         }
     }
 }
@@ -720,6 +722,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         mut witness_us,
         window_us,
         mut persist,
+        storage: stored,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -732,7 +735,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let client = Client::open(recorder.clone(), log).unwrap();
     let (mut local, mut plane) = (world.local(), fresh_tests::plane());
     let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
-    let volume = storage(1);
+    let volume = stored();
     if closed {
         volume.close();
     }
@@ -1099,7 +1102,7 @@ fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnatio
         volume: VolumeId::new("vol-0c").expect("a volume"),
         ..fixture
     };
-    let [(_, short, _), ..] = refused_serving();
+    let [(_, (short, _), _), ..] = refused_serving();
     for (window, holder, bounds) in [
         (Some(sum), other, linked().bounds),
         (Some(sum), other, short.bounds),
@@ -1163,7 +1166,10 @@ fn named(record: &ShardRecord) -> (Host, Option<Host>, ShardGeneration, u32) {
     (owner, standby, generation, attempts)
 }
 
-fn refused_serving() -> [(&'static str, Serving, Serving); 5] {
+type Stored = fn() -> Storage<TestPlatform>;
+
+fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 6] {
+    let plain: Stored = || storage(1);
     let margined = |margin| Serving {
         bounds: crate::storage::checkpoint::SuffixBounds {
             margin,
@@ -1183,27 +1189,35 @@ fn refused_serving() -> [(&'static str, Serving, Serving); 5] {
     [
         (
             "suffix Margin { margin: 4, span: 5 }",
-            margined(4),
+            (margined(4), plain),
             margined(5),
         ),
         (
             "capture InvalidConfig",
-            captured(|config, _| config.fast_unit_ns = 0),
-            capturing(),
-        ),
-        (
-            "capture SideList",
-            captured(|config, _| config.q_cap = 4095),
-            capturing(),
-        ),
-        (
-            "capture Budget",
-            captured(|_, headroom| *headroom = EngineBudget::new(0)),
+            (captured(|config, _| config.fast_unit_ns = 0), plain),
             capturing(),
         ),
         (
             "capture Memory(EngineBudgetExceeded { limit: 67108864, used: 0, requested: 69731568 })",
-            captured(|config, _| config.extent_words = 1 << 24),
+            (captured(|config, _| config.extent_words = 1 << 24), plain),
+            capturing(),
+        ),
+        (
+            "capture SequenceArena",
+            (capturing(), crate::storage::warm_sim::sequence_storage),
+            capturing(),
+        ),
+        (
+            "capture SideList",
+            (captured(|config, _| config.q_cap = 4095), plain),
+            capturing(),
+        ),
+        (
+            "capture Budget",
+            (
+                captured(|_, headroom| *headroom = EngineBudget::new(0)),
+                plain,
+            ),
             capturing(),
         ),
     ]
@@ -1213,13 +1227,15 @@ fn refused_serving() -> [(&'static str, Serving, Serving); 5] {
 fn serving_inputs_refused_from_the_inputs_alone_start_no_incarnation_of_a_restart_role() {
     use crate::failover::restart::tests::writes;
     for (text, refused, served) in refused_serving() {
-        for (serving, refuses) in [(refused, true), (served, false)] {
+        let plain = Drive::plain().storage;
+        for ((serving, storage), refuses) in [(refused, true), ((served, plain), false)] {
             let (world, link) = (World::warm(false), Link::default());
             let (before, written) = (shard_now(&world.store), writes(&world.store));
             let connected = Rc::new(Cell::new(false));
             let connecting = Rc::clone(&connected);
             let drive = Drive {
                 serving,
+                storage,
                 connecting: Box::new(move || connecting.set(true)),
                 ..Drive::plain()
             };
