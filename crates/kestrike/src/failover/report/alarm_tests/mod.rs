@@ -36,6 +36,7 @@ use sha2::{Digest, Sha256};
 
 pub(crate) mod controls;
 mod emitters;
+mod first_reading;
 mod flat;
 mod matched;
 mod owner_states;
@@ -2981,11 +2982,13 @@ fn report(entry: crate::failover::report::VolumeEntry) -> controls::Step {
     }
 }
 
-/// A count of 5 in tenure A, then 3 in tenure B, fires a `delta >= 3` row: as the report contract states, the first
-/// reading of tenure B, 0, is its baseline, and B's rise to 3 counts. Control: the reset-blind evaluator computes
-/// 0 - 5, a negative delta, and stays silent. A first reading of a tenure forms no delta, so tenure A at 1 then
-/// tenure B first read at 4 stays silent where a rule that reads any rise across tenures would fire. An entry with
-/// no tenure, or at epoch 0, forms no series.
+/// A count of 5 in tenure A, then 0 and 3 in tenure B, fires a `delta >= 3` row: tenure B's series is its own, its
+/// first reading of 0 adds nothing, and its rise to 3 counts. Control: the reset-blind evaluator computes 0 - 5, a
+/// negative delta, and stays silent. Tenure A at 1, then tenure B first read at 4 and at 4 again: the report ahead
+/// of B's first reading holds no entry of B, so a monitor that holds that report counts the 4 from zero, as the
+/// report contract's rule of the tenure identity states, and the row fires once, on that reading. A monitor that
+/// does not hold that report, one whose first record is B's first report, takes the 4 as B's baseline and stays
+/// silent. An entry with no tenure, or at epoch 0, forms no series.
 #[test]
 fn a_delta_counts_from_each_reset_and_a_reset_blind_evaluator_misses_it() {
     let catalog = catalog();
@@ -3000,15 +3003,22 @@ fn a_delta_counts_from_each_reset_and_a_reset_blind_evaluator_misses_it() {
         [],
         "the reset-blind evaluator stays silent on a negative delta"
     );
-    let baseline = [
+    let later = [
         report(unknown_count(1, 2)),
         report(unknown_count(4, 4)),
         report(unknown_count(4, 4)),
     ];
+    let inputs = accepted("store-unknown-rate", &later);
+    let held = evaluate(&rate, &inputs, Deltas::ResetAware);
     assert_eq!(
-        fired(&rate, &baseline),
+        held.iter().map(|f| f.at_us).collect::<Vec<_>>(),
+        [at(&inputs[1])],
+        "behind a held report with no entry of its tenure, a first reading counts from zero"
+    );
+    assert_eq!(
+        evaluate(&rate, &inputs[1..], Deltas::ResetAware),
         [],
-        "a tenure's first reading is its baseline"
+        "without the report ahead, a tenure's first reading is its baseline"
     );
     let unactivated = [0, 3, 6].map(|count| {
         let mut entry = unknown_count(count, 2);
