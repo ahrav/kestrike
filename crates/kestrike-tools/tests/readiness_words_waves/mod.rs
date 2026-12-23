@@ -5,6 +5,7 @@
 //! stand as word rows, which the walking cases of `readiness_words` check.
 
 mod bind_read;
+mod kept_listing;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
