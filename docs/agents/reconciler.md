@@ -770,7 +770,8 @@ instance metadata service at 169.254.169.254, port 80: one IMDSv2 session
 of 60 s (`PUT /latest/api/token`), the role listing
 (`/latest/meta-data/iam/security-credentials/`) and the listed role's
 document. With no credentials held the three share 500 ms; with unexpired
-ones held they share at most half the time the call has left, and a read
+ones held they share the shorter of 500 ms and half the time the call has
+left, and a read
 that fails leaves the held ones in use and prints no line. A read that
 fails with none held
 ends its call at stage `Credentials` with the read's kind, and the call
@@ -802,7 +803,7 @@ without `Code` `Success`, its three key fields and an `Expiration` still
 ahead; `ConnectionRefused` or `NetworkUnreachable` where nothing listens
 at the address in the service's network namespace; `FileTooLarge` for an
 answer above 64 KiB; and `WouldBlock` (`operation would block`) where both
-of the client's refresh threads are still inside a request of an earlier
+of the role's refresh threads are still inside a request of an earlier
 read. A state of the instance in this list stands until someone changes
 the instance, and each restart ends the same way until then.
 

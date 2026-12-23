@@ -85,8 +85,10 @@
     and then fails every read; it goes to the role's owner: escalate to `{escalation_owner}` with the line, as
     [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
     sends an EC2 denial. `ResourceNotFoundException`: the name holds no table; go to
-    [the restore section](#store-restore). A throttling code or `ExpiredTokenException`: escalate to
-    `{escalation_store}` with the line and its count, and go on to step 2. `Unsent`: read the tick's
+    [the restore section](#store-restore). A throttling code: escalate to `{escalation_store}` with the line
+    and its count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as
+    expired where the host's clock read them unexpired; escalate to `{escalation_owner}` with the line and a
+    reading of the host's clock. `Unsent`: read the tick's
     `instances:` and `volumes:` lines, whose `failed at Credentials` names the credential read
     ([the reconciler guide](../../agents/reconciler.md#credential-read)); with or without one, go on to
     step 2.
