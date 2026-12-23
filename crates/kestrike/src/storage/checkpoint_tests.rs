@@ -5350,7 +5350,9 @@ fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_show_the_d
         let first = layout.units - region;
         let unit_of = |place: u64| first + (from + place) % region;
         let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+        let last = unit_of(blocks - 1) as usize * IO_UNIT;
         let mut issues = vec![0; blocks as usize];
+        let mut beside_last = Vec::new();
         loop {
             let reads: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
             let jobs: Vec<_> = std::iter::from_fn(|| reader.decode().work()).collect();
@@ -5360,15 +5362,20 @@ fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_show_the_d
             for range in reads {
                 let (start, end) = (range.start() as usize, range.end() as usize);
                 let mut read = bytes[start..end].to_vec();
+                let mut held = Vec::new();
                 for place in 0..blocks {
                     let at = unit_of(place) as usize * IO_UNIT;
                     if !(start..end).contains(&at) {
                         continue;
                     }
                     issues[place as usize] += 1;
+                    held.push(place);
                     if last_whole && place == blocks - 1 && issues[place as usize] == 1 {
                         read[at - start..][..IO_UNIT].fill(0x11);
                     }
+                }
+                if (start..end).contains(&last) {
+                    beside_last = held;
                 }
                 if let Some(job) = reader.completed(range, read) {
                     reader.decode().landed(run(job));
@@ -5392,8 +5399,11 @@ fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_show_the_d
             "{what}"
         );
         assert!(
-            issues[twice as usize..].iter().all(|count| *count == 2),
-            "{what}"
+            (twice..blocks).all(|place| {
+                let thrice = last_whole && beside_last.contains(&place);
+                issues[place as usize] == 2 + u64::from(thrice)
+            }),
+            "{what}: the read of a block that opens on its second issue is issued a third time"
         );
         let holes = |holes: &[crate::storage::recovery::delta_replay::Hole]| -> Vec<u64> {
             holes.iter().map(|hole| hole.lsn - from).collect()

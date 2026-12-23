@@ -198,7 +198,6 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
         .chain(base.later.iter().copied())
         .chain([base.last, base.unwritten])
         .collect();
-    let mut over_the_tail = 0;
     for units in READS {
         let mut longest = 0;
         for (unit, bad) in (blocks.iter())
@@ -214,18 +213,11 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
             longest = longest.max(read.len());
             assert!(read.contains(&unit), "{what}: {read:?}");
             assert_eq!(first.applied, 1, "{what}");
-            let tail = !covered(hit, &[base.unwritten]).is_empty();
-            let thrice = tail
-                && match bad {
-                    Bad::Other(source) => base.slot.contains(&(source + (base.unwritten - hit.0))),
-                    _ => true,
-                };
-            over_the_tail += usize::from(thrice);
             for block in &read {
                 assert_eq!(
                     issues(first, *block),
-                    2 + usize::from(thrice),
-                    "{what}: block {block}: a lie that changes the first unwritten block's bytes is settled by a third issue, and every other lie by the second; a misdirected read changes them where it returns a unit of the slot for that block"
+                    3,
+                    "{what}: block {block}: a block of a read that lied loads or takes its class on two equal reads behind the lie"
                 );
             }
             assert_eq!(first.after.checkpoint, first.before.checkpoint, "{what}");
@@ -255,10 +247,6 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
             "reads of {units} blocks: a read carries several blocks of the suffix"
         );
     }
-    assert_eq!(
-        over_the_tail, 7,
-        "the rows whose lie changed the first unwritten block's bytes: both lies over its own read at reads of one and of two blocks, and the lying read of three blocks at reads of four"
-    );
 }
 
 #[test]
@@ -360,5 +348,82 @@ fn damaged_blocks_ahead_of_a_last_block_misread_once_drop_the_checkpoint_as_a_ri
                 assert_eq!(served, cold(&base.world.held), "{what}");
             }
         }
+    }
+}
+
+fn keep_beside(media: &Media, block: &[u8]) -> u64 {
+    let mut media = media.borrow_mut();
+    let units = media.len() / IO_UNIT;
+    let at = |unit: usize| unit * IO_UNIT..(unit + 1) * IO_UNIT;
+    let spare = (0..units).rev().find(|unit| {
+        class_of(*unit as u64) == Class::Payload && media[at(*unit)].iter().all(|byte| *byte == 0)
+    });
+    let spare = spare.expect("a payload unit no tenure wrote");
+    media[at(spare)].copy_from_slice(block);
+    spare as u64
+}
+
+#[test]
+fn a_replacement_s_block_that_opens_once_with_another_record_behind_a_failed_read_holds_and_the_next_start_serves_the_replacement()
+ {
+    let plan = |one: One| Plan {
+        one: Some(one),
+        ..Plan::of(3_000, 14)
+    };
+    let suffix = |base: &Base| {
+        let record = shard_record(&base.world.volume.0);
+        *record.ancestry.as_slice().last().expect("a suffix")
+    };
+    for seed in SEEDS {
+        let what = format!("seed {seed}");
+        let base = built(seed, plan(One::Replace));
+        let sibling = built(seed, plan(One::Remove));
+        assert_eq!(
+            (sibling.last, sibling.closed, suffix(&sibling)),
+            (base.last, base.closed, suffix(&base)),
+            "{what}: both tenures close one suffix at one block, over one key"
+        );
+        let mut world = base.world.fork();
+        let removal = sibling.world.volume.1.borrow();
+        let from = usize::try_from(base.last * UNIT).unwrap();
+        let removal = keep_beside(&world.volume.1, &removal[from..from + IO_UNIT]);
+        let form = Form::Each(Bad::Lying, Bad::Other(removal));
+        let incs = with_reads(1, || recover(&mut world, (base.last, form), [2, 0]));
+        let first = &incs[0];
+        if let Opened::Live(ran) = &first.opened {
+            let served = tally(ran, &base.world.held, &base.ever);
+            panic!(
+                "{what}: the load installs the removal that one wrong read returned and loses the replacement of key {:?}: {served:?}",
+                base.closed
+            );
+        }
+        assert!(
+            first.held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
+            "{what}: {:?} {}",
+            first.end().outcome,
+            first.end().fell
+        );
+        assert_eq!(
+            (first.applied, issues(first, base.last)),
+            (2, 3),
+            "{what}: the third issue is right"
+        );
+        assert!(first.before.checkpoint.is_some(), "{what}");
+        assert_eq!(first.after.checkpoint, first.before.checkpoint, "{what}");
+        let warm = &first
+            .end()
+            .warm
+            .as_ref()
+            .expect("the held load's report")
+            .warm;
+        assert_eq!((warm.suffix_unread, warm.suffix_damage), (1, 0), "{what}");
+        let fired = firing(&first.end().entries);
+        assert!(fired.contains(&("load-refused", 1)), "{what}: {fired:?}");
+        assert_eq!(incs.len(), 2, "{what}");
+        assert_eq!(
+            tally(incs[1].ran(), &base.world.held, &base.ever),
+            whole(&base.world.held),
+            "{what}: the next start serves the second publication"
+        );
     }
 }

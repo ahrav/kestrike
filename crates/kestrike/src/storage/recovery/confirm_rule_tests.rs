@@ -1,6 +1,8 @@
 use super::checkpoint::*;
 use super::checkpoint_tests::{SESSION, canonical, checkpoint, entries, settle};
-use super::confirm_read_tests::{Unit, chunk_torn, issued, issued_by_read, suffix_decode, torn_at};
+use super::confirm_read_tests::{
+    Unit, chunk_torn, issued, issued_by_read, read_by_read, suffix_decode, torn_at,
+};
 use super::delta::{BlockHole, Cause, Record, identity_of};
 use super::delta_replay::Hole;
 use super::delta_tests::{block, packed_at, packed_sectored_at, wide};
@@ -96,7 +98,10 @@ fn ruled(images: &[Option<Image>]) -> Ruled {
     if pairs().any(differ) {
         Ruled::Unread
     } else if latest.opens() {
-        Ruled::Loads(*latest)
+        match earlier.is_empty() || earlier.contains(latest) {
+            true => Ruled::Loads(*latest),
+            false => Ruled::Further,
+        }
     } else if earlier
         .iter()
         .any(|image| image.sealed() && image != latest)
@@ -475,7 +480,7 @@ fn a_last_block_that_two_reads_open_with_a_whole_record_and_with_an_opening_part
 fn a_block_that_two_reads_open_with_other_sequences_is_unread_when_the_block_ahead_is_restored() {
     let (entries, units) = small();
     let right = removal(&entries, 0, 0, 0);
-    let torn = [chunk_torn(&right), torn_at(&right, UNIT_LEN - 2)];
+    let torn = chunk_torn(&right);
     let (first, later) = (removal(&entries, 1, 1, 1), removal(&entries, 1, 7, 1));
     let sealed = {
         let record = Record::Remove {
@@ -488,8 +493,8 @@ fn a_block_that_two_reads_open_with_other_sequences_is_unread_when_the_block_ahe
     for certified in 0..=2 {
         let what = format!("certified {certified}");
         let issues = [
-            read_of(&[&torn[0][..], &first[..]]),
-            read_of(&[&torn[1][..], &later[..]]),
+            read_of(&[&torn[..], &first[..]]),
+            read_of(&[&right[..], &later[..]]),
             read_of(&[&right[..], &later[..]]),
         ];
         let load = issued(
@@ -500,7 +505,7 @@ fn a_block_that_two_reads_open_with_other_sequences_is_unread_when_the_block_ahe
         unread_and_held(&load, &[1], &what);
         no_hole_at(&load, 1, &what);
 
-        let ahead: [&[u8]; 3] = [&torn[0][..], &torn[1][..], &right[..]];
+        let ahead: [&[u8]; 3] = [&torn[..], &right[..], &right[..]];
         let behind = [
             read_of(&[&first[..], &sealed[..]]),
             read_of(&[&later[..], &sealed[..]]),
@@ -759,8 +764,8 @@ fn a_third_read_that_returns_the_second_read_s_bytes_starts_no_further_replay() 
     );
     assert_eq!(
         replays(&right[..]),
-        (3, 0),
-        "control: a third read that opens the block is replayed"
+        (3, 1),
+        "control: a third read that opens the block is replayed, and its image agrees with no other read"
     );
 }
 
@@ -795,7 +800,7 @@ fn a_block_that_one_read_shows_sealed_and_malformed_takes_no_class_from_reads_th
     let sealed = malformed(0);
     let torn = chunk_torn(&removal(&entries, 0, 0, 0));
     let behind = removal(&entries, 1, 1, 1);
-    let behind = [chunk_torn(&behind), torn_at(&behind, UNIT_LEN - 2), behind];
+    let behind = [chunk_torn(&behind), behind.clone(), behind];
     let read = |ahead: [&Unit; 3]| -> Vec<Vec<u8>> {
         let issues = ahead.iter().zip(&behind);
         issues
@@ -1075,4 +1080,201 @@ fn a_final_set_past_its_entry_cap_holds_the_load_where_a_unit_opened_on_its_seco
     );
     let damage = twice.damage.expect("the load names its unread unit");
     assert_eq!((damage.failed, damage.unread), (vec![], vec![1]));
+}
+
+struct Pair {
+    entries: Vec<CaptureEntry>,
+    units: Vec<Unit>,
+    ahead: Unit,
+    right: Unit,
+    wrong: Unit,
+    behind: Unit,
+}
+
+impl Pair {
+    fn new() -> Self {
+        let (entries, units) = small();
+        let [ahead, right, behind] = [0, 1, 2].map(|lsn| removal(&entries, lsn, lsn, lsn as usize));
+        let wrong = removal(&entries, 1, 1, ANOTHER);
+        Self {
+            entries,
+            units,
+            ahead,
+            right,
+            wrong,
+            behind,
+        }
+    }
+
+    fn load(&self, certified: u64, block: [&Unit; 3]) -> (SlotLoad, Vec<usize>) {
+        let issues = block.map(|block| read_of(&[&block[..], &self.behind[..]]));
+        let issues: [&[u8]; 3] = [&issues[0], &issues[1], &issues[2]];
+        let ahead: [&[u8]; 1] = [&self.ahead[..]];
+        read_by_read(&self.units, (certified, 3), &[(0, &ahead), (1, &issues)])
+    }
+
+    fn held_between_two_images(&self, certified: u64) -> Result<(), String> {
+        let torn = chunk_torn(&self.right);
+        let (load, issues) = self.load(certified, [&torn, &self.wrong, &self.right]);
+        if load.installable() {
+            return Err(format!(
+                "the load installs the records of one wrong read behind a failed one, over {issues:?} issues, and loses block 1's removal"
+            ));
+        }
+        let what = format!("certified {certified}");
+        unread_and_held(&load, &[1], &what);
+        no_hole_at(&load, 1, &what);
+        assert_eq!(issues, [1, 3], "{what}");
+        Ok(())
+    }
+
+    fn installs_without(
+        &self,
+        (load, issues): (SlotLoad, Vec<usize>),
+        gone: [usize; 3],
+        what: &str,
+    ) {
+        assert_eq!(issues, [1, 3], "{what}: the issues of each read");
+        let report = &load.suffix;
+        assert_eq!(
+            (&report.damage[..], &report.tails[..], &report.unread[..]),
+            (&[][..], &[][..], &[][..]),
+            "{what}"
+        );
+        assert!(load.installable(), "{what}");
+        let kept = self.entries.iter().enumerate();
+        let kept = kept.filter(|(at, _)| !gone.contains(at));
+        let kept = kept.map(|(_, entry)| entry.clone()).collect();
+        assert_eq!(
+            super::checkpoint_tests::loaded(load.load()),
+            canonical(kept),
+            "{what}: each block's removal applies"
+        );
+    }
+}
+
+#[test]
+fn a_block_that_opens_on_its_second_read_with_other_records_than_its_third_is_unread_and_installs_nothing()
+ {
+    let pair = Pair::new();
+    for certified in 0..=3 {
+        assert_eq!(
+            pair.held_between_two_images(certified),
+            Ok(()),
+            "certified {certified}"
+        );
+    }
+}
+
+#[test]
+fn control_a_block_that_loads_on_its_latest_read_alone_installs_one_wrong_read_behind_a_failed_one()
+{
+    let pair = Pair::new();
+    for certified in 0..=3 {
+        LATEST_OPENS.with(|plant| plant.set(true));
+        let refused = pair.held_between_two_images(certified);
+        LATEST_OPENS.with(|plant| plant.set(false));
+        assert_eq!(
+            refused.expect_err("the planted load installs"),
+            "the load installs the records of one wrong read behind a failed one, over [1, 2] issues, and loses block 1's removal"
+        );
+    }
+}
+
+#[test]
+fn a_block_whose_first_read_fails_and_whose_later_two_reads_return_one_wrong_image_that_fits_loads_with_that_image()
+ {
+    let pair = Pair::new();
+    let torn = chunk_torn(&pair.right);
+    for certified in 0..=3 {
+        let loaded = pair.load(certified, [&torn, &pair.wrong, &pair.wrong]);
+        pair.installs_without(loaded, [0, ANOTHER, 2], &format!("certified {certified}"));
+    }
+}
+
+#[test]
+fn a_block_whose_first_read_fails_and_whose_later_two_reads_are_right_loads_over_three_issues() {
+    let pair = Pair::new();
+    for first in [chunk_torn(&pair.right), Box::new(UNWRITTEN)] {
+        for certified in 0..=3 {
+            let loaded = pair.load(certified, [&first, &pair.right, &pair.right]);
+            pair.installs_without(loaded, [0, 1, 2], &format!("certified {certified}"));
+        }
+    }
+}
+
+#[test]
+fn a_block_whose_only_read_returns_a_wrong_image_that_fits_loads_with_that_image() {
+    let pair = Pair::new();
+    let right = read_of(&[&pair.right[..], &pair.behind[..]]);
+    let wrong = read_of(&[&pair.wrong[..], &pair.behind[..]]);
+    for certified in 0..=3 {
+        let what = format!("certified {certified}");
+        let reads: [(u64, &[&[u8]]); 2] = [(0, &[&pair.ahead[..]]), (1, &[&wrong, &right, &right])];
+        let (load, issues) = read_by_read(&pair.units, (certified, 3), &reads);
+        assert_eq!(issues, [1, 1], "{what}: no block asks for a further read");
+        assert!(load.installable(), "{what}");
+        let loaded = super::checkpoint_tests::loaded(load.load());
+        assert_eq!(
+            (
+                loaded.contains(&pair.entries[1]),
+                loaded.contains(&pair.entries[ANOTHER])
+            ),
+            (true, false),
+            "{what}: the wrong image's removal applies in the place of block 1's"
+        );
+    }
+}
+
+#[test]
+fn a_block_that_opened_on_two_equal_reads_is_unread_where_its_neighbour_s_third_read_returns_it_wrong()
+ {
+    let pair = Pair::new();
+    let [torn, behind_torn] = [chunk_torn(&pair.right), chunk_torn(&pair.behind)];
+    let issues = [
+        read_of(&[&torn[..], &pair.behind[..]]),
+        read_of(&[&pair.right[..], &pair.behind[..]]),
+        read_of(&[&pair.right[..], &behind_torn[..]]),
+    ];
+    let issues: [&[u8]; 3] = [&issues[0], &issues[1], &issues[2]];
+    for certified in 0..=3 {
+        let what = format!("certified {certified}");
+        let reads: [(u64, &[&[u8]]); 2] = [(0, &[&pair.ahead[..]]), (1, &issues)];
+        let (load, issued) = read_by_read(&pair.units, (certified, 3), &reads);
+        assert_eq!(issued, [1, 3], "{what}");
+        unread_and_held(&load, &[2], &what);
+        no_hole_at(&load, 2, &what);
+    }
+}
+
+#[test]
+fn a_block_that_first_opens_on_a_read_of_the_last_round_is_unread_and_one_round_earlier_it_loads() {
+    let rounds = CONFIRM_ROUNDS as usize;
+    let (entries, units, written) = super::confirm_read_tests::removals(rounds);
+    for (chain, unread) in [(rounds - 1, vec![]), (rounds, vec![rounds as u64 - 1])] {
+        let torn: Vec<Unit> = written[..chain].iter().map(chunk_torn).collect();
+        let issues: Vec<[&[u8]; 3]> = (torn.iter().zip(&written))
+            .map(|(torn, right)| [&torn[..], &right[..], &right[..]])
+            .collect();
+        let reads = issues.iter().enumerate();
+        let reads: Vec<(u64, &[&[u8]])> =
+            reads.map(|(lsn, read)| (lsn as u64, &read[..])).collect();
+        let (load, issued) = read_by_read(&units, (chain as u64, chain as u64), &reads);
+        let what = format!("{chain} blocks below the certified end, each wrong on its first read");
+        let mut expected = vec![3; chain];
+        expected[chain - 1] -= unread.len();
+        assert_eq!(
+            (&load.suffix.unread, load.installable(), issued),
+            (&unread, unread.is_empty(), expected),
+            "{what}"
+        );
+        assert_eq!(load.suffix.missed, unread.len() as u64, "{what}");
+        if unread.is_empty() {
+            assert_eq!(
+                super::checkpoint_tests::whole(load),
+                super::GuardedLoad::Warm(canonical(entries[chain..].to_vec())),
+                "{what}: each block's removal applies"
+            );
+        }
+    }
 }

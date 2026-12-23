@@ -85,8 +85,6 @@ fn holes(holes: &[Hole]) -> Vec<u64> {
     holes.iter().map(|hole| hole.lsn).collect()
 }
 
-/// Each block of `once` returns wrong bytes on its first issue alone. The load reports damage at `hole` and issues
-/// every read twice.
 fn shows_damage(blocks: &[Rest], certified: u64, reads: &[(u64, u64)], once: &[u64], hole: u64) {
     let what = format!("{blocks:?} in {reads:?}, certified {certified}");
     let journal = Journal::of(blocks);
@@ -104,7 +102,11 @@ fn shows_damage(blocks: &[Rest], certified: u64, reads: &[(u64, u64)], once: &[u
         "{what}"
     );
     assert_eq!((&report.unread[..], report.missed), (&[][..], 0), "{what}");
-    assert_eq!(issues, vec![2; reads.len()], "{what}");
+    let expected = reads.iter().map(|&(first, count)| {
+        let wrong = once.iter().any(|lsn| (first..first + count).contains(lsn));
+        2 + usize::from(wrong)
+    });
+    assert_eq!(issues, expected.collect::<Vec<_>>(), "{what}");
 }
 
 #[test]
@@ -152,10 +154,14 @@ fn a_tail_first_seen_in_the_last_round_leaves_a_later_block_unread_and_holds() {
     let rounds = u64::from(CONFIRM_ROUNDS);
     let mut blocks = vec![Whole; CONFIRM_ROUNDS as usize];
     blocks.extend([Damaged, Whole]);
-    let mut reads: Vec<(u64, u64)> = (0..rounds - 1).map(|lsn| (lsn, 1)).collect();
-    reads.extend([(rounds - 1, 2), (rounds + 1, 1)]);
+    let mut reads: Vec<(u64, u64)> = (0..rounds - 2).map(|lsn| (lsn, 1)).collect();
+    reads.extend([(rounds - 2, 3), (rounds + 1, 1)]);
     let journal = Journal::of(&blocks);
-    let wrong = |lsn: u64, issue: usize| issue == 0 && lsn != rounds;
+    let wrong = |lsn: u64, issue: usize| match issue {
+        0 => ![rounds - 1, rounds].contains(&lsn),
+        1 => lsn == rounds - 1,
+        _ => false,
+    };
     let (load, issues) = journal.load(journal.decode(rounds), &reads, wrong);
     let report = &load.suffix;
     assert!(!load.installable(), "{report:?}");
@@ -164,7 +170,7 @@ fn a_tail_first_seen_in_the_last_round_leaves_a_later_block_unread_and_holds() {
         (vec![], vec![rounds])
     );
     assert_eq!((&report.unread[..], report.missed), (&[rounds + 1][..], 1));
-    let mut expected = vec![2; reads.len()];
+    let mut expected = vec![3; reads.len()];
     expected[reads.len() - 1] = 1;
     assert_eq!(issues, expected, "no round is left for the last read");
 }

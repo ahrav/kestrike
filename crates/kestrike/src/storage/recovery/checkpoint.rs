@@ -40,9 +40,6 @@
 //!   If a record remains open at the suffix's end, the record check fails at the suffix's last block.
 //!   Replay requests a third read for each block that still requires confirmation. A block that the third read
 //!   leaves unsettled counts as unread.
-//!   A block loads when its latest read opens it. A block whose latest read does not open it has its class where
-//!   another read returned the same bytes. Where an
-//!   earlier read passed both checksums with other bytes, the block counts as unread.
 //!   A block that was read again stays unread where the check of its suffix's records needs its latest bytes a
 //!   second time and does not get them.
 //!   The replay requests reads in at most [`CONFIRM_ROUNDS`] rounds. After the last round, a block that needs a
@@ -1400,6 +1397,9 @@ thread_local! {
     pub(crate) static REPLAY_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Counts the suffix replay passes that replay jobs ran on this thread.
     pub(crate) static REPLAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// When `LATEST_OPENS` is true, replay jobs on this thread load every block that the block's latest read opens: a
+    /// negative control.
+    pub(crate) static LATEST_OPENS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Seals on this thread keep the entries the patch supersedes: a negative control.
     pub(crate) static KEEP_SUPERSEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Seals on this thread keep every entry of a chunk no window job classified: a negative control.
@@ -2343,11 +2343,16 @@ impl ReplayJob {
         if pairs().any(|(a, b)| sealed[a] && sealed[b] && images[a] != images[b]) {
             return Settled::Unread;
         }
+        let agreed = (0..last).any(|at| images[at] == images[last]);
         if holes[last].is_none() {
-            return Settled::Loads;
+            #[cfg(test)]
+            let agreed = agreed || LATEST_OPENS.with(std::cell::Cell::get);
+            return match agreed || last == 0 {
+                true => Settled::Loads,
+                false => Settled::Open,
+            };
         }
         let other = (0..last).any(|at| sealed[at] && images[at] != images[last]);
-        let agreed = (0..last).any(|at| images[at] == images[last]);
         match agreed && !other {
             true => Settled::Classed,
             false => Settled::Open,
