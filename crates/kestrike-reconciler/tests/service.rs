@@ -556,6 +556,58 @@ mod runs {
         );
     }
 
+    /// `sha256sum` prints these digests for the first 32 bytes of a 64-slot watermark header under versions 1
+    /// and 4: `WMRK`, the version and the slot count as big-endian integers, and 22 zero bytes.
+    const UNREAD_HEADERS: [(u16, &str); 2] = [
+        (
+            1,
+            "59590de13b9084dffd05e2007199afc610e78db9128e79f306f083154bd07f11",
+        ),
+        (
+            4,
+            "23e922103897cf5e4d46eebadbbbb7305370013ddb553a9828dc9d6c4c8c15d6",
+        ),
+    ];
+
+    #[test]
+    fn run_over_a_watermark_of_an_unread_version_exits_4_naming_the_version_and_its_writer() {
+        let mut rows: Vec<(String, Vec<u8>, String)> = UNREAD_HEADERS
+            .iter()
+            .map(|(version, digest)| {
+                let mut file = MARKED.to_vec();
+                file[4..6].copy_from_slice(&version.to_be_bytes());
+                for (byte, pair) in file[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
+                    *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+                }
+                let line = format!(
+                    "kestrike-reconciler: state directory: watermark: format version {version}, this build \
+                     reads versions 2 and 3; run the binary that wrote it; the watermark stands as it was \
+                     written\n"
+                );
+                (format!("version {version}"), file, line)
+            })
+            .collect();
+        let mut torn = MARKED.to_vec();
+        torn[70] ^= 1;
+        let damaged = "kestrike-reconciler: state directory: invalid data\n".to_owned();
+        rows.push(("a changed byte in a slot".to_owned(), torn, damaged));
+        for (case, file, line) in rows {
+            let scratch = Scratch::new("unread-watermark");
+            let config = scratch.config(|_| {});
+            let init = command("init", &config);
+            assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+            let watermark = scratch.path().join("state").join("watermark");
+            fs::write(&watermark, &file).unwrap();
+            let run = command("run", &config);
+            let stands = fs::read(&watermark).unwrap() == file;
+            assert_eq!(
+                (run.status.code(), stderr(&run), stands),
+                (Some(4), line, true),
+                "(the exit, standard error, the watermark holds its bytes): {case}"
+            );
+        }
+    }
+
     /// The child process: runs the scenario [`SCENARIO`] names over the scratch directory [`CHILD`] names and
     /// exits with the run's code. Without [`CHILD`] it returns at once.
     #[test]

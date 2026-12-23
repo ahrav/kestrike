@@ -568,16 +568,7 @@ impl Watermark {
         bytes: &[u8],
         every: bool,
     ) -> Result<(Self, BTreeMap<Entry, usize>, usize, u16), CodecError> {
-        let (header, rest) = bytes.split_at_checked(SLOT).ok_or(CodecError::Length)?;
-        let (body, digest) = header.split_at(HEAD_BODY);
-        if Sha256::digest(body).as_slice() != digest {
-            return Err(CodecError::Checksum);
-        }
-        let mut r = Reader(body);
-        if &r.take::<4>()? != b"WMRK" {
-            return Err(CodecError::Magic);
-        }
-        let version = r.u16()?;
+        let (version, r, rest) = Self::stated(bytes)?;
         // Each format's table is read at its own slot length, fixed at compile time, so the slot loop's splits,
         // digest input and zero checks run over constant lengths. Each length arm is a format this build reads,
         // and the decoder rejects a header version outside `READS`. A reload reads the slot indices of a
@@ -589,6 +580,28 @@ impl Watermark {
             _ => return Err(CodecError::Version),
         };
         Ok((mark, indices, count, version))
+    }
+
+    /// `stated` returns the header version, a `Reader` positioned just past the version, and `&bytes[SLOT..]`.
+    /// `stated` verifies the header body's SHA-256 digest before checking `WMRK`.
+    ///
+    /// # Errors
+    ///
+    /// `stated` returns `Length` when `bytes.len() < SLOT`, `Checksum` when the stored digest differs from
+    /// SHA-256 of the body, and `Magic` when the digest matches but the body's first four bytes differ from
+    /// `WMRK`.
+    fn stated(bytes: &[u8]) -> Result<(u16, Reader<'_>, &[u8]), CodecError> {
+        let (header, rest) = bytes.split_at_checked(SLOT).ok_or(CodecError::Length)?;
+        let (body, digest) = header.split_at(HEAD_BODY);
+        if Sha256::digest(body).as_slice() != digest {
+            return Err(CodecError::Checksum);
+        }
+        let mut r = Reader(body);
+        if &r.take::<4>()? != b"WMRK" {
+            return Err(CodecError::Magic);
+        }
+        let version = r.u16()?;
+        Ok((version, r, rest))
     }
 
     /// The marks, the slot count and, with `indexed`, each mark's slot index of a file whose header and slots hold
@@ -943,8 +956,8 @@ impl FileLog {
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
         let file = held.regular(&self.name, true).map_err(refused)?;
         let bytes = own_bytes(&file, owner, || ()).map_err(refused)?;
-        let (mark, _, slots, _) = Watermark::decode_slots(&bytes)
-            .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
+        let (mark, _, slots, _) =
+            Watermark::decode_slots(&bytes).map_err(|_| refused(undecoded(&bytes)))?;
         if file.metadata().map_err(refused)?.nlink() > 1 {
             return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
         }
@@ -1072,7 +1085,7 @@ impl WatermarkLog for FileLog {
         let owner = owner()?;
         let file = crate::bind::HeldDirectory::regular_at(&self.path, false)?;
         let bytes = own_bytes(&file, owner, || ())?;
-        Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
+        Watermark::decode(&bytes).map_err(|_| undecoded(&bytes))
     }
 
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
@@ -1153,7 +1166,7 @@ impl WatermarkLog for FileLog {
             }
         })?;
         let (mark, slots, capacity, version) =
-            Watermark::decode_slots(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+            Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
         #[cfg(test)]
         if let Some(change) = DECODED.take() {
             change();
@@ -1369,6 +1382,44 @@ impl std::fmt::Display for Shared {
 }
 
 impl std::error::Error for Shared {}
+
+/// `UnreadFormat` is the cause of the `InvalidData` that a load or a reload returns for a log whose header
+/// reports a version through [`Watermark::stated`] that this build cannot read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadFormat {
+    found: u16,
+}
+
+impl UnreadFormat {
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+}
+
+// `UnreadFormat::fmt` lists both endpoints of `READS`; consecutive endpoints make that list exhaustive.
+const _: () = assert!(READS.0 + 1 == READS.1);
+
+impl std::fmt::Display for UnreadFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (found, (low, high)) = (self.found, READS);
+        write!(
+            f,
+            "format version {found}, this build reads versions {low} and {high}"
+        )
+    }
+}
+
+impl std::error::Error for UnreadFormat {}
+
+/// Load and reload use [`UnreadFormat`] to distinguish an unreadable version from other `InvalidData` failures.
+fn undecoded(bytes: &[u8]) -> io::Error {
+    match Watermark::stated(bytes) {
+        Ok((found, ..)) if width(found).is_none() => {
+            io::Error::new(io::ErrorKind::InvalidData, UnreadFormat { found })
+        }
+        _ => io::ErrorKind::InvalidData.into(),
+    }
+}
 
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]

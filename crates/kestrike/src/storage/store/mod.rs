@@ -35,4 +35,4 @@ pub(crate) use watermark::Linked;
 #[cfg(test)]
 pub(crate) use watermark::OWNER_ERRNO;
 pub(crate) use watermark::READS as WATERMARK_READS;
-pub use watermark::{FileLog, Regression, Watermark, WatermarkLog};
+pub use watermark::{FileLog, Regression, UnreadFormat, Watermark, WatermarkLog};

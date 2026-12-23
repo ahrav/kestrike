@@ -2190,3 +2190,84 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
         );
     }
 }
+
+/// `FileLog::load` and `FileLog::reload` attach `UnreadFormat` when a complete header has the expected magic, a
+/// valid digest, and version 1 or 4.
+#[test]
+fn a_load_and_a_reload_name_an_unread_version_behind_the_header_s_digest_and_magic_alone() {
+    use std::os::fd::AsFd;
+
+    use super::UnreadFormat;
+
+    let under = |file: &[u8], version: u16| {
+        let mut out = file.to_vec();
+        out[..SLOT].copy_from_slice(&header(version, 64)[..SLOT]);
+        out
+    };
+    let mut field = V2.to_vec();
+    field[5] = 4;
+    let mut magic = b"WMRX".to_vec();
+    magic.extend(4u16.to_be_bytes());
+    magic.extend(64u32.to_be_bytes());
+    magic.resize(32, 0);
+    let digest = Sha256::digest(&magic);
+    magic.extend(digest);
+    magic.extend(&V3[SLOT..]);
+    let above = "format version 4, this build reads versions 2 and 3";
+    let below = "format version 1, this build reads versions 2 and 3";
+    let rows = [
+        ("a format 3 file under version 4", under(V3, 4), Some(above)),
+        ("a format 2 file under version 1", under(V2, 1), Some(below)),
+        (
+            "the header of version 4 alone",
+            header(4, 64)[..SLOT].to_vec(),
+            Some(above),
+        ),
+        ("version 4 under the digest of version 2", field, None),
+        ("version 4 under its digest and another magic", magic, None),
+        (
+            "a format 2 file cut inside its header",
+            V2[..63].to_vec(),
+            None,
+        ),
+    ];
+    for (case, file, unread) in rows {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-unread", 0o700);
+        let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+        put(&path, &file);
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let told = |error: std::io::Error| {
+            let cause = UnreadFormat::of(&error).map(|cause| cause.to_string());
+            (error.kind(), cause, error.to_string())
+        };
+        let loaded = log.load().map_err(told);
+        let reloaded = log.reload().map_err(told);
+        put(&staged, V2);
+        let held = std::fs::File::open(&directory).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let stands = (
+            std::fs::read(&path).unwrap() == file,
+            std::fs::read(&staged).unwrap() == V2,
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+        let text = unread.unwrap_or("invalid data").to_owned();
+        let refused = Err((
+            std::io::ErrorKind::InvalidData,
+            unread.map(str::to_owned),
+            text.clone(),
+        ));
+        let report = format!(
+            "kept the staging entry \"mark.tmp\": its read failed: it holds marks and the log \"mark\" beside \
+             it does not load: {text}"
+        );
+        assert_eq!(
+            (loaded, reloaded, kept, stands),
+            (refused.clone(), refused, vec![report], (true, true)),
+            "(the load, the reload, the sweep's reports, (the log and the stage hold their bytes)): {case}"
+        );
+    }
+}

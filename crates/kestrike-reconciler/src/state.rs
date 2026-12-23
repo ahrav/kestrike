@@ -20,7 +20,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use kestrike::storage::store::{FileLog, Key, Watermark, WatermarkLog};
+use kestrike::storage::store::{FileLog, Key, UnreadFormat, Watermark, WatermarkLog};
 
 /// The watermark file's name in the state directory.
 pub const WATERMARK: &str = "watermark";
@@ -43,6 +43,14 @@ pub enum StateError {
     Used,
     /// Opening the directory fails if the staging sweep retains `watermark.tmp` or a sweep step fails.
     Staging(PathBuf, Vec<kestrike::bind::KeptStaging>),
+    /// The reader preserves the watermark when it encounters an unreadable format.
+    Unread(UnreadFormat),
+}
+
+impl StateError {
+    pub(crate) fn log(error: io::Error) -> Self {
+        UnreadFormat::of(&error).map_or(Self::Io(error), Self::Unread)
+    }
 }
 
 const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
@@ -78,6 +86,10 @@ impl fmt::Display for StateError {
                     ),
                 }
             }
+            Self::Unread(cause) => write!(
+                f,
+                "watermark: {cause}; run the binary that wrote it; the watermark stands as it was written"
+            ),
         }
     }
 }

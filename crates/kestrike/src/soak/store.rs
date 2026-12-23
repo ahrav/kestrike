@@ -98,7 +98,7 @@ use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Regression, Store,
-    StoreError, Unavailable, Version, Watermark, WatermarkLog, Write,
+    StoreError, Unavailable, UnreadFormat, Version, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{OpenReason, Session};
 
@@ -117,6 +117,9 @@ const UNLINK_RECORD: &str =
     "remove its other names, which `find -samefile` lists on its mount, and run again";
 
 const PRIVATE_WATERMARK: &str = "where the file is this store's own watermark, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+
+/// For [`UnreadFormat`], running the writer binary preserves the log's marks.
+const WRITER: &str = "run the binary that wrote it; the log stands as it was written";
 
 pub(super) const PRIVATE_STORE: &str = "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
@@ -1055,7 +1058,7 @@ fn headed(at: u64) {
 /// a clone of that hold, so the path names that directory for as long as the log is in use.
 pub(super) struct HeldLog {
     log: FileLog,
-    _dir: HeldDir,
+    dir: HeldDir,
 }
 
 impl HeldLog {
@@ -1072,14 +1075,38 @@ impl HeldLog {
             let kept = KeptStaging::joined(&kept, &dir.shown(), KEPT_ACT);
             return Err(io::Error::other(kept));
         }
-        let _dir = dir.clone();
-        Ok(Self { log, _dir })
+        let dir = dir.clone();
+        Ok(Self { log, dir })
+    }
+
+    fn located(&self, error: io::Error) -> io::Error {
+        match UnreadFormat::of(&error) {
+            Some(cause) => {
+                let path = self.dir.shown().join("watermark");
+                io::Error::new(error.kind(), UnreadLog { path, cause })
+            }
+            None => error,
+        }
     }
 }
 
+#[derive(Debug)]
+struct UnreadLog {
+    path: PathBuf,
+    cause: UnreadFormat,
+}
+
+impl std::fmt::Display for UnreadLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "soak watermark {}: {}", self.path.display(), self.cause)
+    }
+}
+
+impl std::error::Error for UnreadLog {}
+
 impl WatermarkLog for HeldLog {
     fn load(&self) -> io::Result<Watermark> {
-        self.log.load()
+        self.log.load().map_err(|error| self.located(error))
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
@@ -1091,7 +1118,7 @@ impl WatermarkLog for HeldLog {
     }
 
     fn reload(&mut self) -> io::Result<Watermark> {
-        self.log.reload()
+        self.log.reload().map_err(|error| self.located(error))
     }
 }
 
@@ -1190,9 +1217,14 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 }
 
 /// `InvalidData` and `NotFound` from `Client::open` describe the watermark log's own state, so their text ends in
-/// an operator step: [`UNLINK`] for a [`Linked`] error and [`RESTORE`] for the rest.
+/// an operator step: [`WRITER`] for an [`UnreadLog`] error, [`UNLINK`] for a [`Linked`] error and [`RESTORE`]
+/// for the rest.
 /// Other reload I/O errors retain their original messages.
 fn unopened(error: io::Error) -> Unopened {
+    let unread = |cause: &(dyn std::error::Error + Send + Sync + 'static)| cause.is::<UnreadLog>();
+    if error.get_ref().is_some_and(unread) {
+        return Unopened::Records(format!("{error}; {WRITER}"));
+    }
     let step = match error.kind() {
         _ if Linked::of(&error) => UNLINK,
         _ if FileLog::unowned(&error) => PRIVATE_WATERMARK,
