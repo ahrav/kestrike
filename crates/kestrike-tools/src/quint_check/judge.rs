@@ -299,13 +299,19 @@ fn blocks<'l>(
             if wanted != Some(number(&header[1])?) {
                 refuse! { Mismatch, name, "the trace's stuttering marker is numbered {}, not one past the state before it", &header[1] }
             }
-            let reported = |line: &Line<'l>| {
-                line.text.starts_with("Progress(") || line.text == STUTTER_WARNING
-            };
-            let reports = |line: &&Line<'l>| reported(line) || !TRAILER.is_match(line.text);
-            let mut under = lines[line + 1..].iter().take_while(reports);
-            if under.any(|line| !reported(line) && !bare(line.text).is_empty()) {
-                refuse! { Mismatch, name, "the trace's stuttering marker of state {} holds text below it", numbered(&header[1]) }
+            let mut warned = false;
+            for under in &lines[line + 1..] {
+                let hinted = warned && under.text == STUTTER_HINT;
+                warned = under.text == STUTTER_WARNING;
+                if hinted || warned || under.text.starts_with("Progress(") {
+                    continue;
+                }
+                if TRAILER.is_match(under.text) {
+                    break;
+                }
+                if !bare(under.text).is_empty() {
+                    refuse! { Mismatch, name, "the trace's stuttering marker of state {} holds text below it", numbered(&header[1]) }
+                }
             }
             ending = Ending::Stuttering;
             break;
@@ -914,6 +920,9 @@ const NO_LASSO: &str = "the counterexample is not one lasso";
 
 /// TLC prints this line below the stuttering marker when its configuration gives `INIT` and `NEXT`.
 const STUTTER_WARNING: &str = "Warning: The stuttering counterexample above may be caused by the absence of a behavior specification (SPECIFICATION). Only INIT and NEXT have been provided, so TLC permits infinite stuttering. To rule out such counterexamples, use SPECIFICATION Spec, with Spec asserting a suitable fairness constraint (compare Chapter 8, page 87ff of Specifying Systems at https://lamport.azurewebsites.net/tla/book.html).";
+
+/// Below a stuttering marker, `blocks` treats `STUTTER_HINT` as report output only when it immediately follows `STUTTER_WARNING`.
+const STUTTER_HINT: &str = "(Use the -nowarning option to disable this warning.)";
 
 fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts {
     let f = case.fields();

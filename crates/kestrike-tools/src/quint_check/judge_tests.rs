@@ -3735,4 +3735,18 @@ fn tlc_s_warning_below_the_stuttering_marker_is_report_output() {
         let states = format!("{trace}{longer}{end}");
         assert_eq!(traced(&temporal, &states), hidden, "{longer}");
     }
+    let hint = "(Use the -nowarning option to disable this warning.)\n";
+    let first = format!("{trace}{warning}{hint}{end}");
+    assert_eq!(traced(&temporal, &first), length(2));
+    for under in [
+        hint.to_owned(),
+        format!("{warning}{hint}{hint}"),
+        format!("{warning}\n{hint}"),
+        format!("{hint}{warning}"),
+        format!("{warning}{} /\\ x = 2\n", hint.trim_end()),
+        format!("{warning}{hint}/\\ x = 2\n"),
+    ] {
+        let states = format!("{trace}{under}{end}");
+        assert_eq!(traced(&temporal, &states), hidden, "{under}");
+    }
 }
