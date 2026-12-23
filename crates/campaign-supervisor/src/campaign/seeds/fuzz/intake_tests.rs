@@ -5690,6 +5690,40 @@ fn a_full_table_reserves_no_key_whose_directory_left_behind_the_admission_s_look
 }
 
 #[test]
+fn a_finding_moved_away_is_stored_again_with_its_count_kept_and_no_second_line() {
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let stored = plan.root.join("failures").join(id("a claim"));
+    for (number, counted) in [(0, 1), (1, 2), (2, 3)] {
+        if number == 2 {
+            let full = (1..KEYS).map(|key| (format!("key {key}"), 1));
+            session.filing.lock().unwrap().record.keys.extend(full);
+        }
+        let again = filed(&session, &left(&session, &format!("w{number}"), &files)).unwrap();
+        assert_eq!(
+            (again.key.as_str(), again.rerun),
+            ("a claim", Some("not run"))
+        );
+        assert_eq!(count(&plan.root, "a claim"), Some(counted), "w{number}");
+        assert_eq!(findings(&plan.root).len(), 1, "w{number}");
+        assert!(stored.join("input").is_file(), "w{number}");
+        std::fs::rename(&stored, case.root.join(format!("triaged-{number}"))).unwrap();
+    }
+    assert_eq!(session.stop.get(), None);
+    std::fs::rename(case.root.join("triaged-2"), &stored).unwrap();
+    let mut record = json(&stored.join("record.json"));
+    record["run"] = json!(7);
+    std::fs::write(stored.join("record.json"), record.to_string()).unwrap();
+    let mut keys = read(&plan.root).unwrap().unwrap().keys;
+    repaired(session.root, &mut keys).unwrap();
+    assert_eq!(findings(&plan.root).len(), 1);
+    assert_eq!(keys["a claim"], 3);
+}
+
+#[test]
 fn a_repeat_keeps_its_files_where_the_stored_input_of_a_rerun_is_gone() {
     session!(case, plan, worker, session);
     let stored = recorded_at(&plan.root, "a claim");

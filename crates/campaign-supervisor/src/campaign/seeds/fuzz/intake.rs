@@ -591,7 +591,8 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         }
         let Stored { key, record, .. } = read;
         let line = line(&name, &record);
-        if !holds(&listed, &name, &record) {
+        let relisted = |listed: &Rows| listed.contains_key(&name) && keys.contains_key(&key);
+        if !holds(&listed, &name, &record) && !relisted(&listed) {
             failures.sync().map_err(held)?;
             let list = match &mut list {
                 Some(list) => list,
@@ -602,7 +603,7 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
                     vacant.insert(opened)
                 }
             };
-            if !holds(&listed, &name, &record) {
+            if !holds(&listed, &name, &record) && !relisted(&listed) {
                 list.append(line.as_bytes()).map_err(held)?;
                 printed(&line);
             }
@@ -1103,7 +1104,8 @@ fn published(
     staged: &HeldDir,
     key: &str,
     record: &Value,
-) -> (bool, Result<String, Error>) {
+    relisted: bool,
+) -> (bool, Result<Option<String>, Error>) {
     let id = id(key);
     let renamed = || {
         let stage = format!("{id}.tmp");
@@ -1126,11 +1128,16 @@ fn published(
         return (false, Err(error));
     }
     let line = line(&id, record);
-    let appended = base.list(&entry("findings.jsonl")).and_then(|mut list| {
-        list.trim(LIST_BOUND)
-            .and_then(|()| list.append(line.as_bytes()))
-    });
-    (true, appended.map(|()| line).map_err(held))
+    let appended = || {
+        let mut list = base.list(&entry("findings.jsonl")).map_err(held)?;
+        list.trim(LIST_BOUND).map_err(held)?;
+        if relisted && rows(&list)?.contains_key(&id) {
+            return Ok(None);
+        }
+        list.append(line.as_bytes()).map_err(held)?;
+        Ok(Some(line))
+    };
+    (true, appended())
 }
 
 struct First<'a> {
@@ -1285,7 +1292,7 @@ impl Filing {
         };
         let (key, stored) = match own? {
             Some(stored) => (key, Some(stored)),
-            None if !rooted => (key, None),
+            None if !rooted || self.record.keys.contains_key(key) => (key, None),
             None => {
                 let keys = &self.record.keys;
                 let counted = keys.keys().filter(|keyed| *keyed != OTHER).count();
@@ -1419,7 +1426,8 @@ impl Session<'_> {
             // The record lock covers the reservation's release on both
             // publication success and failure, so the next admission sees
             // the release.
-            let (synced, published) = published(base.dir, &staged, &key, &record);
+            let relisted = rooted && filing.record.keys.contains_key(&key);
+            let (synced, published) = published(base.dir, &staged, &key, &record, relisted);
             if let Some(reserved) = reserved.as_mut() {
                 reserved.release(&mut filing);
             }
@@ -1441,7 +1449,7 @@ impl Session<'_> {
                     return Err(error);
                 }
             };
-            if rooted {
+            if let Some(line) = line.filter(|_| rooted) {
                 printed(&line);
             }
             Some(rerun)
@@ -1454,8 +1462,8 @@ impl Session<'_> {
                 let failures = entered(base.dir, OsStr::new("failures"))?;
                 failures.sync().map_err(held)?;
             }
-            let count = keys.entry(key.clone()).or_insert(1);
-            *count = if repeat { count.saturating_add(1) } else { 1 };
+            let count = keys.entry(key.clone()).or_insert(u64::from(repeat));
+            *count = count.saturating_add(1);
             store(base.dir, &filing.record).map_err(held)?;
         }
         drop(filing);
