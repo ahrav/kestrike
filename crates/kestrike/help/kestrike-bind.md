@@ -671,7 +671,8 @@ entry the lock kept, as
 `kept the staging entry "<name>" in <state-dir>: <cause>; see RB-bind-volume step 3`,
 and once for a failure of its sweep, as
 `the staging sweep listed no entry: <error>`. The lines stand ahead of a
-refusal's line and also beside a `bound` or `released` line, and the exit
+refusal's line and also beside a `bound` or `released` line or the line
+of a release that cleared the record of an earlier boot, and the exit
 status is the bind's or the release's with them or without.
 RB-bind-volume step 3 routes the line of a kept entry, which names the
 step; the line of a failed sweep names no entry and no step.
