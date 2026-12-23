@@ -12,7 +12,7 @@
 use std::ffi::{CStr, CString, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -30,6 +30,7 @@ use crate::measure::workload::Workload;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
 use crate::tools::measure_drive::{Plan, printed};
 use crate::tools::measure_raw_pair::behind::Behind;
+use crate::verify_receipts::{DESCRIPTORS, open_followed};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
@@ -703,12 +704,11 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// written, with the link's error. A name that the system takes as no name, one too long,
 /// reads as no entry. Where the file holds a link all the same, the outcome is unknown.
 ///
-/// The directory is opened by one direct call of `open` with `O_PATH`, repeated where a signal
-/// interrupts it, so the open asks no permission of the directory itself. The standard
-/// library's open clears the bits of the access mode from the flags it is handed, and under
-/// musl those hold the bit of `O_PATH`: its open would there ask for read permission.
+/// The directory is opened with `O_PATH` by [`open_followed`], the tools crate's direct call
+/// of `openat` that is repeated where a signal interrupts it and hands the flag to the kernel
+/// under every C library, so the open asks no permission of the directory itself.
 /// The file is opened with `O_TMPFILE` through the held directory's name under
-/// `/proc/thread-self/fd`, the descriptors of the calling thread, and linked through its own
+/// [`DESCRIPTORS`], the descriptors of the calling thread, and linked through its own
 /// name there with `AT_SYMLINK_FOLLOW`, which answers `EEXIST` where an entry stands. The
 /// standard library holds neither the open's flags nor the call: its `fs::hard_link` passes no
 /// flag, so it would link the link of `/proc` and not the open file, and a link by the
@@ -757,20 +757,8 @@ fn created(
     }
     let above = CString::new(directory.as_os_str().as_bytes());
     let above = above.map_err(|nul| unwritten(nul.into()))?;
-    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
-    let held = loop {
-        // SAFETY: `open` reads its path, a NUL-terminated string that lives through the call,
-        // and no mode, since none of the flags creates a file.
-        let opened = unsafe { libc::open(above.as_ptr(), flags) };
-        if opened >= 0 {
-            // SAFETY: `opened` is a descriptor that the call above opened and nothing else owns.
-            break unsafe { File::from_raw_fd(opened) };
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(unwritten(error));
-        }
-    };
+    let flags = libc::O_PATH | libc::O_DIRECTORY;
+    let held = open_followed(None, &above, flags).map_err(unwritten)?;
     let mut unnamed = OpenOptions::new();
     unnamed
         .write(true)
@@ -813,11 +801,11 @@ fn created(
 
 /// The name of the open `file` among the descriptors of the calling thread.
 fn through(file: &File) -> String {
-    format!("/proc/thread-self/fd/{}", file.as_raw_fd())
+    format!("{DESCRIPTORS}/{}", file.as_raw_fd())
 }
 
 /// Links the open `file` at `name` in the open directory `held`, through the file's name
-/// under `/proc/thread-self/fd`, by a call that replaces nothing: it answers `EEXIST` where
+/// under [`DESCRIPTORS`], by a call that replaces nothing: it answers `EEXIST` where
 /// an entry stands at `name`.
 ///
 /// # Errors
