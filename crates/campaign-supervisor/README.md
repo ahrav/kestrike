@@ -1476,7 +1476,28 @@ A run goes through these steps:
    where that party puts a file at `corpus.new/`. Where
    its record is published, the next start ends with exit 4 where a
    directory stands at `corpus.old/` or at `corpus.new/`, or where
-   `corpus/` gives another directory or none. A kill behind the
+   `corpus/` gives another directory or none. A write of the record
+   stages its bytes in `.corpus.swap.tmp`, syncs that file, renames it
+   over `corpus.swap`, checks that `corpus.swap` gives the file it
+   synced, and syncs the root. Behind a failure of one of those steps
+   the root holds:
+
+   - at the removal of an earlier entry at `.corpus.swap.tmp`:
+     `corpus.swap` as it stood, and that entry;
+   - at the staged file's exclusive create: `corpus.swap` as it stood,
+     and `.corpus.swap.tmp` vacant or held by the entry that refused
+     the create;
+   - at the staged file's write or sync, or at the rename:
+     `corpus.swap` as it stood, and the new staged file at
+     `.corpus.swap.tmp`;
+   - at the check, which fails with `another file took the staged name
+     ahead of its rename` where `corpus.swap` gives another entry than
+     the file the write synced: the entry that stands at `corpus.swap`
+     then, with no root sync behind the rename;
+   - at the root's sync: the new record at `corpus.swap`, with no root
+     sync behind the rename.
+
+   A kill behind the
    rename leaves the entry the rename put at `corpus.swap`: the record,
    unless another file took the staged name. A write that fails at the
    root's sync behind a check of the published name that passed leaves
