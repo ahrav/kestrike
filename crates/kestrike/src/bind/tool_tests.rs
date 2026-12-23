@@ -2665,15 +2665,20 @@ fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
         || {
             let refused = [BY_DESCRIPTOR, polled(By::Descriptor, Found::Running)];
             let unsent = std::io::Error::from_raw_os_error(libc::ESRCH);
-            let rows: [(&[(libc::c_long, Reply)], Vec<Act>, ErrorKind, String); 2] = [
+            let sent = [refused.as_slice(), &[BY_PID]].concat();
+            let undecoded = "`kill` returned -4096 beside no error number of the kernel's";
+            let rows: [(
+                &[(libc::c_long, Reply)],
+                Vec<Act>,
+                Option<(ErrorKind, String)>,
+            ); 3] = [
                 (
                     &[
                         (libc::SYS_pidfd_send_signal, Ok(-4096)),
                         (libc::SYS_kill, Ok(-4096)),
                     ],
-                    [refused.as_slice(), &[BY_PID]].concat(),
-                    ErrorKind::InvalidData,
-                    "`kill` returned -4096 beside no error number of the kernel's".to_owned(),
+                    sent.clone(),
+                    Some((ErrorKind::InvalidData, undecoded.to_owned())),
                 ),
                 (
                     &[
@@ -2681,8 +2686,18 @@ fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
                         (libc::SYS_rt_sigaction, Err(libc::ESRCH)),
                     ],
                     refused.to_vec(),
-                    unsent.kind(),
-                    format!("read the SIGCHLD disposition: {unsent}"),
+                    Some((
+                        unsent.kind(),
+                        format!("read the SIGCHLD disposition: {unsent}"),
+                    )),
+                ),
+                (
+                    &[
+                        (libc::SYS_pidfd_send_signal, Err(libc::EPERM)),
+                        (libc::SYS_kill, Err(libc::ESRCH)),
+                    ],
+                    sent,
+                    None,
                 ),
             ];
             let script = "read line; echo 123456789; exec sleep 20";
@@ -2694,13 +2709,26 @@ fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
                 libc::SYS_rt_sigaction,
             ];
             scripted(&replies, &reported, || {
-                for (tool, (answers, acts, kind, cause)) in tools {
+                for (tool, (answers, acts, unstopped)) in tools {
                     let pid = tool.id();
                     let mut running = Running::new(tool).within(8);
                     assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
                     Replies::set(&replies, answers);
                     running.feed("go\n");
                     let error = running.run().expect_err("the run past its bound");
+                    let released = Stopped {
+                        pid,
+                        bound: Bound::Stdout,
+                        reaped: false,
+                    };
+                    let (record, kind, cause) = match unstopped {
+                        Some((kind, cause)) => (None, kind, cause),
+                        None => (
+                            Some(released),
+                            ErrorKind::FileTooLarge,
+                            "killed, its reap incomplete".to_owned(),
+                        ),
+                    };
                     assert_eq!(
                         (
                             stop_record(&error),
@@ -2709,7 +2737,7 @@ fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
                             tool::acts()
                         ),
                         (
-                            None,
+                            record,
                             kind,
                             format!(
                                 "tool {pid} passed its standard-output bound: {cause}; its host \
