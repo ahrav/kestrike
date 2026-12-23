@@ -1216,7 +1216,7 @@ fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
 /// The time a wake of another thread must arrive within.
 pub(super) const PROMPT: Duration = Duration::from_secs(30);
 
-/// The tables' lock is not held across a stop. One thread's stop waits on a polling thread that has read the close of admission and does not return; meanwhile the clock and the counters answer on another thread through the handle's token. A stop that ran under the lock would keep both waiting until the polling thread returned.
+/// The tables' lock is not held across a stop. One thread's stop waits on a polling thread that has read the close of admission and does not return; meanwhile a second stop of the same token is refused on another thread, which takes the tables' lock to find the runtime spent, and the clock and the counters answer on a third through the handle's token. A stop that ran under the lock would keep the second stop waiting until the polling thread returned; the clock and the counters take no lock of the tables and would answer either way.
 #[test]
 fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
     let (closed, at_close) = mpsc::channel();

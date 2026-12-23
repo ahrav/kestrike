@@ -953,9 +953,9 @@ fn the_all_zero_ticket_passes_through_take_wait_and_cancel_beside_a_live_first_r
     self::ended(runtime);
 }
 
-/// The tables' lock is not held across a wait. One thread waits on a get the polling side never answers, whose deadline stands behind the case's patience; meanwhile another thread reads the clock through the handle's token, again and again, and every read answers. A wait that ran under the lock would hold each read to the get's deadline. The cancel that ends the case wakes the waiter, which reads the request gone.
+/// The tables' lock is not held across a wait. One thread waits on a get the polling side never answers, whose deadline stands behind the case's patience; meanwhile another thread, again and again, reads the clock through the handle's token and releases a ticket that keeps no completion, which takes the tables' lock to read the ticket's place and is refused, and every call answers. A wait that ran under the lock would hold each release to the get's deadline; the clock takes no lock of the tables and would answer either way. The cancel that ends the case wakes the waiter, which reads the request gone.
 #[test]
-fn the_clock_answers_while_a_wait_blocks_on_a_request_with_no_terminal() {
+fn a_release_and_the_clock_answer_while_a_wait_blocks_on_a_request_with_no_terminal() {
     let (runtime, handle) = owned(4);
     let mut now = 0;
     assert_eq!(now_us(handle, &mut now), OK);
@@ -977,13 +977,14 @@ fn the_clock_answers_while_a_wait_blocks_on_a_request_with_no_terminal() {
         let read = (0..200).all(|_| {
             thread::yield_now();
             now_us(handle, &mut now) == OK
+                && requests::completion_release(handle, NO_TICKET) == REFUSED
         });
         let _ = answer.send(read);
     });
     let read = answered.recv_timeout(PROMPT);
     let mut ended = 0;
     assert_eq!(cancel(handle, ticket, &mut ended), OK);
-    assert_eq!(read, Ok(true), "each read answered while the wait blocked");
+    assert_eq!(read, Ok(true), "each call answered while the wait blocked");
     assert_eq!(ended, CANCEL_ENDED);
     let woken = waiting.join().expect("the waiting thread ends");
     assert_eq!(woken, (OK, TAKEN_GONE), "the cancel woke the waiter");
