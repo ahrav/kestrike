@@ -60,11 +60,35 @@ raw_flush false
     assert_eq!((status, out.as_str(), err.as_str()), (Some(0), plan, ""));
 }
 
-/// A command line of another form exits 2 with the usage on standard error and standard output empty.
+/// The four values an order passes `lines` for the kind's value rules.
+const GIVEN: [&str; 8] = [
+    "--sustained-bits-per-s",
+    "3750000000",
+    "--peak-bits-per-s",
+    "15000000000",
+    "--share",
+    "1/20",
+    "--rule",
+    "regime-by-counter-and-tenths",
+];
+
+/// A command line of another form exits 2 with the usage on standard error and standard output empty: among
+/// them a call of `lines` that names its three files and the four values and lacks the reference, and one
+/// that names the three files and the reference and lacks the four values.
 #[test]
 fn a_command_line_of_another_form_exits_2_with_the_usage() {
     let path = workload();
     let path = path.to_str().unwrap();
+    let files = [
+        "lines",
+        "--workload",
+        path,
+        "--volume",
+        path,
+        "--wire",
+        path,
+    ];
+    let unreferenced = [&files[..], &GIVEN].concat();
     for words in [
         &[][..],
         &["plan"],
@@ -72,6 +96,7 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["lines", "--workload", path],
         &["lines", "--workload", path, "--volume", path],
         &["lines", "--volume", path, "--wire", path],
+        &unreferenced,
         &[
             "lines",
             "--workload",
@@ -79,6 +104,8 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
             "--volume",
             path,
             "--wire",
+            path,
+            "--reference",
             path,
         ],
         &["plan", "--workload", path, "--seed", "6"],
@@ -124,7 +151,7 @@ fn a_samples_file_unread_or_refused_exits_1_with_no_output_and_no_record() {
     let reference = scratch.join("reference");
     fs::write(&reference, REFERENCE).expect("the reference is written");
     for samples in [absent.to_str().unwrap(), path] {
-        let words = [
+        let files = [
             "lines",
             "--workload",
             path,
@@ -137,6 +164,7 @@ fn a_samples_file_unread_or_refused_exits_1_with_no_output_and_no_record() {
             "--record",
             record.to_str().unwrap(),
         ];
+        let words = [&files[..], &GIVEN].concat();
         let (status, out, err) = ran(&words);
         assert_eq!((status, out.as_str()), (Some(1), ""), "{samples}");
         let named = format!("measure-raw-pair: {samples:?}: ");
@@ -166,7 +194,7 @@ fn a_reference_unread_or_of_another_form_exits_1_with_no_output_and_no_record() 
     fs::write(&other, REFERENCE.trim_end()).expect("the reference is written");
     for reference in [&absent, &other] {
         let reference = reference.to_str().unwrap();
-        let words = [
+        let files = [
             "lines",
             "--workload",
             path,
@@ -179,6 +207,7 @@ fn a_reference_unread_or_of_another_form_exits_1_with_no_output_and_no_record() 
             "--record",
             record.to_str().unwrap(),
         ];
+        let words = [&files[..], &GIVEN].concat();
         let (status, out, err) = ran(&words);
         assert_eq!((status, out.as_str()), (Some(1), ""), "{reference}");
         let named = format!("measure-raw-pair: {reference:?}: ");
