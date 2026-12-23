@@ -906,6 +906,8 @@ thread_local! {
 }
 
 /// `Watching` removes its thread's watch and the hooks of its pass instant at its drop, on return and on unwind.
+/// It ends the holds of the watch it removes: a lane thread that waits in the removed watch's hook, or reaches its
+/// point later, unwinds its job, since no ask and no [`Unhold`] reaches that watch from then on.
 #[must_use = "the thread's watch is removed when this guard drops"]
 pub(crate) struct Watching(std::marker::PhantomData<*const ()>);
 
@@ -914,6 +916,9 @@ impl Drop for Watching {
         // The hooks go ahead of the watch's drop, so an unwind from the drop of the watch's park closure leaves no
         // hook on the thread.
         let watch = WATCH.take();
+        if let Some(pass) = watch.as_ref().and_then(|watch| watch.pass.as_ref()) {
+            pass.ended();
+        }
         super::passes::unhooked();
         drop(watch);
     }

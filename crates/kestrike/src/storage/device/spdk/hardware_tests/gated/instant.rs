@@ -260,10 +260,11 @@ pub(crate) fn once(var: Var<'_>, name: String) -> impl Fn(&str) -> Option<OsStri
 }
 
 /// `beside` is the one refusal of a gated start and of a gated owner for what the crash's reader refused,
-/// `crash`. Where that names the instant's variable, the word is one neither reader takes: the crash reader's
-/// line, which lists its eight words, the five pass words among them, stands with this module's text of the two
-/// words beside it, which lists the nine, so the refusal names every word the variable admits. A refusal of
-/// another variable stands alone.
+/// `crash`. Where that names the instant's variable, the word is one neither reader takes. For a word of neither
+/// list the crash reader's line lists its eight words, the five pass words among them; for a value that is not
+/// UTF-8 that line is the variable's name alone. `beside` puts this module's text of the two words behind either
+/// line, which lists the nine, so the refusal names every word the variable admits. A refusal of another
+/// variable stands alone.
 pub(crate) fn beside(crash: &str) -> String {
     match crash.starts_with(&Reader::name(INSTANT)) {
         true => format!("{crash}\n{WORDS}"),

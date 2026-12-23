@@ -99,7 +99,11 @@ fn read(remote: &mut Clocked, acts: &Acts, key: u64) -> Result<Option<Vec<u8>>, 
         class: acts.class(key),
     };
     match remote.call(request)?.replied {
-        Replied::Hit { bytes, .. } => Ok(Some(bytes)),
+        Replied::Hit {
+            bytes,
+            judged_error: false,
+            ..
+        } => Ok(Some(bytes)),
         Replied::Miss => Ok(None),
         other => Err(format!(
             "the owner answered {other:?} to the read of key {key}"
@@ -1473,6 +1477,31 @@ fn the_lane_s_hook_waits_at_its_point_for_a_release_and_unwinds_a_hold_that_the_
     assert!(
         unwound(&mut hook),
         "a hook shown its point behind the tenure's end unwinds with no wait"
+    );
+}
+
+#[test]
+fn a_watch_removed_under_a_held_lane_unwinds_the_lane_s_job() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let armed = Some(Instant::PublishSubmitted);
+    let watch = Watch::of(&dir, &base, (1, KEYS), armed, Box::new(|| ())).unwrap();
+    let watching = watching(watch);
+    assert!(shown(Stage::Idle, 1), "a Publish of the tenure committed");
+    let mut lane = hold::LANE.take().expect("the lane's hook of the watch");
+    // The thread that calls the hook is unscoped and tells its end on a channel, so a hold that the watch's
+    // removal does not end fails the case at the bound in place of hanging it.
+    let (told, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = told.send(unwound(&mut lane));
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(heard.try_recv().is_err(), "the lane ran on under its hold");
+    drop(watching);
+    assert_eq!(
+        heard.recv_timeout(SPAN),
+        Ok(true),
+        "the removal of the watch ends the hold by unwinding the lane's job"
     );
 }
 

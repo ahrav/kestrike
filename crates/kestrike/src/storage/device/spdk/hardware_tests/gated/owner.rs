@@ -562,7 +562,8 @@ impl Scope<'_> {
     /// the incarnation hands the gated owner the role read's shard record for a restart role and a fresh role, and
     /// a standby's takeover reads its own records, so a warm open of that role writes no record. It is a first
     /// write: an entry that stands at the name, or at its staging name, is another writer's and stays, and the
-    /// start ends with no open record.
+    /// start is not accepted: its accepted line is not written, and the tenure then tries to link a refused line
+    /// at `cell-open.<ordinal>`.
     fn loaded(&self, checkpoint: Option<NamedCheckpoint>) -> Result<(), String> {
         let of = (self.run.as_str(), self.cycle, self.ordinal);
         let named = checkpoint.map(super::instants::Checkpoint::from);
