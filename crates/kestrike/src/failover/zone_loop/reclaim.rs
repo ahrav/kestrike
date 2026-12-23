@@ -62,9 +62,9 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
     Budget, Reason, Reclaim, Tick, Verdict, listing, records,
 };
-use crate::failover::zone_loop::evidence::ListedVolumeState;
+use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{marked, nominated, pending};
+use crate::failover::zone_loop::plan::{hold_due, marked, nominated, pending};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
@@ -1275,7 +1275,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    pub(super) fn loss_kept(&self, shard: Shard, held: &ShardRecords, needed: u32) -> bool {
+    pub(super) fn hold_due(&self, held: &ShardRecords) -> bool {
+        hold_due(held, self.loss_kept(held.record.shard, held))
+    }
+
+    pub(super) fn losses_kept(&self, view: Option<&ZoneView>) -> BTreeSet<Shard> {
+        let kept = |shard: &Shard| {
+            let records = view.and_then(|view| super::actuate::records(view, *shard));
+            records.is_some_and(|held| self.loss_kept(*shard, held))
+        };
+        self.fences.keys().copied().filter(kept).collect()
+    }
+
+    pub(super) fn loss_kept(&self, shard: Shard, held: &ShardRecords) -> bool {
+        let needed = loss_run(self.bounds.config().loss_ticks);
         let fencing = self
             .fences
             .get(&shard)

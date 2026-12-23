@@ -8034,7 +8034,7 @@ fn impaired_over_a_created_receipt(requested: bool) -> Impaired {
             row: (plan.state, plan.blocker),
             replace: (survey.plan().steps.iter())
                 .any(|step| matches!(step, Step::Replace { shard: at, .. } if *at == shard(1))),
-            due: hold_due(records(view, shard(1)).unwrap()),
+            due: hold_due(records(view, shard(1)).unwrap(), false),
         });
     }
     Impaired {

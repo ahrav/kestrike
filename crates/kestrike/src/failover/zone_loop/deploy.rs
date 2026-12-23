@@ -124,8 +124,8 @@ use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, complete_loss, created, hold_due, inert, need_of, next_generation,
-    owner_hold, pending,
+    Moves, Plan, Step, Survey, complete_loss, created, inert, need_of, next_generation, owner_hold,
+    pending,
 };
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
@@ -535,7 +535,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     standby.is_some_and(|standby| records.active.enrolled(standby).is_some())
                 });
                 let latching = matches!(row.state, ShardState::Replacing { .. })
-                    && records.is_some_and(hold_due);
+                    && records.is_some_and(|records| self.hold_due(records));
                 let hold = match every {
                     true => records.and_then(owner_hold),
                     false => None,

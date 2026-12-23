@@ -240,7 +240,7 @@ use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in, debtor,
 };
 use crate::failover::zone_loop::plan::{
-    Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained, hold_due,
+    Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained,
     listed_layout, next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
@@ -715,6 +715,7 @@ fn stage(
     view: &ZoneView,
     shard: Shard,
     (volumes, tick, rejected, owed): (&VolumeMemory, u64, &Rejected, &Owed),
+    hold: bool,
 ) -> Stage {
     let held = records(view, shard)?;
     let receipt = pending(held)?;
@@ -724,7 +725,6 @@ fn stage(
     let flags = [receipt.held, receipt.released, named];
     let owing = owed.get(&shard).is_some_and(|owing| owing.stands(held));
     let kept = owing || made.is_some_and(|made| rejected.contains_key(&made));
-    let hold = hold_due(held);
     let listed = made.filter(|_| !kept && !hold);
     let health = listed.and_then(|made| volumes.health(made, tick));
     let settled = volume.is_some_and(|volume| volume.state >= VolumeState::Retired);
@@ -936,13 +936,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.keep_stages(&tick);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         let listed = (&self.volumes, self.ticks, &self.rejected, &self.owed);
+        let due: BTreeSet<Shard> = (view.shards.iter())
+            .filter(|held| records(view, held.shard).is_some_and(|held| self.hold_due(held)))
+            .map(|held| held.shard)
+            .collect();
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
         self.tried.retain_mut(|(tried, _, staged)| {
             let shard = tried.shard();
             if unsurveyed(view, shard) {
                 return true;
             }
-            let stands = match (staged.as_mut(), stage(view, shard, listed)) {
+            let stands = match (
+                staged.as_mut(),
+                stage(view, shard, listed, due.contains(&shard)),
+            ) {
                 (None, _) => true,
                 (Some(Some(marked)), Some(read)) if marked.stands(&read) => {
                     marked.landed = marked.landed.or(read.landed);
@@ -1020,7 +1027,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if budget.writes < left && verdict != Verdict::Advance {
                     let staged = matches!(step, Step::Replace { .. }).then(|| {
                         let memory = (&self.volumes, self.ticks, &self.rejected, &self.owed);
-                        let mut read = stage(view, shard, memory);
+                        let hold = records(view, shard).is_some_and(|held| self.hold_due(held));
+                        let mut read = stage(view, shard, memory, hold);
                         if let Some(read) = read.as_mut().filter(|_| tick.named.contains(&shard)) {
                             read.landed = Some(true);
                         }
@@ -1099,7 +1107,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let limit = self.bounds.config().create_attempts_max;
         let refused = unissuable(receipt, self.unissued.get(&shard)).is_some();
         let uncreated = receipt.phase.volume().is_none();
-        uncreated && !hold_due(held) && (receipt.attempt > limit || refused)
+        uncreated && !self.hold_due(held) && (receipt.attempt > limit || refused)
     }
 
     fn charged(&self, view: &ZoneView, step: &Step) -> bool {
@@ -1110,7 +1118,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// A `free` result keeps `shard`'s `Replace` step eligible when both `budget.writes` and `budget.calls` are
     /// zero.
     fn free(&self, view: &ZoneView, shard: Shard) -> bool {
-        records(view, shard).is_some_and(hold_due)
+        records(view, shard).is_some_and(|held| self.hold_due(held))
             || self.alarms(view, shard)
             || refused_listing(view, shard)
             || retiring_row(view, shard)

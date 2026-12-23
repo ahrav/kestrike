@@ -239,8 +239,7 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    complete_loss, created, hold_due, listed_layout, names_other_spare, next_generation, pending,
-    unissuable,
+    complete_loss, created, listed_layout, names_other_spare, next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fenced, sighted, sights};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, Witness};
@@ -487,7 +486,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if receipt.held {
             return (Verdict::Wait(Reason::Held), None);
         }
-        if hold_due(records) {
+        if self.hold_due(records) {
             return self.latch(gate, receipt.request, budget);
         }
         let volume = match receipt.phase {
@@ -515,10 +514,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         };
         let loss_read = admitted;
-        let kept = !admitted && self.loss_kept(shard, records, needed);
-        if kept && others > 0 && !receipt.released {
-            return self.latch(gate, receipt.request, budget);
-        }
+        let kept = self.loss_kept(shard, records);
         let admitted = admitted || (kept && judged.complete);
         let beside = if lost { others } else { 0 };
         // ABANDON-OWED

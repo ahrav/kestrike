@@ -2156,6 +2156,7 @@
             "failover::zone_loop::tests::replace::fence::a_hold_the_loop_latches_one_survey_behind_its_own_detach_alarms_fence_and_keeps_the_displaced_volume_unattached_until_its_release",
             "failover::zone_loop::tests::replace::fence::a_spare_that_lists_warning_behind_the_fence_s_detach_alarms_fence_on_every_survey",
             "failover::zone_loop::tests::replace::fence::a_displaced_volume_whose_status_lists_insufficient_data_behind_its_detach_flips_on_its_kept_loss_evidence",
+            "failover::zone_loop::tests::replace::fence::kept_loss_evidence_beside_an_impaired_volume_latches_under_an_operator_hold_and_on_a_spent_tick",
             "failover::zone_loop::tests::replace::fence::a_spare_that_reads_lost_on_an_incomplete_view_behind_the_fence_s_detach_alarms_fence_at_once",
             "failover::zone_loop::tests::replace::fence::a_fence_past_its_bound_alarms_on_ticks_whose_write_and_call_budgets_are_spent",
             "failover::zone_loop::tests::replace::fence::a_listing_that_fails_from_the_fence_s_first_tick_alarms_fence_at_the_bound_with_no_request_sent",

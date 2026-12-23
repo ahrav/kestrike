@@ -1,7 +1,7 @@
 {
   "id": "contract-change-fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once-pending-origin",
   "kind": "contract-change",
-  "changed": "The lone loss's flip lands two settle periods and three ticks behind the fence's detaches, where it landed two settle periods and two ticks behind them: a fresh loss fence's settle origin is pending until the survey behind the step that made it.",
+  "changed": "The lone loss's flip lands two settle periods and three ticks behind the fence's detaches, where it landed two settle periods and two ticks behind them: a fresh loss fence's settle origin is pending until the survey behind the step that made it. The invariant also states the cost: the lost shard is served again one tick later.",
   "property_action": {
     "action": "added",
     "place": "obligation",

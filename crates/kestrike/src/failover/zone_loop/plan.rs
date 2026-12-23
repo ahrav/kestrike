@@ -496,6 +496,7 @@ pub struct Context<'a> {
     pub moving: &'a Moves,
     /// ONE-FENCE: the shards whose loss fence is overdue and still awaits its first detach (`ZoneLoop::lapsed`).
     pub lapsed: &'a BTreeSet<Shard>,
+    pub kept: &'a BTreeSet<Shard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -874,6 +875,7 @@ struct Zone<'a> {
     unissued: &'a Unissued,
     moving: &'a Moves,
     lapsed: &'a BTreeSet<Shard>,
+    kept: &'a BTreeSet<Shard>,
     /// END-BINDS: an `End` of each stuck entry `Zone::ends` has left out so far because its end has no instance
     /// to bind, in the order it met them: by rising shard number and by attach in entry order, since `plan`
     /// calls `Zone::ends` once for each shard it read, ascending by shard. `Zone::ends_stuck` is the one place
@@ -947,6 +949,7 @@ impl<'a> Zone<'a> {
             unissued: context.unissued,
             moving: context.moving,
             lapsed: context.lapsed,
+            kept: context.kept,
             refused: Vec::new(),
             capped: Vec::new(),
             relisted: Vec::new(),
@@ -2008,7 +2011,11 @@ impl<'a> Zone<'a> {
             let advances = match (plan.state, receipt) {
                 (_, Some(receipt)) if receipt.held => false,
                 (ShardState::ReplacementHeld, None) => true,
-                (ShardState::Replacing { .. }, Some(_)) if hold_due(records) => true,
+                (ShardState::Replacing { .. }, Some(_))
+                    if hold_due(records, self.kept.contains(&shard.shard)) =>
+                {
+                    true
+                }
                 _ if held => false,
                 (ShardState::Replacing { .. }, Some(receipt)) if unit(receipt) => true,
                 (ShardState::Replacing { .. }, Some(receipt)) if stopped(receipt) => true,
@@ -2775,9 +2782,9 @@ pub(crate) fn next_generation(record: &ShardRecord, receipt: &Receipt) -> bool {
     Some(receipt.request.generation.get()) == record.generation.get().checked_add(1)
 }
 
-pub(crate) fn hold_due(records: &ShardRecords) -> bool {
+pub(crate) fn hold_due(records: &ShardRecords, kept: bool) -> bool {
     let judged = &records.judgement;
-    let lost = judged.health == Some(Health::Lost) && judged.confirmed;
+    let lost = kept || (judged.health == Some(Health::Lost) && judged.confirmed);
     let unheld = pending(records).is_none_or(|receipt| !receipt.held && !receipt.released);
     lost && judged.others > 0 && unheld
 }
@@ -3317,6 +3324,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
         let lapsed = self.lapsed(observation.zone.as_ref().ok(), started_us, now_us);
+        let kept = self.losses_kept(observation.zone.as_ref().ok());
         let config = self.bounds.config();
         let memory = &mut self.survey;
         memory.tick += 1;
@@ -3372,6 +3380,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             debts: &memory.debts,
             moving: &moving,
             lapsed: &lapsed,
+            kept: &kept,
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);

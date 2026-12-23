@@ -4635,7 +4635,7 @@ fn hold_tick_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) -> HoldTic
     let outcome = cell.zone.deployed().unwrap();
     HoldTick {
         row: (row.state, row.blocker),
-        due: crate::failover::zone_loop::plan::hold_due(records),
+        due: crate::failover::zone_loop::plan::hold_due(records, false),
         held: receipt(cell, 1).map(|receipt| receipt.held),
         gate: (outcome.state, outcome.reason),
     }

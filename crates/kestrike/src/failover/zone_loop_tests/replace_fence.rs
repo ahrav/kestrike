@@ -3408,6 +3408,42 @@ fn kept_loss_evidence_beside_an_impaired_volume_latches_the_hold_until_its_relea
 }
 
 #[test]
+fn kept_loss_evidence_beside_an_impaired_volume_latches_under_an_operator_hold_and_on_a_spent_tick()
+{
+    for case in ["an operator hold", "a spent tick"] {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let first = turn(&mut cell);
+        assert!(!first.detaches.is_empty(), "{case}");
+        cell.fixture.world.volume(lost.active, in_use());
+        let waited = turn(&mut cell);
+        assert_eq!(
+            verdict(&waited),
+            Some(Verdict::Wait(Reason::Settling)),
+            "{case}: the kept evidence stands in place of the loss"
+        );
+        match case {
+            "a spent tick" => {
+                let spent = cell.bounds.clone().spent();
+                (cell.bounds, cell.zone.bounds) = (spent.clone(), spent);
+            }
+            _ => {
+                let mut held = cell.fixture.listing.clone().unwrap();
+                held.version += 1;
+                held.zone_hold = true;
+                cell.fixture.listing = Some(held);
+            }
+        }
+        let other = lost.other.active;
+        cell.fixture.world.volume(other, super::warning());
+        let latched = turn(&mut cell);
+        let replaced = latched.step.and_then(|step| step.replaced);
+        assert_eq!(replaced, Some(Replaced::Latched), "{case}");
+        assert!(receipt(&cell, 1).unwrap().held, "{case}");
+        assert!(!flipped(&cell, &lost), "{case}");
+    }
+}
+
+#[test]
 fn a_survey_listing_that_omits_the_fenced_volume_drops_the_fence_s_first_listing() {
     let Fenced { mut cell, lost, .. } = fenced_zone();
     kept(&mut cell);
