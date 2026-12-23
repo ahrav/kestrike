@@ -148,6 +148,7 @@ mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
+mod readmitted;
 mod report_match;
 mod second_load;
 mod stale_owner;
