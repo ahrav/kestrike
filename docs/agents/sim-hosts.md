@@ -367,10 +367,12 @@ gate or capture mutex, and a credit reservation whose exchanges are counted
 as lost. The hosts sweep it once the operator stores the changed
 `assignment.json` in the
 hosts' bucket with the operator's credentials; each host reads it at the
-start of its next stint, and a change of `profiles` alone keeps each
-host's root. The build that `current.json` names lists `contended`, as
-every build of `main` since the profile was added does; a sweep whose
-build lacks a profile of the assignment exits 2 before any worker starts.
+start of its next stint and sweeps it from the stint after its
+[profile probe](#the-profile-probe), and a change of `profiles` alone
+keeps each host's root. The build that `current.json` names lists
+`contended`, as every build of `main` since the profile was added does;
+the probe refuses a copy whose build lacks a profile of the assignment,
+and each host keeps sweeping its previous copy.
 
 With `wall` equal to `stint`, a run that starts just before the `--for`
 time can keep the sweep open for about one more stint length, as step 7
