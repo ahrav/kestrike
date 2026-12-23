@@ -3227,6 +3227,64 @@ fn a_receipt_whose_first_line_is_refused_or_outlasts_its_bound_takes_no_record()
 }
 
 #[test]
+fn a_receipt_another_run_still_writes_is_refused_to_a_run_on_another_state_directory() {
+    use super::super::inputs::{Given, InForce};
+    let states = ["receipt-held-first", "receipt-held-second"].map(state);
+    let path = states[0].with_extension("receipt");
+    let link = states[1].with_extension("link");
+    fs::write(&path, b"an earlier receipt").unwrap();
+    fs::hard_link(&path, &link).unwrap();
+    let given = |value| Given { value, given: true };
+    let taken = InForce::soak(
+        given(60),
+        given(1),
+        Given {
+            value: false,
+            given: true,
+        },
+        |_| None,
+    );
+    let locks = [0, 1].map(|at| Held::acquire(&states[at]).unwrap());
+    let gate = Gated::at(Attempt::Part);
+    let mut stalled = Locked::under(&locks[0])
+        .open_receipt(&path, &taken)
+        .unwrap();
+    stalled.patience = Duration::from_millis(200);
+    let cut = put(&mut stalled, b"the first run\n").map_err(|error| error.kind());
+    drop(stalled);
+    let next = || Locked::under(&locks[1]).open_receipt(&link, &taken);
+    let refused = next().err();
+    drop(gate.release);
+    let waiting = Instant::now();
+    let mut second = next();
+    while second.is_err() && waiting.elapsed() < Duration::from_secs(5) {
+        std::thread::yield_now();
+        second = next();
+    }
+    let written = second.and_then(|mut second| {
+        put(&mut second, b"the second run\n").map_err(|error| error.to_string())?;
+        fs::read_to_string(&path).map_err(|error| error.to_string())
+    });
+    drop(locks);
+    fs::remove_file(&path).unwrap();
+    fs::remove_file(&link).unwrap();
+    for state in &states {
+        remove(state);
+    }
+    assert_eq!(cut, Err(io::ErrorKind::TimedOut));
+    assert_eq!(
+        refused,
+        Some(format!(
+            "receipt: {}: another run holds this receipt",
+            link.display()
+        ))
+    );
+    let written = written.unwrap();
+    assert!(written.ends_with("}}\nthe second run\n"), "{written}");
+    assert!(!written.contains("the first run"), "{written}");
+}
+
+#[test]
 fn a_look_at_the_receipt_s_kind_that_outlasts_the_deadline_leaves_an_earlier_receipt_whole() {
     let state = state("receipt-late-kind");
     let path = state.join("receipt");

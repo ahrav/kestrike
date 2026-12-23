@@ -250,6 +250,15 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
     if let Some(record) = entry.record(state, store, scanned.as_ref())? {
         return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
     }
+    if own.is_file() {
+        file.try_lock().map_err(|error| {
+            let why = match error {
+                std::fs::TryLockError::WouldBlock => "another run holds this receipt".to_owned(),
+                std::fs::TryLockError::Error(error) => error.to_string(),
+            };
+            format!("receipt: {}: {why}", path.display())
+        })?;
+    }
     if staged {
         entry.still_parent()?;
         if let Err(error) = entry.publish(&file) {

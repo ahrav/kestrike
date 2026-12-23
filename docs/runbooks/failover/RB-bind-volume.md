@@ -186,6 +186,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   outlasts its bound is a failed receipt write, exit 1. The soak polls the volume while a cut's line is being
   written, so a slow receipt takes no time from a read's or a fill's patience. A write that outlasts its bound
   keeps the state directory's owner lock until the write ends, and a next run is refused until then.
+  A receipt that is a regular file is locked for its run, so a run on another state directory that names the
+  same file exits 2 with `another run holds this receipt`.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
   checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports, the path's
   check ahead of the owner lock and the held directory's ahead of the mappings read and the soak store's
