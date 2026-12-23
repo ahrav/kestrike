@@ -5606,6 +5606,29 @@ fn a_repair_refuses_a_record_outside_the_stored_form_ahead_of_its_first_line() {
         );
         std::fs::remove_dir_all(&stored).unwrap();
     }
+    // A short build in the last entry of the `failures/` listing holds the
+    // repair before it appends the first entry's line.
+    let failures = plan.root.join("failures");
+    let order = held_at(&failures).names().unwrap();
+    assert_eq!(order.len(), 2, "{order:?}");
+    let last = order[1].to_str().unwrap();
+    let listed_last = |key: &&str| id(key) == last;
+    let key = ["a claim", "z claim"]
+        .into_iter()
+        .find(listed_last)
+        .unwrap();
+    let mut short = whole(key);
+    short["build"] = json!("b");
+    std::fs::write(failures.join(last).join("record.json"), short.to_string()).unwrap();
+    let mut keys = BTreeMap::new();
+    let held = repaired(session.root, &mut keys);
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("is no record")),
+        "the directory listed last: {held:?}"
+    );
+    assert!(!list.exists(), "no line of the directory listed first");
+    assert!(keys.is_empty(), "{keys:?}");
+    recorded_at(&plan.root, key);
     let mut revised = record("a revision", &build, "reproduced");
     revised["revision"] = json!("r1");
     let stored = plan.root.join("failures").join(id("a revision"));
