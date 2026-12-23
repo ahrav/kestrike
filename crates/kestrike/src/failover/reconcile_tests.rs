@@ -10197,6 +10197,13 @@ fn gone_history(hidden: u64, others: &[u64], unbound: bool) -> VolumeRecord {
     held
 }
 
+fn owner_bound(mut held: VolumeRecord) -> VolumeRecord {
+    let seq = held.live(host(OWNER)).unwrap();
+    let entry = held.events.iter_mut().find(|event| event.seq == seq);
+    entry.unwrap().instance = Some(owner_peer()[0].instance);
+    held
+}
+
 /// A full record whose lowest unlisted gone entry hides an older attach of its host, so that removing it would make
 /// the older attach live, which the successor rule refuses: the write removes the next unlisted gone entry and binds
 /// nothing to the hidden attach. With every other gone instance listed a new host refuses with no write, and a new
@@ -10253,7 +10260,7 @@ fn a_full_record_skips_a_gone_entry_whose_removal_revives_an_attach() {
         .map(|&h| instance_of_host(host(h)).as_str().to_owned())
         .chain([OWNER_INSTANCE.to_owned()])
         .collect();
-    let store = seeded_with(held.clone());
+    let store = seeded_with(owner_bound(held.clone()));
     let before = commits(&store, Key::Volume(active));
     assert_eq!(
         record_on(&store, newcomer, &others_listed).map(drop),
@@ -10338,7 +10345,7 @@ fn a_full_record_keeps_a_gone_entry_that_binds_no_instance() {
         .map(|&h| instance_of_host(host(h)).as_str().to_owned())
         .chain([OWNER_INSTANCE.to_owned()])
         .collect();
-    let store = seeded_with(held.clone());
+    let store = seeded_with(owner_bound(held.clone()));
     let before = commits(&store, Key::Volume(active));
     assert_eq!(
         attach(&store, &listed).map(drop),
@@ -10542,10 +10549,6 @@ fn a_standby_attach_binds_each_live_entry_unbound_names() {
     assert_eq!(stored_volume(&store, active), unwritten);
 }
 
-/// `record_standby` binds the owner's live attach entry to the instance `unbound` names for the owner when the
-/// listing includes that instance, when the listing is empty, when an attach entry binds the listing's sole
-/// instance, and when no listing is supplied. If the listing omits the named instance and contains an instance
-/// that no attach entry binds, `record_standby` returns `RowUnlisted` and leaves the store unchanged.
 #[test]
 fn a_standby_attach_binds_an_unbound_entry_only_under_a_listing_that_admits_its_instance() {
     use crate::failover::attachments::{InstanceId, Peer};
@@ -10599,12 +10602,6 @@ fn a_standby_attach_binds_an_unbound_entry_only_under_a_listing_that_admits_its_
     let own = owner_peer()[0].instance;
     for (beside_third, named, listing, what) in [
         (false, own, Some(rows(&[OWNER_INSTANCE])), "listed"),
-        (
-            false,
-            own,
-            Some(rows(&[OWNER_INSTANCE, &stranger])),
-            "listed beside a stranger",
-        ),
         (false, own, Some(rows(&[])), "an empty listing"),
         (false, wrong, Some(rows(&[])), "wrong, an empty listing"),
         (
@@ -10633,6 +10630,12 @@ fn a_standby_attach_binds_an_unbound_entry_only_under_a_listing_that_admits_its_
             "wrong beside a bound entry's instance and the owner's",
         ),
         (false, own, rows(&[&stranger]), "unlisted beside a stranger"),
+        (
+            false,
+            own,
+            rows(&[OWNER_INSTANCE, &stranger]),
+            "listed beside a stranger",
+        ),
     ] {
         let (recorded, owner, unwritten) = attempt(beside_third, named, Some(&listing));
         assert_eq!(recorded, Err(ReconcileError::RowUnlisted), "{what}");
@@ -10654,15 +10657,22 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
         instance,
     };
     let rows = [peer(OWNER, wrong), peer(third, third_instance)];
+    let one_wrong = [peer(OWNER, owner_peer()[0].instance), peer(third, wrong)];
     let bound =
         |held: &VolumeRecord, h: u64| held.event(held.live(host(h)).unwrap()).unwrap().instance;
     let ids =
         |listed: &[&str]| -> Vec<String> { listed.iter().map(|id| (*id).to_owned()).collect() };
-    for (listing, admitted) in [
-        (ids(&[third_instance.as_str(), wrong.as_str()]), true),
-        (ids(&[]), true),
-        (ids(&[third_instance.as_str()]), true),
-        (ids(&[third_instance.as_str(), OWNER_INSTANCE]), false),
+    let all = [OWNER_INSTANCE, third_instance.as_str(), wrong.as_str()];
+    for (rows, listing, admitted) in [
+        (&rows, ids(&[third_instance.as_str(), wrong.as_str()]), true),
+        (&rows, ids(&[]), true),
+        (&rows, ids(&[third_instance.as_str()]), true),
+        (
+            &rows,
+            ids(&[third_instance.as_str(), OWNER_INSTANCE]),
+            false,
+        ),
+        (&one_wrong, ids(&all), false),
     ] {
         let store = activated();
         bump(&store);
@@ -10681,17 +10691,24 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
                 host(SPARE),
                 ERA,
                 &wide(),
-                &binding_of(SPARE, &rows, Some(&listing)),
+                &binding_of(SPARE, rows, Some(&listing)),
             )
             .map(drop);
         let held = stored_volume(&store, active);
         if admitted {
             assert_eq!(recorded, Ok(()), "{listing:?}");
             let binds = (bound(&held, OWNER), bound(&held, third));
-            assert_eq!(binds, (Some(wrong), Some(third_instance)), "{listing:?}");
+            let named = (Some(rows[0].instance), Some(rows[1].instance));
+            assert_eq!(binds, named, "{listing:?}");
         } else {
             assert_eq!(recorded, Err(ReconcileError::RowUnlisted), "{listing:?}");
             assert_eq!(held, before, "{listing:?}");
+            let seq = before.live(host(third)).unwrap();
+            let ended = reconciler(&store)
+                .end_attach_bound(&gate, sid(), active, host(third), seq, rows, &listing)
+                .map(drop);
+            assert_eq!(ended, Err(ReconcileError::RowUnlisted), "{listing:?}");
+            assert_eq!(stored_volume(&store, active), before, "{listing:?}");
         }
     }
     let unnamed = [peer(third, third_instance)];
@@ -11878,7 +11895,7 @@ fn true_rows_refuse_no_binding_write_and_one_wrong_row_binds_no_entry_that_the_l
         of.flat_map(|(bound, row)| [true, false].map(|listed| (bound, row, listed)))
             .collect()
     };
-    let scene = |base: &VolumeRecord, world: &[(u64, Entry)]| {
+    let scene = |base: &VolumeRecord, world: &[(u64, Entry)], stray: bool| {
         let mut held = base.clone();
         for &(h, _) in world.iter().filter(|(_, entry)| !entry.0) {
             let seq = held.live(host(h)).unwrap();
@@ -11894,10 +11911,11 @@ fn true_rows_refuse_no_binding_write_and_one_wrong_row_binds_no_entry_that_the_l
         });
         let listed = world.iter().filter(|(_, entry)| entry.2);
         let listing = listed.map(|&(h, _)| own(h).as_str().to_owned());
+        let stray = stray.then(|| unheld.as_str().to_owned());
         (
             held,
             rows.collect::<Vec<Peer>>(),
-            listing.collect::<Vec<String>>(),
+            listing.chain(stray).collect::<Vec<String>>(),
         )
     };
     let judged = |world: &[(u64, Entry)]| {
@@ -11921,62 +11939,82 @@ fn true_rows_refuse_no_binding_write_and_one_wrong_row_binds_no_entry_that_the_l
     };
 
     let base = stored_volume(&standby_world(&[ending, third], &[]), active);
-    let (mut ends, mut hidden) = (0, 0);
-    for &owner in &states(OWNER) {
-        for &stuck in states(ending).iter().filter(|entry| !entry.0) {
-            for &other in &states(third) {
-                let world = [(OWNER, owner), (ending, stuck), (third, other)];
-                let (held, rows, listing) = scene(&base, &world);
-                let store = seeded_with(held.clone());
-                let seq = held.live(host(ending)).unwrap();
-                let ended = reconciler(&store)
-                    .end_attach_bound(&gate, sid(), active, host(ending), seq, &rows, &listing)
-                    .map(drop);
-                let stored = stored_volume(&store, active);
-                assert_eq!(ended.is_err(), stored == held, "{world:?}");
-                let (all_true, one) = judged(&world);
-                if all_true {
-                    assert_eq!(ended, Ok(()), "{world:?}");
-                    assert_eq!(bound_in(&stored, ending), Some(own(ending)), "{world:?}");
-                    ends += 1;
-                }
-                if let Some(wrong) = one {
-                    let (given, shown) = by_wrong_row(&held, &stored, wrong);
-                    assert!(!(given && shown), "{world:?}");
-                    hidden += usize::from(given);
-                }
-                if stuck.1 == Row::Absent {
-                    assert_eq!(ended, Err(ReconcileError::Conflict), "{world:?}");
-                }
+    let (mut ends, mut held_back, mut hidden) = (0, 0, 0);
+    let worlds = |hosts: &[u64]| -> Vec<Vec<(u64, Entry)>> {
+        let mut worlds = vec![Vec::new()];
+        for &h in hosts {
+            let wider = worlds.iter().flat_map(|world| {
+                let entries = states(h).into_iter();
+                entries.map(move |entry| [world.as_slice(), &[(h, entry)]].concat())
+            });
+            worlds = wider.collect();
+        }
+        worlds
+    };
+    for stray in [false, true] {
+        for world in worlds(&[OWNER, ending, third]) {
+            let stuck = world[1].1;
+            if stuck.0 {
+                continue;
+            }
+            let (held, rows, listing) = scene(&base, &world, stray);
+            let store = seeded_with(held.clone());
+            let seq = held.live(host(ending)).unwrap();
+            let ended = reconciler(&store)
+                .end_attach_bound(&gate, sid(), active, host(ending), seq, &rows, &listing)
+                .map(drop);
+            let stored = stored_volume(&store, active);
+            assert_eq!(ended.is_err(), stored == held, "{world:?}, {stray}");
+            let (all_true, one) = judged(&world);
+            if all_true && stray {
+                let refused = Err(ReconcileError::RowUnlisted);
+                assert_eq!(ended, refused, "{world:?}");
+                held_back += 1;
+            } else if all_true {
+                assert_eq!(ended, Ok(()), "{world:?}");
+                assert_eq!(bound_in(&stored, ending), Some(own(ending)), "{world:?}");
+                ends += 1;
+            }
+            if let Some(wrong) = one {
+                let (given, shown) = by_wrong_row(&held, &stored, wrong);
+                assert!(!(given && shown), "{world:?}, {stray}");
+                hidden += usize::from(given);
+            }
+            if stuck.1 == Row::Absent {
+                assert_eq!(ended, Err(ReconcileError::Conflict), "{world:?}");
             }
         }
     }
-    assert_eq!((ends, hidden), (32, 16));
+    assert_eq!((ends, held_back, hidden), (32, 32, 32));
 
     let base = stored_volume(&standby_world(&[ending], &[]), active);
-    let (mut records, mut hidden) = (0, 0);
-    for &owner in &states(OWNER) {
-        for &peer in &states(ending) {
-            let world = [(OWNER, owner), (ending, peer)];
-            let (held, rows, listing) = scene(&base, &world);
+    let (mut records, mut held_back, mut hidden) = (0, 0, 0);
+    for stray in [false, true] {
+        for world in worlds(&[OWNER, ending]) {
+            let (held, rows, listing) = scene(&base, &world, stray);
             let store = seeded_with(held.clone());
             let binding = binding_of(third, &rows, Some(&listing));
             let recorded = reconciler(&store)
                 .record_standby(&gate, sid(), active, host(third), ERA, &wide(), &binding)
                 .map(drop);
             let stored = stored_volume(&store, active);
-            assert_eq!(recorded.is_err(), stored == held, "{world:?}");
+            assert_eq!(recorded.is_err(), stored == held, "{world:?}, {stray}");
             let (all_true, one) = judged(&world);
-            if all_true {
-                assert_eq!(recorded, Ok(()), "{world:?}");
-                for (h, _) in world {
+            let binds = world.iter().any(|(_, entry)| !entry.0);
+            if all_true && stray && binds {
+                let refused = Err(ReconcileError::RowUnlisted);
+                assert_eq!(recorded, refused, "{world:?}");
+                held_back += 1;
+            } else if all_true {
+                assert_eq!(recorded, Ok(()), "{world:?}, {stray}");
+                for &(h, _) in &world {
                     assert_eq!(bound_in(&stored, h), Some(own(h)), "{world:?}");
                 }
                 records += 1;
             }
             if let Some(wrong) = one {
                 let (given, shown) = by_wrong_row(&held, &stored, wrong);
-                assert!(!(given && shown), "{world:?}");
+                assert!(!(given && shown), "{world:?}, {stray}");
                 hidden += usize::from(given);
             }
             let unfilled = |&(_, entry): &(u64, Entry)| !entry.0 && entry.1 == Row::Absent;
@@ -11985,7 +12023,7 @@ fn true_rows_refuse_no_binding_write_and_one_wrong_row_binds_no_entry_that_the_l
             }
         }
     }
-    assert_eq!((records, hidden), (16, 8));
+    assert_eq!((records, held_back, hidden), (20, 12, 16));
 }
 
 #[test]

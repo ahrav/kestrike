@@ -3271,15 +3271,14 @@ pub(crate) fn bind_listed(
 ) -> Result<VolumeRecord, ReconcileError> {
     const CONFLICT: ReconcileError = ReconcileError::Conflict;
     let listed = listing.unwrap_or_default();
-    let shows = |instance: InstanceId| listed.iter().any(|id| id == instance.as_str());
     let mut filled = held.clone();
-    let mut omitted = false;
+    let mut binds = false;
     for (seq, live) in held.live_attaches() {
         let entry = filled.events.iter_mut().find(|event| event.seq == seq);
         let entry = entry.ok_or(CONFLICT)?;
         if entry.instance.is_none() {
             entry.instance = row_of(rows, live);
-            omitted |= !entry.instance.is_some_and(shows);
+            binds = true;
         }
     }
     let fills = bindings_hold(&filled);
@@ -3291,7 +3290,7 @@ pub(crate) fn bind_listed(
         let unaccounted = |id: &String| InstanceId::new(id).is_none_or(|row| !accounted(row));
         listed.iter().any(unaccounted)
     };
-    if (omitted || !fills) && stranger() {
+    if (binds || !fills) && stranger() {
         return Err(ReconcileError::RowUnlisted);
     }
     fills.then_some(filled).ok_or(CONFLICT)
