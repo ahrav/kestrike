@@ -13,6 +13,8 @@ pub(super) static WRITERS: Kept<()> = Kept::new();
 const PAUSE: Duration = Duration::from_millis(1);
 
 pub(super) trait Output: Write + Send + 'static {
+    fn classify(&mut self) {}
+
     /// On success, `attempt` returns the length of the prefix of `part` it wrote.
     fn attempt(&mut self, part: &[u8]) -> std::io::Result<usize> {
         self.write(part)
@@ -68,11 +70,10 @@ pub(super) struct Descriptor {
 
 impl Descriptor {
     pub(super) fn new(file: std::fs::File) -> Self {
-        use std::os::unix::fs::FileTypeExt;
-        let nowait = file
-            .metadata()
-            .is_ok_and(|metadata| metadata.file_type().is_fifo());
-        Self { file, nowait }
+        Self {
+            file,
+            nowait: false,
+        }
     }
 
     fn polled(&self, wait: libc::c_int) -> std::io::Result<bool> {
@@ -101,6 +102,11 @@ impl Write for Descriptor {
 }
 
 impl Output for Descriptor {
+    fn classify(&mut self) {
+        use std::os::unix::fs::FileTypeExt;
+        self.nowait = (self.file.metadata()).is_ok_and(|metadata| metadata.file_type().is_fifo());
+    }
+
     fn attempt(&mut self, part: &[u8]) -> std::io::Result<usize> {
         if self.nowait {
             let vector = libc::iovec {
@@ -157,7 +163,7 @@ pub(super) trait Sink {
 }
 
 /// One output thread owns `writer` and drops it on exit. The output thread blocks `SIGXFSZ` so a file write at the
-/// size limit can report `EFBIG`.
+/// size limit can report `EFBIG`, and calls `Output::classify` once before it takes its first record.
 pub(super) struct Threaded {
     records: Option<std::sync::mpsc::Sender<(String, Instant)>>,
     written: std::sync::mpsc::Receiver<std::io::Result<bool>>,
@@ -173,6 +179,7 @@ impl Threaded {
             .name("soak-output".to_owned())
             .spawn(move || {
                 let blocked = file_size_signal_blocked();
+                writer.classify();
                 for (record, until) in queued {
                     let result = if blocked {
                         delivered(&mut writer, record.as_bytes(), until)
