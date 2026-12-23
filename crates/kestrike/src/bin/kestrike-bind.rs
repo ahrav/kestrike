@@ -944,8 +944,9 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
             ),
             match release {
                 true => format!(
-                    "first release each other binding of this host whose release passes under \
-                     the present /boot/config-{running}; then restore that file to the \
+                    "first have each other binding of this host whose release passes under \
+                     the present /boot/config-{running} released by its owner, once its \
+                     dataplane has stopped; then restore that file to the \
                      configuration the binding was made under and run this release again with \
                      the same --state-dir and --other-state-dir arguments, with every other \
                      bind, release and client start kept off the directory until it takes its \
@@ -1024,8 +1025,9 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
             "where a mount covers /sys/module or the mount table cannot be read, run the release \
              in the host's own mount namespace; where the record's wc.modules line names no \
              vfio_pci, change no module and escalate with this output to the owner of the host's \
-             bindings; otherwise first release each other binding of this host whose release \
-             passes under the loaded modules, then load the modules that manifest approves from \
+             bindings; otherwise first have each other binding of this host whose release \
+             passes under the loaded modules released by its owner, once its dataplane has \
+             stopped, then load the modules that manifest approves from \
              the approving deployment's files, whose SHA-256 and srcversion match their lines, \
              each in place of a loaded one of another srcversion, unload every other of vfio, \
              vfio_pci_core and vfio_pci, and run this release again with the same --state-dir \
@@ -2146,7 +2148,7 @@ mod tests {
                 &release,
                 &["is ab12", "the record /run/kb/mappings holds is cd34"],
                 &[
-                    "first release each other binding of this host whose release passes under the present /boot/config-6.1.0-wc; then restore that file to the configuration the binding was made under",
+                    "first have each other binding of this host whose release passes under the present /boot/config-6.1.0-wc released by its owner, once its dataplane has stopped; then restore that file to the configuration the binding was made under",
                     "run this release again with the same --state-dir and --other-state-dir arguments, with every other bind, release and client start kept off the directory until it takes its lock",
                     "where such a binding cannot be released or the file cannot be restored, escalate with this output",
                     "leave the record /run/kb/mappings in place",
@@ -2311,7 +2313,7 @@ mod tests {
             &[
                 "where a mount covers /sys/module or the mount table cannot be read, run the release in the host's own mount namespace",
                 "where the record's wc.modules line names no vfio_pci, change no module and escalate with this output to the owner of the host's bindings",
-                "otherwise first release each other binding of this host whose release passes under the loaded modules, then load the modules that manifest approves",
+                "otherwise first have each other binding of this host whose release passes under the loaded modules released by its owner, once its dataplane has stopped, then load the modules that manifest approves",
                 "each in place of a loaded one of another srcversion",
                 "run this release again with the same --state-dir and --other-state-dir arguments, with every other bind, release and client start kept off the directory until it takes its lock",
                 "where such a binding cannot be released, as where its dataplane runs, or the modules cannot be returned to the ones that manifest approves, escalate",
@@ -2327,7 +2329,7 @@ mod tests {
             "the record's entry is read ahead of an unload: {recorded:#?}"
         );
         assert!(
-            at("first release each other binding") < at("then load the modules"),
+            at("first have each other binding") < at("then load the modules"),
             "the other bindings stand ahead of a module change: {recorded:#?}"
         );
     }
