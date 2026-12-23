@@ -1520,8 +1520,9 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
     // source the repetition stands once or more and holds `::x` ahead of an inner one that
     // may stand no time; in the second `::x` stands ahead of such an inner one and `as`
     // behind the inner mark. The import brings `x` or what a parameter names, and never
-    // `PROGRAM`. A reader that gives the inner repetition the words of the outer one's entry
-    // refuses both.
+    // `PROGRAM`. A reader that takes a repetition which stands once or more for one that may
+    // stand no time wherever it holds a repetition refuses the first, and one whose inner
+    // repetition restores the words of the outer one's entry refuses the second.
     for cleared in [
         ruled(
             "$(@ $($m:ident)?)+",
