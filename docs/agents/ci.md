@@ -2108,9 +2108,14 @@ receipt holds the bounds and, for a revision contrast, the bound verdict.
 `bash scripts/tool.sh measurement-frame ticket` reports the campaign again,
 refuses a receipt file it does not derive and prints the verdict above a
 `Gate head:` line with the receipt's SHA-256. Only PASS merges as a
-performance change. `report` exits 1 behind every receipt; where `--output`
-names the receipt's file it prints one line with the file and the receipt's
-verdict.
+performance change. No campaign's ticket reads PASS: `report` takes each
+control's outcome and each block's value as the campaign driver's declaration,
+and no judge bounds the request tail between a baseline and a candidate, so
+every revision contrast reads `INCONCLUSIVE` or `UNACCEPTABLE_REGRESSION`, as
+the module documentation states under "The receipt", and `ticket` exits 1 for
+it. A ticket lists those reasons among the campaign's own. `report` exits 1
+behind every receipt; where `--output` names the receipt's file it prints one
+line with the file and the receipt's verdict.
 
 `verification/measurement/sizing.json` is the shared-volume warm-recovery
 sizing worksheet. It pins the frame and statistics versions it reads and
