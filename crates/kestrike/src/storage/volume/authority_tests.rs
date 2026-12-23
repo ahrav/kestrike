@@ -5984,7 +5984,13 @@ fn a_clock_fault_behind_a_report_basis_expiry_stamped_ahead_records_the_last_sam
  {
     use super::gate_fixture::{arena, attach_reserving, ticks};
     use crate::failover::serving::{Denial, MetadataKind, Outcome};
-    for fault in [None, Some(999)] {
+    let arms = [
+        (None, false),
+        (Some(999), false),
+        (None, true),
+        (Some(999), true),
+    ];
+    for (fault, same_pass) in arms {
         let arena = arena();
         let storage = super::gate_fixture::storage();
         let authority = super::ServingAuthority::fixture();
@@ -6016,19 +6022,24 @@ fn a_clock_fault_behind_a_report_basis_expiry_stamped_ahead_records_the_last_sam
             "{fault:?}: premise: the own sample {own} lies inside the window {open:?}, the close ahead of it \
              and the faulty reading below it"
         );
-        volume.authority_event(Event::Expire { now: close });
         let closed = (Some(start), Some(own), Some(close));
-        assert_eq!(
-            (volume.serving_window(), volume.authority.faulted_at),
-            (closed, None),
-            "{fault:?}: premise: the expiry ended the window at the own sample and kept its stamp, with no clock \
-             fault"
-        );
-        time.set(fault);
-        assert!(
-            volume.authority_deadlines(),
-            "{fault:?}: the next pass records the fault"
-        );
+        if same_pass {
+            time.set(fault);
+            volume.authority_event(Event::Expire { now: close });
+        } else {
+            volume.authority_event(Event::Expire { now: close });
+            assert_eq!(
+                (volume.serving_window(), volume.authority.faulted_at),
+                (closed, None),
+                "{fault:?}: premise: the expiry ended the window at the own sample and kept its stamp, with no \
+                 clock fault"
+            );
+            time.set(fault);
+            assert!(
+                volume.authority_deadlines(),
+                "{fault:?}: the next pass records the fault"
+            );
+        }
         assert_eq!(
             (
                 volume.authority.faulted_at,
@@ -6037,8 +6048,8 @@ fn a_clock_fault_behind_a_report_basis_expiry_stamped_ahead_records_the_last_sam
                 volume.authority_report().refusal
             ),
             (Some(own), closed, own, Some(AuthorityRefusal::Clock)),
-            "{fault:?}: the fault records the last sample {own} as its time, and the recorded close stays \
-             {close}, the later of the two"
+            "{fault:?}, on the expiry's pass {same_pass}: the fault records the last sample {own} as its time, \
+             and the recorded close stays {close}, the later of the two"
         );
         let reports = registry.borrow().reports();
         for at in [own + 1, close] {
@@ -6835,6 +6846,74 @@ fn a_withdrawn_tenure_s_report_waits_behind_the_fault_sample_alone_whichever_of_
                 sent,
                 "{arm}: the Report waits at the fault's sample {fault} and goes out at the first reading above \
                  it, whatever the close {close}: the reading {at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tenure_withdrawn_in_recovering_or_unverified_submits_its_reports_behind_a_recorded_close() {
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::{Deposing, Readiness};
+    let status = Cause::Status(Deposing::Conflict);
+    for (serving, cause) in [
+        (false, status),
+        (true, Cause::Unverified),
+        (false, Cause::Unverified),
+    ] {
+        let arm = format!("serving {serving}, {cause:?}");
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
+        if serving {
+            let token = volume.serving_token().expect("a serving token");
+            for ready in [
+                Readiness::ReadReady { token },
+                Readiness::AllocationReady { token },
+            ] {
+                volume.authority.machine.step(Event::Readiness(ready));
+            }
+            volume.authority_effects();
+        }
+        time.set(1_000);
+        ticks(&mut volume, &control, 8);
+        let state = if serving {
+            State::Serving
+        } else {
+            State::Recovering
+        };
+        assert_eq!(
+            (volume.authority_state(), volume.authority.report),
+            (state, None),
+            "{arm}: premise: the state the withdrawal leaves, with no Report outstanding"
+        );
+        volume.authority_event(Event::Expire { now: u64::MAX });
+        volume.authority_event(Event::Withdraw(cause));
+        let withdrawn = (State::Withdrawn, (None, None, Some(u64::MAX)));
+        assert_eq!(
+            (volume.authority_state(), volume.serving_window()),
+            withdrawn,
+            "{arm}: premise: the withdrawal kept the recorded close"
+        );
+        let reports = registry.borrow().reports();
+        let period = volume.authority.bounds.report_period();
+        for round in 1..=2 {
+            time.set(1_000 + round * period);
+            ticks(&mut volume, &control, 8);
+            let sent = if cause == status { 1 } else { round };
+            assert_eq!(
+                (
+                    registry.borrow().reports() - reports,
+                    volume.authority.report,
+                    (volume.authority_state(), volume.serving_window())
+                ),
+                (sent as usize, None, withdrawn),
+                "{arm}: the Reports the withdrawn tenure owes go out below the recorded close and renew no \
+                 window, by round {round}"
             );
         }
     }
