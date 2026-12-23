@@ -60,7 +60,7 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the seven cases of the kernel crate's suite
+   own user namespace, so the nine cases of the kernel crate's suite
    that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
    `not run` path held and pass without their bodies.
    The same holds for seven cases of
@@ -150,9 +150,9 @@ Pull requests and pushes to `main` run, in dependency order:
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `gated::commands::*`, `gated::crash::*`,
    `batch::judged::judged` and `batch::measure::measure`. The trees `io2`
-   and `io2_journal` beside them stay in the library's target: their files
-   are laid over the start tree of the kind `io2`, and define no
-   `unit_test!`. A module that a command module declares above its own
+   and `io2_journal` beside them stay in the library's target and define no
+   `unit_test!`. The baseline executor lays the files of `io2` alone over
+   the start tree of the kind `io2`. A module that a command module declares above its own
    `unit_test!` takes the tree's macro, so its tests build in `cell_unit`
    alone, as those of `cell::binding::kinds::tests` and
    `cell::measure::recovery_tests` do, and `select-tests check` refuses a

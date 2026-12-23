@@ -885,8 +885,8 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
         Some(libc::ELOOP | libc::ENOTDIR) => shared(),
         _ => failed(error),
     };
-    let dir = match held.0 {
-        Ok(Some(dir)) => dir,
+    let (dir, made) = match held.0 {
+        Ok(Some(dir)) => (dir, false),
         Ok(None) => {
             match DirBuilder::new().mode(0o700).create(&named) {
                 Ok(()) => {}
@@ -903,14 +903,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
             let dir = HeldDir::open(&named).map_err(refused_open)?;
             #[cfg(test)]
             behind(Admission::Opened);
-            let mut entries = std::fs::read_dir(dir.itself()).map_err(failed)?;
-            if entries.next().transpose().map_err(failed)?.is_some() {
-                return Err(format!(
-                    "soak store: {} holds an entry at the open behind its create",
-                    lock.state_dir().join(STORE_DIR).display()
-                ));
-            }
-            dir
+            (dir, true)
         }
         Err(error) => return Err(refused_open(error)),
     };
@@ -946,6 +939,17 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
         );
         if seen.mount != above.mount || (seen.dev, seen.ino) != (held.dev, held.ino) {
             return Err(other_mount());
+        }
+    }
+    // The emptiness check rejects a nonempty replacement that acquired the store name between `create` and
+    // `HeldDir::open` and passed the earlier checks.
+    if made {
+        let mut entries = std::fs::read_dir(dir.itself()).map_err(failed)?;
+        if entries.next().transpose().map_err(failed)?.is_some() {
+            return Err(format!(
+                "soak store: {} holds an entry at the open behind its create",
+                lock.state_dir().join(STORE_DIR).display()
+            ));
         }
     }
     Mappings::sync_directory_of(&named).map_err(failed)?;
