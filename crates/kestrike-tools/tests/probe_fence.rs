@@ -24,8 +24,8 @@ const EXPECT: &str = "is not authorized";
 /// The stand-in identity. Each stand-in's string holds two blanks between its words, so a
 /// receipt that records the words joined again records another string than the row's.
 const IDENTITY: &str = "/bin/sh  identity.sh";
-/// The stand-in probe that is refused: its refusal stands on its standard error and its other
-/// line on its standard output, and it exits 3.
+/// The stand-in probe that is refused: it makes the file [`STARTED`], its refusal stands on its
+/// standard error and its other line on its standard output, and it exits 3.
 const REFUSED: &str = "/bin/sh  refused.sh";
 /// The stand-in probe that goes through: it prints [`EXPECT`] and exits 0.
 const THROUGH: &str = "/bin/sh  through.sh";
@@ -35,6 +35,32 @@ const FAILED: &str = "/bin/sh  failed.sh";
 const SILENT: &str = "/bin/sh  silent.sh";
 /// A program that no tree holds.
 const ABSENT: &str = "./absent-program";
+/// The file [`REFUSED`] makes in the top level as it starts.
+const STARTED: &str = "refused.started";
+/// The fence's receipt, from the top level.
+const PLACE: &str = "chaos/receipts/fences/one-fence.json";
+/// The receipt the tool writes for [`IDENTITY`] and [`REFUSED`], ahead of and behind the time of
+/// its write: sorted keys, two spaces a level and one line feed at the end, the identity's output
+/// without the line feed at its end, and the probe's standard output with its standard error
+/// behind it.
+const RECEIPT: [&str; 2] = [
+    r#"{
+  "command": "/bin/sh  refused.sh",
+  "exit_status": 3,
+  "fence": "one-fence",
+  "identity": {
+    "command": "/bin/sh  identity.sh",
+    "output": "unix user stand-in"
+  },
+  "output": "probed\nstand-in: the caller is not authorized\n",
+  "ran": ""#,
+    r#"",
+  "refused": true
+}
+"#,
+];
+/// The form of a receipt's time, with `0` for a digit.
+const TIME: &str = "0000-00-00T00:00:00Z";
 
 fn ledger(identity: &str, command: &str, expect: &str) -> String {
     let stated = r#""text": "The stand-in has no reach.", "enforced_by": "a stand-in""#;
@@ -54,7 +80,9 @@ fn tree(identity: &str, command: &str, expect: &str) -> Scratch {
         ("identity.sh", "echo 'unix user stand-in'\n".to_owned()),
         (
             "refused.sh",
-            format!("echo probed\necho 'stand-in: the caller {EXPECT}' >&2\nexit 3\n"),
+            format!(
+                ": > {STARTED}\necho probed\necho 'stand-in: the caller {EXPECT}' >&2\nexit 3\n"
+            ),
         ),
         (
             "through.sh",
@@ -98,6 +126,11 @@ fn receipts(top: &Path) -> Vec<String> {
         .collect();
     names.sort_unstable();
     names
+}
+
+/// `earlier` puts a receipt of an earlier attempt at the fence's place.
+fn earlier(top: &Path) {
+    fs::write(top.join(PLACE), "{}\n").expect("the earlier receipt is written");
 }
 
 /// `judged` runs the contract's validator over `top` and returns its findings on [`FENCE`], each
@@ -150,7 +183,9 @@ fn ended(ran: &Output, top: &Path, code: i32, row: &str) {
 /// states the fence's probe missing ahead of the run, states no finding on the fence behind it:
 /// it reads the receipt at the fence's place, holds both recorded strings to the row's, and
 /// finds the row's expected text in the recorded output, which the stand-in wrote on its
-/// standard error.
+/// standard error. The receipt's text is [`RECEIPT`] around a time of the form [`TIME`], which
+/// the validator's reading alone does not hold: it takes an identity's output with its line feed
+/// and a receipt of another layout. The tool's one line on standard output names the fence.
 #[test]
 fn a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence() {
     let tree = tree(IDENTITY, REFUSED, EXPECT);
@@ -164,7 +199,28 @@ fn a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence() {
         (ran.status.code(), text(&ran.stderr).as_str()),
         (Some(0), "")
     );
+    let line = text(&ran.stdout);
+    assert!(
+        line.starts_with("one-fence: ") && line.ends_with('\n') && line.lines().count() == 1,
+        "{line}"
+    );
     assert_eq!(receipts(&tree.0), ["one-fence.json"]);
+    assert!(
+        tree.0.join(STARTED).exists(),
+        "the probe that ran left its file"
+    );
+    let written = fs::read_to_string(tree.0.join(PLACE)).expect("the receipt reads");
+    let time = written
+        .strip_prefix(RECEIPT[0])
+        .and_then(|rest| rest.strip_suffix(RECEIPT[1]));
+    let formed = |time: &str| {
+        let digit = |(byte, form): (u8, u8)| match form {
+            b'0' => byte.is_ascii_digit(),
+            _ => byte == form,
+        };
+        time.len() == TIME.len() && time.bytes().zip(TIME.bytes()).all(digit)
+    };
+    assert!(time.is_some_and(formed), "{written}");
     assert_eq!(judged(&tree.0), NONE);
 }
 
@@ -190,8 +246,7 @@ fn a_receipt_for_another_command_than_its_row_s_reads_stale() {
 #[test]
 fn a_probe_that_is_not_refused_leaves_no_earlier_receipt() {
     let tree = tree(IDENTITY, THROUGH, EXPECT);
-    let earlier = tree.0.join("chaos/receipts/fences/one-fence.json");
-    fs::write(earlier, "{}\n").expect("the earlier receipt is written");
+    earlier(&tree.0);
     ended(&probed(&tree.0, FENCE), &tree.0, 1, "a probe that exits 0");
     let missing = judged(&tree.0);
     assert!(
@@ -220,7 +275,10 @@ fn an_unknown_fence_and_a_probe_that_exits_0_each_end_with_one_line_and_no_recei
 /// stands as the identity's string and as the probe's, in a row that expects the system's words
 /// for it, which a start through a shell would give beside a status other than 0 and so record
 /// as a refusal. Behind a failed or a silent identity stands the probe that is refused, which a
-/// tool that started it would record with an identity the validator does not take.
+/// tool that started it would record with an identity the validator does not take. Each row
+/// starts over a receipt of an earlier attempt, which is gone behind it: these endings stand
+/// behind the tool's removal. No row starts the probe that is refused: the file it makes as it
+/// starts is absent, where a tool that judged the identity behind both commands would leave it.
 #[test]
 fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_receipt() {
     let missing = "No such file or directory";
@@ -247,7 +305,9 @@ fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_recei
     ];
     for (row, identity, command, expect) in rows {
         let tree = tree(identity, command, expect);
+        earlier(&tree.0);
         ended(&probed(&tree.0, FENCE), &tree.0, 2, row);
+        assert!(!tree.0.join(STARTED).exists(), "{row}: the probe started");
     }
 }
 
