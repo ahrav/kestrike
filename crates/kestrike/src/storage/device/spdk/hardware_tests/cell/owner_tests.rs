@@ -12272,3 +12272,94 @@ fn a_poll_finds_work_in_the_turns_that_hand_the_seam_a_read_event() {
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
+
+fn settled(ops: &mut impl Ops, ended: &mut Vec<(u64, Outcome)>, id: u64) -> Outcome {
+    for _ in 0..65536 {
+        ops.step(ended);
+        if let Some(at) = ended.iter().position(|(ended, _)| *ended == id) {
+            return ended.remove(at).1;
+        }
+    }
+    panic!("operation {id} did not end");
+}
+
+#[test]
+fn a_composition_counts_a_fill_under_an_occupied_record_and_a_revoked_fill_as_refused_by_their_causes()
+ {
+    use super::owner::Composition;
+    for composed in [true, false] {
+        let composition = composed.then_some(Composition {
+            retired_units: 150,
+            attach_budget: owner::ENGINE_BUDGET,
+        });
+        let shape = Shape {
+            composition,
+            ..shape()
+        };
+        let scratch = Scratch::new();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape.bytes);
+        zero(&mut rig, scratch.path(), &shape).unwrap();
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let control = rig.control().expect("the simulated device").clone();
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).expect("a reader");
+        let of = |op: Op, key: u64, version: u64| Request {
+            op,
+            key,
+            version,
+            class: (key % 2) as usize,
+        };
+        let mut ended = Vec::new();
+
+        assert_eq!(ops.start(0, of(Op::Fill, 1, 1)), None);
+        assert_eq!(ops.start(1, of(Op::Replace, 1, 2)), Some(Outcome::Refused));
+        assert_eq!(ops.start(2, of(Op::Invalidate, 1, 1)), None);
+        let revoked = match composed {
+            true => Outcome::Refused,
+            false => Outcome::Error,
+        };
+        assert_eq!(
+            settled(&mut ops, &mut ended, 0),
+            revoked,
+            "a receive behind the invalidation"
+        );
+        assert_eq!(settled(&mut ops, &mut ended, 2), Outcome::Acked);
+
+        control.set_halted(true);
+        assert_eq!(ops.start(3, of(Op::Fill, 2, 1)), None);
+        let mut none = Vec::new();
+        ops.step(&mut none);
+        assert_eq!(
+            none,
+            [],
+            "the fill's units are submitted and none has ended"
+        );
+        assert_eq!(ops.start(4, of(Op::Invalidate, 2, 1)), None);
+        control.set_halted(false);
+        assert_eq!(
+            settled(&mut ops, &mut ended, 3),
+            revoked,
+            "a publication behind the invalidation"
+        );
+        assert_eq!(settled(&mut ops, &mut ended, 4), Outcome::Acked);
+
+        assert_eq!(ops.start(5, of(Op::Fill, 1, 3)), None);
+        assert_eq!(settled(&mut ops, &mut ended, 5), Outcome::Acked);
+        assert_eq!(ops.start(6, of(Op::Replace, 1, 4)), None);
+        assert_eq!(settled(&mut ops, &mut ended, 6), Outcome::Acked);
+        let tally = ops.tally();
+        match composed {
+            true => {
+                let tally = tally.expect("a composition's counts");
+                let causes: Vec<(&str, u64)> = (tally.refused.iter())
+                    .map(|(cause, count)| (cause.as_str(), *count))
+                    .collect();
+                assert_eq!(causes, [("begin InProgress", 1), ("revoked", 2)]);
+                assert_eq!((tally.history, tally.absent), (0, 2));
+            }
+            false => assert_eq!(tally, None),
+        }
+    }
+}
