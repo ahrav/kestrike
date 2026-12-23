@@ -2602,10 +2602,14 @@ fn stalled_for_good(at: usize, trigger: super::faults::Trigger) -> super::faults
 
 /// The rows of the shipped alarm catalog that fired over `report`'s sealed reports and statuses, each with the
 /// count of its firings, by the fleet's alarm evaluation ([`super::alarms::fired`]). A played script's alarm set
-/// is not judged ([`super::alarms::verdict`]); the readers accept every record of the log.
+/// is not judged ([`super::alarms::verdict`]). The count rests on one premise, which the helper asserts: the
+/// readers accept every sealed record of the log.
 fn fired_rows(report: &Report) -> std::collections::BTreeMap<String, usize> {
     let (inputs, refused) = super::alarms::inputs(&report.alarm_log);
-    assert_eq!(refused, 0, "a reader refused a sealed record");
+    assert_eq!(
+        refused, 0,
+        "premise: the alarm readers accept every sealed record of the log"
+    );
     let catalog = crate::failover::report::alarm_tests::catalog();
     let mut rows = std::collections::BTreeMap::new();
     for fired in super::alarms::fired(&catalog, &inputs) {
@@ -2684,34 +2688,38 @@ fn stall_with_no_heal() -> Vec<super::faults::Episode> {
 /// The history of a hold under reruns beside a reconciler: on `small` with one reconciler and the rerun arm on,
 /// s3's volume stalls and no heal clears it. H3's restart holds and reruns, H0 takes the shard over and its next
 /// incarnation holds and reruns, and each next incarnation ends the hold of the one before it as it starts, so a
-/// former owner's report stops carrying its held entry once its rerun reads another owner. The agreed property
-/// the run is judged against is DEVICE-FAILURE-HOLD's rule of one takeover on a stalled volume, which the
-/// obligation record `fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once` holds through
-/// the fleet's standing rule [`hosts::MOVED_TWICE`]: the rule judges this run, since the stall's window stays
-/// open. The case asserts that the run ends by the fleet's own end condition, with a report, and asserts nothing
-/// on the report: it prints how the run ended with each verdict and the credit, the shard's owner changes, the
-/// attempts consumed, the reruns and the fired alarm rows. Three limits bound what the figures say: the held
-/// entry a report carries is the harness's own, the status the fleet's driver publishes for an incarnation that
-/// ended `Exit::Held`, and does not pass through the production agent's latch; the arm states rounds and no
-/// seconds; and a bring-up whose warm load is refused records no hold in the fleet.
+/// former owner's report stops carrying its held entry once its rerun reads another owner. That entry is the
+/// fleet driver's own: as the obligation record
+/// `fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once` states, "production can publish
+/// a final Held status only for a restart held on an unknown or unsent bump or for a bring-up held on a refused
+/// warm load, not for a restart or takeover held at a device step", and each hold of this history stands at a
+/// device step. The agreed property the run is judged against is DEVICE-FAILURE-HOLD's rule of one takeover on
+/// a stalled volume, which that record holds through the fleet's standing rule [`hosts::MOVED_TWICE`]: the
+/// rule judges this run, since the stall's window stays open. The case prints how the run ended with each
+/// verdict and the credit, the shard's owner changes, the attempts consumed, the reruns and the fired alarm
+/// rows, and asserts nothing on the rule, the credit, a verdict, a count or the end. Its premises are that the
+/// run returned a report, from which the figures are read, and that the alarm readers accept every sealed
+/// record of its log ([`fired_rows`]). Two more limits bound what the figures say: the
+/// arm states rounds and no seconds, and a bring-up whose warm load is refused records no hold in the fleet.
 #[test]
 fn a_hold_on_a_stalled_volume_under_reruns_beside_a_reconciler_reports_its_figures() {
     use super::host_tests::{HELD_RERUN_ROUNDS, played_rerunning};
     let rounds = Some(HELD_RERUN_ROUNDS);
     let ran = played_rerunning(&Config::stall(1), stall_with_no_heal(), rounds);
-    let report = ran.expect("a run that ends by the fleet's own end condition");
+    let report = ran.expect("premise: the run returned a report, from which the figures are read");
     for line in rerun_figures("hold under reruns", &report, FAULTED) {
         println!("{line}");
     }
 }
 
 /// The first history's script, the stall of s3's volume with no heal, played with the rerun arm off: the case
-/// asserts that the run ends by the fleet's own end condition, with a report, and prints the figures the first
-/// history prints, beside which that history's figures are read. It asserts nothing on the report.
+/// prints the figures the first history prints, beside which that history's figures are read, and asserts
+/// nothing on them. Its premises are the first history's: the run returned a report, and the alarm readers
+/// accept every sealed record of its log.
 #[test]
 fn a_stall_with_no_heal_and_the_rerun_arm_off_reports_its_figures() {
     let ran = super::host_tests::played_rerunning(&Config::stall(1), stall_with_no_heal(), None);
-    let report = ran.expect("a run that ends by the fleet's own end condition");
+    let report = ran.expect("premise: the run returned a report, from which the figures are read");
     for line in rerun_figures("hold with the rerun arm off", &report, FAULTED) {
         println!("{line}");
     }
@@ -2854,18 +2862,20 @@ fn wave_lines(name: &str, report: &Report, shown: usize) -> Vec<String> {
 }
 
 /// The second history of a hold under reruns: on `small` with one reconciler and the rerun arm on, s0's volume
-/// stalls with no heal, so the held load sits on H0, which serves s1 and s2 with standbys on other hosts, and the
-/// volumes of s1 and s2 stall with no heal once H0's agent reads its host unhealthy, so the successors' loads are
-/// refused for the same cause. It runs against the same agreed property as the first, DEVICE-FAILURE-HOLD's
+/// stalls with no heal, so the held process sits on H0, which serves s1 and s2 with standbys on other hosts, and
+/// the volumes of s1 and s2 stall with no heal once H0's agent reads its host unhealthy, so the successors hold
+/// at the same device step. It runs against the same agreed property as the first, DEVICE-FAILURE-HOLD's
 /// rule of one takeover on a stalled volume ([`hosts::MOVED_TWICE`]), beside the planner's DEVICE-HOLD-GUARD,
-/// under the same three limits. The case asserts that the run ends by the fleet's own end condition, with a
-/// report, and asserts nothing on the report. It prints the first history's figures and four more: each shard's
-/// owner changes and attempts, for each process's first hold the shards its host served then and those of them
-/// with no serving tenure at the end, the designation behind each later wave of takeovers, and the hosts whose
-/// agents read their own host unhealthy over the run with the most that stood so at one stop. The holds and the
-/// health bits are read at the stops of the host loop, which the case runs a round at a time. Its premise is
-/// asserted: the stepped run returns the report of the script played whole, so the stepping and the reads
-/// changed no outcome.
+/// under the same limits: the held entries its reports carry are the fleet driver's own, each hold standing at a
+/// device step. The case prints the first history's figures and four more: each shard's owner changes and
+/// attempts, for each process's first hold the shards its host served then and those of them with no serving
+/// tenure at the end, the designation behind each of the first six later waves of takeovers, and the hosts
+/// whose agents read their own host unhealthy over the run with the most that stood so at one stop. The holds
+/// and the health bits are read at the stops of the host loop, which the case runs a round at a time. It
+/// asserts nothing on the rule, the credit, a verdict, a count or the end. Its premises are that the stepped
+/// run returns the report of the script played whole, so the stepping and the reads changed no outcome, that
+/// the run returned a report, from which the figures are read, and that the alarm readers accept every sealed
+/// record of its log.
 #[test]
 fn a_hold_on_a_host_that_serves_other_shards_under_reruns_reports_its_cascade() {
     use super::faults::Trigger;
@@ -2884,9 +2894,10 @@ fn a_hold_on_a_host_that_serves_other_shards_under_reruns_reports_its_cascade() 
     let whole = super::host_tests::played_rerunning(&config, script, rounds);
     assert_eq!(
         played, whole,
-        "the run stepped a round at a time differs from the script played whole"
+        "premise: the run stepped a round at a time returns the report of the script played whole"
     );
-    let report = played.expect("a run that ends by the fleet's own end condition");
+    let report =
+        played.expect("premise: the run returned a report, from which the figures are read");
     let name = "cascade under reruns";
     for line in rerun_figures(name, &report, hosts::SHARED) {
         println!("{line}");
