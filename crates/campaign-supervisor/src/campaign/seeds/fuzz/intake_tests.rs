@@ -1952,16 +1952,16 @@ fn a_failed_comparison_reserves_no_key_toward_the_bound() {
             dir: &root,
             path: &case.root,
         };
-        let failed = filing.admitted(&base, true, "the failing", &mut fault());
+        let failed = admitted_read(&mut filing, &base, true, "the failing", &mut fault());
         assert!(matches!(failed, Err(Error::Held(_))), "{failed:?}");
         assert!(filing.storing.is_empty(), "{:?}", filing.storing);
-        let other = filing.admitted(&base, true, "the other", &mut None);
+        let other = admitted_read(&mut filing, &base, true, "the other", &mut None);
         assert!(
             matches!(&other, Ok(Admitted::Reserved(key)) if key == "the other"),
             "{other:?}"
         );
         let mut kept = fault();
-        let staged = filing.admitted(&base, true, "the other", &mut kept);
+        let staged = admitted_read(&mut filing, &base, true, "the other", &mut kept);
         assert!(matches!(staged, Ok(Admitted::Staged)), "{staged:?}");
         assert!(kept.is_some());
     }
@@ -2014,12 +2014,12 @@ fn a_full_key_table_sends_a_new_key_to_other_at_the_root_alone() {
             path: &control,
         },
     );
-    let under = filing.admitted(&controlled, false, "a new key", &mut None);
+    let under = admitted_read(&mut filing, &controlled, false, "a new key", &mut None);
     assert!(
         matches!(&under, Ok(Admitted::Reserved(key)) if key == "a new key"),
         "{under:?}"
     );
-    let rooted = filing.admitted(&base, true, "a new key", &mut None);
+    let rooted = admitted_read(&mut filing, &base, true, "a new key", &mut None);
     assert!(
         matches!(&rooted, Ok(Admitted::Reserved(key)) if key == OTHER),
         "{rooted:?}"
@@ -3798,23 +3798,23 @@ fn a_new_key_at_the_bound_waits_for_the_stagings_that_decide_it() {
             path: &control,
         },
     );
-    let waits = filing.admitted(&base, true, "the next", &mut None);
+    let waits = admitted_read(&mut filing, &base, true, "the next", &mut None);
     assert!(matches!(waits, Ok(Admitted::Staged)), "{waits:?}");
     assert_eq!(filing.storing, BTreeSet::from([staging.clone()]));
-    let under = filing.admitted(&controlled, false, "the next", &mut None);
+    let under = admitted_read(&mut filing, &controlled, false, "the next", &mut None);
     assert!(
         matches!(&under, Ok(Admitted::Reserved(key)) if key == "the next"),
         "{under:?}"
     );
     filing.storing.clear();
-    let freed = filing.admitted(&base, true, "the next", &mut None);
+    let freed = admitted_read(&mut filing, &base, true, "the next", &mut None);
     assert!(
         matches!(&freed, Ok(Admitted::Reserved(key)) if key == "the next"),
         "{freed:?}"
     );
     filing.storing.clear();
     filing.record.keys.insert("the staging".to_owned(), 1);
-    let full = filing.admitted(&base, true, "the last", &mut None);
+    let full = admitted_read(&mut filing, &base, true, "the last", &mut None);
     assert!(
         matches!(&full, Ok(Admitted::Reserved(key)) if key == OTHER),
         "{full:?}"
@@ -5551,18 +5551,106 @@ fn a_directory_at_a_key_s_name_waits_for_the_intake_that_stages_the_key() {
     let mut filing = session.filing.lock().unwrap();
     let staged = (plan.root.clone(), "a claim".to_owned());
     filing.storing.insert(staged.clone());
-    let admitted = filing.admitted(&base, true, "a claim", &mut None);
+    let admitted = admitted_read(&mut filing, &base, true, "a claim", &mut None);
     assert!(matches!(admitted, Ok(Admitted::Staged)), "{admitted:?}");
     filing.storing.remove(&staged);
-    let admitted = filing.admitted(&base, true, "a claim", &mut None);
+    let admitted = admitted_read(&mut filing, &base, true, "a claim", &mut None);
     assert!(
-        matches!(&admitted, Ok(Admitted::Known(key)) if key == "a claim"),
+        matches!(&admitted, Ok(Admitted::Known(key, _)) if key == "a claim"),
         "{admitted:?}"
     );
 }
 
+#[test]
+fn a_full_table_reserves_no_key_whose_directory_left_behind_the_admission_s_look() {
+    session!(case, plan, worker, session);
+    let full = (0..KEYS).map(|key| (format!("key {key}"), 1));
+    session.filing.lock().unwrap().record.keys.extend(full);
+    let stored = recorded_at(&plan.root, "a claim");
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let (step, steps) = std::sync::mpsc::channel();
+    let (ack, acks) = std::sync::mpsc::channel();
+    let mut paused = true;
+    let observe = move |_| {
+        if paused {
+            step.send(()).unwrap();
+            paused = acks.recv().unwrap();
+        }
+    };
+    let filed = std::thread::scope(|scope| {
+        let (session, artifacts, stored) = (&session, &artifacts, &stored);
+        scope.spawn(move || {
+            let mut locked = 0;
+            while locked < 3 && steps.recv().is_ok() {
+                locked += usize::from(session.filing.try_lock().is_err());
+                if locked == 3 {
+                    std::fs::remove_dir_all(stored).unwrap();
+                }
+                ack.send(locked < 3).unwrap();
+            }
+        });
+        crate::store::fixture::observed(observe, || filed(session, artifacts))
+    });
+    let filed = filed.unwrap();
+    assert_eq!((filed.key.as_str(), filed.rerun), (OTHER, Some("not run")));
+    assert_eq!(count(&plan.root, "a claim"), None);
+}
+
+#[test]
+fn a_stored_record_is_read_outside_the_record_lock_and_held_where_its_name_changed() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let stored = recorded_at(&plan.root, "a claim");
+    let files = [("first-failure.claim", "a claim\n")];
+    let artifacts = left(&session, "w0", &files);
+    let (step, steps) = std::sync::mpsc::channel();
+    let (ack, acks) = std::sync::mpsc::channel();
+    let observe = move |kind| {
+        if kind == Step::Read {
+            step.send(()).unwrap();
+            acks.recv().unwrap()
+        }
+    };
+    let (repeat, locked) = std::thread::scope(|scope| {
+        let session = &session;
+        let reads = scope.spawn(move || {
+            let mut locked = 0;
+            while steps.recv().is_ok() {
+                locked += usize::from(session.filing.try_lock().is_err());
+                ack.send(()).unwrap();
+            }
+            locked
+        });
+        let repeat = crate::store::fixture::observed(observe, || filed(session, &artifacts));
+        (repeat, reads.join().unwrap())
+    });
+    let repeat = repeat.unwrap();
+    assert_eq!((repeat.key.as_str(), repeat.rerun), ("a claim", None));
+    assert_eq!(locked, 0, "reads under the record lock");
+    let (record, mut standing) = (stored.join("record.json"), true);
+    let observe = move |kind| {
+        if kind == Step::Read && std::mem::take(&mut standing) {
+            let fresh = record.with_extension("fresh");
+            std::fs::write(&fresh, whole("a claim").to_string()).unwrap();
+            std::fs::rename(&fresh, &record).unwrap();
+        }
+    };
+    let held = crate::store::fixture::observed(observe, || known(session.root, "a claim"));
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("changed during its read")),
+        "{held:?}"
+    );
+}
+
 fn whole(key: &str) -> Value {
-    json!({"key": key, "run": 0, "build": "b".repeat(64), "rerun": "not run"})
+    json!({
+        "key": key, "run": 0, "build": "b".repeat(64), "rerun": "not run",
+        "worker": ["--fuzz"], "rerun_arguments": [],
+    })
 }
 
 fn recorded_at(root: &Path, key: &str) -> PathBuf {
@@ -5572,14 +5660,33 @@ fn recorded_at(root: &Path, key: &str) -> PathBuf {
     stored
 }
 
+fn admitted_read(
+    filing: &mut Filing,
+    base: &Base<'_>,
+    rooted: bool,
+    key: &str,
+    fault: &mut Option<Error>,
+) -> Result<Admitted, Error> {
+    let seen = Seen::read(base.dir, key, rooted);
+    filing.admitted(base, rooted, key, seen, fault)
+}
+
 #[test]
 fn a_repair_refuses_a_record_outside_the_stored_form_ahead_of_its_first_line() {
     session!(case, plan, worker, session);
     let long = "k".repeat(crate::campaign::seeds::KEY_BOUND + 1);
     let build = "b".repeat(64);
-    let record = |key: &str, build: &str, rerun: &str| json!({"key": key, "run": 0, "build": build, "rerun": rerun});
+    let record = |key: &str, build: &str, rerun: &str| {
+        let mut record = whole(key);
+        (record["build"], record["rerun"]) = (json!(build), json!(rerun));
+        record
+    };
     let mut numbered = record("numbered", &build, "not run");
     numbered["revision"] = json!(7);
+    let mut unargued = whole("no worker");
+    unargued.as_object_mut().unwrap().remove("worker");
+    let mut mixed = whole("mixed arguments");
+    mixed["rerun_arguments"] = json!(["--fuzz", 7]);
     let refused = [
         ("a key past the bound", record(&long, &build, "not run")),
         (
@@ -5591,6 +5698,8 @@ fn a_repair_refuses_a_record_outside_the_stored_form_ahead_of_its_first_line() {
             record("odd rerun", &build, "maybe"),
         ),
         ("a revision that is a number", numbered),
+        ("no worker arguments", unargued),
+        ("a rerun argument that is no text", mixed),
     ];
     let list = plan.root.join("findings.jsonl");
     let before = std::fs::read(plan.root.join("fuzz.json")).unwrap();
@@ -5731,7 +5840,7 @@ fn a_reservation_dropped_unreleased_refuses_a_directory_at_its_key_s_name() {
     let base = session.base();
     let admitted = |key: &str| {
         let mut filing = session.filing.lock().unwrap();
-        filing.admitted(&base, true, key, &mut None)
+        admitted_read(&mut filing, &base, true, key, &mut None)
     };
     let reserved = |key: &str| Reserved {
         session: &session,
@@ -5758,7 +5867,7 @@ fn a_reservation_dropped_unreleased_refuses_a_directory_at_its_key_s_name() {
     drop(released);
     let published = admitted("b claim");
     assert!(
-        matches!(&published, Ok(Admitted::Known(key)) if key == "b claim"),
+        matches!(&published, Ok(Admitted::Known(key, _)) if key == "b claim"),
         "{published:?}"
     );
 }

@@ -567,26 +567,16 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         if name.ends_with(".tmp") {
             continue;
         }
-        let directory = failures.subdirectory(&found).map_err(Unreadable::from)?;
-        let read = recorded(directory.as_ref(), &name)?;
-        stored.push((name.into_owned(), directory, read));
+        let read = Stored::read(&failures, &name)?.ok_or_else(|| unrecorded(&name))?;
+        stored.push((name.into_owned(), read));
     }
-    for (name, first, read) in stored {
-        let again = failures
-            .subdirectory(OsStr::new(&name))
-            .map_err(Unreadable::from)?;
-        let same = match (&first, &again) {
-            (Some(first), Some(again)) => {
-                first.identity().map_err(held)? == again.identity().map_err(held)?
-            }
-            _ => false,
-        };
-        if !same || recorded(again.as_ref(), &name)? != read {
+    for (name, read) in stored {
+        if !read.standing(directory(&failures, OsStr::new(&name))?.as_ref())? {
             return Err(Error::Held(format!(
                 "failures/{name} changed during the repair"
             )));
         }
-        let (key, record) = read;
+        let Stored { key, record, .. } = read;
         let line = line(&name, &record);
         if !listed.contains(&*name) {
             failures.sync().map_err(held)?;
@@ -611,25 +601,70 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
 
 const RERUNS: [&str; 4] = ["reproduced", "unreproduced", "diverged", "not run"];
 
-fn recorded(stored: Option<&HeldDir>, name: &str) -> Result<(String, Value), Error> {
-    let unread = || Error::Held(format!("failures/{name}/record.json is no record"));
-    let record = match stored {
-        Some(stored) => stored.read(&entry("record.json"), LIST_BOUND)?,
-        None => None,
-    };
-    let record: Value = record
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .ok_or_else(unread)?;
-    let stored = record["key"].as_str();
-    let stored = stored.filter(|stored| id(stored) == *name && key(stored) == *stored);
-    let build = record["build"].as_str().and_then(Digest::parse);
-    let rerun = record["rerun"].as_str();
-    let rerun = rerun.filter(|rerun| RERUNS.contains(rerun));
-    let revision = record.get("revision");
-    let revision = revision.is_none_or(|revision| revision.is_null() || revision.is_string());
-    let whole = build.is_some() && rerun.is_some() && revision && record["run"].is_u64();
-    let stored = stored.filter(|_| whole).ok_or_else(unread)?.to_owned();
-    Ok((stored, record))
+fn unrecorded(name: &str) -> Error {
+    Error::Held(format!("failures/{name}/record.json is no record"))
+}
+
+#[derive(Debug)]
+struct Stored {
+    dir: HeldDir,
+    key: String,
+    record: Value,
+    file: Identity,
+}
+
+impl Stored {
+    fn read(failures: &HeldDir, name: &str) -> Result<Option<Self>, Error> {
+        let Some(dir) = directory(failures, OsStr::new(name))? else {
+            return Ok(None);
+        };
+        let file = OsStr::new("record.json");
+        let mut opened = dir.opened(file)?.ok_or_else(|| unrecorded(name))?;
+        if opened.len() > LIST_BOUND {
+            return Err(Unreadable::Oversize.into());
+        }
+        let bytes = whole(&mut opened).map_err(held)?;
+        let read = opened.identity();
+        let behind = dir.opened(file)?.map(|opened| opened.identity());
+        if bytes.len() as u64 != opened.len() || behind != Some(read) {
+            return Err(Error::Held(format!(
+                "failures/{name}/record.json changed during its read"
+            )));
+        }
+        let record: Value = serde_json::from_slice(&bytes).map_err(|_| unrecorded(name))?;
+        let stored = record["key"].as_str();
+        let stored = stored.filter(|stored| id(stored) == *name && key(stored) == *stored);
+        let build = record["build"].as_str().and_then(Digest::parse);
+        let rerun = record["rerun"].as_str();
+        let rerun = rerun.filter(|rerun| RERUNS.contains(rerun));
+        let revision = record.get("revision");
+        let revision = revision.is_none_or(|revision| revision.is_null() || revision.is_string());
+        let texts = |member: &str| {
+            let words = record[member].as_array();
+            words.is_some_and(|words| words.iter().all(Value::is_string))
+        };
+        let whole = build.is_some() && rerun.is_some() && revision && record["run"].is_u64();
+        let whole = whole && texts("worker") && texts("rerun_arguments");
+        let key = stored.filter(|_| whole).ok_or_else(|| unrecorded(name))?;
+        let key = key.to_owned();
+        Ok(Some(Self {
+            dir,
+            key,
+            record,
+            file: read,
+        }))
+    }
+
+    fn standing(&self, named: Option<&HeldDir>) -> Result<bool, Error> {
+        let Some(named) = named else {
+            return Ok(false);
+        };
+        if named.identity().map_err(held)? != self.dir.identity().map_err(held)? {
+            return Ok(false);
+        }
+        let file = self.dir.opened(OsStr::new("record.json"))?;
+        Ok(file.map(|file| file.identity()) == Some(self.file))
+    }
 }
 
 fn named(base: &HeldDir, key: &str) -> Result<Option<HeldDir>, Error> {
@@ -639,12 +674,16 @@ fn named(base: &HeldDir, key: &str) -> Result<Option<HeldDir>, Error> {
     directory(&failures, OsStr::new(&id(key)))
 }
 
+fn stored(base: &HeldDir, key: &str) -> Result<Option<Stored>, Error> {
+    let Some(failures) = directory(base, OsStr::new("failures"))? else {
+        return Ok(None);
+    };
+    Stored::read(&failures, &id(key))
+}
+
 /// Whether `base` holds the stored first failure of `key`.
 pub(super) fn known(base: &HeldDir, key: &str) -> Result<bool, Error> {
-    let Some(stored) = named(base, key)? else {
-        return Ok(false);
-    };
-    recorded(Some(&stored), &id(key)).map(|_| true)
+    stored(base, key).map(|stored| stored.is_some())
 }
 
 /// Whether `filed`, the control's failure under `base`, is a complete
@@ -1092,15 +1131,68 @@ impl Drop for Reserved<'_> {
 enum Admitted {
     /// The `record.json` in the key's directory under the base is a whole
     /// record of the key: the failure is a repeat.
-    Known(String),
+    Known(String, Stored),
     /// The key is new, and [`Filing::storing`] now holds it for this intake.
     Reserved(String),
     /// Another intake stages `key`, or pending reservations fill the
     /// remaining root slots.
     Staged,
+    /// The caller's reading no longer matches `failures/ID`.
+    Unread,
+}
+
+type Reading = Result<Option<Stored>, Error>;
+
+/// `Seen` holds the readings an intake takes before it locks the record:
+/// the stored failure of its key and, if that name is vacant at the fuzz
+/// root, the stored failure of [`OTHER`].
+struct Seen {
+    own: Reading,
+    other: Reading,
+}
+
+impl Seen {
+    fn read(base: &HeldDir, key: &str, rooted: bool) -> Self {
+        let own = stored(base, key);
+        let other = match &own {
+            Ok(None) if rooted => stored(base, OTHER),
+            _ => Ok(None),
+        };
+        Self { own, other }
+    }
 }
 
 impl Filing {
+    /// `looked` resolves `failures/ID` of `key` under `base` once. It
+    /// returns `read` if that name matches `read`: the same directory and
+    /// record file, or no entry. It returns `None` for a mismatch.
+    ///
+    /// # Errors
+    ///
+    /// `looked` returns [`Error::Held`] if a directory stands at the name
+    /// of a key whose `(base.path, key)` pair appears in
+    /// [`Filing::refused`].
+    fn looked(&self, base: &Base<'_>, key: &str, read: Reading) -> Result<Option<Reading>, Error> {
+        let named = named(base.dir, key)?;
+        if named.is_some()
+            && self
+                .refused
+                .contains(&(base.path.to_owned(), key.to_owned()))
+        {
+            return Err(Error::Held(format!(
+                "this run did not publish failures/{}: its staging or its publication \
+                 ended with an error, and an entry stands at that name",
+                id(key)
+            )));
+        }
+        let standing = match (&read, &named) {
+            (Ok(Some(stored)), named) => stored.standing(named.as_ref())?,
+            (Ok(None), named) => named.is_none(),
+            (Err(_), _) => true,
+        };
+        Ok(standing.then_some(read))
+    }
+
     /// `admitted` selects the storage key under `base`: `key`, or [`OTHER`]
     /// for a new key at the fuzz root (`rooted`) whose `record` holds at
     /// least [`KEYS`] keys distinct from [`OTHER`]. `admitted` returns
@@ -1111,37 +1203,42 @@ impl Filing {
         base: &Base<'_>,
         rooted: bool,
         key: &str,
+        seen: Seen,
         fault: &mut Option<Error>,
     ) -> Result<Admitted, Error> {
         let entry = |key: &str| (base.path.to_owned(), key.to_owned());
-        let keys = &self.record.keys;
-        let counted = keys.keys().filter(|keyed| *keyed != OTHER).count();
-        let staging = self.storing.iter().filter(|(at, staged)| {
-            at == base.path && staged != OTHER && !keys.contains_key(staged)
-        });
-        let stored = self.storing.contains(&entry(key)) || named(base.dir, key)?.is_some();
-        let bounded = rooted && !stored;
-        if bounded && counted < KEYS && counted.saturating_add(staging.count()) >= KEYS {
-            return Ok(Admitted::Staged);
-        }
-        let key = if bounded && counted >= KEYS {
-            OTHER
-        } else {
-            key
-        };
         if self.storing.contains(&entry(key)) {
             return Ok(Admitted::Staged);
         }
-        if let Some(stored) = named(base.dir, key)? {
-            if self.refused.contains(&entry(key)) {
-                return Err(Error::Held(format!(
-                    "this run did not publish failures/{}: its staging or its publication \
-                     ended with an error, and an entry stands at that name",
-                    id(key)
-                )));
+        let Some(own) = self.looked(base, key, seen.own)? else {
+            return Ok(Admitted::Unread);
+        };
+        let (key, stored) = match own? {
+            Some(stored) => (key, Some(stored)),
+            None if !rooted => (key, None),
+            None => {
+                let keys = &self.record.keys;
+                let counted = keys.keys().filter(|keyed| *keyed != OTHER).count();
+                let staging = self.storing.iter().filter(|(at, staged)| {
+                    at == base.path && staged != OTHER && !keys.contains_key(staged)
+                });
+                if counted < KEYS && counted.saturating_add(staging.count()) >= KEYS {
+                    return Ok(Admitted::Staged);
+                }
+                if counted < KEYS {
+                    (key, None)
+                } else if self.storing.contains(&entry(OTHER)) {
+                    return Ok(Admitted::Staged);
+                } else {
+                    let Some(other) = self.looked(base, OTHER, seen.other)? else {
+                        return Ok(Admitted::Unread);
+                    };
+                    (OTHER, other?)
+                }
             }
-            recorded(Some(&stored), &id(key))?;
-            return Ok(Admitted::Known(key.to_owned()));
+        };
+        if let Some(stored) = stored {
+            return Ok(Admitted::Known(key.to_owned(), stored));
         }
         if let Some(fault) = fault.take() {
             return Err(fault);
@@ -1202,22 +1299,32 @@ impl Session<'_> {
         // every path out of this function the guard is dropped first and
         // the drop of `reserved` can take the lock.
         let mut reserved = None;
-        let mut filing = self.filing.lock().expect("no thread panics holding it");
-        let key = loop {
-            match filing.admitted(base, rooted, &found.key, &mut fault)? {
-                Admitted::Known(key) => break key,
+        let mut reads = 0;
+        let (mut filing, key, _stored) = loop {
+            let seen = Seen::read(base.dir, &found.key, rooted);
+            let mut filing = self.filing.lock().expect("no thread panics holding it");
+            match filing.admitted(base, rooted, &found.key, seen, &mut fault)? {
+                Admitted::Known(key, stored) => break (filing, key, Some(stored)),
                 Admitted::Reserved(key) => {
                     reserved = Some(Reserved {
                         session: self,
                         entry: Some(entry(&key)),
                     });
-                    break key;
+                    break (filing, key, None);
                 }
                 Admitted::Staged => {
-                    filing = self
-                        .stored
-                        .wait(filing)
-                        .expect("no thread panics holding it");
+                    let woken = self.stored.wait(filing);
+                    drop(woken.expect("no thread panics holding it"));
+                }
+                // Either the intake key or `OTHER` can change between
+                // `Seen::read` and acquisition of `self.filing`.
+                Admitted::Unread if reads < 2 => reads += 1,
+                Admitted::Unread => {
+                    return Err(Error::Held(format!(
+                        "failures/{} or the overflow key's directory changed behind each \
+                         of three readings",
+                        id(&found.key)
+                    )));
                 }
             }
         };
