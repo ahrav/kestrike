@@ -100,16 +100,6 @@ const POOLS: [&str; 3] = [
     "packet-receive:8x16384",
     "packet-header:8x4096",
 ];
-/// The pools a client host's unit is started with, as the command-line
-/// cases' words give them: 1,024 receive buffers of 16,384 bytes, 508
-/// header buffers of 4,096 bytes and, since a start is a hosted client's
-/// and needs a source buffer, one response buffer of 16,384 bytes, which
-/// together back the arena with nine pages of 2 MiB.
-const UNIT_POOLS: [&str; 3] = [
-    "packet-receive:1024x16384",
-    "packet-header:508x4096",
-    "read-response:1x16384",
-];
 /// Pools that back the arena with nine pages of 2 MiB, as the unit's do,
 /// over the packet pools of the bring-up cases' configuration, which the
 /// scripted stages hold their ring's bound and their mocks to: 1,024
@@ -1241,39 +1231,17 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
 #[test]
 fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() {
     let state = Path::new("/var/lib/kestrike/client/state");
-    let sizes = [
-        "--page",
-        "2M",
-        "--node",
-        "0",
-        "--reserve",
-        "600",
-        "--descriptors",
-        "256",
-        "--batch",
-        "8",
-        "--port",
-        "9000",
-        "--hugepage-dir",
-        "/dev/hugepages",
-        "--engine-bytes",
-        "67108864",
-        "--recovery-ms",
-        "30000",
-        "--teardown-ms",
-        "60000",
-        "--no-iommu",
-        "allowed",
-    ];
-    let head = ["serve", "--state", "/var/lib/kestrike/client/state"];
-    let mappings = ["--mappings", "/var/lib/kestrike/client/mappings"];
-    let peer = ["--peer", "10.0.2.7:7000", "--shard", "7"];
-    let pools = UNIT_POOLS.iter().flat_map(|pool| ["--pool", *pool]);
-    let words = head.into_iter().chain(mappings).chain(peer);
-    let words = words.chain(pools).chain(sizes).map(OsString::from);
-    let Ok(Step::Start(_, start)) = parse(words) else {
-        panic!("the unit's words name a start");
+    let page = include_str!("../../../../docs/client-host.md");
+    let unit = page
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="));
+    let unit = unit.expect("the page's unit starts the program");
+    let words = unit.split(' ').skip(1).map(OsString::from);
+    let Ok(Step::Start(Kind::Serve, start)) = parse(words) else {
+        panic!("the unit's words name a served start: {unit}");
     };
+    assert_eq!(start.state, state, "the unit's state directory");
+    assert_eq!(start.page, HugepageSize::TwoMiB);
     let arena = start.config().arena.validate().expect("a valid arena");
     assert_eq!(1024 * 16_384 + 508 * 4096 + 16_384, 18_874_368);
     assert_eq!(arena.backing_len(), 18_874_368);
