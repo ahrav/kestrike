@@ -2174,5 +2174,20 @@
    "in": ["it goes to the role's owner: escalate to `{escalation_owner}` with the line",
           "`activating (auto-restart)` between two runs",
           "only on an enabled unit or on one that ended `failed`",
-          "A code that ends in `AccessDeniedException` is a denial for the role the service signs as and goes to the role's owner"]}
+          "A code that ends in `AccessDeniedException` is a denial for the role the service signs as and goes to the role's owner"]},
+  {"case": "a_committed_control_plane_runbook_quotes_the_condition_each_directory_refusal_states",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"step": "3", "field": "Action"}],
+   "in": ["refused: TooMany: the file lists more than 4096 hosts, more than 8192 keys in `report_keys` and `request_keys` together, or more than 4096 shards",
+          "refused: RolesMax: `host_roles_max` is 0 or above 128",
+          "`refused: DuplicateHost(Host(N)): host N is listed more than once`",
+          "`refused: DuplicateInstance(Host(N)): host N names the instance of a lower-numbered host`",
+          "`refused: DuplicateShard(Shard(N)): shard N is listed more than once`",
+          "the layout of shard N has fewer than 3 slots, a `slot_units` other than its `entries` require, or `units` below the floor of its slots",
+          "`refused: MissingKey(Host(N)): host N lacks a report key or a request key`",
+          "`refused: DuplicateKey(Host(N)): host N has two report keys or two request keys`",
+          "refused: SharedKey(Host(N)): a key of host N holds the value of an earlier entry of `report_keys` or `request_keys`",
+          "refused: UnlistedKey(Host(N)): a key names host N, which `hosts` does not list",
+          "`the report key of host N: expected 64 lowercase hexadecimal digits`",
+          "`a value its field does not take at line L column C`"]}
 ]}

@@ -619,7 +619,28 @@
       `{escalation_owner}` and `{escalation_security}` with that reading.
     - `directory file: ...`, a refused directory file. The file holds the report key and the planned-request
       key of every listed host, and the service takes it only from a regular file that `{reconciler_user}` owns
-      and that grants its group and others no permission. By the error:
+      and that grants its group and others no permission. Behind its check's name a `refused: ...` line states
+      the condition the check refuses, and a key value or a shape error states what the loader expected:
+      - ``refused: TooMany: the file lists more than 4096 hosts, more than 8192 keys in `report_keys` and `request_keys` together, or more than 4096 shards``
+      - ``refused: RolesMax: `host_roles_max` is 0 or above 128``
+      - `refused: DuplicateHost(Host(N)): host N is listed more than once`
+      - `refused: DuplicateInstance(Host(N)): host N names the instance of a lower-numbered host`
+      - `refused: DuplicateShard(Shard(N)): shard N is listed more than once`
+      - ``refused: Layout(Shard(N), ...): the layout of shard N has fewer than 3 slots, a `slot_units` other than its `entries` require, or `units` below the floor of its slots``,
+        with the refused value in the place of `...`, as `TooFewSlots { slots: 2 }`
+      - `refused: MissingKey(Host(N)): host N lacks a report key or a request key`
+      - `refused: DuplicateKey(Host(N)): host N has two report keys or two request keys`
+      - ``refused: SharedKey(Host(N)): a key of host N holds the value of an earlier entry of `report_keys` or `request_keys` ``
+      - ``refused: UnlistedKey(Host(N)): a key names host N, which `hosts` does not list``
+      - `the report key of host N: expected 64 lowercase hexadecimal digits`, and the same behind
+        `the request key of host N`
+      - `an unknown field at line L column C`, `an unknown variant at line L column C`,
+        `a value of the wrong type at line L column C` and `a value its field does not take at line L column C`,
+        the last for every other value a field refuses, such as a number outside its range
+
+      `ForeignShard(Shard(N))` and `ForeignKey(Host(N))` carry a tail as well, and no file reaches either: the
+      loader gives each shard the file's zone and builds report and request keys alone. Each case goes by the
+      check's name, which stands ahead of the tail. By the error:
       - An error of the content that names what to change and lies outside the key lists: a named field other
         than `format`, `report_keys`, `request_keys` and the fields of their entries, the number or the instance
         of a host in `hosts`, a shard, or a `refused: ...` that carries a host or a shard, or `RolesMax` (the
