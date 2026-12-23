@@ -3448,35 +3448,35 @@ const HELD: Duration = Duration::from_millis(20);
 /// The case rejects a starter that waits in a channel's receive: the first receive that blocks on a thread makes the channel's context of that thread, 48 bytes that the thread keeps until it ends.
 #[test]
 fn a_start_s_wait_leaves_nothing_on_its_calling_thread() {
-    let pair = || {
-        let before = crate::instrument::live_bytes();
-        let started = spawn(Shell::new(Table::new(1, WORD_ONLY)), |shell, tell| {
-            thread::sleep(HELD);
-            tell.send(Ok(Vec::new()));
-            let mut work = Vec::new();
-            loop {
-                let (now_us, closed) = shell.lock.drain(&mut work);
-                if closed {
-                    return Ok(ReleaseReport::default());
+    const ID: &str =
+        "native::hosted::runtime_tests::a_start_s_wait_leaves_nothing_on_its_calling_thread";
+    crate::exact_child::run(ID, PROMPT, || {
+        let pair = || {
+            let before = crate::instrument::live_bytes();
+            let started = spawn(Shell::new(Table::new(1, WORD_ONLY)), |shell, tell| {
+                thread::sleep(HELD);
+                tell.send(Ok(Vec::new()));
+                let mut work = Vec::new();
+                loop {
+                    let (now_us, closed) = shell.lock.drain(&mut work);
+                    if closed {
+                        return Ok(ReleaseReport::default());
+                    }
+                    shell.lock.idle(now_us + 1_000);
                 }
-                shell.lock.idle(now_us + 1_000);
-            }
-        });
-        let runtime = started.expect("a polling thread that tells times starts");
-        drop(runtime.stop());
-        crate::instrument::live_bytes().wrapping_sub(before)
-    };
-    let (done, residues) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = done.send((pair(), pair()));
+            });
+            let runtime = started.expect("a polling thread that tells times starts");
+            drop(runtime.stop());
+            crate::instrument::live_bytes().wrapping_sub(before)
+        };
+        let (first, second) = (thread::spawn(move || (pair(), pair())).join())
+            .expect("two starts and their stops returned");
+        assert_eq!(
+            first.wrapping_sub(second),
+            0,
+            "the first start and its stop left live bytes on their thread that the second pair did not leave"
+        );
     });
-    let (first, second) = (residues.recv_timeout(PROMPT))
-        .expect("two starts and their stops returned within the case's bound");
-    assert_eq!(
-        first.wrapping_sub(second),
-        0,
-        "the first start and its stop left live bytes on their thread that the second pair did not leave"
-    );
 }
 
 /// A polling thread that unwinds ahead of its word ends its starter's wait, and the starter resumes the thread's panic behind the thread's join.
@@ -3484,24 +3484,21 @@ fn a_start_s_wait_leaves_nothing_on_its_calling_thread() {
 /// The case rejects a starter's wait that a word alone ends, under which the start does not return and the case's bound passes, and one that reads the thread's end as a word.
 #[test]
 fn a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_starter() {
-    let shell = Shell::new(Table::new(1, WORD_ONLY));
-    let (done, started) = mpsc::channel();
-    thread::spawn(move || {
+    const ID: &str = "native::hosted::runtime_tests::a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_starter";
+    crate::exact_child::run(ID, PROMPT, || {
+        let shell = Shell::new(Table::new(1, WORD_ONLY));
         let start = || {
             spawn(shell, |_, _| {
                 panic!("the case's thread unwinds ahead of its word")
             })
         };
         let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
-        let _ = done.send(started.map(drop));
+        let panic = (started.map(drop)).expect_err("the start resumes the thread's panic");
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"the case's thread unwinds ahead of its word")
+        );
     });
-    let started = (started.recv_timeout(PROMPT))
-        .expect("the start returned or unwound within the case's bound");
-    let panic = started.expect_err("the start resumes the thread's panic");
-    assert_eq!(
-        panic.downcast_ref::<&str>(),
-        Some(&"the case's thread unwinds ahead of its word")
-    );
 }
 
 /// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held.
