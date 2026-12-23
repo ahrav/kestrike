@@ -278,7 +278,7 @@ pub use runtime::{
     Failure, OUTSTANDING_PERIOD_US, Runtime, Stage, StageRefusal, StartError, StopReport, start,
 };
 use runtime::{Observer, Rig, Wire};
-use trust::{client_inventory, outside_proc, owned, private, trust};
+use trust::{client_inventory, held_by, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
@@ -309,7 +309,7 @@ const RECORDS: [crate::bind::Family<'static>; 2] = [
         names: &|name| name == END.as_bytes(),
         bound: RECORD_BYTES,
         whole: &|_, file| {
-            Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| End::of(&pairs, &last).is_some()))
+            Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| End::of(&pairs, &last).is_ok()))
         },
     },
 ];
@@ -320,7 +320,7 @@ fn staged_pairs(
     let bytes = Mappings::read_opened(file, RECORD_BYTES, |_| true)?;
     Ok(String::from_utf8(bytes)
         .ok()
-        .and_then(|text| Record::pairs(&text)))
+        .and_then(|text| Record::pairs(&text).ok()))
 }
 /// How long a served start waits between two reads of the stop request.
 const TURN: Duration = Duration::from_millis(50);
@@ -897,37 +897,93 @@ impl Record {
             .map_err(|error| format!("the {name} record: {error}"))
     }
 
-    /// The pairs of `state`'s record `name` and the key of its last pair;
-    /// `None` for an absent or unreadable record, for one whose owner
-    /// `trusted` does not admit or that another user can write, for one
-    /// that gives a key twice, for one of another format and for one that
-    /// does not end with the line feed its writer ends every pair with, as
-    /// a record cut inside its last pair.
+    /// `read` returns the pairs of `state`'s record `name` and the key of its last pair.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns [`Unread::Absent`] for a missing entry.
+    /// `read` returns [`Unread::Unmade`] with the reason for a non-regular file, an owner or mode violation, a size above [`RECORD_BYTES`], a read failure, invalid UTF-8, or a [`pairs`](Self::pairs) error.
+    /// On an owner or mode violation, `read` reports the evaluated owner and mode and returns before reading file contents.
     fn read(
         state: &HeldDirectory,
         name: &str,
         trusted: Trusted,
-    ) -> Option<(BTreeMap<String, String>, String)> {
-        let name = OsStr::new(name);
-        let admitted = |entry: &std::fs::Metadata| owned(entry, trusted);
-        let bytes = Mappings::read_bytes_in(state, name, RECORD_BYTES, admitted).ok()?;
-        Self::pairs(&String::from_utf8(bytes).ok()?)
+    ) -> Result<(BTreeMap<String, String>, String), Unread> {
+        let unmade = |why: String| Unread::Unmade(format!("the {name} record {why}"));
+        // For `InvalidData`, `ruled` distinguishes a non-regular file (the rule never ran), an owner or mode rejection, and an admitted file whose length exceeds `RECORD_BYTES`.
+        let mut ruled = None;
+        let admitted = |entry: &std::fs::Metadata| {
+            let admits = owned(entry, trusted);
+            ruled = Some((admits, entry.len(), held_by(entry)));
+            admits
+        };
+        let bytes = Mappings::read_bytes_in(state, OsStr::new(name), RECORD_BYTES, admitted);
+        let bytes = bytes.map_err(|error| match (error.kind(), ruled) {
+            (std::io::ErrorKind::NotFound, _) => Unread::Absent,
+            (std::io::ErrorKind::InvalidData, None) => unmade("is no regular file".to_owned()),
+            (std::io::ErrorKind::InvalidData, Some((false, _, held_by))) => unmade(format!(
+                "is to be a file that root or this user owns and no other user can write: {held_by}"
+            )),
+            (std::io::ErrorKind::InvalidData, Some((true, len, _))) if len > RECORD_BYTES => {
+                unmade(format!(
+                    "holds {len} bytes, above the {RECORD_BYTES} a record holds at most"
+                ))
+            }
+            _ => unmade(format!("could not be read: {error}")),
+        })?;
+        let text = String::from_utf8(bytes);
+        let text = text.map_err(|_| unmade("holds bytes that are no UTF-8".to_owned()))?;
+        Self::pairs(&text).map_err(unmade)
     }
 
-    fn pairs(text: &str) -> Option<(BTreeMap<String, String>, String)> {
-        let mut pairs = BTreeMap::new();
-        let mut last = None;
-        // RECORDS: the writer ends each pair, the last among them, with one line feed, and the lines are taken as it wrote them.
-        for line in text.strip_suffix('\n')?.split('\n') {
-            let (key, value) = line.split_once('=')?;
-            if pairs.insert(key.to_owned(), value.to_owned()).is_some() {
-                return None;
-            }
-            last = Some(key);
+    /// `pairs` returns the pairs of a record's `text` and the key of its last pair.
+    fn pairs(text: &str) -> Result<(BTreeMap<String, String>, String), String> {
+        if text.is_empty() {
+            return Err("is empty".to_owned());
         }
-        let last = last?.to_owned();
-        (pairs.get("format").map(String::as_str) == Some(FORMAT)).then_some((pairs, last))
+        let mut pairs = BTreeMap::new();
+        let mut last = "";
+        // RECORDS: the writer ends each pair, the last among them, with one line feed, and the lines are taken as it wrote them.
+        let lines = text
+            .strip_suffix('\n')
+            .ok_or("does not end with a line feed: it is cut inside its last pair")?;
+        for line in lines.split('\n') {
+            let (key, value) = line
+                .split_once('=')
+                .ok_or_else(|| format!("holds the line {}, which is no pair", shown(line)))?;
+            if pairs.insert(key.to_owned(), value.to_owned()).is_some() {
+                return Err(format!("gives {} twice", shown(key)));
+            }
+            last = key;
+        }
+        match pairs.get("format").map(String::as_str) {
+            Some(FORMAT) => Ok((pairs, last.to_owned())),
+            Some(other) => Err(format!(
+                "is of the format {}, where this program reads {FORMAT}",
+                shown(other)
+            )),
+            None => Err("holds no format".to_owned()),
+        }
     }
+}
+
+/// `Unread` distinguishes a missing state-directory entry from a record that `read` rejects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// The named entry is missing from the state directory.
+    Absent,
+    /// The string states why `read` rejects the entry.
+    Unmade(String),
+}
+
+/// `SHOWN` bounds the characters of a record's text in one quotation.
+const SHOWN: usize = 48;
+
+/// `shown` returns the first [`SHOWN`] characters of `text`, quoted and escaped, and appends `...` where `text` holds more.
+fn shown(text: &str) -> String {
+    let head: String = text.chars().take(SHOWN).collect();
+    let rest = if head.len() < text.len() { "..." } else { "" };
+    format!("{head:?}{rest}")
 }
 
 /// The run `state`'s ready record names, where the record is one a `serve`
@@ -938,7 +994,7 @@ impl Record {
 /// at the end of any pair ahead of its last, and another record that
 /// holds a run, name no start.
 pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
-    let (pairs, last) = Record::read(state, READY, trusted)?;
+    let (pairs, last) = Record::read(state, READY, trusted).ok()?;
     served(&pairs, &last)
 }
 
@@ -1120,35 +1176,80 @@ impl End {
     /// backing pages, release or stage say otherwise, or the reverse, is
     /// none the writer made, and neither is one whose last pair is not its
     /// verdict, that names no run or that holds no page size or no backing.
-    fn read(state: &HeldDirectory, trusted: Trusted) -> Option<Self> {
+    fn read(state: &HeldDirectory, trusted: Trusted) -> Result<Self, Unread> {
         let (pairs, last) = Record::read(state, END, trusted)?;
-        Self::of(&pairs, &last)
+        Self::of(&pairs, &last).map_err(|why| Unread::Unmade(format!("the {END} record {why}")))
     }
 
-    fn of(pairs: &BTreeMap<String, String>, last: &str) -> Option<Self> {
-        let text = |key: &str| pairs.get(key).map(String::as_str);
-        let asked = |key: &str| match text(key)? {
-            "unasked" => Some(None),
-            count => count_of(count).map(Some),
+    fn of(pairs: &BTreeMap<String, String>, last: &str) -> Result<Self, String> {
+        let text = |key: &str| {
+            let value = pairs.get(key).map(String::as_str);
+            value.ok_or_else(|| match key {
+                "ok" => format!("holds no verdict: its last pair is {}", shown(last)),
+                _ => format!("holds no {key}"),
+            })
         };
-        let page = page_of(text("page")?)?;
+        let spelled = |key: &str, value: &str| {
+            let value = shown(value);
+            format!("holds {key}={value}, a value the writer does not write")
+        };
+        let count = |key: &str| {
+            let value = text(key)?;
+            count_of(value).ok_or_else(|| spelled(key, value))
+        };
+        let asked = |key: &str| match text(key)? {
+            "unasked" => Ok(None),
+            value => count_of(value).map(Some).ok_or_else(|| spelled(key, value)),
+        };
+        let flag = |key: &str| {
+            let value = text(key)?;
+            value.parse::<bool>().map_err(|_| spelled(key, value))
+        };
+        let (size, word, run) = (text("page")?, text("word")?, text("run")?);
+        let page = page_of(size).ok_or_else(|| spelled("page", size))?;
+        if run.is_empty() {
+            return Err("names no run".to_owned());
+        }
+        let backing = text("backing")?;
         let end = Self {
-            kind: Kind::of(text("word")?)?,
-            run: text("run").filter(|run| !run.is_empty())?.to_owned(),
-            ready: text("ready")?.parse().ok()?,
+            kind: Kind::of(word).ok_or_else(|| spelled("word", word))?,
+            run: run.to_owned(),
+            ready: flag("ready")?,
             failed: text("failed")?.to_owned(),
             held: text("held")?.to_owned(),
             page,
-            backing: backing_of(text("backing")?, page)?,
-            first: count_of(text("first")?)?,
+            backing: backing_of(backing, page).ok_or_else(|| spelled("backing", backing))?,
+            first: count("first")?,
             arena: asked("arena")?,
             environment: asked("environment")?,
             second: asked("second")?,
-            third: count_of(text("third")?)?,
+            third: count("third")?,
         };
-        let ok: bool = text("ok")?.parse().ok()?;
-        let derived = text("share")? == end.share() && text("stayed")? == end.stayed();
-        (last == "ok" && derived && ok == end.ok()).then_some(end)
+        let ok = flag("ok")?;
+        for (key, derived) in [("share", end.share()), ("stayed", end.stayed())] {
+            let value = text(key)?;
+            if value != derived {
+                let value = shown(value);
+                return Err(format!(
+                    "holds {key}={value}, where its counts give {derived}"
+                ));
+            }
+        }
+        if last != "ok" {
+            let last = shown(last);
+            return Err(format!(
+                "ends with the pair {last}, where the writer puts `ok` last"
+            ));
+        }
+        match end.unmet() {
+            Some(unmet) if ok => Err(format!(
+                "holds ok=true, where its other pairs give: {unmet}"
+            )),
+            None if !ok => {
+                Err("holds ok=false, where its other pairs meet the start's rule".to_owned())
+            }
+            _ => Ok(end),
+        }
     }
 }
 
@@ -1992,14 +2093,14 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
         );
     };
     match End::read(state, trusted) {
-        Some(end) if end.run != run => failed(format_args!(
+        Ok(end) if end.run != run => failed(format_args!(
             "the end record is another start's than the one that was up: {end:?}"
         )),
-        Some(end) if end.kind == Kind::Serve && end.ok() => 0,
-        Some(end) => failed(format_args!(
+        Ok(end) if end.kind == Kind::Serve && end.ok() => 0,
+        Ok(end) => failed(format_args!(
             "the end record reads no stop that freed: {end:?}"
         )),
-        None => failed("the state directory holds no whole end record"),
+        Err(_) => failed("the state directory holds no whole end record"),
     }
 }
 
@@ -2027,7 +2128,7 @@ pub(crate) fn check(
     state: Result<(&HeldDirectory, Trusted), &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
 ) -> String {
-    let end = state.map(|(state, trusted)| End::read(state, trusted));
+    let end = state.map(|(state, trusted)| End::read(state, trusted).ok());
     let host = counts();
     let reason = match (end, &host) {
         (Err(refused), _) => Some(refused),

@@ -76,6 +76,12 @@ pub(super) fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
     trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
 }
 
+/// `held_by` formats `entry`'s owner and mode for an access-rejection message.
+pub(super) fn held_by(entry: &std::fs::Metadata) -> String {
+    let (owner, mode) = (entry.uid(), entry.mode() & 0o7777);
+    format!("it is user {owner}'s, with mode {mode:04o}")
+}
+
 /// Refuses `mappings` unless they are a client's inventory: its network
 /// interface and no storage controller. An inventory that records a
 /// controller is an owner's, whose environment may attach that controller,
