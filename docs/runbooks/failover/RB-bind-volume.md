@@ -388,13 +388,14 @@ statements, and what does not:
   ahead of each move, and a `stat` with no count ends the series with no result. It ran 0 times as root, 0 times on
   a cache host, 0 times with its default span and 0 times behind a refused bind: no row pairs the word's span with a
   bind's answer, and the rule's rows used another sampler than the word.
-- The metadata read (step 1): its command ran once on one aarch64 host (Linux 6.12, curl 8.21.0), an instance of the
-  provider, as an unprivileged user in the host's own network namespace, and printed `200` and `exit 0`. Its second
-  request, sent with another token than the service gave, ran once there and printed `401`. It ran 0 times as root,
-  0 times on an instance whose metadata endpoint is disabled, 0 times from a shell behind more hops than the hop
-  limit and 0 times ahead of a bind: no run shows the `curl: (22)`, `curl: (28)` or `curl: (7)` line that step 1's
-  Deviation names, and that a disabled endpoint answers `403` and that an answer past its hop limit is not delivered
-  is the provider's documented behavior, with 0 runs here.
+- The metadata read (step 1): its command ran once on one aarch64 host (Linux 6.12, curl 8.21.0, bash 5.2), an
+  instance of the provider, as an unprivileged user in the host's own network namespace, and printed `200` and
+  `exit 0`. Its second request, sent with another token than the service gave, ran once there and printed `401`. In
+  its first form, which gave the token's header to the second `curl` as an argument, it ran once there and printed
+  the same two lines. It ran 0 times as root, 0 times on an instance whose metadata endpoint is disabled, 0 times
+  from a shell behind more hops than the hop limit and 0 times ahead of a bind: no run shows the `curl: (22)`,
+  `curl: (28)` or `curl: (7)` line that step 1's Deviation names, and that a disabled endpoint answers `403` and
+  that an answer past its hop limit is not delivered is the provider's documented behavior, with 0 runs here.
 - The grown volume (step 3's Deviation): that an attach refuses with `SpdkAttachError::Geometry` where the
   namespace's sector size or capacity differs from the record's is the driver's code, which scripted cases of the
   storage tests hold, and the line a `kestrike-soak` run prints for it is the report's code, which its cases hold
@@ -638,10 +639,12 @@ statements, and what does not:
   `Posture`). The controller's IOMMU group, which `Binder::vfio_ready` reads as well and refuses with `Group`, the
   block leaves to the tool, and step 3 escalates that refusal. Then, for a bind that takes the ENI too, read the
   metadata service from the same shell, as the tool's session does:
-  `t=$(curl -sS -f -m 6 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token) && curl -sS -m 6 -o /dev/null -w '%{http_code}\n' -H "X-aws-ec2-metadata-token: $t" http://169.254.169.254/latest/meta-data/network/interfaces/macs/; echo "exit $?"; unset t`.
+  `t=$(curl -q -sS -f -m 6 --noproxy '*' -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token) && printf 'X-aws-ec2-metadata-token: %s\n' "$t" | curl -q -sS -m 6 --noproxy '*' -o /dev/null -w '%{http_code}\n' -H @- http://169.254.169.254/latest/meta-data/network/interfaces/macs/; echo "exit $?"; unset t`.
   The first request asks for a session token of 60 seconds, and the second reads with it the listing of the
-  instance's interfaces, which the tool reads first; the command prints the second request's status and prints no
-  token.
+  instance's interfaces, which the tool reads first. The shell's own `printf` hands the token's header to the second
+  `curl` on its standard input, so the token stands in no process's arguments; both requests go to the service with
+  no proxy and no configuration file of `curl`, and the command prints the second request's status and no token. A
+  shell that traces its commands prints the token on its standard error: run the read with tracing off.
 - **Expected invariant:** the read prints one line: `io2`, a tab and `True`. The block prints one controller name,
   one namespace name, one PCI address and a driver link that ends in `/nvme`, then one line for the namespace, one
   for each of its partitions and one for each of the two character devices, each with its kind and its device

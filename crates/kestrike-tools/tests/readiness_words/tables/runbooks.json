@@ -1802,8 +1802,15 @@
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "1", "field": "Action"}],
    "in": [
-          "Then, for a bind that takes the ENI too, read the metadata service from the same shell, as the tool's session does: `t=$(curl -sS -f -m 6 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token) && curl -sS -m 6 -o /dev/null -w '%{http_code}\\n' -H \"X-aws-ec2-metadata-token: $t\" http://169.254.169.254/latest/meta-data/network/interfaces/macs/; echo \"exit $?\"; unset t`. The first request asks for a session token of 60 seconds, and the second reads with it the listing of the instance's interfaces, which the tool reads first; the command prints the second request's status and prints no token."
-         ]},
+          "Then, for a bind that takes the ENI too, read the metadata service from the same shell, as the tool's session does:",
+          "`t=$(curl -q -sS -f -m 6 --noproxy '*' -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token) && printf 'X-aws-ec2-metadata-token: %s\\n' \"$t\" | curl -q -sS -m 6 --noproxy '*' -o /dev/null -w '%{http_code}\\n' -H @- http://169.254.169.254/latest/meta-data/network/interfaces/macs/; echo \"exit $?\"; unset t`.",
+          "The first request asks for a session token of 60 seconds, and the second reads with it the listing of the instance's interfaces, which the tool reads first.",
+          "The shell's own `printf` hands the token's header to the second `curl` on its standard input, so the token stands in no process's arguments;",
+          "both requests go to the service with no proxy and no configuration file of `curl`, and the command prints the second request's status and no token.",
+          "A shell that traces its commands prints the token on its standard error:",
+          "run the read with tracing off."
+         ],
+   "out": ["-H \"X-aws-ec2-metadata-token: $t\"", "curl -sS"]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "1", "field": "Expected invariant"}],
