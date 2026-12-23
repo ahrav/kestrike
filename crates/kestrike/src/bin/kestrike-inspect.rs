@@ -2,12 +2,15 @@
 //! kestrike-inspect --image <path> --chunk-len <bytes> [--range <start>:<end>]
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
+//! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
+//! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect --version
 //! ```
 //!
 //! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
 //! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
-//! reads, as the `clock_probe` module states them; every other first argument, and none, runs the image scan.
+//! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
+//! `bind_words::starts`. The image scan runs for every other command line.
 //!
 //! The image scan exits 0 when all candidates verify, empty windows included.
 //! The process exits with status 1 when a candidate fails and status 2 for
@@ -645,7 +648,9 @@ mod bind_words {
     use std::process::ExitCode;
     use std::time::{Duration, Instant};
 
-    use kestrike::bind::{Asked, Host, SysfsKernel, bounded, record_reads, series};
+    use kestrike::bind::{
+        Asked, Host, LEAST_RAN, Lost, SysfsKernel, bounded, pause, record_reads, series,
+    };
 
     const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]";
     const RECORD: &str =
@@ -673,7 +678,7 @@ mod bind_words {
                 return Err(format!("{name} needs a value"));
             };
             if values[at].replace(value).is_some() {
-                return Err(format!("{name} given twice"));
+                return Err(format!("{name} is given twice"));
             }
         }
         Ok(values)
@@ -698,7 +703,7 @@ mod bind_words {
             .ok()?
             .checked_mul(1000)?
             .checked_add(thousandths)?;
-        (millis > 0).then(|| Duration::from_millis(millis))
+        Some(Duration::from_millis(millis)).filter(|ran| *ran >= LEAST_RAN)
     }
 
     #[expect(
@@ -713,7 +718,8 @@ mod bind_words {
         };
         let Some(ran) = ran.as_ref().and_then(|ran| ran.to_str()).and_then(seconds) else {
             return refused(format!(
-                "--ran needs seconds above 0 with at most three decimals, as 44.1; {STARTS}"
+                "--ran needs seconds from {} with at most three decimals, as 44.1; {STARTS}",
+                LEAST_RAN.as_secs()
             ));
         };
         let span = match span.as_ref().map(|span| {
@@ -731,14 +737,23 @@ mod bind_words {
             }
         };
         let start = Instant::now();
-        let read = series(
-            &Host::system(),
-            span,
-            || start.elapsed(),
-            std::thread::sleep,
-        );
-        let Some(found) = read else {
-            return refused("the processes line of /proc/stat could not be read".to_owned());
+        let found = match series(&Host::system(), span, || start.elapsed(), pause) {
+            Ok(found) => found,
+            Err(Lost::Unread) => {
+                return refused(
+                    "no count of entered tasks could be read from /proc/stat: no series".to_owned(),
+                );
+            }
+            Err(Lost::Count(readings)) => {
+                return refused(format!(
+                    "the count of entered tasks was lost behind {readings} readings of /proc/stat: no series"
+                ));
+            }
+            Err(Lost::Pause(error)) => {
+                return refused(format!(
+                    "the wait between two readings failed: {error}: no series"
+                ));
+            }
         };
         let mut out = io::stdout();
         match out

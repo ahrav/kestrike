@@ -326,11 +326,11 @@ mod reading_order_tests;
 // The record writer's create-only form has its callers in tests and in the lab build's provision.
 #[cfg(any(test, kestrike_lab))]
 mod record_create;
-#[cfg(test)]
-mod record_removal_tests;
 mod record_reads;
 #[cfg(test)]
 mod record_reads_tests;
+#[cfg(test)]
+mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
 mod release_record_states_tests;
@@ -446,6 +446,6 @@ pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
-pub use starts::{PERIOD, Series, Span, WINDOWS, series};
+pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
 pub(crate) use tool::{Word, raw};
 pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};

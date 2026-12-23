@@ -10,6 +10,7 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -313,7 +314,7 @@ fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() 
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
         inspect(&args)
     };
-    let ran = run(&["bind-starts", "--ran", "0.3", "--span", "1"]);
+    let ran = run(&["bind-starts", "--ran", "30", "--span", "1"]);
     assert_eq!(status(&ran), Some(0));
     assert_eq!(String::from_utf8_lossy(&ran.stderr), "");
     let stdout = String::from_utf8(ran.stdout).unwrap();
@@ -329,14 +330,18 @@ fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() 
     );
     assert_eq!(
         lines[2],
-        "window: 1 ms, the 300 ms the command ran over 300"
+        "window: 100 ms, the 30000 ms the command ran over 300"
     );
     assert!(lines[3].starts_with("span: "), "{stdout}");
     let usage = "give bind-starts --ran <seconds> [--span <seconds>]";
     for (words, said) in [
         (
             &["bind-starts"][..],
-            "--ran needs seconds above 0 with at most three decimals, as 44.1",
+            "--ran needs seconds from 30 with at most three decimals, as 44.1",
+        ),
+        (
+            &["bind-starts", "--ran", "29.999"],
+            "--ran needs seconds from 30 with at most three decimals, as 44.1",
         ),
         (
             &["bind-starts", "--ran", "44.1", "--span", "0"],
@@ -344,7 +349,7 @@ fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() 
         ),
         (
             &["bind-starts", "--ran", "44.1", "--ran", "3"],
-            "--ran given twice",
+            "--ran is given twice",
         ),
         (&["bind-starts", "44.1"], "unknown argument 44.1"),
     ] {
@@ -360,7 +365,12 @@ fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() 
 
 #[test]
 fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_its_form() {
-    let dir = scratch("bind-record");
+    let base = std::env::var_os("HOME")
+        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
+        .join(".tmp/kestrike-inspect-cli-tests");
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    kestrike::bind::prepare_state_dir(&base, owner).unwrap();
+    let dir = scratch::own_dir(&fs::canonicalize(&base).unwrap(), "bind-record", 0o700);
     let volume = "vol-0123456789abcdef0";
     let run = |words: &[&OsStr]| inspect(&[&[OsStr::new("bind-record")], words].concat());
     let ran = run(&[

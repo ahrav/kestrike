@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::binder::private_state_dir;
+use super::binder::Trusted;
 use super::eni::is_eni_id;
 use super::held_directory::HeldDirectory;
 use super::host::{Host, Kernel, volume_id_of};
@@ -66,9 +66,18 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
+fn field(value: &str) -> String {
+    let odd = |each: char| each.is_whitespace() || each.is_control() || matches!(each, '=' | '"');
+    if value.is_empty() || value.chars().any(odd) {
+        format!("{value:?}")
+    } else {
+        value.to_owned()
+    }
+}
+
 fn shown(read: io::Result<String>) -> String {
     match read {
-        Ok(text) => one_line(&text),
+        Ok(text) => field(text.strip_suffix('\n').unwrap_or(&text)),
         Err(error) if error.kind() == io::ErrorKind::TimedOut => {
             format!(
                 "no answer inside the read's bound: {}",
@@ -80,7 +89,7 @@ fn shown(read: io::Result<String>) -> String {
 }
 
 fn said(out: &mut impl Write, line: &str) -> io::Result<()> {
-    writeln!(out, "{line}")?;
+    out.write_all(format!("{line}\n").as_bytes())?;
     out.flush()
 }
 
@@ -91,9 +100,14 @@ fn device(
     out: &mut impl Write,
 ) -> io::Result<()> {
     let pci = host.pci(bdf);
-    let driver = shown(sysfs(Sysfs::Link(&pci.join("driver"))));
+    let link = pci.join("driver");
+    let driver = shown(host.kernel(&link).and_then(|own| sysfs(Sysfs::Link(own))));
     said(out, &format!("{bdf} driver: {driver}"))?;
-    let held = shown(sysfs(Sysfs::Text(&pci.join("driver_override"))));
+    let attribute = pci.join("driver_override");
+    let held = shown(
+        host.kernel(&attribute)
+            .and_then(|own| sysfs(Sysfs::Text(own))),
+    );
     said(out, &format!("{bdf} override: {held}"))
 }
 
@@ -114,21 +128,31 @@ pub fn record_reads(
         Ok(caller) => caller.uid(),
         Err(error) => return said(out, &format!("record: refused: the caller's user: {error}")),
     };
-    if let Err(path) = private_state_dir(dir, owner) {
-        return said(
-            out,
-            &format!(
-                "record: refused: {path:?} fails the state directory's check of owner, mode and file system"
-            ),
-        );
-    }
-    let trusted = |entry: &fs::Metadata| {
-        (entry.uid() == 0 || entry.uid() == owner) && entry.mode() & 0o022 == 0
+    let walked = Trusted::read(owner)
+        .map_err(|_| dir.to_owned())
+        .and_then(|owners| match owners.canonical(dir) {
+            Ok(_) => Ok(owners),
+            Err(refused) => Err(refused.path),
+        });
+    let owners = match walked {
+        Ok(owners) => owners,
+        Err(path) => {
+            return said(
+                out,
+                &format!(
+                    "record: refused: {path:?} fails the state directory's check of owner, mode and file system"
+                ),
+            );
+        }
     };
-    let read = HeldDirectory::open(dir)
-        .map_err(MappingsError::Io)
-        .and_then(|held| Mappings::read_in_where(&held, MAPPINGS_NAME.as_ref(), trusted));
-    let record = match read {
+    let trusted = |entry: &fs::Metadata| owners.admits(entry.uid()) && entry.mode() & 0o022 == 0;
+    let held = match HeldDirectory::open(dir) {
+        Ok(held) => held,
+        Err(error) => {
+            return said(out, &format!("record: unread: opening {dir:?}: {error}"));
+        }
+    };
+    let record = match Mappings::read_in_where(&held, MAPPINGS_NAME.as_ref(), trusted) {
         Ok(record) => record,
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             return said(
@@ -140,13 +164,13 @@ pub fn record_reads(
     };
     let nvme = record.nvme.as_ref();
     let eni = record.eni.as_ref().map(|bound| &bound.eni);
-    let or_none = |value: Option<&str>| value.unwrap_or("none").to_owned();
+    let or_none = |value: Option<&str>| value.map_or("none".to_owned(), field);
     said(
         out,
         &format!(
             "record: instance={} boot={} nvme.volume={} nvme.bdf={} eni.id={} eni.bdf={}",
-            record.instance,
-            record.boot,
+            field(&record.instance),
+            field(&record.boot),
             or_none(nvme.map(|bound| bound.volume.as_str())),
             or_none(nvme.map(|bound| bound.bdf.as_str())),
             or_none(eni.map(|bound| bound.id.as_str())),
@@ -159,7 +183,7 @@ pub fn record_reads(
             "host: the instance ID or the boot ID is unread: no read of a device",
         );
     };
-    said(out, &format!("boot now: {boot}"))?;
+    said(out, &format!("boot now: {}", field(&boot)))?;
     match record.check_current(&instance, &boot) {
         Ok(()) => {}
         Err(MappingsError::Boot) => {
@@ -175,7 +199,8 @@ pub fn record_reads(
             out,
             &format!(
                 "record: names volume {}, not {}: no read of a device",
-                nvme.volume, asked.volume
+                field(&nvme.volume),
+                asked.volume
             ),
         );
     }
@@ -189,17 +214,16 @@ pub fn record_reads(
         );
     }
     device(host, &nvme.bdf, &sysfs, out)?;
-    match eni {
-        Some(bound) if asked.eni.as_deref() == Some(bound.id.as_str()) => {
-            device(host, &bound.bdf, &sysfs, out)
-        }
-        Some(bound) => said(
+    match (eni, asked.eni.as_deref()) {
+        (Some(bound), Some(given)) if given == bound.id => device(host, &bound.bdf, &sysfs, out),
+        (Some(bound), _) => said(
             out,
             &format!(
                 "record: names ENI {}, not the ENI given: no read of its device",
-                bound.id
+                field(&bound.id)
             ),
         ),
-        None => Ok(()),
+        (None, Some(_)) => said(out, "record: names no ENI: no read of its device"),
+        (None, None) => Ok(()),
     }
 }
