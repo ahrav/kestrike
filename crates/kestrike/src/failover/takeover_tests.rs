@@ -846,6 +846,29 @@ fn step_1_refuses_unfenced_while_one_displaced_host_is_unmarked_and_passes_a_gon
 }
 
 #[test]
+fn a_record_format_2_expresses_refuses_unfenced_and_the_fence_s_end_writes_a_later_format() {
+    use crate::failover::records::{ENTRY_VERSION, Unmarked, VOLUME_VERSION};
+    let version = |record: &VolumeRecord| {
+        let bytes = record.encode();
+        u16::from_be_bytes([bytes[4], bytes[5]])
+    };
+    let store = restart_tests::store(shard_record(), with_c());
+    let legacy = volume_now(&store);
+    assert_eq!((legacy.shard, version(&legacy)), (None, VOLUME_VERSION));
+    assert_eq!(legacy.fenced_beside(c_host()), Err(Unmarked::Legacy));
+    unfenced_at_step_1(&store);
+    fence_owner(&store);
+    let fenced = volume_now(&store);
+    assert_eq!(version(&fenced), ENTRY_VERSION);
+    assert_eq!(fenced.fenced_beside(c_host()), Ok(()));
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap();
+    assert_eq!(card.log, FULL);
+}
+
+#[test]
 fn a_standby_whose_local_record_refuses_refuses_local_ahead_of_unfenced() {
     let store = restart_tests::store(shard_record(), with_c());
     let before = (stored(&store), volume_now(&store));

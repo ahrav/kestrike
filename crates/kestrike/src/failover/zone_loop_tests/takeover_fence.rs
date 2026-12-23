@@ -822,7 +822,7 @@ fn a_nomination_whose_takeover_fails_leaves_the_shard_at_a_named_blocker_then_a_
     cell.clean();
 }
 
-fn ticks_to(
+pub(super) fn ticks_to(
     cell: &mut Cell,
     standby: Host,
     entry: impl Fn(&Cell) -> VolumeEntry,
@@ -2550,7 +2550,7 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     cell.clean();
 }
 
-fn fence_steps(survey: &Survey, owner: Host) -> (bool, bool) {
+pub(super) fn fence_steps(survey: &Survey, owner: Host) -> (bool, bool) {
     let of = |step: &&Step| step.shard().get() == 1;
     let mut steps = survey.plan().steps.iter().filter(of);
     let end = steps
@@ -2563,7 +2563,7 @@ fn fence_steps(survey: &Survey, owner: Host) -> (bool, bool) {
 
 /// `awaits_flip` samples shard 1 before the tick so the test can pair the next survey's plan with the records it
 /// read.
-fn awaits_flip(cell: &Cell) -> bool {
+pub(super) fn awaits_flip(cell: &Cell) -> bool {
     use super::replace::receipt;
     use crate::failover::loss::Phase;
     let record = cell.shard(1);
@@ -2575,7 +2575,7 @@ fn awaits_flip(cell: &Cell) -> bool {
     named && (!held.held || held.fence.is_some())
 }
 
-fn nominated_step(cell: &mut Cell, owner: Host) -> ((bool, bool), bool, Vec<Outcome>) {
+pub(super) fn nominated_step(cell: &mut Cell, owner: Host) -> ((bool, bool), bool, Vec<Outcome>) {
     let awaits = awaits_flip(cell);
     let (survey, outcomes) = match cell.shard(1).standby {
         Some(standby) => nominated_tick(cell, standby, FRESH_US),
