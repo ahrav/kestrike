@@ -658,10 +658,15 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
   makes: each tick rereads the directory file at the path that the unit loaded
   at its start ([the reconciler guide](../../agents/reconciler.md#commands)), and
-  `status.json` prints no path. Read the `directory` of `{config}` first and the
-  file's two change times behind it, and take no earlier reading of them: a
-  change of `{config}` between a reading of the times and the read of the value
-  passes the comparison. Where `{config}` changed since the start, or the
+  `status.json` prints no path. Take the unit's state, `InvocationID` and start
+  in one reply first, as that step takes them, read the `directory` of
+  `{config}` behind it, the two change times of `{config}` behind the value, and
+  the same reply again last, behind the read of the document that gives the
+  proof's other parts, and take no earlier reading of the value or of the
+  times: a change of `{config}` between a reading of the times and the read of
+  the value passes the comparison, and so does a change with a restart between
+  the read of the value and the first reading of the start. Where `{config}`
+  changed since the start, or the
   change or the resolution of its path cannot be shown as that step asks, stop.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one

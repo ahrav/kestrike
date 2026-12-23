@@ -549,9 +549,13 @@ For the shard of each role, the named host:
    that file has not changed
    since the unit's start, by the comparison that
    [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-   makes. Read the value first and the file's two change times behind it, and take no earlier reading of
-   them: a change of `{config}` between a reading of the times and the read of the value passes the
-   comparison, and a lower `debt_max_us` then ends the hold early. The comparison counts only with the
+   makes. Take the unit's state, `InvocationID` and start in one reply first, as that step takes them, read
+   the value behind it, the two change times of `{config}` behind the value, and the same reply again last,
+   and take no earlier reading of the value or of the times: a change of `{config}` between a reading of the
+   times and the read of the value passes the comparison, and so does a change with a restart between the
+   read of the value and the first reading of the start, and a lower `debt_max_us` then ends the hold early.
+   The value counts for the hold only where the `InvocationID` of both replies is the one recorded at the
+   hold's first document. The comparison counts only with the
    resolution of the path of `{config}` shown unchanged, as that step asks. Behind a restart read it again. Where the value cannot be shown, stop the capacity proof and
    escalate to `{escalation_owner}`: the count of each replacement that this item states above takes the same
    value. The hold's
