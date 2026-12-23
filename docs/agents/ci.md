@@ -580,7 +580,8 @@ and, under the tool's runner word, of what a test program wrote to standard
 error only the lines the judge reads as a cancel or timeout marker; under a
 caller's runner it holds what that runner hands Cargo. The
 tool takes the arguments and the environment its caller gives it and starts a
-run in two steps. The build step is `cargo test --no-run` with the caller's
+run in two steps; a start whose one word is `-h` or `--help` prints the tool's
+usage and is no run. The build step is `cargo test --no-run` with the caller's
 words ahead of `--`, once for `-p kestrike-tools` and once for
 `--workspace --exclude kestrike-tools`, one after the other; where it fails,
 no stream starts and its status is the suite's. Behind it the suite runs as

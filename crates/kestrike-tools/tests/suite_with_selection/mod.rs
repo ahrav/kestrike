@@ -1576,15 +1576,21 @@ closing line and the exit status.
 ";
 
 /// Asked for its usage by `-h` or `--help` as its one word, the tool prints the usage on standard output,
-/// ends 0 and starts no Cargo call; the cases' common check holds `TMPDIR` empty, so it made no work
-/// directory either. A tool that hands the word to Cargo, as it hands every other word ahead of `--`,
-/// starts the build step's calls with it, and the stand-in's record of a call refuses it here. Beside
-/// another word, `-h` is the caller's word for Cargo: the build step's first call holds it.
+/// ends 0 with nothing on standard error and starts no Cargo call. `TMPDIR` names no directory here,
+/// under which a run ends 1 ahead of its build step, so the start reads no `TMPDIR` and makes no work
+/// directory. A tool that hands the word to Cargo, as it hands every other word ahead of `--`, makes a
+/// run of the start, and the first assertion refuses it on that run's status and line. Beside another
+/// word, `-h` is the caller's word for Cargo: the build step's first call holds it.
 #[test]
 fn a_start_whose_one_word_asks_for_the_usage_prints_it_and_starts_no_cargo_call() {
     for word in ["-h", "--help"] {
         let case = Case::new();
-        let ended = case.judged(&passing(), &[word]);
+        let mut command = case.command(&tree(), &passing(), &[word]);
+        command
+            .env("TMPDIR", case.dir.join("no-such-directory"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
         assert_eq!((ended.code, ended.err.as_str()), (0, ""), "{word}");
         assert_eq!(ended.out, USAGE, "{word}");
         assert_eq!(ended.calls(), [], "{word}");
@@ -1600,6 +1606,42 @@ fn a_start_whose_one_word_asks_for_the_usage_prints_it_and_starts_no_cargo_call(
             "test -p kestrike-tools --no-run -h --locked".to_owned()
         )
     );
+}
+
+/// A usage that passes the caller's soft file size limit is a write that fails: the start ends 1 behind
+/// the error's line. Standard output is a file ten bytes short of the limit, so the usage moves ten
+/// bytes and then none. The start catches SIGXFSZ, whose default action would end it there by the
+/// signal, with no line and no status.
+#[test]
+fn a_usage_past_the_file_size_limit_ends_the_start_1_behind_the_error_s_line() {
+    let case = Case::new();
+    let log = case.dir.join("log");
+    let room = 10;
+    let held = usize::try_from(FILE_LIMIT).expect("a count of bytes") - room;
+    fs::write(&log, vec![b'.'; held]).expect("the log is filled");
+    assert!(USAGE.len() > room);
+    let out = OpenOptions::new()
+        .append(true)
+        .open(&log)
+        .expect("the log opens");
+    let mut command = case.command(&tree(), &passing(), &["-h"]);
+    command.stdout(out).stderr(Stdio::piped());
+    // SAFETY: `limit_file_size` makes async-signal-safe system calls alone and touches no memory the
+    // parent shares.
+    unsafe { command.pre_exec(limit_file_size) };
+    let mut started = Tool(command.spawn().expect("the tool starts"));
+    let code = ends(&mut started, "a usage past the file size limit");
+    let err = rest(started.stderr.take().expect("standard error is a pipe"));
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        err,
+        "suite-with-selection: cannot write the usage: File too large (os error 27)\n"
+    );
+    assert_eq!(
+        fs::metadata(&log).expect("the log is read").len(),
+        FILE_LIMIT
+    );
+    assert_eq!(case.checked(), []);
 }
 
 /// Copies the files `names` of the checkout, by their paths from its top, to the same paths under `top`.
