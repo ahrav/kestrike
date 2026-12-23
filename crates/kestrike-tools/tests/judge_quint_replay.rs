@@ -754,8 +754,12 @@ fn recorded() -> Document {
 
 /// `git` returns the standard output of `git -C <top> <words>`, which must exit 0.
 fn git(words: &[&str]) -> String {
+    git_in(top(), words)
+}
+
+fn git_in(directory: &Path, words: &[&str]) -> String {
     let mut command = Command::new("git");
-    command.arg("-C").arg(top()).args(words);
+    command.arg("-C").arg(directory).args(words);
     let ended = bounded(command, Duration::from_secs(120));
     assert!(ended.status.success(), "git {words:?}: {ended:?}");
     String::from_utf8(ended.stdout).expect("git writes UTF-8")
@@ -5388,4 +5392,56 @@ fn the_take_out_and_then_the_mapping_give_the_recorded_manifest_of_a_join() {
             );
         },
     );
+}
+
+#[test]
+fn each_entered_difference_applies_to_its_base_and_gives_the_blob_the_command_names() {
+    let Ok(Value::Object(whole)) = json::parse_unique(&text()) else {
+        panic!("the document is no JSON object");
+    };
+    type Entered = (String, String, String, Vec<String>);
+    let read = || -> Result<Vec<Entered>, String> {
+        let head = object_of(member(&whole, "recorded", "the document")?, "the head")?;
+        let of = "an entry of the head's entered";
+        items_of(member(head, "entered", "the head")?, "the head's entered")?
+            .iter()
+            .map(|entry| {
+                let entry = object_of(entry, of)?;
+                if entry.len() != 4 {
+                    return Err(format!("{of} holds other members than its four"));
+                }
+                let text = |name: &str| text_of(member(entry, name, of)?, of);
+                let lines = texts_of(member(entry, "diff", of)?, of)?;
+                Ok((text("path")?, text("base")?, text("blob")?, lines))
+            })
+            .collect()
+    };
+    let entered = read().unwrap_or_else(|refusal| panic!("{refusal}"));
+    let named = |(path, _, blob, _): &'_ Entered| (path.clone(), blob.clone());
+    let named: Vec<(String, String)> = entered.iter().map(named).collect();
+    let pinned = [LOSS_CHECK, WATCHDOG_CHECK, SESSION_RUNNER];
+    let pinned = pinned.map(|(path, blob)| (path.to_owned(), blob.to_owned()));
+    assert_eq!(named, pinned);
+    for (path, base, blob, lines) in &entered {
+        let at_commit = git(&["rev-parse", &format!("{COMMIT}:{path}")]);
+        assert_eq!(at_commit.trim(), base, "{path}");
+        let text = git(&["cat-file", "blob", base]);
+        let added = |line: &String| line.starts_with('+') && !line.starts_with("+++");
+        let added = lines.iter().position(added);
+        let mut altered = lines.clone();
+        altered[added.expect("a difference adds a line")].push('x');
+        for (lines, rebuilt) in [(lines, true), (&altered, false)] {
+            let made = Scratch::within(scratch_root(), "judge-quint-entered");
+            git_in(&made.0, &["init", "--quiet"]);
+            let (directory, _) = path.rsplit_once('/').expect("the path names a directory");
+            make(&made.0.join(directory));
+            put(&made.0.join(path), &text);
+            let mut diff = lines.join("\n");
+            diff.push('\n');
+            put(&made.0.join("entered.diff"), &diff);
+            git_in(&made.0, &["apply", "--whitespace=nowarn", "entered.diff"]);
+            let given = git_in(&made.0, &["hash-object", "--no-filters", path]);
+            assert_eq!(given.trim() == blob, rebuilt, "{path}: {given}");
+        }
+    }
 }
