@@ -262,7 +262,7 @@ pub(super) enum Unsent {
 pub enum AuthorityRefusal {
     /// The current operation's serving gate refused it.
     Admission(serving::Denial),
-    /// Report bytes or certification could not establish holder evidence.
+    /// `ReportMalformed` marks insufficient holder evidence from Report bytes or certification, or a `submit_reservation` refusal that defers the next periodic Report attempt by one Report period.
     ReportMalformed,
     /// Certification exceeded the Report deadline.
     ReportTimeout,
@@ -911,11 +911,20 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     /// Submits the periodic Report when one is due and returns the number submitted.
     /// A submit refused for the device's loss loses the volume and withdraws the readiness attempt in this call.
+    /// A full table or queue keeps the Report due for the next turn. After handling device loss and capacity refusals, `authority_reports` records `ReportMalformed` for each remaining refusal and schedules the next attempt one Report period later.
     pub(super) fn authority_reports(&mut self) -> u32 {
         if !self.authority_report_due() {
             return 0;
         }
         let submitted = self.submit_report();
+        if let Err(Unsent::Refused(refusal)) = submitted
+            && !super::tick::busy(refusal)
+            && !lost(refusal)
+        {
+            let a = &mut self.authority;
+            a.next_report = a.now.saturating_add(a.bounds.report_period());
+            a.refusal = Some(AuthorityRefusal::ReportMalformed);
+        }
         u32::from(self.sent(submitted).is_some())
     }
 

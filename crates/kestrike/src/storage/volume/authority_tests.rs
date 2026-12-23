@@ -6338,6 +6338,58 @@ fn a_close_no_reading_can_pass_ends_a_running_bootstrap_held_and_a_passable_clos
     }
 }
 
+/// When a periodic Report submission returns `NotVerified`, the submitter records `ReportMalformed` and waits until the next due reading to retry. After `QueueFull`, the submitter retries on each turn.
+#[test]
+fn a_report_submit_refused_for_good_is_made_once_a_period_and_a_busy_one_on_each_turn() {
+    use super::super::device::RefusalReason;
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let authority = super::ServingAuthority::fixture();
+    let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+    let time = Rc::new(Cell::new(0));
+    volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    ticks(&mut volume, &control, 64);
+    let period = volume.authority.bounds.report_period();
+    let reports = registry.borrow().reports();
+    assert!(
+        matches!(volume.authority_state(), State::Recovering | State::Serving)
+            && volume.authority.refusal.is_none(),
+        "premise: the gate passed and the authority records no refusal"
+    );
+    registry.borrow_mut().refuse = Some(RefusalReason::NotVerified);
+    for due in [1_000, 1_000 + period] {
+        let refusals = registry.borrow().refusals;
+        time.set(due);
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            (
+                registry.borrow().refusals - refusals,
+                volume.authority.refusal,
+                volume.is_lost()
+            ),
+            (1, Some(AuthorityRefusal::ReportMalformed), false),
+            "a submit refused for good is made once at the reading {due} and names its cause"
+        );
+    }
+    registry.borrow_mut().refuse = Some(RefusalReason::QueueFull);
+    let refusals = registry.borrow().refusals;
+    time.set(1_000 + 2 * period);
+    ticks(&mut volume, &control, 4);
+    assert_eq!(
+        registry.borrow().refusals - refusals,
+        4,
+        "a submit refused for a full queue is made again on each turn"
+    );
+    registry.borrow_mut().refuse = None;
+    ticks(&mut volume, &control, 4);
+    assert_eq!(
+        registry.borrow().reports(),
+        reports + 1,
+        "the Report goes out once the queue takes it"
+    );
+}
+
 #[test]
 fn a_dispatched_status_withdrawal_owes_the_rejudge_the_terminal_s_status_owes() {
     use super::HoldState;
