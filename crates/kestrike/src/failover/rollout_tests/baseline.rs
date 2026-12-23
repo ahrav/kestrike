@@ -2523,3 +2523,70 @@ fn a_retake_on_the_tick_that_verifies_a_handoff_reads_as_a_takeover() {
         );
     }
 }
+
+#[test]
+fn an_owner_change_on_the_tick_whose_start_engages_the_gate_is_noted_behind_another_halt() {
+    let mut world = solo();
+    let mut gate = gate();
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    held_at(&mut world, 1, true);
+    take(&mut world, 2);
+    let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(
+        (read(&started), started.decisions),
+        (
+            (State::Halted, Some(Reason::ReplacementHeld)),
+            vec![Decision::Accepted]
+        ),
+        "the start engages the gate, and the latch behind it stops at shard 1 ahead of shard 2's new owner"
+    );
+    held_at(&mut world, 1, false);
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (read(&resumed), resumed.admitted.len()),
+        (TAKEOVER, 0),
+        "the tick of the start noted shard 2's owner change, and the resume's tick latches it"
+    );
+}
+
+#[test]
+fn an_abandon_on_the_tick_that_first_reads_a_handoff_s_target_as_owner_leaves_no_takeover() {
+    for halted in [true, false] {
+        let name = match halted {
+            true => "an abandon and a resume under a store halt",
+            false => "an abandon on a gate with no halt",
+        };
+        let mut world = World::new();
+        let mut sending = gate();
+        let command = handoff(&world, 1, 7);
+        let moved = sending.tick(&world.observation(), vec![command]).admitted;
+        assert_eq!(pairs(&moved), [(1, 1)], "{name}");
+        world.later(1);
+        tick(&mut sending, &mut world, Vec::new());
+        let mut commands = vec![Command::Abandon { id: moved[0].id }];
+        if halted {
+            world.later(1);
+            world.inputs.store_alarm = true;
+            tick(&mut sending, &mut world, Vec::new());
+            assert_eq!(sending.halt(), Some(Reason::StoreRegression), "{name}");
+            world.inputs.store_alarm = false;
+            commands.push(Command::Resume);
+        }
+        world.later(1);
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 1;
+        record.standby = None;
+        let decided = tick(&mut sending, &mut world, commands.clone());
+        assert_eq!(
+            (decided.decisions, sending.halt()),
+            (vec![Decision::Accepted; commands.len()], None),
+            "{name}: the handoff explained its target's ownership when the tick read it"
+        );
+        world.later(1);
+        let after = tick(&mut sending, &mut world, Vec::new());
+        assert_eq!(sending.halt(), None, "{name}: {after:?}");
+    }
+}

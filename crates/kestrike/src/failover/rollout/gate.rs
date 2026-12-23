@@ -1979,14 +1979,16 @@ impl Gate {
         }
         let mut admitted = Vec::new();
         self.grade_all(observation);
-        let mut raised = self.latch(observation);
-        self.note(observation);
+        let taken = self.changes(observation);
+        let mut raised = self.latch(observation, &taken);
+        self.note(&taken);
         let commanded = !commands.is_empty();
         let (decisions, details) = (commands.into_iter())
             .map(|command| self.command(command, observation, &mut admitted))
             .unzip();
         if commanded && self.halt.is_none() {
-            raised = self.latch(observation);
+            raised = self.latch(observation, &taken);
+            self.note(&taken);
         }
         self.follow(observation);
         let (state, reason) = self.advance(observation, &mut admitted);
@@ -2450,16 +2452,16 @@ impl Gate {
     /// `latch` returns the shard at that index if present. A latch that finds no halt, or `Takeover`, also takes
     /// a noted owner change ([`Gate::note`]) as `Takeover` and clears the note, so every change noted under an
     /// earlier halt latches once, ahead of the tick's admission.
-    fn latch(&mut self, observation: &Observation<'_>) -> Option<Shard> {
+    fn latch(&mut self, observation: &Observation<'_>, taken: &BTreeSet<Shard>) -> Option<Shard> {
         if self.halt.is_some() || !self.seeded {
             return None;
         }
         let (compared, reason) = match self.engaged() {
             true => match self.action_halt(observation) {
                 Some(reason) => (0, Some(reason)),
-                None => self.halt_input(observation),
+                None => self.halt_input(observation, Some(taken)),
             },
-            false => self.returned(observation),
+            false => self.returned(observation, taken),
         };
         let told = reason.is_none_or(|reason| reason == Reason::Takeover);
         let noted = told && std::mem::take(&mut self.changed);
@@ -2486,18 +2488,27 @@ impl Gate {
     /// while a halt stands and stops at the halt it latches, and [`Gate::remember`] records the listed owner. A
     /// kept baseline stands until a latch compares it, and a `Takeover` halt already states that owners changed,
     /// so neither is noted.
-    fn note(&mut self, observation: &Observation<'_>) {
+    fn note(&mut self, taken: &BTreeSet<Shard>) {
         if self.changed {
             return;
         }
         let under = (self.halt).is_some_and(|reason| reason != Reason::Takeover) && self.engaged();
-        let moved = |fact: &ShardFact<'_>| !self.kept.contains(&fact.shard) && self.taken(fact);
-        self.changed = under && observation.shards.iter().any(moved);
+        self.changed = under && taken.iter().any(|shard| !self.kept.contains(shard));
     }
 
-    fn returned(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {
+    fn changes(&self, observation: &Observation<'_>) -> BTreeSet<Shard> {
+        let taken = (observation.shards.iter()).filter(|fact| self.taken(fact));
+        taken.map(|fact| fact.shard).collect()
+    }
+
+    fn returned(
+        &self,
+        observation: &Observation<'_>,
+        taken: &BTreeSet<Shard>,
+    ) -> (usize, Option<Reason>) {
         let marked = |fact: &ShardFact<'_>| self.kept.contains(&fact.shard);
-        let taken = (observation.shards.iter()).position(|fact| marked(fact) && self.taken(fact));
+        let taken = (observation.shards.iter())
+            .position(|fact| marked(fact) && taken.contains(&fact.shard));
         match taken {
             Some(at) => (at + 1, Some(Reason::Takeover)),
             None => (observation.shards.len(), None),
@@ -2619,7 +2630,11 @@ impl Gate {
     /// whose grade reads its target's report, and for a restart whose host's report is stale, so the caller names
     /// the owner's hold there ahead of every label of the shard but the correlated hold, on each shard of
     /// [`Gate::watchable`]. The count gives the number of shard records the scan compared.
-    fn halt_input(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {
+    fn halt_input(
+        &self,
+        observation: &Observation<'_>,
+        taken: Option<&BTreeSet<Shard>>,
+    ) -> (usize, Option<Reason>) {
         let acted = |shard: Shard| self.acted(observation, shard);
         let mut compared = 0;
         for fact in &observation.shards {
@@ -2627,7 +2642,11 @@ impl Gate {
                 return (compared, Some(reason));
             }
             compared += 1;
-            if self.taken(fact) {
+            let changed = match taken {
+                Some(read) => read.contains(&fact.shard),
+                None => self.taken(fact),
+            };
+            if changed {
                 return (compared, Some(Reason::Takeover));
             }
         }
@@ -3060,7 +3079,7 @@ impl Gate {
 
     fn standing_halt(&self, observation: &Observation<'_>) -> Option<Reason> {
         self.action_halt(observation)
-            .or_else(|| self.halt_input(observation).1)
+            .or_else(|| self.halt_input(observation, None).1)
     }
 
     /// The part of a `Start` or `Rollback` decision that changes no state, shared by [`Gate::start`] and
