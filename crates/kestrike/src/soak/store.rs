@@ -855,7 +855,7 @@ const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzer
 
 fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     let failed = |error: io::Error| format!("soak store: {error}");
-    let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run";
+    let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs";
     let owner = lock
         .check_authority_directory()
         .map_err(|error| format!("{rule}: {error:?}"))?;
