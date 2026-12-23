@@ -1066,7 +1066,12 @@ pub(super) fn admission_cli_rejections_and_configuration() {
     assert_eq!(refused.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&refused.stderr),
-        format!("campaign admit: the state directory is refused: Ancestor({shared:?})\n")
+        format!(
+            "campaign admit: the state directory is refused: the ancestor {} is a symlink, is \
+             owned by another user than root and the running one, or is writable by group or \
+             others without the sticky bit\n",
+            shared.display()
+        )
     );
     assert!(!unsafe_state.exists());
     for command in ["admit", "configure", "show", "dispatch"] {

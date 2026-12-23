@@ -678,7 +678,7 @@ fn a_refused_artifact_directory_stays_in_place_and_the_reason_names_it() {
     .expect_err("premise: the store refuses a directory made under the umask 0277");
     assert_eq!(class, Sim::Rejected, "{reason}");
     assert!(
-        reason.contains("Mode("),
+        reason.contains("its permission bits are 0500, and the store takes 0700"),
         "premise: a mode refusal: {reason}"
     );
     assert!(
