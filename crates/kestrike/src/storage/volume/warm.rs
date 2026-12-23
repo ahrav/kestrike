@@ -551,6 +551,7 @@ pub(super) fn convert(job: Convert) -> Converted {
             else {
                 let cause = match deadline {
                     Err(Withheld::Malformed) => LoadCause::Saved,
+                    Err(_) if recovery.verdict().is_err() => LoadCause::Clock,
                     _ if extents.len() != 1 => LoadCause::Limit,
                     _ => LoadCause::Clock,
                 };
@@ -1253,10 +1254,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let routing = (index.hasher.clone(), index.geometry.clone());
         self.recovery.warm_load(&load);
         let unread = (load.damage.as_ref()).is_some_and(|damage| !damage.unread.is_empty());
-        // A failed data unit that left no whole entry of the slot would commit the suffix alone over the retained set;
-        // unit 0 holds only counts, so its damage loses no entry.
+        // A failed data unit that left no whole entry of the slot would commit the suffix alone over the retained set.
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
+        let live = |chunk: &Chunk| {
+            let carried = |entry: &Loaded| Carried::of((entry.deadline_ns, entry.lifetime_ms));
+            (chunk.placed()).any(|(_, entry, _)| matches!(carried(entry), Carried::Live(_)))
+        };
+        let unstamped = |damage: &Damage| damage.failed.contains(&0);
+        let lost = lost
+            || load.damage.as_ref().is_some_and(unstamped)
+                && load.shards.iter().flatten().any(live);
         let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);

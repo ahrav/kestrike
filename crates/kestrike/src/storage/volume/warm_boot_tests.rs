@@ -1,5 +1,6 @@
 use super::super::super::device::BlockWrite;
 use super::super::super::device::sim::{Media, SimControl};
+use super::super::super::extent::ExtentLocator;
 use super::super::super::portable::boot_tests::{BOOT, HOST, here, witness};
 use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use super::super::super::portable::{
@@ -332,6 +333,87 @@ fn a_member_one_load_omitted_on_another_boot_stays_omitted_at_a_later_load_of_th
             clock(false, Some(here())),
             |storage, volume, _| {
                 refused_on_the_clock(volume, storage, left);
+            },
+        );
+    }
+}
+
+#[test]
+fn a_covered_load_refuses_a_two_extent_pair_on_the_clock_under_an_untrusted_reading_and_omits_it_expired_under_a_trusted_one()
+ {
+    for trusted in [true, false] {
+        let written = written();
+        let mut entries = with_seconds(&written, &[1, 2, 3, 4, 5]);
+        let ends = entries.iter().flat_map(|entry| &entry.extents).map(|bits| {
+            let locator = ExtentLocator::from_bits(*bits);
+            locator.start_unit() + u64::from(locator.len_units())
+        });
+        let past = ends.max().unwrap();
+        let wide = entries.iter_mut().find(|entry| object(entry) == 6).unwrap();
+        (wide.deadline_ns, wide.lifetime_ms) = (2_000_000, 1);
+        let second = ExtentLocator::new(past, 1).unwrap().bits();
+        wide.extents.push(second);
+        date(
+            &written,
+            &entries,
+            Some(&BootStamp::of(&here(), written.writer)),
+        );
+        relaunch(
+            &written,
+            &[],
+            clock(trusted, Some(here())),
+            |storage, volume, control| {
+                assert_eq!(volume.tenure().get(), written.writer + 2, "{trusted}");
+                if trusted {
+                    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+                    let warm = volume.recovery_report().warm;
+                    assert_eq!((warm.installed, warm.omitted), (5, 1));
+                    assert_eq!(present(storage, volume, control), [1, 2, 3, 4, 5]);
+                } else {
+                    refused_on_the_clock(volume, storage, "an untrusted reading");
+                    let warm = volume.recovery_report().warm;
+                    assert!(warm.reason.is_some());
+                }
+            },
+        );
+    }
+}
+
+fn fail_unit_0(written: &Written) {
+    let slot = u64::from(written.named.slot) * u64::from(written.layout.slot_units);
+    let first = (FIRST_SLOT_UNIT + slot) as usize * IO_UNIT;
+    written.store.borrow_mut()[first + IO_UNIT - 1] ^= 1;
+}
+
+#[test]
+fn a_dated_slot_whose_unit_0_fails_is_refused_where_an_entry_holds_a_live_second_and_opens_where_each_holds_a_pair()
+ {
+    for live in [&[1u8][..], &[][..]] {
+        let written = written();
+        let entries = with_seconds(&written, live);
+        date(
+            &written,
+            &entries,
+            Some(&BootStamp::of(&here(), written.writer)),
+        );
+        fail_unit_0(&written);
+        relaunch(
+            &written,
+            &[],
+            clock(true, Some(here())),
+            |storage, volume, control| {
+                let warm = volume.recovery_report().warm;
+                if live.is_empty() {
+                    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+                    assert_eq!((warm.installed, warm.omitted), (u64::from(OBJECTS), 0));
+                    assert_eq!(present(storage, volume, control), [1, 2, 3, 4, 5, 6]);
+                } else {
+                    let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+                    assert_eq!(volume.metadata_outcome(), stale);
+                    assert_eq!(warm.cause, Some(LoadCause::Saved));
+                    assert_eq!((warm.installed, warm.omitted), (0, 0));
+                    assert_eq!(resident(storage), 0);
+                }
             },
         );
     }
