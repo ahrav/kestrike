@@ -2486,8 +2486,9 @@ fn held(number: usize, line: &str) -> Result<bool, Refusal> {
 /// step, or a line written as one, stands where the scan of the page's headings does not read a
 /// step: behind a quote marker with two blanks, behind a list marker, below a run of backticks
 /// in a raw HTML block, below a fence that a list item opens at two columns and closes at four,
-/// under emphasis marks, with a label of no digit, in lower case, in a comment, and in a fence
-/// as an example. A rule that counts the steps the scan reads takes each of those entries as
+/// under emphasis marks, with a label of no digit, in lower case, under four hashes, with a
+/// hyphen behind the word, in a comment, and in a fence as an example. A rule that counts the
+/// steps the scan reads takes each of those entries as
 /// naming every step, and one that looks for the literal `### Step` behind a marker passes the
 /// first. The controls hold a comment and a first-column fence with no such line and a heading
 /// that names a step behind other words: a rule that holds every comment, every fence or every
@@ -2514,6 +2515,8 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
         ("### **Step 2**: Act", 27, "'### **Step 2**: Act'"),
         ("### Step A: Act", 27, "'### Step A: Act'"),
         ("### step 2: Act", 27, "'### step 2: Act'"),
+        ("#### Step 2: Act", 27, "'#### Step 2: Act'"),
+        ("### Step-down of a host", 27, "'### Step-down of a host'"),
         ("<!--\n### Step 2: Act\n-->", 28, "'### Step 2: Act'"),
         ("```\n### Step 9: Example\n```", 28, "'### Step 9: Example'"),
     ];
