@@ -390,5 +390,53 @@ fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
         fs::read(directory.join("0001.disposition.json")).unwrap(),
         first_disposition
     );
+    let entries = || {
+        let mut entries: Vec<_> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (path.clone(), fs::read(path).unwrap())
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let dispose = |decision: &str, evidence: &str| {
+        let line = [
+            "--finding",
+            id,
+            "--disposition",
+            decision,
+            "--evidence",
+            evidence,
+        ];
+        let ended = run(&state, "dispose", &line);
+        (
+            ended.status.code(),
+            String::from_utf8(ended.stderr).unwrap(),
+        )
+    };
+    let before = entries();
+    assert_eq!(
+        dispose("resolved", "fixed in <commit>"),
+        (
+            Some(2),
+            "campaign dispose: --evidence holds the placeholder <commit>; a resolved disposition \
+             names the evidence itself\n"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        dispose("fixed", "evidence"),
+        (
+            Some(2),
+            "campaign dispose: unknown disposition fixed; a disposition is one of resolved, \
+             harness, release-blocker\n"
+                .to_owned()
+        )
+    );
+    assert_eq!(entries(), before);
+    assert_eq!(dispose("resolved", "the fix returns Vec<u8>").0, Some(0));
+    assert_eq!(entries().len(), before.len() + 1);
     fs::remove_dir_all(root).unwrap();
 }

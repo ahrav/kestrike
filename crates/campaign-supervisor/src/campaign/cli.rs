@@ -545,7 +545,17 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
                 .iter()
                 .copied()
                 .find(|decision| decision.name() == label)
-                .ok_or_else(|| Error::Rejected("unknown disposition".into()))?;
+                .ok_or_else(|| {
+                    let names: Vec<&str> = crate::record::Decision::ALL
+                        .iter()
+                        .rev()
+                        .map(|decision| decision.name())
+                        .collect();
+                    Error::Rejected(format!(
+                        "unknown disposition {label}; a disposition is one of {}",
+                        names.join(", ")
+                    ))
+                })?;
             return super::dispose(
                 &path,
                 text(args.string("--finding")?)?,
