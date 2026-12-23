@@ -6340,17 +6340,25 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
 #[test]
 fn a_close_no_reading_can_pass_ends_a_running_bootstrap_held_and_a_passable_close_stays_a_retry() {
     use super::super::readiness::State as Readiness;
+    use super::super::recovery::MetadataOutcome;
     use super::gate_fixture::{arena, attach_reserving, medium, own, pending_for, ticks};
     use crate::failover::evidence::Registrant;
+    #[derive(Debug, Clone, Copy)]
+    enum Then {
+        Held,
+        HeldAt(u64),
+        Resumes(u64),
+    }
     let arms = [
-        (u64::MAX, None),
-        (u64::MAX - 1, None),
-        (u64::MAX - 2, Some(u64::MAX - 1)),
-        (1_000, Some(1_200)),
+        (u64::MAX, Then::Held),
+        (u64::MAX - 1, Then::Held),
+        (u64::MAX - 2, Then::HeldAt(u64::MAX)),
+        (u64::MAX - 2, Then::Resumes(u64::MAX - 1)),
+        (1_000, Then::Resumes(1_200)),
     ];
-    for (close, above) in arms {
+    for (close, then) in arms {
         for after_crossing in [false, true] {
-            let arm = format!("close {close}, after the crossing {after_crossing}");
+            let arm = format!("close {close}, {then:?}, after the crossing {after_crossing}");
             let arena = arena();
             let storage = super::gate_fixture::storage();
             let (mut volume, control, registry) =
@@ -6378,50 +6386,182 @@ fn a_close_no_reading_can_pass_ends_a_running_bootstrap_held_and_a_passable_clos
                 time.set(reading);
                 ticks(&mut volume, &control, 16);
             }
+            let read = |volume: &Reserved<'_, '_>| {
+                (
+                    volume.authority_state(),
+                    volume.readiness(),
+                    volume.metadata.running(),
+                    volume.metadata_outcome(),
+                    medium(&control),
+                )
+            };
+            let bootstrapping = MetadataOutcome::Bootstrapping;
+            let held = (
+                State::Recovering,
+                Readiness::Withheld,
+                false,
+                bootstrapping,
+                0,
+            );
             let waits = (
-                volume.authority_state(),
+                State::Recovering,
+                Readiness::Loading,
+                true,
+                bootstrapping,
+                0,
+            );
+            match then {
+                Then::Held => {
+                    assert_eq!(
+                        read(&volume),
+                        held,
+                        "{arm}: no later reading opens a window, so the bootstrap ends held with no medium command"
+                    );
+                    time.set(u64::MAX);
+                    ticks(&mut volume, &control, 16);
+                    assert_eq!(
+                        read(&volume),
+                        held,
+                        "{arm}: the held bootstrap stays held at the last reading"
+                    );
+                }
+                Then::HeldAt(last) => {
+                    assert_eq!(
+                        read(&volume),
+                        waits,
+                        "{arm}: a close a later reading passes keeps the bootstrap waiting"
+                    );
+                    time.set(last);
+                    ticks(&mut volume, &control, 16);
+                    assert_eq!(
+                        read(&volume),
+                        held,
+                        "{arm}: the clock skipped the one reading that opens a window, so the bootstrap ends held \
+                         at the reading {last}"
+                    );
+                }
+                Then::Resumes(above) => {
+                    assert_eq!(
+                        read(&volume),
+                        waits,
+                        "{arm}: a close a later reading passes keeps the bootstrap waiting at a reading at or \
+                         below it"
+                    );
+                    time.set(above);
+                    ticks(&mut volume, &control, 16);
+                    assert!(
+                        volume.serving_window().0 == Some(above)
+                            && medium(&control) > 0
+                            && volume.readiness() != Readiness::Withheld,
+                        "{arm}: the Report submitted at {above}, above the close, opens the window and the \
+                         bootstrap goes on: window {:?}, readiness {:?}, {} medium commands",
+                        volume.serving_window(),
+                        volume.readiness(),
+                        medium(&control)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bootstrap_read_outstanding_at_a_close_no_reading_can_pass_is_applied_ahead_of_the_hold() {
+    use super::super::readiness::State as Readiness;
+    use super::gate_fixture::{arena, attach_reserving, medium, ticks};
+    let arena = arena();
+    let storage = super::gate_fixture::storage();
+    let authority = super::ServingAuthority::fixture();
+    let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+    let time = Rc::new(Cell::new(0));
+    volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    hold_the_bootstrap_read(&mut volume, &control);
+    let (stale, reports) = (volume.report.stale, registry.borrow().reports());
+    volume.authority_event(Event::Expire { now: u64::MAX });
+    time.set(volume.authority.bounds.report_period());
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..4 {
+        volume.poll_storage(0, &mut out);
+        out.clear();
+    }
+    assert_eq!(
+        registry.borrow().reports(),
+        reports + 1,
+        "premise: a due Report went out, so a turn took its metadata step with the read outstanding"
+    );
+    let outstanding = |volume: &Reserved<'_, '_>| {
+        (volume.metadata.commands.iter().flatten())
+            .filter(|command| command.outstanding())
+            .count()
+    };
+    assert_eq!(
+        (
+            volume.readiness(),
+            volume.metadata.running(),
+            outstanding(&volume),
+            medium(&control)
+        ),
+        (Readiness::Loading, true, 1, 1),
+        "the bootstrap keeps the read the device holds behind the close"
+    );
+    control.set_halted(false);
+    ticks(&mut volume, &control, 8);
+    assert_eq!(
+        (
+            volume.readiness(),
+            volume.metadata.running(),
+            outstanding(&volume),
+            volume.report.stale - stale,
+            medium(&control)
+        ),
+        (Readiness::Withheld, false, 0, 0, 1),
+        "the read's terminal applies to its command, and the bootstrap then ends held with no further medium \
+         command"
+    );
+}
+
+#[test]
+fn an_idle_unformatted_bootstrap_behind_a_close_no_reading_can_pass_is_stepped_and_ends_held() {
+    use super::super::readiness::State as Readiness;
+    use super::super::recovery::MetadataOutcome;
+    use super::gate_fixture::{arena, attach_reserving, medium, ticks};
+    for (close, held) in [(u64::MAX, true), (1_000, false)] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
+        assert_eq!(
+            (
+                volume.metadata_outcome(),
+                volume.readiness(),
+                volume.authority.report
+            ),
+            (MetadataOutcome::Unformatted, Readiness::Loading, None),
+            "close {close}: premise: an unformatted volume that waits for its format with no command \
+             outstanding"
+        );
+        let idle = (medium(&control), registry.borrow().reports());
+        volume.authority_event(Event::Expire { now: close });
+        ticks(&mut volume, &control, 4);
+        let readiness = if held {
+            Readiness::Withheld
+        } else {
+            Readiness::Loading
+        };
+        assert_eq!(
+            (
                 volume.readiness(),
                 volume.metadata.running(),
-                medium(&control),
-            );
-            let Some(above) = above else {
-                let held = (State::Recovering, Readiness::Withheld, false, 0);
-                assert_eq!(
-                    waits, held,
-                    "{arm}: no later reading opens a window, so the bootstrap ends held with no medium command"
-                );
-                time.set(u64::MAX);
-                ticks(&mut volume, &control, 16);
-                assert_eq!(
-                    (
-                        volume.authority_state(),
-                        volume.readiness(),
-                        volume.metadata.running(),
-                        medium(&control),
-                    ),
-                    held,
-                    "{arm}: the held bootstrap stays held at the last reading"
-                );
-                continue;
-            };
-            assert_eq!(
-                waits,
-                (State::Recovering, Readiness::Loading, true, 0),
-                "{arm}: a close a later reading passes keeps the bootstrap waiting at a reading at or below it"
-            );
-            time.set(above);
-            ticks(&mut volume, &control, 16);
-            assert!(
-                volume.serving_window().0 == Some(above)
-                    && medium(&control) > 0
-                    && volume.readiness() != Readiness::Withheld,
-                "{arm}: the Report submitted at {above}, above the close, opens the window and the bootstrap \
-                 goes on: window {:?}, readiness {:?}, {} medium commands",
-                volume.serving_window(),
-                volume.readiness(),
-                medium(&control)
-            );
-        }
+                volume.metadata_outcome(),
+                (medium(&control), registry.borrow().reports())
+            ),
+            (readiness, !held, MetadataOutcome::Unformatted, idle),
+            "close {close}: with no Report due and no command outstanding, the idle bootstrap ends held \
+             behind a close no reading can pass and waits behind one a reading can pass"
+        );
     }
 }
 

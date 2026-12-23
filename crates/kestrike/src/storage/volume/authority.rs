@@ -948,7 +948,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     ///
     /// # Errors
     ///
-    /// Clock unavailability, ordinal exhaustion, a reading below the last sample or a reading at or below the last clock-fault sample yields `Unsent::Deferred`. `Unsent::Refused` carries the `Refusal` that `submit_reservation` returned: the table's own or the driver's `Refusal::Device`.
+    /// `submit_report` returns `Unsent::Deferred` if the clock is unavailable, ordinals are exhausted, the reading falls below the last sample, or the reading is at or below the last clock-fault sample. In `PreBoundary`, `Recovering`, or `Serving`, it also defers when `Machine::can_renew(now)` returns `true` and the recorded close satisfies `close >= now` and `close - now < a.bounds.report_period()`. `Unsent::Refused` preserves the refusal from `submit_reservation`: the table's `Refusal` or the driver's `Refusal::Device`.
     pub(super) fn submit_report(&mut self) -> Result<CommandToken, Unsent> {
         let a = &mut self.authority;
         debug_assert!(a.report.is_none(), "one Report at a time");
@@ -957,12 +957,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             State::PreBoundary | State::Recovering | State::Serving => true,
             State::Withdrawn | State::Closed => false,
         };
-        let period = a.bounds.report_period();
-        let near = a
-            .machine
-            .expired_at()
-            .filter(|_| renews)
-            .is_some_and(|close| close.checked_sub(now).is_some_and(|ahead| ahead < period));
+        let near = renews
+            && a.machine.can_renew(now)
+            && (a.machine.expired_at())
+                .is_some_and(|close| close >= now && close - now < a.bounds.report_period());
         if near || a.faulted_at.is_some_and(|at| now <= at) {
             return Err(Unsent::Deferred);
         }

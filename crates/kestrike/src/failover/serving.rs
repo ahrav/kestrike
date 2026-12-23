@@ -461,8 +461,8 @@ impl Machine {
         self.expired_at
     }
 
-    pub(crate) fn can_renew(&self) -> bool {
-        self.expired_at.is_none_or(|closed| closed < u64::MAX - 1)
+    pub(crate) fn can_renew(&self, now: u64) -> bool {
+        now < u64::MAX && self.expired_at.is_none_or(|closed| closed < u64::MAX - 1)
     }
 
     /// The withdrawing cause, which a later retirement trigger replaces while [`Self::flip_open`] holds.
