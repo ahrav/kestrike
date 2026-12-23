@@ -14774,6 +14774,123 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
     assert_eq!(committed, 2, "the designation and the end's write-back");
 }
 
+#[test]
+fn a_bump_released_behind_a_mark_with_no_write_back_leaves_the_takeover_to_the_next_nomination() {
+    use crate::failover::records::{EventKind, Record};
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
+    use crate::failover::zone_loop::evidence::InstanceState;
+    use crate::failover::zone_loop::plan::Step;
+    const AT: usize = 3;
+    let config = Config::impaired_reread(1);
+    let (mut fleet, draws) = hosted_unstarted(&config);
+    let returns = Episode {
+        trigger: Trigger::When(hosts::booted),
+        scope: vec![3],
+        action: Action::Crash,
+        heal: Some(2),
+    };
+    let bump = Episode {
+        action: Action::RestartArm(Arm::Hold),
+        heal: None,
+        ..returns.clone()
+    };
+    let lost = Episode {
+        trigger: Trigger::When(|fleet| !fleet.store.0.borrow().parked().is_empty()),
+        heal: None,
+        ..returns.clone()
+    };
+    fleet.faults = Faults::new(vec![returns, bump, lost], fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(&config);
+    let mut seen = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        while fleet.store.0.borrow().parked().is_empty() {
+            fleet.episodes(live, slots)?;
+            match fleet.next_return()? {
+                Some(due) => fleet.restart_returned(live, slots, due)?,
+                None => fleet.turn(live),
+            }
+        }
+        fleet.episodes(live, slots)?;
+        let placed = fleet.cells[AT].placement;
+        let before = fleet.record_now(AT);
+        let parked = match fleet.store.0.borrow().parked().front() {
+            Some((Key::Shard(of), Write::Exact { value, .. })) if *of == placed.shard => {
+                ShardRecord::decode(value).expect("a shard record")
+            }
+            parked => panic!("the parked bump: {parked:?}"),
+        };
+        assert_eq!(parked.attempts, before.attempts + 1);
+        let instance = fleet.topology.members[3].instance;
+        fleet.list_instance(3, InstanceState::Terminated);
+        let zone = fleet.zone_of(AT);
+        for row in &mut fleet.double(zone).expect("the zone double").volumes {
+            row.attachments.retain(|id| id != instance.as_str());
+        }
+        let (store, effects) = (fleet.store.clone(), fleet.reconcilers[0].effects.clone());
+        let volume = Key::Volume(placed.volume);
+        let marks: Box<dyn FnOnce()> = Box::new({
+            let store = store.clone();
+            move || {
+                store.0.borrow_mut().delay_parked();
+                store.schedule(Arm::Reorder);
+            }
+        });
+        let ends: Box<dyn FnOnce()> = Box::new({
+            let effects = effects.clone();
+            move || {
+                store.schedule(Arm::Pass);
+                store.schedule(Arm::Timeout { commit: false });
+                effects.borrow_mut().before = Some((volume, marks));
+            }
+        });
+        effects.borrow_mut().before = Some((volume, ends));
+        let ended = fleet.run_hosts(live, slots);
+        let own = |step: &Step| match *step {
+            Step::End { shard, host }
+            | Step::Detach { shard, host }
+            | Step::ReleaseAttach { shard, host } => (shard, host) == (placed.shard, before.owner),
+            _ => false,
+        };
+        let steps = fleet.recon.outcomes.iter().filter(|row| own(&row.step));
+        let steps: Vec<(Step, StepVerdict)> = steps.map(|row| (row.step, row.verdict)).collect();
+        let held = fleet.volume_now(AT);
+        let marks = held.events.iter().filter(|event| {
+            (event.host, event.kind, event.instance) == (before.owner, EventKind::Detach, None)
+        });
+        seen = Some((before, steps, marks.count()));
+        ended
+    });
+    let report = ran.expect("a run inside the limits");
+    let (before, steps, marks) = seen.expect("the run's steps");
+    let (shard, host) = (before.shard, before.owner);
+    let unknown = StepVerdict::Wait(Reason::Unknown);
+    let release = Step::ReleaseAttach { shard, host };
+    assert_eq!(steps[0], (Step::End { shard, host }, unknown));
+    assert!(
+        steps[1..].iter().all(|(step, _)| *step == release),
+        "{steps:?}"
+    );
+    assert!(steps.contains(&(release, unknown)), "{steps:?}");
+    assert_eq!(marks, 1);
+    let (_, versions) = &report.evidence.histories[AT];
+    let mut tenures: Vec<(u64, u32)> = (versions.iter())
+        .map(|version| (version.owner.get(), version.attempts))
+        .filter(|&(_, attempts)| attempts >= before.attempts)
+        .collect();
+    tenures.dedup();
+    let next = |more: u32| before.attempts + more;
+    assert_eq!(tenures, [(H3, next(0)), (H3, next(1)), (H0, next(2))]);
+    let stale: Vec<(u64, u32)> = (report.hosts.stale_refusals.iter())
+        .map(|&(_, host, shard)| (host, shard))
+        .collect();
+    assert_eq!(stale, [(H0, shard.get())]);
+    assert_eq!(taken(&report), [(shard.get(), H0)]);
+    for (name, verdict) in report.verdicts.named() {
+        assert_eq!(*verdict, Verdict::Pass, "{name}: {}", report.summary());
+    }
+}
+
 /// An unnamed host's period that ends its process ends the wait the process published, so the agent's turn
 /// behind it takes no start. On the settle fleet host 3 published its wait as s0's standby and is then
 /// unenrolled from s0's volume record. Its first view period loses its enrollment write and ends `Stopped`:
