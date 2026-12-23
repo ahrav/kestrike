@@ -3921,12 +3921,29 @@ fn a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on() {
     case.wait_for("a stored record", |case| case.object(record).is_some());
     let output = stop(publisher);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let log = case.log();
+    let stored = log
+        .iter()
+        .position(|entry| entry["command"] == "aws" && entry["event"] == "stored")
+        .expect("a stored record");
+    let failed = log[..stored]
+        .iter()
+        .filter(|entry| {
+            entry["command"] == "aws"
+                && entry["event"] == "call"
+                && entry["op"] == "put-object"
+                && entry["key"] == record
+        })
+        .count()
+        - 1;
     let printed = stderr
-        .matches(&format!("sim-host publish: {record}: "))
+        .matches(&format!(
+            "sim-host publish: {record}: aws s3api put-object exited 255: "
+        ))
         .count();
-    assert!(
-        printed >= 3,
-        "each failed put is printed, the helper's and the outcome's: {stderr}"
+    assert_eq!(
+        printed, failed,
+        "each failed put is printed once, the helper's and the outcome's: {stderr}"
     );
 }
 
@@ -7728,13 +7745,34 @@ fn folded_report(case: &Case) -> Value {
     let flags = full["flags"].as_array_mut().expect("the report's flags");
     let raised = flags.len();
     flags.retain(|flag| flag["flag"] != "watch");
-    if flags.len() < raised {
+    let stale = flags.len() < raised;
+    let critical = [
+        "silent",
+        "unhealthy",
+        "alarm",
+        "no_pass",
+        "unreached",
+        "no_window",
+        "blocker",
+        "publisher",
+    ];
+    let kept = if flags.is_empty() {
+        0
+    } else if flags
+        .iter()
+        .any(|flag| critical.iter().any(|name| flag["flag"] == *name))
+    {
+        2
+    } else {
+        1
+    };
+    if stale {
         assert_eq!(
             (code, &full["exit"]),
             (Some(2), &json!(2)),
             "a stored report older than its bound raises the report's own critical flag"
         );
-        full["exit"] = latest(case)["document"]["exit"].clone();
+        full["exit"] = json!(kept);
     }
     full
 }
