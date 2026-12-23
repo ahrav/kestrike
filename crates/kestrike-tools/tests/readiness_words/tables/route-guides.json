@@ -1743,7 +1743,7 @@
   {"case": "the_committed_recovery_guide_routes_a_pass_abandoned_at_its_side_list_bound_to_the_capture_policy",
    "document": "crates/kestrike/src/host/duties_capture.rs",
    "region": [],
-   "in": ["Some(CaptureRefusal::SideList)", "policy.side_cap().entries < snapshot", "let snapshot = policy.n_max().min(policy.slot_bound());"]},
+   "in": ["return Some(Self::SideList);", "policy.side_cap().entries < snapshot", "let snapshot = policy.n_max().min(policy.slot_bound());"]},
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"cells": "load-refused-clock", "cell": 1}],
