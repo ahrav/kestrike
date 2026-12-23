@@ -2,9 +2,6 @@
 //! the bucket alone. The fold holds one root's objects at a time. From
 //! each root's suspect list it keeps at most [`ELEMENTS`] failure keys and
 //! [`ELEMENTS`] keyless lines, which share one copy of the root's counts.
-//! `sim-host watch` reads roots through [`list`] and [`read_root`] and
-//! folds them with the same [`Report`], so its document has this
-//! command's shape.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufWriter, Write as _};
@@ -123,7 +120,32 @@ struct Totals {
 #[serde(default)]
 struct Findings {
     findings: Lenient<Vec<Lenient<Row>>>,
-    release_blockers: Lenient<Vec<Lenient<String>>>,
+    release_blockers: Lenient<Blockers>,
+}
+
+/// The first [`ELEMENTS`] ids of a `release_blockers` array supply the
+/// payload of the `blocker` flag, and `more` holds whether the array
+/// listed further ids.
+struct Blockers {
+    ids: Vec<Lenient<String>>,
+    more: bool,
+}
+
+impl Shape for Blockers {
+    fn of_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Option<Self>, A::Error> {
+        let mut ids = Vec::new();
+        while ids.len() < ELEMENTS {
+            match seq.next_element()? {
+                Some(id) => ids.push(id),
+                None => return Ok(Some(Self { ids, more: false })),
+            }
+        }
+        let mut more = false;
+        while seq.next_element::<IgnoredAny>()?.is_some() {
+            more = true;
+        }
+        Ok(Some(Self { ids, more }))
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -1239,19 +1261,16 @@ fn confirmation(
 ) {
     let confirmed = match &envelope.confirmed {
         Lenient::Typed(count) => Some(*count),
-        Lenient::Other => {
+        Lenient::Null | Lenient::Other => {
             seen.flag(Flag::Missing, json!("confirmed"));
             None
         }
-        Lenient::Absent | Lenient::Null => None,
+        Lenient::Absent => None,
     };
-    let lines = list
-        .read()
-        .ok()
-        .map(|bytes| bytes.iter().filter(|byte| **byte == b'\n').count() as u64);
-    let unconfirmed = confirmed
-        .zip(lines)
-        .and_then(|(confirmed, lines)| lines.checked_sub(confirmed));
+    let unconfirmed = confirmed.and_then(|confirmed| {
+        let lines = list.read().ok()?.iter().filter(|byte| **byte == b'\n');
+        (lines.count() as u64).checked_sub(confirmed)
+    });
     entry.unconfirmed.add(unconfirmed);
     for (name, value) in [("confirmed", confirmed), ("unconfirmed", unconfirmed)] {
         seen.row
@@ -1261,14 +1280,14 @@ fn confirmation(
         Lenient::Typed(commit) if crate::build::is_commit(commit) => {
             entry.commits.insert(commit.clone());
         }
-        Lenient::Typed(_) | Lenient::Other => {
+        Lenient::Typed(_) | Lenient::Null | Lenient::Other => {
             seen.flag(
                 Flag::Missing,
                 json!({"field": "commit", "error": "is no commit id"}),
             );
             entry.commit_refused = true;
         }
-        Lenient::Absent | Lenient::Null => {}
+        Lenient::Absent => {}
     }
 }
 
@@ -1444,31 +1463,38 @@ fn suspects(
     }
 }
 
+fn blockers(seen: &mut Seen<'_>, listed: &Lenient<Blockers>) {
+    let name = OBJECTS[2];
+    let Some(Blockers { ids, more }) = listed.get() else {
+        let reason = "holds no array of release blockers";
+        return seen.flag(Flag::Missing, object(name, reason));
+    };
+    if ids.is_empty() {
+        return;
+    }
+    if ids.iter().any(|id| id.get().is_none()) {
+        seen.flag(
+            Flag::Missing,
+            object(name, "a release blocker without a text id"),
+        );
+    }
+    if *more {
+        let reason = format!("lists more than the {ELEMENTS} release blockers the flag names");
+        seen.flag(Flag::Missing, object(name, &reason));
+    }
+    let ids = ids
+        .iter()
+        .map(|id| id.get().map_or_else(unknown, |id| kept(id)));
+    seen.flag(Flag::Blocker, Value::Array(ids.collect()));
+}
+
 fn findings(seen: &mut Seen<'_>, entry: &mut Build, findings: &Object<Findings>) {
     let name = OBJECTS[2];
     let document = match findings.read() {
         Ok(document) => document,
         Err(reason) => return seen.flag(Flag::Missing, object(name, reason)),
     };
-    match document.release_blockers.get() {
-        None => {
-            let reason = format!("holds no array of at most {ELEMENTS} release blockers");
-            seen.flag(Flag::Missing, object(name, &reason));
-        }
-        Some(blockers) if blockers.is_empty() => {}
-        Some(blockers) => {
-            if blockers.iter().any(|id| id.get().is_none()) {
-                seen.flag(
-                    Flag::Missing,
-                    object(name, "a release blocker without a text id"),
-                );
-            }
-            let ids = blockers
-                .iter()
-                .map(|id| id.get().map_or_else(unknown, |id| kept(id)));
-            seen.flag(Flag::Blocker, Value::Array(ids.collect()));
-        }
-    }
+    blockers(seen, &document.release_blockers);
     let Some(rows) = document.findings.get() else {
         let reason = format!("holds no array of at most {ELEMENTS} findings");
         return seen.flag(Flag::Missing, object(name, &reason));
@@ -1571,10 +1597,10 @@ impl Build {
             if count.overflowed {
                 overflow(flags, json!(name));
             }
-            let printed = if name == "elapsed_s" {
-                count.print_with(|ms| Value::from(ms as f64 / 1000.0))
-            } else {
-                count.print()
+            let printed = match name {
+                "elapsed_s" => count.print_with(|ms| Value::from(ms as f64 / 1000.0)),
+                "unconfirmed" => count.whole().map_or_else(unknown, Value::from),
+                _ => count.print(),
             };
             out.insert(name.into(), printed);
         }

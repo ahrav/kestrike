@@ -119,6 +119,17 @@ fn written(member: &Lenient<u64>, observed: u64) -> Result<u64, &'static str> {
     }
 }
 
+const CYCLE_MAX: f64 = assignment::SECONDS_MAX as f64;
+
+fn record<T: Shape>(reading: &Reading) -> Object<T> {
+    match &reading.object {
+        Object::Read(bytes) if std::str::from_utf8(bytes).is_err() => {
+            Object::Unreadable("does not parse: it holds bytes that are no UTF-8".into())
+        }
+        object => parse(object),
+    }
+}
+
 pub(crate) fn publisher(reading: &Reading, now: u64) -> (Publisher, Raised) {
     let missing = |reason: &str| {
         let reason = kept_text(reason);
@@ -127,7 +138,7 @@ pub(crate) fn publisher(reading: &Reading, now: u64) -> (Publisher, Raised) {
             Raised::Missing(reason),
         )
     };
-    let record = match parse::<Stored>(&reading.object) {
+    let record = match record::<Stored>(reading) {
         Object::Read(record) => record,
         Object::Absent => return (Publisher::unread(None), Raised::Nothing),
         Object::Unreadable(reason) => return missing(&reason),
@@ -157,11 +168,7 @@ pub(crate) fn publisher(reading: &Reading, now: u64) -> (Publisher, Raised) {
         stale: stale.map_or_else(unknown, Value::from),
         written: written.into(),
     };
-    let failing = matches!(
-        outcome,
-        Outcome::Refused | Outcome::Skipped | Outcome::Failed
-    );
-    let raised = if failing || stale == Some(true) {
+    let raised = if outcome.failing() || stale == Some(true) {
         Raised::Flagged(json!({
             "head": row.head, "outcome": row.outcome, "reason": row.reason,
             "stale": row.stale, "written": row.written,
@@ -212,7 +219,7 @@ pub(crate) fn watch(reading: &Reading, now: u64) -> (Watch, Raised) {
         let reason = kept_text(reason);
         (Watch::unread(Some(reason.clone())), Raised::Missing(reason))
     };
-    let record = match parse::<Latest>(&reading.object) {
+    let record = match record::<Latest>(reading) {
         Object::Read(record) => record,
         Object::Absent => return (Watch::unread(None), Raised::Nothing),
         Object::Unreadable(reason) => return missing(&reason),
@@ -222,13 +229,15 @@ pub(crate) fn watch(reading: &Reading, now: u64) -> (Watch, Raised) {
         Err(reason) => return missing(reason),
     };
     let length = record.seconds.get().copied();
-    let Some(seconds) = length.filter(|seconds| seconds.is_finite() && *seconds >= 0.0) else {
+    let Some(seconds) = length.filter(|seconds| (0.0..=CYCLE_MAX).contains(seconds)) else {
         return missing("it holds no cycle length in seconds");
     };
     let interval = match &record.interval {
         Lenient::Typed(interval) => Some(*interval),
-        Lenient::Absent | Lenient::Null => None,
-        Lenient::Other => return missing("it holds no interval of whole seconds"),
+        Lenient::Absent => None,
+        Lenient::Null | Lenient::Other => {
+            return missing("it holds no interval of whole seconds");
+        }
     };
     let stale = interval
         .filter(|interval| (1..=assignment::SECONDS_MAX).contains(interval))

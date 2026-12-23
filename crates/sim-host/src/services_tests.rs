@@ -264,11 +264,8 @@ fn a_watchs_report_is_stale_past_two_intervals_and_its_cycles_length() {
 #[test]
 fn a_stored_report_without_a_usable_interval_reads_unknown_and_raises_nothing() {
     let earlier = report(None, 12.0, 0);
-    let mut null = report(None, 12.0, 0);
-    null["interval"] = Value::Null;
     for (stored, interval) in [
         (earlier, json!("unknown")),
-        (null, json!("unknown")),
         (report(Some(0), 12.0, 0), json!(0)),
         (
             report(Some(assignment::SECONDS_MAX + 1), 12.0, 0),
@@ -314,6 +311,10 @@ fn a_stored_report_the_report_cannot_judge_is_missing() {
             "it holds no interval of whole seconds",
         ),
         (
+            changed("interval", Value::Null),
+            "it holds no interval of whole seconds",
+        ),
+        (
             changed("written", Value::Null),
             "it holds no written second",
         ),
@@ -333,6 +334,14 @@ fn a_stored_report_the_report_cannot_judge_is_missing() {
             changed("seconds", Value::Null),
             "it holds no cycle length in seconds",
         ),
+        (
+            changed("seconds", json!(1e30)),
+            "it holds no cycle length in seconds",
+        ),
+        (
+            changed("seconds", json!(assignment::SECONDS_MAX + 1)),
+            "it holds no cycle length in seconds",
+        ),
     ] {
         let (row, raised) = watched(&stored);
         assert_eq!(raised, missing(reason), "{stored}");
@@ -349,6 +358,32 @@ fn a_stored_report_the_report_cannot_judge_is_missing() {
         missing("it holds no cycle length in seconds"),
         "a report without an interval still holds its cycle's length"
     );
+    let longest = changed("seconds", json!(assignment::SECONDS_MAX));
+    let mut old = longest.clone();
+    old["written"] = json!(0);
+    assert_eq!(
+        (watched(&longest).1, watched(&old).0["stale"].clone()),
+        (Raised::Nothing, json!(false)),
+        "the longest cycle length is judged, and its bound is past this age"
+    );
+    for (name, bytes) in [
+        (
+            "the watch's document",
+            &b"{\"document\": \"\xff\", \"interval\": 300, \"seconds\": 1, \"written\": 100000}"[..],
+        ),
+        (
+            "a member the reader skips",
+            b"{\"format\": 1, \"written\": 100000, \"interval\": 60, \"outcome\": \"published\", \"note\": \"\xff\"}",
+        ),
+    ] {
+        let reading = Reading {
+            object: Object::Read(bytes.to_vec()),
+            observed: NOW,
+        };
+        let reason = missing("does not parse: it holds bytes that are no UTF-8");
+        assert_eq!(watch(&reading, NOW).1, reason, "{name}");
+        assert_eq!(publisher(&reading, NOW).1, reason, "{name}");
+    }
     for bytes in [&b"[]"[..], b"{\"written\": 1, \"written\": 2}", b""] {
         let reading = Reading {
             object: Object::Read(bytes.to_vec()),

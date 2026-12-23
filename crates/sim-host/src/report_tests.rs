@@ -1328,7 +1328,6 @@ fn a_root_prints_its_confirmed_count_and_the_lines_it_has_not_confirmed() {
         (Some(json!(3)), json!(3), json!(0)),
         (Some(json!(4)), json!(4), json!("unknown")),
         (None, json!("unknown"), json!("unknown")),
-        (Some(Value::Null), json!("unknown"), json!("unknown")),
     ] {
         assert_eq!(
             read(confirmed.clone(), &lines(&a)),
@@ -1336,7 +1335,7 @@ fn a_root_prints_its_confirmed_count_and_the_lines_it_has_not_confirmed() {
             "confirmed {confirmed:?} beside three complete lines raises no flag"
         );
     }
-    for mistyped in [json!("2"), json!(-1), json!(1.5)] {
+    for mistyped in [json!("2"), json!(-1), json!(1.5), Value::Null] {
         let (code, shown, left, _, raised) = read(Some(mistyped.clone()), &lines(&a));
         assert_eq!(
             (code, shown, left, raised),
@@ -1388,8 +1387,8 @@ fn a_root_prints_its_confirmed_count_and_the_lines_it_has_not_confirmed() {
     let (code, report) = fold(&roots, None, NOW);
     assert_eq!(
         (code, &report["builds"][&one]["unconfirmed"]),
-        (0, &json!(1)),
-        "a root of the earlier envelope adds nothing and raises no flag"
+        (0, &json!("unknown")),
+        "a root of the earlier envelope raises no flag and leaves the build's sum unknown"
     );
 }
 
@@ -1429,7 +1428,7 @@ fn a_build_prints_the_one_commit_its_roots_name() {
         "a root of the earlier envelope names none"
     );
     assert_eq!(
-        read(None, Some(Value::Null)),
+        read(None, None),
         (0, json!("unknown"), json!([])),
         "no root names a commit, and none raises a flag"
     );
@@ -1448,6 +1447,7 @@ fn a_build_prints_the_one_commit_its_roots_name() {
         json!("c".repeat(39)),
         json!("main"),
         json!(7),
+        Value::Null,
     ] {
         assert_eq!(
             read(Some(json!(short)), Some(refused.clone())),
@@ -1644,12 +1644,11 @@ fn a_release_blocker_and_an_unresolved_row_flag_their_root() {
 fn a_listing_without_an_array_of_text_release_blockers_is_flagged_missing() {
     let one = build('1');
     let a = name('a', "a");
-    let reason = "holds no array of at most 65536 release blockers";
+    let reason = "holds no array of release blockers";
     for listing in [
         json!({"findings": []}),
         json!({"findings": [], "release_blockers": null}),
         json!({"findings": [], "release_blockers": {"f1": true}}),
-        json!({"findings": [], "release_blockers": vec!["f"; ELEMENTS + 1]}),
     ] {
         let root = root_with(status('a', "a", &one, 10, 9), "", listing);
         let (code, report) = fold([&root], None, NOW);
@@ -1677,6 +1676,39 @@ fn a_listing_without_an_array_of_text_release_blockers_is_flagged_missing() {
             {"root": a, "flag": "missing",
              "detail": object("findings.json", "a release blocker without a text id")},
         ])
+    );
+}
+
+#[test]
+fn a_listing_of_more_release_blockers_than_the_flag_names_still_blocks_its_root() {
+    let one = build('1');
+    let a = name('a', "a");
+    let fold_blockers = |count: usize| {
+        let listing = json!({"findings": [], "release_blockers": vec!["f"; count]});
+        let root = root_with(status('a', "a", &one, 10, 9), "", listing);
+        fold([&root], None, NOW)
+    };
+    let (code, report) = fold_blockers(ELEMENTS);
+    assert_eq!(code, 2);
+    assert_eq!(flags(&report), [on(&a, "blocker")]);
+    assert_eq!(
+        report["flags"][0]["detail"].as_array().map(Vec::len),
+        Some(ELEMENTS)
+    );
+    let (code, report) = fold_blockers(ELEMENTS + 1);
+    assert_eq!(code, 2, "a longer array blocks as a shorter one does");
+    assert_eq!(flags(&report), [on(&a, "blocker"), on(&a, "missing")]);
+    assert_eq!(
+        report["flags"][0]["detail"].as_array().map(Vec::len),
+        Some(ELEMENTS),
+        "the flag names the first ids"
+    );
+    assert_eq!(
+        report["flags"][1]["detail"],
+        object(
+            "findings.json",
+            "lists more than the 65536 release blockers the flag names"
+        )
     );
 }
 
