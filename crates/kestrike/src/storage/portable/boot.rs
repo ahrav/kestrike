@@ -108,7 +108,6 @@ pub(crate) struct BootStamp {
 pub(crate) struct MalformedStamp;
 
 impl BootStamp {
-    #[cfg(test)]
     pub(crate) fn of(witness: &BootWitness, since: u64) -> Self {
         Self {
             identity: witness.identity,
@@ -118,7 +117,6 @@ impl BootStamp {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn encode(&self) -> [u8; STAMP_LEN] {
         let mut bytes = [0; STAMP_LEN];
         bytes[..HOST_LEN].copy_from_slice(&self.identity.host);
@@ -126,6 +124,12 @@ impl BootStamp {
         let words = [self.marker, self.offset_high, self.since].map(u64::to_le_bytes);
         bytes[HOST_LEN + BOOT_LEN..].copy_from_slice(words.as_flattened());
         bytes
+    }
+
+    /// `stored` returns the encoded bytes only when [`decode`](Self::decode) recovers the same stamp for session `writer`; otherwise it returns `None`.
+    pub(crate) fn stored(&self, writer: u64) -> Option<[u8; STAMP_LEN]> {
+        let bytes = self.encode();
+        (Self::decode(&bytes, writer) == Ok(Some(*self))).then_some(bytes)
     }
 
     /// Decodes the stamp stored by session `writer`. All-zero bytes decode to `Ok(None)`.
@@ -190,6 +194,12 @@ pub(crate) struct Writers {
 }
 
 impl Writers {
+    pub(crate) fn of(checkpoint: u64, stamp: Option<BootStamp>) -> Self {
+        let mut writers = Self::default();
+        writers.note(checkpoint, stamp);
+        writers
+    }
+
     pub(crate) fn note(&mut self, session: u64, stamp: Option<BootStamp>) {
         let len = self.len;
         if let Some(row) = self.rows[..len].iter_mut().find(|row| row.0 == session) {
@@ -255,7 +265,6 @@ impl BootRule {
         rule
     }
 
-    #[cfg(test)]
     pub(crate) fn since(&self, own: u64) -> u64 {
         match self.len {
             0 => own,

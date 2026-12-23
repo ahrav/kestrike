@@ -17,6 +17,7 @@ use super::gate::GateError;
 use super::held::Held;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
+use super::portable::Carried;
 use super::recovery::delta::{Cause, Change, Frame, Identity};
 use super::recovery::suffix::SuffixRefusal;
 use super::recovery::{Attachment, Capture, CaptureEntry, CaptureError};
@@ -181,8 +182,9 @@ impl Pool {
         } = self.capture_identity(tables, id);
         (entry.key, entry.allocation) = (key, allocation);
         (entry.session, entry.version) = (session, version);
-        entry.deadline_ns = expiry.deadline_ns;
-        entry.lifetime_ms = expiry.lifetime_ms;
+        let live_s = self.records()[slot].expires_at_s();
+        (entry.deadline_ns, entry.lifetime_ms) =
+            Carried::stored((expiry.deadline_ns, expiry.lifetime_ms), live_s);
         entry.tail = tables.tails[slot];
         Ok(())
     }
@@ -602,6 +604,22 @@ impl<P: Platform> Storage<P> {
 
     pub(crate) fn attached_pair(&self) -> Option<(crate::net::ownership::Shard, u64)> {
         self.live_pool()?.journal_words().attachment()?.1
+    }
+
+    pub(crate) fn stamp_tenure(&self, stamp: super::portable::BootStamp) -> bool {
+        self.live_pool()
+            .is_some_and(|pool| pool.boot_stamp.set(stamp).is_ok())
+    }
+
+    pub(crate) fn boot_stamp(&self) -> Option<super::portable::BootStamp> {
+        self.live_pool()?.boot_stamp.get().copied()
+    }
+
+    pub(crate) fn stamp_suffix(&self, log: &mut super::recovery::suffix::SuffixLog) -> bool {
+        match (self.boot_stamp(), self.platform.now_ticks()) {
+            (Some(stamp), Some(now)) => log.stamp(now, &stamp),
+            _ => false,
+        }
     }
 
     #[cfg(test)]

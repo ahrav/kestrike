@@ -7372,6 +7372,87 @@ fn the_binder_s_and_the_attach_s_id_reads_share_one_bound_and_one_trim() {
     }
 }
 
+#[test]
+fn the_boot_identity_is_the_shown_instance_and_boot_and_none_where_either_is_unreadable_empty_or_malformed()
+ {
+    use crate::storage::portable::BootIdentity;
+    let fixture = Fixture::new(512);
+    let (instance, boot) = fixture.host.shown_instance_and_boot().unwrap();
+    let whole = BootIdentity::new(&instance, &boot);
+    assert!(whole.is_some(), "{instance} {boot}");
+    assert_eq!(fixture.host.boot_identity(), whole);
+    let tag = "sys/devices/virtual/dmi/id/board_asset_tag";
+    let id = "proc/sys/kernel/random/boot_id";
+    let upper = boot.to_uppercase();
+    let cases = [
+        (tag, "", "an empty instance"),
+        (tag, " \n", "an instance of white space"),
+        (tag, "i 0123", "an instance that holds a space"),
+        (tag, "i-\u{e9}", "an instance outside ASCII"),
+        (tag, &"i".repeat(33), "an instance of 33 bytes"),
+        (id, "", "an empty boot"),
+        (id, &boot[1..], "a boot of 35 characters"),
+        (id, &upper, "a boot in upper case"),
+        (id, "00000000-0000-0000-0000-000000000000", "a zero boot"),
+        (id, "not-a-boot-id", "a boot of another form"),
+    ];
+    for (file, text, case) in cases {
+        fixture.file(file, text);
+        assert_eq!(fixture.host.boot_identity(), None, "{case}");
+        fixture.file(file, if file == tag { &instance } else { &boot });
+        assert_eq!(fixture.host.boot_identity(), whole, "{case}: restored");
+    }
+    for file in [tag, id] {
+        let path = fixture.root.join(file);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(fixture.host.boot_identity(), None, "{file} absent");
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(fixture.host.boot_identity(), None, "{file} is a directory");
+        std::fs::remove_dir(&path).unwrap();
+        fixture.file(file, if file == tag { &instance } else { &boot });
+    }
+    assert_eq!(fixture.host.boot_identity(), whole);
+    fixture.mounts("sysfs /sys sysfs rw 0 0\ntmpfs /sys/devices/virtual/dmi tmpfs rw 0 0\n");
+    assert_eq!(
+        fixture.host.boot_identity(),
+        None,
+        "a mount over the instance's file"
+    );
+}
+
+#[test]
+fn the_bound_run_s_reader_gives_a_witness_where_the_host_shows_its_identity_and_none_where_it_does_not()
+ {
+    use crate::storage::{ClockScale, PhysicalClock, SegmentV2};
+    let fixture = Fixture::new(512);
+    let marker = fixture.root.join("vmclock0");
+    let mut device = [0; 24];
+    device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
+    device[16..].copy_from_slice(&7u64.to_le_bytes());
+    std::fs::write(&marker, device).unwrap();
+    let open = || {
+        let segment = fixture.root.join("shm0");
+        SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000).unwrap()
+    };
+    let host_time = crate::storage::in_host_time(Path::new("/proc"))
+        .expect("the process reads its own time namespace");
+    assert_eq!(open().boot_witness(), None, "a reader with no identity");
+    let mut reader = crate::soak::identified(open(), &fixture.host);
+    assert_eq!(reader.boot_witness().is_some(), host_time);
+    for (file, text) in [
+        ("sys/devices/virtual/dmi/id/board_asset_tag", ""),
+        ("proc/sys/kernel/random/boot_id", "unset"),
+    ] {
+        let kept = std::fs::read_to_string(fixture.root.join(file)).unwrap();
+        fixture.file(file, text);
+        let mut reader = crate::soak::identified(open(), &fixture.host);
+        assert_eq!(reader.boot_witness(), None, "{file} reads {text:?}");
+        fixture.file(file, &kept);
+    }
+    let mut reader = crate::soak::identified(open(), &fixture.host);
+    assert_eq!(reader.boot_witness().is_some(), host_time);
+}
+
 /// On a five-second timeout, the helper tries to unblock the reader before joining it and failing the test.
 fn within_five_seconds<T: Send + 'static>(
     fifo: &Path,

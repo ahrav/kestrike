@@ -67,6 +67,54 @@ fn a_stamp_decodes_to_what_was_encoded_and_zero_bytes_decode_to_no_stamp() {
 }
 
 #[test]
+fn a_stamp_encodes_to_its_72_literal_bytes_and_is_stored_only_for_a_session_that_decodes_it() {
+    let offset = (0x1112_1314_1516_1700, 0x1112_1314_1516_1718);
+    let stamp = BootStamp::of(&witness(HOST, BOOT, 0x0102_0304_0506_0708, offset), G + 2);
+    let literal: [u8; STAMP_LEN] = [
+        b'i', b'-', b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'a', b'b', b'c',
+        b'd', b'e', b'f', b'0', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0a, 0x1b, 0x2c, 0x3d,
+        0x4e, 0x5f, 0x4a, 0x6b, 0x8c, 0x7d, 0x9e, 0x0f, 0x1a, 0x2b, 0x3c, 0x4d, 0x08, 0x07, 0x06,
+        0x05, 0x04, 0x03, 0x02, 0x01, 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x02, 0, 0,
+        0, 0x03, 0, 0, 0,
+    ];
+    assert_eq!(STAMP_LEN, 72);
+    assert_eq!(stamp.encode(), literal);
+    assert_eq!(BootStamp::decode(&literal, G + 2), Ok(Some(stamp)));
+    for writer in [G + 2, G + 4, G + 0xFFFF_FFFE] {
+        assert_eq!(stamp.stored(writer), Some(literal), "writer {writer:#x}");
+    }
+    for writer in [G, (2 << 32) + 4, (4 << 32) + 4, 2] {
+        assert_eq!(stamp.stored(writer), None, "writer {writer:#x}");
+    }
+    for since in [G, G + 1, G + 3] {
+        let odd = BootStamp::of(&here(), since);
+        assert_eq!(odd.stored(G + 8), None, "since {since:#x}");
+    }
+}
+
+#[test]
+fn a_tenure_stamps_its_own_session_behind_a_rule_that_admits_none_and_the_floor_behind_one_that_admits()
+ {
+    let chain = writers(&[(G + 2, Some(stamp(G + 2))), (G + 4, Some(stamp(G + 2)))]);
+    let admits = BootRule::of(G + 6, Some(&here()), &chain);
+    assert_eq!(admits.since(G + 6), G + 2);
+    assert_eq!(BootRule::NONE.since(G + 6), G + 6);
+    let elsewhere = witness("i-0fedcba9876543210", BOOT, 7, (100, 200));
+    let other = BootRule::of(G + 6, Some(&elsewhere), &chain);
+    assert_eq!(other, BootRule::NONE);
+    assert_eq!(other.since(G + 6), G + 6);
+    let below = writers(&[
+        (G + 2, Some(stamp(G + 2))),
+        (G + 4, Some(stamp(G + 4))),
+        (G + 6, Some(stamp(G + 4))),
+    ]);
+    let restarted = BootRule::of(G + 8, Some(&here()), &below);
+    assert!(!restarted.covers(&below));
+    assert_eq!(restored(&restarted, &[G + 2, G + 4, G + 6]), [G + 4, G + 6]);
+    assert_eq!(restarted.since(G + 8), G + 4);
+}
+
+#[test]
 fn a_stamp_with_an_identity_or_a_since_outside_its_rules_is_refused() {
     let whole = stamp(G + 4).encode();
     let changed = |at: usize, byte: u8| {

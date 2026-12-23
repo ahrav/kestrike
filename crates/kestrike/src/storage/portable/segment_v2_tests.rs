@@ -176,9 +176,13 @@ const CONSTRUCTED: u64 = MONO - 11 * NANOS_PER_SECOND;
 
 /// A reader built over a segment the daemon wrote before construction, then advanced to `fields`, which the daemon wrote after.
 fn reader(fields: Fields) -> Reader<Fake> {
+    reader_of(fields, 3)
+}
+
+fn reader_of(fields: Fields, attempts: u32) -> Reader<Fake> {
     let mut host = Fake::holding(before_construction(fields));
     host.then([Some(image(fields))]);
-    Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader")
+    Reader::new(host, ClockScale::UtcSmeared, attempts, LIMIT).expect("a valid reader")
 }
 
 /// `fields` at generation 2, written one second before construction.
@@ -1550,9 +1554,31 @@ fn a_witness_is_withheld_without_a_marker_or_a_bounded_bracket() {
     assert_eq!(reader.witness(), None, "no marker device");
     reader.host_mut().marker = Some(MARKER);
     let host = reader.host_mut();
-    host.clock_queue(ClockId::Monotonic, &[MONO, MONO + LIMIT + 1]);
-    host.clock_queue(ClockId::Boottime, &[MONO + BOOT_OFFSET]);
-    assert_eq!(reader.witness(), None, "a bracket wider than its limit");
+    for _ in 0..3 {
+        host.clock_queue(ClockId::Monotonic, &[MONO, MONO + LIMIT + 1]);
+        host.clock_queue(ClockId::Boottime, &[MONO + BOOT_OFFSET]);
+    }
+    let reads = host.clock_reads;
+    assert_eq!(
+        reader.witness(),
+        None,
+        "a bracket wider than its limit at each attempt"
+    );
+    assert_eq!(
+        reader.host_mut().clock_reads,
+        reads + 9,
+        "three attempts of three samples"
+    );
+    let host = reader.host_mut();
+    for after in [MONO + LIMIT + 1, MONO + LIMIT + 1, MONO + LIMIT] {
+        host.clock_queue(ClockId::Monotonic, &[MONO, after]);
+        host.clock_queue(ClockId::Boottime, &[MONO + BOOT_OFFSET]);
+    }
+    assert_eq!(
+        reader.witness(),
+        BootWitness::new(identity(), MARKER, (BOOT_OFFSET - LIMIT, BOOT_OFFSET)),
+        "the last attempt's bracket is bounded"
+    );
     let host = reader.host_mut();
     host.clock_queue(ClockId::Monotonic, &[MONO, MONO]);
     host.clock_queue(ClockId::Boottime, &[MONO - 1]);
@@ -1567,7 +1593,7 @@ fn a_witness_is_withheld_without_a_marker_or_a_bounded_bracket() {
 
 #[test]
 fn a_witness_is_withheld_when_the_marker_changes_between_its_first_read_and_its_bracket() {
-    let mut reader = reader(SYNCED).identified(identity());
+    let mut reader = reader_of(SYNCED, 1).identified(identity());
     let exact = (BOOT_OFFSET, BOOT_OFFSET);
     let held = BootWitness::new(identity(), MARKER, exact);
     assert_eq!(reader.witness(), held, "a marker that stands");
@@ -1601,4 +1627,45 @@ fn a_witness_is_withheld_in_a_time_namespace_that_shifts_both_clocks_by_one_amou
     host.clock_queue(ClockId::Monotonic, &[MONO + SHIFT, MONO + SHIFT]);
     host.clock_queue(ClockId::Boottime, &[MONO + SHIFT + BOOT_OFFSET]);
     assert_eq!(reader.witness(), None, "another time namespace");
+}
+
+#[test]
+fn the_production_reader_gives_a_witness_in_the_initial_time_namespace_alone() {
+    use super::clock::PhysicalClock;
+    use super::segment_v2::SegmentV2;
+
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-witness", 0o700);
+    let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
+    let mut device = [0; MARKER_LEN];
+    device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
+    device[16..].copy_from_slice(&MARKER.to_le_bytes());
+    std::fs::write(&marker, device).unwrap();
+    let open = || SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000);
+    let mut plain = open().expect("a reader on an admitted target");
+    let mut reader = open().unwrap().identified(identity());
+    let host_time = super::super::os::in_host_time(std::path::Path::new("/proc"))
+        .expect("the process reads its own time namespace");
+    let witness = reader.boot_witness();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(plain.boot_witness(), None, "a reader with no identity");
+    assert_eq!(
+        witness.is_some(),
+        host_time,
+        "in the initial time namespace: {host_time}"
+    );
+    if let Some(witness) = witness {
+        let stamp = super::boot::BootStamp::of(&witness, (3 << 32) + 2).encode();
+        assert_eq!(stamp[..48], identity_bytes());
+        assert_eq!(stamp[48..56], MARKER.to_le_bytes());
+    }
+}
+
+fn identity_bytes() -> [u8; 48] {
+    let mut bytes = [0; 48];
+    bytes[..19].copy_from_slice(b"i-0123456789abcdef0");
+    bytes[32..].copy_from_slice(&[
+        0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f, 0x4a, 0x6b, 0x8c, 0x7d, 0x9e, 0x0f, 0x1a, 0x2b, 0x3c,
+        0x4d,
+    ]);
+    bytes
 }

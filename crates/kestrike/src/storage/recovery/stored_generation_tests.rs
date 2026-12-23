@@ -22,13 +22,16 @@
 use std::ops::RangeBounds;
 
 use super::capture::CaptureEntry;
-use super::checkpoint::{Checkpoint, Damage, UNIT_LEN, UnitDamage, encode};
+use super::checkpoint::{Checkpoint, Counted, Damage, UNIT_LEN, UnitDamage, encode_stamped};
 use super::checkpoint_tests::{Fed, canonical, loaded};
 use super::delta::{self, Assembler, Block, BlockHole, Cause, Identity, Record, identity_of};
 use super::delta_tests::{fed, packed_at};
 use super::{GuardedLoad, LSN_LIMIT};
 use crate::net::ownership::Shard;
+use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
+use crate::storage::portable::BootStamp;
+use crate::storage::portable::boot_tests::{BOOT, HOST, witness};
 use crate::storage::record::{Crc32c, HeaderMismatch, admits};
 
 /// Payload offset in a one-chunk 4096-byte unit: 108 fixed record header bytes, then a chunk table of two 4-byte
@@ -81,93 +84,179 @@ struct DeltaGeneration {
 
 /// Every stored delta generation, oldest first.
 fn delta_generations() -> Vec<DeltaGeneration> {
-    vec![DeltaGeneration {
-        bytes: include_bytes!("fixtures/delta-1.blocks"),
-        first: Block {
-            shard: Shard::new(11).unwrap(),
-            session: 0x0000_0006_0000_000C,
-            lsn: 0x0000_0000_F304_0531,
+    vec![
+        DeltaGeneration {
+            bytes: include_bytes!("fixtures/delta-1.blocks"),
+            first: Block {
+                shard: Shard::new(11).unwrap(),
+                session: 0x0000_0006_0000_000C,
+                lsn: 0x0000_0000_F304_0531,
+            },
+            records: vec![
+                (
+                    0x0A0B_0C0D_0E0F_1051,
+                    Record::Insert(CaptureEntry {
+                        key: *b"delta generation 1: INSERT short",
+                        allocation: 0x0000_0011_0000_0001,
+                        session: 0x0000_0006_0000_0006,
+                        version: 0x0102_0304_0506_0721,
+                        deadline_ns: 0x1122_3344_5566_7788,
+                        lifetime_ms: 0x0A0B_0C0D,
+                        tail: 0x0123,
+                        extents: vec![0x0000_03A0_0000_1234, 0x0000_0100_0000_1240],
+                    }),
+                ),
+                (
+                    0x0A0B_0C0D_0E0F_1052,
+                    Record::Remove {
+                        identity: Identity {
+                            key: *b"delta generation 1: REMOVE inval",
+                            allocation: 0x0000_0012_0000_0002,
+                            session: 0x0000_0006_0000_0004,
+                            version: 0x0102_0304_0506_0722,
+                        },
+                        cause: Cause::Invalidate,
+                    },
+                ),
+                (
+                    0x0A0B_0C0D_0E0F_1053,
+                    Record::Remove {
+                        identity: Identity {
+                            key: *b"delta generation 1: REMOVE expir",
+                            allocation: 0x0000_0013_0000_0003,
+                            session: 0x0000_0006_0000_0002,
+                            version: 0x0102_0304_0506_0723,
+                        },
+                        cause: Cause::Expire,
+                    },
+                ),
+                (
+                    0x0A0B_0C0D_0E0F_1054,
+                    Record::Replace {
+                        old: Identity {
+                            key: *b"delta generation 1: REPLACE old.",
+                            allocation: 0x0000_0014_0000_0004,
+                            session: 0x0000_0005_0000_0002,
+                            version: 0x0102_0304_0506_0724,
+                        },
+                        cause: Cause::Evict,
+                        new: CaptureEntry {
+                            key: *b"delta generation 1: REPLACE new.",
+                            allocation: 0x0000_0015_0000_0005,
+                            session: 0x0000_0006_0000_0008,
+                            version: 0x0102_0304_0506_0725,
+                            deadline_ns: 0x2233_4455_6677_8899,
+                            lifetime_ms: 0x1B1C_1D1E,
+                            tail: 0x0456,
+                            extents: vec![
+                                0x0000_0100_0000_2000,
+                                0x0000_0200_0000_2010,
+                                0x0000_0300_0000_2020,
+                            ],
+                        },
+                    },
+                ),
+                (
+                    0x0A0B_0C0D_0E0F_1055,
+                    Record::Insert(CaptureEntry {
+                        key: *b"delta generation 1: INSERT wide.",
+                        allocation: 0x0000_0016_0000_0006,
+                        session: 0x0000_0006_0000_000A,
+                        version: 0x0102_0304_0506_0726,
+                        deadline_ns: 0x3344_5566_7788_99AA,
+                        lifetime_ms: 0x2B2C_2D2E,
+                        tail: 0x0789,
+                        extents: (0..600).map(|at| 0x0000_0100_0000_4000 + at).collect(),
+                    }),
+                ),
+            ],
+            extent: (0x0000_03A0_0000_1234, (0x1234, 3)),
         },
-        records: vec![
-            (
-                0x0A0B_0C0D_0E0F_1051,
-                Record::Insert(CaptureEntry {
-                    key: *b"delta generation 1: INSERT short",
-                    allocation: 0x0000_0011_0000_0001,
-                    session: 0x0000_0006_0000_0006,
-                    version: 0x0102_0304_0506_0721,
-                    deadline_ns: 0x1122_3344_5566_7788,
-                    lifetime_ms: 0x0A0B_0C0D,
-                    tail: 0x0123,
-                    extents: vec![0x0000_03A0_0000_1234, 0x0000_0100_0000_1240],
-                }),
-            ),
-            (
-                0x0A0B_0C0D_0E0F_1052,
-                Record::Remove {
-                    identity: Identity {
-                        key: *b"delta generation 1: REMOVE inval",
-                        allocation: 0x0000_0012_0000_0002,
-                        session: 0x0000_0006_0000_0004,
-                        version: 0x0102_0304_0506_0722,
+        DeltaGeneration {
+            bytes: include_bytes!("fixtures/delta-2.blocks"),
+            first: Block {
+                shard: Shard::new(11).unwrap(),
+                session: 0x0000_0006_0000_000C,
+                lsn: 0x0000_0000_F304_0541,
+            },
+            records: vec![
+                (
+                    0x0A0B_0C0D_0E0F_2061,
+                    Record::Stamp(generation_stamp(0x0000_0006_0000_0002).encode()),
+                ),
+                (
+                    0x0A0B_0C0D_0E0F_2062,
+                    Record::Insert(CaptureEntry {
+                        key: *b"delta generation 2: INSERT live.",
+                        allocation: 0x0000_0031_0000_0001,
+                        session: 0x0000_0006_0000_000C,
+                        version: 0x0102_0304_0506_0741,
+                        deadline_ns: 0,
+                        lifetime_ms: 0x6A6B_6C6D,
+                        tail: 0x0123,
+                        extents: vec![0x0000_03A0_0000_1234, 0x0000_0100_0000_1240],
+                    }),
+                ),
+                (
+                    0x0A0B_0C0D_0E0F_2063,
+                    Record::Remove {
+                        identity: Identity {
+                            key: *b"delta generation 2: REMOVE inval",
+                            allocation: 0x0000_0032_0000_0002,
+                            session: 0x0000_0006_0000_0004,
+                            version: 0x0102_0304_0506_0742,
+                        },
+                        cause: Cause::Invalidate,
                     },
-                    cause: Cause::Invalidate,
-                },
-            ),
-            (
-                0x0A0B_0C0D_0E0F_1053,
-                Record::Remove {
-                    identity: Identity {
-                        key: *b"delta generation 1: REMOVE expir",
-                        allocation: 0x0000_0013_0000_0003,
-                        session: 0x0000_0006_0000_0002,
-                        version: 0x0102_0304_0506_0723,
+                ),
+                (
+                    0x0A0B_0C0D_0E0F_2064,
+                    Record::Replace {
+                        old: Identity {
+                            key: *b"delta generation 2: REPLACE old.",
+                            allocation: 0x0000_0034_0000_0004,
+                            session: 0x0000_0005_0000_0002,
+                            version: 0x0102_0304_0506_0744,
+                        },
+                        cause: Cause::Evict,
+                        new: CaptureEntry {
+                            key: *b"delta generation 2: REPLACE live",
+                            allocation: 0x0000_0035_0000_0005,
+                            session: 0x0000_0006_0000_000C,
+                            version: 0x0102_0304_0506_0745,
+                            deadline_ns: 0,
+                            lifetime_ms: 0x7A7B_7C7D,
+                            tail: 0x0456,
+                            extents: vec![
+                                0x0000_0100_0000_2000,
+                                0x0000_0200_0000_2010,
+                                0x0000_0300_0000_2020,
+                            ],
+                        },
                     },
-                    cause: Cause::Expire,
-                },
-            ),
-            (
-                0x0A0B_0C0D_0E0F_1054,
-                Record::Replace {
-                    old: Identity {
-                        key: *b"delta generation 1: REPLACE old.",
-                        allocation: 0x0000_0014_0000_0004,
-                        session: 0x0000_0005_0000_0002,
-                        version: 0x0102_0304_0506_0724,
-                    },
-                    cause: Cause::Evict,
-                    new: CaptureEntry {
-                        key: *b"delta generation 1: REPLACE new.",
-                        allocation: 0x0000_0015_0000_0005,
-                        session: 0x0000_0006_0000_0008,
-                        version: 0x0102_0304_0506_0725,
-                        deadline_ns: 0x2233_4455_6677_8899,
-                        lifetime_ms: 0x1B1C_1D1E,
-                        tail: 0x0456,
-                        extents: vec![
-                            0x0000_0100_0000_2000,
-                            0x0000_0200_0000_2010,
-                            0x0000_0300_0000_2020,
-                        ],
-                    },
-                },
-            ),
-            (
-                0x0A0B_0C0D_0E0F_1055,
-                Record::Insert(CaptureEntry {
-                    key: *b"delta generation 1: INSERT wide.",
-                    allocation: 0x0000_0016_0000_0006,
-                    session: 0x0000_0006_0000_000A,
-                    version: 0x0102_0304_0506_0726,
-                    deadline_ns: 0x3344_5566_7788_99AA,
-                    lifetime_ms: 0x2B2C_2D2E,
-                    tail: 0x0789,
-                    extents: (0..600).map(|at| 0x0000_0100_0000_4000 + at).collect(),
-                }),
-            ),
-        ],
-        extent: (0x0000_03A0_0000_1234, (0x1234, 3)),
-    }]
+                ),
+                (
+                    0x0A0B_0C0D_0E0F_2065,
+                    Record::Insert(CaptureEntry {
+                        key: *b"delta generation 2: INSERT wide.",
+                        allocation: 0x0000_0036_0000_0006,
+                        session: 0x0000_0006_0000_000A,
+                        version: 0x0102_0304_0506_0746,
+                        deadline_ns: 0x3344_5566_7788_99AA,
+                        lifetime_ms: 0x2B2C_2D2E,
+                        tail: 0x0789,
+                        extents: (0..600).map(|at| 0x0000_0100_0000_4000 + at).collect(),
+                    }),
+                ),
+            ],
+            extent: (0x0000_03A0_0000_1234, (0x1234, 3)),
+        },
+    ]
+}
+
+fn generation_stamp(since: u64) -> BootStamp {
+    let offset = (0x1112_1314_1516_1700, 0x1112_1314_1516_1718);
+    BootStamp::of(&witness(HOST, BOOT, 0x0102_0304_0506_0708, offset), since)
 }
 
 /// What a delta file decodes to: its records with their sequences; the version in each unit's header when every unit
@@ -402,55 +491,164 @@ fn the_first_delta_generation_holds_its_fields_at_the_documented_offsets() {
     assert_eq!(second[22..26], [1, 0, 2, 0], "part 1 of 2");
 }
 
+#[test]
+fn the_second_generations_hold_their_stamp_and_live_seconds_at_the_documented_offsets() {
+    let stamp: [u8; 72] = [
+        b'i', b'-', b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'a', b'b', b'c',
+        b'd', b'e', b'f', b'0', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0a, 0x1b, 0x2c, 0x3d,
+        0x4e, 0x5f, 0x4a, 0x6b, 0x8c, 0x7d, 0x9e, 0x0f, 0x1a, 0x2b, 0x3c, 0x4d, 0x08, 0x07, 0x06,
+        0x05, 0x04, 0x03, 0x02, 0x01, 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x02, 0, 0,
+        0, 0, 0, 0, 0,
+    ];
+    let since = |session: u32| {
+        let mut bytes = stamp;
+        bytes[68..72].copy_from_slice(&session.to_le_bytes());
+        bytes
+    };
+    let slot = include_bytes!("fixtures/checkpoint-2.slot");
+    assert_eq!(slot.len(), 3 * 4096);
+    let first = &slot[PAYLOAD_AT..4096];
+    assert_eq!(first[..8], 48u64.to_le_bytes(), "rows");
+    assert_eq!(first[8..16], 3u64.to_le_bytes(), "entries");
+    assert_eq!(first[16..20], 3u32.to_le_bytes(), "units");
+    assert_eq!(first[20..24], 2u32.to_le_bytes(), "form 2");
+    assert_eq!(first[24..96], since(3), "the stamp of session 3, epoch 2");
+    assert!(first[96..].iter().all(|&byte| byte == 0));
+    let second = &slot[4096 + PAYLOAD_AT..2 * 4096];
+    assert_eq!(second[..8], [41, 0, 0, 0, 2, 0, 0, 0], "41 rows of form 2");
+    assert_eq!(second[8 + 72..8 + 80], [45, 0, 0, 0, 0, 0, 0, 0]);
+    let third = &slot[2 * 4096 + PAYLOAD_AT..];
+    assert_eq!(third[..8], [7, 0, 0, 0, 2, 0, 0, 0], "7 rows of form 2");
+    let live = &third[8 + 4 * 96..8 + 5 * 96];
+    assert_eq!(live[..32], *b"checkpoint generation 2: live...");
+    assert_eq!(live[56..68], [0; 12], "the absent pair");
+    assert_eq!(live[72..76], [1, 0, 0, 0], "one extent, then zeros");
+    assert_eq!(
+        live[76..80],
+        0x6B6C_6D6Eu32.to_le_bytes(),
+        "the live second"
+    );
+    let blocks = include_bytes!("fixtures/delta-2.blocks");
+    assert_eq!(blocks.len(), 2 * 4096);
+    let payload = &blocks[PAYLOAD_AT..4096];
+    assert_eq!(payload[10], 6, "STAMP kind");
+    assert_eq!(payload[12..14], 72u16.to_le_bytes(), "the stamp's length");
+    assert_eq!(payload[22..26], [0, 0, 1, 0], "part 0 of 1");
+    assert_eq!(payload[26..98], since(6), "the stamp of session 6, epoch 2");
+    assert_eq!(payload[98], 4, "dated INSERT kind");
+    assert_eq!(payload[100..102], (76u16 + 16).to_le_bytes(), "two extents");
+    let insert = &payload[114..114 + 92];
+    assert_eq!(insert[..32], *b"delta generation 2: INSERT live.");
+    assert_eq!(insert[56..68], [0; 12], "the absent pair");
+    assert_eq!(insert[70..72], [2, 0], "the extent count");
+    assert_eq!(
+        insert[72..76],
+        0x6A6B_6C6Du32.to_le_bytes(),
+        "the live second"
+    );
+    assert_eq!(insert[76..84], 0x0000_03A0_0000_1234u64.to_le_bytes());
+    let replace = 114 + 92 + 16 + 57;
+    assert_eq!(payload[replace], 5, "dated REPLACE kind");
+    let new = &payload[replace + 16 + 57..];
+    assert_eq!(new[..32], *b"delta generation 2: REPLACE live");
+    assert_eq!(new[72..76], 0x7A7B_7C7Du32.to_le_bytes(), "the live second");
+}
+
 /// One stored checkpoint generation: the slot file, its entries, and one extent word of those entries with the
 /// start and length it encodes.
 struct CheckpointGeneration {
     bytes: &'static [u8],
     entries: Vec<CaptureEntry>,
     extent: (u64, (u64, u32)),
+    stamp: Option<BootStamp>,
 }
 
 /// Every stored checkpoint generation, oldest first. Each is a slot of capture 5 of shard 7 by session `3·2^32 + 4`,
 /// the checkpoint and reader session that `Fed` decodes with.
 fn checkpoint_generations() -> Vec<CheckpointGeneration> {
+    let long = long_extents();
+    vec![
+        CheckpointGeneration {
+            bytes: include_bytes!("fixtures/checkpoint-1.slot"),
+            entries: vec![
+                CaptureEntry {
+                    key: *b"checkpoint generation 1: long...",
+                    allocation: 0x0000_0021_0000_0007,
+                    session: 0x0000_0003_0000_0002,
+                    version: 0x0203_0405_0607_0831,
+                    deadline_ns: 0x4455_6677_8899_AABB,
+                    lifetime_ms: 0x3B3C_3D3E,
+                    tail: 0x0234,
+                    extents: long,
+                },
+                CaptureEntry {
+                    key: *b"checkpoint generation 1: one....",
+                    allocation: 0x0000_0022_0000_0008,
+                    session: 0x0000_0003_0000_0004,
+                    version: 0x0203_0405_0607_0832,
+                    deadline_ns: 0x5566_7788_99AA_BBCC,
+                    lifetime_ms: 0x4B4C_4D4E,
+                    tail: 0x0345,
+                    extents: vec![0x0000_0400_0000_0600],
+                },
+                CaptureEntry {
+                    key: *b"checkpoint generation 1: two....",
+                    allocation: 0x0000_0023_0000_0009,
+                    session: 0x0000_0003_0000_0002,
+                    version: 0x0203_0405_0607_0833,
+                    deadline_ns: 0x6677_8899_AABB_CCDD,
+                    lifetime_ms: 0x5B5C_5D5E,
+                    tail: 0x0456,
+                    extents: vec![0x0000_0100_0000_0700, 0x0000_0200_0000_0710],
+                },
+            ],
+            extent: (0x0000_0260_0000_0400, (0x400, 2)),
+            stamp: None,
+        },
+        CheckpointGeneration {
+            bytes: include_bytes!("fixtures/checkpoint-2.slot"),
+            entries: vec![
+                CaptureEntry {
+                    key: *b"checkpoint generation 2: long...",
+                    allocation: 0x0000_0021_0000_0007,
+                    session: 0x0000_0003_0000_0002,
+                    version: 0x0203_0405_0607_0841,
+                    deadline_ns: 0x4455_6677_8899_AABB,
+                    lifetime_ms: 0x3B3C_3D3E,
+                    tail: 0x0234,
+                    extents: long_extents(),
+                },
+                CaptureEntry {
+                    key: *b"checkpoint generation 2: live...",
+                    allocation: 0x0000_0022_0000_0008,
+                    session: 0x0000_0003_0000_0004,
+                    version: 0x0203_0405_0607_0842,
+                    deadline_ns: 0,
+                    lifetime_ms: 0x6B6C_6D6E,
+                    tail: 0x0345,
+                    extents: vec![0x0000_0400_0000_0600],
+                },
+                CaptureEntry {
+                    key: *b"checkpoint generation 2: two....",
+                    allocation: 0x0000_0023_0000_0009,
+                    session: 0x0000_0003_0000_0002,
+                    version: 0x0203_0405_0607_0843,
+                    deadline_ns: 0x6677_8899_AABB_CCDD,
+                    lifetime_ms: 0x5B5C_5D5E,
+                    tail: 0x0456,
+                    extents: vec![0x0000_0100_0000_0700, 0x0000_0200_0000_0710],
+                },
+            ],
+            extent: (0x0000_0260_0000_0400, (0x400, 2)),
+            stamp: Some(generation_stamp(0x0000_0003_0000_0002)),
+        },
+    ]
+}
+
+fn long_extents() -> Vec<u64> {
     let mut long = vec![0x0000_0260_0000_0400];
     long.extend((1..45).map(|at| 0x0000_0100_0000_0500 + at));
-    vec![CheckpointGeneration {
-        bytes: include_bytes!("fixtures/checkpoint-1.slot"),
-        entries: vec![
-            CaptureEntry {
-                key: *b"checkpoint generation 1: long...",
-                allocation: 0x0000_0021_0000_0007,
-                session: 0x0000_0003_0000_0002,
-                version: 0x0203_0405_0607_0831,
-                deadline_ns: 0x4455_6677_8899_AABB,
-                lifetime_ms: 0x3B3C_3D3E,
-                tail: 0x0234,
-                extents: long,
-            },
-            CaptureEntry {
-                key: *b"checkpoint generation 1: one....",
-                allocation: 0x0000_0022_0000_0008,
-                session: 0x0000_0003_0000_0004,
-                version: 0x0203_0405_0607_0832,
-                deadline_ns: 0x5566_7788_99AA_BBCC,
-                lifetime_ms: 0x4B4C_4D4E,
-                tail: 0x0345,
-                extents: vec![0x0000_0400_0000_0600],
-            },
-            CaptureEntry {
-                key: *b"checkpoint generation 1: two....",
-                allocation: 0x0000_0023_0000_0009,
-                session: 0x0000_0003_0000_0002,
-                version: 0x0203_0405_0607_0833,
-                deadline_ns: 0x6677_8899_AABB_CCDD,
-                lifetime_ms: 0x5B5C_5D5E,
-                tail: 0x0456,
-                extents: vec![0x0000_0100_0000_0700, 0x0000_0200_0000_0710],
-            },
-        ],
-        extent: (0x0000_0260_0000_0400, (0x400, 2)),
-    }]
+    long
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -621,7 +819,10 @@ fn the_encoder_reproduces_the_newest_checkpoint_generation() {
         session: 0x0000_0003_0000_0004,
         capture: 5,
     };
-    let units = encode(Crc32c::detect(), checkpoint, &newest.entries, 3).unwrap();
+    let seal = (Crc32c::detect(), BlockWrite::Atomic);
+    let members = (&newest.entries[..], Counted::of(&newest.entries));
+    let named = (checkpoint, newest.stamp.as_ref());
+    let units = encode_stamped(seal, named, members, 3, &mut Vec::new()).unwrap();
     assert_eq!(
         units
             .iter()

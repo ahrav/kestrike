@@ -9,9 +9,8 @@
 //!   another session or another shard fails before its payload is read.
 //! - Unit 0 carries the row, entry and unit counts and its form. Each later unit carries its form and up to
 //!   [`UNIT_ENTRIES`] rows of [`ROW_LEN`] bytes under form 0, or up to the capacity its mask gives under the compact
-//!   form 1, one row per extent of an entry, entries in capture order and extents in sequence order. The encode
-//!   writes form 0. When an entry needs more rows than remain in the slot, the encode skips that entry and continues
-//!   with the next.
+//!   form 1, one row per extent of an entry, entries in capture order and extents in sequence order. When an entry
+//!   needs more rows than remain in the slot, the encoder skips that entry and continues with the next.
 //! - A slot's entries are returned only after every unit the checkpoint names arrived or failed, the rows of the
 //!   decoded units regrouped into whole entries, and the load guard, checked by destination jobs that each own one
 //!   shard of the keys, slots and payload units, judged those entries. A unit that fails its identity or crc check,
@@ -92,6 +91,8 @@ const ROWS: usize = UNIT_ENTRIES as usize;
 
 /// The per-unit row count sits at the payload's start, and rows follow it.
 const ROWS_AT: usize = 8;
+
+const STAMP_AT: usize = 24;
 
 const _: () = assert!(ROWS_AT + ROWS * ROW_LEN <= UNIT_LEN - UNIT_OVERHEAD);
 
@@ -233,7 +234,7 @@ impl Counts {
     }
 }
 
-pub(crate) const WRITTEN_FORM: u32 = Form::Rows as u32;
+pub(crate) const WRITTEN_FORM: u32 = Form::Dated as u32;
 
 pub(crate) const LEAST_READ_FORM: u32 = Form::Rows as u32;
 
@@ -412,6 +413,8 @@ impl Counted {
 /// extent and a zero word.
 const FIELDS: usize = 9;
 
+const LIFETIME: u64 = u32::MAX as u64;
+
 /// One member as the encode reads it: its rows' leading words and its extent words.
 #[derive(Clone, Copy)]
 pub(crate) struct Member<'a> {
@@ -421,7 +424,6 @@ pub(crate) struct Member<'a> {
 
 /// The leading words of `entry`'s rows.
 fn fields(entry: &CaptureEntry) -> [u64; FIELDS] {
-    let pair = Carried::of((entry.deadline_ns, entry.lifetime_ms)).pair();
     let key = |at: usize| {
         let mut word = [0; 8];
         word.copy_from_slice(&entry.key[8 * at..8 * at + 8]);
@@ -435,8 +437,8 @@ fn fields(entry: &CaptureEntry) -> [u64; FIELDS] {
         entry.allocation,
         entry.session,
         entry.version,
-        pair.deadline_ns,
-        u64::from(pair.lifetime_ms) | (u64::from(entry.tail) << 32),
+        entry.deadline_ns,
+        u64::from(entry.lifetime_ms) | (u64::from(entry.tail) << 32),
     ]
 }
 
@@ -664,8 +666,18 @@ pub type Units = Vec<Box<[u8; UNIT_LEN]>>;
 /// Every byte of a returned unit is written by this call, whatever a kept buffer held: the header by its seal, the
 /// counts and rows by the fill, and every other payload byte as zero directly before the seal.
 pub(crate) fn encode_counted<M: Members + ?Sized>(
-    (crc, write): (Crc32c, BlockWrite),
+    seal: (Crc32c, BlockWrite),
     checkpoint: Checkpoint,
+    members: (&M, Counted),
+    slot_units: u32,
+    kept: &mut Units,
+) -> Result<Units, EncodeRefusal> {
+    encode_stamped(seal, (checkpoint, None), members, slot_units, kept)
+}
+
+pub(crate) fn encode_stamped<M: Members + ?Sized>(
+    (crc, write): (Crc32c, BlockWrite),
+    (checkpoint, stamp): (Checkpoint, Option<&BootStamp>),
     (members, counted): (&M, Counted),
     slot_units: u32,
     kept: &mut Units,
@@ -726,6 +738,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
                 next_unit(&mut out, &mut used)?;
                 let unit = &mut out[used - 1];
                 unit[start + 4..start + ROWS_AT].fill(0);
+                unit[start + 4] = Form::Dated as u8;
                 filled = 0;
             }
             let unit = &mut out[used - 1];
@@ -749,7 +762,11 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     first[start..start + 8].copy_from_slice(&rows.to_le_bytes());
     first[start + 8..start + 16].copy_from_slice(&entries.to_le_bytes());
     first[start + 16..start + 20].copy_from_slice(&count.to_le_bytes());
-    seal(0, &mut out[0], 20);
+    first[start + 20..start + STAMP_AT].copy_from_slice(&(Form::Dated as u32).to_le_bytes());
+    let stamp = stamp.and_then(|stamp| stamp.stored(checkpoint.session));
+    first[start + STAMP_AT..start + STAMP_AT + STAMP_LEN]
+        .copy_from_slice(&stamp.unwrap_or([0; STAMP_LEN]));
+    seal(0, &mut out[0], STAMP_AT + STAMP_LEN);
     let last = out.len() - 1;
     if last > 0 {
         seal(last, &mut out[last], rows_end(filled));
@@ -798,12 +815,16 @@ fn zeros<T: Clone + Default>(len: usize) -> Option<Vec<T>> {
 
 /// Writes the row of extent `extent`, the `index`th of `member`, whose extent count a row's 16 bits hold.
 fn put_row(row: &mut [u8], member: &Member<'_>, index: u16, extent: u64) {
-    let [f0, f1, f2, f3, f4, f5, f6, f7, expiry] = *member.fields;
+    let [f0, f1, f2, f3, f4, f5, f6, deadline, expiry] = *member.fields;
     let count = member.extents.len() as u16;
     #[cfg(test)]
     let tail = u64::from(ROW_TAIL.with(std::cell::Cell::get));
     #[cfg(not(test))]
     let tail = 0;
+    let (live_s, timers) = match deadline {
+        0 => (expiry & LIFETIME, expiry & !LIFETIME),
+        _ => (0, expiry),
+    };
     let words = [
         f0,
         f1,
@@ -812,9 +833,9 @@ fn put_row(row: &mut [u8], member: &Member<'_>, index: u16, extent: u64) {
         f4,
         f5,
         f6,
-        f7,
-        expiry | (u64::from(index) << 48),
-        u64::from(count),
+        deadline,
+        timers | (u64::from(index) << 48),
+        u64::from(count) | (live_s << 32),
         extent,
         tail,
     ];
@@ -2456,9 +2477,8 @@ impl Stamps {
 
     /// For a suffix in the checkpoint session, `writers` skips the first-block note when `seen.stamp()` is `None` and a replay tail hole starts at that block. Any replayed suffix with `session < checkpoint` voids the writers.
     fn writers(&self, tails: &[Hole]) -> Writers {
-        let mut writers = Writers::default();
         let (checkpoint, seen) = self.checkpoint;
-        writers.note(checkpoint, seen.stamp());
+        let mut writers = Writers::of(checkpoint, seen.stamp());
         let mut older = false;
         for &(session, first, seen) in &self.suffixes[..self.len] {
             older |= session < checkpoint;

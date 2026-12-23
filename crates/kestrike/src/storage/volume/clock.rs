@@ -5,7 +5,8 @@ use super::super::os::Platform;
 #[cfg(test)]
 use super::super::portable::plant::{Plant, planted};
 use super::super::portable::{
-    BootRule, ClockReport, PhysicalClock, PortableExpiry, Reading, Trust, Writers,
+    BootRule, BootStamp, BootWitness, ClockReport, PhysicalClock, PortableExpiry, Reading, Trust,
+    Writers,
 };
 use super::super::slot::deadline_seconds;
 use super::attach::Volume;
@@ -21,6 +22,8 @@ pub(super) struct Clock {
     pair: Option<(Reading, Option<u64>)>,
     pub(super) report: ClockReport,
     pub(super) rule: BootRule,
+    witness: Option<Option<BootWitness>>,
+    pub(super) stamp: Option<BootStamp>,
 }
 
 impl Clock {
@@ -30,13 +33,31 @@ impl Clock {
             pair: None,
             report: ClockReport::default(),
             rule: BootRule::NONE,
+            witness: None,
+            stamp: None,
         }
     }
 
     pub(super) fn boot_rule(&mut self, own: u64, writers: &Writers) -> BootRule {
         let now = self.provider.boot_witness();
+        self.witness = Some(now);
         self.rule = BootRule::of(own, now.as_ref(), writers);
         self.rule
+    }
+
+    pub(super) fn unruled(&mut self) {
+        self.rule = BootRule::NONE;
+    }
+
+    pub(super) fn stamp_tenure(&mut self, own: u64) -> Option<BootStamp> {
+        let witness = match self.witness {
+            Some(taken) => taken,
+            None => self.provider.boot_witness(),
+        };
+        self.witness = Some(witness);
+        let stamp = BootStamp::of(&witness?, self.rule.since(own));
+        self.stamp = stamp.stored(own).map(|_| stamp);
+        self.stamp
     }
 
     /// When present, `after` must be a monotonic sample taken after `reading`.

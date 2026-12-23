@@ -664,20 +664,25 @@ fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
 }
 
 #[test]
-fn a_reader_of_the_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_writer_past_its_reads_is_not()
+fn this_build_writes_checkpoint_form_2_and_is_refused_beside_a_form_0_build_and_beside_a_writer_past_its_reads()
  {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
-    assert_eq!((versions.reads, versions.writes), ((0, 2), (0, 0)));
+    assert_eq!((versions.reads, versions.writes), ((0, 2), (2, 2)));
     let (form_0, writer) = checkpoint_builds(current);
     for (what, present, target, expected) in [
-        ("this build over a build of form 0", form_0, current, Ok(())),
+        (
+            "this build over a build of form 0",
+            form_0,
+            current,
+            Err(FormatRefusal::PresentReads(forms)),
+        ),
         (
             "this build rolled back to a build of form 0",
             current,
             form_0,
-            Ok(()),
+            Err(FormatRefusal::TargetReads(forms)),
         ),
         (
             "a writer past the reads over this build",
@@ -691,18 +696,6 @@ fn a_reader_of_the_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_write
             current,
             Err(FormatRefusal::TargetReads(forms)),
         ),
-        (
-            "a writer past the reads over a build of form 0",
-            form_0,
-            writer,
-            Err(FormatRefusal::PresentReads(forms)),
-        ),
-        (
-            "a writer past the reads rolled back to a build of form 0",
-            writer,
-            form_0,
-            Err(FormatRefusal::TargetReads(forms)),
-        ),
     ] {
         assert_eq!(compatible(&present, &target), expected, "{what}");
     }
@@ -714,7 +707,7 @@ fn a_peer_that_writes_family_version_1_is_admitted_beside_this_build_in_both_ord
     let forms = Family::CheckpointUnit;
     assert_eq!(current.versions(forms).reads, (0, 2));
     let peer = Versions {
-        reads: (0, 1),
+        reads: (0, 2),
         writes: (1, 1),
     };
     let peer = with_row(current, forms, peer);
@@ -726,36 +719,40 @@ fn a_peer_that_writes_family_version_1_is_admitted_beside_this_build_in_both_ord
     }
 }
 
-fn dated_builds(reader: FormatSet) -> (FormatSet, FormatSet) {
+pub(super) fn dated_builds(writer: FormatSet) -> (FormatSet, FormatSet) {
     let (unit, suffix) = (Family::CheckpointUnit, Family::SuffixRecord);
     let landed_unit = Versions {
         reads: (0, 1),
         writes: (0, 0),
     };
-    let written_unit = Versions {
+    let read_unit = Versions {
         reads: (0, 2),
-        writes: (2, 2),
+        writes: (0, 0),
     };
-    let landed = with_row(reader, unit, landed_unit);
-    let writer = with_row(reader, unit, written_unit);
+    let read_suffix = Versions {
+        reads: (1, 6),
+        writes: (1, 3),
+    };
+    let landed = with_row(writer, unit, landed_unit);
+    let reader = with_row(writer, unit, read_unit);
     (
         with_row(landed, suffix, Versions::both(1, 3)),
-        with_row(writer, suffix, Versions::both(1, 6)),
+        with_row(reader, suffix, read_suffix),
     )
 }
 
 #[test]
-fn the_reader_of_the_dated_forms_is_admitted_beside_the_landed_build_and_beside_their_writer_which_the_landed_build_refuses()
+fn the_writer_of_the_dated_forms_is_admitted_beside_their_reader_in_both_orders_and_refused_beside_the_landed_build_with_its_family_named()
  {
-    let reader = FormatSet::current();
+    let writer = FormatSet::current();
     let (unit, suffix) = (Family::CheckpointUnit, Family::SuffixRecord);
     let rows = |family| {
-        let versions = reader.versions(family);
+        let versions = writer.versions(family);
         (versions.reads, versions.writes)
     };
-    assert_eq!(rows(unit), ((0, 2), (0, 0)));
-    assert_eq!(rows(suffix), ((1, 6), (1, 3)));
-    let (landed, writer) = dated_builds(reader);
+    assert_eq!(rows(unit), ((0, 2), (2, 2)));
+    assert_eq!(rows(suffix), ((1, 6), (1, 6)));
+    let (landed, reader) = dated_builds(writer);
     let unit_alone = with_row(landed, unit, writer.versions(unit));
     let suffix_alone = with_row(landed, suffix, writer.versions(suffix));
     for (what, present, target, expected) in [
@@ -787,6 +784,12 @@ fn the_reader_of_the_dated_forms_is_admitted_beside_the_landed_build_and_beside_
             Err(FormatRefusal::PresentReads(unit)),
         ),
         (
+            "a writer of form 2 alone rolled back to the landed build",
+            unit_alone,
+            landed,
+            Err(FormatRefusal::TargetReads(unit)),
+        ),
+        (
             "a writer of the dated kinds alone over the landed build",
             landed,
             suffix_alone,
@@ -806,8 +809,8 @@ fn the_reader_of_the_dated_forms_is_admitted_beside_the_landed_build_and_beside_
 #[test]
 fn a_rollout_onto_the_writer_of_the_dated_forms_and_its_rollback_are_admitted_beside_the_reader_and_refused_beside_the_landed_build()
  {
-    let reader = FormatSet::current();
-    let (landed, writer) = dated_builds(reader);
+    let writer = FormatSet::current();
+    let (landed, reader) = dated_builds(writer);
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
     for (what, back, present, target, expected) in [
         ("onto the reader", false, landed, reader, ok),
@@ -899,48 +902,41 @@ fn the_watermark_bridge_is_admitted_beside_format_2_alone_and_beside_the_writer_
 }
 
 #[test]
-fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build_and_a_writer_past_its_reads_is_refused()
+fn a_rollout_onto_this_build_and_its_rollback_are_refused_beside_a_form_0_build_and_beside_a_writer_past_its_reads()
  {
     let current = FormatSet::current();
     let (form_0, writer) = checkpoint_builds(current);
-    let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
-    for (what, back, present, target, expected) in [
-        ("onto this build", false, form_0, current, ok),
-        ("back from this build", true, current, form_0, ok),
+    let no = Decision::Refused(Reason::Incompatible);
+    for (what, back, present, target) in [
         (
-            "onto a writer past the reads over a build of form 0",
+            "onto this build over a build of form 0",
             false,
             form_0,
-            writer,
-            no,
+            current,
         ),
         (
-            "back from a writer past the reads to a build of form 0",
+            "back from this build to a build of form 0",
             true,
-            writer,
+            current,
             form_0,
-            no,
         ),
         (
             "onto a writer past the reads over this build",
             false,
             current,
             writer,
-            no,
         ),
         (
             "back from a writer past the reads to this build",
             true,
             writer,
             current,
-            no,
         ),
     ] {
         let outcome = sent(back, present, target);
-        assert_eq!(outcome.decisions, [expected], "{what}");
-        assert_eq!(
+        assert_eq!(outcome.decisions, [no], "{what}");
+        assert!(
             outcome.admitted.is_empty(),
-            expected == no,
             "{what}: {:?}",
             outcome.admitted
         );

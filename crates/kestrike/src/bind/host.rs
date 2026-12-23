@@ -784,6 +784,11 @@ impl Host {
         self.instance_and_boot_by(|entry| Self::read_within(self.kernel(entry).ok()?, ID_BYTES))
     }
 
+    pub fn boot_identity(&self) -> Option<crate::storage::portable::BootIdentity> {
+        let (instance, boot) = self.shown_instance_and_boot()?;
+        crate::storage::portable::BootIdentity::new(&instance, &boot)
+    }
+
     fn instance_and_boot_by(
         &self,
         read: impl Fn(&Path) -> Option<String>,

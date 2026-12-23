@@ -137,8 +137,10 @@ const DATED_INSERT: u8 = 4;
 const DATED_REPLACE: u8 = 5;
 const STAMP: u8 = 6;
 
+pub(super) const STAMP_FRAME: (u8, usize) = (STAMP, STAMP_LEN);
+
 pub(crate) const READ_KINDS: (u32, u32) = (INSERT as u32, STAMP as u32);
-pub(crate) const WRITTEN_KINDS: (u32, u32) = (INSERT as u32, REPLACE as u32);
+pub(crate) const WRITTEN_KINDS: (u32, u32) = (INSERT as u32, STAMP as u32);
 
 /// The bytes of a REMOVE body.
 const REMOVE_LEN: usize = 57;
@@ -174,14 +176,17 @@ impl Change<'_> {
     /// The change's [`Frame`], or `None` for a change with neither half or an entry that fails [`shaped`];
     /// `sorted` is the check's scratch space.
     pub fn frame(&self, sorted: &mut Vec<u64>) -> Option<Frame> {
-        let kind = match (self.removed, self.inserted) {
-            (None, Some(_)) => INSERT,
-            (Some(_), None) => REMOVE,
-            (Some(_), Some(_)) => REPLACE,
-            (None, None) => return None,
+        let dated = self.inserted.is_some_and(|entry| live_of(entry).is_some());
+        let kind = match (self.removed, self.inserted, dated) {
+            (None, Some(_), false) => INSERT,
+            (None, Some(_), true) => DATED_INSERT,
+            (Some(_), None, _) => REMOVE,
+            (Some(_), Some(_), false) => REPLACE,
+            (Some(_), Some(_), true) => DATED_REPLACE,
+            (None, None, _) => return None,
         };
-        let mut wide =
-            |entry| shaped_in(entry, sorted).then_some(INSERT_FIXED + 8 * entry.extents.len());
+        let fixed = [INSERT_FIXED, DATED_FIXED][usize::from(dated)];
+        let mut wide = |entry| shaped_in(entry, sorted).then_some(fixed + 8 * entry.extents.len());
         let len =
             self.removed.map_or(0, |_| REMOVE_LEN) + self.inserted.map_or(Some(0), &mut wide)?;
         Some(Frame { kind, len })
@@ -200,10 +205,20 @@ impl Change<'_> {
             let pair = Carried::of((entry.deadline_ns, entry.lifetime_ms)).pair();
             let timers = u128::from(pair.deadline_ns) | u128::from(pair.lifetime_ms) << 64;
             out.extend_from_slice(&(timers | tail << 96 | count << 112).to_le_bytes());
+            if let Some(live_s) = live_of(entry) {
+                out.extend_from_slice(&live_s.to_le_bytes());
+            }
             for extent in &entry.extents {
                 out.extend_from_slice(&extent.to_le_bytes());
             }
         }
+    }
+}
+
+fn live_of(entry: &CaptureEntry) -> Option<u32> {
+    match Carried::of((entry.deadline_ns, entry.lifetime_ms)) {
+        Carried::Live(live_s) => Some(live_s),
+        Carried::Pair(_) | Carried::Neither => None,
     }
 }
 
@@ -234,6 +249,9 @@ impl Record {
     /// The kind byte and body bytes, or `None` for an entry that fails [`shaped`].
     #[cfg(test)]
     pub(crate) fn body(&self) -> Option<(u8, Vec<u8>)> {
+        if let Self::Stamp(bytes) = self {
+            return Some((STAMP, bytes.to_vec()));
+        }
         let change = self.change();
         let Frame { kind, len } = change.frame(&mut Vec::new())?;
         let mut out = Vec::with_capacity(len);

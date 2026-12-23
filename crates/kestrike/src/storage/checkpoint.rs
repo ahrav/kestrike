@@ -61,6 +61,7 @@ use crate::net::ownership::{Shard, session_of};
 use super::IO_UNIT;
 use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
+use super::portable::BootStamp;
 use super::record::Crc32c;
 use super::recovery::CaptureEntry;
 use super::recovery::LoadLimits;
@@ -68,7 +69,7 @@ pub use super::recovery::checkpoint::{
     Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, SlotDecode, SlotLoad,
     UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
 };
-use super::recovery::checkpoint::{Counted, Members, encode_counted};
+use super::recovery::checkpoint::{Counted, Members, encode_stamped};
 use super::recovery::delta::blocks as delta_blocks;
 use super::recovery::delta_replay::{bytes as replay_bytes, lsns};
 pub use super::recovery::suffix::SuffixLimits;
@@ -486,6 +487,15 @@ impl StagedCheckpoint {
     pub fn encode(
         seal: (Crc32c, BlockWrite),
         reservation: Reservation,
+        cut: (&Cut, &mut Units),
+        budget: &EngineBudget,
+    ) -> Result<Self, (StageRefusal, Reservation)> {
+        Self::stamped(seal, (reservation, None), cut, budget)
+    }
+
+    pub(crate) fn stamped(
+        seal: (Crc32c, BlockWrite),
+        (reservation, stamp): (Reservation, Option<&BootStamp>),
         (cut, kept): (&Cut, &mut Units),
         budget: &EngineBudget,
     ) -> Result<Self, (StageRefusal, Reservation)> {
@@ -500,7 +510,8 @@ impl StagedCheckpoint {
             slot_units,
             ..
         } = reservation;
-        match Self::encoded(seal, checkpoint, (cut, counted), (slot_units, budget), kept) {
+        let named = (checkpoint, stamp);
+        match Self::encoded(seal, named, (cut, counted), (slot_units, budget), kept) {
             Ok((units, verified)) => Ok(Self {
                 checkpoint,
                 slot,
@@ -518,7 +529,7 @@ impl StagedCheckpoint {
     /// first, checked with the kept buffers against `budget`, and their unverified flags.
     fn encoded<M: Members + ?Sized>(
         seal: (Crc32c, BlockWrite),
-        checkpoint: Checkpoint,
+        checkpoint: (Checkpoint, Option<&BootStamp>),
         (members, counted): (&M, Counted),
         (slot_units, budget): (u32, &EngineBudget),
         kept: &mut Units,
@@ -538,7 +549,7 @@ impl StagedCheckpoint {
                 return Err(StageRefusal::Memory);
             }
         }
-        let units = encode_counted(seal, checkpoint, (members, counted), slot_units, kept)
+        let units = encode_stamped(seal, checkpoint, (members, counted), slot_units, kept)
             .map_err(|refusal| match refusal {
                 EncodeRefusal::Memory => StageRefusal::Memory,
                 refusal => StageRefusal::Encode(refusal),
@@ -564,7 +575,7 @@ impl StagedCheckpoint {
             .map_err(StageRefusal::Reserve)?;
         let (units, verified) = Self::encoded(
             seal,
-            checkpoint,
+            (checkpoint, None),
             (members, counted),
             (slot_units, budget),
             &mut Vec::new(),
@@ -1084,7 +1095,11 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
                     return Err(WriteRefused::Manifest);
                 }
                 log.inherits(inherited);
-                Ok(log.open((Crc32c::detect(), shard), open, suffix, floor))
+                let opened = log.open((Crc32c::detect(), shard), open, suffix, floor);
+                if opened {
+                    storage.stamp_suffix(log);
+                }
+                Ok(opened)
             });
             opened.unwrap_or(Ok(false))?
         }

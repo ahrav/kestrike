@@ -750,6 +750,7 @@ fn a_reader_that_skips_the_sector_identity_reads_each_landing_under_its_header_d
 
 const FIXTURE_ROOT: &[u8] = include_bytes!("fixtures/root-sealed-1.block");
 const FIXTURE_SLOT: &[u8] = include_bytes!("fixtures/checkpoint-sealed-1.slot");
+const FIXTURE_DATED_SLOT: &[u8] = include_bytes!("fixtures/checkpoint-sealed-2.slot");
 const FIXTURE_DELTA: &[u8] = include_bytes!("fixtures/delta-sealed-1.blocks");
 const FIXTURE_LSN: u64 = 0x0000_0000_0000_0021;
 const FIXTURE_CAPTURE: u32 = 5;
@@ -780,7 +781,7 @@ fn flat(units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
 #[test]
 fn the_sealed_encoders_reproduce_the_committed_root_slot_and_delta_blocks() {
     assert!(root_block(SEALED, &fixture_root()) == FIXTURE_ROOT);
-    assert!(flat(&slot(FIXTURE_CAPTURE, &fixture_entries(), SEALED)) == FIXTURE_SLOT);
+    assert!(flat(&slot(FIXTURE_CAPTURE, &fixture_entries(), SEALED)) == FIXTURE_DATED_SLOT);
     assert!(flat(&packed_sectored(FIXTURE_LSN, &fixture_records())) == FIXTURE_DELTA);
 }
 
@@ -841,31 +842,40 @@ fn the_committed_sealed_root_slot_and_delta_blocks_decode_to_their_literal_value
         Ok((FormatId([7; 16]), root))
     );
 
-    assert_eq!(FIXTURE_SLOT.len(), 3 * UNIT_LEN);
-    let mut fed = Fed::of_sectored(3, 5);
-    let units = FIXTURE_SLOT.as_chunks::<UNIT_LEN>().0;
-    let unit_tags = [
-        (WRITER, 0x0000_0005_0000_0000),
-        (WRITER, 0x0000_0005_0000_0001),
-        (WRITER, 0x0000_0005_0000_0002),
-    ];
-    for (at, (unit, tag)) in units.iter().zip(unit_tags).enumerate() {
-        assert_eq!(unit[16..24], *b"IMGCKCS1");
-        assert_eq!(tags(unit), [tag; 7]);
-        fed.land(at, unit);
-    }
-    let loaded = fed.finish();
-    assert_eq!(loaded.damage, None);
-    let entries = (0..43)
-        .map(|slot| {
-            let version = match slot {
-                1 => 0x0203_0405_0607_0832,
-                _ => 0x0203_0405_0607_0831,
+    for (form, stored) in [(0, FIXTURE_SLOT), (2, FIXTURE_DATED_SLOT)] {
+        assert_eq!(stored.len(), 3 * UNIT_LEN, "form {form}");
+        let mut fed = Fed::of_sectored(3, 5);
+        let units = stored.as_chunks::<UNIT_LEN>().0;
+        let unit_tags = [
+            (WRITER, 0x0000_0005_0000_0000),
+            (WRITER, 0x0000_0005_0000_0001),
+            (WRITER, 0x0000_0005_0000_0002),
+        ];
+        for (at, (unit, tag)) in units.iter().zip(unit_tags).enumerate() {
+            assert_eq!(unit[16..24], *b"IMGCKCS1", "form {form}");
+            assert_eq!(tags(unit), [tag; 7], "form {form}");
+            let mut payload = *unit;
+            super::sector::gather(&mut payload);
+            let named = match at {
+                0 => payload[HEADER + 20],
+                _ => payload[HEADER + 4],
             };
-            literal(slot, version, 8 * slot..8 * slot + 1)
-        })
-        .collect();
-    assert_eq!(loaded.load(), GuardedLoad::Warm(entries));
+            assert_eq!(named, form, "unit {at}");
+            fed.land(at, unit);
+        }
+        let loaded = fed.finish();
+        assert_eq!(loaded.damage, None, "form {form}");
+        let entries = (0..43)
+            .map(|slot| {
+                let version = match slot {
+                    1 => 0x0203_0405_0607_0832,
+                    _ => 0x0203_0405_0607_0831,
+                };
+                literal(slot, version, 8 * slot..8 * slot + 1)
+            })
+            .collect();
+        assert_eq!(loaded.load(), GuardedLoad::Warm(entries), "form {form}");
+    }
 
     assert_eq!(FIXTURE_DELTA.len(), 2 * UNIT_LEN);
     let mut assembler = super::delta::Assembler::default();
@@ -1011,7 +1021,9 @@ fn a_sealed_data_unit_whose_row_count_is_zero_or_past_the_rows_a_unit_holds_read
     );
 
     let mut empty = logical(1);
+    let form = empty[HEADER + 4];
     empty[HEADER..].fill(0);
+    empty[HEADER + 4] = form;
     assert_eq!(resealed(empty), damaged, "a count of zero");
 
     let mut over = logical(1);

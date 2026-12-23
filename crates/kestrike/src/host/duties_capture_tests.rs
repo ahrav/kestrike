@@ -63,7 +63,7 @@ use crate::storage::{
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
-fn policy() -> CapturePolicy {
+pub(super) fn policy() -> CapturePolicy {
     policy_every(1_000_000)
 }
 
@@ -915,7 +915,7 @@ fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
 }
 
 /// The installed, omitted and superseded counts of `stage`'s warm load.
-fn load_counts(stage: &Stage<'_>) -> (u64, u64, u64) {
+pub(super) fn load_counts(stage: &Stage<'_>) -> (u64, u64, u64) {
     let warm = stage.owner.as_ref().unwrap().recovery_report().warm;
     (warm.installed, warm.omitted, warm.slot_superseded)
 }
@@ -1068,7 +1068,7 @@ fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alo
 }
 
 /// The outcome and the bytes of a GET of each of `keys` over `stage`, one GET at a time.
-fn gets_over<T>(
+pub(super) fn gets_over<T>(
     stage: &mut Stage<'_>,
     keys: &[u8],
     mut at_end: impl FnMut() -> T,

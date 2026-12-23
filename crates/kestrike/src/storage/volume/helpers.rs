@@ -87,7 +87,10 @@ pub(super) enum Job {
     Free(Vec<super::warm::Converted>, Vec<super::warm::Pairs>),
     /// A capture pass's whole-cut encode into the slot its reservation holds, under the volume's crc mechanism.
     Encode(
-        Box<super::checkpoint::Encode>,
+        Box<(
+            super::checkpoint::Encode,
+            Option<super::super::portable::BootStamp>,
+        )>,
         (
             super::super::record::Crc32c,
             super::super::device::BlockWrite,
@@ -197,7 +200,8 @@ fn ran(job: Job) -> (Result<Output, Panicked>, Spent) {
                     !ENCODE_PANIC.with(std::cell::Cell::get),
                     "a planted encode panic"
                 );
-                Output::Encoded(Box::new(encode.run(seal)))
+                let (encode, stamp) = *encode;
+                Output::Encoded(Box::new(encode.run(seal, stamp)))
             }),
             Spent::default(),
         ),

@@ -535,7 +535,10 @@ pub(super) fn convert(job: Convert) -> Converted {
                 None => recovery.retained(pair),
             };
             #[cfg(test)]
-            let deadline = match RETAIN_ABSENT.with(std::cell::Cell::get) && absent(carried) {
+            let deadline = match RETAIN_ABSENT.with(std::cell::Cell::get)
+                && live.is_none()
+                && pairless(carried)
+            {
                 true => Ok(u32::MAX - 1),
                 false => deadline,
             };
@@ -619,13 +622,11 @@ fn live_only(carried: Carried) -> bool {
     if REFUSE_ABSENT.with(std::cell::Cell::get) || RETAIN_ABSENT.with(std::cell::Cell::get) {
         return false;
     }
-    matches!(carried, Carried::Live(_) | Carried::Neither)
+    pairless(carried)
 }
 
-/// Whether `carried` is [`PortableExpiry::ABSENT`].
-#[cfg(test)]
-fn absent(carried: Carried) -> bool {
-    carried == Carried::Neither
+fn pairless(carried: Carried) -> bool {
+    matches!(carried, Carried::Live(_) | Carried::Neither)
 }
 
 /// A destination's publication pairs, each restored entry's `(fingerprint, allocation)`, in publication order.
@@ -1311,6 +1312,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 (Some(LoadCause::Clock), Err(withheld)) => ClockReason::of(withheld, &sample.1),
                 _ => None,
             };
+            self.clock.unruled();
             return self.refuse(refusal, cause, reason);
         }
         // An idle pool runs the conversions under its tag. The read's pool is idle here: the reader yields its load

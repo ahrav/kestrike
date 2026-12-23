@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -310,8 +310,20 @@ clock: where the slot's verdict refuses nothing, a load with an unread unit and 
 and a load whose slot decode withheld an entry reads `unrestorable` with the cause `saved`.
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight. At this revision the shipped reader reads untrusted on AArch64 with the daemon or
-without it, so on AArch64 every warm load that no earlier refusal ends reads `unrestorable` with the cause
-`clock`, at each start.
+without it, so on AArch64 a warm load opens only as a same-boot recovery, which asks no physical clock: the
+load's boot rule admits every writer session of the checkpoint and of each replayed suffix (`BootRule::covers`).
+That holds where the load's reader gives a boot witness, the tenure directly before the load's left a boot stamp
+that names the witness's host identity, kernel boot identity and disruption marker with no lower boot offset
+bound, and each writer session from that stamp's chain floor up left such a stamp with that floor. The load then
+restores each member's live deadline second as it stood. Every other warm load on AArch64 that no earlier refusal
+ends needs a trusted physical clock and reads `unrestorable` with the cause `clock`, at each start: a load on
+another host or behind a reboot, a load behind a suspend or a change of the disruption marker, a load in another
+time namespace than the initial one or with a host or boot identity that cannot be read, a load behind a tenure
+that left no stamp, as a build before the writer of the dated forms leaves none and a tenure that ended before
+its stamp's block was durable leaves none, and so the first load behind a rollout of this build. On x86-64 a
+member published under a trusted reading holds a portable pair and converts by that pair at every load, so a
+same-boot load there under an untrusted reading is refused with the cause `clock` where the slot holds such a
+member.
 
 A held entry, where one can be obtained, names the deciding cause and no sub-reason. The warm stage, or the warm
 install at the pair it refuses, records the clock's typed reason once, a class and its sub-reason (`ClockReason`),
@@ -567,8 +579,17 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     it once; one that is open and returns a short or foreign read reads so at that reading, and the next reading
     reads the device again where it passes the reader's earlier checks;
   - the writer's order on AArch64: at this revision the shipped reader reads untrusted there with the daemon or
-    without it, so every warm load there that no earlier refusal ends is refused; it is the cause only where
-    every earlier check of the reader's verdict passed;
+    without it, so every warm load there that is no same-boot recovery and that no earlier refusal ends is
+    refused; it is the cause only where every earlier check of the reader's verdict passed;
+  - a same-boot recovery that did not hold: the load's boot rule left a writer session of the checkpoint or of a
+    replayed suffix out, so the stage asked the clock. Record what the host shows of each condition: the instance
+    ID (`board_asset_tag` under the host's DMI directory) and the boot ID (`boot_id` under `proc`), each as the
+    binder reads it, or the words that it is absent, empty, malformed or under a mount; the `ns/time` link of the
+    refused owner's process where it still stands, beside the `ns/time` of process 1; whether the marker device is
+    readable; and, from the deployment's records, whether the host was rebooted, suspended or moved, or the
+    volume served by another host, since the tenure that wrote the checkpoint. The stamps a volume holds and the
+    witness the refused reader took: `TBD - BLOCKS EXECUTION` (no production command decodes a checkpoint unit or
+    a suffix block, and the refused process has ended). A candidate the reads leave open stays a candidate;
   - a reading outside the contract: a status other than synchronized or free-running, a passed void-after
     instant, disruption support off, no snapshot behind the reader's floor, a segment of another layout version,
     a reading in the future or a malformed body, a bound that overflows when grown included, no consistent

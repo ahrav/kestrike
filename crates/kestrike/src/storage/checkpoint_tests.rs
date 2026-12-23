@@ -7,7 +7,7 @@ use crate::index::{KeyHasher, ValidatedIndex};
 use crate::net::ownership::ShardGeneration;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::recovery::capture_tests::{drain, limits, observed_completed};
-use crate::storage::recovery::checkpoint::{Checkpoint, encode, rows, units};
+use crate::storage::recovery::checkpoint::{Checkpoint, encode, encode_counted, rows, units};
 use crate::storage::recovery::checkpoint::{PER_WINDOW, run};
 use crate::storage::recovery::checkpoint_tests::{
     canon, canonical, colliding, damaged, loaded, outside, routing, settle, whole,

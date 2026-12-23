@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -1070,9 +1070,12 @@ file under such a name, as a staging name.
   that wrote it ran in beside that of its host's clock daemon. The read that binds an executable's digest to
   its source revision: `TBD - BLOCKS EXECUTION`.
 - **Action:** confirm on each host the order of starts, the three reads of the preflight, the owner reader's own
-  reading, the one contract and its architecture's bullet below. A warm restart loads saved state only under a
-  trusted reading of the bounded-clock daemon's segment. The warm stage takes one reading and, where no earlier
-  refusal stands, refuses the load where the reading is untrusted, no monotonic sample precedes it, or it is wider
+  reading, the one contract and its architecture's bullet below. A warm restart loads saved state under a
+  trusted reading of the bounded-clock daemon's segment, or as a same-boot recovery, which asks no physical clock:
+  the load's boot rule admits every writer session of the checkpoint and of each replayed suffix
+  (`BootRule::covers`), as the AArch64 bullet below states it. The warm stage takes one reading and, where no
+  earlier refusal stands and the load is no same-boot recovery, refuses the load where the reading is untrusted,
+  no monotonic sample precedes it, or it is wider
   than the configured clock contract's maximum uncertainty (`Recovery::verdict`). A load that an earlier check
   refuses ends with that refusal, so where the slot's verdict refuses nothing, a load with an unread unit and a
   clock error reads `unreadable`. A tenure whose record names no checkpoint and no suffix starts cold, and no warm
@@ -1317,10 +1320,35 @@ file under such a name, as a staging name.
     reader's AArch64 case in `storage/portable/segment_v2_tests.rs` says that on AArch64 the daemon's release
     store of its odd generation orders only the accesses before it, so its body stores can reach the reader
     first, and the module doc of `storage/portable/segment_v2.rs` says that the reader therefore marks every
-    reading that passes its other checks untrusted there. A restart of a tenure whose record names a checkpoint
-    can end unloadable, with admission closed and the host held short of live, with the media and the record
-    kept; this is no unattended cold fallback. A warm deployment on AArch64, whatever executable of the daemon
-    runs: `TBD - BLOCKS EXECUTION`.
+    reading that passes its other checks untrusted there. A warm load there opens as a same-boot recovery alone.
+    The owner's reader is given the host's instance ID and the kernel's boot ID, the pair the binder stamps by
+    (`Host::boot_identity`), and gives a boot witness of that pair, the hypervisor's disruption marker and the
+    bounds of the boot offset only in the initial time namespace and with the marker device readable. A tenure
+    whose reader gives a witness when its payload writes open stamps unit 0 of each checkpoint it encodes and the
+    first block of its suffix; a FILL it publishes under an untrusted reading stores its live deadline second in
+    the place of the portable pair. A later load restores each such second as it stood where its own witness
+    names the host, the boot and the marker of the stamp the tenure directly before it left and shows no higher
+    boot offset, and each writer session from that stamp's chain floor up left such a stamp (`BootRule::of`).
+    Every other restart of a tenure whose record names a checkpoint needs a trusted physical clock, which no
+    reading gives there: a restart on another host or behind a reboot, a suspend or a change of the marker, one in
+    another time namespace or with an ID that is absent, empty, malformed or under a mount, one behind a tenure
+    that left no stamp and the first one behind a rollout of this build end unloadable with the cause `clock`,
+    with admission closed and the host held short of live, with the media and the record kept; this is no
+    unattended cold fallback. The instance ID is the board asset tag of the host's DMI table and the boot ID is
+    the kernel's own: two processes in different network or user namespaces of one host read one pair and share
+    its clocks, which is the same boot; a process in another time namespace reads the same pair with shifted
+    clocks and is given no witness; two hosts started from one disk image read two boot IDs, since each kernel
+    draws its own at its start; and a host resumed from a snapshot of its memory keeps its boot ID, so there the
+    chain ends only by the disruption marker, on the premise, which the repository does not check, that the
+    hypervisor changes the marker whenever it stops the guest's monotonic clock (SAME-BOOT in
+    `storage/portable/boot.rs`). Two hosts that run from one snapshot of memory read one boot ID and differ in
+    the instance ID where the hypervisor gives each host its own asset tag, as the binder's records require; a
+    deployment whose hypervisor gives two running hosts one asset tag is outside this bullet. A warm deployment on
+    AArch64 that restarts on its own boot alone: the read that shows an owner's reader was given its identity and
+    runs in the initial time namespace, and the read of the stamps a volume holds, are
+    `TBD - BLOCKS EXECUTION` (no production command prints either). A warm deployment on AArch64 that must
+    recover across a reboot, a host move or a takeover, whatever executable of the daemon runs:
+    `TBD - BLOCKS EXECUTION`.
   - x86-64: the trusted reading rests on a premise that the repository does not check: x86-64's total store
     order, together with a read of the daemon executable's machine order in which the odd generation's store
     stands ahead of every store of the body, the whole body ahead of the even generation's store, and no

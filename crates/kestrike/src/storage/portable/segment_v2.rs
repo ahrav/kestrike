@@ -252,18 +252,18 @@ impl<H: Host> Reader<H> {
         if !self.host.host_time() {
             return None;
         }
-        let marker = self.device_marker()?;
-        let before = self.host.clock(ClockId::Monotonic)?;
-        let boot = self.host.clock(ClockId::Boottime)?;
-        let after = self.host.clock(ClockId::Monotonic)?;
-        if after.checked_sub(before)? > self.bracket_limit_ns {
-            return None;
+        for _ in 0..self.attempts {
+            let marker = self.device_marker()?;
+            let before = self.host.clock(ClockId::Monotonic)?;
+            let boot = self.host.clock(ClockId::Boottime)?;
+            let after = self.host.clock(ClockId::Monotonic)?;
+            let bounded = after.checked_sub(before)? <= self.bracket_limit_ns;
+            if bounded && self.device_marker()? == marker {
+                let offset = (boot.saturating_sub(after), boot.checked_sub(before)?);
+                return BootWitness::new(identity, marker, offset);
+            }
         }
-        if self.device_marker()? != marker {
-            return None;
-        }
-        let offset = (boot.saturating_sub(after), boot.checked_sub(before)?);
-        BootWitness::new(identity, marker, offset)
+        None
     }
 
     fn device_marker(&mut self) -> Option<u64> {

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 70 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the earlier artifact's declared shard record read range, or a shard record's format cannot be read, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where an earlier send of the rollback installed a wave, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -82,6 +82,34 @@ artifact whose declared recovery block read range leaves `0x8005` out can be sho
 every root the zone's devices hold, whatever the comparison of two format sets reads. Step 1 excludes such an
 artifact before it compares.
 
+The checkpoint unit's read range holds the checkpoint forms a build's slot decode reads, and the suffix record's
+read range the record kinds its suffix replay reads (the same table). A build of this revision declares reads of
+forms 0 to 2 and of kinds 1 to 6, and writes of form 2 and of kinds 1 to 6: each checkpoint it encodes names form
+2 in every unit, it records a FILL published under an untrusted clock reading as a dated INSERT or REPLACE (kinds
+4 and 5), and a tenure whose clock reader gives a boot witness writes its boot stamp (kind 6) alone in the first
+block of its suffix. The build before it, the reader of the dated forms, declares the same reads with writes of
+form 0 and of kinds 1 to 3. A build before that reader reads forms 0 to 1 and kinds 1 to 3, and its listed set
+holds the suffix record at kinds 1 to 3
+([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)).
+Such a build reads a form 2 unit 0 as a damaged unit and loads the slot cold, and it reads a record of kind 4 to
+6 as a hole in its suffix, which below the suffix's certified end is damage that refuses the warm load. The gate
+refuses a wave and a rollback between this build and such a build while a fresh report names either. It reads no
+device: once a build that declares writes of form 2 or of kinds 4 to 6 has attached a device of the zone, that
+device may hold a form 2 checkpoint or a certified suffix with a dated record or a stamp, also where that build no
+longer reports, and no artifact whose declared read range of either family leaves them out can be shown to read
+what the zone's devices hold, whatever the comparison of two format sets reads. Step 1 excludes such an artifact
+before it compares, each family apart.
+
+A rollback from this build to the reader of the dated forms is admitted, and the reader keeps less than this
+build. At its first load the reader restores each live deadline second its boot rule admits, as this build does.
+It writes form 0 and kinds 1 to 3, so its next checkpoint and its suffix store the absent pair for a member that
+holds a live second and no pair, and it writes no stamp. Such a member survives that first load alone: the
+reader's next load omits it under a trusted clock reading and is refused with the cause `clock` under an
+untrusted one, as every warm load is refused on a host whose reader trusts no reading. No load serves a member
+past its deadline. On AArch64 a rollback to the reader therefore ends same-boot recovery, and each warm restart
+behind it needs a trusted physical clock again
+([RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)).
+
 An earlier artifact that reads volume format 4 and names no shard reads every record of the store, and one create
 can wait under it. A create of this build stores the volume's record naming the receipt's shard and then records
 the volume in the receipt (`Reconciler::create_at` in `failover/reconcile.rs`); where that second write is lost,
@@ -159,7 +187,21 @@ generations only rise across it. A shard record that names no checkpoint where t
   second list declares writes of recovery block version `0x8005` and `0x8005` lies outside the recovery block read
   range the earlier artifact's set declares, as it does for a set that reads `0x8004` alone, a device the zone
   retains may hold a `0x8005` root that build wrote, which the artifact does not decode: the procedure ends here
-  the same way.
+  the same way. Where a build of the second list declares writes of checkpoint unit form 2 and form 2 lies
+  outside the checkpoint unit read range the earlier artifact's set declares, as it does for a set that reads
+  forms 0 to 1, a device the zone retains may hold a form 2 checkpoint that build wrote, which the artifact reads
+  as a damaged unit 0: the procedure ends here the same way. Where a build of the second list declares writes of
+  suffix record kinds 4 to 6 and one of those kinds lies outside the suffix record read range the earlier
+  artifact's set declares, as each does for a set that reads kinds 1 to 3, a device the zone retains may hold a
+  certified suffix with a dated record or a stamp that build wrote, which the artifact reads as a hole: the
+  procedure ends here the same way. The two families are checked apart, since a set can read one and leave the
+  other out. Each of the two stops reads the second list and no report, so it holds also where the build that
+  wrote the dated data no longer reports. It is lifted for the zone only on evidence, for every shard record the
+  zone stores, that the record names no checkpoint and no suffix of a session that a build with those writes
+  held: a record that names no checkpoint and no suffix shows it, and so does one whose checkpoint and every
+  suffix are of sessions that only builds without those writes held. The read that binds a session to the build
+  of its owner process: `TBD - BLOCKS EXECUTION` (no record holds it, and no production command decodes a
+  checkpoint unit's form or the record kinds of a suffix block).
   Then read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)) and the shard record of every shard row ([reading a store record](README.md#reading-a-store-record)). Then read the stored shard records: list every `shard#` key of `{store_table}` to its last page, as
   [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 lists the table's keys, read each record the listing
   names ([reading a store record](README.md#reading-a-store-record)), the record of a shard that the
@@ -195,7 +237,9 @@ generations only rise across it. A shard record that names no checkpoint where t
   reported digest, the earlier artifact reads volume format 4 where a build that declares writes of it has run
   against the store, it reads shard record format 4 where a build that declares writes of it has run against
   the store, it reads the format of every shard record the zone stores, it reads recovery block version `0x8005` where a build that declares writes of it has
-  attached a device of the zone, and it reads shard format 4 where a retained shard record is stored in it.
+  attached a device of the zone, it reads checkpoint unit form 2 and each of the suffix record kinds 4 to 6 where a
+  build that declares writes of them has attached a device of the zone, and it reads shard format 4 where a
+  retained shard record is stored in it.
 - **Timeout:** none.
 - **Deviation:** a host of the zone has no fresh report, so its digest is not compared here: the gate holds the wave
   `stale` while a zone host's build is unknown (`rebuilding` while a host of the zone has sent no report). Once
@@ -380,7 +424,9 @@ generations only rise across it. A shard record that names no checkpoint where t
   record whatever writes they declare, where shard record format 4 lies
   outside the shard record read range the earlier artifact's set declares, and on
   attaches by builds that declare
-  writes of `0x8005`, where the earlier artifact's declared recovery block read range leaves `0x8005` out. The
+  writes of `0x8005`, where the earlier artifact's declared recovery block read range leaves `0x8005` out, and on
+  attaches by builds that declare writes of checkpoint unit form 2 or of suffix record kinds 4 to 6, where the
+  earlier artifact's declared read range of that family leaves them out. The
   same hold stands on writes of a shard record in format 4 to `{store_table}`, where shard format 4 lies outside the shard record read range that the earlier artifact's set declares or that a reader of the zone declares, and the read of the shard records counts for a send only where each such write admitted before the hold had ended before that read. A reader of the zone is a build that runs or can be started on a host of the zone, the build of this zone's reconciler service or a reconciler executable its deployment can start. A write
   has ended once the store shows its commit or its refusal, or a fence shows that it can no longer commit; a
   timeout, an unknown outcome, an exited process and a read that does not show the write are no such showing.

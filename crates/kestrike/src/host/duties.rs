@@ -1670,6 +1670,9 @@ pub use capture::{CaptureRefusal, Uncaptured};
 mod status;
 pub use status::{Linked, STATUS_US};
 #[cfg(test)]
+#[path = "duties_boot_tests.rs"]
+mod boot_tests;
+#[cfg(test)]
 #[path = "duties_capture_tests.rs"]
 pub(crate) mod capture_tests;
 #[cfg(test)]

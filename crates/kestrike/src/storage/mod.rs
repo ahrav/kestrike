@@ -1227,6 +1227,8 @@ pub use maintain::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use mapping::{Region, RetainedMapping};
+#[cfg(test)]
+pub(crate) use os::in_host_time;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use os::{HugepageSize, LinuxPlatform, OsCode, Platform};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

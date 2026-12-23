@@ -36,6 +36,7 @@ use super::super::checkpoint::{Cut, PossiblyNamed, Reservation, StageRefusal, St
 use super::super::device::{BlockWrite, DeviceRange, Disk, PoolKind};
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
+use super::super::portable::BootStamp;
 use super::super::record::Crc32c;
 use super::super::recovery::CaptureEntry;
 use super::super::recovery::checkpoint::{UNIT_LEN, Units};
@@ -74,12 +75,12 @@ pub(crate) struct Encoded {
 impl Encode {
     /// Runs the encode, then empties the cut on this thread: it frees the side list and the chunks the walk left
     /// unused, and the terminal returns the chunks the walk filled. A refused stage frees the kept unit buffers here.
-    pub(super) fn run(mut self, seal: (Crc32c, BlockWrite)) -> Encoded {
+    pub(super) fn run(mut self, seal: (Crc32c, BlockWrite), stamp: Option<BootStamp>) -> Encoded {
         let mut budget = self.budget;
         let staged = match budget.charge(self.input) {
-            Ok(()) => StagedCheckpoint::encode(
+            Ok(()) => StagedCheckpoint::stamped(
                 seal,
-                self.reservation,
+                (self.reservation, stamp.as_ref()),
                 (&self.cut, &mut self.kept),
                 &budget,
             ),
@@ -228,6 +229,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// metadata is not open; while the pool's job bound is reached; or when the pool cannot start.
     pub(crate) fn encode(&mut self, encode: Encode) -> Result<(), Box<Encode>> {
         let seal = (self.crc, self.metadata.area.block_write());
+        let stamp = self.clock.stamp;
         let helpers = match self.metadata_admits() {
             true => self.capture_helpers(),
             false => None,
@@ -238,7 +240,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if !helpers.reserve(Charge::default()) {
             return Err(Box::new(encode));
         }
-        helpers.dispatch(Charge::default(), Job::Encode(Box::new(encode), seal));
+        helpers.dispatch(
+            Charge::default(),
+            Job::Encode(Box::new((encode, stamp)), seal),
+        );
         Ok(())
     }
 

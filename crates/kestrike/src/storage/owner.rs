@@ -129,6 +129,7 @@ pub(super) struct Pool {
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.
     pub(super) capture_epoch: std::sync::atomic::AtomicU64,
+    pub(super) boot_stamp: std::sync::OnceLock<super::portable::BootStamp>,
     pub(super) control: Mapping,
     pub(super) image: PoolImage,
     /// The expiry sweep's deadline bound as the gate holder last published

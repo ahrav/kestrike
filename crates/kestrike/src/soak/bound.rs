@@ -1020,6 +1020,13 @@ pub(super) fn attach<'s, 'a, P: Platform, D: Disk>(
     )
 }
 
+pub(crate) fn identified(clock: SegmentV2, host: &Host) -> SegmentV2 {
+    match host.boot_identity() {
+        Some(identity) => clock.identified(identity),
+        None => clock,
+    }
+}
+
 /// On a reader-registration or volume-attach failure the driver comes back,
 /// so the caller can stop the controller.
 ///
@@ -1048,7 +1055,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
         CLOCK_READ_ATTEMPTS,
         CLOCK_BRACKET_NS,
     ) {
-        Ok(clock) => clock,
+        Ok(clock) => identified(clock, &Host::system()),
         Err(error) => return (Err(format!("clock: {error:?}")), disk),
     };
     let volume = match attach(storage, arena, disk, Box::new(clock), authority) {

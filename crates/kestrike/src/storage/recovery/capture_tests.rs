@@ -40,7 +40,7 @@ pub(crate) fn try_observed_completed(
         session: super::super::volume_fixture::SESSION,
         version: 0,
         deadline_ns: 0,
-        lifetime_ms: 0,
+        lifetime_ms: super::super::slot::deadline_seconds(u64::MAX),
         tail: (allocation.layout().record().record_len() % super::super::IO_UNIT as u64) as u16,
         extents: vec![allocation.locator().bits()],
     };
@@ -880,7 +880,7 @@ fn independent_metadata_observations_reject_captured_corruption() {
             0 => entry.session += 1,
             1 => entry.version += 1,
             2 => entry.deadline_ns += 1,
-            _ => entry.lifetime_ms += 1,
+            _ => entry.lifetime_ms -= 1,
         };
         for event in &mut corrupt.events {
             match event {
@@ -2202,6 +2202,10 @@ const SUFFIX_SESSION: u64 = (3 << 32) | 2;
 /// Opens `log` under [`SUFFIX_SESSION`] at LSN 5 of a 20-block delta region, reserved to LSN 20, with nothing sealed
 /// and nothing durable.
 fn open_suffix(log: &mut super::suffix::SuffixLog) {
+    open_suffix_of(log, SUFFIX_SESSION);
+}
+
+pub(crate) fn open_suffix_of(log: &mut super::suffix::SuffixLog, session: u64) {
     let layout = crate::failover::records::Layout {
         units: 21,
         slots: 0,
@@ -2215,7 +2219,7 @@ fn open_suffix(log: &mut super::suffix::SuffixLog) {
         uncertified: 1 << 20,
     };
     let suffix = crate::failover::records::Suffix {
-        session: SUFFIX_SESSION,
+        session,
         start: 5,
         certified: 5,
         end: 20,

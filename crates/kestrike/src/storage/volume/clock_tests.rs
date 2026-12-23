@@ -162,6 +162,147 @@ fn a_reader_over_absent_files_publishes_absent_pairs_and_lives_as_before() {
     );
 }
 
+#[test]
+fn a_volume_under_the_production_reader_stamps_its_tenure_in_the_initial_time_namespace_alone() {
+    use super::super::portable::boot_tests::{BOOT, HOST};
+    use super::super::portable::{BootIdentity, BootStamp};
+    const MARKER: u64 = 0xD15C;
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "volume-clock-stamp", 0o700);
+    let mut device = [0; 24];
+    device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
+    device[16..].copy_from_slice(&MARKER.to_le_bytes());
+    std::fs::write(dir.join("vmclock0"), device).unwrap();
+    let open = || {
+        SegmentV2::open(
+            &dir.join("shm0"),
+            &dir.join("vmclock0"),
+            TEST_CLOCK.scale,
+            3,
+            100_000_000,
+        )
+        .expect("a reader on an admitted target")
+    };
+    let identity = BootIdentity::new(HOST, BOOT).unwrap();
+    let host_time = super::super::os::in_host_time(std::path::Path::new("/proc"))
+        .expect("the process reads its own time namespace");
+    for identified in [false, true] {
+        let clock = match identified {
+            true => open().identified(identity),
+            false => open(),
+        };
+        let storage = storage(TEST_CLOCK);
+        let buffers = arena_with(4, 5);
+        let mut dev = Device::clocked(&storage, &buffers, Box::new(clock));
+        let session = dev.volume.session;
+        let stamp = storage.boot_stamp();
+        let case = format!("identified: {identified}, the initial time namespace: {host_time}");
+        assert_eq!(stamp.is_some(), identified && host_time, "{case}");
+        assert_eq!(dev.volume.clock.stamp, stamp, "{case}");
+        if let Some(stamp) = stamp {
+            let bytes = stamp
+                .stored(session)
+                .expect("the tenure's session decodes it");
+            assert_eq!(bytes[..HOST.len()], *HOST.as_bytes(), "{case}");
+            assert_eq!(bytes[48..56], MARKER.to_le_bytes(), "{case}");
+            assert_eq!(bytes[64..], session.to_le_bytes(), "{case}");
+            assert_eq!(BootStamp::decode(&bytes, session), Ok(Some(stamp)));
+        }
+        assert_eq!(
+            publish_at(&storage, &mut dev, 1, LIVE),
+            PortableExpiry::ABSENT,
+            "{case}"
+        );
+        let pool = storage.pool();
+        let mut capture = pool.capture_lock().unwrap();
+        let mut access = pool.lock().unwrap();
+        let slot = (0..pool.records().len())
+            .find(|&slot| pool.gate_state(slot).0 == super::super::SlotState::Resident)
+            .expect("the published slot");
+        let entry = pool.capture_entry(&mut access.tables(), slot).unwrap();
+        access.release();
+        assert_eq!(
+            (entry.deadline_ns, entry.lifetime_ms),
+            (0, (LIVE / SECOND) as u32),
+            "{case}: the capture reads the slot's live second"
+        );
+        super::super::recovery::capture_tests::open_suffix_of(&mut capture.suffix, session);
+        drop(capture);
+        let stamped = storage
+            .with_suffix(|log| (storage.stamp_suffix(log), log.queued().0))
+            .unwrap();
+        assert_eq!(
+            stamped,
+            (stamp.is_some(), usize::from(stamp.is_some())),
+            "{case}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_tenure_stamps_the_floor_its_load_admitted_and_its_own_session_behind_a_refused_or_absent_load()
+{
+    use super::super::portable::boot_tests::{BOOT, HOST, here, witness};
+    use super::super::portable::{BootStamp, Writers};
+    use super::clock::Clock;
+    const G: u64 = 3 << 32;
+    let chain = || {
+        let mut writers = Writers::of(G + 2, Some(BootStamp::of(&here(), G + 2)));
+        writers.note(G + 4, Some(BootStamp::of(&here(), G + 2)));
+        writers
+    };
+    let booted = || {
+        let (provider, script) = ScriptedClock::with_script();
+        script.boot(Some(here()));
+        (Clock::new(provider), script)
+    };
+    let (mut warm, _) = booted();
+    assert!(warm.boot_rule(G + 6, &chain()).covers(&chain()));
+    let inherited = Some(BootStamp::of(&here(), G + 2));
+    assert_eq!(warm.stamp_tenure(G + 6), inherited, "a load that admitted");
+    assert_eq!(warm.stamp, inherited);
+    let own = Some(BootStamp::of(&here(), G + 6));
+    let (mut refused, _) = booted();
+    assert!(refused.boot_rule(G + 6, &chain()).covers(&chain()));
+    refused.unruled();
+    assert_eq!(refused.stamp_tenure(G + 6), own, "a refused load");
+    let (mut cold, _) = booted();
+    assert_eq!(cold.stamp_tenure(G + 6), own, "no load");
+    let (mut elsewhere, script) = booted();
+    script.boot(Some(witness("i-0fedcba9876543210", BOOT, 7, (100, 200))));
+    assert!(!elsewhere.boot_rule(G + 6, &chain()).covers(&chain()));
+    let other = BootStamp::of(&witness("i-0fedcba9876543210", BOOT, 7, (100, 200)), G + 6);
+    assert_eq!(
+        elsewhere.stamp_tenure(G + 6),
+        Some(other),
+        "a load on another host"
+    );
+    let (mut kept, script) = booted();
+    kept.boot_rule(G + 6, &chain());
+    script.boot(Some(witness(HOST, BOOT, 8, (100, 200))));
+    assert_eq!(
+        kept.stamp_tenure(G + 6),
+        inherited,
+        "the load's witness, whatever the provider gives later"
+    );
+    let (mut unwitnessed, script) = booted();
+    script.boot(None);
+    unwitnessed.boot_rule(G + 6, &chain());
+    script.boot(Some(here()));
+    assert_eq!(
+        unwitnessed.stamp_tenure(G + 6),
+        None,
+        "a load with no witness"
+    );
+    assert_eq!(unwitnessed.stamp, None);
+    let (mut odd, _) = booted();
+    assert_eq!(
+        odd.stamp_tenure(G + 5),
+        None,
+        "a session no stamp decodes for"
+    );
+}
+
 /// A publication under an untrusted reading publishes, serves and expires on its monotonic deadline as a trusted one does, and counts its absent pair.
 #[test]
 fn an_untrusted_publication_lives_as_before_and_counts_its_absent_pair() {

@@ -27,7 +27,8 @@ const LANDED: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32772)),
-    ("CheckpointUnit", (0, 1), (0, 0)),
+    ("CheckpointUnit", (0, 2), (0, 0)),
+    ("SuffixRecord", (1, 6), (1, 3)),
     ("Watermark", (2, 2), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (3, 3), (3, 3)),
@@ -43,7 +44,7 @@ const LANDED: &[Row] = &[
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[("SuffixRecord", (1, 6), (1, 3))];
+const ENTERED: &[Row] = &[];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Migration {

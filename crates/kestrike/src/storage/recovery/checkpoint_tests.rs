@@ -690,15 +690,20 @@ fn a_unit_carries_its_identity_and_layout_at_known_offsets() {
         .unwrap()
         .layout
         .header_bytes();
-    let counts = &units[0][header..header + 20];
+    let counts = &units[0][header..];
     assert_eq!(counts[..8], 2u64.to_le_bytes(), "row count");
     assert_eq!(counts[8..16], 1u64.to_le_bytes(), "entry count");
     assert_eq!(counts[16..20], 2u32.to_le_bytes(), "unit count");
+    assert_eq!(counts[20..24], 2u32.to_le_bytes(), "form");
+    assert!(
+        counts[24..].iter().all(|&byte| byte == 0),
+        "an encode with no stamp writes zeros behind the form"
+    );
     let payload = &units[1][header..];
     assert_eq!(
         payload[..8],
-        [2, 0, 0, 0, 0, 0, 0, 0],
-        "the unit's row count, then zeros"
+        [2, 0, 0, 0, 2, 0, 0, 0],
+        "the unit's row count, its form, then zeros"
     );
     for (index, row) in payload[8..8 + 2 * 96].chunks(96).enumerate() {
         assert_eq!(row[..32], entry.key);
@@ -2759,13 +2764,14 @@ fn resealed(change: impl FnOnce(&mut [u8])) -> Vec<Box<[u8; UNIT_LEN]>> {
         start + 8 + ROWS * ROW_LEN < UNIT_LEN,
         "a full unit has unused bytes after its rows"
     );
+    as_form_0(&mut units);
     let payload = &mut units[DAMAGED][start..];
     assert_eq!(
         payload[..4],
         (ROWS as u32).to_le_bytes(),
         "data unit 2 is full as encoded"
     );
-    assert_eq!(payload[4..8], [0; 4], "bytes 4..8 are zero as encoded");
+    assert_eq!(payload[4..8], [0; 4], "bytes 4..8 are zero in form 0");
     assert!(
         payload[8 + ROWS * ROW_LEN..].iter().all(|&byte| byte == 0),
         "the bytes after the rows are zero as encoded"
@@ -2773,6 +2779,29 @@ fn resealed(change: impl FnOnce(&mut [u8])) -> Vec<Box<[u8; UNIT_LEN]>> {
     change(payload);
     reseal(&mut units[DAMAGED], DAMAGED);
     units
+}
+
+pub(crate) fn as_form_0(units: &mut [Box<[u8; UNIT_LEN]>]) {
+    let start = layout().1.header_bytes();
+    for (at, unit) in units.iter_mut().enumerate() {
+        let payload = &mut unit[start..];
+        match at {
+            0 => {
+                assert_eq!(payload[20..24], 2u32.to_le_bytes(), "unit 0 names form 2");
+                assert!(payload[24..].iter().all(|&byte| byte == 0), "no stamp");
+                payload[20..24].fill(0);
+            }
+            _ => {
+                assert_eq!(payload[4], 2, "unit {at} names form 2");
+                let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
+                for row in payload[8..8 + filled * ROW_LEN].chunks(ROW_LEN) {
+                    assert_eq!(row[76..80], [0; 4], "unit {at} holds no live second");
+                }
+                payload[4] = 0;
+            }
+        }
+        reseal(unit, at);
+    }
 }
 
 /// Encodes the header of `unit`, unit `at` of capture [`CAPTURE`] by [`SESSION`], again over its payload, so the unit
@@ -2858,6 +2887,28 @@ fn a_data_unit_naming_form_1_in_a_form_0_slot_that_fails_its_checks_loads_the_sl
         let unit = DAMAGED as u32;
         let damage = slot.damage.clone().expect("unit 2 fails its content check");
         let case = format!("reserved byte {reserved:?} set");
+        assert_eq!(damage.first, UnitDamage::Content { unit }, "{case}");
+        assert_eq!(
+            (damage.failed, damage.unread),
+            (vec![unit], vec![]),
+            "{case}"
+        );
+        assert_eq!(slot.verdict, Err(super::LoadRefusal::StaleWrite), "{case}");
+        assert_eq!(slot.cause, Some(super::LoadCause::Saved), "{case}");
+    }
+}
+
+#[test]
+fn a_data_unit_naming_form_2_in_a_form_0_slot_that_fails_its_checks_loads_the_slot_cold() {
+    for at in [6, 7, 8 + 74, 8 + 75] {
+        let units = resealed(|payload| {
+            payload[4] = 2;
+            payload[at] = 1;
+        });
+        let slot = decode(&units, 0..units.len()).finish();
+        let unit = DAMAGED as u32;
+        let damage = slot.damage.clone().expect("unit 2 fails its content check");
+        let case = format!("payload byte {at} set");
         assert_eq!(damage.first, UnitDamage::Content { unit }, "{case}");
         assert_eq!(
             (damage.failed, damage.unread),

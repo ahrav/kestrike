@@ -6429,6 +6429,44 @@ fn a_finished_release_refuses_a_handoff_while_a_host_reports_a_build_outside_its
 }
 
 #[test]
+fn a_handoff_under_a_release_onto_the_writer_of_the_dated_forms_is_admitted_beside_their_reader_and_refused_beside_the_landed_build()
+ {
+    const READER: [u8; 32] = [0x79; 32];
+    const LANDED: [u8; 32] = [0x7A; 32];
+    let writer = FormatSet::current();
+    let (landed, reader) = super::gate::dated_builds(writer);
+    let mut only = release(1, NEW);
+    only.colors = vec![A];
+    only.formats.extend([(READER, reader), (LANDED, landed)]);
+    let mut world = World::new();
+    let mut gate = gate();
+    run_to_done(&mut gate, &mut world, start(A, only));
+    world.later(20);
+    let incompatible = Decision::Refused(Reason::Incompatible);
+    for (what, build, refused) in [
+        ("their reader", READER, false),
+        ("the landed build", LANDED, true),
+    ] {
+        for (at, id) in [(3, 0x31), (4, 0x41)] {
+            let (mut world, mut gate) = (world.clone(), gate.clone());
+            world.hosts.get_mut(&host(3)).unwrap().digest = Some(build);
+            let command = handoff(&world, at, id);
+            let outcome = tick(&mut gate, &mut world, vec![command]);
+            let case = format!("host 3 on {what}, a handoff of shard {at}");
+            match refused {
+                true => assert_eq!(outcome.decisions, [incompatible], "{case}"),
+                false => assert!(
+                    matches!(outcome.decisions[..], [Decision::Admitted(_)]),
+                    "{case}: {:?}",
+                    outcome.decisions
+                ),
+            }
+            assert_eq!((outcome.state, gate.halt()), (State::Done, None), "{case}");
+        }
+    }
+}
+
+#[test]
 fn control_finished_builds_unread_fails_the_finished_release_scenario() {
     let (failures, refusals) = with_plant(Plant::FinishedBuildsUnread, finished_release_failures);
     assert_eq!(

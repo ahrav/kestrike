@@ -1,7 +1,7 @@
 use super::GuardedLoad;
 use super::capture::CaptureEntry;
 use super::checkpoint::{
-    Checkpoint, Counted, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, encode_counted,
+    Checkpoint, Counted, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, encode_counted, encode_stamped,
 };
 use super::checkpoint_tests::{
     Fed, SESSION, canonical, checkpoint, damaged, limits, no_suffix, routing, settle, whole,
@@ -34,7 +34,6 @@ pub(crate) fn stamped(since: u64) -> BootStamp {
     BootStamp::of(&here(), since)
 }
 
-/// When `deadline_ns == 0` and `lifetime_ms != 0`, form 2 stores `lifetime_ms` in bytes `76..80` of each row and leaves bytes `56..68` zero. `change` receives each unit's index and mutable payload before sealing.
 pub(crate) fn dated_slot_with(
     write: BlockWrite,
     checkpoint: Checkpoint,
@@ -45,34 +44,31 @@ pub(crate) fn dated_slot_with(
     let members = (entries, Counted::of(entries));
     let seal = (Crc32c::detect(), write);
     let rows = encode_counted(seal, checkpoint, members, u32::MAX, &mut Vec::new()).unwrap();
-    let mut seconds = entries.iter().flat_map(|entry| {
-        let live_s = match entry.deadline_ns {
-            0 => entry.lifetime_ms,
-            _ => 0,
-        };
-        std::iter::repeat_n(live_s, entry.extents.len())
-    });
     let units = rows.iter().enumerate().map(|(at, unit)| {
         let mut payload = logical(write, unit);
-        if at == 0 {
-            payload[20..24].copy_from_slice(&2u32.to_le_bytes());
-            if let Some(stamp) = stamp {
-                payload[24..24 + STAMP_LEN].copy_from_slice(&stamp.encode());
-            }
-        } else {
-            payload[4] = 2;
-            let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
-            for row in 0..filled {
-                let base = 8 + row * stride(write);
-                let live_s = seconds.next().expect("a row of an entry");
-                assert!(live_s == 0 || payload[base + 56..base + 68] == [0; 12]);
-                payload[base + 76..base + 80].copy_from_slice(&live_s.to_le_bytes());
-            }
+        if let (0, Some(stamp)) = (at, stamp) {
+            assert_eq!(payload[24..24 + STAMP_LEN], [0; STAMP_LEN]);
+            payload[24..24 + STAMP_LEN].copy_from_slice(&stamp.encode());
         }
         change(at, &mut payload);
         sealed_under(write, checkpoint, at, &payload)
     });
     units.collect()
+}
+
+pub(crate) fn form_0(write: BlockWrite, checkpoint: Checkpoint, entries: &[CaptureEntry]) -> Units {
+    let undated = |at: usize, payload: &mut Vec<u8>| {
+        if at == 0 {
+            return payload[20..24].fill(0);
+        }
+        payload[4] = 0;
+        let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
+        for row in 0..filled {
+            let base = 8 + row * stride(write);
+            payload[base + 76..base + 80].fill(0);
+        }
+    };
+    dated_slot_with(write, checkpoint, entries, None, undated)
 }
 
 pub(crate) fn dated_slot(
@@ -147,16 +143,7 @@ fn a_row_of_form_0_or_1_whose_pair_has_a_zero_deadline_and_a_lifetime_loads_as_a
         });
         let folded: Vec<_> = folded.collect();
         assert_ne!(folded, entries);
-        let seal = (Crc32c::detect(), write);
-        let members = (&folded[..], Counted::of(&folded));
-        let mut units = encode_counted(
-            seal,
-            checkpoint(CAPTURE),
-            members,
-            u32::MAX,
-            &mut Vec::new(),
-        )
-        .unwrap();
+        let mut units = form_0(write, checkpoint(CAPTURE), &folded);
         zero_each_deadline_of_one(write, &mut units);
         let slot = load(write, &entries, &units);
         assert!(
@@ -172,39 +159,63 @@ fn a_row_of_form_0_or_1_whose_pair_has_a_zero_deadline_and_a_lifetime_loads_as_a
 }
 
 #[test]
-fn the_undated_encoders_write_an_entry_that_holds_a_live_second_with_the_absent_pair() {
-    let (kind, body) = dated_insert(&live_entry(3, SESSION, LIVE));
-    let Some(Record::Insert(live)) = Record::decode(kind, &body) else {
-        panic!("the dated insert decodes");
+fn the_encoders_write_a_live_second_in_kinds_4_and_5_and_in_a_row_of_form_2_and_a_pair_in_kinds_1_and_3()
+ {
+    let live = live_entry(3, SESSION, LIVE);
+    let paired = CaptureEntry {
+        deadline_ns: 7_000_000_123,
+        lifetime_ms: 60_000,
+        ..live.clone()
     };
-    assert_eq!((live.deadline_ns, live.lifetime_ms), (0, LIVE));
-    let absent = live_entry(3, SESSION, 0);
-    let (kind, body) = Record::Insert(live.clone()).body().unwrap();
-    assert_eq!(kind, 1);
-    assert_eq!(
-        Record::decode(kind, &body),
-        Some(Record::Insert(absent.clone()))
-    );
+    let neither = live_entry(3, SESSION, 0);
     let replace = |new: &CaptureEntry| Record::Replace {
-        old: super::delta::identity_of(&live),
+        old: super::delta::identity_of(&paired),
         cause: super::delta::Cause::Evict,
         new: new.clone(),
     };
-    let (kind, body) = replace(&live).body().unwrap();
-    assert_eq!(kind, 3);
-    assert_eq!(Record::decode(kind, &body), Some(replace(&absent)));
+    for (entry, kinds, fixed) in [
+        (&live, (4, 5), 76),
+        (&paired, (1, 3), 72),
+        (&neither, (1, 3), 72),
+    ] {
+        let insert = Record::Insert(entry.clone());
+        let (kind, body) = insert.body().unwrap();
+        assert_eq!((kind, body.len()), (kinds.0, fixed + 8));
+        assert_eq!(Record::decode(kind, &body), Some(insert));
+        let (kind, body) = replace(entry).body().unwrap();
+        assert_eq!((kind, body.len()), (kinds.1, 57 + fixed + 8));
+        assert_eq!(Record::decode(kind, &body), Some(replace(entry)));
+    }
+    assert_eq!(
+        Record::Insert(live.clone()).body(),
+        Some(dated_insert(&live))
+    );
+    let old = super::delta_tests::remove(&paired, super::delta::Cause::Evict);
+    assert_eq!(replace(&live).body(), Some(dated_replace(&old, &live)));
+    for write in BOTH {
+        let mut entries = vec![live.clone()];
+        entries.extend(one_tenure(3, sized).into_iter().skip(1));
+        let units = dated_slot(write, checkpoint(CAPTURE), &entries, None);
+        let row = &logical(write, &units[1])[8..8 + stride(write)];
+        assert_eq!(row[56..68], [0; 12], "{write:?}: the absent pair");
+        assert_eq!(row[74..76], [0; 2], "{write:?}");
+        assert_eq!(row[76..80], LIVE.to_le_bytes(), "{write:?}");
+        let slot = load(write, &entries, &units);
+        assert_eq!(
+            whole(slot),
+            GuardedLoad::Warm(canonical(entries)),
+            "{write:?}"
+        );
+    }
+}
+
+#[test]
+fn the_form_0_bytes_of_an_entry_that_holds_a_live_second_load_it_with_the_absent_pair() {
+    let live = live_entry(3, SESSION, LIVE);
+    let absent = live_entry(3, SESSION, 0);
     for write in BOTH {
         let entries = [live.clone()];
-        let seal = (Crc32c::detect(), write);
-        let members = (&entries[..], Counted::of(&entries));
-        let units = encode_counted(
-            seal,
-            checkpoint(CAPTURE),
-            members,
-            u32::MAX,
-            &mut Vec::new(),
-        )
-        .unwrap();
+        let units = form_0(write, checkpoint(CAPTURE), &entries);
         let slot = load(write, &entries, &units);
         let loaded = GuardedLoad::Warm(vec![absent.clone()]);
         assert_eq!(whole(slot), loaded, "{write:?}");
@@ -439,6 +450,45 @@ fn a_dated_insert_and_a_dated_replace_decode_to_the_entry_s_pair_or_live_second(
     assert_eq!(Record::decode(7, &stamp), None);
 }
 
+#[test]
+fn a_replayed_dated_replace_excludes_its_old_identity_and_installs_its_new_entry_s_live_second() {
+    for write in BOTH {
+        let rows = vec![live_entry(600, SESSION, LIVE)];
+        let stamp = stamped(SESSION);
+        let units = dated_slot(write, checkpoint(CAPTURE), &rows, Some(&stamp));
+        let first = live_entry(700, SESSION, LIVE + 1);
+        let second = CaptureEntry {
+            version: first.version + 1,
+            ..live_entry(701, SESSION, LIVE + 2)
+        };
+        let widest = CaptureEntry {
+            extents: (0..crate::storage::geometry::EXTENT_LIMIT)
+                .map(|at| super::capture_tests::entry(0, 2, 200_000 + 8 * at).extents[0])
+                .collect(),
+            ..live_entry(702, SESSION, LIVE + 3)
+        };
+        let removal =
+            |entry: &CaptureEntry| super::delta_tests::remove(entry, super::delta::Cause::Evict);
+        let wide = dated_replace(&removal(&rows[0]), &widest);
+        assert_eq!(
+            wide.1.len(),
+            57 + 76 + 8 * crate::storage::geometry::EXTENT_LIMIT as usize
+        );
+        let bodies = vec![
+            stamp_record(&stamp),
+            dated_insert(&first),
+            dated_replace(&removal(&first), &second),
+            wide,
+        ];
+        let slot = replayed(write, &units, (SESSION, &bodies));
+        assert!(slot.suffix.installable(), "{write:?}: {:?}", slot.suffix);
+        assert!(restores(&slot, SESSION), "{write:?}");
+        let mut loaded = super::checkpoint_tests::loaded(whole(slot));
+        loaded.sort_by_key(CaptureEntry::slot);
+        assert_eq!(loaded, [second, widest], "{write:?}");
+    }
+}
+
 fn replayed(
     write: BlockWrite,
     units: &Units,
@@ -606,47 +656,87 @@ fn a_dated_insert_of_another_session_than_its_suffix_s_loads_without_its_live_se
 }
 
 #[test]
-fn the_encoders_write_form_0_and_the_kinds_1_to_3_with_no_byte_of_the_dated_forms() {
-    assert_eq!(super::checkpoint::WRITTEN_FORM, 0);
-    assert_eq!(super::delta::WRITTEN_KINDS, (1, 3));
+fn the_encoders_write_form_2_with_its_stamp_and_the_kinds_1_to_6() {
+    assert_eq!(super::checkpoint::WRITTEN_FORM, 2);
+    assert_eq!(super::delta::WRITTEN_KINDS, (1, 6));
+    let stamp = stamped(SESSION);
     for write in BOTH {
-        let entries = one_tenure(82, sized);
+        let entries = mixed(82);
         let seal = (Crc32c::detect(), write);
         let members = (&entries[..], Counted::of(&entries));
-        let units = encode_counted(
-            seal,
-            checkpoint(CAPTURE),
-            members,
-            u32::MAX,
-            &mut Vec::new(),
-        )
-        .unwrap();
+        let named = (checkpoint(CAPTURE), Some(&stamp));
+        let units = encode_stamped(seal, named, members, u32::MAX, &mut Vec::new()).unwrap();
+        assert_eq!(
+            units,
+            dated_slot(write, checkpoint(CAPTURE), &entries, Some(&stamp)),
+            "{write:?}"
+        );
         let first = logical(write, &units[0]);
-        assert!(first[20..].iter().all(|&byte| byte == 0), "{write:?}");
+        assert_eq!(first[20..24], 2u32.to_le_bytes(), "{write:?}");
+        assert_eq!(first[24..24 + STAMP_LEN], stamp.encode(), "{write:?}");
+        assert!(first[24 + STAMP_LEN..].iter().all(|&byte| byte == 0));
+        let mut seconds = entries.iter().map(|entry| match entry.deadline_ns {
+            0 => entry.lifetime_ms,
+            _ => 0,
+        });
         for unit in &units[1..] {
             let payload = logical(write, unit);
-            assert_eq!(payload[4], 0, "{write:?}");
+            assert_eq!(payload[4..8], [2, 0, 0, 0], "{write:?}");
             let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
             for row in 0..filled {
                 let base = 8 + row * stride(write);
-                let free = &payload[base + 74..base + 80];
-                assert!(free.iter().all(|&byte| byte == 0), "{write:?}");
+                assert_eq!(payload[base + 74..base + 76], [0; 2], "{write:?}");
+                let live_s = seconds.next().expect("one entry a row");
+                let stored = &payload[base + 76..base + 80];
+                assert_eq!(stored, live_s.to_le_bytes(), "{write:?}");
+                assert!(live_s == 0 || payload[base + 56..base + 68] == [0; 12]);
             }
         }
+        assert_eq!(seconds.next(), None, "{write:?}");
+        let above = BootStamp::of(&here(), SESSION + 2);
+        let named = (checkpoint(CAPTURE), Some(&above));
+        let unstamped = encode_stamped(seal, named, members, u32::MAX, &mut Vec::new()).unwrap();
+        assert_eq!(
+            unstamped,
+            dated_slot(write, checkpoint(CAPTURE), &entries, None),
+            "{write:?}: a stamp its session cannot decode is not written"
+        );
     }
     let entry = one_tenure(1, sized).remove(0);
-    let removal = super::delta_tests::remove(&entry, super::delta::Cause::Evict);
-    let identity = super::delta::identity_of(&entry);
-    let replace = Record::Replace {
-        old: identity,
-        cause: super::delta::Cause::Evict,
-        new: entry.clone(),
+    let live = CaptureEntry {
+        deadline_ns: 0,
+        lifetime_ms: LIVE,
+        ..entry.clone()
     };
-    let bodies = [Record::Insert(entry), removal, replace].map(|record| {
+    let removal = super::delta_tests::remove(&entry, super::delta::Cause::Evict);
+    let replace = |new: &CaptureEntry| Record::Replace {
+        old: super::delta::identity_of(&entry),
+        cause: super::delta::Cause::Evict,
+        new: new.clone(),
+    };
+    let records = [
+        Record::Insert(entry.clone()),
+        removal,
+        replace(&entry),
+        Record::Insert(live.clone()),
+        replace(&live),
+        Record::Stamp(stamp.encode()),
+    ];
+    let bodies = records.map(|record| {
         let (kind, body) = record.body().unwrap();
         (kind, body.len())
     });
-    assert_eq!(bodies, [(1, 72 + 8), (2, 57), (3, 57 + 72 + 8)]);
+    assert_eq!(
+        bodies,
+        [
+            (1, 72 + 8),
+            (2, 57),
+            (3, 57 + 72 + 8),
+            (4, 76 + 8),
+            (5, 57 + 76 + 8),
+            (6, STAMP_LEN)
+        ]
+    );
 }
 
 #[test]
@@ -914,18 +1004,7 @@ fn rows_of_one_entry_that_store_a_zero_deadline_and_a_deadline_of_one_beside_one
             }
         };
         let entries = two_rows(1);
-        let seal = (Crc32c::detect(), write);
-        let encoded = |entries: &[CaptureEntry]| {
-            let members = (entries, Counted::of(entries));
-            encode_counted(
-                seal,
-                checkpoint(CAPTURE),
-                members,
-                u32::MAX,
-                &mut Vec::new(),
-            )
-            .unwrap()
-        };
+        let encoded = |entries: &[CaptureEntry]| form_0(write, checkpoint(CAPTURE), entries);
         let agreeing = encoded(&entries);
         let mut differing = agreeing.clone();
         let mut payload = logical(write, &differing[1]);
@@ -954,4 +1033,317 @@ fn rows_of_one_entry_that_store_a_zero_deadline_and_a_deadline_of_one_beside_one
             "{write:?}: both rows fold"
         );
     }
+}
+
+fn torn(new: &[u8; UNIT_LEN], old: &[u8; UNIT_LEN], cut: usize) -> Box<[u8; UNIT_LEN]> {
+    let mut unit = Box::new(*old);
+    unit[..cut].copy_from_slice(&new[..cut]);
+    unit
+}
+
+fn cuts(payload_at: usize, marks: &[usize]) -> Vec<usize> {
+    let mut cuts = vec![0, 1, payload_at - 1, payload_at];
+    for &mark in marks {
+        cuts.extend([
+            payload_at + mark - 1,
+            payload_at + mark,
+            payload_at + mark + 1,
+        ]);
+    }
+    cuts.extend([512, 1024, UNIT_LEN - 512, UNIT_LEN - 1]);
+    cuts
+}
+
+#[test]
+fn a_suffix_block_whose_write_is_cut_at_a_boundary_of_its_stamp_or_of_a_dated_record_gives_no_stamp_and_no_insert()
+ {
+    let payload_at = UNIT_LEN - super::delta::room();
+    let below = Checkpoint {
+        session: SESSION - 2,
+        ..checkpoint(CAPTURE)
+    };
+    let floor = stamped(SESSION - 2);
+    let rows = vec![live_entry(600, SESSION - 2, LIVE)];
+    let wide = CaptureEntry {
+        extents: (0..520)
+            .map(|at| super::capture_tests::entry(0, 2, 16_000 + 8 * at).extents[0])
+            .collect(),
+        ..live_entry(702, SESSION, LIVE + 2)
+    };
+    let bodies = vec![
+        stamp_record(&floor),
+        dated_insert(&live_entry(700, SESSION, LIVE)),
+        dated_insert(&live_entry(701, SESSION, LIVE + 1)),
+        dated_insert(&wide),
+    ];
+    let marks = [
+        10,
+        26,
+        26 + 72,
+        26 + 72 + 16,
+        26 + 72 + 16 + 72,
+        26 + 72 + 16 + 76,
+    ];
+    for write in BOTH {
+        let units = dated_slot(write, below, &rows, Some(&floor));
+        let first = Block {
+            shard: shard(),
+            session: SESSION,
+            lsn: 0,
+        };
+        let blocks = packed_bodies(write, first, &bodies);
+        assert_eq!(
+            blocks.len(),
+            2,
+            "{write:?}: the wide insert spans two blocks"
+        );
+        let stale = Block {
+            session: SESSION - 2,
+            lsn: 9,
+            ..first
+        };
+        let earlier = packed_bodies(
+            write,
+            stale,
+            &[dated_insert(&live_entry(650, SESSION - 2, 9))],
+        );
+        let load = |blocks: &Blocks| {
+            let suffix = Suffix {
+                session: SESSION,
+                start: 0,
+                certified: 0,
+                end: 2,
+            };
+            let mut decode = decoding(write, (below, units.len()), READER, &[suffix]);
+            feed(&mut decode, 0, blocks);
+            let slot = finished(decode, &units, 0);
+            assert!(slot.suffix.installable(), "{write:?}: {:?}", slot.suffix);
+            let admitted = restores(&slot, SESSION) && restores(&slot, SESSION - 2);
+            let mut slots: Vec<usize> = super::checkpoint_tests::loaded(whole(slot))
+                .iter()
+                .map(CaptureEntry::slot)
+                .collect();
+            slots.sort_unstable();
+            (admitted, slots)
+        };
+        assert_eq!(load(&blocks), (true, vec![600, 700, 701, 702]), "{write:?}");
+        for old in [Box::new([0; UNIT_LEN]), earlier[0].clone()] {
+            for at in 0..2 {
+                for cut in cuts(payload_at, &marks) {
+                    let mut written = blocks.clone();
+                    written[at] = torn(&blocks[at], &old, cut);
+                    let case = format!("{write:?}, block {at} cut at {cut}");
+                    if written[at] == blocks[at] {
+                        continue;
+                    }
+                    if at == 0 {
+                        written[1] = old.clone();
+                    }
+                    let expected = match at {
+                        0 => (false, vec![600]),
+                        _ => (true, vec![600, 700, 701]),
+                    };
+                    assert_eq!(load(&written), expected, "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_checkpoint_unit_whose_write_is_cut_at_a_boundary_of_its_stamp_or_of_a_dated_row_gives_no_stamp_and_no_row_of_that_unit()
+ {
+    let stamp = stamped(SESSION);
+    let earlier = Checkpoint {
+        capture: CAPTURE - 1,
+        ..checkpoint(CAPTURE)
+    };
+    for write in BOTH {
+        let payload_at =
+            UNIT_LEN - super::compact_unit_tests::logical(write, &Box::new([0; UNIT_LEN])).len();
+        let entries = mixed(82);
+        let units = dated_slot(write, checkpoint(CAPTURE), &entries, Some(&stamp));
+        let stale = dated_slot(write, earlier, &entries, Some(&stamp));
+        assert_eq!(units.len(), 3, "{write:?}");
+        let whole_slot = load(write, &entries, &units);
+        assert!(restores(&whole_slot, SESSION), "{write:?}");
+        let row = 8 + 3 * stride(write);
+        let marks = [
+            [20, 24, 24 + STAMP_LEN],
+            [4, row + 76, row + 80],
+            [4, row + 76, row + 80],
+        ];
+        for old in [vec![Box::new([0; UNIT_LEN]); 3], stale.clone()] {
+            for at in 0..3 {
+                for cut in cuts(payload_at, &marks[at]) {
+                    let mut written = units.clone();
+                    written[at] = torn(&units[at], &old[at], cut);
+                    if written[at] == units[at] {
+                        continue;
+                    }
+                    let case = format!("{write:?}, unit {at} cut at {cut}");
+                    let slot = load(write, &entries, &written);
+                    let damage = slot.damage.clone().expect("the cut unit fails");
+                    assert_eq!(damage.failed, [at as u32], "{case}");
+                    assert_eq!(restores(&slot, SESSION), at != 0, "{case}");
+                    let kept: Vec<CaptureEntry> = match at {
+                        0 => entries.clone(),
+                        1 => entries[41..].to_vec(),
+                        _ => entries[..41].to_vec(),
+                    };
+                    assert_eq!(slot.load(), GuardedLoad::Warm(canonical(kept)), "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_log_takes_its_stamp_once_as_the_one_record_of_its_suffix_s_first_block() {
+    use super::suffix::{SuffixLimits, SuffixLog};
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + 20,
+        ..no_suffix()
+    };
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 2,
+        uncertified: 1 << 20,
+    };
+    let suffix = |end: u64| Suffix {
+        session: SESSION,
+        start: 5,
+        certified: 5,
+        end,
+    };
+    let identity = (Crc32c::detect(), shard());
+    let stamp = stamped(SESSION - 2);
+    for write in BOTH {
+        let opened = |end: u64| {
+            let mut log = SuffixLog::default();
+            log.seals(write);
+            assert!(log.open(identity, (limits, &layout), suffix(end), 0));
+            log
+        };
+        let mut unopened = SuffixLog::default();
+        assert!(!unopened.stamp(7, &stamp), "{write:?}: an unopened log");
+        let mut unreserved = opened(5);
+        assert!(!unreserved.stamp(7, &stamp), "{write:?}: no reserved block");
+        assert_eq!(unreserved.queued(), (0, 0), "{write:?}");
+        let mut above = opened(20);
+        let later = stamped(SESSION + 2);
+        assert!(
+            !above.stamp(7, &later),
+            "{write:?}: a since above the session"
+        );
+        assert_eq!((above.queued(), above.next_seq()), ((0, 0), 0), "{write:?}");
+        let mut used = opened(20);
+        let insert = Record::Insert(live_entry(700, SESSION, LIVE));
+        used.append(7, &insert).unwrap();
+        assert!(
+            !used.stamp(7, &stamp),
+            "{write:?}: a log that holds a record"
+        );
+        let mut log = opened(20);
+        assert!(log.stamp(7, &stamp), "{write:?}");
+        assert_eq!(
+            (log.head(), log.next_seq(), log.queued(), log.pending()),
+            (6, 1, (1, 0), true),
+            "{write:?}: the stamp's block is sealed and waits for its write"
+        );
+        assert!(!log.stamp(8, &stamp), "{write:?}: a second stamp");
+        let position = log.append(8, &insert).unwrap();
+        assert_eq!(
+            position >> 32,
+            6,
+            "{write:?}: the insert opens the next block"
+        );
+        log.seal_cut();
+        let mut blocks: Blocks = Vec::new();
+        for lsn in 5..7 {
+            let mut unit = Box::new([0; UNIT_LEN]);
+            assert_eq!(log.take(&mut unit), Some(lsn), "{write:?}");
+            log.written(lsn);
+            blocks.push(unit);
+        }
+        let first = Block {
+            shard: shard(),
+            session: SESSION,
+            lsn: 5,
+        };
+        let mut unit = *blocks[0];
+        assert_eq!(
+            super::delta::stamp(Crc32c::detect(), write, first, READER, &mut unit),
+            Some(stamp),
+            "{write:?}"
+        );
+        let bodies = [
+            stamp_record(&stamp),
+            dated_insert(&live_entry(700, SESSION, LIVE)),
+        ];
+        let expected: Blocks = bodies
+            .iter()
+            .zip(5..)
+            .flat_map(|(body, lsn)| {
+                packed_bodies(write, Block { lsn, ..first }, std::slice::from_ref(body))
+            })
+            .collect();
+        assert_eq!(blocks[0], expected[0], "{write:?}: the stamp's block");
+        let (kind, body) = insert.body().unwrap();
+        let mut packer = Packer::under(write);
+        push(&mut packer, 1, (kind, &body));
+        packer.seal();
+        let mut second = Box::new([0; UNIT_LEN]);
+        let payload = packer.sealed.pop_front().unwrap();
+        seal_under(
+            Crc32c::detect(),
+            write,
+            Block { lsn: 6, ..first },
+            &payload,
+            &mut second,
+        );
+        assert_eq!(blocks[1], second, "{write:?}: the insert's block");
+    }
+}
+
+#[test]
+fn a_block_of_dated_inserts_holds_fewer_records_than_one_of_undated_inserts_and_no_more_than_the_replay_charges()
+ {
+    let count = 10_000;
+    let entries = |live: bool| {
+        (0..count).map(move |at| CaptureEntry {
+            deadline_ns: if live { 0 } else { 7_000_000_123 },
+            lifetime_ms: 60_000,
+            ..live_entry(at, SESSION, 0)
+        })
+    };
+    let blocks = |write: BlockWrite, live: bool| {
+        let mut packer = Packer::under(write);
+        for (seq, entry) in (0..).zip(entries(live)) {
+            let (kind, body) = Record::Insert(entry).body().unwrap();
+            assert_eq!((kind, body.len()), if live { (4, 84) } else { (1, 80) });
+            push(&mut packer, seq, (kind, &body));
+        }
+        packer.seal();
+        packer.sealed.len()
+    };
+    let atomic = BlockWrite::Atomic;
+    let sealed = BlockWrite::Sealed;
+    assert_eq!(
+        (
+            super::delta::room_under(atomic),
+            super::delta::room_under(sealed)
+        ),
+        (3980, 3868)
+    );
+    assert_eq!((blocks(atomic, false), blocks(atomic, true)), (243, 253));
+    assert_eq!((blocks(sealed, false), blocks(sealed, true)), (250, 260));
+    let charged = |blocks: usize| (blocks * (super::delta::room() / 88)) as u64;
+    assert!(charged(253) >= count as u64 && charged(243) >= count as u64);
+    assert_eq!(
+        super::delta::room() / 88,
+        45,
+        "the inserts a block is charged for"
+    );
 }

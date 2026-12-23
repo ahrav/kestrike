@@ -47,10 +47,11 @@ use std::collections::VecDeque;
 use crate::net::ownership::Shard;
 
 use super::super::device::BlockWrite;
+use super::super::portable::BootStamp;
 use super::super::record::Crc32c;
 #[cfg(test)]
 use super::delta::Record;
-use super::delta::{Block, Change, Frame, Packer, UNIT_LEN, blocks, seal_under};
+use super::delta::{Block, Change, Frame, Packer, STAMP_FRAME, UNIT_LEN, blocks, seal_under};
 use super::durable::{LSN_LIMIT, advance, position};
 use crate::failover::records::{Layout, Suffix};
 
@@ -222,6 +223,29 @@ impl SuffixLog {
         self.covered(floor);
         self.extend(suffix.end);
         valid
+    }
+
+    pub(crate) fn stamp(&mut self, now: u64, stamp: &BootStamp) -> bool {
+        let Some((limits, _)) = self.open else {
+            return false;
+        };
+        let unused = self.seq == 0
+            && self.head == self.start
+            && self.packer.empty()
+            && self.sealed.is_empty()
+            && self.outstanding.is_none();
+        let held = self.head < self.reserved.min(self.capacity)
+            && self.head < self.certified.saturating_add(limits.uncertified);
+        let Some(bytes) = stamp.stored(self.session).filter(|_| unused && held) else {
+            return false;
+        };
+        self.opened = Some(now);
+        self.packer.push(self.seq, STAMP_FRAME, |out| {
+            out.extend_from_slice(&bytes);
+        });
+        self.seq += 1;
+        self.seal_cut();
+        true
     }
 
     pub(crate) fn block_write(&self) -> BlockWrite {

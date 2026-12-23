@@ -99,6 +99,8 @@ pub(crate) type RefusedObserver = Box<
 
 thread_local! {
     pub(crate) static REFUSED: RefCell<Option<RefusedObserver>> = const { RefCell::new(None) };
+    pub(crate) static BOOTED: Cell<Option<crate::storage::portable::BootWitness>> =
+        const { Cell::new(None) };
 }
 
 /// How the record sink answers a write.
@@ -400,10 +402,28 @@ pub(crate) fn staged_reading_on<R>(
     reading: Reading,
     body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
 ) -> R {
+    staged_reading_over(volume, registry, (|| storage(1), reading), body)
+}
+
+pub(crate) fn staged_reading_over<R>(
+    volume: (Shared, Media),
+    registry: Control,
+    (make, reading): (fn() -> Storage<TestPlatform>, Reading),
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    staged_as(Role::Restart, registry, volume, (make, 0, reading), body)
+}
+
+pub(crate) fn staged_fresh_reading<R>(
+    store: Shared,
+    reading: Reading,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    let media = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
     staged_as(
-        Role::Restart,
-        registry,
-        volume,
+        Role::Fresh,
+        shared_table(Vec::new()),
+        (store, media),
         (|| storage(1), 0, reading),
         body,
     )
@@ -478,6 +498,7 @@ fn staged_reading_by<R>(
     let storage = make();
     let (clock, script) = ScriptedClock::with_script();
     script.queue(&[reading]);
+    script.boot(BOOTED.with(Cell::get));
     let wire = Wire::new();
     let receive = wire.pool();
     let client_wire = Wire::new();
