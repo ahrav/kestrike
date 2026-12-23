@@ -62,6 +62,13 @@ const RECORD_BYTES_MAX: usize = 1 << 20;
 /// the flag has another value, opens without it.
 #[cfg(target_os = "linux")]
 const O_NONBLOCK: i32 = 0o4000;
+/// Linux's `O_NOFOLLOW`, under which an open refuses a link at the last name of its path, or
+/// under `O_PATH` gives the link itself. The two architectures the crate's install records name
+/// give it two values, and [`entry`] opens by it on a Linux host of either.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const O_NOFOLLOW: i32 = 0o100_000;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const O_NOFOLLOW: i32 = 0o400_000;
 
 /// The controlled native build's record of an install's source and patch
 /// set: `values[i]` is the value of the `LINEAGE[i]` line.
@@ -196,6 +203,120 @@ pub fn opened(path: &Path) -> io::Result<Option<fs::File>> {
     Ok(opened.metadata()?.is_file().then_some(opened))
 }
 
+/// An install's prefix, resolved once and held open. [`Held::open`] resolves the prefix, each
+/// link followed, and opens the directory at the resolved path; [`Held::record`] and
+/// [`Held::archive`] resolve a file's name and open the resolved file beneath that directory,
+/// which stays the one opened whatever is renamed over its path.
+pub struct Held {
+    root: PathBuf,
+    directory: fs::File,
+}
+
+/// Opens `name`, an entry of the open directory `directory` or, with none, a path of its own:
+/// a regular file for reading where `file` is set, and a directory else. The entry is opened
+/// through the directory's descriptor under `/proc/self/fd` and under `O_NOFOLLOW`, so a link at
+/// that name is not followed, and the opened entry's own type is read: a file is opened without
+/// a wait, and a directory under `O_PATH`, which asks no leave to list it.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+fn entry(directory: Option<&fs::File>, _: &Path, name: &Path, file: bool) -> Option<fs::File> {
+    use std::os::fd::AsRawFd as _;
+    const O_PATH: i32 = 0o10_000_000;
+    let through = |held: &fs::File| std::format!("/proc/self/fd/{}", held.as_raw_fd());
+    let path = directory.map_or_else(|| name.into(), |held| Path::new(&through(held)).join(name));
+    let mut options = fs::File::options();
+    options.read(true);
+    let flags = if file { O_NONBLOCK } else { O_PATH };
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, flags | O_NOFOLLOW);
+    let opened = options.open(path).ok()?;
+    let kind = opened.metadata().ok()?;
+    let wanted = if file { kind.is_file() } else { kind.is_dir() };
+    wanted.then_some(opened)
+}
+
+/// On every other host the entry is opened by its path under `at`, the directory's path: a link
+/// at that name is followed there, and a file is opened as [`regular`] opens it.
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+fn entry(_: Option<&fs::File>, at: &Path, name: &Path, file: bool) -> Option<fs::File> {
+    if file {
+        return regular(&at.join(name)).ok()?;
+    }
+    let opened = fs::File::open(at.join(name)).ok()?;
+    opened.metadata().ok()?.is_dir().then_some(opened)
+}
+
+impl Held {
+    /// Resolves `prefix` and opens the directory it names, or gives `None` where either fails.
+    pub fn open(prefix: &Path) -> Option<Self> {
+        let root = fs::canonicalize(prefix).ok()?;
+        let directory = entry(None, Path::new(""), &root, false)?;
+        Some(Self { root, directory })
+    }
+
+    /// The install's `lib` under the resolved prefix.
+    pub fn lib(&self) -> PathBuf {
+        self.root.join(LIB.trim_start_matches('/'))
+    }
+
+    /// The place below the resolved prefix of the install's build record, `build.txt` in
+    /// [`RECORD_DIRECTORY`], where its name resolves to a regular file under that prefix: a link
+    /// at `share`, at the record's directory or at `build.txt` is followed where it stays under
+    /// the prefix, and a record that a link leads to outside it gives `None`, as does a prefix
+    /// that resolves to a name that is no UTF-8.
+    pub fn record_below(&self) -> Option<PathBuf> {
+        let directory = std::format!("{}{RECORD_DIRECTORY}", self.root.to_str()?);
+        self.resolved(Path::new(&record_file(&directory)), &self.root)
+    }
+
+    /// The install's build record at [`Held::record_below`], opened as [`Held::beneath`] opens it.
+    pub fn record(&self) -> Option<fs::File> {
+        self.beneath(&self.record_below()?)
+    }
+
+    /// The archive at `path`, opened as [`Held::beneath`] opens it, where the path resolves to a
+    /// file under the prefix's own [`Held::lib`], and `None` for every other.
+    pub fn archive(&self, path: &Path) -> Option<fs::File> {
+        self.beneath(&self.resolved(path, &self.lib())?)
+    }
+
+    /// The place below the resolved prefix of the regular file that `path` resolves to, each
+    /// link followed, where that file stands under `within`, a directory under the prefix. The
+    /// resolved path's type is read here, so a FIFO or a device that stands there is not opened.
+    fn resolved(&self, path: &Path, within: &Path) -> Option<PathBuf> {
+        let file = fs::canonicalize(path).ok()?;
+        if !file.starts_with(within) || !fs::metadata(&file).ok()?.is_file() {
+            return None;
+        }
+        Some(file.strip_prefix(&self.root).ok()?.to_path_buf())
+    }
+
+    /// Opens for reading the regular file at `below`, a place of plain names under the held
+    /// directory, or gives `None`. Each name is opened in turn as an entry of the directory
+    /// opened before it, as [`entry`] opens it: on Linux a name exchanged for a link behind the
+    /// resolution that gave `below` is refused and not followed, and `None` is also a host whose
+    /// `/proc` is not mounted.
+    pub fn beneath(&self, below: &Path) -> Option<fs::File> {
+        let (mut at, mut names) = (self.root.clone(), below.iter().peekable());
+        let mut directory = None;
+        while let Some(name) = names.next() {
+            let file = names.peek().is_none();
+            let held = directory.as_ref().unwrap_or(&self.directory);
+            let opened = entry(Some(held), &at, Path::new(name), file)?;
+            if file {
+                return Some(opened);
+            }
+            at.push(name);
+            directory = Some(opened);
+        }
+        None
+    }
+}
+
 /// Locks [`LOCK`] of the generated tree `root` shared and returns the locked file. Dropping the
 /// file releases the lock.
 ///
@@ -248,22 +369,19 @@ pub struct Recorded {
     pub archives: String,
 }
 
-/// What the build record of an install states, `file`, which is `build.txt`
-/// in the install's [`record_directory`] or the file that name resolves to:
+/// What the build record of an install states, `opened`, the open file of `build.txt` in the
+/// install's [`record_directory`], as [`Held::record`] opens it:
 /// the digest of the patch set that the
 /// controlled build applied, the value of the record's one line that opens
 /// with `Patches: `, 64 lowercase
 /// hexadecimal digits, and its `Archive: ` lines. A line ends at a line feed, with a carriage return
 /// ahead of it dropped, so a carriage return elsewhere stays in its line.
-/// `None` is an install that gives no digest: one without the record, which
-/// no controlled build made, a record that is no regular file or is not
+/// `None` is a record that gives no digest: one that is not
 /// read, one of more than [`RECORD_BYTES_MAX`] bytes, one that holds no such
 /// line or several, and a line of another value. The function reads no more
-/// of a record than that bound and one byte, into one buffer of that size,
-/// from the file [`regular`] opened.
-pub fn install_patches(file: &Path) -> Option<Recorded> {
+/// of a record than that bound and one byte, into one buffer of that size.
+pub fn install_patches(opened: fs::File) -> Option<Recorded> {
     use io::Read as _;
-    let opened = regular(file).ok()??;
     // The byte above the bound tells a longer record from one of the bound's bytes.
     let mut bytes = Vec::with_capacity(RECORD_BYTES_MAX + 1);
     let mut bounded = opened.take(RECORD_BYTES_MAX as u64 + 1);

@@ -6,9 +6,9 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::select::{
-    INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, digest_words,
+    Held, INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, digest_words,
     flags_line, include_root, install_patches, matching, normalized, opened, prefixes,
-    record_directory, record_file, recorded, recorded_sanitizer, sanitizer, shared,
+    record_directory, record_file, recorded, recorded_sanitizer, regular, sanitizer, shared,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -673,7 +673,8 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     let (printed, libdir) = (std::format!("{prefix}\n"), std::format!("{prefix}/lib"));
     let read = |printed: &[u8], libdir: &str| {
         let file = record_directory(printed, libdir).map(|directory| record_file(&directory));
-        file.and_then(|file| install_patches(Path::new(&file)))
+        let opened = file.and_then(|file| regular(Path::new(&file)).ok()?);
+        opened.and_then(install_patches)
     };
     let given = |printed: &[u8], libdir: &str| read(printed, libdir).map(|record| record.patches);
     assert_eq!(
@@ -836,6 +837,68 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     std::fs::remove_file(&record).unwrap();
     std::fs::write(&record, &held).unwrap();
     assert_eq!(kept(&record).ok(), Some(true), "an opened record");
+}
+
+/// The build opens the install's record and each of its archives beneath the held directory of
+/// the resolved prefix and follows no link on the way. Over a prefix whose record states one patch
+/// set and a foreign tree whose record states another: the record's place is resolved, `share` is
+/// then exchanged for a link to the foreign tree's, and the open beneath the held directory gives
+/// no file, where an open of the resolved path by its name reads the foreign record. With `share`
+/// back the open gives the prefix's record. The prefix itself then moves to another name and a
+/// link to the foreign tree takes its name: the open beneath the held directory still gives the
+/// prefix's record, where an open by name reads the foreign one, and the record resolved again by
+/// name, which now leads out of the held prefix, is refused. An archive of the prefix's own `lib`
+/// is opened the same way, and one that a link leads to outside `lib` is not.
+#[test]
+fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_resolution() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const FOREIGN: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let tree = Tree::new("held-prefix");
+    let (prefix, foreign) = (tree.0.join("prefix"), tree.0.join("foreign"));
+    for (root, patches) in [(&prefix, APPLIED), (&foreign, FOREIGN)] {
+        std::fs::create_dir_all(root.join("share/spdk-sys")).unwrap();
+        let record = root.join("share/spdk-sys/build.txt");
+        std::fs::write(record, std::format!("Patches: {patches}\n")).unwrap();
+        std::fs::create_dir(root.join("lib")).unwrap();
+        std::fs::write(root.join("lib/libown.a"), patches).unwrap();
+    }
+    let held = Held::open(&prefix).unwrap();
+    let stated = |opened: Option<std::fs::File>| {
+        let record = opened.and_then(install_patches);
+        record.map(|record| record.patches)
+    };
+    assert_eq!(stated(held.record()).as_deref(), Some(APPLIED));
+    let record = prefix.join("share/spdk-sys/build.txt");
+    let below = held.record_below().unwrap();
+    assert_eq!(below, Path::new("share/spdk-sys/build.txt"));
+    let (share, kept) = (prefix.join("share"), prefix.join("share-kept"));
+    std::fs::rename(&share, &kept).unwrap();
+    std::os::unix::fs::symlink(foreign.join("share"), &share).unwrap();
+    assert_eq!(stated(regular(&record).unwrap()).as_deref(), Some(FOREIGN));
+    assert_eq!(stated(held.beneath(&below)), None, "a link at `share`");
+    std::fs::remove_file(&share).unwrap();
+    std::fs::rename(&kept, &share).unwrap();
+    assert_eq!(stated(held.beneath(&below)).as_deref(), Some(APPLIED));
+    let moved = tree.0.join("moved");
+    std::fs::rename(&prefix, &moved).unwrap();
+    std::os::unix::fs::symlink(&foreign, &prefix).unwrap();
+    assert_eq!(stated(regular(&record).unwrap()).as_deref(), Some(FOREIGN));
+    assert_eq!(stated(held.beneath(&below)).as_deref(), Some(APPLIED));
+    assert_eq!(stated(held.record()), None, "a prefix that leads elsewhere");
+    std::fs::remove_file(&prefix).unwrap();
+    std::fs::rename(&moved, &prefix).unwrap();
+    let read = |opened: Option<std::fs::File>| opened.map(std::io::read_to_string);
+    let own = read(held.archive(&prefix.join("lib/libown.a")));
+    assert_eq!(own.map(Result::unwrap).as_deref(), Some(APPLIED));
+    let led = prefix.join("lib/libled.a");
+    std::os::unix::fs::symlink(foreign.join("lib/libown.a"), &led).unwrap();
+    assert!(held.archive(&led).is_none(), "an archive outside `lib`");
+    let record = prefix.join("lib/librecord.a");
+    std::os::unix::fs::symlink(prefix.join("share/spdk-sys/build.txt"), &record).unwrap();
+    assert!(
+        held.archive(&record).is_none(),
+        "a file of the prefix outside `lib`"
+    );
 }
 
 /// Starts a writer that waits to hand `text` to the first reader that opens the FIFO `fifo`: its

@@ -46,10 +46,14 @@
 //! as a rerun input, so an entry made, removed or exchanged in that
 //! directory, in `share` or in the prefix itself reruns the script at the
 //! next build. The prefix
-//! is resolved once, ahead of the record's read: the record's file is
+//! is resolved once, ahead of the record's read, and the directory at the
+//! resolved path is opened and held: the record's file is
 //! resolved under it, with each link followed, and read only where the
-//! resolved file stands under the resolved prefix, the archives are staged
-//! from the files that check resolved, and the digest is handed on behind
+//! resolved file stands under the resolved prefix and opens beneath the held
+//! directory with no link followed, so a name of its resolved path that is
+//! exchanged for a link behind the resolution gives no digest; each linked
+//! archive is opened the same way, the archives are staged
+//! from the files that check opened, and the digest is handed on behind
 //! the staging. The second,
 //! `COMMIT_PATCHES`, is taken of the `native/patches` the build reads, the
 //! files of the checkout it runs in and no commit's objects, by the rule of
@@ -93,7 +97,7 @@
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Seek as _};
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -216,33 +220,29 @@ fn main() {
     // a place Cargo was not told of.
     //
     // The install is resolved once, ahead of the record's read: its prefix, which stands two levels
-    // above the record's directory, with each link followed. The record's file is resolved once
+    // above the record's directory, with each link followed, and the directory at the resolved
+    // prefix is opened and held. The record's file is resolved once
     // under that place, each link at `share`, at the record's directory and at `build.txt` followed,
     // and the resolved file is the one read, only where it stands under the resolved prefix: a record
-    // that a link leads to outside the prefix gives no digest and fails no build. The library
+    // that a link leads to outside the prefix gives no digest and fails no build. It is opened
+    // beneath the held directory with no link followed, as each archive is below, so a name of the
+    // resolved path that is exchanged for a link behind the resolution is not followed. The library
     // directory and each archive are held to the prefix below, and the archives are staged from the
-    // resolved paths that check read. A prefix or an archive that is a link, turned to another
+    // files that check opened. A prefix or an archive that is a link, turned to another
     // install between two reads of one run, then gives no digest of the one for archives of the
     // other.
     let directory = record.as_deref().filter(|held| Path::new(held).is_dir());
-    let root = directory.and_then(|directory| {
-        let prefix = Path::new(directory).ancestors().nth(2)?;
-        let below = Path::new(directory).strip_prefix(prefix).ok()?;
-        let root = fs::canonicalize(prefix).ok()?;
-        let record = root.join(below);
-        Some((root, record))
-    });
+    let held = directory
+        .and_then(|directory| Path::new(directory).ancestors().nth(2))
+        .and_then(select::Held::open);
     let recorded = match directory {
         Some(directory) => {
             println!("cargo::rerun-if-changed={directory}");
             let file = select::record_file(directory);
             if fs::metadata(&file).is_ok_and(|entry| entry.is_file()) {
                 println!("cargo::rerun-if-changed={file}");
-                let held = root.as_ref().and_then(|(root, record)| {
-                    let file = fs::canonicalize(select::record_file(record.to_str()?)).ok()?;
-                    file.starts_with(root).then_some(file)
-                });
-                held.as_deref().and_then(select::install_patches)
+                let opened = held.as_ref().and_then(select::Held::record);
+                opened.and_then(select::install_patches)
             } else {
                 None
             }
@@ -278,24 +278,23 @@ fn main() {
     // each archive of the link plan to a file under it. A library the plan names bare is left to the
     // linker where the library directory, which is a search path of the link, holds no archive of its
     // name; an entry of that name there, a link that leads nowhere among them, is held as a planned
-    // archive is. Each planned archive is resolved once here, and the staging copies from the paths
-    // this check read.
+    // archive is. Each planned archive is resolved once here and opened beneath the held prefix,
+    // and the staging copies from the files this check opened.
     let named = |name: &String| libdir.join(format!("lib{name}.a"));
     let planned = plan.archives.iter().chain(&plan.bundled);
-    let sources: Vec<Option<PathBuf>> = planned
-        .map(|name| fs::canonicalize(named(name)).ok())
-        .collect();
-    let own = root.as_ref().is_some_and(|(root, _)| {
-        let lib = root.join("lib");
-        let inside = |file: &Option<PathBuf>| {
-            let file = file.as_ref();
-            file.is_some_and(|file| file.starts_with(&lib))
+    let opened = |name: &String| held.as_ref()?.archive(&named(name));
+    let sources: Vec<Option<fs::File>> = planned.map(opened).collect();
+    let own = held.as_ref().is_some_and(|held| {
+        let lib = held.lib();
+        let inside = |name: &String| {
+            let file = fs::canonicalize(named(name));
+            file.is_ok_and(|file| file.starts_with(&lib))
         };
         let searched = |name: &&String| fs::symlink_metadata(named(name)).is_ok();
         let mut bare = plan.system.iter().filter(searched);
         fs::canonicalize(&libdir).is_ok_and(|resolved| resolved == lib)
-            && sources.iter().all(inside)
-            && bare.all(|name| inside(&fs::canonicalize(named(name)).ok()))
+            && sources.iter().all(Option::is_some)
+            && bare.all(inside)
     });
     // The lane's measure of the linked archives, where the lane states one, is held to the record's
     // own `Archive: ` lines. The variable is handed on as the environment holds it and read as Cargo
@@ -325,7 +324,7 @@ fn main() {
         let archives = (!archives.is_empty()).then(|| sha256::hex(archives));
         select::agreed(recorded.patches, archives.as_deref(), measured.as_deref())
     });
-    let staged = staged_archives(&libdir, &plan, &sources, &out);
+    let staged = staged_archives(&libdir, &plan, sources, &out);
     // The digest is handed on behind the staging: a run that fails at a step ahead hands on none.
     println!(
         "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={}",
@@ -453,13 +452,14 @@ fn commit_patches() -> String {
 }
 
 /// Copies each planned archive into a new staging directory under `out`. `sources` holds, in the
-/// plan's order, the file each archive's name resolved to at the build's one check of it, and the
-/// copy is taken from that file: an archive's link turned elsewhere behind the check stages the
-/// checked file. An archive that resolved to no file is copied by its name, which fails as before.
+/// plan's order, the file that the build's one check of each archive opened beneath the held
+/// prefix, and the copy is taken from that open file: an archive's name turned elsewhere behind
+/// the check stages the checked file. An archive that the check opened no file for, for which no
+/// digest is handed on, is copied by its name, and one that is absent fails there as before.
 fn staged_archives(
     libdir: &Path,
     plan: &metadata::LinkPlan,
-    sources: &[Option<PathBuf>],
+    sources: Vec<Option<fs::File>>,
     out: &Path,
 ) -> PathBuf {
     let staged = out.join(STAGED);
@@ -473,25 +473,30 @@ fn staged_archives(
     let planned = plan.archives.iter().chain(&plan.bundled);
     for (archive, source) in planned.zip(sources) {
         let installed = libdir.join(format!("lib{archive}.a"));
-        let source = source.as_deref().unwrap_or(&installed);
         let copy = staged.join(copy_file(archive));
-        let copied = fs::metadata(source)
-            .and_then(|entry| entry.modified())
-            .and_then(|modified| fs::copy(source, &copy).map(|_| modified))
-            .and_then(|modified| {
-                let mut opening = [0; 8];
-                let mut file = fs::File::open(&copy)?;
-                file.read_exact(&mut opening)?;
-                // Cargo reruns the build script when a path listed by `rerun-if-changed` has a
-                // modification time later than the script's last start.
-                file.set_modified(modified).map(|()| opening)
-            });
-        let opening =
-            copied.unwrap_or_else(|e| fail(&format!("copying {}: {e}", installed.display())));
+        let opening = copied(source, &installed, &copy)
+            .unwrap_or_else(|e| fail(&format!("copying {}: {e}", installed.display())));
         metadata::check_archive_members(&installed, &opening)
             .unwrap_or_else(|reason| fail(&reason));
     }
     staged
+}
+
+/// Copies the open archive `source`, or the file at `installed` where there is none, to `copy`,
+/// gives the copy the archive's modification time and returns the copy's first eight bytes. Cargo
+/// reruns the build script when a path listed by `rerun-if-changed` has a modification time later
+/// than the script's last start.
+fn copied(source: Option<fs::File>, installed: &Path, copy: &Path) -> io::Result<[u8; 8]> {
+    let mut source = source.map_or_else(|| fs::File::open(installed), Ok)?;
+    let modified = source.metadata()?.modified()?;
+    let (mut written, mut opening) = (fs::File::options(), [0; 8]);
+    written.read(true).write(true).create(true).truncate(true);
+    let mut written = written.open(copy)?;
+    source.rewind()?;
+    io::copy(&mut source, &mut written)?;
+    written.rewind()?;
+    written.read_exact(&mut opening)?;
+    written.set_modified(modified).map(|()| opening)
 }
 
 /// The build script calls `publish` only after all checks pass, so a failed check leaves the previous
