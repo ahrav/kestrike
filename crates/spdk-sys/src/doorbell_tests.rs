@@ -12,7 +12,12 @@
 use std::path::Path;
 use std::process::Command;
 use std::string::String;
-use std::vec::Vec;
+
+const WRAPPED: [&str; 3] = [
+    "spdk_vtophys",
+    "spdk_pci_device_claim",
+    "spdk_pci_device_unclaim",
+];
 
 /// For both `offered` and `requested`, the scripted controller sets `OACS` bit 8 in its Identify
 /// data to advertise Doorbell Buffer Config.
@@ -38,13 +43,16 @@ const PROBE: &str = r#"#define _GNU_SOURCE
 
 #define ROUNDS 1000000
 
-static uint8_t bar[2 * PAGE] __attribute__((aligned(PAGE)));
-static volatile struct spdk_nvme_registers *regs = (void *)bar;
+static union {
+	struct spdk_nvme_registers registers;
+	uint8_t bytes[2 * PAGE];
+} bar __attribute__((aligned(PAGE)));
+static volatile struct spdk_nvme_registers *regs = &bar.registers;
 static uint8_t config[256];
 static struct spdk_nvme_ctrlr *attached;
 static uint32_t sq_head, cq_tail, phase;
-static void *pages[2];
-static int answered, offered, requests;
+static const uint8_t HOST[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+static int answered, identified, offered, requests;
 
 static int map_bar(struct spdk_pci_device *dev, uint32_t index, void **mapped, uint64_t *physical,
 		   uint64_t *size)
@@ -53,7 +61,7 @@ static int map_bar(struct spdk_pci_device *dev, uint32_t index, void **mapped, u
 	if (index != 0) {
 		return -ENODEV;
 	}
-	*mapped = bar;
+	*mapped = &bar.registers;
 	*physical = 0;
 	*size = sizeof(bar);
 	return 0;
@@ -101,9 +109,6 @@ static struct spdk_pci_device device = {
 static void stop(const char *what)
 {
 	fprintf(stderr, "the probe stopped: %s\n", what);
-	if (device.internal.claim_fd >= 0) {
-		spdk_pci_device_unclaim(&device);
-	}
 	_exit(99);
 }
 
@@ -140,11 +145,18 @@ static void answer(const struct spdk_nvme_cmd *cmd)
 		memset(cdata, 0, PAGE);
 		if ((cmd->cdw10 & 0xff) == SPDK_NVME_IDENTIFY_CTRLR) {
 			cdata->oacs.doorbell_buffer_config = offered;
+			cdata->ctratt.bits.host_id_exhid_supported = 1;
 			cdata->sqes.min = cdata->sqes.max = 6;
 			cdata->cqes.min = cdata->cqes.max = 4;
 		}
 		break;
 	case SPDK_NVME_OPC_SET_FEATURES:
+		if ((cmd->cdw10 & 0xff) == SPDK_NVME_FEAT_HOST_IDENTIFIER) {
+			if ((cmd->cdw11 & 1) == 0 || memcmp(cdata, HOST, sizeof(HOST)) != 0) {
+				stop("a Host Identifier other than its own");
+			}
+			identified = 1;
+		}
 		if ((cmd->cdw10 & 0xff) == SPDK_NVME_FEAT_NUMBER_OF_QUEUES) {
 			result = cmd->cdw11;
 		}
@@ -196,6 +208,18 @@ uint64_t __wrap_spdk_vtophys(const void *buffer, uint64_t *size)
 	return (uintptr_t)buffer;
 }
 
+int __wrap_spdk_pci_device_claim(struct spdk_pci_device *dev)
+{
+	return dev == &device ? 0 : -ENODEV;
+}
+
+void __wrap_spdk_pci_device_unclaim(struct spdk_pci_device *dev)
+{
+	if (dev != &device) {
+		stop("an unclaim of another device");
+	}
+}
+
 static long allocations(void)
 {
 	struct rte_malloc_socket_stats stats;
@@ -229,6 +253,7 @@ static void request_answered(void *context, const struct spdk_nvme_cpl *cpl)
 static void request(void)
 {
 	struct spdk_nvme_cmd cmd = {.opc = SPDK_NVME_OPC_DOORBELL_BUFFER_CONFIG};
+	void *pages[2];
 	int index, round;
 
 	for (index = 0; index < 2; index++) {
@@ -263,6 +288,7 @@ int main(int argc, char **argv)
 	const char *mode = argc == 2 ? argv[1] : "";
 	int requested = strcmp(mode, "requested") == 0;
 	long before, held;
+	char claim[64];
 	int bit, rc = -EAGAIN, round;
 
 	offered = requested || strcmp(mode, "offered") == 0;
@@ -297,6 +323,7 @@ int main(int argc, char **argv)
 		stop("the device's address");
 	}
 	spdk_nvme_ctrlr_get_default_ctrlr_opts(&opts, sizeof(opts));
+	memcpy(opts.extended_host_id, HOST, sizeof(HOST));
 	probe = spdk_nvme_connect_async(&trid, &opts, attach);
 	if (probe == NULL) {
 		stop("the connect");
@@ -305,16 +332,19 @@ int main(int argc, char **argv)
 		rc = spdk_nvme_probe_poll_async(probe);
 		step();
 	}
-	if (rc != 0 || attached == NULL) {
+	if (rc != 0 || attached == NULL || !identified) {
 		stop("the attach");
+	}
+	snprintf(claim, sizeof(claim), "/var/tmp/spdk_pci_lock_%04x:%02x:%02x.%x", device.addr.domain,
+		 device.addr.bus, device.addr.dev, device.addr.func);
+	if (device.internal.claim_fd != -1 || access(claim, F_OK) == 0) {
+		stop("a claim of its device under /var/tmp");
 	}
 	if (requested) {
 		request();
 	}
 	bit = spdk_nvme_ctrlr_get_data(attached)->oacs.doorbell_buffer_config;
 	held = allocations() - before;
-	spdk_free(pages[0]);
-	spdk_free(pages[1]);
 	if (spdk_nvme_detach_async(attached, &detach) != 0 || detach == NULL) {
 		stop("the detach");
 	}
@@ -331,24 +361,6 @@ int main(int argc, char **argv)
 	return 0;
 }
 "#;
-
-fn flags() -> Vec<String> {
-    let modules = std::env::var("SPDK_PKG_CONFIG_PATH")
-        .unwrap_or_else(|_| String::from("/usr/local/lib/pkgconfig"));
-    let asked = Command::new("pkg-config")
-        .args(crate::metadata::QUERIES[3])
-        .env("PKG_CONFIG_PATH", &modules)
-        .env("PKG_CONFIG_LIBDIR", &modules)
-        .output()
-        .unwrap();
-    assert!(
-        asked.status.success(),
-        "pkg-config: {}",
-        String::from_utf8_lossy(&asked.stderr)
-    );
-    let flags = String::from_utf8(asked.stdout).unwrap();
-    flags.split_whitespace().map(String::from).collect()
-}
 
 fn ran(binary: &Path, mode: Option<&str>) -> String {
     let mut command = Command::new(binary);
@@ -376,7 +388,7 @@ fn an_attach_requests_the_same_of_a_controller_for_each_value_of_oacs_bit_8() {
     std::fs::write(source, PROBE).unwrap();
     let compiled = Command::new("cc")
         .args(["-c", "-fPIC"])
-        .args(flags())
+        .args(crate::generated_tests::install_answers().cflags)
         .arg("-o")
         .args([object, source])
         .output()
@@ -386,16 +398,16 @@ fn an_attach_requests_the_same_of_a_controller_for_each_value_of_oacs_bit_8() {
         "compiling the probe: {}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    crate::registry_tests::link(&dir, "doorbell_probe.o", binary, None, Some("spdk_vtophys"));
+    crate::registry_tests::link(&dir, "doorbell_probe.o", binary, None, &WRAPPED);
     let [plain, offered, requested] =
         [None, Some("offered"), Some("requested")].map(|mode| ran(binary, mode));
     for file in &files {
         std::fs::remove_file(file).unwrap();
     }
     std::fs::remove_dir(&dir).unwrap();
-    let line = |bit: u8, commands: u8, allocations: u64| {
+    let line = |commands: u8, allocations: u64| {
         std::format!(
-            "OACS bit 8 read {bit}: {commands} Doorbell Buffer Config commands, {allocations} \
+            "OACS bit 8 read 1: {commands} Doorbell Buffer Config commands, {allocations} \
              allocations\n"
         )
     };
@@ -404,15 +416,14 @@ fn an_attach_requests_the_same_of_a_controller_for_each_value_of_oacs_bit_8() {
         .and_then(|rest| rest.strip_suffix(" allocations\n"))
         .and_then(|count| count.parse::<u64>().ok())
         .unwrap_or_else(|| std::panic!("the attach with bit 8 clear printed:\n{plain}"));
-    assert_eq!(plain, line(0, 0, allocations));
     assert_eq!(
         offered,
-        line(1, 0, allocations),
+        line(0, allocations),
         "the attach to a controller that offers Doorbell Buffer Config"
     );
     assert_eq!(
         requested,
-        line(1, 1, allocations.checked_add(2).unwrap()),
+        line(1, allocations.checked_add(2).unwrap()),
         "the probe's own request of two pages"
     );
 }

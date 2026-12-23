@@ -412,7 +412,7 @@ fn probed(case: &str, mode: Option<&str>) -> Ended {
         "compiling the probe: {}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    crate::registry_tests::link(&dir, "sigbus_probe.o", binary, None, None);
+    crate::registry_tests::link(&dir, "sigbus_probe.o", binary, None, &[]);
     File::create_new(mapped).unwrap();
     let mut command = Command::new(binary);
     command.arg(mapped).env_remove(PROBE_MODE);

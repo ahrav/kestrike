@@ -111,7 +111,7 @@ fn probe(plain: Option<&str>) -> String {
     let dir = out.join(format!("probe-{}", plain.unwrap_or("whole")));
     fs::create_dir_all(&dir).unwrap();
     let binary = dir.join("probe");
-    link(out, "probe.o", &binary, plain, None);
+    link(out, "probe.o", &binary, plain, &[]);
     let run = Command::new(&binary).output().unwrap();
     assert!(
         run.status.success(),
@@ -126,7 +126,7 @@ pub(crate) fn link(
     object: &str,
     binary: &Path,
     plain: Option<&str>,
-    wrapped: Option<&str>,
+    wrapped: &[&str],
 ) {
     let out = Path::new(env!("OUT_DIR"));
     let stub = binary.with_file_name("stub.rs");
@@ -151,7 +151,11 @@ pub(crate) fn link(
         .arg(format!("-Lnative={}", out.display()))
         .arg(format!("-Lnative={}", out.join("archives").display()))
         .arg(format!("-lstatic:+verbatim={object}"))
-        .args(wrapped.map(|symbol| format!("-Clink-arg=-Wl,--wrap={symbol}")));
+        .args(
+            wrapped
+                .iter()
+                .map(|symbol| format!("-Clink-arg=-Wl,--wrap={symbol}")),
+        );
     let plan = fs::read_to_string(out.join("link-plan.txt")).unwrap();
     let mut plain_archives = 0;
     for line in plan.lines() {
