@@ -38,7 +38,7 @@ use super::config::StorageConfig;
 use super::device::sim::{Fault, Unwind};
 use super::device::{CommandToken, DeviceStatus, IO_UNIT, Operation};
 use super::evict::Commit;
-use super::extent::ExtentLocator;
+use super::extent::{ExtentLocator, HOLD_LIMIT, HeldRun};
 use super::hit_tests::last_read;
 use super::ledger::EngineBudget;
 use super::lookup::LookupError;
@@ -287,7 +287,7 @@ impl Census {
         Self {
             words: Vec::with_capacity(geometry.slots),
             locators: Vec::with_capacity(geometry.slots),
-            extents: Vec::with_capacity(geometry.slots),
+            extents: Vec::with_capacity(geometry.slots + HOLD_LIMIT),
             occupied: Vec::with_capacity(geometry.words()),
             complement: Vec::with_capacity(geometry.slots + 1),
         }
@@ -1383,7 +1383,7 @@ impl Churn {
         // runs.
         self.census.words.clear();
         self.census.locators.clear();
-        let (slots, raw, free_set) = {
+        let (slots, raw, free_set, holds) = {
             let mut access = live.lock().unwrap();
             for record in live.records().iter().take(geometry.slots) {
                 self.census.words.push(record.ident.load(Ordering::Relaxed));
@@ -1393,7 +1393,12 @@ impl Churn {
             let slots = tables.state.ledger;
             let extents = tables.extents();
             let (raw, free_set) = (extents.ledger(), extents.free_set());
-            (slots, raw, free_set)
+            let mut holds = ([HeldRun::default(); HOLD_LIMIT], 0);
+            for held in extents.holds() {
+                holds.0[holds.1] = *held;
+                holds.1 += 1;
+            }
+            (slots, raw, free_set, holds)
         };
         self.reconcile_objects();
         // One pass takes the slot census and reconstructs the raw categories
@@ -1432,6 +1437,16 @@ impl Churn {
                 start: locator.start_unit(),
                 len: u64::from(locator.len_units()),
                 charged: tracked.units as u64,
+            });
+        }
+        for held in &holds.0[..holds.1] {
+            derived.waste += held.len as usize * IO_UNIT;
+            derived.held += held.len as usize;
+            self.census.extents.push(Extent {
+                slot: usize::MAX,
+                start: held.start,
+                len: held.len,
+                charged: held.len,
             });
         }
         let reported = Reported {
