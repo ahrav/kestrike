@@ -4,6 +4,7 @@
 //! shell script, so the tests show how the supervisor handles exits and
 //! files.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::super::super::pen_tests::Delegation;
@@ -2321,6 +2322,50 @@ fn a_start_files_every_failing_input_of_a_killed_runs_directory() {
     assert_eq!(count(&plan.root, OTHER), Some(2));
     assert_eq!(names(&merge), ["leak-3"]);
     assert_eq!(next.stop.get(), Some(&"key table full"));
+}
+
+#[test]
+fn a_start_files_no_directory_whose_handoff_the_killed_run_refused() {
+    let _processes = processes();
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let worker = worker(&case, "worker.sh", PASSING, COPYING);
+    let locked = claim(&plan.root).unwrap();
+    let keys = || -> Vec<Value> {
+        let lines = findings(&plan.root);
+        lines.iter().map(|line| line["key"].clone()).collect()
+    };
+    let refusal = || Error::Held("a refused handoff".into());
+    let killed = started(&plan, &worker, PEN, &locked).unwrap();
+    let refused = left(
+        &killed,
+        "w0",
+        &[("first-failure.claim", "a refused claim\n")],
+    );
+    left(
+        &killed,
+        "merge",
+        &[("first-failure.claim", "a merge claim\n")],
+    );
+    let stored = killed.refusing("w0".into(), refusal());
+    assert!(
+        matches!(&stored, Error::Held(text) if text == "a refused handoff"),
+        "{stored:?}"
+    );
+    drop(killed);
+    let killed = started(&plan, &worker, PEN, &locked).unwrap();
+    assert_eq!(keys(), ["a merge claim"]);
+    assert_eq!(names(&refused), ["first-failure.claim"]);
+    let displaced = left(
+        &killed,
+        "w0",
+        &[("first-failure.claim", "a displaced claim\n")],
+    );
+    let _ = killed.refusing(killed.number.to_string(), refusal());
+    drop(killed);
+    started(&plan, &worker, PEN, &locked).unwrap();
+    assert_eq!(keys(), ["a merge claim"]);
+    assert_eq!(names(&displaced), ["first-failure.claim"]);
 }
 
 /// Opening a FIFO read-only in blocking mode waits for a writer. If
@@ -6247,7 +6292,8 @@ fn an_artifact_directory_replaced_under_its_worker_is_held_unfiled() {
     let case = Case::new();
     let mut plan = plan(&case, 1);
     plan.seconds = 30;
-    let replaced = "mv \"$artifacts\" \"$artifacts.aside\"\nmkdir \"$artifacts\"\nexit 1";
+    let replaced = "mv \"$artifacts\" \"$artifacts.aside\"\nmkdir \"$artifacts\"\n\
+                    printf 'a claim\\n' > \"$artifacts/first-failure.claim\"\nexit 1";
     let fuzz = format!("case $artifacts in */w0) {replaced};; esac\n{PASSING}");
     let worker = worker_with(&case, "replaced.sh", &fuzz, COPYING, "exit 1");
     crate::sys::block_interruptions().unwrap();
@@ -6262,6 +6308,12 @@ fn an_artifact_directory_replaced_under_its_worker_is_held_unfiled() {
     assert!(read(&plan.root).unwrap().unwrap().keys.is_empty());
     assert!(!plan.root.join("failures").exists());
     assert!(plan.root.join("runs/0/w0.aside").is_dir());
+    let last = read(&plan.root).unwrap().unwrap().last.unwrap();
+    assert_eq!((last.run, last.refused), (0, vec!["w0".to_owned()]));
+    drop(session);
+    started(&plan, &worker, PEN, &locked).unwrap();
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(names(&plan.root.join("runs/0/w0")), ["first-failure.claim"]);
 }
 
 #[test]

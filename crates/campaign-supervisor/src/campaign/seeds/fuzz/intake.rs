@@ -36,7 +36,7 @@
 //! its output in the staged directory even when a symlink replaces
 //! `failures/` after staging.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1662,13 +1662,18 @@ impl Session<'_> {
             build: &last.build,
             provenance: same.then_some(&self.worker.provenance),
         };
+        let refused = |name: &str| last.refused.iter().any(|refused| refused == name);
+        if refused(&last.run.to_string()) {
+            return Ok(());
+        }
         let mut directories = Vec::new();
         for name in run.names().map_err(held)? {
             let text = name.to_string_lossy();
             let worker = text
                 .strip_prefix('w')
                 .is_some_and(|number| number.parse::<u64>().is_ok());
-            let known = (worker || text == "merge").then(|| Name::new(&text));
+            let known = (worker || text == "merge") && !refused(&text);
+            let known = known.then(|| Name::new(&text));
             let Some(known) = known.flatten() else {
                 continue;
             };

@@ -205,6 +205,10 @@ struct Filing {
 struct Last {
     run: u64,
     build: Text,
+    /// The run's directories whose handoff the run refused: `wK`, `merge`,
+    /// or the run's number for `runs/N`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refused: Vec<String>,
 }
 
 /// The runs whose planted control was caught and missed.
@@ -1300,6 +1304,7 @@ impl Session<'_> {
         record.last = Some(Last {
             run: self.number,
             build: self.worker.build.clone(),
+            refused: Vec::new(),
         });
         store(self.root, record).map_err(held)?;
         let runs = self.plan.root.join("runs");
@@ -1337,6 +1342,23 @@ impl Session<'_> {
             run: self.number,
             build: &self.worker.build,
             provenance: Some(&self.worker.provenance),
+        }
+    }
+
+    fn refusing(&self, name: String, refusal: Error) -> Error {
+        let mut filing = self.filing.lock().expect("no thread panics holding it");
+        let record = &mut filing.record;
+        let last = record.last.as_mut();
+        if let Some(last) =
+            last.filter(|last| last.run == self.number && !last.refused.contains(&name))
+        {
+            last.refused.push(name);
+        }
+        match store(self.root, record) {
+            Ok(()) => refusal,
+            Err(unstored) => Error::Held(format!(
+                "{refusal}; fuzz.json did not take the refusal: {unstored}"
+            )),
         }
     }
 
@@ -1758,8 +1780,10 @@ impl Session<'_> {
             let Some((mut one, log)) = self.waited(pen, &job, slot)? else {
                 break;
             };
-            self.standing_run(&run)?;
-            let handed = intake::handed(&run, OsStr::new(&name), &job)?;
+            self.standing_run(&run)
+                .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
+            let handed = intake::handed(&run, OsStr::new(&name), &job)
+                .map_err(|refusal| self.refusing(name.clone(), refusal))?;
             let failed = one.failed();
             if failed {
                 let count = self.failed.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1853,8 +1877,10 @@ impl Session<'_> {
             let Some((mut ended, log)) = self.waited(pen, &job, slot)? else {
                 return Ok(None);
             };
-            self.standing_run(&run)?;
-            let handed = intake::handed(&run, OsStr::new("merge"), &job)?;
+            self.standing_run(&run)
+                .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
+            let handed = intake::handed(&run, OsStr::new("merge"), &job)
+                .map_err(|refusal| self.refusing("merge".into(), refusal))?;
             let failure = Failure::of(
                 "campaign",
                 &run,

@@ -1075,6 +1075,7 @@ fn a_killed_runs_number_is_not_taken_again() {
     let last = Last {
         run: 1,
         build: build(),
+        refused: Vec::new(),
     };
     assert_eq!((stored.next, stored.last), (2, Some(last)));
 }
