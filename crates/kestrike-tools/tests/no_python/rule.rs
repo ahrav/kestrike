@@ -1381,12 +1381,18 @@ fn a_name_that_a_use_renames_counts_as_the_name_it_was_brought_from() {
 /// with no separator and with the mark `?`. The eighth holds a repetition inside a repetition.
 /// In the ninth two repetitions that may stand no time stand one behind the other behind the
 /// name, and in the tenth one stands inside a repetition, behind the name: the name may end
-/// the path through both. Each line is written by hand. With the values of the two constants
-/// changed about, the new name is brought from the constant of `git` and the start draws no
-/// line. A reader that ends a `use` at the `(` of a repetition passes the ten starts, one
-/// that asks a word directly ahead of `as` passes the fifth to the seventh, the ninth and the
-/// tenth, one that keeps the name through one repetition alone passes the last two, and
-/// one that takes a name behind such a `use` for the interpreter's refuses the controls.
+/// the path through both. In the eleventh a repetition that may stand no time opens another,
+/// and `as` stands behind the inner mark; in the twelfth such a repetition is all that one
+/// which stands once or more holds; in the thirteenth `as` opens a repetition. In each of
+/// these three the first piece of a repetition stands directly behind the name, and with no
+/// turn of the inner part the import brings the name. Each line is written by hand. With the
+/// values of the two constants changed about, the new name is brought from the constant of
+/// `git` and the start draws no line. A reader that ends a `use` at the `(` of a repetition
+/// passes the thirteen starts, one that asks a word directly ahead of `as` passes the fifth
+/// to the seventh and the ninth to the thirteenth, one that keeps the name through one
+/// repetition alone passes the ninth and the tenth, one whose repetition opens with no word
+/// that may end the path passes the last three, and one that takes a name behind such a
+/// `use` for the interpreter's refuses the controls.
 #[test]
 fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
     for import in [
@@ -1400,6 +1406,9 @@ fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
         "use $($module::$($module::)*)*PROGRAM as TOOL;",
         "use crate::PROGRAM$(::$a)?$(::$b)? as TOOL;",
         "use $(a::PROGRAM$(::b)?)+ as TOOL;",
+        "use crate::PROGRAM$( $(::$m)? as TOOL )?;",
+        "use crate::PROGRAM$($(::$m)?)+ as TOOL;",
+        "use crate::PROGRAM$( as TOOL )?;",
     ] {
         let source = |program: &str, other: &str| {
             format!(
@@ -1506,6 +1515,25 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
         [] as [&str; 0],
         "{mandatory}"
     );
+    // A piece of a repetition that leaves no word to end the path leaves none of the words
+    // that the repetition was entered with either, for the pieces behind it. In the first
+    // source the repetition stands once or more and holds `::x` ahead of an inner one that
+    // may stand no time; in the second `::x` stands ahead of such an inner one and `as`
+    // behind the inner mark. The import brings `x` or what a parameter names, and never
+    // `PROGRAM`. A reader that gives the inner repetition the words of the outer one's entry
+    // refuses both.
+    for cleared in [
+        ruled(
+            "$(@ $($m:ident)?)+",
+            "use crate::PROGRAM$(::x$(::$m)?)+ as TOOL;",
+        ),
+        ruled(
+            "$(@ $($m:ident)?)?",
+            "use crate::PROGRAM$(::x $(::$m)? as TOOL)?;",
+        ),
+    ] {
+        assert_eq!(launched(&source(&cleared)), [] as [&str; 0], "{cleared}");
+    }
     for refused in [
         ruled("$m:ident, $PROGRAM:ident", "use $m::$PROGRAM as TOOL;"),
         called("stringify!(use $(use PROGRAM as TOOL))"),
