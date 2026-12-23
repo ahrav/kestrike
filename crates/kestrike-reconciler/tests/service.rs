@@ -50,6 +50,7 @@ use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
+use kestrike_reconciler::sources::Refused;
 use kestrike_reconciler::{config, process, run, signal};
 use serde_json::{Value, json};
 
@@ -1503,6 +1504,17 @@ mod verdicts {
         }
     }
 
+    /// The first failure a failed listing names.
+    const REFUSED: &str = "DescribeVolumes answered HTTP 403 with the code UnauthorizedOperation";
+
+    /// A failed listing names [`REFUSED`], as the service's listing names the first failure of a read that
+    /// returned `Unlisted`; a listing that returned its rows names none.
+    impl Refused for Injected {
+        fn refused(&self) -> Option<String> {
+            (self.answer.as_ref().err()).map(|Unlisted| REFUSED.to_owned())
+        }
+    }
+
     /// The line the child writes on standard output ahead of the command's own output.
     const STARTED: &str = "verdicts::child runs the command";
 
@@ -1634,8 +1646,8 @@ mod verdicts {
     }
 
     /// An incomplete read prints the configured zone and loss run as a complete one does: in zone 7 with
-    /// `loss_ticks` 3, a failed listing prints `zone=7`, `volumes=incomplete` and `loss_run=3`, no volume line and
-    /// nothing on standard error, and the process exits 5.
+    /// `loss_ticks` 3, a failed listing prints `zone=7`, `volumes=incomplete` and `loss_run=3` and no volume line,
+    /// the process exits 5, and standard error holds one line, the first failure the listing names.
     #[test]
     fn an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5() {
         let scratch = Scratch::new("verdict-child-failed");
@@ -1654,14 +1666,18 @@ mod verdicts {
             written,
             "kestrike-reconciler: verdict zone=7 volumes=incomplete observations=1 loss_run=3\n"
         );
-        assert_eq!(errors, "");
+        assert_eq!(
+            errors,
+            format!("kestrike-reconciler: the volume listing: {REFUSED}\n")
+        );
         assert_eq!(code, Some(5));
     }
 
     /// Two rows that name one volume in two forms leave the read incomplete where a third volume's row stands
     /// between them. The loop's own volume read refuses the listing the command takes and takes the same listing
     /// with the pair in one form, and the command prints the first incomplete with exit 5 and the second complete
-    /// with its two volumes and exit 0.
+    /// with its two volumes and exit 0. The listing returned its rows and names no failure, so the incomplete run
+    /// prints nothing on standard error.
     #[test]
     fn a_volume_between_two_rows_that_name_one_volume_in_two_forms_leaves_the_read_incomplete() {
         let scratch = Scratch::new("verdict-child-between");

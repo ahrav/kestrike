@@ -23,6 +23,13 @@ impl ReportSource for NoReports {
     }
 }
 
+/// A zone listing that names the first failure of its latest read.
+pub trait Refused {
+    /// The first failure of the latest read, in words, where that read returned `Unlisted` and the listing kept
+    /// one; `None` for a read that listed the zone.
+    fn refused(&self) -> Option<String>;
+}
+
 /// The report, instance and volume sources one zone loop reads; each trait call goes to its own field.
 #[derive(Debug)]
 pub struct Sources<R, I, V> {

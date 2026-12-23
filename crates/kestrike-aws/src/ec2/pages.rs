@@ -13,7 +13,13 @@
 //! - A failure of any page makes the whole read `Unlisted`: the caller keeps
 //!   the items it was handed only when every page arrived. A page may hold
 //!   no item and still carry a token.
+//! - A failed zone read returns the [`Refusal`] that identifies its first
+//!   failure: the call's fault, the reply's status and error code, a reply
+//!   outside the shape the read accepts, the page bound, or the item its
+//!   caller refused. A `Refusal` converts to `Unlisted` for a caller that
+//!   reads the outcome alone.
 
+use std::fmt;
 use std::num::NonZeroU16;
 use std::time::Instant;
 
@@ -21,11 +27,102 @@ use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::ZoneBounds;
 
-use crate::client::Client;
+use crate::client::{Client, Fault};
 use crate::clock::Clock;
 use crate::ec2::query::{self, next_token};
 use crate::ec2::xml::Element;
-use crate::wire::Wire;
+use crate::wire::{Reply, Wire};
+
+const CODE_MAX: usize = 64;
+
+/// The first failure of a zone read that gave `Unlisted`. The failed page is
+/// the read's last request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The listing rejects a zone mismatch before the first request.
+    Zone,
+    /// A page's call ended before a complete reply arrived. The fault holds
+    /// the action, the stage the call reached and the error kind.
+    Call(Fault),
+    /// A page's reply carried a status other than 200. `code` holds the EC2
+    /// error code of its body when that code is at most `CODE_MAX` ASCII
+    /// letters, digits and periods.
+    Status {
+        action: &'static str,
+        status: u16,
+        code: Option<String>,
+    },
+    /// A page answered HTTP 200 outside the shape the read accepts: one
+    /// document of the action that holds the set of items and at most one
+    /// well-formed continuation token, each token followed once.
+    Reply { action: &'static str },
+    /// The action held a further page behind the listing's bound of `pages`
+    /// pages.
+    Pages { action: &'static str, pages: u16 },
+    /// The caller refused an item of the action's replies. `item` is its
+    /// place in reply order, counted from 1. A caller refuses a row outside
+    /// the values it reads and a row that differs from an earlier row of the
+    /// same volume or instance.
+    Row { action: &'static str, item: usize },
+}
+
+impl Refusal {
+    /// The refusal of a `reply` that `query::document` gave `None` for.
+    fn of_reply(action: &'static str, reply: &Reply) -> Self {
+        if reply.status == 200 {
+            return Self::Reply { action };
+        }
+        let printable = |code: &String| {
+            code.len() <= CODE_MAX
+                && (code.bytes()).all(|byte| byte.is_ascii_alphanumeric() || byte == b'.')
+        };
+        Self::Status {
+            action,
+            status: reply.status,
+            code: query::error_code(&reply.body).filter(printable),
+        }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Zone => f.write_str("the read named a zone other than the listing's"),
+            Self::Call(fault) => write!(f, "{fault}"),
+            Self::Status {
+                action,
+                status,
+                code: Some(code),
+            } => write!(f, "{action} answered HTTP {status} with the code {code}"),
+            Self::Status {
+                action,
+                status,
+                code: None,
+            } => write!(f, "{action} answered HTTP {status} with no error code"),
+            Self::Reply { action } => write!(
+                f,
+                "{action} answered HTTP 200 with a reply the listing cannot use"
+            ),
+            Self::Pages { action, pages } => {
+                write!(
+                    f,
+                    "{action} holds a further page behind the page bound of {pages}"
+                )
+            }
+            Self::Row { action, item } => write!(
+                f,
+                "item {item} of {action} is a row the listing cannot read, or one that differs from \
+                 an earlier row of its volume or instance"
+            ),
+        }
+    }
+}
+
+impl From<Refusal> for Unlisted {
+    fn from(_: Refusal) -> Self {
+        Self
+    }
+}
 
 /// Whether `suffix`, the part of a zone name after its region name, has the
 /// shape of an AWS zone: one lowercase letter for a standard zone, or `-`
@@ -124,21 +221,29 @@ impl ZoneListing {
         serves(client, &self.name)
     }
 
-    /// `Unlisted` for any zone but the configured one, before any request.
-    pub(crate) fn check(&self, zone: Zone) -> Result<(), Unlisted> {
-        (zone == self.zone).then_some(()).ok_or(Unlisted)
+    /// [`Refusal::Zone`] for any zone but the configured one, before any
+    /// request.
+    pub(crate) fn check(&self, zone: Zone) -> Result<(), Refusal> {
+        (zone == self.zone).then_some(()).ok_or(Refusal::Zone)
     }
 
     /// Sends the pages of `describe` and hands each item of each page's set
     /// to `each`, in reply order.
+    ///
+    /// # Errors
+    ///
+    /// The [`Refusal`] that ended the read. An item `each` refuses gives
+    /// [`Refusal::Row`].
     pub(crate) fn read<W: Wire, C: Clock>(
         &self,
         client: &mut Client<W, C>,
         describe: &Describe,
         deadline: Instant,
         mut each: impl FnMut(&Element) -> Result<(), Unlisted>,
-    ) -> Result<(), Unlisted> {
+    ) -> Result<(), Refusal> {
+        let action = describe.action;
         let mut followed: Vec<String> = Vec::new();
+        let mut items = 0usize;
         loop {
             let mut params = vec![
                 ("Filter.1.Name", "availability-zone"),
@@ -149,16 +254,27 @@ impl ZoneListing {
             if let Some(token) = followed.last() {
                 params.push(("NextToken", token));
             }
-            let page = query::exchange(client, describe.action, &params, deadline)?;
-            for item in page.items(describe.set).ok_or(Unlisted)? {
-                each(item)?;
+            let reply = query::send(client, action, &params, deadline).map_err(Refusal::Call)?;
+            let page =
+                query::document(&reply, action).ok_or_else(|| Refusal::of_reply(action, &reply))?;
+            let set = page.items(describe.set).ok_or(Refusal::Reply { action })?;
+            for item in set {
+                items += 1;
+                each(item).map_err(|Unlisted| Refusal::Row {
+                    action,
+                    item: items,
+                })?;
             }
-            let Some(token) = next_token(&page)? else {
+            let token = next_token(&page).map_err(|Unlisted| Refusal::Reply { action })?;
+            let Some(token) = token else {
                 return Ok(());
             };
-            let sent = followed.len() + 1;
-            if sent >= usize::from(self.pages.get()) || followed.iter().any(|seen| seen == token) {
-                return Err(Unlisted);
+            let pages = self.pages.get();
+            if followed.len() + 1 >= usize::from(pages) {
+                return Err(Refusal::Pages { action, pages });
+            }
+            if followed.iter().any(|seen| seen == token) {
+                return Err(Refusal::Reply { action });
             }
             followed.push(token.to_owned());
         }
