@@ -374,8 +374,9 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
 /// the completion of the open's View for `HELD` rounds behind the client's READY, as a store that answers late
 /// does, so the tenure serves its session with its log required and closed. In those rounds the client's GET of a
 /// restored object completes, its INVALIDATE of that object's key, sent twice, draws no INVALIDATED, and its PUT of
-/// another key ends `Failed` under `ObjectPressure`. Then the lane runs and the open ends: the same INVALIDATE,
-/// sent a third time, is acknowledged, and a second PUT publishes.
+/// another key ends `Failed` under `ObjectPressure`. Then the lane runs and the open ends: a second PUT publishes,
+/// and the same INVALIDATE, sent a third time behind that PUT's end, is acknowledged. Nothing but the open stands
+/// between the two PUTs: the removal follows the second.
 #[test]
 fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_its_open_ends() {
     use super::capture::nanos;
@@ -412,11 +413,11 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                     (hit, get) = (Some((since, outcome)), None);
                 }
                 let mut client = rounds.client.borrow_mut();
-                // One INVALIDATE at the READY and one half the hold later; one behind the open.
+                // One INVALIDATE at the READY and one half the hold later; one behind the open and the second PUT's end.
                 let due = match purges.len() {
                     0 => true,
                     1 => since >= HELD / 2,
-                    2 => opened.get(),
+                    2 => opened.get() && outcomes[1].is_some(),
                     _ => false,
                 };
                 if due
@@ -455,7 +456,7 @@ fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_i
                 }
                 let acknowledged = (purges.get(2))
                     .is_some_and(|third| answers.iter().any(|answer| answer.request == third.1));
-                if (acknowledged && outcomes[1].is_some()) || since >= 40 * HELD {
+                if acknowledged || since >= 40 * HELD {
                     stop.store(true, Ordering::Release);
                 }
             },
