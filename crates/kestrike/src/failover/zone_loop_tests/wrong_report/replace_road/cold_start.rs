@@ -134,6 +134,7 @@ enum Owner {
     Fails { command: &'static str },
     Lists(Listing),
     Holds,
+    Down,
 }
 
 #[derive(Debug)]
@@ -232,6 +233,9 @@ fn acquire(
     tried
 }
 
+const UNSTARTED: &str = "candidate, shards at E = 0 under a lost owner";
+const UNSTARTED_SERVED: &str = "candidate, of them on a volume that names its shard";
+
 #[derive(Debug, Clone, Copy)]
 struct Case {
     size: (u64, u32),
@@ -242,6 +246,7 @@ struct Case {
     returns_after: Option<usize>,
     reopens: bool,
     asks: bool,
+    syncs: bool,
 }
 
 fn case(owner: Owner) -> Case {
@@ -254,6 +259,7 @@ fn case(owner: Owner) -> Case {
         returns_after: None,
         reopens: false,
         asks: false,
+        syncs: false,
     }
 }
 
@@ -281,6 +287,7 @@ struct Start {
     owned_since: Option<usize>,
     covered_since: Option<usize>,
     state: Vec<String>,
+    verdict: String,
 }
 
 impl Start {
@@ -317,6 +324,7 @@ impl Start {
             owned_since: None,
             covered_since: None,
             state: Vec::new(),
+            verdict: String::new(),
         }
     }
 
@@ -335,6 +343,7 @@ impl Start {
     fn run(case: Case) -> Self {
         let mut road = Road::settled(Self::plain(case));
         road.lab.parts = true;
+        road.lab.syncs = case.syncs;
         Self::over(road, case).rounds()
     }
 
@@ -350,6 +359,7 @@ impl Start {
         lab = lab.run((config.attach_window_us / config.tick_us) as usize + 1);
         lab.restart_counts();
         lab.parts = true;
+        lab.syncs = case.syncs;
         let store = lab.cell.store().clone();
         let created = ShardRecord {
             shard: shard(number),
@@ -435,6 +445,33 @@ impl Start {
             Some(_) => self.later(),
             None => return,
         }
+        let views = survey.observation().zone.as_ref().ok();
+        let views = views.into_iter().flat_map(|zone| zone.hosts.iter());
+        let lost = views
+            .clone()
+            .filter(|view| view.verdict == HostEvidence::Lost);
+        let lost: Vec<Host> = lost.map(|view| view.entry.host).collect();
+        let cell = &self.road.lab.cell;
+        let unstarted = |number: &u32| {
+            let record = cell.shard(*number);
+            record.attempts == 0 && lost.contains(&record.owner)
+        };
+        let unstarted: Vec<u32> = (1..=cell.fixture.shards).filter(unstarted).collect();
+        let served = |number: &&u32| cell.volume(**number).shard.is_some();
+        let counts = [
+            (UNSTARTED, !unstarted.is_empty()),
+            (
+                UNSTARTED_SERVED,
+                unstarted.iter().any(|number| served(&number)),
+            ),
+        ];
+        for (name, positive) in counts {
+            *self.signals.entry(name.to_owned()).or_default() += usize::from(positive);
+        }
+        let mut views = views;
+        if let Some(view) = views.find(|view| Some(view.entry.host.get()) == self.host) {
+            self.verdict = format!("{:?}", view.verdict);
+        }
         self.reopen(&survey);
         self.measure();
     }
@@ -503,6 +540,7 @@ impl Start {
                     world.volume(record.active, error());
                 }
             }
+            Owner::Down => self.road.lab.mute = Some((host, first)),
             _ => self.attempt(),
         }
         self.state
@@ -553,7 +591,8 @@ impl Start {
             self.road.lab.deposed = None;
         }
         let alive = !self.road.lab.dead.contains(&record.owner.get());
-        if alive && record.attempts == 0 && !self.parked {
+        let runs = self.case.owner != Owner::Down || self.host != Some(record.owner.get());
+        if alive && runs && record.attempts == 0 && !self.parked {
             self.attempt();
         }
     }
@@ -803,6 +842,12 @@ impl Start {
             "   report rows: fresh-refused has its three reports on {} ticks; retirement-parked-fresh has its input on {} ticks",
             self.fresh_refused, self.parked_fresh
         );
+        let named = self.host.unwrap_or(0);
+        println!(
+            "   reports of host {named} with a missing producer: {}; verdict of host {named} on the last tick: {}",
+            self.road.lab.missing.get(&named).copied().unwrap_or(0),
+            self.verdict
+        );
     }
 }
 
@@ -831,6 +876,10 @@ fn the_cold_start_behind_a_flip_in_one_table() {
     };
     let asks = |plain: Case| Case {
         asks: true,
+        ..plain
+    };
+    let synced = |plain: Case| Case {
+        syncs: true,
         ..plain
     };
     let register = Owner::Fails {
@@ -919,6 +968,27 @@ fn the_cold_start_behind_a_flip_in_one_table() {
             "prototype, a living host's request, register fails",
             asks(case(register)),
         ),
+        ("with the agents' sync, twin", synced(case(Owner::Lives))),
+        (
+            "with the agents' sync, the host ends behind the flip",
+            synced(ends(0)),
+        ),
+        (
+            "the host lives, its process for the shard is down",
+            synced(case(Owner::Down)),
+        ),
+        (
+            "prototype, the host lives, its process is down",
+            synced(reopens(case(Owner::Down))),
+        ),
+        (
+            "with the agents' sync, the listing omits its attachment",
+            synced(case(Owner::Lists(Listing::Missing))),
+        ),
+        (
+            "with the agents' sync, the listing shows a second attachment",
+            synced(case(Owner::Lists(Listing::Foreign))),
+        ),
     ];
     let mut lines = Vec::new();
     let fresh = [
@@ -932,6 +1002,10 @@ fn the_cold_start_behind_a_flip_in_one_table() {
             "prototype, a new shard, the host ends ahead of its acquisition",
             reopens(ends(0)),
         ),
+        (
+            "a new shard, its host lives and has not started it",
+            synced(case(Owner::Down)),
+        ),
     ];
     let mut runs: Vec<(&str, Start)> = Vec::new();
     for (name, plain) in rows {
@@ -943,7 +1017,7 @@ fn the_cold_start_behind_a_flip_in_one_table() {
     for (name, start) in runs {
         start.show(name);
         lines.push(format!(
-            "{name:<62} owner {:>9} standby {:>9} overdue {:>3} | Initial {:>3} Enrolling {:>3} | waits {:>3} unit {:>3} | fresh {:>3} silent {:>3} blocked {:>3} | need-fresh {:>3} enrolling-past {:>3} host-silent {:>3} owners-ended {:>3} | made {} generations {} attempts {}",
+            "{name:<62} owner {:>9} standby {:>9} overdue {:>3} | Initial {:>3} Enrolling {:>3} | waits {:>3} unit {:>3} | fresh {:>3} silent {:>3} blocked {:>3} | need-fresh {:>3} enrolling-past {:>3} host-silent {:>3} owners-ended {:>3} unstarted-lost {:>3} of-them-served {:>3} | made {} generations {} attempts {}",
             start.behind(start.owned_since),
             start.behind(start.covered_since),
             start.road.shown[&start.road.script.first].overdue,
@@ -958,6 +1032,8 @@ fn the_cold_start_behind_a_flip_in_one_table() {
             start.signal("zones.enrolling_past"),
             start.signal("zones.hosts.silent"),
             start.signal("zones.owners_ended"),
+            start.signal(UNSTARTED),
+            start.signal(UNSTARTED_SERVED),
             start.made(),
             start.flips.len(),
             start.tried(""),
@@ -1028,6 +1104,8 @@ fn a_host_that_ends_ahead_of_its_bump_leaves_a_shard_that_served_with_no_owner_a
             assert_eq!(ended.signal("zones.hosts.silent"), BEHIND - 3);
             assert!(ended.road.able.unwrap() >= 5);
             assert_eq!(ended.made(), 1);
+            assert_eq!(ended.signal(UNSTARTED), BEHIND - 6);
+            assert_eq!(ended.signal(UNSTARTED_SERVED), BEHIND - 6);
         }
     }
     let small = Start::run(ends(0));
@@ -1044,6 +1122,7 @@ fn a_host_that_ends_ahead_of_its_bump_leaves_a_shard_that_served_with_no_owner_a
     assert_eq!(retired.signal("zones.hosts.silent"), 57);
     assert_eq!(retired.signal("zones.needs.fresh"), 0);
     assert_eq!(retired.signal("zones.owners_ended"), 0);
+    assert_eq!(retired.signal(UNSTARTED), BEHIND - 6);
 }
 
 #[test]
@@ -1093,6 +1172,7 @@ fn a_fresh_host_takes_the_shard_once_page_0_holds_the_generation_s_fence_and_a_s
         ("tick 68".into(), "tick 72".into())
     );
     assert_eq!((twin.tried("activated"), twin.overdue()), (1, 0));
+    assert_eq!(twin.signal(UNSTARTED), 0);
     for writes in [4, 5] {
         let ended = Start::run(ends(writes));
         ended.show("control, the host ends behind the fence of page 0");
@@ -1233,6 +1313,8 @@ fn a_new_shard_whose_host_ends_reads_as_the_shard_that_served_and_two_records_te
     assert_eq!((created.owned(), created.overdue()), ("never".into(), 0));
     assert_eq!(created.signal("zones.needs.fresh"), 0);
     assert_eq!(created.signal("zones.owners_ended"), 0);
+    assert_eq!(created.signal(UNSTARTED), RUN_TICKS - 6);
+    assert_eq!(created.signal(UNSTARTED_SERVED), 0);
 
     let bumped = Start::created(ends(2), (4, 5));
     bumped.show("a new shard, the host ends behind its bump");
@@ -1264,4 +1346,46 @@ fn a_new_shard_whose_host_ends_reads_as_the_shard_that_served_and_two_records_te
         ("tick 75".into(), "tick 79".into())
     );
     assert_eq!(cured.made(), 1);
+}
+
+#[test]
+fn a_living_host_whose_process_is_down_keeps_the_shard_initial_and_its_report_counts_a_missing_producer()
+ {
+    let synced = |plain: Case| Case {
+        syncs: true,
+        ..plain
+    };
+    let down = Start::run(synced(case(Owner::Down)));
+    down.show("the host lives, its process for the shard is down");
+    let named = down.host.unwrap();
+    assert_eq!(down.rows("Initial, None"), BEHIND);
+    assert_eq!((down.owned(), down.overdue()), ("never".into(), 0));
+    assert_eq!(down.verdict, "Live");
+    assert_eq!(down.road.lab.missing.get(&named).copied(), Some(BEHIND));
+    assert_eq!(down.signal(UNSTARTED), 0);
+    assert_eq!(down.signal("zones.hosts.silent"), 0);
+
+    let cured = Start::run(synced(Case {
+        reopens: true,
+        ..case(Owner::Down)
+    }));
+    assert_eq!((cured.owned(), cured.made()), ("never".into(), 1));
+
+    let twin = Start::run(synced(case(Owner::Lives)));
+    assert_eq!(
+        (twin.owned(), twin.covered()),
+        ("tick 68".into(), "tick 72".into())
+    );
+    assert_eq!(twin.road.lab.missing.get(&named), None);
+
+    let unlisted = Start::run(synced(case(Owner::Lists(Listing::Missing))));
+    assert_eq!(unlisted.road.lab.missing.get(&named).copied(), Some(BEHIND));
+    let parked = Start::run(synced(case(Owner::Lists(Listing::Foreign))));
+    assert_eq!(parked.road.lab.missing.get(&named), None);
+
+    let fresh = Start::created(synced(case(Owner::Down)), (4, 5));
+    fresh.show("a new shard, its host lives and has not started it");
+    assert_eq!(fresh.road.lab.missing.get(&5).copied(), Some(RUN_TICKS));
+    assert_eq!(fresh.signal(UNSTARTED), 0);
+    assert_eq!(fresh.rows("Initial, None"), RUN_TICKS);
 }

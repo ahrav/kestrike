@@ -9,7 +9,8 @@ use crate::failover::records::{ERA, Host, MIN_ERA, ShardRecord, VolumeId};
 use crate::failover::report::status::{Class, ZonePart};
 use crate::failover::report::tests::unavailable_headroom;
 use crate::failover::report::{
-    BuildIdentity, Gauge, Headroom, Phase, Reader, RecordedRole, ReportKey, VolumeEntry, Writer,
+    BuildIdentity, Gauge, Headroom, Members, Phase, Reader, RecordedRole, ReportKey, VolumeEntry,
+    Writer,
 };
 use crate::failover::sim::host;
 use crate::failover::zone_loop::actuate::Outcome;
@@ -18,7 +19,7 @@ use crate::failover::zone_loop::plan::{Survey, cures};
 use crate::failover::zone_loop::status::ShardState;
 use crate::host::HostGate;
 use crate::host::agent::tests::{boot_of, keys};
-use crate::host::agent::{Agent, HostSample, Inputs};
+use crate::host::agent::{Agent, HostSample, Inputs, Synced};
 use crate::host::link::Status;
 use crate::host::link::tests::run;
 use crate::net::ownership::ShardGeneration;
@@ -146,6 +147,9 @@ struct Lab {
     parts: bool,
     part: Option<ZonePart>,
     classes: Vec<(u32, Class)>,
+    syncs: bool,
+    mute: Option<(u64, u32)>,
+    missing: BTreeMap<u64, usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +201,9 @@ impl Lab {
             parts: false,
             part: None,
             classes: Vec::new(),
+            syncs: false,
+            mute: None,
+            missing: BTreeMap::new(),
         }
     }
 
@@ -476,6 +483,9 @@ impl Lab {
             entries.retain(|entry| entry.shard != held.shard);
             entries.push(held);
         }
+        if let Some((_, muted)) = self.mute.filter(|(host, _)| *host == number) {
+            entries.retain(|entry| entry.shard.get() != muted);
+        }
         entries
     }
 }
@@ -554,8 +564,20 @@ impl Lab {
             ..stated
         };
         let now_us = self.cell.now_us;
+        let shards = 1..=self.cell.fixture.shards;
+        let records: Vec<ShardRecord> = shards.map(|shard| self.cell.shard(shard)).collect();
+        let listing = self.cell.fixture.listing.as_ref();
+        let placed = listing.into_iter().flat_map(|listing| listing.hosts.iter());
+        let placement: Vec<_> = placed
+            .map(|entry| (entry.host, entry.placement.partition))
+            .collect();
+        let sync = Synced {
+            records: &records,
+            placement: &placement,
+        };
         let inputs = Inputs {
             statuses: &statuses,
+            sync: self.syncs.then_some(sync),
             clock: clock(now_us),
             wall_us: now_us,
             host: HostSample {
@@ -570,6 +592,9 @@ impl Lab {
         let key = |_| Some(ReportKey::derive(&host_key(number)));
         let read = Reader::default().accept(&report, key).unwrap();
         assert_eq!(read.entries.len(), entries.len(), "host {number}");
+        if matches!(read.host.producer_missing, Members::Known { used, .. } if used > 0) {
+            *self.missing.entry(number).or_default() += 1;
+        }
         self.cell.fixture.world.reports.insert(host(number), report);
     }
 }
