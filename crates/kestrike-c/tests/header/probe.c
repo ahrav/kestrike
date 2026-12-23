@@ -5,8 +5,10 @@
  * linked against: the version call, the starts the library refuses ahead of
  * any native step (no record, a record at another size, one at another
  * version, one whose only defect is its null credential, one the hosted
- * client refuses for its empty list of nodes), and each call of a token
- * that names nothing.
+ * client refuses for its empty list of nodes, and three it refuses behind
+ * its checks of the arena, the deadlines and the hugepage directory: one
+ * for no payload descriptor, one for a batch of no datagram and one for no
+ * mappings path), and each call of a token that names nothing.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
@@ -55,6 +57,11 @@ static uint64_t stated(const kestrike_config *config)
 int main(void)
 {
 	static const uint8_t key[32] = { 0 };
+	static const uint32_t nodes[1] = { 0 };
+	static const kestrike_pool pools[1] = {
+		{ KESTRIKE_POOL_READ_RESPONSE, 1, 4096 },
+	};
+	static const uint8_t hugepages[] = "/dev/hugepages";
 	kestrike_config config = KESTRIKE_CONFIG_INIT;
 	kestrike_config resized = KESTRIKE_CONFIG_INIT;
 	kestrike_config reversioned = KESTRIKE_CONFIG_INIT;
@@ -98,5 +105,27 @@ int main(void)
 	     (uint64_t)kestrike_counters(no_handle, (uint32_t)sizeof(record),
 					 &record),
 	     KESTRIKE_REFUSED);
+	/*
+	 * The record as the initializer left its descriptors and its batch,
+	 * with what the checks ahead of them take: each zero returns its own
+	 * member's number, and with both corrected the next refusal is the
+	 * mappings path's.
+	 */
+	config.nodes = nodes;
+	config.nodes_count = 1;
+	config.pools = pools;
+	config.pools_count = 1;
+	config.recovery_us = 1;
+	config.teardown_us = 1;
+	config.hugepage_dir = hugepages;
+	config.hugepage_dir_len = (uint32_t)(sizeof(hugepages) - 1);
+	line("start-no-descriptors", (uint64_t)kestrike_start(&config, &result),
+	     KESTRIKE_START_CONFIG_DATAPLANE_DESCRIPTORS);
+	config.descriptors = 1;
+	line("start-no-batch", (uint64_t)kestrike_start(&config, &result),
+	     KESTRIKE_START_CONFIG_DATAPLANE_BATCH);
+	config.batch = 1;
+	line("start-no-mappings", (uint64_t)kestrike_start(&config, &result),
+	     KESTRIKE_START_CONFIG_MAPPINGS);
 	return 0;
 }

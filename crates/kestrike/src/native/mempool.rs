@@ -1072,8 +1072,12 @@ impl<'a> PacketMempool<'a> {
     /// past each object's header, the stride from one object to the next,
     /// and the cache lines and bytes of its descriptor memory. Each
     /// descriptor takes a power-of-two stride, so the ops index it by shift,
-    /// and a whole number of lines, since the mbuf alone spans two.
-    fn payload_shape(count: u32) -> Result<(u32, usize, usize, usize), MempoolError> {
+    /// and a whole number of lines, since the mbuf alone spans two. `Count`
+    /// for no descriptor and for descriptor memory past the address space.
+    /// [`payload`](Self::payload) refuses a count by this function, and the
+    /// bring-up's validator of native values reads it ahead of any native
+    /// step, so the two never differ.
+    pub(crate) fn payload_shape(count: u32) -> Result<(u32, usize, usize, usize), MempoolError> {
         let (header, trailer) = object_overhead();
         let stride = (header + size_of::<sys::rte_mbuf>() + PRIVATE + trailer).next_power_of_two();
         let element = u32::try_from(stride - header - trailer).map_err(|_| MempoolError::Layout)?;

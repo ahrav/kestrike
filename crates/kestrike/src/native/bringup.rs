@@ -116,7 +116,9 @@ use crate::storage::{
 
 /// What one start is configured with, beside its arguments. The value is
 /// plain: [`BufferConfig::validate`] checks the arena's part, and every other
-/// field reaches the stage that uses it as given.
+/// field reaches the stage that uses it as given. A caller that wants the
+/// descriptor count and the batch judged ahead of a start asks
+/// `native_values`, which reads their stages' own checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataplaneConfig<'a> {
     /// The arena's pools with their page size and nodes: the packet kinds,
@@ -146,6 +148,53 @@ pub struct DataplaneConfig<'a> {
     pub teardown: Duration,
     /// Each peer's address and base UDP port, in [`PeerId`](crate::net::PeerId) order.
     pub peers: &'a [(Ipv4Addr, u16)],
+}
+
+/// A native value of a start that its own stage refuses whatever the device:
+/// what [`native_values`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NativeValue {
+    /// The payload pool has no shape for the descriptor count: no descriptor,
+    /// or descriptor memory past the address space. The payload pool's stage
+    /// refuses the same count as [`MempoolError::Count`].
+    Descriptors,
+    /// The burst takes no such batch: zero, or retained state past the
+    /// address space. The burst's stage refuses the same batch as
+    /// [`BurstError::Batch`].
+    Batch,
+}
+
+/// Judges the two native values a start can judge with no device, in the
+/// order of their stages: the payload pool's descriptor count, then the
+/// transport's batch over `translations`, the count of the arena's
+/// `ReadResponse` buffers the burst's payload translations follow, and
+/// `peers`.
+///
+/// CALLED, NOT COPIED: each value is judged by the function its own stage
+/// refuses it by, [`PacketMempool::payload_shape`] and [`Burst::sized`], and
+/// this function holds no comparison of either. The stages keep their
+/// refusals. A caller that runs this ahead of a start's reservation refuses
+/// both values with the process's one start unspent. No charge is judged: a
+/// budget that does not hold the descriptors or the burst's retained state
+/// is refused at their stages.
+///
+/// # Errors
+///
+/// The first value its stage would refuse: `Descriptors`, then `Batch`.
+pub(crate) fn native_values(
+    descriptors: u32,
+    translations: usize,
+    peers: usize,
+    batch: usize,
+) -> Result<(), NativeValue> {
+    // The shape's other refusal, of an element past `u32`, follows from the build and from no count, so it stays the stage's.
+    if PacketMempool::payload_shape(descriptors).err() == Some(MempoolError::Count) {
+        return Err(NativeValue::Descriptors);
+    }
+    if Burst::<EnaPort<'_>>::sized(translations, peers, batch).is_none() {
+        return Err(NativeValue::Batch);
+    }
+    Ok(())
 }
 
 /// An acquisition stage, in the order a start runs them.

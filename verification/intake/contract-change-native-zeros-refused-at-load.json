@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-native-zeros-refused-at-load",
+  "kind": "contract-change",
+  "changed": "A hosted start refuses a dataplane batch of zero and a payload descriptor count of zero at configuration load, ahead of its reservation of the process's one environment, where the burst's stage and the payload pool's stage refused them behind the reservation with the start spent. Two obligation records change with it. The record b-configuration-refuses-invalid-sizes gains the two rows: its transition names a dataplane batch of no datagram and no payload descriptor, its invariant names the descriptors among the fields the bring-up's own predicates refuse and states both members' bounds, with the descriptors named where both are zero, and its reference no longer sets the payload pool's refusal of a zero descriptor count apart from the record and names the two stage controls that hold the stages' own refusals. The record b-start-needs-no-owner-and-runs-once gains the order of a refused configuration against the reservation: its invariant states that a refused configuration returns with the start's reserve not called, and that each of the two zeros is refused so and the corrected value starts and stops under the same latch; its transition names the first half's run of each bound and the two zeros on a process each, and its reference names the count of the reserve's calls. No clause that stood in either invariant is withdrawn.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-configuration-refuses-invalid-sizes",
+    "reason": "The configuration's contract makes both zeros refusals of the load, each naming its field, made ahead of the start's reservation so that a refused start uses up no start and the corrected value starts in the same process. The refusals are made by one validator of the bring-up's native values (native/bringup.rs native_values) through the functions the payload pool's and the burst's own stages refuse the same values by, and those stages keep their refusals. The order against the reservation is read at the reserve's calls, since a latch that reads clear at a start's return does not show a take that a drop followed."
+  }
+}

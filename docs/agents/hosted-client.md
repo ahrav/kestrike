@@ -123,7 +123,7 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) starts th
 
 ## `Config`
 
-`Config` is one owned value. `start` checks it ahead of any native step and refuses with a `ConfigError`, whose `field()` names the field, a nested one by its path. The checks call the arena's validator (`BufferConfig::validate`), the engine's endpoint validator (`EndpointConfig::validate`), the engine's range check of the session caps (`Caps::in_range`), the engine's check of the fetch ladder (`FetchConfig::check_ladder`) and the request driver's check of its session policy's two values (`SessionPolicy::check`) and copy none of them. They add only the bounds no validator holds.
+`Config` is one owned value. `start` checks it ahead of any native step and refuses with a `ConfigError`, whose `field()` names the field, a nested one by its path. The checks call the arena's validator (`BufferConfig::validate`), the engine's endpoint validator (`EndpointConfig::validate`), the engine's range check of the session caps (`Caps::in_range`), the engine's check of the fetch ladder (`FetchConfig::check_ladder`), the request driver's check of its session policy's two values (`SessionPolicy::check`) and the bring-up's validator of its native values (`native_values`, over the payload pool's and the burst's own checks) and copy none of them. They add only the bounds no validator holds.
 
 ### Fields
 
@@ -133,8 +133,8 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) starts th
 | `dataplane.page` | The hugepage size that backs the arena: 2 MiB or 1 GiB. | |
 | `dataplane.nodes` | The NUMA nodes the arena binds to. | `dataplane.nodes`: an empty mask. |
 | `dataplane.reserve` | Receive buffers the view keeps from data use. | `dataplane.reserve`: a reserve at or above the receive pool's count. |
-| `dataplane.descriptors` | Descriptors of the payload pool. | None ahead of a native step; see below. |
-| `dataplane.batch` | Datagrams one transport call carries at most. | `dataplane.batch`, as `DataplaneBatch`: a batch for which the burst cannot form its retained state, by the burst's own charge over the batch, the peers and the `ReadResponse` buffers. No width of the batch is judged ahead of a native step, and a batch of zero is refused at the burst's stage; see below. |
+| `dataplane.descriptors` | Descriptors of the payload pool. | `dataplane.descriptors`, as `Descriptors`: a count of zero, by the payload pool's own check of a count's shape. No charge of the descriptors is judged ahead of a native step: a budget that does not hold them is refused at the payload pool's stage. |
+| `dataplane.batch` | Datagrams one transport call carries at most. | `dataplane.batch`, as `DataplaneBatch`: a batch of zero, or a batch for which the burst cannot form its retained state, by the burst's own judgment over the batch, the peers and the `ReadResponse` buffers. No width of the batch is judged ahead of a native step: 65,535 and 65,536 pass, and the port carries at most 65,535 datagrams in one call. |
 | `dataplane.port` | This host's base UDP port. The transport sends from the 8 consecutive ports that start there. | `dataplane.port`, as `Port`: a base port whose last source port is no port number, so a base port above 65,528, by the wire's own predicate and the dataplane's own count of source ports. |
 | `dataplane.hugepage_dir` | The hugepage mount the native environment uses. | `dataplane.hugepage_dir`, as `HugepageDir`: a relative path, or one whose bytes are no UTF-8 or hold a NUL byte, the encoding by the function the environment's initialization itself calls. Whether the directory exists and is a hugepage mount is found at the environment's stage. |
 | `dataplane.dma` | Whether this host may run with no IOMMU (`allow_no_iommu`). | |
@@ -197,8 +197,7 @@ Passing the caps' check promises neither bound that stays on the polling thread 
 
 Some checks need what a start acquires, so they refuse on the polling thread, behind the native stages, as `StartError::Stage`. Custody is released in order, and a retry needs a fresh process.
 
-- **A zero `dataplane.descriptors`** is refused at the bring-up's payload pool stage. `Config` holds no validator of its own for it.
-- **A zero `dataplane.batch`** is refused at the bring-up's burst stage.
+- **A zero `dataplane.descriptors` and a zero `dataplane.batch` are not among them.** Both are refused at load, as `Config` naming the field, ahead of the start's reservation, so the corrected value starts in the same process. One validator of the bring-up's native values makes both refusals by the checks the payload pool's stage and the burst's stage themselves run, and those stages keep their own refusals behind it. A budget that does not hold the payload pool's descriptors or the burst's retained state is still refused at those stages.
 - **The request driver's build and the engine client's own checks** refuse at `Driver`, with the start spent: a `fetch.boxes` below the clamped `fetch.window`; a receive pool whose data cap is below `fetch.boxes`, which the driver's build refuses as `DriverError::Boxes`; a reserve below the port's effective receive ring plus the batch; a budget that does not hold the driver's table, the request table or the client. The engine states no check of the fetch boxes that a start can call, and the ring is read from the started port: no line of the configuration's check reads `fetch.window` or `fetch.boxes`; the fetch core refuses boxes below its window inside the client's construction, and the driver's build refuses boxes above the receive pool's data capacity ahead of that construction, both at the start's driver stage. A `caps.window` outside its range does not reach this stage: it is refused at load ([A session cap outside the engine's range](#a-session-cap-outside-the-engines-range)), and the engine client keeps its own range check behind that.
 
 ### The arena's extent and what a host supplies

@@ -575,10 +575,7 @@ impl<'a, P: Port> Burst<'a, P> {
             return Err(BurstRefusal { error, port, wire });
         };
         let (span, spec) = payload.pool().span();
-        let charge = (batch > 0)
-            .then(|| Self::charge(spec.count as usize, wire.peers(), batch))
-            .flatten();
-        let Some(charge) = charge else {
+        let Some(charge) = Self::sized(spec.count as usize, wire.peers(), batch) else {
             let error = BurstError::Batch;
             return Err(BurstRefusal { error, port, wire });
         };
@@ -617,6 +614,18 @@ impl<'a, P: Port> Burst<'a, P> {
         };
         *budget = staged;
         Ok(burst)
+    }
+
+    /// The heap bytes burst logic keeps for a batch it takes:
+    /// [`charge`](Self::charge) for a batch of one datagram or more, and
+    /// `None` for a batch of zero and for retained state that exceeds the
+    /// address space. [`new`](Self::new) refuses a batch by this function,
+    /// and the bring-up's validator of native values reads it ahead of any
+    /// native step, so the two never differ.
+    pub(crate) fn sized(translations: usize, peers: usize, batch: usize) -> Option<usize> {
+        (batch > 0)
+            .then(|| Self::charge(translations, peers, batch))
+            .flatten()
     }
 
     /// The heap bytes burst logic over `translations` payload buffers,

@@ -170,6 +170,8 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_DATAPLANE_ENGINE_BYTES 123
 /* `slots` */
 #define KESTRIKE_START_CONFIG_SLOTS 124
+/* `descriptors` */
+#define KESTRIKE_START_CONFIG_DATAPLANE_DESCRIPTORS 125
 /*
  * The polling thread: the operating system refused it, its core is
  * unreadable, or it is allowed a CPU at or above the native environment's

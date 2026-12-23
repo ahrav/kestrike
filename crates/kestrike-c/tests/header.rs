@@ -36,7 +36,7 @@ const LANGUAGES: [(&str, [&str; 3]); 2] = [
 const STRICT: [&str; 4] = ["-pedantic", "-Wall", "-Wextra", "-Werror"];
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 15] = [
+const LINES: [&str; 18] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -52,6 +52,9 @@ const LINES: [&str; 15] = [
     "handle-nothing",
     "now-nothing",
     "counters-nothing",
+    "start-no-descriptors",
+    "start-no-batch",
+    "start-no-mappings",
 ];
 
 /// The directory of the header, which a program names to its compiler.
@@ -228,7 +231,11 @@ mod interface {
     /// defect is its null credential and each call of a token that names
     /// nothing are refused, a record the hosted client refuses for its
     /// empty list of nodes returns that field's number, and no refused
-    /// start wrote its result.
+    /// start wrote its result. A record that passes the checks ahead of its
+    /// descriptors and its batch and leaves both at the initializer's zero
+    /// returns the descriptors' number, with the descriptors corrected the
+    /// batch's, and with both corrected the number of the mappings path,
+    /// the next refusal.
     #[test]
     fn a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back() {
         let library = shipped::library();
@@ -292,8 +299,9 @@ mod interface {
             agreed(&off),
             Err("the probe printed `version 2 1`".to_owned())
         );
-        let short = printed.replacen("counters-nothing 1 1\n", "", 1);
-        let lacking = Err("the probe printed no line `counters-nothing`".to_owned());
+        let last = LINES[LINES.len() - 1];
+        let short = printed.replacen(&format!("{last} 1 1\n"), "", 1);
+        let lacking = Err(format!("the probe printed no line `{last}`"));
         assert_eq!(agreed(&short), lacking);
         let renamed = printed.replacen("now-nothing", "now", 1);
         assert_eq!(
