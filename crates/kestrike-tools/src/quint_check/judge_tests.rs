@@ -3485,6 +3485,7 @@ fn a_back_edge_and_a_state_header_hold_one_label() {
         "Back to state 2: <note(\"a>b\") line 1, col 1 to line 1, col 2 of module M>",
         "Back to state 2: <Exclude([l |-> 1, g |-> 1]) line 160, col 5 to line 167, col 60 of module Recovery>",
         "Back to state 2: <note((a :> 1 @@ b :> <<2, <<3>>>>)) line 1, col 1 to line 1, col 2 of module M>",
+        "Back to state 2: <Pick([1..12 -> 0..1]) line 4, col 12 to line 4, col 19 of module M>",
         "Back to state 2: <not\u{e9}(\"\u{2192}\") line 1, col 1 to line 1, col 2 of module M>",
     ] {
         assert_eq!(
@@ -3524,6 +3525,7 @@ fn a_back_edge_and_a_state_header_hold_one_label() {
         "<note(\"a>b\") line 1, col 1 to line 1, col 2 of module M>",
         "<Exclude([l |-> 1, g |-> 1]) line 160, col 5 to line 167, col 60 of module Recovery>",
         "<note((a :> 1 @@ b :> <<2, <<3>>>>)) line 1, col 1 to line 1, col 2 of module M>",
+        "<Pick([1..12 -> 0..1]) line 4, col 12 to line 4, col 19 of module M>",
     ] {
         let states = format!("{FIRST}State 2: {label}\n/\\ x = 1\n\n{COUNTS}");
         assert_eq!(traced(&temporal, &states), length(2), "{label}");

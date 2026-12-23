@@ -364,7 +364,7 @@ fn one_label(text: &str) -> bool {
     while at < bytes.len() {
         let quoted = strings.hold(at);
         let pair = bytes.get(at + 1) == Some(&bytes[at]);
-        let arrow = bytes[..at].ends_with(b"|-") || bytes[..at].ends_with(b":");
+        let arrow = bytes[..at].ends_with(b"-") || bytes[..at].ends_with(b":");
         match bytes[at] {
             _ if quoted => at += 1,
             b'<' if pair => (tuples, at) = (tuples + 1, at + 2),
