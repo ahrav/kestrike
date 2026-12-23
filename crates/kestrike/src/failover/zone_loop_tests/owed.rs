@@ -3,12 +3,15 @@
 
 use std::ops::Range;
 
-use crate::failover::loss::{CreateError, Health, Phase, Receipt, Request};
+use crate::failover::flip::FlipRefusal;
+use crate::failover::loss::{CreateError, Health, Phase, Receipt, Request, SettleError};
 use crate::failover::reconcile::{
     OperatorRelease, ReconcileError, Reconciler, Retired, StandbyGate,
 };
-use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
-use crate::failover::retire::{Retirement, Role, Target, Trigger};
+use crate::failover::records::{
+    CodecError, LayoutRefusal, ShardRecord, SuccessorRule, VolumeId, VolumeRecord, VolumeState,
+};
+use crate::failover::retire::{Retirement, Role, Stale, Target, Trigger};
 use crate::failover::zone_loop::actuate::{Discard, Reason, Verdict};
 use crate::failover::zone_loop::directory::ShardEntry;
 use crate::failover::zone_loop::plan::{Survey, pending};
@@ -1507,6 +1510,13 @@ fn a_store_answer_of_unknown_log_or_regression_alone_may_commit() {
         ReconcileError::Store(StoreError::AttemptsExhausted),
         ReconcileError::Store(StoreError::Withdrawn),
         ReconcileError::Store(StoreError::Namespace),
+        ReconcileError::Store(StoreError::Codec(CodecError::Length)),
+        ReconcileError::Store(StoreError::Successor(SuccessorRule::Identity)),
+        ReconcileError::Store(StoreError::Flip(FlipRefusal::NoSpare)),
+        ReconcileError::Store(StoreError::Stale(Stale::Target)),
+        ReconcileError::Layout(LayoutRefusal::TooFewSlots { slots: 0 }),
+        ReconcileError::Population(crate::failover::standbys::Refusal::Full),
+        ReconcileError::Settle(SettleError::Unread),
         ReconcileError::Conflict,
         ReconcileError::Stale,
         ReconcileError::Retry,

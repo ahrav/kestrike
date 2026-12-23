@@ -2276,6 +2276,7 @@ fn a_page_whose_status_cell_names_another_status_than_its_entry_stores_is_refuse
         "| Status | VERIFIED | ",
         "| Status | VERIFIED |\t",
         "| Status |\tVERIFIED |",
+        "| Status | VERIFIED\t|",
         "| Status | VERIFIED",
     ] {
         refused(row, "VERIFIED", "DRAFT");
