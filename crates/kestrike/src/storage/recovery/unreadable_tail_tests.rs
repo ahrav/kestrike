@@ -549,7 +549,10 @@ mod absent_images {
         {
             Ruled::Unread
         } else if latest.sealed() {
-            Ruled::Loads(latest)
+            match earlier.is_empty() || earlier.contains(&latest) {
+                true => Ruled::Loads(latest),
+                false => further,
+            }
         } else if earlier.iter().any(|image| image.sealed()) {
             further
         } else if earlier.contains(&latest) {

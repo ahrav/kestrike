@@ -58,6 +58,15 @@ impl Scratch {
         self.0.renewed(path, made)
     }
 
+    pub(crate) fn renewed_keeping(
+        &self,
+        path: &std::path::Path,
+        made: bool,
+        kept: &std::fs::File,
+    ) -> Vec<String> {
+        self.0.renewed_keeping(path, made, kept)
+    }
+
     pub(crate) fn with_state<T>(
         &self,
         write: impl FnOnce(&std::path::Path) -> T,
@@ -6556,8 +6565,8 @@ fn a_store_cleanup_whose_starter_inherits_the_refusal_marker_ends_as_one_whose_s
         let mut starter = super::tools_tests::launcher(case, &said);
         starter.arg("--nocapture");
         starter.envs(marker.map(|mode| (TABLE_REFUSED, mode)));
-        let clock = super::measure::clock_us;
-        let ran = super::commands_tests::ran_as_a_child(case, starter, true, clock);
+        let limit = super::tools_tests::outlasting(super::tools_tests::CHILD_WAIT);
+        let ran = super::units_tests::ran_within(case, starter, true, limit);
         let said = std::fs::read_to_string(&said).unwrap();
         let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
         let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
@@ -8353,7 +8362,19 @@ fn a_keep_marker_that_is_not_one_identity_line_or_two_is_a_cut_for_each_of_its_r
             assert_eq!(standing(dir), before, "{row}: {taker}");
         }
     }
+    let kept_stands = |stores: &[String]| stores.iter().any(|name| name == owner::KEPT);
+    let stores = named(&scratch.anchored());
+    assert!(kept_stands(&stores), "premise: the kept store: {stores:?}");
+    let live = held_at(&scratch.anchored(), crate::soak::STORE_DIR);
+    assert!(live.is_some(), "premise: the live store ahead of the reset");
     renew(&scratch, &kept, false);
+    let behind = held_at(&scratch.anchored(), crate::soak::STORE_DIR);
+    assert_eq!(behind, live, "the live store's watermark and identity");
+    let stores = named(&scratch.anchored());
+    assert!(
+        !kept_stands(&stores),
+        "the kept store in the held directory behind its reset: {stores:?}"
+    );
     state::publish(
         &scratch.anchored(),
         owner::KEEPING,

@@ -183,7 +183,7 @@ const CASE: &str = concat!(
 /// During a panic's unwinding, the manager's drop reports the owner's captured error stream with the failed case.
 struct Manager {
     unit: String,
-    main: Child,
+    main: Owner,
     said: Listing,
     erred: Listing,
     socket: UnixDatagram,
@@ -203,13 +203,43 @@ fn property<'w>(words: &'w [String], name: &str) -> Option<&'w str> {
     words.iter().find_map(|word| word.strip_prefix(&named))
 }
 
+/// `Owner` attempts to kill and reap the main process on drop, including during unwinding. On reader refusal, `Manager::launched` returns the `Owner` to the caller.
+struct Owner(Child);
+
+impl Owner {
+    fn ended(&mut self) {
+        let _ = super::tools::stopped(String::new(), &mut self.0);
+        drop(self.0.stdin.take());
+    }
+}
+
+impl std::ops::Deref for Owner {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Owner {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.ended();
+    }
+}
+
 impl Manager {
     fn launched(
         unit: String,
         words: &[String],
         root: &Path,
         read: Reader<'_>,
-    ) -> Result<Self, (Child, String)> {
+    ) -> Result<Self, (Owner, String)> {
         let timeout = property(words, "TimeoutStopSec").unwrap();
         let timeout = timeout.strip_suffix("ms").unwrap().parse().unwrap();
         let notified = property(words, "NotifyAccess") == Some("main");
@@ -226,7 +256,7 @@ impl Manager {
         owner.stdin(Stdio::piped()).stderr(Stdio::piped());
         let spawned = owner.stdout(Stdio::piped()).spawn();
         drop(quiet);
-        let mut main = spawned.unwrap();
+        let mut main = Owner(spawned.unwrap());
         let mut over = |pipe: Box<dyn std::io::Read + Send>, main: &mut Child| {
             read(pipe).map_err(|error| {
                 let refused = format!("the owner's reader: {:?}", error.kind());
@@ -278,11 +308,10 @@ impl Manager {
 
 impl Drop for Manager {
     fn drop(&mut self) {
-        let _ = self.main.kill();
-        let _ = self.main.wait();
         if !std::thread::panicking() {
             return;
         }
+        self.main.ended();
         let began = Instant::now();
         while !self.erred.ended && began.elapsed() < PATIENCE {
             let _ = self.erred.read(TICK);
@@ -383,7 +412,7 @@ fn owner_held(root: &Path) {
         limit_file_size(&restored);
     });
     let mut out = std::io::stdout().lock();
-    writeln!(out, "\n{HELD}")
+    writeln!(out, "\n{HELD} {}", std::process::id())
         .and_then(|()| out.flush())
         .unwrap();
     drop(out);
@@ -404,8 +433,38 @@ fn owner_held(root: &Path) {
     assert!(custody_held(&state, boot), "the hold ends behind the mark");
 }
 
-fn told_held(said: &[u8]) -> bool {
-    said.windows(HELD.len()).any(|line| line == HELD.as_bytes())
+/// `probed` returns the `waitid` result for `owner`, with the OS error on `-1` and `None` otherwise. The probe returns immediately and leaves an exited child waitable. `__WNOTHREAD` restricts the probe to children of the calling thread.
+fn probed(owner: u32) -> (libc::c_int, Option<i32>) {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | libc::__WNOTHREAD;
+    // SAFETY: `info` provides writable storage for one `siginfo_t`. `WNOHANG` makes `waitid` return immediately if the owner is still running; `WNOWAIT` leaves an exited owner waitable.
+    let waited = unsafe { libc::waitid(libc::P_PID, owner, info.as_mut_ptr(), options) };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    (waited, error.filter(|_| waited == -1))
+}
+
+/// `owner_told` parses the process ID between `HELD` and the next line feed, and returns `None` until that line feed is read.
+fn owner_told(said: &[u8]) -> Option<u32> {
+    let said = String::from_utf8_lossy(said);
+    let (_, behind) = said.split_once(HELD)?;
+    let (told, _) = behind.split_once('\n')?;
+    told.trim().parse().ok()
+}
+
+/// `held_over` reads the owner's standard output until `owner_told` finds a process ID.
+///
+/// # Panics
+///
+/// `held_over` panics if the output ends or `PATIENCE` elapses first.
+fn held_over(pipe: Box<dyn std::io::Read + Send>) -> std::io::Result<Listing> {
+    let (mut said, began) = (Listing::over(pipe)?, Instant::now());
+    while owner_told(&said.text).is_none() {
+        let waiting = !said.ended && began.elapsed() < PATIENCE;
+        let told = String::from_utf8_lossy(&said.text);
+        assert!(waiting, "premise: the owner reaches its hold: {told}");
+        let _ = said.read(TICK);
+    }
+    Ok(said)
 }
 
 fn hasty() -> impl FnMut() -> Option<u64> {
@@ -455,7 +514,7 @@ fn held_through_a_stop_of_its_unit(by: By) {
     let root = state.parent().unwrap();
     let launched = Manager::launched(unit, &words, root, &mut read_over);
     let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
-    let held = |manager: &mut Manager| told_held(&manager.said.text);
+    let held = |manager: &mut Manager| owner_told(&manager.said.text).is_some();
     manager.awaited(held, "the owner reaches its hand-back");
     let custody = (Some(boot), false);
     let dir = std::fs::File::open(state).unwrap();
@@ -624,14 +683,7 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
         if readers > 1 {
             return Err(std::io::ErrorKind::OutOfMemory.into());
         }
-        let (mut said, began) = (Listing::over(pipe)?, Instant::now());
-        while !told_held(&said.text) {
-            let waiting = !said.ended && began.elapsed() < PATIENCE;
-            let told = String::from_utf8_lossy(&said.text);
-            assert!(waiting, "premise: the owner reaches its hold: {told}");
-            let _ = said.read(TICK);
-        }
-        Ok(said)
+        held_over(pipe)
     };
     let launched = Manager::launched(unit, &words, root, &mut refusing);
     let Err((mut owner, refused)) = launched else {
@@ -639,13 +691,8 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
     };
     assert_eq!(readers, 2, "the second reader is refused");
     assert_eq!(refused, "the owner's reader: OutOfMemory");
-    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    // SAFETY: `info` provides writable storage for one `siginfo_t`. `WNOHANG` makes `waitid` return immediately if the owner is still running; `WNOWAIT` leaves an exited owner waitable.
-    let waited = unsafe { libc::waitid(libc::P_PID, owner.id(), info.as_mut_ptr(), options) };
-    let error = std::io::Error::last_os_error().raw_os_error();
     assert_eq!(
-        (waited, error),
+        probed(owner.id()),
         (-1, Some(libc::ECHILD)),
         "the owner is reaped"
     );
@@ -654,5 +701,50 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
         ended,
         Some(libc::SIGKILL),
         "the owner holds while its input stays open, so the manager's kill ends it"
+    );
+}
+
+const FAILED_PREMISE: &str = "premise: the reader's own check fails";
+
+#[test]
+fn a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped() {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let (bound, base) = started_on_record();
+    let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
+    let unit = unit_name(&base, 1);
+    let words = cased_words(
+        &unit,
+        base.limit_s,
+        (&[], &[]),
+        "/opt/kestrike-test",
+        (CASE, super::subcommands::Started::Case),
+    );
+    let root = state.parent().unwrap();
+    let told = std::cell::Cell::new(None);
+    let mut failing = |pipe: Box<dyn std::io::Read + Send>| -> std::io::Result<Listing> {
+        told.set(owner_told(&held_over(pipe)?.text));
+        panic!("{FAILED_PREMISE}");
+    };
+    let launched = || Manager::launched(unit, &words, root, &mut failing).map(drop);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(launched));
+    let unwound = unwound.map(|launched| launched.map_err(|(_, refused)| refused));
+    let line = unwound.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+    let failed = Err(Some(FAILED_PREMISE.to_owned()));
+    assert_eq!(line, failed, "the reader's panic leaves the launch");
+    let owner = told.get().expect("the owner tells its process ID");
+    assert_eq!(
+        probed(owner),
+        (-1, Some(libc::ECHILD)),
+        "the owner is reaped"
+    );
+    assert!(
+        !custody_held(state, boot),
+        "the owner writes its mark once its input closes, so a kill ahead of that close ended it"
+    );
+    let free = OwnerLock::acquire(state).map(drop);
+    assert_eq!(
+        free.map_err(|error| error.kind()),
+        Ok(()),
+        "the owner's lock"
     );
 }

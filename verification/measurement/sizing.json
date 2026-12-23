@@ -16,7 +16,11 @@
   "store-throttle": "the store makes one attempt per request and reads a throttled request as an unknown outcome that ends the takeover attempt, so the store steps hold only while the scenario's store load row fits",
   "designated-host-detection": "after the designated host's controller is ready its detector nominates the silent owner; the standby's measured fault-to-nomination detection sizes that nomination",
   "cold-refill-concurrency": "cold_refill is the refill the campaign measured at its own count of concurrent volume losses against its own origin; concurrent_volume_losses sizes the store and provider rows, and the refill time holds up to the campaign's count",
-  "l-data-ratio": "the read step's ratio is the campaign's measured recovery time over L_data, the time the C2 rates give for the recovery's work; it scales every row of the step, the owner-rate rows included, as the campaign's own throttles shaped that time"
+  "l-data-ratio": "the read step's ratio is the campaign's measured recovery time over L_data, the time the C2 rates give for the recovery's work; it scales every row of the step, the owner-rate rows included, as the campaign's own throttles shaped that time",
+  "journal-composition": "lsns_per_mutation is the mean journal blocks a mutation consumes, which the composition's owner records from a measured run of the composition; the one figure known is 0.68, from one simulation at commit 3149349b4e: the composed owner under the production duties (the capture policy with a capture at the log's bound, the roll and a status link) over the simulated disk and the store and reservation doubles, one fill or invalidation by a seeded draw each turn of 100 microseconds, at the 1 ns flush interval the hardware exercises set, whose five seeds of eight rolling tenures sealed 879 blocks for 1,296 acknowledged mutations; that figure is a mean and no bound: a mix whose mutations each seal a block of their own takes one block a mutation, the most a record that fits one block takes; suffix_step and suffix_margin are the step and the margin of the suffix bounds the composition's caller sets; a composition of another flush interval, capture policy, mix of operations or batching takes its own measured figure",
+  "journal-abandoned-reservation": "a tenure that ends leaves the blocks between its last sealed block and its reserved end unused, at most suffix_step, since its successor's suffix starts at that reserved end; tenure_changes counts, over planned_service_life, the restarts, takeovers and requested handoffs of the volume's owner and the rolls that a capture start with no free checkpoint slot or a stage refused for placement sets, and the row charges the whole step to each of them as the most it leaves unused",
+  "journal-handoff-margin": "a roll at a tenure's suffix bound is due once the tenure's head stands within suffix_margin blocks of its bound of delta_blocks blocks from its start; below the journal's limit such a roll follows delta_blocks - suffix_margin sealed blocks or more and leaves at most suffix_margin blocks unused, since the reserved end stands at or below the bound, and the row charges suffix_margin to one such roll for each such run of sealed blocks; the journal's limit clips the last tenure's bound, so that tenure's roll can be due behind fewer sealed blocks and leave up to one further suffix_margin unused, and the row takes that one margin out of the blocks it sizes against",
+  "journal-limit": "at its limit the generation takes no further journal block: every later tenure opens warm, serves hits and refuses every FILL and INVALIDATE"
  },
  "inputs": {
   "io_unit": {"kind": "structural", "unit": "bytes", "path": "crates/kestrike/src/storage/layout.rs", "symbol": "pub const IO_UNIT", "value": 4096},
@@ -25,6 +29,7 @@
   "max_slots": {"kind": "structural", "unit": "slots", "path": "crates/kestrike/src/failover/standbys.rs", "symbol": "pub const MAX_SLOTS", "value": 4096},
   "min_slots": {"kind": "structural", "unit": "slots", "path": "crates/kestrike/src/failover/records.rs", "symbol": "pub const MIN_SLOTS", "value": 3},
   "first_slot_unit": {"kind": "structural", "unit": "units", "persisted": true, "path": "crates/kestrike/src/failover/records.rs", "symbol": "pub const FIRST_SLOT_UNIT", "value": 9},
+  "lsn_limit": {"kind": "structural", "unit": "lsn", "persisted": true, "path": "crates/kestrike/src/storage/recovery/durable.rs", "symbol": "pub const LSN_LIMIT", "value": 4294967294},
   "e_max": {"kind": "envelope", "unit": "extents"},
   "n_max": {"kind": "envelope", "unit": "objects"},
   "volume_size_bytes": {"kind": "envelope", "unit": "bytes"},
@@ -67,6 +72,11 @@
   "delta_blocks": {"kind": "owner", "unit": "units", "owner": "fleet owners", "value": null},
   "extents_per_object": {"kind": "owner", "unit": "extents/object", "owner": "fleet owners", "value": null},
   "mutation_rate": {"kind": "owner", "unit": "mutations/s", "owner": "fleet owners", "value": null},
+  "lsns_per_mutation": {"kind": "owner", "unit": "ratio", "owner": "composition owner", "value": null},
+  "suffix_step": {"kind": "owner", "unit": "units", "owner": "composition owner", "value": null},
+  "suffix_margin": {"kind": "owner", "unit": "units", "owner": "composition owner", "value": null},
+  "tenure_changes": {"kind": "owner", "unit": "suffixes", "owner": "fleet owners", "value": null},
+  "planned_service_life": {"kind": "owner", "unit": "s", "owner": "fleet owners", "value": null},
   "foreground_link_share": {"kind": "owner", "unit": "ratio", "owner": "fleet owners", "value": null},
   "foreground_iops_share": {"kind": "owner", "unit": "ratio", "owner": "fleet owners", "value": null},
   "host_attachment_limit": {"kind": "owner", "unit": "attachments", "owner": "platform owner", "value": null},
@@ -107,6 +117,7 @@
   "extent_rows": {"level": "shared", "resource": "extents", "unit": "ratio", "value": "n_max * extents_per_object / e_max", "meaning": "the N_max objects' extent rows against the E_max extent rows a slot holds"},
   "standby_census": {"level": "shared", "resource": "census", "unit": "ratio", "value": "shards_per_az / standby_cap_per_az", "meaning": "the AZ's shards against its standby cap; past 1, a shard beyond the cap holds no census slot, and while the census is full its owner loss has neither a standby nor a fresh-host designation, which also takes a census slot"},
   "census_encoding": {"level": "shared", "resource": "census", "unit": "ratio", "value": "standby_cap_per_az / max_slots", "meaning": "the standby cap against the entries one census record encodes"},
+  "journal_life": {"level": "shared", "resource": "journal", "unit": "ratio", "life": "planned_service_life", "value": "(planned_service_life * mutation_rate * lsns_per_mutation * (1 + suffix_margin / (delta_blocks - suffix_margin)) + tenure_changes * suffix_step) / (lsn_limit - suffix_margin)", "assumptions": ["journal-composition", "journal-abandoned-reservation", "journal-handoff-margin", "journal-limit"], "meaning": "the journal blocks the generation consumes over the volume's planned service life (the blocks its mutations take at lsns_per_mutation, a measured mean, and at most the margin each roll at a suffix bound leaves unused and the step each tenure change leaves unused) against the LSN_LIMIT blocks a generation's journal holds less the one suffix_margin the last tenure's roll at the limit can leave unused; life_days is the generation's journal life at that consumption; the life must stand above the volume's planned service life before a production owner is composed, which a ratio below 1 states, while fits also admits a ratio of exactly 1, where the life equals the planned service life; a widened LSN_LIMIT is sized against this row"},
   "replacement_store_load": {"level": "shared", "resource": "store", "unit": "ratio", "value": "concurrent_volume_losses * replacement_store_requests / (store_burst_window * store_request_headroom)", "assumptions": ["store-qualification", "store-outage", "store-restore", "store-throttle"], "meaning": "the requests of the concurrent replacements, each issuing every request the reconciler and the replacement's owner make for one replacement, all taken within one burst window as an upper bound, against the requests the store admits in that window; past 1 the store throttles replacements"},
   "replacement_history": {"level": "shared", "resource": "volume-bytes", "unit": "ratio", "value": "(first_slot_unit + checkpoint_slots * (1 + ceil(e_max / unit_entries)) + delta_blocks) * io_unit / volume_size_bytes", "meaning": "the replacement volume's prefix reserves the same root area, activation unit, K checkpoint slots at E_max extent rows and delta region as the lost volume's layout, against the whole volume"},
   "replacement_extent_rows": {"level": "shared", "resource": "extents", "unit": "ratio", "value": "n_max * extents_per_object / e_max", "meaning": "the extent rows of the N_max objects the refill restores against the E_max extent rows a slot of the replacement holds"},
@@ -123,7 +134,7 @@
    "steps": [{"rows": ["detection"]},
              {"rows": ["store_steps"]},
              {"rows": ["volume_read", "volume_ops", "share_read", "host_read", "host_ops", "index_build", "worker_cpu", "attempt_cpu"], "ratio": "l_data_ratio"}],
-   "capacity": ["store_load", "host_attachments", "volume_attachments", "host_ram", "campaign_ram", "protected_history", "extent_rows", "standby_census", "census_encoding"]
+   "capacity": ["store_load", "host_attachments", "volume_attachments", "host_ram", "campaign_ram", "protected_history", "extent_rows", "standby_census", "census_encoding", "journal_life"]
   },
   "fresh-host-recovery": {
    "class": "warm-takeover",
@@ -135,7 +146,7 @@
              {"rows": ["detection"]},
              {"rows": ["store_steps"]},
              {"rows": ["volume_read", "volume_ops", "share_read", "host_read", "host_ops", "index_build", "worker_cpu", "attempt_cpu"], "ratio": "l_data_ratio"}],
-   "capacity": ["fresh_host_store_load", "host_attachments", "volume_attachments", "host_ram", "campaign_ram", "protected_history", "extent_rows", "standby_census", "census_encoding"]
+   "capacity": ["fresh_host_store_load", "host_attachments", "volume_attachments", "host_ram", "campaign_ram", "protected_history", "extent_rows", "standby_census", "census_encoding", "journal_life"]
   },
   "actual-volume-loss": {
    "class": "volume-loss-control",

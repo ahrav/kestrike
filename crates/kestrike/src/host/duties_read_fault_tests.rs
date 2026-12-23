@@ -1052,10 +1052,15 @@ fn one_lying_read_of_a_block_or_of_a_unit_keeps_the_checkpoint_and_its_incarnati
             let incs = recover(&mut world, (unit, Form::Once(bad)), [1, 0]);
             assert_eq!(incs.len(), 1, "unit {unit} {bad:?}");
             let (inc, ran) = (&incs[0], incs[0].ran());
+            let what = format!("unit {unit} {bad:?}");
+            let agreed = match class_of(unit) {
+                Class::Unit => 2,
+                _ => 3,
+            };
             assert_eq!(
                 (inc.applied, issues(inc, unit)),
-                (1, 2),
-                "unit {unit} {bad:?}: one read lies and the load reads the unit once more"
+                (1, agreed),
+                "{what}: one read lies, a unit of the slot loads on its second read and a block on two equal reads behind the lie"
             );
             assert!(inc.before.checkpoint.is_some(), "unit {unit} {bad:?}");
             assert_eq!(
@@ -1179,51 +1184,31 @@ fn a_second_read_that_fails_another_check_or_comes_back_short_holds_with_the_che
 }
 
 #[test]
-fn a_journal_read_whose_second_read_fails_another_check_loads_at_its_third_issue_and_one_that_comes_back_short_holds()
+fn a_journal_read_whose_first_two_reads_fail_on_other_bytes_holds_at_its_third_issue_and_one_that_comes_back_short_at_its_second()
  {
     let base = base(1);
     for unit in [base.certified[0], base.last] {
-        for second in [Bad::Other(other(unit)), Bad::Short] {
+        for (second, issued) in [(Bad::Other(other(unit)), 3), (Bad::Short, 2)] {
             let mut world = base.world.fork();
             let form = Form::Each(Bad::Lying, second);
             let incs = recover(&mut world, (unit, form), [2, 0]);
-            if matches!(second, Bad::Short) {
-                assert_eq!(incs.len(), 2, "unit {unit} {second:?}");
-                assert_eq!(
-                    (incs[0].applied, issues(&incs[0], unit)),
-                    (2, 2),
-                    "unit {unit} {second:?}: a block that an issue left without bytes is not read again"
-                );
-                assert!(
-                    incs[0].held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
-                    "unit {unit} {second:?}: {:?} {}",
-                    incs[0].end().outcome,
-                    incs[0].end().fell
-                );
-                assert_eq!(
-                    incs[0].after.checkpoint, incs[0].before.checkpoint,
-                    "unit {unit} {second:?}"
-                );
-                let served = tally(incs[1].ran(), &base.world.held, &base.ever);
-                assert_eq!(served, whole(&base.world.held), "unit {unit} {second:?}");
-                continue;
-            }
-            assert_eq!(incs.len(), 1, "unit {unit} {second:?}");
+            assert_eq!(incs.len(), 2, "unit {unit} {second:?}");
             assert_eq!(
                 (incs[0].applied, issues(&incs[0], unit)),
-                (2, 3),
-                "unit {unit} {second:?}"
+                (2, issued),
+                "unit {unit} {second:?}: a block that an issue left without bytes is not read again"
+            );
+            assert!(
+                incs[0].held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
+                "unit {unit} {second:?}: {:?} {}",
+                incs[0].end().outcome,
+                incs[0].end().fell
             );
             assert_eq!(
                 incs[0].after.checkpoint, incs[0].before.checkpoint,
                 "unit {unit} {second:?}"
             );
-            assert_eq!(
-                firing(&incs[0].ran().entries),
-                NONE,
-                "unit {unit} {second:?}"
-            );
-            let served = tally(incs[0].ran(), &base.world.held, &base.ever);
+            let served = tally(incs[1].ran(), &base.world.held, &base.ever);
             assert_eq!(served, whole(&base.world.held), "unit {unit} {second:?}");
         }
     }
