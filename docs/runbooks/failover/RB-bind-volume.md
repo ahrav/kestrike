@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -1718,7 +1718,8 @@ What the read does not see:
     stop, keep the services stopped, and escalate to `{escalation_owner}` with both outputs.
     - A usage line, `kestrike-bind: <slip>; give --wc-manifest <file> with --volume <id> ...`, with exit 2: an
       argument is unknown, outside its grammar, given twice, without its value or missing, as
-      `--wc-manifest is required` says, and nothing was read. Give the command as the Action writes it.
+      `--wc-manifest is required` says, and nothing was read. The line ends
+      `; --help prints the usage and requirements`. Give the command as the Action writes it.
     - `kestrike-bind: choose one action; give ...`, with exit 2: the cause names `--eni` with no `--peer`, `--peer`
       with no `--eni`, a command that gives none of `--release`, `--volume` and `--eni`, or `--release` with an
       option of a bind, one of them or more. Give the command as the planned bind writes it, which carries no
@@ -1795,6 +1796,21 @@ What the read does not see:
       the bind's rounds of solicitation. Give `--eni` and `--peer` as the operator file gives them for the dataplane
       interface of `{bind_host}`, a secondary one; where the command gave them so, escalate to `{escalation_owner}`
       with the output.
+    - `kestrike-bind: Wc(Interface("<symbol>"))`: the cause names the rule of the kernel's configuration that the
+      symbol stands for, with `/boot/config-<release>`. For `iommu` the tool could not read the IOMMU class: take
+      a root shell of the host's own mount namespace. For every other symbol the kernel as provisioned fails the
+      rule `kestrike-bind --help` states: escalate to `{escalation_owner}` with the output.
+    - `kestrike-bind: Eni(Management)`, `kestrike-bind: Eni(Unverifiable("routes"))` and
+      `kestrike-bind: Eni(Unverifiable("rules"))`, for a bind that takes the ENI: the cause lists, as this run
+      read them, the interface's main-table default routes, its routes of other tables and the rules that name
+      it, each with its entries, `none` or `unread`. The tool takes the interface only while no class holds an
+      entry. Remove no route and no rule, and escalate to `{escalation_owner}` with the output. What keeps the
+      entries away on a host whose network service configures the interface is not shown. The run that lifts
+      this escalation is one on an Amazon Linux 2023 host with `amazon-ec2-net-utils` and `systemd-networkd`:
+      the three classes removed, then a bind, a release, a DHCP lease renewal and `networkctl reconfigure`, with
+      the three listings read after each. The repository records 0 such runs.
+    - `kestrike-bind: Eni(Unverifiable("<what>"))` with any other word: the cause names the condition the word
+      stands for; escalate to `{escalation_owner}` with the output.
   - Any other refusal, each a refusal of the host's state that prints its first line alone, or a failed driver step,
     which prints the device's state: escalate to `{escalation_owner}` with the output.
   - A return that is neither the Expected invariant nor a refusal with its first line (exit 0 with no `bound` line,
@@ -1843,7 +1859,9 @@ What the read does not see:
   `kestrike-bind: RecordChanged { state_dir: "<directory>" }` refused before any restore, for the cause the
   Deviation states. Run no release again on that print: a release takes the record that `{bind_state_dir}` then
   holds, and while the other owner's operation ran, another bind or release can have changed it. Escalate to
-  `{escalation_owner}` with the output. A release
+  `{escalation_owner}` with the output. A release that prints `kestrike-bind: Mappings(Instance)` or
+  `kestrike-bind: Wc(Interface("<symbol>"))` refused before any restore: run no bind and no release again,
+  leave the record in place, and escalate to `{escalation_owner}` with the output. A release
   that prints `Lock(Kind(WouldBlock))`, or one of the other refusals the Deviation states for the lock of
   `{bind_state_dir}`, refused ahead of every restore. It follows the Deviation's read of the lock's
   holder, which reads `/proc/locks` and takes no lock, and the Deviation's branches, with one
