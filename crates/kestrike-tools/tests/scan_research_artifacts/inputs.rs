@@ -540,6 +540,8 @@ fn a_malformed_or_failed_git_grep_gives_no_verdict() {
         );
         let starts = fs::read_to_string(&log).expect("the stand-in's log reads");
         let starts: Vec<&str> = starts.lines().collect();
+        let (level, starts) = starts.split_first().expect("Git started");
+        assert_eq!(*level, "-C POSIX", "{mode} {index}");
         let (last, before) = starts.split_last().expect("Git started");
         if mode == "named" {
             assert_eq!(starts, ["--no-replace-objects POSIX"], "{mode} {index}");

@@ -20,6 +20,7 @@ use super::stop::{Fault, Stop};
 pub(super) use crate::environ::Environ;
 use crate::environ::{get, set};
 use crate::git::{REPOSITORY_VARIABLES, is_object_id};
+use crate::kani::top::strayed;
 use crate::ownership::{self, foreign_toolchain_paths};
 use crate::paths;
 use crate::text::{Text, text};
@@ -440,7 +441,7 @@ fn private_artifacts(artifacts: Option<&OsStr>, top: &Path) -> Result<PathBuf, S
 /// # Errors
 ///
 /// A rejected input.
-pub fn preflight(options: Options) -> Result<Prepared, Stop> {
+pub fn preflight(launcher: &Path, options: Options) -> Result<Prepared, Stop> {
     let environ: Environ = std::env::vars_os().collect();
     refuse_inherited(&environ)?;
     let mut git_env = environ.clone();
@@ -460,6 +461,9 @@ pub fn preflight(options: Options) -> Result<Prepared, Stop> {
         &["rev-parse", "--show-toplevel"].map(OsStr::new),
     )
     .map_err(GitError::rejected)?;
+    if let Some(refusal) = strayed(launcher, Path::new(&here), &output) {
+        return Err(Stop::rejected(Text::from(refusal)));
+    }
     let top = output.strip_suffix(b"\n").unwrap_or(&output);
     let top = PathBuf::from(OsStr::from_bytes(top));
     let head = commit(&git_env, &top, &options.head, None)?;

@@ -37,6 +37,7 @@ use crate::environ::Environ;
 use crate::git;
 pub(super) use crate::hook::argument as os;
 pub(super) use crate::hook::short;
+use crate::kani::top::strayed;
 use crate::ownership::{self, PathError};
 use crate::paths;
 use crate::plants::UNANNOUNCED;
@@ -448,6 +449,7 @@ pub(super) struct Checked {
 struct Checks<'a> {
     facts: &'a Facts<'a>,
     env: &'a Environ,
+    top: &'a Path,
 }
 
 impl Checks<'_> {
@@ -597,6 +599,11 @@ impl Checks<'_> {
             return Err(Halt::Rejected(Text::from(
                 "the invoking directory is not in a Git checkout",
             )));
+        }
+        let here =
+            std::env::current_dir().map_err(|error| Halt::Failed(text!(error.to_string())))?;
+        if let Some(refusal) = strayed(self.top, &here, &top.stdout) {
+            return Err(Halt::Rejected(Text::from(refusal)));
         }
         options::check_expect(&options).map_err(Halt::Rejected)?;
         options::check_watchdog(options.watchdog).map_err(Halt::Rejected)?;
@@ -816,7 +823,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 /// `run_with` requires a SIGCHLD disposition that leaves children waitable, with `SA_NOCLDWAIT` clear.
 /// `Facts::spawn` requires the run to be the runner's only waiter. Once installed, the SIGXFSZ handler
 /// stays for the life of the process, through help and argument errors too.
-pub fn run_with(_top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
+pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
     if let Err(error) = crate::stream::catch_file_size_signal() {
         return failed(&text!("SIGXFSZ cannot be caught: ", error.to_string()));
     }
@@ -838,7 +845,11 @@ pub fn run_with(_top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
         return failed(&text!("the signal handlers: ", error.to_string()));
     }
     let env = git::push_environ();
-    let checks = Checks { facts, env: &env };
+    let checks = Checks {
+        facts,
+        env: &env,
+        top,
+    };
     let checked = checks.checked(options);
     if let Err(Interrupted(signal)) = facts.interrupt.check() {
         return interrupted(signal);

@@ -168,7 +168,7 @@ impl Repo {
     pub fn tool(&self, args: &[&str], cwd: &Path) -> Command {
         let mut command = self.command(BINARY);
         command
-            .arg(&self.temp)
+            .arg(&self.repo)
             .arg(TOOL)
             .args(args)
             .current_dir(cwd);

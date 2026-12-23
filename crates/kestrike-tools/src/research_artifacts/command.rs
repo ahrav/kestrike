@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::AsFd;
+use std::path::Path;
 
 use super::{TOOL, scan};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
@@ -38,7 +39,7 @@ const OPTIONS: [Opt; 2] = [
 /// code. The help goes to standard output with exit 0, a refused command line to standard error with
 /// exit 2, and a write that fails returns 120 where the caller catches or ignores SIGXFSZ and ignores
 /// SIGPIPE.
-pub fn command(args: &[OsString]) -> u8 {
+pub fn command(top: &Path, args: &[OsString]) -> u8 {
     let stdout = io::stdout();
     let stderr = io::stderr();
     match Reader::new(TOOL, USAGE, HELP, Prefixes::Select, &OPTIONS).parse(args) {
@@ -54,8 +55,19 @@ pub fn command(args: &[OsString]) -> u8 {
             }
         },
         Parsed::Run(values) => {
+            let environ = caller_environ();
+            #[cfg(target_os = "linux")]
+            if let Err(error) = crate::kani::top::launched(top, &environ) {
+                let code = match error {
+                    crate::git::GitError::Start(_) => 1,
+                    _ => 2,
+                };
+                return emit(stderr.as_fd(), &format!("{TOOL}: {error}\n")).map_or(120, |()| code);
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = top;
             let head = values.get("--head").unwrap_or(OsStr::new("HEAD"));
-            scan(&caller_environ(), head, stdout.as_fd(), stderr.as_fd())
+            scan(&environ, head, stdout.as_fd(), stderr.as_fd())
         }
     }
 }

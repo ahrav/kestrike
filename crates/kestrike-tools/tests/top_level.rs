@@ -1,0 +1,152 @@
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+
+use crate::pre_push_checks::push::{BINARY, Run, finished, spawn_with_input};
+use crate::scan_research_artifacts::Repo;
+
+const NOTE: &str = "docs/note.md";
+
+fn reference() -> String {
+    ["The plan stands in ", "#", "12.\n"].concat()
+}
+
+fn started(repo: &Repo, top: &Path, cwd: &Path, tool: &str, args: &[&str]) -> Run {
+    let mut command = repo.command(BINARY);
+    command.arg(top).arg(tool).args(args).current_dir(cwd);
+    for (name, _) in std::env::vars_os() {
+        let name_bytes = name.as_bytes();
+        if name_bytes.starts_with(b"CARGO_") || name_bytes.ends_with(b"RUSTFLAGS") {
+            command.env_remove(&name);
+        }
+    }
+    command.env("TMPDIR", &repo.temp);
+    finished(spawn_with_input(&mut command, ""))
+}
+
+const LEGS: [&str; 14] = [
+    "--package",
+    "demo",
+    "--target",
+    "lib",
+    "--test",
+    "one",
+    "--expect",
+    "text",
+    "--carry",
+    "Cargo.toml",
+    "--base",
+    "HEAD",
+    "--head",
+    "HEAD",
+];
+
+#[test]
+fn each_tool_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
+    let repo = Repo::new("top-level-copy");
+    repo.commit(&[("docs/a.md", "one\n")]);
+    repo.commit(&[("docs/a.md", "two\n")]);
+    let copy = repo.repo.join("copy");
+    fs::create_dir_all(copy.join("docs")).expect("the copy is made");
+    fs::write(copy.join(NOTE), reference()).expect("the note is written");
+    let level = repo.repo.canonicalize().expect("the repository resolves");
+    let refusal = format!(
+        "{} is not the top level of its repository, {}\n",
+        copy.display(),
+        level.display()
+    );
+    let starts: [(&str, &[&str], &str); 8] = [
+        (
+            "tracker-references",
+            &["--commit", "HEAD"],
+            "tracker-references: ",
+        ),
+        ("tracker-references", &["--staged"], "tracker-references: "),
+        ("no-python", &["--commit", "HEAD"], "no-python: "),
+        ("no-python", &["--staged"], "no-python: "),
+        (
+            "scan-research-artifacts",
+            &["--head", "HEAD"],
+            "scan-research-artifacts: ",
+        ),
+        (
+            "scan-weakened-tests",
+            &["--base", "HEAD~2"],
+            "scan-weakened-tests: ",
+        ),
+        (
+            "mutants-diff",
+            &["--base", "HEAD", "--head", "HEAD"],
+            "mutants rejected: ",
+        ),
+        ("red-green", &LEGS, "red-green rejected: "),
+    ];
+    let mut passed = Vec::new();
+    for (tool, args, lead) in starts {
+        for cwd in [copy.clone(), copy.join("docs")] {
+            let run = started(&repo, &copy, &cwd, tool, args);
+            let found = (run.code, run.stdout, run.stderr);
+            if found != (Some(2), String::new(), format!("{lead}{refusal}")) {
+                passed.push(format!("{tool} {args:?} in {}: {found:?}", cwd.display()));
+            }
+        }
+    }
+    assert!(passed.is_empty(), "{}", passed.join("\n"));
+    for written in [repo.repo.join("target"), copy.join("target")] {
+        assert!(!written.exists(), "{}", written.display());
+    }
+}
+
+#[test]
+fn a_start_in_the_top_s_own_repository_or_outside_the_top_reads_the_repository_git_finds() {
+    let repo = Repo::new("top-level-stays");
+    repo.commit(&[(NOTE, reference().as_str())]);
+    let top = repo.repo.clone();
+    let linked = repo.temp.join("linked");
+    let path = linked.to_str().expect("a UTF-8 scratch path");
+    repo.git(&["worktree", "add", "-q", "--detach", path, "HEAD"]);
+    let link = repo.temp.join("link");
+    symlink(&top, &link).expect("the link is made");
+    let outside = repo.temp.join("outside");
+    fs::create_dir(&outside).expect("the directory is made");
+    for (top, cwd) in [
+        (top.clone(), top.clone()),
+        (top.clone(), top.join("docs")),
+        (linked.clone(), linked.clone()),
+        (linked.clone(), linked.join("docs")),
+        (link.clone(), link.clone()),
+        (link.clone(), link.join("docs")),
+        (outside.clone(), top.clone()),
+        (outside, top.join("docs")),
+    ] {
+        let place = format!("{} in {}", top.display(), cwd.display());
+        let found = started(
+            &repo,
+            &top,
+            &cwd,
+            "tracker-references",
+            &["--commit", "HEAD"],
+        );
+        assert_eq!(found.code, Some(1), "{place}: {}", found.stderr);
+        assert!(found.stdout.starts_with("docs/note.md:1: "), "{place}");
+        let scanned = started(
+            &repo,
+            &top,
+            &cwd,
+            "scan-research-artifacts",
+            &["--head", "HEAD"],
+        );
+        assert_eq!(
+            (
+                scanned.code,
+                scanned.stdout.as_str(),
+                scanned.stderr.as_str()
+            ),
+            (Some(0), "", ""),
+            "{place}"
+        );
+    }
+}

@@ -393,13 +393,13 @@ fn uncaught(error: &io::Error) -> u8 {
 
 /// `run` calls [`catch_file_size_signal`] before it starts a thread or a child. If the installation
 /// fails, `run` returns the exit code of [`uncaught`].
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
-    entered(args, catch_file_size_signal)
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
+    entered(top, args, catch_file_size_signal)
 }
 
 /// `entered` is [`run`] with `catch` as the step that installs the SIGXFSZ handler. Where `catch`
 /// fails, `entered` returns the exit code of [`uncaught`] ahead of the argument read.
-pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
+pub(crate) fn entered(top: &Path, args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     if let Err(error) = catch() {
         return uncaught(&error);
     }
@@ -417,9 +417,16 @@ pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
         }
         Parsed::Refused { code, text } => return fail(&text, code),
     };
+    let environ = caller_environ();
+    #[cfg(target_os = "linux")]
+    if let Err(error) = crate::kani::top::launched(top, &environ) {
+        return fail(&format!("{TOOL}: {}\n", escaped(&error.to_string())), 2);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = top;
     let rev = |name: &str, absent: &str| values.get(name).unwrap_or(OsStr::new(absent)).to_owned();
     scan_range(
-        &caller_environ(),
+        &environ,
         &rev("--base", ""),
         &rev("--head", "HEAD"),
         io::stdout().as_fd(),
