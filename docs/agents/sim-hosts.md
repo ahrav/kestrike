@@ -1550,6 +1550,25 @@ Prepare the host once, as root unless a step says otherwise:
    archive build binds the host's own triple,
    `aarch64-unknown-linux-gnu`. `sim archive` exits 0 once the archive
    is written and verified.
+
+   As root, install the `llvm-symbolizer` of the workflow's `LLVM`
+   version in a directory of the unit's `PATH`, such as
+   `/usr/local/bin`. AddressSanitizer names the frames of a report
+   through that program, which it finds on the worker's `PATH`, and the
+   worker inherits the unit's. With the program absent a frame prints
+   as a module and an offset, and `campaign fuzz` then files every
+   crash and timeout with no claim under its kind key, as
+   [the key table](../../crates/campaign-supervisor/README.md#findings)
+   states. Read it back under the `PATH` systemd gives the unit, which
+   `systemctl show-environment` prints; the first command prints the
+   program's path and exits 0:
+
+   ```sh
+   PATH=$(systemctl show-environment | sed -n 's/^PATH=//p') \
+     command -v llvm-symbolizer
+   llvm-symbolizer --version
+   ```
+
 4. Install the unit and read back what systemd loaded:
 
    ```sh
@@ -1721,7 +1740,12 @@ left unadopted, `merge.cause` in `run.json` and `runs/N/merge.stderr`
 give the cause. A run that 16 failed workers ended exits 0, so the unit
 keeps restarting through such runs and only the counts and the ending
 show them. Triage a new key as
-[the simulation guide](simulation.md#triage-a-fuzz-finding) says. When
+[the simulation guide](simulation.md#triage-a-fuzz-finding) says. A root
+that an earlier `campaign` ran keeps its `libfuzzer: crash` and
+`libfuzzer: timeout` keys with their counts and directories. The
+installed `campaign` files a crash or a timeout whose report names a
+function under a key of its own beside them, so the first runs behind
+an upgrade can show new keys for failures the old key counted. When
 the unit has stopped, the command's last message in
 `journalctl -u campaign-fuzz.service` names the cause: a root that holds
 a failure past its keys, or whose planted control was missed, takes the

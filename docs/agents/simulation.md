@@ -949,6 +949,17 @@ profile judges, a harness defect or a panic. A finding without a claim,
 under a `libfuzzer:` or `worker:` key of
 [the key table](../../crates/campaign-supervisor/README.md#findings), is
 a process end that the driver did not judge; read its `stderr.tail`.
+A key `libfuzzer: crash in FUNCTION: ERROR` or
+`libfuzzer: timeout in FUNCTION: ERROR` names the place and the error
+type that intake read from the report at the end of `stderr.tail`:
+FUNCTION is the first frame of the failing trace outside the sanitizer,
+libFuzzer, C library and Rust standard library frames, and the report
+holds the whole trace. A timeout's place is the function the alarm
+found the run in, so one slow input can be filed under more than one
+function. A crash or a timeout under the bare key `libfuzzer: crash` or
+`libfuzzer: timeout` had no named frame in its output, lay beside
+another failing input in a merge's directory, or was filed by an earlier
+`campaign`.
 The key `worker: input without a claim` is the exception: the worker
 kept the input as a failure and its claim file is missing, and
 `stderr.tail` can hold the worker's line for it.

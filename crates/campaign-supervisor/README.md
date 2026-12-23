@@ -1545,11 +1545,54 @@ A failed worker is filed under one key, the first of these that applies:
 | --- | --- |
 | the claim's text, cut at 256 bytes of its JSON form; a claim that is the text `other`, or starts with `claim: `, `worker: ` or `libfuzzer: `, is keyed `claim: ` and its text, cut alike | `first-failure.claim`: a violation, a harness defect or a panic that the worker judged and kept |
 | `worker: input without a claim` | `first-failure.input` and no claim |
-| `libfuzzer: timeout`, `libfuzzer: oom`, `libfuzzer: crash` | a `timeout-`, `oom-` or `crash-` file that libFuzzer wrote |
+| `libfuzzer: crash in FUNCTION: ERROR` | the one `crash-` file of its directory, where the process's output ends with a report whose trace names a function outside the runtimes |
+| `libfuzzer: timeout in FUNCTION: ERROR` | the one `timeout-` file of its directory, with such a report |
+| `libfuzzer: timeout`, `libfuzzer: oom`, `libfuzzer: crash` | a `timeout-`, `oom-` or `crash-` file that libFuzzer wrote, with no such report or beside another failing input's file |
 | `libfuzzer: other artifact` | another file that libFuzzer wrote, other than a `slow-unit-` file |
 | `worker: killed at a bound` | nothing; the run killed it at the output or time bound |
 | `worker: out of memory` | nothing; the kernel killed a process of its cgroup for memory |
 | `worker: ended without an input` | nothing |
+
+For a `crash-` or `timeout-` file with no claim, intake reads the last
+64 KiB of the process's output, the bytes it stores as `stderr.tail`,
+and takes the last line that holds `ERROR: `. ERROR is that line's words
+behind `ERROR: ` up to the first word that is `on`, `after` or `at` or
+holds a digit: `AddressSanitizer: heap-buffer-overflow`,
+`AddressSanitizer: SEGV`, `libFuzzer: deadly signal`, `libFuzzer: timeout`.
+FUNCTION is the first function outside the runtimes in the trace behind
+that line, so a failure inside a standard function is keyed at its first
+caller, as in
+`libfuzzer: crash in kestrike::a::first: AddressSanitizer: heap-buffer-overflow`.
+The trace is the first run of frame lines
+`#N 0xHEX` behind the error line; the stacks a report prints further
+down, of an allocation or a free, name no place. A frame is passed over
+when it has no name, when its function starts, behind its leading `<`
+characters, with `__sanitizer`, `__asan`, `__lsan`, `__ubsan`,
+`__interceptor`, `__interception`, `fuzzer::`, `libfuzzer_sys::`,
+`core::`, `alloc::`, `std::`, `rust_panic` or `__rust`, and when its
+function is `abort`, `raise`, `gsignal`, `pthread_kill`,
+`__pthread_kill_implementation`, `__restore_rt`, `__kernel_rt_sigreturn`,
+`_sigtramp`, `exit`, `_exit`, `__run_exit_handlers`,
+`LLVMFuzzerTestOneInput`, `rust_fuzzer_test_input`, `main`,
+`__libc_start_main`, `__libc_start_call_main` or `_start`. A function is
+read up to its file or module, with a symbol version behind `@`, a
+trailing offset `+0xHEX`, a trailing hash `::h` of 16 hexadecimal digits
+and a `[HEX]` behind a crate's name taken off, so one function has one
+key across builds. The key is cut at 256 bytes of its JSON form, as a
+claim's key is.
+
+The failure keeps its kind key where the output holds no `ERROR: ` line,
+no error type, no trace or no named frame outside the runtimes. The
+sanitizer names frames through `llvm-symbolizer` on the run's `PATH`;
+without it a frame prints as a module and an offset, and every crash
+and timeout keeps its kind key. An `oom-` file keeps `libfuzzer: oom`:
+at the RSS limit libFuzzer prints a heap profile and no failing stack.
+A directory with a second failing input, which a merge's processes can
+leave, keeps the kind key for each of its inputs: those processes share
+one output, whose last report need not be the filed input's. A root
+that holds `libfuzzer: crash` or `libfuzzer: timeout` from an earlier
+`campaign` keeps that key with its count and its directory, and a later
+failure whose report names a place is filed as a new key beside it.
 
 A worker that the run's stop signal ended is no failure. One memory cause
 can appear as `libfuzzer: oom` or as `worker: out of memory`. The

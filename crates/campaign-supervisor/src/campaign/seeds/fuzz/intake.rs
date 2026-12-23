@@ -31,6 +31,11 @@
 //! once per failing input; the worker keeps a claim for the first alone,
 //! so a later input's key is its libFuzzer file's.
 //!
+//! On the first filing of a directory with one failing input, intake
+//! extends an unclaimed crash or timeout's kind key with the function
+//! and error type only if [`place`] finds a qualifying frame in the
+//! process's final report.
+//!
 //! A rerun's process takes paths as its arguments. The rerun keeps
 //! its output in the staged directory even when a symlink replaces
 //! `failures/` after staging.
@@ -85,6 +90,7 @@ pub(super) struct Failure<'a> {
     /// The run killed its pen at a bound; the kernel killed it for memory.
     pub killed: bool,
     pub memory: bool,
+    pub filed_before: bool,
 }
 
 fn unopened(name: &OsStr, error: io::Error) -> Error {
@@ -148,6 +154,7 @@ impl<'a> Failure<'a> {
             artifacts: entered(beside, name)?,
             killed: false,
             memory: false,
+            filed_before: false,
         })
     }
 
@@ -260,9 +267,25 @@ struct Evidence {
     /// The identity each name gave at its capture, or `None` for a name
     /// found vacant.
     read: Vec<(OsString, Option<Identity>)>,
+    /// The count of files libFuzzer wrote for failing inputs.
+    inputs: usize,
+    /// The last bytes of the process's output, which [`Session::staged`]
+    /// stores as `stderr.tail`.
+    tail: Vec<u8>,
 }
 
 impl Evidence {
+    /// For exactly one failing input, `placed` qualifies a crash or
+    /// timeout key with the function and error type when [`place`] finds
+    /// both in `tail`.
+    fn placed(&self) -> Option<String> {
+        if self.inputs != 1 || !PLACED.contains(&self.key.as_str()) {
+            return None;
+        }
+        let (function, error) = place(&String::from_utf8_lossy(&self.tail))?;
+        Some(key(&format!("{} in {function}: {error}", self.key)).to_owned())
+    }
+
     fn capture(&mut self, name: &OsStr, identity: Option<Identity>) {
         match self.read.iter_mut().find(|(read, _)| read == name) {
             Some((_, captured)) => *captured = identity,
@@ -383,6 +406,130 @@ fn claimed(claim: &str) -> String {
 /// and that have a key of their own.
 const KINDS: [&str; 3] = ["timeout", "oom", "crash"];
 
+const PLACED: [&str; 2] = ["libfuzzer: crash", "libfuzzer: timeout"];
+
+/// Function prefixes of the sanitizer and libFuzzer runtimes and of
+/// Rust's `core`, `alloc` and `std`.
+const RUNTIMES: [&str; 13] = [
+    "__sanitizer",
+    "__asan",
+    "__lsan",
+    "__ubsan",
+    "__interceptor",
+    "__interception",
+    "fuzzer::",
+    "libfuzzer_sys::",
+    "core::",
+    "alloc::",
+    "std::",
+    "rust_panic",
+    "__rust",
+];
+
+/// Functions of the C library's abort, signal, exit and start paths and
+/// libFuzzer's entry points.
+const PATHS: [&str; 17] = [
+    "abort",
+    "raise",
+    "gsignal",
+    "pthread_kill",
+    "__pthread_kill_implementation",
+    "__restore_rt",
+    "__kernel_rt_sigreturn",
+    "_sigtramp",
+    "exit",
+    "_exit",
+    "__run_exit_handlers",
+    "LLVMFuzzerTestOneInput",
+    "rust_fuzzer_test_input",
+    "main",
+    "__libc_start_main",
+    "__libc_start_call_main",
+    "_start",
+];
+
+fn behind(text: &str, digit: fn(&char) -> bool) -> Option<&str> {
+    let rest = text.trim_start_matches(|character| digit(&character));
+    (rest.len() < text.len()).then_some(rest)
+}
+
+fn frame(line: &str) -> Option<&str> {
+    let number = behind(line.trim_start().strip_prefix('#')?, char::is_ascii_digit)?;
+    behind(number.strip_prefix(" 0x")?, char::is_ascii_hexdigit)
+}
+
+fn hexadecimal(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn cut<'a>(name: &'a str, mark: &str, digits: Option<usize>) -> &'a str {
+    match name.rsplit_once(mark) {
+        Some((kept, hex)) if hexadecimal(hex) && digits.is_none_or(|count| hex.len() == count) => {
+            kept
+        }
+        _ => name,
+    }
+}
+
+fn function(frame: &str) -> Option<String> {
+    let named = frame.strip_prefix(" in ")?;
+    let end = [" /", " ("].iter().filter_map(|end| named.find(end)).min();
+    let named = named[..end.unwrap_or(named.len())].trim_end();
+    let named = named.split_once('@').map_or(named, |(name, _)| name);
+    let named = cut(cut(named, "+0x", None), "::h", Some(16));
+    let mut kept = String::with_capacity(named.len());
+    let mut rest = named;
+    while let Some((head, tail)) = rest.split_once('[') {
+        kept.push_str(head);
+        let named = kept.ends_with(|last: char| last.is_ascii_alphanumeric() || last == '_');
+        match tail.split_once(']') {
+            Some((hex, behind)) if named && hexadecimal(hex) => rest = behind,
+            _ => {
+                kept.push('[');
+                rest = tail;
+            }
+        }
+    }
+    kept.push_str(rest);
+    (!kept.is_empty()).then_some(kept)
+}
+
+/// `place` returns the function and the error type of the last report
+/// in `report`. The error type is the words behind the last `ERROR: ` up
+/// to the first word on that line that equals `on`, `after`, or `at` or
+/// contains an ASCII digit. The trace is the first run of [`frame`]
+/// lines behind that line. The function is the first [`function`] of the
+/// trace outside [`PATHS`] and, read behind its leading `<` characters,
+/// outside the prefixes of [`RUNTIMES`]. An empty error type or a trace
+/// with no such function yields `None`.
+fn place(report: &str) -> Option<(String, String)> {
+    let (_, reported) = report.rsplit_once("ERROR: ")?;
+    let mut lines = reported.lines();
+    let ends = |word: &&str| {
+        matches!(*word, "on" | "after" | "at")
+            || word.contains(|digit: char| digit.is_ascii_digit())
+    };
+    let error: Vec<&str> = lines
+        .next()?
+        .split_whitespace()
+        .take_while(|word| !ends(word))
+        .collect();
+    if error.is_empty() {
+        return None;
+    }
+    let passed = |function: &String| {
+        let path = function.trim_start_matches('<');
+        PATHS.contains(&function.as_str())
+            || RUNTIMES.iter().any(|runtime| path.starts_with(runtime))
+    };
+    let place = lines
+        .skip_while(|line| frame(line).is_none())
+        .map_while(frame)
+        .filter_map(function)
+        .find(|function| !passed(function))?;
+    Some((place, error.join(" ")))
+}
+
 /// The one key of a failed process, the first that applies: its claim's
 /// text; an input kept without a claim; the kind of file libFuzzer wrote,
 /// a [`KINDS`] file before any other and a `slow-unit-` file never; a kill
@@ -425,6 +572,10 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
     }
     written.sort();
     let ending = written.first().filter(|(kind, _)| *kind <= KINDS.len());
+    let inputs = written
+        .iter()
+        .filter(|(kind, _)| *kind <= KINDS.len())
+        .count();
     let key = match (&claim, &kept, ending) {
         (Some(claim), ..) => claimed(&String::from_utf8_lossy(claim)),
         (None, Some(_), _) => "worker: input without a claim".to_owned(),
@@ -450,6 +601,8 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
         claim,
         bytes: None,
         read,
+        inputs,
+        tail: Vec::new(),
     })
 }
 
@@ -1062,6 +1215,12 @@ impl Session<'_> {
             found.capture(&input, Some(identity));
         }
         found.standing(&failure.artifacts)?;
+        found.tail = failure.tail();
+        if !failure.filed_before
+            && let Some(placed) = found.placed()
+        {
+            found.key = placed;
+        }
         let compared = owned(&failure.artifacts, &found, found.bytes.as_deref());
         let (owned, mut fault) = match compared {
             Ok(owned) => (owned, None),
@@ -1262,7 +1421,7 @@ impl Session<'_> {
         }
         let bytes = serde_json::to_vec(&record).expect("the record encodes");
         staged
-            .replace(&entry("stderr.tail"), &failure.tail())
+            .replace(&entry("stderr.tail"), &found.tail)
             .and_then(|()| staged.replace(&entry("record.json"), &bytes))
             .map_err(held)?;
         Ok((rerun, record, staged))
@@ -1357,8 +1516,8 @@ impl Session<'_> {
         }
         directories.sort();
         for name in directories {
-            let failure = Failure::new("campaign", &[], &run, &name)?;
-            self.drained(&origin, &failure, pen.filter(|_| same))?;
+            let mut failure = Failure::new("campaign", &[], &run, &name)?;
+            self.drained(&origin, &mut failure, pen.filter(|_| same))?;
         }
         Ok(())
     }
@@ -1370,12 +1529,13 @@ impl Session<'_> {
     pub(super) fn drained(
         &self,
         origin: &Origin<'_>,
-        failure: &Failure<'_>,
+        failure: &mut Failure<'_>,
         pen: Option<(&Arc<Pen>, &Slot)>,
     ) -> Result<Option<Filed>, Error> {
         let mut first = None;
         while failing(&failure.artifacts)? {
             let filed = self.intake(&self.base(), origin, failure, pen)?;
+            failure.filed_before = true;
             let left = filed.key == OTHER && filed.rerun.is_none();
             first.get_or_insert(filed);
             if left {

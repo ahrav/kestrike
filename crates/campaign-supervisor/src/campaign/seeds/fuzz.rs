@@ -98,7 +98,7 @@ const POLL: Duration = Duration::from_millis(100);
 /// The largest `fuzz.json`, in bytes, that [`read`] accepts.
 const RECORD_BOUND: u64 = 1 << 20;
 
-/// The bytes at the end of a worker's output read for its counts line.
+/// [`tail_of`] reads up to 64 KiB from the end of a process's output.
 const TAIL: u64 = 64 << 10;
 
 /// The bytes at the start of the control worker's output read for its
@@ -1891,8 +1891,8 @@ impl Session<'_> {
                 return Ok(None);
             };
             self.standing_run(&run)?;
-            let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended)?;
-            ended.filed = self.drained(&self.origin(), &failure, Some((pen, slot)))?;
+            let mut failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended)?;
+            ended.filed = self.drained(&self.origin(), &mut failure, Some((pen, slot)))?;
             Ok(Some(ended))
         })?;
         let Some(ended) = ended.into_iter().flatten().next() else {

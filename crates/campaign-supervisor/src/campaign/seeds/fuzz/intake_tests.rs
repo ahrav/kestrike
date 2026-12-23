@@ -249,6 +249,416 @@ fn a_failed_worker_has_the_first_key_that_applies() {
     );
 }
 
+fn trace(texts: &[&str]) -> String {
+    let frame = |(number, text): (usize, &&str)| {
+        format!(
+            "    #{number} 0x{:x}{text}\n",
+            0xaaaa_b764_1884_u64 + number as u64
+        )
+    };
+    texts.iter().enumerate().map(frame).collect()
+}
+
+fn asan(error: &str, function: &str, address: &str) -> String {
+    let read = [
+        " in core::ptr::read_volatile::<u8> /rustc/dc3f/library/core/src/ptr/mod.rs:2141:9",
+        &format!(" in {function} /src/crates/kestrike/src/a.rs:150:25"),
+        " in kestrike::sim::fuzz::one_input /src/crates/kestrike/src/sim/fuzz.rs:313:17",
+        " in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) \
+         /cargo/libfuzzer/FuzzerLoop.cpp:619:15",
+    ];
+    let allocated = [
+        " in malloc (/archive/worker+0x1b78ddc) (BuildId: 7c8acc58)",
+        " in kestrike::allocating /src/crates/kestrike/src/instrument.rs:200:37",
+    ];
+    format!(
+        "==4242==ERROR: AddressSanitizer: {error} on address {address} at pc 0xaaaae9f8f640 \
+         bp 0xffffd069f9f0 sp 0xffffd069f9e8\nREAD of size 1 at {address} thread T0\n{}\n\
+         {address} is located 0 bytes after 4-byte region\nallocated by thread T0 here:\n{}\n\
+         SUMMARY: AddressSanitizer: {error} in core::ptr::read_volatile::<u8>\n\
+         ==4242==ABORTING\nartifact_prefix='w/'; Test unit written to w/crash-1\n",
+        trace(&read),
+        trace(&allocated)
+    )
+}
+
+fn aborted(function: &str) -> String {
+    let frames = [
+        " in __sanitizer_print_stack_trace (/archive/worker+0x1b81884) (BuildId: 7c8acc58)",
+        " in fuzzer::PrintStackTrace() /cargo/libfuzzer/FuzzerUtil.cpp:210:38",
+        " in fuzzer::Fuzzer::CrashCallback() /cargo/libfuzzer/FuzzerLoop.cpp:231:18",
+        "  (linux-vdso.so.1+0x834) (BuildId: b5599a0d)",
+        " in abort (/archive/lib/libc.so.6+0x30260) (BuildId: c5e64e73)",
+        " in std::process::abort /rustc/dc3f/library/std/src/process.rs:2638:5",
+        &format!(" in {function} /src/crates/kestrike/src/b.rs:136:9"),
+        " in kestrike::sim::fuzz::one_input /src/crates/kestrike/src/sim/fuzz.rs:313:17",
+    ];
+    format!(
+        "==4243== ERROR: libFuzzer: deadly signal\n{}\nSUMMARY: libFuzzer: deadly signal\n\
+         artifact_prefix='w/'; Test unit written to w/crash-2\n",
+        trace(&frames)
+    )
+}
+
+fn reported(session: &Session<'_>, name: &str, file: (&str, &str), report: &str) -> PathBuf {
+    let output = session.directory.join(format!("{name}.stderr"));
+    std::fs::write(output, report).unwrap();
+    left(session, name, &[file])
+}
+
+#[test]
+fn crashes_at_two_places_are_two_keys_each_with_its_input() {
+    session!(case, plan, worker, session);
+    let first = "libfuzzer: crash in kestrike::a::first: AddressSanitizer: heap-buffer-overflow";
+    let second = "libfuzzer: crash in kestrike::b::second: libFuzzer: deadly signal";
+    let overread = |address| asan("heap-buffer-overflow", "kestrike::a::first", address);
+    for (name, file, report, key, rerun) in [
+        (
+            "w0",
+            ("crash-1", "one"),
+            overread("0xfc1f90414414"),
+            first,
+            Some("not run"),
+        ),
+        (
+            "w1",
+            ("crash-2", "two"),
+            aborted("kestrike::b::second"),
+            second,
+            Some("not run"),
+        ),
+        (
+            "w2",
+            ("crash-3", "three"),
+            overread("0xfbdf8e6e0a34"),
+            first,
+            None,
+        ),
+    ] {
+        let artifacts = reported(&session, name, file, &report);
+        let filed = filed(&session, &artifacts).unwrap();
+        assert_eq!((filed.key.as_str(), filed.rerun), (key, rerun));
+        assert!(names(&artifacts).is_empty(), "{:?}", names(&artifacts));
+    }
+    let failures = plan.root.join("failures");
+    let mut stored = [id(first), id(second)];
+    stored.sort();
+    assert_eq!(names(&failures), stored);
+    let lines = findings(&plan.root);
+    let keys: Vec<&str> = lines
+        .iter()
+        .map(|line| line["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, [first, second]);
+    let kept = |key: &str, file: &str| std::fs::read(failures.join(id(key)).join(file)).unwrap();
+    assert_eq!(kept(first, "input"), b"one");
+    assert_eq!(kept(second, "input"), b"two");
+    assert_eq!(
+        kept(first, "stderr.tail"),
+        overread("0xfc1f90414414").as_bytes()
+    );
+    assert_eq!(count(&plan.root, first), Some(2));
+    assert_eq!(count(&plan.root, second), Some(1));
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), None);
+}
+
+#[test]
+fn two_error_types_in_one_function_are_two_keys() {
+    session!(case, plan, worker, session);
+    let workers = [
+        ("w0", ("crash-1", "one"), "heap-buffer-overflow"),
+        ("w1", ("crash-2", "two"), "heap-use-after-free"),
+    ];
+    for (name, file, error) in workers {
+        let key = format!("libfuzzer: crash in kestrike::a::first: AddressSanitizer: {error}");
+        let report = asan(error, "kestrike::a::first", "0xfc1f90414414");
+        let filed = filed(&session, &reported(&session, name, file, &report)).unwrap();
+        assert_eq!((filed.key.as_str(), filed.rerun), (&*key, Some("not run")));
+        let stored = plan.root.join("failures").join(id(&key));
+        assert_eq!(
+            std::fs::read(stored.join("input")).unwrap(),
+            file.1.as_bytes()
+        );
+    }
+    assert_eq!(findings(&plan.root).len(), 2);
+}
+
+#[test]
+fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
+    const PRINTER: [&str; 2] = [
+        " in __sanitizer_print_stack_trace (/archive/worker+0x1b81884) (BuildId: 7c8acc58)",
+        " in fuzzer::PrintStackTrace() /cargo/libfuzzer/FuzzerUtil.cpp:210:38",
+    ];
+    let report = |error: &str, frames: &[&str]| {
+        let texts: Vec<&str> = PRINTER.iter().chain(frames).copied().collect();
+        format!(
+            "==7== ERROR: {error}\n{}\nSUMMARY: {error}\n",
+            trace(&texts)
+        )
+    };
+    let signal = |frames: &[&str]| report("libFuzzer: deadly signal", frames);
+    let timeout = [
+        " in fuzzer::Fuzzer::AlarmCallback() /cargo/libfuzzer/FuzzerLoop.cpp:304:20",
+        "  (linux-vdso.so.1+0x834) (BuildId: b5599a0d)",
+        " in kestrike::c::third /src/c.rs:159:12",
+    ];
+    let exit = [
+        " in fuzzer::Fuzzer::ExitCallback() /cargo/libfuzzer/FuzzerLoop.cpp:248:18",
+        " in __run_exit_handlers (/archive/lib/libc.so.6+0x46b54) (BuildId: c5e64e73)",
+        " in exit (/archive/lib/libc.so.6+0x46c40) (BuildId: c5e64e73)",
+        " in _exit (/archive/lib/libc.so.6+0x46d10) (BuildId: c5e64e73)",
+        " in std::process::exit /rustc/dc3f/library/std/src/process.rs:2572:5",
+        " in kestrike::d::fourth /src/d.rs:167:5",
+    ];
+    let start = [
+        " in std::rt::lang_start::<()> /rustc/dc3f/library/std/src/rt.rs:205:5",
+        " in main (/archive/worker+0x431a790) (BuildId: 7c8acc58)",
+        " in __libc_start_call_main (/archive/lib/libc.so.6+0x30554) (BuildId: c5e64e73)",
+        " in __libc_start_main@GLIBC_2.17 (/archive/lib/libc.so.6+0x30638) (BuildId: c5e64e73)",
+        " in _start (/archive/worker+0x1ae75ac) (BuildId: 7c8acc58)",
+    ];
+    let drops = [
+        " in <alloc::vec::Vec<u8> as core::ops::drop::Drop>::drop /rustc/dc3f/vec/mod.rs:1:1",
+        " in core::ptr::drop_in_place::<alloc::vec::Vec<u8>> /rustc/dc3f/ptr/mod.rs:1:1",
+        " in <kestrike::i::Ninth as core::ops::drop::Drop>::drop /src/i.rs:9:9",
+        " in kestrike::i::caller /src/i.rs:20:5",
+    ];
+    let unnamed = [
+        "  (/archive/worker+0x3a0f068) (BuildId: 7c8acc58)",
+        "  (/archive/lib/libc.so.6+0x30260) (BuildId: c5e64e73)",
+    ];
+    let freed = format!(
+        "==7==ERROR: AddressSanitizer: attempting double-free on 0xfc1f90414410 in thread T0:\n\
+         {}\n0xfc1f90414410 is located 0 bytes inside of 4-byte region\n\
+         freed by thread T0 here:\n{}",
+        trace(&[" in __interceptor_free (/archive/worker+0x1b78b70) (BuildId: 7c8acc58)"]),
+        trace(&[" in kestrike::k::freeing /src/k.rs:1:1"])
+    );
+    let dumped = "ALARM: working on the last Unit for 61 seconds\nMS: 1 ChangeBit-; base unit: \
+                  adc83b19\n0x50,0x4c,\nPL\nartifact_prefix='w/'; Test unit written to \
+                  w/timeout-1\nBase64: UEw=\n";
+    let overread = asan(
+        "heap-buffer-overflow",
+        "kestrike::a::first",
+        "0xfc1f90414414",
+    );
+    let table = [
+        (
+            "an AddressSanitizer report",
+            overread.clone(),
+            Some((
+                "kestrike::a::first",
+                "AddressSanitizer: heap-buffer-overflow",
+            )),
+        ),
+        (
+            "a deadly signal",
+            aborted("kestrike::b::second"),
+            Some(("kestrike::b::second", "libFuzzer: deadly signal")),
+        ),
+        (
+            "a timeout, whose unit is printed ahead of its error line",
+            format!(
+                "{dumped}{}",
+                report("libFuzzer: timeout after 61 seconds", &timeout)
+            ),
+            Some(("kestrike::c::third", "libFuzzer: timeout")),
+        ),
+        (
+            "a target's exit",
+            report("libFuzzer: fuzz target exited", &exit),
+            Some(("kestrike::d::fourth", "libFuzzer: fuzz target exited")),
+        ),
+        (
+            "a function offset and a module",
+            report(
+                "AddressSanitizer: SEGV on unknown address 0x000000000000 (pc 0xaaaab94cf068)",
+                &[" in kestrike::e::fifth+0x1c (/archive/worker+0x3a0f068) (BuildId: 7c8acc58)"],
+            ),
+            Some(("kestrike::e::fifth", "AddressSanitizer: SEGV")),
+        ),
+        (
+            "a module alone",
+            signal(&[" in kestrike::e::sixth (/archive/worker+0x3a0f068) (BuildId: 7c8acc58)"]),
+            Some(("kestrike::e::sixth", "libFuzzer: deadly signal")),
+        ),
+        (
+            "a legacy hash",
+            signal(&[" in kestrike::f::seventh::h0123456789abcdef /src/f.rs:7:7"]),
+            Some(("kestrike::f::seventh", "libFuzzer: deadly signal")),
+        ),
+        (
+            "a crate's disambiguator, beside a slice type that stays",
+            signal(&[
+                " in <kestrike[1a2b3c4d]::g::Eighth as kestrike[1a2b3c4d]::g::Sum<[f32]>>::sum \
+                 /src/g.rs:8:8",
+            ]),
+            Some((
+                "<kestrike::g::Eighth as kestrike::g::Sum<[f32]>>::sum",
+                "libFuzzer: deadly signal",
+            )),
+        ),
+        (
+            "a Drop impl of the cache behind one of alloc",
+            signal(&drops),
+            Some((
+                "<kestrike::i::Ninth as core::ops::drop::Drop>::drop",
+                "libFuzzer: deadly signal",
+            )),
+        ),
+        (
+            "two error lines",
+            format!(
+                "{overread}{}",
+                signal(&[" in kestrike::j::tenth /src/j.rs:10:1"])
+            ),
+            Some(("kestrike::j::tenth", "libFuzzer: deadly signal")),
+        ),
+        (
+            "an error type that ends at `at`",
+            report(
+                "Sanitizer: wild jump at pc",
+                &[" in kestrike::l::eleventh /src/l.rs:11:1"],
+            ),
+            Some(("kestrike::l::eleventh", "Sanitizer: wild jump")),
+        ),
+        ("a start frame with a symbol version", signal(&start), None),
+        (
+            "a trace of runtime frames ahead of a freed-by stack",
+            freed,
+            None,
+        ),
+        ("frames with no name", signal(&unnamed), None),
+        (
+            "an error line with no trace",
+            "==7== ERROR: libFuzzer: deadly signal\n".into(),
+            None,
+        ),
+        (
+            "a trace with no error line",
+            trace(&[" in kestrike::m::unreported /src/m.rs:1:1"]),
+            None,
+        ),
+        (
+            "an error line with no type",
+            report("0x12 bytes", &[" in kestrike::n::untyped /src/n.rs:1:1"]),
+            None,
+        ),
+    ];
+    for (row, report, expected) in table {
+        let expected = expected.map(|(function, error)| (function.to_owned(), error.to_owned()));
+        assert_eq!(place(&report), expected, "{row}");
+    }
+}
+
+#[test]
+fn a_merge_directory_with_two_inputs_keeps_the_kind_key() {
+    session!(case, plan, worker, session);
+    let report = aborted("kestrike::b::second");
+    std::fs::write(session.directory.join("merge.stderr"), &report).unwrap();
+    let artifacts = left(&session, "merge", &[("crash-1", "a"), ("crash-2", "b")]);
+    let run = session.held_run().unwrap();
+    let mut failure = Failure::new("campaign", &[], &run, OsStr::new("merge")).unwrap();
+    let first = session
+        .drained(&session.origin(), &mut failure, None)
+        .unwrap();
+    assert_eq!(first.unwrap().key, "libfuzzer: crash");
+    assert!(names(&artifacts).is_empty(), "{:?}", names(&artifacts));
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(2));
+    assert_eq!(names(&plan.root.join("failures")), [id("libfuzzer: crash")]);
+    assert_eq!(findings(&plan.root).len(), 1);
+}
+
+#[test]
+fn a_drained_directory_with_one_input_is_keyed_by_its_reports_place() {
+    session!(case, plan, worker, session);
+    let report = aborted("kestrike::b::second");
+    let artifacts = reported(&session, "w0", ("crash-1", "a"), &report);
+    let run = session.held_run().unwrap();
+    let mut failure = Failure::new("campaign", &[], &run, OsStr::new("w0")).unwrap();
+    let first = session
+        .drained(&session.origin(), &mut failure, None)
+        .unwrap();
+    let key = "libfuzzer: crash in kestrike::b::second: libFuzzer: deadly signal";
+    assert_eq!(first.unwrap().key, key);
+    assert!(names(&artifacts).is_empty(), "{:?}", names(&artifacts));
+    assert_eq!(count(&plan.root, key), Some(1));
+}
+
+#[test]
+fn an_oom_file_keeps_the_kind_key() {
+    session!(case, plan, worker, session);
+    let report = format!(
+        "==7== ERROR: libFuzzer: out-of-memory (malloc(4294967296))\n{}",
+        trace(&[" in kestrike::o::allocating /src/o.rs:1:1"])
+    );
+    for (name, file) in [("w0", ("oom-1", "a")), ("w1", ("oom-2", "b"))] {
+        let filed = filed(&session, &reported(&session, name, file, &report)).unwrap();
+        assert_eq!(filed.key, "libfuzzer: oom");
+    }
+    assert_eq!(count(&plan.root, "libfuzzer: oom"), Some(2));
+    assert_eq!(findings(&plan.root).len(), 1);
+}
+
+#[test]
+fn a_crash_with_no_frame_in_its_output_keeps_libfuzzer_crash() {
+    session!(case, plan, worker, session);
+    let unnamed = [
+        "  (/archive/worker+0x1b81884) (BuildId: 7c8acc58)",
+        "  (/archive/worker+0x3a0f068) (BuildId: 7c8acc58)",
+    ];
+    let unnamed = format!("==7== ERROR: libFuzzer: deadly signal\n{}", trace(&unnamed));
+    let silent = left(&session, "w0", &[("crash-1", "a")]);
+    let first = filed(&session, &silent).unwrap();
+    assert_eq!(
+        (first.key.as_str(), first.rerun),
+        ("libfuzzer: crash", Some("not run"))
+    );
+    let repeat = filed(
+        &session,
+        &reported(&session, "w1", ("crash-2", "b"), &unnamed),
+    )
+    .unwrap();
+    assert_eq!(
+        (repeat.key.as_str(), repeat.rerun),
+        ("libfuzzer: crash", None)
+    );
+    let named = "libfuzzer: crash in kestrike::b::second: libFuzzer: deadly signal";
+    let report = aborted("kestrike::b::second");
+    let placed = filed(
+        &session,
+        &reported(&session, "w2", ("crash-3", "c"), &report),
+    )
+    .unwrap();
+    assert_eq!(
+        (placed.key.as_str(), placed.rerun),
+        (named, Some("not run"))
+    );
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(2));
+    assert_eq!(count(&plan.root, named), Some(1));
+    let failures = plan.root.join("failures");
+    let mut stored = [id("libfuzzer: crash"), id(named)];
+    stored.sort();
+    assert_eq!(names(&failures), stored);
+    let input = failures.join(id("libfuzzer: crash")).join("input");
+    assert_eq!(std::fs::read(input).unwrap(), b"a");
+}
+
+#[test]
+fn a_place_key_is_cut_at_the_key_bound() {
+    session!(case, plan, worker, session);
+    let function = format!("kestrike::{}", "p".repeat(300));
+    let report = aborted(&function);
+    let filed = filed(
+        &session,
+        &reported(&session, "w0", ("crash-1", "a"), &report),
+    )
+    .unwrap();
+    let whole = format!("libfuzzer: crash in {function}: libFuzzer: deadly signal");
+    assert_eq!(filed.key, whole[..256]);
+    assert_eq!(count(&plan.root, &whole[..256]), Some(1));
+}
+
 /// Intake removes a directory's files with the file its key rests on
 /// last, so a removal a kill cut leaves a directory with the same key:
 /// the claim after the input, the input after every other file, and the
@@ -4897,8 +5307,10 @@ fn a_second_link_of_a_failure_s_file_is_removed_with_it_and_counted_once() {
     std::fs::hard_link(artifacts.join("crash-1"), artifacts.join("crash-2")).unwrap();
     std::thread::sleep(Duration::from_millis(50));
     let run = session.held_run().unwrap();
-    let failure = Failure::new("campaign", &[], &run, OsStr::new("w0")).unwrap();
-    let first = session.drained(&session.origin(), &failure, None).unwrap();
+    let mut failure = Failure::new("campaign", &[], &run, OsStr::new("w0")).unwrap();
+    let first = session
+        .drained(&session.origin(), &mut failure, None)
+        .unwrap();
     assert_eq!(
         first.map(|filed| filed.key).as_deref(),
         Some("libfuzzer: crash")
