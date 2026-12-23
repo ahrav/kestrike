@@ -156,7 +156,7 @@ patterns! {
     TRAILER = &format!(r"\A(?:{EDGE_OPENS}|Error:|Finished checking |Progress\(|The coverage statistics at |<[^>\n]+>: \d+:\d+|End of statistics(?:\.| \()|{RUN_END_OPENS}|{DEPTH_OPENS}|{SUMMARY_OPENS}|{LABEL_OPENS})");
     ENDED = &format!(r"\A(?:{RUN_END_OPENS}|{DEPTH_OPENS}|{SUMMARY_OPENS})");
     LABEL = &format!(r"\A{LABEL_OPENS}");
-    HEADING = r"\A\s*State\s+(?:[^\s:]+\s*:.?|:(?:\s|\z)|\d+(?:[^:]|\z))";
+    HEADING = r"\A(?:\s|\p{Cc}|\p{Cf})*State\s+(?:[^\s:]+\s*:.?|:(?:\s|\z)|\d+(?:[^:]|\z))";
 }
 
 macro_rules! refuse {

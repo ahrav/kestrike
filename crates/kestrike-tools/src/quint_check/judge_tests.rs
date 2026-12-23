@@ -3787,6 +3787,29 @@ fn a_witness_line_is_read_to_its_end_and_opens_behind_any_word() {
 }
 
 #[test]
+fn a_state_header_behind_a_format_or_control_character_is_a_stray_header() {
+    let temporal = stray(false);
+    for ahead in ['\u{200b}', '\u{ad}', '\u{feff}', '\u{0}', '\u{7f}'] {
+        for header in [
+            format!("{ahead}State 3: <again>"),
+            format!(" {ahead} State 3: <again>"),
+        ] {
+            let stray = header.trim_end_matches("<again>");
+            let states = format!("{FIRST}State 2: <step>\n{header}\n{COUNTS}");
+            assert_eq!(
+                traced(&temporal, &states),
+                Err(Refused::Mismatch(format!(
+                    "stray: the violation's trace holds the state header {}, not one of the form \
+                     'State <label>: '",
+                    shown(stray)
+                ))),
+                "{header:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_quoted_string_with_the_summary_s_words_in_a_wrapped_value_is_no_summary() {
     let temporal = stray(false);
     let wrapped = "State 2: <step>\n/\\ x = << \"a\",\n\"no states generated\" >>\n\n";
