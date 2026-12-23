@@ -141,6 +141,8 @@ const CREDITED: &[&str] = &[
     "binding/held_log_tests.rs the_stop_mark_s_hold_writes_the_held_lines_aside_while_it_writes_the_mark_again run crate::exact_child",
     "binding/held_log_tests.rs a_second_thread_s_hold_is_refused_under_a_live_hold_that_keeps_the_lines_of_both_threads run crate::exact_child",
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
+    "binding.rs spawned .spawn() _quiet",
+    "binding_start.rs spawned .spawn() _quiet",
     "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
     "binding_tests.rs in_namespaces spawn_under crate::exact_child",
     "commands_tests.rs stalled_by .spawn() quiet",
@@ -156,7 +158,6 @@ const CREDITED: &[&str] = &[
     "measure_steps_tests.rs a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot .output() _quiet",
     "owner_tests.rs removed_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",
     "owner_tests.rs clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero spawn crate::exact_child",
-    "tools.rs captured .spawn() quiet",
     "tools_tests.rs in_a_child_this_process_reaps run crate::exact_child",
     "tools_tests.rs told_by_a_child_this_process_reaps spawn crate::exact_child",
     "tools_tests.rs the_case_launcher_scrubs_an_inherited_case_marker spawn crate::exact_child",
@@ -164,7 +165,6 @@ const CREDITED: &[&str] = &[
     "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",
     "tools_tests.rs a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock .spawn() quiet",
     "tools_tests.rs ended_by spawn crate::exact_child",
-    "units.rs ran .spawn() quiet",
 ];
 
 #[test]

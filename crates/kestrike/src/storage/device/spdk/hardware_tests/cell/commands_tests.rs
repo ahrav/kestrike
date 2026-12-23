@@ -9279,7 +9279,7 @@ fn opened(open: Opened) -> OpenRecord {
 struct Cell {
     _scratch: Scratch,
     exercise: Exercise,
-    _quiet: Option<std::sync::MutexGuard<'static, u32>>,
+    _quiet: Option<super::binding::Quiet>,
     connects: std::cell::Cell<u32>,
 }
 

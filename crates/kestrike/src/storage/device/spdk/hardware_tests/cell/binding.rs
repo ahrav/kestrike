@@ -945,8 +945,23 @@ fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
     Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())
 }
 
-pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
-    bind::fixture::spawn_quiet()
+/// [`spawn_quiet`] is the one constructor of a `Quiet`, so a borrow of one shows that its lender holds the spawn guard.
+pub(crate) struct Quiet {
+    _guard: MutexGuard<'static, u32>,
+}
+
+pub(crate) fn spawn_quiet() -> Quiet {
+    Quiet {
+        _guard: bind::fixture::spawn_quiet(),
+    }
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `command.spawn()`.
+pub(crate) fn spawned(
+    _quiet: &Quiet,
+    command: &mut std::process::Command,
+) -> io::Result<std::process::Child> {
+    command.spawn()
 }
 
 /// The measure command's kinds accept a stated serial or a volume ID as a device serial.

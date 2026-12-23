@@ -875,8 +875,23 @@ fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
     Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
 }
 
-pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
-    bind::fixture::spawn_quiet()
+/// [`spawn_quiet`] is the one constructor of a `Quiet`, so a borrow of one shows that its lender holds the spawn guard.
+pub(crate) struct Quiet {
+    _guard: MutexGuard<'static, u32>,
+}
+
+pub(crate) fn spawn_quiet() -> Quiet {
+    Quiet {
+        _guard: bind::fixture::spawn_quiet(),
+    }
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `command.spawn()`.
+pub(crate) fn spawned(
+    _quiet: &Quiet,
+    command: &mut std::process::Command,
+) -> io::Result<std::process::Child> {
+    command.spawn()
 }
 
 /// `serial_admitted` is the volume ID rule: the start form's measure command has the EBS kind alone.

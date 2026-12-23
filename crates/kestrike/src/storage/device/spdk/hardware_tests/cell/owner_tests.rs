@@ -12012,7 +12012,7 @@ fn a_clean_stop_cut_in_its_unit_loop_or_at_its_capture_check_leaves_no_authoriza
     dead_code,
     reason = "the cases of `reach.rs` alone call it, and the start form compiles that file empty"
 )]
-fn quiet() -> std::sync::MutexGuard<'static, u32> {
+fn quiet() -> super::binding::Quiet {
     super::binding::spawn_quiet()
 }
 

@@ -715,7 +715,7 @@ fn captured(
                 .stderr(super::said::child_error());
             let quiet = super::binding::spawn_quiet();
             let spawned = match cloexec_above_stderr() {
-                Ok(()) => command.spawn(),
+                Ok(()) => super::binding::spawned(&quiet, &mut command),
                 Err(error) => Err(error),
             };
             drop(quiet);

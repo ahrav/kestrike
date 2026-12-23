@@ -714,7 +714,7 @@ pub(crate) fn ran(
     if !inside(clock(), limit_us) {
         return Err(unstarted());
     }
-    let spawned = command.stdin(Stdio::null()).stdout(out).spawn();
+    let spawned = super::binding::spawned(&quiet, command.stdin(Stdio::null()).stdout(out));
     drop(quiet);
     let mut child = spawned.map_err(|error| Ran::Unstarted(failed(error)))?;
     let mut listing = match child.stdout.take().map(Listing::over).transpose() {
