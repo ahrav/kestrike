@@ -14,9 +14,9 @@ use super::binder::{
 };
 use super::eni::EniError;
 use super::fixture::{
-    BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
-    RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo, neighbor_entry,
-    release,
+    BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture,
+    INSTANCE, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo,
+    neighbor_entry, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -2716,6 +2716,238 @@ fn a_release_refuses_a_record_whose_original_driver_no_bind_writes_and_keeps_the
         ],
         "(row, (bound, the true record releases), (the refusal, the record kept, a driver write)): {seen:?}"
     );
+}
+
+/// `text` with its one `from` replaced by `to`.
+fn replaced_once(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(
+        text.matches(from).count(),
+        1,
+        "premise: the record holds {from:?} once: {text}"
+    );
+    text.replace(from, to)
+}
+
+/// A release reads its record through the owner lock's read as its first step, ahead of every check and
+/// restore, so a record that the read refuses is returned with the field's name: no driver file is written, no
+/// `ip` command runs, the ENI stays on `vfio-pci` and the record keeps its bytes. Each row replaces one text of
+/// the record a bind of the ENI wrote: a next hop's MAC by the same MAC with its group bit set; the ENI's
+/// address by `198.51.100.5`, outside the record's `10.0.1.0/24`; and the ENI's MAC by all zeros, by the group
+/// MAC `01:00:5e:90:10:01` and by broadcast. With the bind's own text back in place the release goes through,
+/// so each row's fixture is one a release restores.
+#[test]
+fn a_release_over_a_record_the_read_refuses_returns_the_field_s_name_and_changes_no_driver() {
+    let mac = "eni.mac=0a:11:22:33:44:55\n";
+    let rows = [
+        (
+            "a next hop under a group MAC",
+            "@0a:00:00:00:01:09",
+            "@0b:00:00:00:01:09",
+            "eni.next_hops",
+        ),
+        (
+            "an address outside the subnet",
+            "eni.ipv4=10.0.1.5\n",
+            "eni.ipv4=198.51.100.5\n",
+            "eni.ipv4",
+        ),
+        (
+            "the all-zero MAC",
+            mac,
+            "eni.mac=00:00:00:00:00:00\n",
+            "eni.mac",
+        ),
+        ("a group MAC", mac, "eni.mac=01:00:5e:90:10:01\n", "eni.mac"),
+        (
+            "the broadcast MAC",
+            mac,
+            "eni.mac=ff:ff:ff:ff:ff:ff\n",
+            "eni.mac",
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (row, from, to, field) in rows {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+        let path = mappings_path(&fixture.state_dir());
+        let text = fs::read_to_string(&path).unwrap();
+        let edited = replaced_once(&text, from, to);
+        fs::write(&path, &edited).unwrap();
+        let [writes, runs, ..] = kernel_logs(&binder);
+        let released = binder.release(&[]);
+        let refused = matches!(
+            &released,
+            Err(BindError::Mappings(MappingsError::Format(named))) if *named == field
+        );
+        let [written, ran, ..] = kernel_logs(&binder);
+        let on_vfio = observed(&fixture, ENI_BDF).0.as_deref() == Some("vfio-pci");
+        let kept = fs::read_to_string(&path).ok().as_ref() == Some(&edited);
+        fs::write(&path, &text).unwrap();
+        let restored = binder.release(&[]).is_ok();
+        seen.push((
+            row,
+            (refused, written != writes, ran != runs, on_vfio, kept),
+            restored,
+            format!("{released:?}"),
+        ));
+    }
+    let shown: Vec<_> = seen
+        .iter()
+        .map(|(row, answer, restored, _)| (*row, *answer, *restored))
+        .collect();
+    let refusal = (true, false, false, true, true);
+    assert_eq!(
+        shown,
+        [
+            ("a next hop under a group MAC", refusal, true),
+            ("an address outside the subnet", refusal, true),
+            ("the all-zero MAC", refusal, true),
+            ("a group MAC", refusal, true),
+            ("the broadcast MAC", refusal, true),
+        ],
+        "(row, (the refusal names the field, a driver write, an `ip` run, the ENI on vfio-pci, the record kept), the bind's own record releases): {seen:?}"
+    );
+}
+
+/// A bind's consult reads each other owner's record through the same read, so a record of another owner that
+/// the read refuses ends the bind with the field's name, ahead of its own record's publication and of every
+/// driver write. The other owner's record is a client's, of an ENI at another PCI address than the one this
+/// bind takes, so the read's refusal is the consult's one ground: with that record's text as its bind wrote it,
+/// the same bind goes through. Each row replaces one text of it: a next hop's MAC by the same MAC with its
+/// group bit set; the ENI's address by `198.51.100.5`, outside the record's `10.0.1.0/24`; and the ENI's MAC by
+/// the group MAC `01:00:5e:90:10:01`.
+#[test]
+fn a_bind_s_consult_of_another_owner_s_record_the_read_refuses_returns_the_field_s_name() {
+    let rows = [
+        (
+            "a next hop under a group MAC",
+            "@0a:00:00:00:01:09",
+            "@0b:00:00:00:01:09",
+            "eni.next_hops",
+        ),
+        (
+            "an address outside the subnet",
+            "eni.ipv4=10.0.1.5\n",
+            "eni.ipv4=198.51.100.5\n",
+            "eni.ipv4",
+        ),
+        (
+            "a group MAC",
+            "eni.mac=0a:11:22:33:44:55\n",
+            "eni.mac=01:00:5e:90:10:01\n",
+            "eni.mac",
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (row, from, to, field) in rows {
+        let fixture = Fixture::new(4096);
+        let metadata = FakeMetadata::new();
+        let other = fixture.root.join("owner-2");
+        fs::create_dir_all(&other).unwrap();
+        let first = Binder {
+            state_dir: other.clone(),
+            ..new_binder(&fixture)
+        };
+        bind_eni(&first, None, &metadata).unwrap();
+        let record = mappings_path(&other);
+        let bound = fs::read_to_string(&record).unwrap();
+        first.release(&[]).unwrap();
+        let elsewhere = replaced_once(&bound, "eni.bdf=0000:00:06.0\n", "eni.bdf=0000:00:07.0\n");
+        fs::write(&record, replaced_once(&elsewhere, from, to)).unwrap();
+        let binder = new_binder(&fixture);
+        let manifest = Fixture::manifest_of(&fixture.host);
+        let others = [other];
+        let consulted = binder.bind(&request(false, true, &metadata, &manifest, &others));
+        let refused = matches!(
+            &consulted,
+            Err(BindError::Mappings(MappingsError::Format(named))) if *named == field
+        );
+        let clean = without_effects(&binder);
+        fs::write(&record, &elsewhere).unwrap();
+        let admitted = binder
+            .bind(&request(false, true, &metadata, &manifest, &others))
+            .is_ok();
+        seen.push((row, (refused, clean), admitted, format!("{consulted:?}")));
+    }
+    let shown: Vec<_> = seen
+        .iter()
+        .map(|(row, answer, admitted, _)| (*row, *answer, *admitted))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("a next hop under a group MAC", (true, true), true),
+            ("an address outside the subnet", (true, true), true),
+            ("a group MAC", (true, true), true),
+        ],
+        "(row, (the refusal names the field, no driver write, neighbor change or record), the bind beside the other owner's own record): {seen:?}"
+    );
+}
+
+/// A bind publishes its record ahead of every driver write, and the record's encoder reads it back through the
+/// read. So where the metadata's listing and the device agree on a MAC that names no single station, the bind
+/// ends at the step `mappings` with the encoder's `InvalidInput`: no driver file is written, each `ip` command
+/// the bind ran is a `show`, and no record is left. The rows are the all-zero MAC, the group MAC
+/// `01:00:5e:90:10:01` and broadcast. Where the two agree on `00:00:5e:00:53:01` the bind goes through and
+/// records that MAC, so the fixture's change of MAC is no ground of the refusals. A binder that moved a device
+/// ahead of its record would have written a driver file by the time the record is refused.
+#[test]
+fn a_bind_of_an_eni_whose_mac_names_no_single_station_ends_at_the_record_s_publication() {
+    let rows = [
+        ("00:00:00:00:00:00", None),
+        ("01:00:5e:90:10:01", None),
+        ("ff:ff:ff:ff:ff:ff", None),
+        (
+            "00:00:5e:00:53:01",
+            Some([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (mac, admitted) in rows {
+        let fixture = Fixture::new(4096);
+        fixture.file("sys/class/net/ens6/address", &format!("{mac}\n"));
+        let metadata = FakeMetadata::new();
+        {
+            let mut paths = metadata.0.lock().unwrap();
+            let agreed: Vec<_> = paths
+                .drain()
+                .map(|(path, body)| (path.replace(ENI_MAC, mac), body.replace(ENI_MAC, mac)))
+                .collect();
+            paths.extend(agreed);
+        }
+        let binder = new_binder(&fixture);
+        let bound = bind_eni(&binder, None, &metadata);
+        let recorded = mappings_path(&fixture.state_dir()).exists();
+        let held = match (&bound, admitted) {
+            (Ok(mappings), Some(admitted)) => {
+                recorded && mappings.eni.as_ref().map(|binding| binding.eni.mac) == Some(admitted)
+            }
+            (
+                Err(BindError::Step {
+                    step: "mappings",
+                    error: Some(error),
+                    ..
+                }),
+                None,
+            ) => {
+                let shows = (binder.kernel.runs.borrow().iter()).all(|run| run.contains(" show"));
+                error.kind() == io::ErrorKind::InvalidInput
+                    && untouched(&binder)
+                    && shows
+                    && !recorded
+            }
+            _ => false,
+        };
+        if !held {
+            let (writes, runs) = (binder.kernel.writes.borrow(), binder.kernel.runs.borrow());
+            let answer = bound.map(|mappings| mappings.eni.map(|binding| binding.eni.mac));
+            wrong.push(format!(
+                "{mac}: {answer:02x?}; a record: {recorded}; driver writes: {writes:?}; runs: {runs:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// If the first lookup of another owner's record returns an error other than

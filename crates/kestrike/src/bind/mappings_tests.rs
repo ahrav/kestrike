@@ -286,6 +286,134 @@ fn a_repeated_pair_and_one_mac_under_two_addresses_are_read_in_the_file_s_order(
     );
 }
 
+/// A client's record, the ENI alone, and an owner's, the ENI beside a controller, each with one next hop. Under
+/// a second next hop, the sample's two peers would stand behind the router of a changed subnet under two MACs,
+/// and the next hops' rule would refuse a row ahead of the ENI's own fields.
+fn layouts() -> [(&'static str, Mappings); 2] {
+    let mut owner = sample(None);
+    owner.eni = Some(eni(1));
+    let mut client = owner.clone();
+    client.nvme = None;
+    [("a client's record", client), ("an owner's record", owner)]
+}
+
+/// What `Mappings::read` and `OwnerLock::mappings` each make of one file: the encoder's text of `record` with
+/// each line of `edits` replaced by the text beside it. An answer is `as written` for a read equal to
+/// `written`, the field a `Format` refusal names, or what else the read returned.
+fn read_by_both(
+    record: &Mappings,
+    edits: &[(&str, String)],
+    written: &Mappings,
+) -> [(&'static str, String); 2] {
+    let _live = Live::enter();
+    let dir = scratch("both-reads");
+    let path = dir.join("mappings");
+    record.write(&path).unwrap();
+    let mut text = fs::read_to_string(&path).unwrap();
+    for (line, replacement) in edits {
+        assert_eq!(
+            text.matches(line).count(),
+            1,
+            "premise: the writer's text holds {line:?} once: {text}"
+        );
+        text = text.replace(line, replacement);
+    }
+    fs::write(&path, &text).unwrap();
+    let answer = |read: Result<Mappings, MappingsError>| match read {
+        Ok(read) if read == *written => "as written".to_owned(),
+        Ok(read) => {
+            let eni = &read.eni.as_ref().expect("the file records its ENI").eni;
+            let (network, prefix) = eni.cidr;
+            format!(
+                "admitted with {} in {network}/{prefix} under {:02x?}",
+                eni.ipv4, eni.mac
+            )
+        }
+        Err(MappingsError::Format(field)) => field.to_owned(),
+        Err(other) => format!("{other:?}"),
+    };
+    let by_path = answer(Mappings::read(&path));
+    let held = OwnerLock::acquire(&dir).unwrap();
+    let locked = answer(held.mappings());
+    drop(held);
+    fs::remove_dir_all(dir).unwrap();
+    [("Mappings::read", by_path), ("OwnerLock::mappings", locked)]
+}
+
+/// A record's `eni.ipv4` is an address the ENI can hold in the subnet `eni.cidr` records: one inside that
+/// subnet that is neither the unspecified address nor a multicast one. Each row replaces those two lines alone
+/// in the encoder's text of a client's and of an owner's record, and the read by the file's path and the read
+/// under the owner lock answer alike over the same bytes. `0.0.0.0` lies in `0.0.0.0/24` and is unspecified,
+/// `233.252.0.1` lies in `233.252.0.0/24` and is multicast, and `198.51.100.5` is neither and lies outside
+/// `192.0.2.0/24`: each is refused naming the field. `192.0.2.5` in `192.0.2.0/24` is read as written. A decode
+/// that holds the address to its subnet alone admits the first two rows, and one that holds it to the two
+/// classes alone admits the third.
+#[test]
+fn an_eni_address_that_is_unspecified_multicast_or_outside_its_recorded_subnet_is_refused_by_both_reads()
+ {
+    let rows = [
+        ("0.0.0.0", "0.0.0.0/24", "eni.ipv4"),
+        ("233.252.0.1", "233.252.0.0/24", "eni.ipv4"),
+        ("198.51.100.5", "192.0.2.0/24", "eni.ipv4"),
+        ("192.0.2.5", "192.0.2.0/24", "as written"),
+    ];
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let mut written = record.clone();
+        let admitted = &mut written.eni.as_mut().unwrap().eni;
+        admitted.ipv4 = [192, 0, 2, 5].into();
+        admitted.cidr = ([192, 0, 2, 0].into(), 24);
+        for (ipv4, cidr, expected) in rows {
+            let edits = [
+                ("eni.ipv4=10.0.1.5\n", format!("eni.ipv4={ipv4}\n")),
+                ("eni.cidr=10.0.1.0/24\n", format!("eni.cidr={cidr}\n")),
+            ];
+            for (reader, answer) in read_by_both(&record, &edits, &written) {
+                if answer != expected {
+                    wrong.push(format!("{ipv4} in {cidr}, {layout}, {reader}: {answer}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the address in its CIDR, the layout, the reader: its answer) {wrong:#?}"
+    );
+}
+
+/// A record's `eni.mac` names one station: it is neither all zeros nor a group address, which covers
+/// broadcast. Each row replaces that line alone in the encoder's text of a client's and of an owner's record,
+/// and the read by the file's path and the read under the owner lock answer alike over the same bytes. The
+/// all-zero MAC, the group MAC `01:00:5e:90:10:01` and the broadcast MAC are each refused naming the field;
+/// `00:00:5e:00:53:01` is read as written. A decode that refuses the all-zero MAC alone admits the second and
+/// the third row.
+#[test]
+fn an_eni_mac_that_names_no_single_station_is_refused_by_both_reads() {
+    let rows = [
+        ("00:00:00:00:00:00", "eni.mac"),
+        ("01:00:5e:90:10:01", "eni.mac"),
+        ("ff:ff:ff:ff:ff:ff", "eni.mac"),
+        ("00:00:5e:00:53:01", "as written"),
+    ];
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let mut written = record.clone();
+        written.eni.as_mut().unwrap().eni.mac = [0x00, 0x00, 0x5e, 0x00, 0x53, 0x01];
+        for (mac, expected) in rows {
+            let edits = [("eni.mac=0a:11:22:33:44:55\n", format!("eni.mac={mac}\n"))];
+            for (reader, answer) in read_by_both(&record, &edits, &written) {
+                if answer != expected {
+                    wrong.push(format!("{mac}, {layout}, {reader}: {answer}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the MAC, the layout, the reader: its answer) {wrong:#?}"
+    );
+}
+
 fn scratch(name: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(
         &super::fixture::temp_base(),
@@ -876,7 +1004,11 @@ fn ib_cidr_admission_every_mapping_prefix_reads_under_the_shared_rule() {
     let dir = scratch("cidr");
     let path = dir.join("mappings");
     let mut mappings = sample(None);
-    mappings.eni = Some(eni(1));
+    // `10.0.1.77` lies in `10.0.1.77/p` under every prefix, so the ENI's address stays inside each subnet a
+    // row records and the read's answer turns on the CIDR alone.
+    let mut binding = eni(1);
+    binding.eni.ipv4 = [10, 0, 1, 77].into();
+    mappings.eni = Some(binding);
     mappings.write(&path).unwrap();
     let good = fs::read_to_string(&path).unwrap();
     assert!(good.contains("eni.cidr=10.0.1.0/24\n"));
@@ -1014,6 +1146,124 @@ fn a_write_of_a_record_with_a_refused_next_hop_is_refused_and_the_standing_recor
             ("two peers behind the router under two MACs", refusal, true),
         ],
         "(the changed next hop, the write's answer, the standing record's bytes as they stood)"
+    );
+}
+
+/// The answer of `Mappings::write` for each record of `refused`, written over `control`: (the row, the write's
+/// answer, whether the standing record's bytes stayed). `control` is written first and read back as itself, and
+/// its bytes are the standing record's.
+fn written_over(
+    control: &Mappings,
+    refused: Vec<(&'static str, Mappings)>,
+) -> Vec<(&'static str, Result<(), std::io::ErrorKind>, bool)> {
+    let dir = scratch("refused-eni-write");
+    let path = dir.join("mappings");
+    control.write(&path).unwrap();
+    assert_eq!(
+        Mappings::read(&path).unwrap(),
+        *control,
+        "the control reads back as written"
+    );
+    let stood = fs::read(&path).unwrap();
+    let seen = refused
+        .into_iter()
+        .map(|(row, mappings)| {
+            let written = mappings.write(&path).map_err(|error| error.kind());
+            (row, written, fs::read(&path).unwrap() == stood)
+        })
+        .collect();
+    fs::remove_dir_all(dir).unwrap();
+    seen
+}
+
+/// A write of a record whose ENI address the read refuses returns `InvalidInput` and leaves the record that
+/// stood at the path byte for byte, a client's and an owner's alike: the encoder reads each record back
+/// through the read ahead of its install. The standing record holds `192.0.2.5` in `192.0.2.0/24`, which the
+/// writer admits and the read returns as written. Each refused record differs from it in the address and its
+/// subnet alone: `0.0.0.0` in `0.0.0.0/24`, `233.252.0.1` in `233.252.0.0/24`, and `198.51.100.5` beside
+/// `192.0.2.0/24`.
+#[test]
+fn a_write_of_a_record_with_a_refused_eni_address_is_refused_and_the_standing_record_stays() {
+    let mut seen = Vec::new();
+    for (layout, record) in layouts() {
+        let addressed = |ipv4: [u8; 4], network: [u8; 4]| {
+            let mut mappings = record.clone();
+            let eni = &mut mappings.eni.as_mut().unwrap().eni;
+            eni.ipv4 = ipv4.into();
+            eni.cidr = (network.into(), 24);
+            mappings
+        };
+        let written = written_over(
+            &addressed([192, 0, 2, 5], [192, 0, 2, 0]),
+            vec![
+                ("0.0.0.0 in 0.0.0.0/24", addressed([0; 4], [0; 4])),
+                (
+                    "233.252.0.1 in 233.252.0.0/24",
+                    addressed([233, 252, 0, 1], [233, 252, 0, 0]),
+                ),
+                (
+                    "198.51.100.5 beside 192.0.2.0/24",
+                    addressed([198, 51, 100, 5], [192, 0, 2, 0]),
+                ),
+            ],
+        );
+        seen.push((layout, written));
+    }
+    let refusal = Err(std::io::ErrorKind::InvalidInput);
+    let refused = vec![
+        ("0.0.0.0 in 0.0.0.0/24", refusal, true),
+        ("233.252.0.1 in 233.252.0.0/24", refusal, true),
+        ("198.51.100.5 beside 192.0.2.0/24", refusal, true),
+    ];
+    assert_eq!(
+        seen,
+        [
+            ("a client's record", refused.clone()),
+            ("an owner's record", refused),
+        ],
+        "(the layout, (the address in its CIDR, the write's answer, the standing record's bytes as they stood))"
+    );
+}
+
+/// A write of a record whose ENI MAC the read refuses returns `InvalidInput` and leaves the record that stood
+/// at the path byte for byte, a client's and an owner's alike. The standing record holds the MAC
+/// `00:00:5e:00:53:01`, which the writer admits and the read returns as written. Each refused record differs
+/// from it in the MAC alone: all zeros, the group MAC `01:00:5e:90:10:01`, and broadcast.
+#[test]
+fn a_write_of_a_record_with_a_refused_eni_mac_is_refused_and_the_standing_record_stays() {
+    let mut seen = Vec::new();
+    for (layout, record) in layouts() {
+        let under = |mac: [u8; 6]| {
+            let mut mappings = record.clone();
+            mappings.eni.as_mut().unwrap().eni.mac = mac;
+            mappings
+        };
+        let written = written_over(
+            &under([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]),
+            vec![
+                ("00:00:00:00:00:00", under([0; 6])),
+                (
+                    "01:00:5e:90:10:01",
+                    under([0x01, 0x00, 0x5e, 0x90, 0x10, 0x01]),
+                ),
+                ("ff:ff:ff:ff:ff:ff", under([0xff; 6])),
+            ],
+        );
+        seen.push((layout, written));
+    }
+    let refusal = Err(std::io::ErrorKind::InvalidInput);
+    let refused = vec![
+        ("00:00:00:00:00:00", refusal, true),
+        ("01:00:5e:90:10:01", refusal, true),
+        ("ff:ff:ff:ff:ff:ff", refusal, true),
+    ];
+    assert_eq!(
+        seen,
+        [
+            ("a client's record", refused.clone()),
+            ("an owner's record", refused),
+        ],
+        "(the layout, (the MAC, the write's answer, the standing record's bytes as they stood))"
     );
 }
 

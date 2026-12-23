@@ -49,26 +49,25 @@ fn mappings_bytes() -> Vec<u8> {
     bytes
 }
 
-/// The encoder's bytes of a record with an ENI and one next hop. Under `group` the text of that next hop's MAC
-/// has its group bit set, `0b` for `0a`, and no other byte differs: the record's proof refuses a file that is
-/// whole otherwise.
-fn eni_bytes(group: bool) -> Vec<u8> {
+/// The encoder's bytes of a record with an ENI and one next hop. Under `edit` the one text of the record that
+/// reads as its first word is replaced by its second, and no other byte differs: the record's proof refuses a
+/// file that is whole otherwise.
+fn eni_bytes(edit: Option<(&str, &str)>) -> Vec<u8> {
     let dir = scratch("encoded-eni");
     let mut owner = sample(None);
     owner.eni = Some(eni(1));
     owner.write(&dir.join("mappings")).unwrap();
     let text = fs::read_to_string(dir.join("mappings")).unwrap();
     fs::remove_dir_all(dir).unwrap();
-    let (written, refused) = ("@0a:00:00:00:01:00", "@0b:00:00:00:01:00");
+    let Some((written, refused)) = edit else {
+        return text.into_bytes();
+    };
     assert_eq!(
         text.matches(written).count(),
         1,
-        "premise: the record holds its one next hop: {text}"
+        "premise: the record holds {written:?} once: {text}"
     );
-    match group {
-        true => text.replace(written, refused).into_bytes(),
-        false => text.into_bytes(),
-    }
+    text.replace(written, refused).into_bytes()
 }
 
 fn listed(dir: &Path) -> Vec<String> {
@@ -94,7 +93,7 @@ enum Swept {
 
 type Plant = fn(&Path);
 
-const ROWS: [(&str, Plant, Swept); 29] = [
+const ROWS: [(&str, Plant, Swept); 31] = [
     ("mappings.tmp", |at| private(at, b""), Swept::Removed),
     (
         "mappings.tmp",
@@ -108,12 +107,36 @@ const ROWS: [(&str, Plant, Swept); 29] = [
     ),
     (
         "mappings.tmp",
-        |at| private(at, &eni_bytes(false)),
+        |at| private(at, &eni_bytes(None)),
         Swept::Removed,
     ),
+    // The next hop's MAC with its group bit set, `0b` for `0a`.
     (
         "mappings.tmp",
-        |at| private(at, &eni_bytes(true)),
+        |at| {
+            private(
+                at,
+                &eni_bytes(Some(("@0a:00:00:00:01:00", "@0b:00:00:00:01:00"))),
+            )
+        },
+        Swept::Kept(PROOF),
+    ),
+    // The ENI's address outside the subnet the record holds, `10.0.1.0/24`.
+    (
+        "mappings.tmp",
+        |at| {
+            let edit = ("eni.ipv4=10.0.1.5\n", "eni.ipv4=10.0.2.5\n");
+            private(at, &eni_bytes(Some(edit)))
+        },
+        Swept::Kept(PROOF),
+    ),
+    // The ENI's own MAC with its group bit set, `0b` for `0a`.
+    (
+        "mappings.tmp",
+        |at| {
+            let edit = ("eni.mac=0a:11:22:33:44:55\n", "eni.mac=0b:11:22:33:44:55\n");
+            private(at, &eni_bytes(Some(edit)))
+        },
         Swept::Kept(PROOF),
     ),
     (

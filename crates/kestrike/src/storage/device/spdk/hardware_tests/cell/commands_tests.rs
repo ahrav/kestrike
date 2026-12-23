@@ -18629,6 +18629,9 @@ type Plant = Box<dyn Fn(&Path)>;
 
 type Edit = Box<dyn Fn(&str) -> String>;
 
+/// The lines a plant replaces in a record's text, each a key with its `=` and the value it takes.
+type Lines = &'static [(&'static str, &'static str)];
+
 fn identified_as(base: &super::inputs::Base, serial: &'static str) -> Plant {
     let base = base.clone();
     Box::new(move |state| {
@@ -18865,6 +18868,79 @@ fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)>
             true,
         ),
     ]);
+    // An ENI record whose own address is unspecified, multicast or outside its recorded subnet, or whose own
+    // MAC names no single station, reads whole in the stop's read, which takes both fields by their structure
+    // alone. So the stop refuses such a record for its ENI in either format, as it refuses the record of an
+    // address inside its subnet and of a MAC that names one station beside them. Each plant replaces the lines
+    // it names in a record the writer admits and holds the stop's own read to the ENI's refusal, which is
+    // neither a refusal for the field nor the answer of a record that does not read.
+    let recorded = |four: bool, lines: Lines| -> Plant {
+        let edit: Edit = Box::new(move |text| {
+            let relined =
+                |text: String, (key, value): &(&str, &str)| lined(&text, key, Some(value));
+            lines.iter().fold(text.to_owned(), relined)
+        });
+        let plant = formatted_as(base, four, Record::sample().with_eni(), edit);
+        Box::new(move |state| {
+            plant(state);
+            let read = super::binding::stop_serial(state);
+            let refusal = Err("the mappings file records an ENI".to_owned());
+            let format = if four { 4 } else { 3 };
+            assert_eq!(
+                read, refusal,
+                "the stop's read of format {format} with {lines:?}"
+            );
+        })
+    };
+    let fields: [(&str, &str, Lines); 8] = [
+        (
+            "an ENI record at 0.0.0.0 in 0.0.0.0/24",
+            "a format 3 record with an ENI at 0.0.0.0 in 0.0.0.0/24",
+            &[("eni.ipv4=", "0.0.0.0"), ("eni.cidr=", "0.0.0.0/24")],
+        ),
+        (
+            "an ENI record at 233.252.0.1 in 233.252.0.0/24",
+            "a format 3 record with an ENI at 233.252.0.1 in 233.252.0.0/24",
+            &[
+                ("eni.ipv4=", "233.252.0.1"),
+                ("eni.cidr=", "233.252.0.0/24"),
+            ],
+        ),
+        (
+            "an ENI record at 198.51.100.5 beside 192.0.2.0/24",
+            "a format 3 record with an ENI at 198.51.100.5 beside 192.0.2.0/24",
+            &[("eni.ipv4=", "198.51.100.5"), ("eni.cidr=", "192.0.2.0/24")],
+        ),
+        (
+            "an ENI record at 192.0.2.5 in 192.0.2.0/24",
+            "a format 3 record with an ENI at 192.0.2.5 in 192.0.2.0/24",
+            &[("eni.ipv4=", "192.0.2.5"), ("eni.cidr=", "192.0.2.0/24")],
+        ),
+        (
+            "an ENI record under the all-zero MAC",
+            "a format 3 record with an ENI under the all-zero MAC",
+            &[("eni.mac=", "00:00:00:00:00:00")],
+        ),
+        (
+            "an ENI record under the group MAC 01:00:5e:90:10:01",
+            "a format 3 record with an ENI under the group MAC 01:00:5e:90:10:01",
+            &[("eni.mac=", "01:00:5e:90:10:01")],
+        ),
+        (
+            "an ENI record under the broadcast MAC",
+            "a format 3 record with an ENI under the broadcast MAC",
+            &[("eni.mac=", "ff:ff:ff:ff:ff:ff")],
+        ),
+        (
+            "an ENI record under the MAC 00:00:5e:00:53:01",
+            "a format 3 record with an ENI under the MAC 00:00:5e:00:53:01",
+            &[("eni.mac=", "00:00:5e:00:53:01")],
+        ),
+    ];
+    for (four, three, lines) in fields {
+        rows.push((four, recorded(true, lines), true));
+        rows.push((three, recorded(false, lines), true));
+    }
     rows
 }
 
