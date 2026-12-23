@@ -220,9 +220,22 @@ fn a_record_of_one_name_stands_in_the_working_directory() {
 /// `EFBIG`, the output file keeps its length, and the record stands, one JSON object on one
 /// line. The child runs with SIGXFSZ unblocked at its default action, and the case fails and
 /// names the signal where one ends the run; [`bounded_started`] ends a run past [`WITHIN`].
+///
+/// With a limit of 16 bytes more than the output file holds, the first write of the lines is
+/// short and succeeds, and the write behind it stops at the limit: the binary exits 3 with the
+/// same two lines on standard error, the output file holds those 16 bytes more and no whole
+/// line, and the record stands. The second run rejects a command that takes a write of part
+/// of the lines for the lines written, which exits 0 there.
 #[test]
 fn lines_past_the_file_size_limit_exit_3_with_the_record_standing() {
-    soft_file_size_at_least(OUTPUT_BYTES);
+    lines_past_the_limit(0);
+    lines_past_the_limit(16);
+}
+
+/// One run of the case of lines past the file size limit, with room for `room` bytes of the
+/// lines behind the output file's length.
+fn lines_past_the_limit(room: u64) {
+    soft_file_size_at_least(OUTPUT_BYTES + room);
     let scratch = Scratch::within(scratch_root(), "measure-pair");
     fs::write(scratch.0.join("workload.json"), WORKLOAD).expect("the workload file is written");
     fs::write(scratch.0.join("samples.jsonl"), samples()).expect("the samples file is written");
@@ -240,7 +253,7 @@ fn lines_past_the_file_size_limit_exit_3_with_the_record_standing() {
         .stdin(Stdio::null())
         .stdout(sized(&lines))
         .stderr(Stdio::piped());
-    started(&mut command, libc::SIG_DFL, Some(OUTPUT_BYTES));
+    started(&mut command, libc::SIG_DFL, Some(OUTPUT_BYTES + room));
     waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
     let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
     let status = output.status;
@@ -256,7 +269,7 @@ fn lines_past_the_file_size_limit_exit_3_with_the_record_standing() {
         (Some(3), unwritten.to_owned())
     );
     let length = fs::metadata(&lines).expect("the output file's length reads");
-    assert_eq!(length.len(), OUTPUT_BYTES, "no line is written");
+    assert_eq!(length.len(), OUTPUT_BYTES + room, "no whole line");
     let written = fs::read_to_string(&record).expect("the record reads");
     assert!(written.starts_with("{\"form\": \"hit-gate\""), "{written}");
     assert!(written.ends_with("}\n"), "{written}");
