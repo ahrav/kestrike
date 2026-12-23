@@ -343,7 +343,7 @@ fn shard_formats_2_3_and_4_print_their_format_label_and_binding() {
 }
 
 #[test]
-fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_5_and_the_whole_end() {
+fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_6_and_the_whole_end() {
     let session = (3 << 32) | 6;
     let record = ShardRecord {
         ancestry: Ancestry::new(&[Suffix {
@@ -355,7 +355,7 @@ fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_5_and_the_who
         .unwrap(),
         ..standby_record()
     };
-    let mut value = record.encode();
+    let value = record.encode();
     let lines = |format: u16| {
         shard_lines(
             format,
@@ -364,11 +364,19 @@ fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_5_and_the_who
              reach: shared\nlabel: none\nbinding: none\n",
         )
     };
-    let narrow = decode(&["shard#7"], &value);
-    assert_eq!(narrow.status.code(), Some(1), "{narrow:?}");
-    assert_eq!(text(&narrow.stdout), "", "{narrow:?}");
-    value[4..6].copy_from_slice(&5u16.to_be_bytes());
-    assert_prints("shard#7", &value, &lines(5));
+    assert_eq!(value.len(), 267);
+    assert_prints("shard#7", &value, &lines(6));
+    for other in [3u16, 5, 7] {
+        let mut refused = value.clone();
+        refused[4..6].copy_from_slice(&other.to_be_bytes());
+        let printed = decode(&["shard#7"], &refused);
+        assert_eq!(
+            printed.status.code(),
+            Some(1),
+            "format {other}: {printed:?}"
+        );
+        assert_eq!(text(&printed.stdout), "", "format {other}: {printed:?}");
+    }
 }
 
 #[test]

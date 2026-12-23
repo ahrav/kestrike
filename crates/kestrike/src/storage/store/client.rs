@@ -572,7 +572,7 @@ impl Tracked for ShardRecord {
     fn encoded(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         let bytes = self.encode();
         match Self::decode(&bytes) {
-            Ok(decoded) if decoded == *self && decoded.names(key) => Ok(bytes),
+            Ok(decoded) if decoded == *self && decoded.names(key) && self.storable() => Ok(bytes),
             Ok(_) => Err(CodecError::Field),
             Err(error) => Err(error),
         }

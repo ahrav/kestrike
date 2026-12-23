@@ -4135,7 +4135,10 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
     assert_eq!(
         (refused.check.clone(), refused.recovery),
         (
-            SingleReachCheck::PastLimit(restart_fixture::past_limit(3)),
+            SingleReachCheck::PastLimit(PastLimit {
+                version: 7,
+                ..restart_fixture::past_limit(3)
+            }),
             None
         ),
         "restart, a chain that ends past the last LSN's successor"
@@ -4168,7 +4171,10 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
     assert_eq!(
         (refused.check.clone(), refused.recovery),
         (
-            SingleReachCheck::PastLimit(restart_fixture::past_limit(0)),
+            SingleReachCheck::PastLimit(PastLimit {
+                version: 7,
+                ..restart_fixture::past_limit(0)
+            }),
             None
         ),
         "fresh, a cut past the last LSN's successor"

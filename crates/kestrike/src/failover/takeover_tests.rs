@@ -3409,7 +3409,13 @@ fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap
         .unwrap_err();
     assert_eq!(
         (refused.check.clone(), refused.recovery),
-        (Check::PastLimit(restart_tests::past_limit(4)), None)
+        (
+            Check::PastLimit(PastLimit {
+                version: 6,
+                ..restart_tests::past_limit(4)
+            }),
+            None
+        )
     );
     assert!(matches!(path.next(&refused), Next::Stop));
     assert_eq!(reads.get(), 0, "step 1 refuses ahead of step 2's read");

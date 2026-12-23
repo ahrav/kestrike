@@ -140,10 +140,7 @@ pub(crate) fn ending_at(record: ShardRecord, end: u64) -> ShardRecord {
 }
 
 pub(crate) fn plant_chain(store: &Shared, record: &ShardRecord) {
-    let mut bytes = record.encode();
-    if ShardRecord::decode(&bytes).is_err() {
-        bytes[4..6].copy_from_slice(&5u16.to_be_bytes());
-    }
+    let bytes = record.encode();
     assert_eq!(
         ShardRecord::decode(&bytes),
         Ok(*record),
@@ -866,7 +863,7 @@ fn flip_clears_named_checkpoint() {
 }
 
 #[test]
-fn a_write_over_a_stored_format_5_record_refuses_before_any_request_and_a_flip_stores_format_2() {
+fn a_write_over_a_stored_wide_record_refuses_before_any_request_and_a_flip_stores_format_2() {
     let key = Key::Shard(shard());
     let store = seeded();
     attempt(&mut client(&store), OWNER).unwrap();
@@ -881,18 +878,18 @@ fn a_write_over_a_stored_format_5_record_refuses_before_any_request_and_a_flip_s
     let read = writer.read::<ShardRecord>(key).unwrap();
     assert_eq!(*read.value(), past);
     let sent = store.0.borrow().received();
-    let field = Err(StoreError::Codec(CodecError::Field));
+    let unwritten = Err(StoreError::Codec(CodecError::Field));
     let target = crate::failover::retire::Target::of(read.value());
     let standby = Host::new(13).unwrap();
-    assert_eq!(writer.bump(&read).map(drop), field, "the bump");
+    assert_eq!(writer.bump(&read).map(drop), unwritten, "the bump");
     assert_eq!(
         writer.replace(&read, *read.value()).map(drop),
-        field,
+        unwritten,
         "a replace that keeps every field"
     );
     assert_eq!(
         writer.designate(&read, target, standby).map(drop),
-        field,
+        unwritten,
         "the designation"
     );
     assert_eq!(

@@ -801,9 +801,12 @@ pub(crate) const SHARD_CREATE_MAX: u16 = STANDBY_VERSION;
 /// or `Reach::Attached` format 4 and the successor rule keeps a record's reach, so a bump, a replace or a
 /// supersede over a stored single-reach record writes [`SINGLE_REACH_VERSION`].
 pub(crate) const SHARD_SUCCESSOR_MAX: u16 = SINGLE_REACH_VERSION;
-/// The shard version of a record whose cut or a suffix end lies past [`NARROW_END`]: the layout of format 2, 3 or 4
-/// at that format's length.
-pub(crate) const WIDE_VERSION: u16 = 5;
+/// The version of a [`SHARD_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
+pub(crate) const WIDE_SHARD_VERSION: u16 = 5;
+/// The version of a [`SHARD_MAX`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
+pub(crate) const WIDE_STANDBY_VERSION: u16 = 6;
+/// The version of a [`SINGLE_REACH_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
+pub(crate) const WIDE_SINGLE_REACH_VERSION: u16 = 7;
 /// The highest cut and suffix end that shard formats 2, 3 and 4 hold, `2^32 - 1`.
 pub(crate) const NARROW_END: u64 = 0xFFFF_FFFF;
 pub(crate) const VOLUME_VERSION: u16 = 2;
@@ -1176,21 +1179,34 @@ const REACHES: [Reach; 3] = [Reach::Shared, Reach::Instance, Reach::Attached];
 const LABEL_STATES: [Option<LabelState>; 3] =
     [None, Some(LabelState::Pending), Some(LabelState::Committed)];
 
-/// `stored` determines the upper bound for the shard cut and each suffix end: [`NARROW_END`] under `narrow`, the
-/// version of the record's length, and `LSN_READ_LIMIT + 1` under [`WIDE_VERSION`].
+/// `narrow` identifies layout 2, 3, or 4. `stored_version` returns `narrow`, or the layout's wide version when
+/// `wide` is set.
+const fn stored_version(narrow: u16, wide: bool) -> u16 {
+    match (wide, narrow) {
+        (false, _) => narrow,
+        (true, SHARD_VERSION) => WIDE_SHARD_VERSION,
+        (true, STANDBY_VERSION) => WIDE_STANDBY_VERSION,
+        (true, _) => WIDE_SINGLE_REACH_VERSION,
+    }
+}
+
+/// The record length selects the layout. Its narrow version caps the shard cut and each suffix end at
+/// [`NARROW_END`]; its wide version caps them at `LSN_READ_LIMIT + 1`.
 ///
 /// # Errors
 ///
 /// `end_bound` returns `CodecError::Version` for every other `stored` value.
 fn end_bound(narrow: u16, stored: u16) -> Result<u64, CodecError> {
-    match stored {
-        WIDE_VERSION => Ok(LSN_READ_LIMIT + 1),
-        stored if stored == narrow => Ok(NARROW_END),
-        _ => Err(CodecError::Version),
+    if stored == narrow {
+        Ok(NARROW_END)
+    } else if stored == stored_version(narrow, true) {
+        Ok(LSN_READ_LIMIT + 1)
+    } else {
+        Err(CodecError::Version)
     }
 }
 
-/// A cut or suffix end above [`NARROW_END`] requires [`WIDE_VERSION`].
+/// A cut or suffix end above [`NARROW_END`] requires the wide version of the record's layout.
 fn wide(cut: u64, ancestry: &Ancestry) -> bool {
     let ends = ancestry.as_slice().iter().map(|suffix| suffix.end);
     ends.chain([cut]).any(|end| end > NARROW_END)
@@ -1230,7 +1246,7 @@ impl core::fmt::Display for PastLimit {
     }
 }
 
-// A value past `LSN_LIMIT + 1` lies past `NARROW_END`, so the record that holds it is stored under `WIDE_VERSION`.
+// A cut or suffix end above `LSN_LIMIT + 1` exceeds `NARROW_END`, so the record requires a wide version.
 const _: () = assert!(NARROW_END <= LSN_LIMIT + 1);
 
 impl ShardRecord {
@@ -1240,15 +1256,21 @@ impl ShardRecord {
 
     #[inline]
     fn format(&self) -> (u16, usize) {
-        match (self.reach, self.standby) {
+        let (narrow, len) = match (self.reach, self.standby) {
             (Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
             (Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
             (Reach::Instance | Reach::Attached, _) => (SINGLE_REACH_VERSION, SINGLE_REACH_LEN),
-        }
+        };
+        let version = stored_version(narrow, wide(self.cut, &self.ancestry));
+        (version, len)
     }
 
     pub(crate) fn creatable(&self) -> bool {
         self.format().0 <= SHARD_CREATE_MAX
+    }
+
+    pub(crate) fn storable(&self) -> bool {
+        self.format().0 <= SHARD_SUCCESSOR_MAX
     }
 
     /// # Errors
@@ -1267,7 +1289,7 @@ impl ShardRecord {
             shard: self.shard,
             generation: self.generation,
             session: self.current_session(),
-            version: WIDE_VERSION,
+            version: self.format().0,
             limit: LSN_LIMIT,
         })
     }
@@ -1368,7 +1390,7 @@ impl Record for ShardRecord {
         if standby == Some(owner) || (attempts == 0 && label.is_some()) {
             return Err(CodecError::Field);
         }
-        if stored == WIDE_VERSION && !wide(cut, &ancestry) {
+        if stored != stored_version(version, wide(cut, &ancestry)) {
             return Err(CodecError::Version);
         }
         Ok(Self {
@@ -3048,11 +3070,17 @@ mod tests {
             Err(CodecError::Field),
             "a cut without a checkpoint"
         );
+        let narrowed = |record: ShardRecord| {
+            let mut bytes = record.encode();
+            assert_eq!(bytes[4..6], [0, 5], "the encoder writes version 5");
+            bytes[5] = 2;
+            ShardRecord::decode(&bytes)
+        };
         let past = with(chain(&[suffix(10, 0, LSN_LIMIT + 2, LSN_LIMIT + 2)]));
         assert_eq!(
-            decode(past),
-            Err(CodecError::Field),
-            "an end past LSN_LIMIT + 1"
+            (decode(past), narrowed(past)),
+            (Ok(past), Err(CodecError::Field)),
+            "an end past LSN_LIMIT + 1 decodes under version 5 and refuses under version 2"
         );
         let past_cut = ShardRecord {
             cut: LSN_LIMIT + 2,
@@ -3060,9 +3088,9 @@ mod tests {
             ..shard()
         };
         assert_eq!(
-            decode(past_cut),
-            Err(CodecError::Field),
-            "a cut above LSN_LIMIT + 1"
+            (decode(past_cut), narrowed(past_cut)),
+            (Ok(past_cut), Err(CodecError::Field)),
+            "a cut above LSN_LIMIT + 1 decodes under version 5 and refuses under version 2"
         );
         let whole = with(chain(&[suffix(10, 0, LSN_LIMIT + 1, LSN_LIMIT + 1)]));
         assert_eq!(
@@ -6404,8 +6432,8 @@ mod width_tests;
 mod verification {
     use super::{
         ANCESTRY, ATTEMPTS_MAX, CodecError, FIRST_SLOT_UNIT, LSN_READ_LIMIT, MAX_CHAIN, NARROW_END,
-        Reader, SHARD_VERSION, SINGLE_REACH_VERSION, STANDBY_VERSION, SUFFIX, Suffix, UNIT_ENTRIES,
-        WIDE_VERSION, end_bound, prefix_floor, put_ancestry, slot_units, slotted, wide,
+        Reader, SUFFIX, Suffix, UNIT_ENTRIES, end_bound, prefix_floor, put_ancestry, slot_units,
+        slotted, stored_version, wide,
     };
 
     /// The suffixes of a 129-byte ancestry field, parsed with `u64::from_be_bytes` at their fixed offsets.
@@ -6468,10 +6496,6 @@ mod verification {
     /// index below the wire length, which stands for every byte and needs no loop. The suffix loops stay within
     /// four iterations; each encoder write extends the vector by one or eight bytes, and the harness sets its
     /// unwind bound to ten.
-    ///
-    /// For record lengths corresponding to versions 2, 3, or 4, `stored` determines the bound for `cut` and each
-    /// suffix end: `2^32 - 1` under the length's own version, `2^48 - 1` under version 5, and `Version` for any
-    /// other. A decoded chain reads wide exactly when the cut or a parsed suffix end lies past `2^32 - 1`.
     #[kani::proof]
     #[kani::unwind(10)]
     fn ancestry_codec_admits_exactly_ordered_bounded_chains() {
@@ -6479,18 +6503,25 @@ mod verification {
         let (generation, attempts, cut): (u32, u32, u64) = (kani::any(), kani::any(), kani::any());
         kani::assume(attempts <= ATTEMPTS_MAX);
         let (narrow, stored): (u16, u16) = (kani::any(), kani::any());
-        kani::assume([SHARD_VERSION, STANDBY_VERSION, SINGLE_REACH_VERSION].contains(&narrow));
+        kani::assume(matches!(narrow, 2 | 3 | 4));
+        let widened = narrow + 3;
+        assert_eq!(stored_version(narrow, false), narrow);
+        assert_eq!(stored_version(narrow, true), widened);
         let end_max = match end_bound(narrow, stored) {
-            Ok(end_max) => end_max,
+            Ok(end_max) => {
+                assert!(stored == narrow || stored == widened);
+                end_max
+            }
             Err(error) => {
                 assert!(matches!(error, CodecError::Version));
-                assert!(stored != narrow && stored != WIDE_VERSION);
+                assert!(stored != narrow && stored != widened);
+                kani::cover!(matches!(stored, 2..=7));
                 return;
             }
         };
         assert_eq!(
             end_max,
-            if stored == WIDE_VERSION {
+            if stored == widened {
                 0xFFFF_FFFF_FFFF
             } else {
                 0xFFFF_FFFF
@@ -6519,8 +6550,17 @@ mod verification {
                 let past = |end: u64| end > 0xFFFF_FFFF;
                 let passes = past(cut) || suffixes[..len].iter().any(|suffix| past(suffix.end));
                 assert_eq!(wide(cut, &chain), passes);
-                assert!(stored == WIDE_VERSION || cut > end_max || !passes);
-                kani::cover!(stored == WIDE_VERSION && cut <= end_max && passes && !past(cut));
+                let chosen = stored_version(narrow, wide(cut, &chain));
+                assert_eq!(chosen, if passes { widened } else { narrow });
+                assert!(stored == widened || cut > end_max || !passes);
+                let last = suffixes[..len].last().map(|suffix| suffix.end);
+                let fits = cut <= end_max && stored == chosen;
+                kani::cover!(fits && stored == 2 && last == Some(0xFFFF_FFFF));
+                kani::cover!(fits && stored == 3 && last == Some(0xFFFF_FFFF));
+                kani::cover!(fits && stored == 4 && last == Some(0xFFFF_FFFF));
+                kani::cover!(fits && stored == 5 && last == Some(0xFFFF_FFFF_FFFF));
+                kani::cover!(fits && stored == 6 && last == Some(0xFFFF_FFFF_FFFF));
+                kani::cover!(fits && stored == 7 && last == Some(0xFFFF_FFFF_FFFF));
                 let mut out = Vec::with_capacity(ANCESTRY);
                 put_ancestry(&mut out, &chain);
                 assert_eq!(out.len(), ANCESTRY);

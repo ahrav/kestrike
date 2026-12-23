@@ -1236,7 +1236,10 @@ fn a_single_reach_restart_over_a_chain_past_the_last_lsn_parks_with_no_write_and
     assert_eq!(
         exit,
         Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::PastLimit(
-            past_limit(3)
+            crate::failover::records::PastLimit {
+                version: 7,
+                ..past_limit(3)
+            }
         )))
     );
     assert!(exit.parks(), "the process parks");
