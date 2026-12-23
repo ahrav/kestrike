@@ -5741,12 +5741,12 @@ pull request that cites a mutation report, follow
   before the next merge that touches the same Cargo package. Start the tool
   from the checkout's top: its working directory is the tree it records, and
   its record goes under `target/reproduce` of that directory. In the PR, cite
-  the run's result line and, from its `artifact.json`,
-  the `revision` with the `dirty` and `untracked` marks,
-  the `release:` line of `toolchain.rustc`,
-  the recorded `environment`, `attempts_requested`, `lane` and the executable's `sha256`.
-  Cite neither the record's path nor the host's name and paths that the
-  record holds (`host.uname`, `executable.path` and `package_root`). The result line is the
+  the run's result line and, from its `artifact.json`, the `revision` with
+  the `dirty` and `untracked` marks, the `release:` line of
+  `toolchain.rustc`, the recorded `environment`, `attempts_requested`, `lane`
+  and the executable's `sha256`. Cite neither the record's path nor the
+  host's name and paths that the record holds (`host.uname`,
+  `executable.path` and `package_root`). The result line is the
   tool's verdict: `not reproduced in N attempts` means that N attempts
   passed, `reproduced: reproduced on attempt K` means that the case failed on
   attempt K, and each other verdict names a run that reached neither.
@@ -5766,7 +5766,8 @@ pull request that cites a mutation report, follow
   lists under a target such as `campaign`, `source_anchors` or
   `kestrike_bind`, reads `build failure: the build exited 101` there; run it
   by `cargo test -p NAME --bin BIN -- --exact CASE`, with BIN Cargo's name of
-  the binary, as `source-anchors` or `kestrike-bind`. Rebuild with the failing lane's compiler and
+  the binary, as `source-anchors` or `kestrike-bind`. Rebuild with the
+  failing lane's compiler and
   environment: `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
   to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults
@@ -5834,7 +5835,8 @@ pull request that cites a mutation report, follow
   which means that the cause does not start with `flaky`. A
   case of the target `kestrike` with an `ordinary` row takes
   a second row of the cfg `miri` with the same class and cause, since the
-  Miri build keeps the plain ignore. The row's `ticket` member names the work that owns
+  Miri build keeps the plain ignore. The row's `ticket` member names the
+  work that owns
   the flaky test by what it delivers, in lowercase words joined by hyphens,
   and holds no tracker number or link; the pull request names the ticket.
   Review holds the row to that form and the pull request to that citation;
@@ -5849,9 +5851,9 @@ pull request that cites a mutation report, follow
   report a gap without blocking the pull request. The gap line has two forms:
   `select-tests check` writes
   `select-tests: policy gap: <cfg> <target>: <gap>` for each quarantine row of
-  the registry on the local day, and a lane's `listing` or `run` writes
-  `select-tests: policy gap: <gap>` for the rows its listing selects. Neither
-  changes the exit. The quarantine lane checks
+  the registry that has a gap on the local day, and a lane's `listing` or
+  `run` writes `select-tests: policy gap: <gap>` for the rows its listing
+  selects. Neither changes the exit. The quarantine lane checks
   the recipe's opening words, its target and its id, and a recipe it cannot
   use turns the lane red. The lane runs a case through its `ordinary` row
   alone. For a quarantine row of another cfg whose target and id an `ordinary`
