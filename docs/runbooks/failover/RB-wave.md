@@ -405,17 +405,21 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   a build that reads and writes shard formats 2 to 4 and beside a build that declares writes of format 5, and
   refuses those two beside each other
   (`failover::rollout::tests::gate::a_reader_of_shard_format_5_is_admitted_beside_the_build_before_it_and_beside_a_writer`).
-  A build of this revision takes no tenure over a stored format-5 record. An owner that the wave restarts over
+  A build of this revision takes no tenure over a stored format-5 record. An owner that starts under it over
   one refuses it at its first record check, before the bump and before any device command, and sends no write
   (`ShardRecord::within_limit` in `failover/records.rs`; `Check::PastLimit` of the restart,
-  `SingleReachCheck::PastLimit` of the single-reach restart): it
-  parks with no tenure, serves no hit and reads `entries.recovery.check` `records` with `next` `stop`, a
+  `SingleReachCheck::PastLimit` of the single-reach sequences): it
+  parks with no tenure and serves no hit, a
   nominated standby's takeover refuses the same way and stays in its wait, and the restart reads no full
-  evidence. This end differs from the end of a record whose chain ends at `2^32 - 1`: over that record the
-  restart bumps `E`, the tenure opens warm and reaches `Live`, its suffix open stops, hits are served and every
+  evidence. A process that parks keeps the status it published at its start, so no report entry carries the
+  refusal: the stored record's `format: 5` line identifies the shard. This end differs from the end of a record
+  whose chain ends at `2^32 - 1`: that record passes this check, and a restart that passes its remaining checks
+  bumps `E`, opens warm and reaches `Live`, where its suffix open stops, hits are served and every
   mutation is refused (`WriteRefused::Spent`; `entries.spent` in the host's report).
-  A shard parked over a format-5 record serves again under an artifact that writes format 5: roll forward
-  ([RB-rollback](RB-rollback.md) states both ends).
+  A shard parked over a format-5 record serves again under an artifact that writes format 5. The act that
+  starts a parked owner under such an artifact: `TBD - BLOCKS EXECUTION`. The gate refuses the candidate of an
+  owner that is not serving (`owner-not-serving`), and for an owner parked over a format-5 record that refusal
+  does not clear by itself ([RB-rollback](RB-rollback.md) states both ends).
 - A command whose reply is lost: `status.json` shows only `gate.state` and `gate.reason`; the readback of the gate's
   unreleased action ids and of each command's decision is `TBD - BLOCKS EXECUTION` (`Gate::unreleased`, the
   controller's action log). `Abandon` is idempotent by action id and may be sent again once its target proof is
@@ -502,11 +506,15 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   record that build wrote, and the target refuses that record: the wave ends here the same way, also where no
   stored shard record reads format 5 at this step. The park over shard format 5: where the target's set declares reads
   of shard record format 5 and no write of it, as the set of a build of this revision does, record each shard
-  whose stored record reads format 5. The target takes no tenure over such a record: an owner the wave restarts
-  parks at its first record check with no write and serves no hit, and each rerun parks again (What the code
-  does). The wave's end on each recorded shard is that park, and its repair is a roll forward to an artifact
-  that writes shard format 5. A record whose chain ends at `2^32 - 1` is stored in format 2, 3 or 4 and is no
-  such record: its owner restarts warm under the target and serves hits with every mutation refused. Where the rollout plan names a rollback release, apply [RB-rollback](RB-rollback.md) step
+  whose stored record reads format 5. The target takes no tenure over such a record: an owner that starts under
+  it parks at its first record check with no write and serves no hit, and each rerun parks again (What the code
+  does). The wave's end on each recorded shard whose owner it restarts is that park: the owner serves until its
+  restart and serves nothing behind it. Where the list holds a shard that a host of the wave owns, send no
+  `Start` until `{approver}` has accepted the list on record; with no such acceptance the wave ends here with
+  the current artifact in place. The park's repair is an artifact that writes shard format 5, and the act that
+  starts a parked owner under it is `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the list. A
+  record whose chain ends at `2^32 - 1` is stored in format 2, 3 or 4 and is no
+  such record: it passes the target's limit check. Where the rollout plan names a rollback release, apply [RB-rollback](RB-rollback.md) step
   1's two history-list stops and its stop on retained shard format 4 to that rollback's artifact as well, on
   the reads this step has made: where one holds, or a read it needs was not made, do not start. A pass shows
   that those reads met no stop for the rollback's artifact. It keeps no later writer out, and RB-rollback

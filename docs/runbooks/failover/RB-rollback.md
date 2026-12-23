@@ -83,13 +83,18 @@ the bump or the compare-and-swap and before any device command, and send no writ
 in `failover/records.rs`; `Check::PastLimit` of the
 restart, the takeover and the fresh first acquisition, `SingleReachCheck::PastLimit` of the single-reach
 sequences). The refusal names the shard, the generation, the session of the record's
-`(g, E)`, the stored format and this build's last LSN, `2^32 - 2`. The owner process parks with no tenure and
-serves no hit, a nominated standby stays in its wait, the host's report entry reads `entries.recovery.check`
-`records` with `next` `stop`, and the record stands as it was, so each rerun under this build parks again. This
-end differs from the end of a record whose chain ends at `2^32 - 1`: over that record the restart bumps `E`, the
-tenure opens warm and reaches `Live`, its suffix open stops, hits are served and every mutation is refused
+`(g, E)`, the stored format and this build's last LSN, `2^32 - 2`. An owner that starts under this build over
+such a record parks with no tenure and serves no hit, a nominated standby stays in its wait, and the record
+stands as it was, so each rerun under this build parks again. The stored record identifies the park:
+`kestrike-record 'shard#<shard>'` prints `format: 5`. A process that parks keeps the status it published at its
+start, so no report entry carries the refusal. This
+end differs from the end of a record whose chain ends at `2^32 - 1`: that record passes this check, and a
+restart that passes its remaining checks bumps `E`, opens warm and reaches `Live`, where its suffix open stops,
+hits are served and every mutation is refused
 (`WriteRefused::Spent`; `entries.spent` in the host's report). A shard parked over a
-format-5 record serves again under an artifact that writes format 5: roll forward.
+format-5 record serves again under an artifact that writes format 5. The act that starts a parked owner under
+such an artifact: `TBD - BLOCKS EXECUTION`. The gate restarts only an owner that serves (`owner-not-serving`
+in RB-wave), so a wave of that artifact does not reach the parked owner.
 
 The recovery block's read range holds the root versions a build's decoders read (the same table). A build of this
 revision declares reads of the root versions `0x8004` and `0x8005` and writes of `0x8004` alone: its attach writes
@@ -225,12 +230,15 @@ generations only rise across it. A shard record that names no checkpoint where t
   for that wave applies first.
   The park over shard format 5: where the earlier artifact's set declares reads of shard record format 5 and
   no write of it, as the set of a build of this revision does, record each shard whose stored record reads
-  format 5, from the listing and the reads above. The earlier artifact takes no tenure over such a record: its
-  owner parks at its first record check with no write and serves no hit, its report entry reads
-  `entries.recovery.check` `records` with `next` `stop`, and each rerun parks again (What the code does). The
-  rollback's end on each recorded shard is that park, and its repair is a roll forward to an artifact that
-  writes shard format 5. A record whose chain ends at `2^32 - 1` is stored in format 2, 3 or 4 and is no such
-  record: its owner restarts warm under the earlier artifact and serves hits with every mutation refused.
+  format 5, from the listing and the reads above. The earlier artifact takes no tenure over such a record: an
+  owner that starts under it parks at its first record check with no write and serves no hit, and each rerun
+  parks again (What the code does). The
+  rollback's end on each recorded shard is that park: the shard's owner serves until its restart and serves
+  nothing behind it. Where the list holds a shard, send no `Rollback` until `{approver}` has accepted the list
+  on record; with no such acceptance the procedure ends here with the current artifact in place. The park's
+  repair is an artifact that writes shard format 5, and the act that starts a parked owner under it is
+  `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the list. A record whose chain ends at
+  `2^32 - 1` is stored in format 2, 3 or 4 and is no such record: it passes the earlier artifact's limit check.
 - **Expected invariant:** each build reads every version the other writes, in every family, against every
   reported digest, the earlier artifact reads volume format 4 where a build that declares writes of it has run
   against the store, it reads shard record format 4 where a build that declares writes of it has run against

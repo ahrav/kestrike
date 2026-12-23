@@ -1991,12 +1991,16 @@ for a retirement or holds (HOST-LOSS-KEEPS-VOLUME). A store outage is the usual 
 [RB-store-degraded](RB-store-degraded.md). `Check::Reach` ends the process `Rerun::Records` too and reads
 `records` with no store label: the restart or the fresh acquisition of a shared record read a shard record of
 single reach (`Reach::Instance` or `Reach::Attached`), and the next incarnation reads its role and the record's
-reach again. `Check::PastLimit` reads `records` with no store label as well and parks the process: the shard
-record's cut or a suffix end lies past this build's last LSN, `2^32 - 2`, and the record is stored in format 5
+reach again. `Check::PastLimit` has the class `records` with no store label as well, and its owner process
+parks: the shard record's cut or a suffix end lies past `2^32 - 1`, one past this build's last LSN, and the
+record is stored in format 5
 (`kestrike-record 'shard#<shard>'` prints `format: 5`, [reading a store record](README.md#reading-a-store-record)).
-The restart, the takeover and the fresh acquisition of this build refuse such a record before any write and any
-device command, a single-reach sequence as `SingleReachCheck::PastLimit`, and each rerun parks again: the shard
-serves again under an artifact that writes shard format 5, so roll forward
+A process that parks keeps the status it published at its start, so no report entry carries this refusal:
+identify the shard by its stored format. The restart and the fresh acquisition of this build refuse such a
+record before any write and any device command, a single-reach sequence as `SingleReachCheck::PastLimit`, and
+each rerun parks again; a nominated standby's takeover refuses it the same way and stays in its wait. The shard
+serves again under an artifact that writes shard format 5, and the act that starts the parked owner under it is
+`TBD - BLOCKS EXECUTION`
 ([RB-rollback](RB-rollback.md) states the park). `Local::Ended` on a planned transfer's target is the transfer to an
 ended target: the named owner parks and a third host recovers the shard through a fresh attach (`need-fresh`
 and `owner-attach-ended`, read in the recovery and standby-capacity guides). Repairing a host-local record:
