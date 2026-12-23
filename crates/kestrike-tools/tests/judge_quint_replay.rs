@@ -346,14 +346,13 @@ fn held_of(value: &Value, shared: &[String], of: &str) -> Result<Held, String> {
     }
 }
 
-/// `file_name` accepts a single `Component::Normal` and rejects any name containing `/`, including
-/// a trailing slash.
+/// `Path::components` skips trailing slashes, so `file_name` checks the original string for `/`.
 fn file_name(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     matches!(
         (parts.next(), parts.next()),
         (Some(Component::Normal(_)), None)
-    ) && !name.contains('/')
+    ) && !name.contains(['/', '\0'])
 }
 
 /// `model_of` returns the validated `(path, sha256)` pair from `row["model"]`.
@@ -4388,7 +4387,13 @@ fn a_case_file_named_outside_its_directory_is_refused_before_any_write() {
     let shard = u64::try_from(shard).expect("a shard is a small count");
     let absolute = made.0.join("absolute.txt");
     let absolute = absolute.to_str().expect("a UTF-8 scratch path");
-    for file in ["../outside.txt", absolute, "inner/outside.txt", ".."] {
+    for file in [
+        "../outside.txt",
+        absolute,
+        "inner/outside.txt",
+        "..",
+        "nul\0name",
+    ] {
         let mut texts = Object::new();
         texts.insert(file, Value::String("x".into()));
         let mut own = Object::new();
