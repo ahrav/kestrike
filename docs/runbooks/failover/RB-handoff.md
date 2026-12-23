@@ -311,8 +311,9 @@
   `failover/rollout/gate.rs`) or the owner's record at `E + 1`, no transfer of the gate explains that owner
   change (`Gate::explains`): a tick that reads the record under the target with no halt standing, and no other
   halt read ahead of it, halts `takeover` whatever the target's entry reports, and a tick under a standing halt of another reason
-  takes the target as the shard's owner and notes the change, for which the gate halts `takeover` once behind the
-  `Resume` that ends that halt, ahead of any admission (`Gate::note`). Beside that comparison the gate
+  takes the target as the shard's owner and, for a shard with no kept baseline, notes the change, for which the
+  gate halts `takeover` once behind the `Resume` that ends that halt, ahead of any admission (`Gate::note`); a
+  shard with a kept baseline is compared behind that `Resume` and can halt the gate then. Beside that comparison the gate
   grades the target's entry there as [step 4](#step-4-verify-the-target-serves)'s Deviation states. The grade halts
   `takeover` and keeps the slot where the entry reads `entries.recovery.kind` `takeover`. Where the entry reads no
   kind, or the `restart` or `lineage` of a restart the target ran after its takeover, the grade halts nothing and
