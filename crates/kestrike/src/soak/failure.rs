@@ -128,7 +128,7 @@ impl fmt::Display for SoakFailure {
             ),
             Self::Untracked => f.write_str("a read ended that the soak's ledger did not hold"),
             Self::Inconclusive => f.write_str(
-                "the soak's ledger was full, so the soak refused its next operation and admitted nothing further",
+                "the soak could not go on: its ledger was full at its next operation, or its close found no way to read a published key back within its patience",
             ),
             Self::Metadata { outcome } => write!(
                 f,
@@ -196,7 +196,7 @@ impl SoakFailure {
         let single = reach != Reach::Shared;
         match self {
             Self::Inconclusive => {
-                "this run proves nothing about the volume past the step at which its ledger filled: run the soak again"
+                "this run proves nothing about the volume past the step at which it stopped: run the soak again"
             }
             Self::Interrupted => {
                 "this run proves nothing about the volume past its SIGTERM: run the soak again for its whole duration"

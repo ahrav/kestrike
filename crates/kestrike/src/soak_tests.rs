@@ -293,6 +293,215 @@ fn a_serving_soak_whose_report_shows_another_host_s_registration_fails_withdrawn
     );
 }
 
+fn held(storage: &Storage<TestPlatform>) -> Vec<u8> {
+    let mut reader = storage.register().unwrap();
+    let mut found = |n: u8| {
+        let lease = reader.lookup(&key(n), 4, &mut WorkBudget::new(1 << 16));
+        lease.is_ok()
+    };
+    (0..CONFIG.keys.get()).filter(|&n| found(n)).collect()
+}
+
+#[test]
+fn the_close_reads_each_published_key_back_once_and_a_run_with_no_fault_drains_with_no_failure() {
+    let (storage, arena) = fixture();
+    let (mut soak, _control) = soak(&storage, &arena, CONFIG);
+    settled_publications(&mut soak);
+    let held = held(&storage);
+    assert!(held.len() > 1, "premise: the soak holds records: {held:?}");
+    soak.checkpoint();
+    let cuts = soak.windows();
+    let ended = soak.close();
+    assert_eq!(ended.failure, None, "{}", lifecycle(&ended));
+    assert!(matches!(ended.closed, Closed::Drained(_)));
+    let lines = lines(&ended.receipt);
+    let [.., cut, _lifecycle] = lines.as_slice() else {
+        panic!("the close's cut and the lifecycle line: {lines:?}");
+    };
+    assert!(
+        cut.contains(&format!("\"cut\": {cuts}, \"settled\": {}, ", held.len())),
+        "the close cuts one window, which settles one read for each of the keys {held:?} and nothing else: {cut}"
+    );
+}
+
+#[test]
+fn a_fill_whose_write_the_device_changed_under_a_reported_success_fails_the_close_s_read_back() {
+    use crate::storage::ReadStatus;
+    use crate::storage::owner_fixture::{Fault, writes_from};
+    let (storage, arena) = fixture();
+    let (mut soak, control) = soak(&storage, &arena, CONFIG);
+    settled_publications(&mut soak);
+    let n = (0..CONFIG.keys.get())
+        .find(|&n| !soak.is_published(n))
+        .expect("premise: a key with no publication");
+    let mut seen: std::collections::HashSet<_> =
+        writes_from(&control, PAYLOAD_START).into_iter().collect();
+    soak.fill(n).unwrap();
+    let mut changed = 0;
+    for _ in 0..2_000 {
+        if soak.is_published(n) {
+            break;
+        }
+        soak.poll();
+        for token in writes_from(&control, PAYLOAD_START) {
+            if seen.insert(token) {
+                control.fault(token, Fault::CorruptSuccess);
+                changed += 1;
+            }
+        }
+    }
+    assert!(
+        soak.is_published(n) && changed > 0,
+        "premise: the last fill published behind {changed} changed writes"
+    );
+    assert_eq!(
+        (soak.unsettled(), soak.failure()),
+        (0, None),
+        "premise: the run read nothing of the last fill and recorded no failure"
+    );
+    let ended = soak.close();
+    assert!(
+        matches!(
+            ended.failure,
+            Some(SoakFailure::Read {
+                key,
+                status: ReadStatus::HeaderMismatch(_)
+            }) if key == n
+        ),
+        "the read-back's read of the last fill ends at a header the write changed: {}",
+        lifecycle(&ended)
+    );
+    assert!(matches!(ended.closed, Closed::Drained(_)));
+    let failed = ended
+        .failure
+        .map(|failure| (failure, crate::failover::records::Reach::Shared));
+    assert_eq!(crate::soak::soak_status(Ok(failed)).0, 1);
+}
+
+#[test]
+fn a_key_whose_complete_read_differs_from_its_generation_fails_the_close_s_read_back_as_bytes() {
+    let (storage, arena) = fixture();
+    let (mut soak, _control) = soak(&storage, &arena, CONFIG);
+    settled_publications(&mut soak);
+    let held = held(&storage);
+    let n = *held.last().expect("premise: a published key");
+    soak.misremember(n, 1, 0);
+    assert_eq!(soak.failure(), None, "premise: no read judged the key");
+    let ended = soak.close();
+    assert!(
+        matches!(ended.failure, Some(SoakFailure::Bytes { key, .. }) if key == n),
+        "{}",
+        lifecycle(&ended)
+    );
+    assert!(matches!(ended.closed, Closed::Drained(_)));
+}
+
+#[test]
+fn a_read_the_lost_device_refuses_at_the_close_s_read_back_fails_the_run_with_the_refusal() {
+    let (storage, arena) = fixture();
+    let (mut soak, control) = soak(&storage, &arena, CONFIG);
+    settled_publications(&mut soak);
+    let held = held(&storage);
+    assert!(!held.is_empty() && soak.failure().is_none(), "premise");
+    control.set_gone();
+    let ended = soak.close();
+    assert!(
+        matches!(
+            ended.failure,
+            Some(SoakFailure::Refused { key, .. }) if key == held[0]
+        ),
+        "the read-back's first read is refused: {}",
+        lifecycle(&ended)
+    );
+}
+
+#[test]
+fn a_read_the_device_never_answers_at_the_close_s_read_back_fails_the_run_stalled_at_its_deadline()
+{
+    let (storage, arena) = fixture();
+    let patience = Duration::from_secs(1);
+    let config = SoakConfig { patience, ..CONFIG };
+    let (mut soak, control) = soak(&storage, &arena, config);
+    settled_publications(&mut soak);
+    let held = held(&storage);
+    assert!(!held.is_empty() && soak.failure().is_none(), "premise");
+    control.set_halted(true);
+    let open = (0..CONFIG.keys.get())
+        .find(|&n| !soak.is_published(n))
+        .expect("premise: a key with no publication");
+    soak.fill(open).unwrap();
+    soak.poll();
+    assert_eq!(
+        (soak.unsettled(), soak.failure()),
+        (1, None),
+        "premise: an open fill whose write the halted device holds"
+    );
+    let began = std::time::Instant::now();
+    let ended = soak.close();
+    let closed_in = began.elapsed();
+    assert!(
+        matches!(ended.failure, Some(SoakFailure::Stalled { .. })),
+        "a read-back read with no verdict at its deadline: {}",
+        lifecycle(&ended)
+    );
+    assert!(
+        closed_in >= 2 * patience && closed_in < 5 * patience / 2,
+        "one patience for the read-back and the drain together, and one for the quiesce: {closed_in:?}"
+    );
+}
+
+#[test]
+fn a_published_key_the_close_finds_no_way_to_read_back_within_its_patience_ends_the_run_inconclusive()
+ {
+    let storage = heap_storage_limited_on(512 << 10, 64 << 10, 8, 2);
+    let arena = arena_on(TestPlatform::heap(4096), 16, 8);
+    let patience = Duration::from_millis(200);
+    let config = SoakConfig { patience, ..CONFIG };
+    let (mut soak, _control) = soak(&storage, &arena, config);
+    filled_alone(&mut soak, 0);
+    assert!(soak.witnesses().served, "premise: the volume served");
+    let mut other = storage.register().unwrap();
+    let mut lease = || other.lookup(&key(0), 4, &mut WorkBudget::new(1 << 16));
+    let leases = [lease().unwrap(), lease().unwrap()];
+    let began = std::time::Instant::now();
+    let ended = soak.close();
+    assert_eq!(
+        ended.failure,
+        Some(SoakFailure::Inconclusive),
+        "another reader holds both lease credits, so the read-back's lookup of key 0 is never admitted: {}",
+        lifecycle(&ended)
+    );
+    assert!(began.elapsed() >= patience, "{:?}", began.elapsed());
+    drop(leases);
+}
+
+#[test]
+fn a_run_that_recorded_a_failure_reads_nothing_back_at_its_close() {
+    let (storage, arena) = fixture();
+    let (mut soak, control) = soak(&storage, &arena, CONFIG);
+    settled_publications(&mut soak);
+    assert!(
+        !held(&storage).is_empty(),
+        "premise: the soak holds records"
+    );
+    soak.checkpoint();
+    let cuts = usize::try_from(soak.windows()).unwrap();
+    let reads = control.accepted(crate::storage::Operation::Read);
+    soak.interrupt();
+    let ended = soak.close();
+    assert_eq!(ended.failure, Some(SoakFailure::Interrupted));
+    assert_eq!(
+        control.accepted(crate::storage::Operation::Read),
+        reads,
+        "the close issued no read"
+    );
+    assert_eq!(
+        lines(&ended.receipt).len(),
+        cuts + 1,
+        "the lifecycle line alone: no read settled in the close, so the close cut no window"
+    );
+}
+
 #[test]
 fn a_no_fault_soak_reads_exact_bytes_across_many_bounded_windows_and_drains() {
     let (storage, arena) = fixture();

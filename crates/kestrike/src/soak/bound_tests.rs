@@ -2675,8 +2675,8 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             1,
             Some(
                 "kestrike-soak: Inconclusive\n\
-                 kestrike-soak: cause: the soak's ledger was full, so the soak refused its next operation and admitted nothing further\n\
-                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which its ledger filled: run the soak again"
+                 kestrike-soak: cause: the soak could not go on: its ledger was full at its next operation, or its close found no way to read a published key back within its patience\n\
+                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again"
                     .to_owned()
             )
         )

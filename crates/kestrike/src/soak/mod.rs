@@ -218,10 +218,17 @@ pub fn content(n: u8, generation: u32, len: usize) -> Vec<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoakFailure {
     /// A complete read of key `key` returned bytes other than its generation's content.
-    Bytes { key: u8, generation: u32 },
+    Bytes {
+        key: u8,
+        generation: u32,
+    },
     /// A Cancelled terminal; the soak authorizes one through its own
     /// accepted `cancel_read` request on that exact read.
-    Cancelled { run: u64, id: u64, op: ReadOp },
+    Cancelled {
+        run: u64,
+        id: u64,
+        op: ReadOp,
+    },
     /// A live read whose deadline sweep recorded an overdue verdict.
     /// `deadline` is microseconds since the run began.
     Stalled {
@@ -231,30 +238,51 @@ pub enum SoakFailure {
         deadline: u64,
     },
     /// A missing publication whose residency obligation still holds.
-    Missing { key: u8, generation: u32 },
+    Missing {
+        key: u8,
+        generation: u32,
+    },
     /// A read of a published key ended neither complete nor cancelled.
-    Read { key: u8, status: ReadStatus },
+    Read {
+        key: u8,
+        status: ReadStatus,
+    },
     /// The volume refused a read of a published key with `refusal`;
     /// exhausted read operations, exhausted response buffers, a full command
     /// table and a full device queue are the refusals the soak absorbs.
-    Refused { key: u8, refusal: ReadRefusal },
+    Refused {
+        key: u8,
+        refusal: ReadRefusal,
+    },
     /// The storage refused to begin a fill of key `key` with `error`. A
     /// key's attempt in progress and full fill slots are the refusals the
     /// soak retries later; the soak's one thread holds no gate between its
     /// calls, so a contended gate is a poisoned one.
-    Begin { key: u8, error: BeginError },
+    Begin {
+        key: u8,
+        error: BeginError,
+    },
     /// A fill's admission, reservation, receive or publication was refused,
     /// its write failed, or it did not finish within the patience. A full
     /// volume, a full table or pool, the lease limit and a full index are
     /// the refusals the soak retries later.
-    Fill { key: u8, cause: FillCause },
+    Fill {
+        key: u8,
+        cause: FillCause,
+    },
     /// A lookup of a published key failed with `error`. The lease and retain
     /// limits are refusals a later step retries. A Missing lookup is judged
     /// against the publication's residency obligation.
-    Lookup { key: u8, error: LookupError },
+    Lookup {
+        key: u8,
+        error: LookupError,
+    },
     /// An invalidation of a published key failed with `error`; an unpaid
     /// budget is the refusal a later step retries.
-    Invalidate { key: u8, error: InvalidateError },
+    Invalidate {
+        key: u8,
+        error: InvalidateError,
+    },
     /// A coverage advance to the last assigned feed position refused with `error` while the storage was open.
     Coverage {
         error: crate::storage::CoverageError,
@@ -267,10 +295,11 @@ pub enum SoakFailure {
     },
     /// A read ended that the ledger did not hold.
     Untracked,
-    /// The ledger was full; the run proves nothing past that point.
     Inconclusive,
     /// The volume's bootstrap refused, its format failed, or a metadata write failed for good, with this outcome.
-    Metadata { outcome: MetadataOutcome },
+    Metadata {
+        outcome: MetadataOutcome,
+    },
     /// The volume reached `Readiness::Withheld` while storage admission remained open, ending the soak.
     Withheld,
     /// The serving authority never reached `Serving`, so the volume admitted no fill or read and the run proves
@@ -290,7 +319,9 @@ pub enum SoakFailure {
     /// past that point.
     Interrupted,
     /// `error` classifies the failure to write the receipt line.
-    Receipt { error: ReceiptError },
+    Receipt {
+        error: ReceiptError,
+    },
     /// `cause` identifies why the owner withdrew.
     Withdrawn {
         cause: crate::failover::serving::Cause,
@@ -411,6 +442,9 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     /// residency obligation. With `fingerprints`, the allocation names the
     /// exact publication.
     published: Vec<Option<Publication>>,
+    /// During `read_back`, `whole[key]` records whether a complete read has matched the key's expected bytes
+    /// since the call began.
+    whole: Vec<bool>,
     /// Each key's index fingerprint, derived once in `Soak::new`, or `0` when
     /// [`Storage::route`] returns `None` (an unindexed or drained storage,
     /// or one with every shard disabled). The soak's shared borrow of the
@@ -492,6 +526,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             settled: 0,
             stepped: 0,
             published: (0..config.keys.get()).map(|_| None).collect(),
+            whole: vec![false; usize::from(config.keys.get())],
             fingerprints: (0..config.keys.get())
                 .map(|n| {
                     storage
@@ -1271,6 +1306,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let (key, generation) = (read.key, read.generation);
         match status {
             ReadStatus::Complete if read.bytes == content(key, generation, read.len) => {
+                self.whole[usize::from(key)] = true;
                 if self.heal == Some(read.id) {
                     self.witnesses.healed = true;
                 }
@@ -1429,6 +1465,53 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.settled += 1;
     }
 
+    /// `read_back` issues one read at a time for each published key until a complete read has matched its bytes
+    /// since the call began, and returns the instant of its first submit attempt.
+    fn read_back(&mut self) -> Option<Instant> {
+        if !self.witnesses.served || self.failure.is_some() {
+            return None;
+        }
+        self.whole.fill(false);
+        let mut owed: Vec<(u64, u8)> = Vec::new();
+        let mut begun = None;
+        loop {
+            owed.retain(|(id, _)| self.reads.iter().any(|read| read.id == *id));
+            let mut blocked = false;
+            for n in 0..self.config.keys.get() {
+                let at = usize::from(n);
+                let reading = owed.iter().any(|(_, key)| *key == n);
+                if self.published[at].is_none() || self.whole[at] || reading {
+                    continue;
+                }
+                begun.get_or_insert_with(Instant::now);
+                let issued = self.next_id;
+                let _ = self.read(n);
+                if self.next_id != issued {
+                    owed.push((self.next_id, n));
+                } else if self.published[at].is_some() {
+                    blocked = true;
+                    break;
+                }
+            }
+            if self.failure.is_some() || (owed.is_empty() && !blocked) {
+                return begun;
+            }
+            if blocked && self.paused() {
+                self.fail(SoakFailure::Unrenewed {
+                    reads: self.closed_reads,
+                    store: self.closed_store,
+                });
+                return begun;
+            }
+            let expired = begun.is_some_and(|begun| begun.elapsed() >= self.config.patience);
+            if blocked && owed.is_empty() && expired {
+                self.fail(SoakFailure::Inconclusive);
+                return begun;
+            }
+            self.poll();
+        }
+    }
+
     /// `close` cuts the window when a step ran or an entry settled since the last cut, and releases every held lease.
     /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
@@ -1450,20 +1533,21 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             });
         }
         self.closing = true;
-        if self.stepped > 0 || self.settled > 0 {
-            self.checkpoint();
-        }
-        let _ = self.release(self.leases.len());
         #[cfg(test)]
         AT_ENTRY.set(true);
         self.pause();
         #[cfg(test)]
         AT_ENTRY.set(false);
+        let read_back = self.read_back();
+        if self.stepped > 0 || self.settled > 0 {
+            self.checkpoint();
+        }
+        let _ = self.release(self.leases.len());
         self.poll();
         for at in 0..self.reads.len() {
             self.cancel(at);
         }
-        let begun = Instant::now();
+        let begun = read_back.unwrap_or_else(Instant::now);
         while (!self.reads.is_empty() || self.filling.is_some())
             && begun.elapsed() < self.config.patience
         {

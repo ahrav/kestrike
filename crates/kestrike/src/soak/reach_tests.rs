@@ -4126,23 +4126,29 @@ fn a_record_basis_close_behind_a_refused_write(site: AbortSite) {
     })
     .unwrap();
     let (key, ends) = open.expect("premise: the fill's key");
-    aborted_unfailed(run.failure, &run.line, key, (ends, run.write_ends), site);
+    let withdrawn = Some(SoakFailure::Withdrawn {
+        cause: Cause::Planned,
+    });
+    let closed = (ends, run.write_ends);
+    aborted_unfailed((run.failure, withdrawn), &run.line, key, closed, site);
     assert!(unpublished(&run, key), "the run published: {run:?}");
     drop(lock);
     remove(&state);
 }
 
 /// When a withdrawal refuses the write's terminal, `progress().failed` is `true` while `terminal_failed()` is
-/// `false`, and the close aborts the unmarked fill at its entry with `failure == None`.
+/// `false`, and the close aborts the unmarked fill at entry.
 #[test]
-fn an_unmarked_fill_whose_terminal_a_withdrawal_refused_is_aborted_at_the_close_with_no_failure() {
+fn an_unmarked_fill_whose_terminal_a_withdrawal_refused_is_aborted_at_the_close_and_the_read_back_fails_withdrawn()
+ {
     a_record_basis_close_behind_a_refused_write(AbortSite::Entry);
 }
 
 /// When a withdrawal stands with the write outstanding, the close's poll applies the refused terminal and aborts
-/// the fill with `failure == None`.
+/// the fill.
 #[test]
-fn a_fill_whose_write_a_withdrawal_refuses_in_the_close_s_poll_is_aborted_there_with_no_failure() {
+fn a_fill_whose_write_a_withdrawal_refuses_in_the_close_s_poll_is_aborted_there_and_the_read_back_fails_withdrawn()
+ {
     a_record_basis_close_behind_a_refused_write(AbortSite::Poll);
 }
 
@@ -4152,7 +4158,13 @@ fn a_report_basis_close_behind_a_refused_write(site: AbortSite) {
     let closed = report_basis_closed(|soak, _| open = Some(refused_write(soak, None, site)));
     let (key, ends) = open.expect("premise: the fill's key");
     let line = &closed.line;
-    aborted_unfailed(closed.failure, line, key, (ends, closed.write_ends), site);
+    aborted_unfailed(
+        (closed.failure, None),
+        line,
+        key,
+        (ends, closed.write_ends),
+        site,
+    );
     let found = closed.lookup(key);
     assert_eq!(found, Err(LookupError::Missing), "key {key}: {line}");
 }
@@ -4362,11 +4374,18 @@ fn a_write_set_whose_completed_write_the_token_refused_reads_failed_once_the_tok
     remove(&state);
 }
 
+const UNRENEWED: Option<SoakFailure> = Some(SoakFailure::Unrenewed {
+    reads: 0,
+    store: None,
+});
+
 #[test]
-fn a_record_window_that_closes_inside_the_close_aborts_the_open_fill_with_no_failure() {
+fn a_record_window_that_closes_inside_the_close_s_read_back_fails_the_run_unrenewed_and_aborts_the_open_fill()
+ {
     let (run, key, ends) = closed_at_the_close_s_reading("reach-close-in-close", 2);
     let site = AbortSite::Poll;
-    aborted_unfailed(run.failure, &run.line, key, (ends, run.write_ends), site);
+    let closed = (ends, run.write_ends);
+    aborted_unfailed((run.failure, UNRENEWED), &run.line, key, closed, site);
     assert!(unpublished(&run, key), "the run published: {run:?}");
     assert!(run.line.contains("\"closures\": 1}"), "{run:?}");
 }
@@ -4376,10 +4395,7 @@ fn a_record_window_that_closes_inside_the_close_aborts_the_open_fill_with_no_fai
 fn a_record_window_that_closes_at_the_close_s_first_clock_reading_fails_the_run_unrenewed_and_counts_the_write_failed()
  {
     let (run, key, (failed, done)) = closed_at_the_close_s_reading("reach-close-at-entry", 1);
-    let unrenewed = Some(SoakFailure::Unrenewed {
-        reads: 0,
-        store: None,
-    });
+    let unrenewed = UNRENEWED;
     assert_eq!(run.failure, unrenewed, "{run:?}");
     assert!(names_failure(&run.line, unrenewed), "{run:?}");
     assert_eq!(
@@ -4398,27 +4414,33 @@ fn a_record_window_that_closes_at_the_close_s_first_clock_reading_fails_the_run_
     assert!(run.line.contains("\"closures\": 1}"), "{run:?}");
 }
 
-/// The close's fourth serving-clock reading comes after the write's terminal.
 #[test]
-fn a_record_window_that_closes_at_the_close_s_fourth_clock_reading_counts_the_write_written_with_no_failure()
+fn a_record_window_that_closes_behind_the_write_s_terminal_counts_the_write_written_and_fails_the_run_only_ahead_of_the_read_back_s_end()
  {
-    let (run, key, (failed, done)) = closed_at_the_close_s_reading("reach-close-behind-write", 4);
-    assert_eq!(run.failure, None, "{run:?}");
-    assert!(names_failure(&run.line, None), "{run:?}");
-    assert_eq!(
-        run.write_ends,
-        (failed, done + 1),
-        "the write completed ahead of the closure: {run:?}"
-    );
-    assert_eq!(
-        super::ABORTED.get(),
-        aborted(key, false, 0, AbortSite::Poll),
-        "a poll's pause step ended the fill with no write outstanding: {run:?}"
-    );
-    assert!(unpublished(&run, key), "the run published: {run:?}");
-    assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
-    assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
-    assert!(run.line.contains("\"closures\": 1}"), "{run:?}");
+    for (reading, failure, closures) in [(6, UNRENEWED, true), (12, None, false)] {
+        let name = format!("reach-close-behind-write-{reading}");
+        let (run, key, (failed, done)) = closed_at_the_close_s_reading(&name, reading);
+        assert_eq!(run.failure, failure, "reading {reading}: {run:?}");
+        assert!(names_failure(&run.line, failure), "{run:?}");
+        assert_eq!(
+            run.write_ends,
+            (failed, done + 1),
+            "reading {reading}: the write completed ahead of the closure: {run:?}"
+        );
+        assert_eq!(
+            super::ABORTED.get(),
+            aborted(key, false, 0, AbortSite::Poll),
+            "a poll's pause step ended the fill with no write outstanding: {run:?}"
+        );
+        assert!(unpublished(&run, key), "the run published: {run:?}");
+        assert!(run.line.contains("\"aborted_fill\": true"), "{run:?}");
+        assert!(run.line.contains("\"lifecycle\": \"drained\""), "{run:?}");
+        assert_eq!(
+            run.line.contains("\"closures\": 1}"),
+            closures,
+            "reading {reading}: a closure the read-back's polls observed is counted: {run:?}"
+        );
+    }
 }
 
 /// Stages a fill of one outstanding write on the record basis, arms `STEP_AT` to close the record window at the
@@ -4514,14 +4536,14 @@ fn refused_write(
 }
 
 fn aborted_unfailed(
-    failure: Option<SoakFailure>,
+    (failure, expected): (Option<SoakFailure>, Option<SoakFailure>),
     line: &str,
     key: u8,
     ((failed, done), closed): ((u64, u64), (u64, u64)),
     site: AbortSite,
 ) {
-    assert_eq!(failure, None, "{line}");
-    assert!(names_failure(line, None), "{line}");
+    assert_eq!(failure, expected, "{line}");
+    assert!(names_failure(line, expected), "{line}");
     assert_eq!(
         super::ABORTED.get(),
         aborted(key, false, 0, site),
