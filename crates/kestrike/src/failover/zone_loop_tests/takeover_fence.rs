@@ -1422,6 +1422,61 @@ fn a_standby_s_write_at_the_cap_ahead_of_the_gone_mark_is_refused_and_the_next_o
     cell.clean();
 }
 
+#[test]
+fn a_marked_owner_s_repeat_detach_takes_its_turn_behind_another_shard_s_older_request() {
+    use super::config::config_of;
+    use super::observe::volume;
+    use super::reclaim::spread_partitions;
+    let mut config = config_of(8);
+    config.detach_settle_us = config.tick_us;
+    let bounds = config.validate_under_settle_floor(0).unwrap();
+    let mut cell = Cell::with(12, 2, true, bounds.with_calls(1));
+    spread_partitions(&mut cell);
+    cell.run_until(400, |cell| cell.designated() && enrolled(cell));
+    let (owner, standby) = (cell.shard(1).owner, cell.shard(1).standby);
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    assert!(
+        marked(&cell.volume(1), owner),
+        "no mark within {TICKS} ticks"
+    );
+    let lost = cell.shard(2).standby.unwrap();
+    assert!(lost != owner && Some(lost) != standby);
+    cell.drops = false;
+    cell.lose(lost.get());
+    cell.run_until(300, |cell| {
+        let named = cell.shard(2).standby;
+        cell.volume(2).ended(lost) && named.is_some_and(|named| named != lost)
+    });
+    (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
+    cell.drops = true;
+    let detached = |cell: &Cell, from: usize| -> Vec<u32> {
+        let events = cell.fixture.world.events();
+        let of = |event: &Event| match event {
+            Event::Detach(on, _) => (1..=2).find(|number| volume(*number) == *on),
+            _ => None,
+        };
+        events[from..].iter().filter_map(of).collect()
+    };
+    let from = cell.fixture.world.events().len();
+    cell.run_until(60, |cell| detached(cell, from) == [2]);
+    attachments(&mut cell).push(instance(owner.get()).as_str().to_owned());
+    let mut turns = Vec::new();
+    for _ in 0..8 {
+        let from = cell.fixture.world.events().len();
+        cell.tick();
+        turns.push(detached(&cell, from));
+    }
+    let first = turns.iter().position(|sent| sent == &[1]);
+    let first = first.expect("the marked owner's repeat detach");
+    assert_eq!(
+        turns[first + 1..first + 5],
+        [[2], [1], [2], [1]],
+        "{turns:?}"
+    );
+}
+
 type Planted = (EventKind, u64, bool);
 
 fn fronted_cell(front: &[Planted], behind: &[Planted], len: usize) -> (Cell, Host) {
