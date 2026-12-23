@@ -83,8 +83,10 @@ Beside the section, three rules hold:
   `docs/agents/design.md`. Search for existing functionality before
   adding types or helpers. Name the safety invariant each protocol change preserves.
 - After Rust changes, run
-  `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 rustfmt && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
-  then only the tests for the changed code and `/doc-rigor`. Select tests by
+  `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 -P 0 -n 64 rustfmt --config skip_children=true && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
+  then only the tests for the changed code and `/doc-rigor`, the documentation
+  step: a session with no skill of that name reads the change against
+  `docs/agents/comments.md` and `docs/agents/writing.md`. Select tests by
   the crate and module touched, for example
   `cargo test -p kestrike --lib -- storage::` and then
   `cargo test -p kestrike --test storage_unit -- storage::` for a change under
@@ -198,7 +200,11 @@ Beside the section, three rules hold:
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
-  A pass prints nothing and exits 0. At a tip with a contract, shared inputs are the
+  A pass prints nothing and exits 0. Before you read a finding of a run by hand as the change's,
+  compare it with the same command's output at the ref's base, as the hook does
+  ([The pre-push rows](docs/agents/chaos.md#the-pre-push-rows)): a finding that the base's output
+  lacks is the change's, you still report a finding that both print, and an incomplete comparison
+  is no pass. At a tip with a contract, shared inputs are the
   tools crate's sources and build inputs and the files in the harness and judge digests, including the launcher, manifests, lockfile,
   Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
   run, receipt and fixture data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`,
