@@ -846,7 +846,7 @@ fn prefix_behind(
     let fits = |state: &Held| {
         let held = |n: &u8| {
             let got = served.get(n);
-            got.is_none() || got == state.get(n) || got == warm.get(n)
+            got.is_none() || got == state.get(n)
         };
         uncovered(state) == shown && pending.iter().all(held)
     };
@@ -915,7 +915,7 @@ fn a_get_of_a_held_key_that_misses_or_fails_is_a_mark_outside_the_phases_that_ma
 }
 
 #[test]
-fn a_key_under_unacknowledged_coverage_restarts_absent_at_its_prefix_or_at_the_warm_value() {
+fn a_key_under_unacknowledged_coverage_restarts_absent_or_at_the_value_of_its_prefix() {
     let mut world = World::seeded(1);
     let warm = world.held.clone();
     let quiet = Plan::of(NEVER, true, 0);
@@ -927,14 +927,15 @@ fn a_key_under_unacknowledged_coverage_restarts_absent_at_its_prefix_or_at_the_w
     refilled.insert(n, refill.clone());
     let states = vec![(0, removed.clone()), (1, refilled), (2, removed)];
     let rows = [
-        (0, Some(planted), Err(())),
-        (0, None, Ok([0, 0, 3])),
-        (0, Some(kept.clone()), Ok([0, 0, 3])),
-        (0, Some(refill), Ok([0, 2, 3])),
-        (1, None, Ok([0, 0, 3])),
-        (1, Some(kept), Err(())),
+        (1, 0, Some(kept.clone()), Err(())),
+        (0, 0, Some(planted), Err(())),
+        (0, 0, None, Ok([0, 0, 3])),
+        (0, 0, Some(kept.clone()), Ok([0, 0, 3])),
+        (0, 0, Some(refill), Ok([0, 2, 3])),
+        (0, 1, None, Ok([0, 0, 3])),
+        (0, 1, Some(kept), Err(())),
     ];
-    for (covers_acked, shown, judgment) in rows {
+    for (durable_end, covers_acked, shown, judgment) in rows {
         let behind = Ran {
             states: states.clone(),
             covers: vec![n],
@@ -944,8 +945,9 @@ fn a_key_under_unacknowledged_coverage_restarts_absent_at_its_prefix_or_at_the_w
         let mut again = world.run(Identity::owner(), quiet);
         assert_eq!(again.mismatches(&warm), NONE);
         again.served.insert(n, shown.clone());
-        let verdict = prefix_behind((&behind, 0), &warm, &again).map_err(drop);
-        assert_eq!(verdict, judgment, "{covers_acked} acknowledged, {shown:?}");
+        let verdict = prefix_behind((&behind, durable_end), &warm, &again).map_err(drop);
+        let row = format!("durable end {durable_end}, {covers_acked} acknowledged, {shown:?}");
+        assert_eq!(verdict, judgment, "{row}");
     }
 }
 
