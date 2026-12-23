@@ -11,6 +11,7 @@ enum Stage {
     Created,
     Recorded,
     Requested,
+    Unanswered,
     Attached,
     Named,
     Flipped,
@@ -38,6 +39,7 @@ struct Script {
     abandons: bool,
     releases_after: Option<usize>,
     restarts_after: Option<usize>,
+    lands_after: Option<usize>,
     ticks: usize,
 }
 
@@ -60,6 +62,7 @@ struct Road {
     staged_at: Option<usize>,
     ended: Option<u64>,
     attacher: Option<u64>,
+    made: Option<VolumeId>,
     able: Option<usize>,
     unlanded: bool,
     released: Vec<u32>,
@@ -90,6 +93,7 @@ impl Road {
             staged_at: None,
             ended: None,
             attacher: None,
+            made: None,
             able: None,
             unlanded: false,
             released: Vec::new(),
@@ -242,6 +246,12 @@ impl Road {
             {
                 self.lab.cell.restart();
             }
+            if let (Some(after), Some(made), Some(host)) =
+                (self.script.lands_after, self.made, self.attacher)
+                && self.tick == staged + after
+            {
+                self.lab.cell.fixture.world.attach(made, instance(host));
+            }
             if let (Fault::HostStops { back_after }, Some(host)) = (self.script.fault, self.ended)
                 && self.tick == staged + back_after
             {
@@ -269,15 +279,20 @@ impl Road {
         let reached = match self.script.stage {
             Stage::Created => true,
             Stage::Recorded => event.is_some(),
-            Stage::Requested => asked,
+            Stage::Requested | Stage::Unanswered => asked,
             Stage::Attached => attached,
             Stage::Named => record.spare.is_some_and(|(spare, _)| spare == made),
             Stage::Flipped => record.active == made,
         };
-        if self.script.stage == Stage::Requested && event.is_some() && !self.unlanded {
+        let reply = match self.script.stage {
+            Stage::Requested => Some(AttachFault::Unlanded),
+            Stage::Unanswered => Some(AttachFault::Unknown { attached: false }),
+            _ => None,
+        };
+        if let (Some(reply), true, false) = (reply, event.is_some(), self.unlanded) {
             self.unlanded = true;
             let faults = &mut self.lab.cell.fixture.world.faults;
-            faults.attach.push_back(AttachFault::Unlanded);
+            faults.attach.push_back(reply);
         }
         if !reached {
             return;
@@ -285,6 +300,7 @@ impl Road {
         self.staged_at = Some(self.tick);
         let host = event.unwrap_or(record.owner).get();
         self.attacher = Some(host);
+        self.made = Some(made);
         match self.script.fault {
             Fault::None => {}
             Fault::HostEnds => self.end(host),
@@ -433,6 +449,7 @@ fn script(size: (u64, u32), stage: Stage, fault: Fault) -> Script {
         abandons: false,
         releases_after: None,
         restarts_after: None,
+        lands_after: None,
         ticks: RUN_TICKS,
     }
 }
@@ -523,7 +540,7 @@ fn a_takeover_behind_the_attach_record_leaves_the_road_to_its_living_attach_host
         deposed.show("control, the standby takes the shard over and the attach host lives");
         assert_eq!(deposed.moves.len(), 1);
         let flip = deposed.flipped(1).expect("the road goes on");
-        println!("   flip {flip} ticks behind the loss");
+        assert!((68..=71).contains(&flip), "{flip}");
         assert_eq!(deposed.served(1), Some(flip));
         assert_eq!(deposed.lab.cell.shard(1).owner, host(2));
         assert_eq!(deposed.steps(1, "Alarm"), 0);
@@ -619,4 +636,61 @@ fn a_prototype_abandon_for_a_lost_attach_host_opens_the_next_attempt_on_another_
     back.show("prototype, the attach host stops and returns");
     assert_eq!((back.flipped(1), back.attempt(1)), (Some(101), 2));
     assert_eq!(back.lab.cell.fixture.world.provider.created.len(), 3);
+}
+
+#[test]
+fn an_attach_host_that_ends_behind_a_request_with_no_answer_stops_the_road_whether_or_not_it_lands()
+{
+    let stage = Stage::Unanswered;
+    let twin = Road::run(script(SMALL, stage, Fault::None));
+    twin.show("twin, the reply of the attach request is unknown and the host lives");
+    let flip = twin.flipped(1).expect("the twin flips");
+    assert_eq!(flip, 71);
+    assert_eq!(twin.steps(1, "Wait(Unknown) Some(Requested(Unknown))"), 1);
+
+    for lands_after in [None, Some(20)] {
+        let ended = Script {
+            lands_after,
+            ..script(SMALL, stage, Fault::HostEnds)
+        };
+        let ended = Road::run(ended);
+        ended.show("the attach host ends behind the unanswered request");
+        assert_eq!((ended.flipped(1), ended.flipped(2)), (None, None));
+        assert_eq!(ended.steps(1, "Alarm(Attacher)"), 294);
+        assert_eq!(ended.steps(1, "Foreign") + ended.steps(1, "Rejected"), 0);
+
+        let cured = Script {
+            abandons: true,
+            lands_after,
+            ..script(SMALL, stage, Fault::HostEnds)
+        };
+        let cured = Road::run(cured);
+        cured.show("prototype, the attach host ends behind the unanswered request");
+        let flip = cured.flipped(1).expect("the next attempt flips");
+        assert_eq!(flip, 78);
+        assert_eq!((cured.steps(1, "Abandoned"), cured.attempt(1)), (1, 2));
+        assert_eq!(cured.flipped(2), Some(68));
+        let first = cured.made.unwrap();
+        let record = record_of(&cured.lab.cell, first);
+        let rows = cured.lab.cell.fixture.world.volumes.iter();
+        let listed = rows.clone().find(|row| row.volume == first).unwrap();
+        println!(
+            "   the first volume: record {:?}, attachments {:?}",
+            record.state, listed.attachments
+        );
+        assert_eq!(listed.attachments.len(), usize::from(lands_after.is_some()));
+        assert_ne!(cured.lab.cell.shard(1).active, first);
+    }
+
+    let stops = Fault::HostStops { back_after: 120 };
+    let back = Script {
+        lands_after: Some(20),
+        ..script(SMALL, stage, stops)
+    };
+    let back = Road::run(back);
+    back.show("the attach host stops, the attach lands and the host returns");
+    let flip = back.flipped(1).expect("the returned host takes the volume");
+    assert_eq!(flip, 188);
+    assert_eq!(back.lab.cell.shard(1).owner, host(2));
+    assert_eq!(back.attempt(1), 1);
 }
