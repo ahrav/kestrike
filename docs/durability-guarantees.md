@@ -871,7 +871,7 @@ and
 at `399ab7e0`, replay skipped such a REPLACE if its new entry failed the reader's limits or session check;
 under the decision it excludes the old identity first. Both orders leave the damaged history unfit to install.
 In citations
-to places outside the three records, the quoted words stand at that commit except for six groups, which
+to places outside the three records, the quoted words stand at that commit except for nine groups, which
 the base branch took later. The open qualification and close clause of EXCLUSION-BEFORE-REUSE in
 `crates/kestrike/src/storage/recovery/mod.rs` stand at `399ab7e0`. The words of FRONTIER and NO-SKIP and the
 comment in the body of `resolve`, quoted from `crates/kestrike/src/storage/recovery/delta_replay.rs`, and the
