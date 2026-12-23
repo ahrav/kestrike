@@ -2477,6 +2477,12 @@ mod tests {
             for word in ["boot a kernel", "run kestrike-bind"] {
                 assert!(!released[2].contains(word), "{word}: {released:#?}");
             }
+            let namespace = "run the release in the host's own mount namespace";
+            assert_eq!(
+                released[2].contains(namespace),
+                symbol == "iommu",
+                "{released:#?}"
+            );
         }
         let unknown = bind_lines(&refused("CONFIG_OTHER"), &bind, Some(&manifest));
         assert_eq!(unknown, [first("CONFIG_OTHER")]);
@@ -3208,6 +3214,11 @@ mod tests {
             let management = BindError::Eni(EniError::Management);
             let lines = eni_lines(&management, &eni, None, &classes);
             assert_slip(&lines, "kestrike-bind: Eni(Management)", &[read], &[]);
+        }
+        let (help, _) = help_and_step_3();
+        for (read, word) in [(class(&[], true), "none"), (class(&[], false), "unread")] {
+            assert_eq!(class_text("a class", &read), format!("a class: {word}"));
+            assert!(help.contains(&format!("`{word}`")), "the help names {word}");
         }
     }
 

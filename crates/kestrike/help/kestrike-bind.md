@@ -450,8 +450,17 @@ of the ENI than its default route and the kernel's entries of its
 link-local address also
 refuses with `routes`; an IPv4 or IPv6 rule
 naming the ENI, one of its altnames or one of its addresses refuses with
-`rules`. Remove those routes and rules before binding, and keep them
-from returning.
+`rules`. Where a network service of the host configures the ENI, the ENI
+can hold entries of three classes, each of which refuses a bind: default
+routes of the main table, with `Eni(Management)`; its routes in another
+table, with `routes`; and rules that name the ENI, one of its
+altnames or one of its addresses, with `rules`. A bind returns the first
+of these refusals and prints, behind its first line, each class as the
+run read it: the entries as `ip` listed them, `none` where the run read
+the class whole and found no entry, or `unread`. The act is the
+escalation RB-bind-volume step 3 states: a bind takes the ENI only while
+no class holds an entry, and what keeps a network service from writing
+the routes and the rule again is not yet shown.
 
 Release replays the recorded MTU, link state, addresses and main-table
 routes. Between the addresses and the routes it reads the host's IPv4
@@ -592,7 +601,8 @@ UTF-8, owned by another user than root or writable by others, or whose line
 the parser refuses, while another error of its open, `fstat` or read
 prints `Manifest("file")` alone; a module file that is absent or unreadable, owned by
 another user than root or writable by others; `Wc(Kernel)`,
-`Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`; `Request` for more
+`Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
+`Request` for more
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
 no directory (`Mappings(Format("state directory"))`); a record of another
@@ -602,10 +612,13 @@ another instance or of another boot at a release (`Mappings(Instance)`,
 `Mappings(Boot)`); the identity codes
 `not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
-`Eni(NotFound)`, `Eni(Primary)` and `Eni(NextHop(..))`. Every other
+`Eni(NotFound)`, `Eni(Primary)`, `Eni(NextHop(..))`, `Eni(Management)`
+and `Eni(Unverifiable(..))`, the last with the condition its word stands
+for. Every other
 refusal prints its first line alone. The exit status is the code's with
 the two lines or without them, and, as for the first line, whether or not
-standard error takes each of them. A remedy names no removal of a record and no
+standard error takes each of them. A remedy names no removal of a record,
+of a route or of a rule, and no
 change of an entry another user could have written: it names another
 `--state-dir`, a file the approving deployment installs again, the
 release of a binding that its owner has confirmed, or the escalation
@@ -761,6 +774,37 @@ directory on persistent storage keeps the record through a reboot: the
 record then names a bind of an earlier boot, a bind in that directory
 refuses with `AlreadyBound`, and a release of it refuses with
 `Mappings(Boot)` before any driver write and keeps the record.
+
+Beside the bind's record the state directory holds three files that
+`kestrike-bind` neither reads nor writes. The driver's attach of the
+bound volume, in an owner's start and in a soak run, reads each as a
+regular file of mode 0600 that the directory's owner owns:
+
+- `host.key`: the 32-byte key under which the host's assignment
+  verifies.
+- `assignment`: the host's assignment of 658 bytes, which names the
+  instance, the volume and the attachment the host serves.
+- `authority`: the local record of 512 bytes, which binds that
+  instance, volume and attachment to the host's ID and key.
+
+No default build of a shipped program writes `host.key` or `assignment`,
+so both reach the directory from the deployment; a lab build of
+`kestrike-owner` writes them for a lab host with `init`. An owner writes
+`authority`, on its fresh path and at a standby's enrollment.
+
+The device acceptance mode of `kestrike-soak` attaches the bound volume
+and prints a device line with `verdict=accepted` or `verdict=refused`.
+The verdict reaches this far for each kind a bind takes:
+
+- `ebs`: it judges S1, that a completed write is durable, and S2, that
+  a write of the atomic unit lands whole or not at all. It reads S3,
+  whose line holds `reservations=`, and S4, and judges neither.
+- `nvme` and `hdd`: it judges S1, S2 and, of S3, `shared_namespace=`.
+  S4 refuses for want of a mechanism in every shipped build, so no
+  attach of these kinds reads `accepted`.
+
+On no kind does the verdict judge the shape of a run, its queue depth
+and its largest transfer.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: a release applies the running
