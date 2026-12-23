@@ -12,9 +12,9 @@ use crate::fixture::Scratch as Fixture;
 static SPAWNING: Mutex<()> = Mutex::new(());
 static HELD: AtomicUsize = AtomicUsize::new(0);
 
-struct Scratch(Fixture);
+struct Counted(Fixture);
 
-impl Scratch {
+impl Counted {
     fn new(name: &str) -> Self {
         let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         let fixture = Fixture::new(name);
@@ -27,14 +27,13 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Counted {
     fn drop(&mut self) {
         HELD.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
 /// A spawn copies the descriptor table, and the copy holds each open state directory's `flock` until the child's exec.
-/// `spawned` waits for `HELD` to reach zero and blocks [`Scratch::new`] through the spawn attempt. [`Scratch::drop`] decrements `HELD` before fixture cleanup, so cleanup can overlap the spawn.
 fn spawned(command: &mut std::process::Command) -> std::io::Result<std::process::Output> {
     use std::time::{Duration, Instant};
     let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -54,7 +53,7 @@ fn spawned(command: &mut std::process::Command) -> std::io::Result<std::process:
 
 #[test]
 fn init_records_the_empty_watermark_once() {
-    let scratch = Scratch::new("init");
+    let scratch = Counted::new("init");
     let path = scratch.path().join("state");
     let state = State::create(&path).unwrap();
     assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o700);
@@ -67,7 +66,7 @@ fn init_records_the_empty_watermark_once() {
 
 #[test]
 fn a_second_open_is_refused_while_the_first_holds_the_lock() {
-    let scratch = Scratch::new("lock");
+    let scratch = Counted::new("lock");
     let path = scratch.path().join("state");
     let first = State::create(&path).unwrap();
     assert!(matches!(State::open(&path), Err(StateError::Busy)));
@@ -77,7 +76,7 @@ fn a_second_open_is_refused_while_the_first_holds_the_lock() {
 
 #[test]
 fn the_watermark_log_holds_the_lock_until_it_drops() {
-    let scratch = Scratch::new("log-lock");
+    let scratch = Counted::new("log-lock");
     let path = scratch.path().join("state");
     let state = State::create(&path).unwrap();
     state.init().unwrap();
@@ -91,7 +90,7 @@ fn the_watermark_log_holds_the_lock_until_it_drops() {
 /// contents.
 #[test]
 fn state_operations_reach_the_locked_directory_after_its_path_is_rebound() {
-    let scratch = Scratch::new("rebound");
+    let scratch = Counted::new("rebound");
     let path = scratch.path().join("state");
     let state = State::create(&path).unwrap();
     state.init().unwrap();
@@ -111,7 +110,7 @@ fn state_operations_reach_the_locked_directory_after_its_path_is_rebound() {
 
 #[test]
 fn a_directory_without_a_watermark_is_uninitialized() {
-    let scratch = Scratch::new("uninitialized");
+    let scratch = Counted::new("uninitialized");
     let path = scratch.path().join("state");
     let state = State::create(&path).unwrap();
     assert!(matches!(state.log(), Err(StateError::Uninitialized)));
@@ -121,7 +120,7 @@ fn a_directory_without_a_watermark_is_uninitialized() {
 
 #[test]
 fn a_busy_open_leaves_a_staged_watermark_as_it_stands() {
-    let scratch = Scratch::new("busy-staged");
+    let scratch = Counted::new("busy-staged");
     let path = scratch.path().join("state");
     let first = State::create(&path).unwrap();
     fs::write(path.join("watermark.tmp"), b"").unwrap();
@@ -132,7 +131,7 @@ fn a_busy_open_leaves_a_staged_watermark_as_it_stands() {
 
 #[test]
 fn init_refuses_a_used_directory_without_a_watermark() {
-    let scratch = Scratch::new("used");
+    let scratch = Counted::new("used");
     let path = scratch.path().join("state");
     drop(State::create(&path).unwrap());
     fs::write(path.join("watermark.tmp"), b"partial").unwrap();
@@ -155,7 +154,7 @@ fn init_refuses_a_used_directory_without_a_watermark() {
 
 #[test]
 fn init_counts_a_staging_entry_made_after_the_open_as_used() {
-    let scratch = Scratch::new("used-staged");
+    let scratch = Counted::new("used-staged");
     let path = scratch.path().join("state");
     let state = State::create(&path).unwrap();
     fs::write(path.join("watermark.tmp"), b"partial").unwrap();
@@ -169,7 +168,7 @@ fn init_counts_a_staging_entry_made_after_the_open_as_used() {
 fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
     use std::os::unix::fs::OpenOptionsExt;
     for staged in [Watermark::default().encode().unwrap(), Vec::new()] {
-        let scratch = Scratch::new("staged-watermark");
+        let scratch = Counted::new("staged-watermark");
         let path = scratch.path().join("state");
         drop(State::create(&path).unwrap());
         fs::OpenOptions::new()
@@ -192,7 +191,7 @@ fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
 
 #[test]
 fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
-    let scratch = Scratch::new("linked");
+    let scratch = Counted::new("linked");
     let path = scratch.path().join("state");
     let state = State::create(&path).unwrap();
     state.init().unwrap();
@@ -220,7 +219,7 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
 
 #[test]
 fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_name() {
-    let scratch = Scratch::new("linked-log");
+    let scratch = Counted::new("linked-log");
     let path = scratch.path().join("state");
     State::create(&path).unwrap().init().unwrap();
     let second = scratch.path().join("second");
@@ -241,7 +240,7 @@ fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_
 /// empty-directory check.
 #[test]
 fn init_refuses_a_first_directory_that_holds_another_entry_and_names_both_remedies() {
-    let scratch = Scratch::new("lost-found");
+    let scratch = Counted::new("lost-found");
     let path = scratch.path().join("state");
     let state = State::create(&path).unwrap();
     fs::create_dir(path.join("lost+found")).unwrap();
@@ -257,7 +256,7 @@ fn init_refuses_a_first_directory_that_holds_another_entry_and_names_both_remedi
 /// follow the preceding symlink.
 #[test]
 fn a_symlink_at_the_state_path_is_refused_however_its_name_ends() {
-    let scratch = Scratch::new("link-endings");
+    let scratch = Counted::new("link-endings");
     let target = scratch.path().join("target");
     drop(State::create(&target).unwrap());
     let link = scratch.path().join("link");
@@ -285,7 +284,7 @@ fn a_symlink_at_the_state_path_is_refused_however_its_name_ends() {
 
 #[test]
 fn a_directory_open_to_its_group_is_refused() {
-    let scratch = Scratch::new("shared");
+    let scratch = Counted::new("shared");
     let path = scratch.path().join("state");
     fs::create_dir(&path).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
@@ -416,7 +415,7 @@ fn a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_
     if !in_a_mount_namespace(ID) {
         return;
     }
-    let scratch = Scratch::new("mounted");
+    let scratch = Counted::new("mounted");
     let [state, other] = ["state", "other"].map(|name| scratch.path().join(name));
     for path in [&state, &other] {
         State::create(path).unwrap().init().unwrap();
@@ -455,7 +454,7 @@ fn the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement()
     if !in_a_mount_namespace(ID) {
         return;
     }
-    let scratch = Scratch::new("mounted-linked");
+    let scratch = Counted::new("mounted-linked");
     let [state, other] = ["state", "other"].map(|name| scratch.path().join(name));
     for path in [&state, &other] {
         State::create(path).unwrap().init().unwrap();
@@ -483,7 +482,7 @@ fn a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_wit
     if !in_a_mount_namespace(ID) {
         return;
     }
-    let scratch = Scratch::new("mounted-staged");
+    let scratch = Counted::new("mounted-staged");
     let [state, other] = ["state", "other"].map(|name| scratch.path().join(name));
     for path in [&state, &other] {
         State::create(path).unwrap().init().unwrap();
