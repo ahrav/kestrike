@@ -129,7 +129,7 @@ and refuses at its `mappings` step, before any driver write, where the
 file system refuses that open. A volume owner gives `--state-dir` a 0700
 directory outside `/run` and `/var/run`, on ext2, ext3, ext4, XFS, Btrfs,
 F2FS, bcachefs or overlayfs: the owner's attach of the volume refuses a
-state directory on tmpfs or ramfs and one in `/run` or `/var/run`, the
+state directory on tmpfs and one in `/run` or `/var/run`, the
 default `/run/kestrike` among them, so a bind there moves the device and
 the attach then refuses. The running
 kernel's configuration leaves `CONFIG_IOMMUFD` and
@@ -667,8 +667,8 @@ these codes:
 
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
   taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
-  that holds it. Any other error stands for a check or a read of a lock
-  file or a lock directory that failed. An error that carries a text
+  that holds it. Any other error stands for a check, a read or a create
+  that failed on the way to the lock. An error that carries a text
   names the check in it, as a lock directory of another owner does. A
   bare kind or operating system error names none:
   `Lock(Kind(PermissionDenied))` stands, among others, for a device lock
