@@ -1,75 +1,6 @@
-//! ```text
-//! KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> \
-//!     KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for an ebs volume> KESTRIKE_N_RESV=2 \
-//!     KESTRIKE_T_REPORT=<microseconds, 1 or more> KESTRIKE_T_PA=<microseconds, 1 or more> \
-//!     KESTRIKE_N_RETRY=<count, 1 to 4294967295> KESTRIKE_SERVING_WINDOW_US=<microseconds> \
-//!     KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> \
-//!     [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<n; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] \
-//!     kestrike-soak
-//! ```
-//!
-//! The soak run requires these eight inputs:
-//!
-//! - `KESTRIKE_N_REG`: a count of registrants from 1 to 32,766, so the Extended Report of `64 + 64 * (N_REG + 1)`
-//!   bytes fits one 2 MiB page. A Report is conclusive for a volume record's pairs when `N_REG >= 8`. The attach of an
-//!   `ebs` volume also refuses a Report larger than the device's largest transfer. That transfer is at most 262,144
-//!   bytes, the Report of 4,094 registrants.
-//! - `KESTRIKE_N_RESV`: a count of reservation commands, exactly 2.
-//! - `KESTRIKE_T_REPORT`: the Report's deadline, 1 or more microseconds.
-//! - `KESTRIKE_T_PA`: the deadline of a Register or an Acquire, 1 or more microseconds, counted from the serving
-//!   clock's reading ahead of the command's submit. A missing or falling reading defers the step to a later tick.
-//! - `KESTRIKE_N_RETRY`: the `N_retry` count of the serving bounds, from 1 to 4,294,967,295. The soak validates and
-//!   stores the count; its value changes no retry of this binary.
-//! - `KESTRIKE_REPORT_PERIOD_US`: the period between Report submissions, 1 or more microseconds.
-//! - `KESTRIKE_CLOCK_ERROR_US`: the serving clock's error bound, 0 or more microseconds.
-//! - `KESTRIKE_SERVING_WINDOW_US`: the serving window after a Report's submission, in microseconds above the period
-//!   plus `T_REPORT` plus the clock error.
-//!
-//! The five timing inputs are 64-bit counts of microseconds of `BootClock` (`CLOCK_BOOTTIME`), whose readings are
-//! nondecreasing and include suspended time. `kestrike-soak` exits with status 2 on a missing input, which it names,
-//! and on an input that does not parse or is out of bounds, which it names with its bound. Starting values, under
-//! which no run on a device has measured a soak pass, from the gated owner case (`limits` and its `Bounds::new` in
-//! `storage/device/spdk/hardware_tests/gated/owner.rs`): `N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000,
-//! `N_RETRY` 1, a window of 10,000,000, a period of 100,000 and a clock error of 0.
-//!
-//! The soak run exits 0 when the soak drained with no failure, 1 when it
-//! recorded a failure, a failed receipt write included, or ended
-//! inconclusive, and 2 for a usage error, a receipt it cannot create, a
-//! composition error, a stop, unregistration or detach error, or a drain,
-//! environment finish or arena release error of a run that recorded no
-//! failure. A stop that stays unproven keeps the process parked with its
-//! mappings and outstanding commands held.
-//! `kestrike-soak` checks `AttachShape::EBS` before volume attach. The check returns `Table(DepthExceedsDevice { .. })` for an effective queue depth below 16, then `Transfer { .. }` for a usable largest transfer below 262,144 bytes if the depth check passes. After a proven controller stop, `kestrike-soak` reports the refusal as `kestrike-soak: attach shape: {refusal:?} of {SHAPE:?}` and exits 2. A stop error takes precedence; an unproven stop parks the process.
-//!
-//! The state directory must be a 0700 directory of the running user under
-//! ancestors only root or that user can write, outside `/run` and
-//! `/var/run`. Two checks refuse a tmpfs or ramfs state directory: the path
-//! check, ahead of the owner lock, and the held directory's check, ahead of
-//! the mappings read and the soak store's open.
-//! Only recorded kinds the driver attaches pass the mappings
-//! check. Each run past the mappings check creates or bumps the shard
-//! record in the state directory's `soak-store`, so it consumes one attempt
-//! even when it fails later. That store stays with the bound volume for the
-//! volume's whole life; a store refusal exits 2 before any device access.
-//!
-//! With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena. Larger buffers require additional hugepages when the arena exceeds 8 MiB.
-//! In IOMMU mode the arena's registration requires a memlock limit of at least the arena's extent, 8 MiB for four hugepages.
-//!
-//! ```text
-//! KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak
-//! ```
-//!
-//! The device acceptance mode exits 0 when the driver attaches and its
-//! record accepts every supply, 1 when the attach or a supply is refused,
-//! 2 for a usage or composition error, and 3 when the write or the flush of
-//! its standard output returns an error or the write outlasts its bound.
-//! The mode ignores `SIGXFSZ`, so a nonempty file write starting at or beyond
-//! the process's file size limit returns `EFBIG`. The mode prints the record or
-//! the refusal ahead of the stop and the teardown, so the process can still
-//! run and hold the device behind a printed verdict. The attach and the
-//! stop each run under a deadline of 30 seconds, and the teardown (the
-//! unregistration, the detach and the environment finish) under a third.
-//! The mode maps one 2 MiB hugepage on NUMA node 0 for its DMA arena, which holds its two reservation buffers of 4 KiB.
+//! With no arguments, `kestrike-soak` runs the bound soak when `KESTRIKE_DEVICE_ACCEPTANCE` is unset. Device
+//! acceptance requires `KESTRIKE_DEVICE_ACCEPTANCE=1` and `KESTRIKE_MAPPINGS` naming the state directory's `mappings`
+//! file.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -77,10 +8,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use kestrike::soak::{
-    BoundConfig, Given, InForce, SMOKE, SMOKE_BOUND, SoakConfig, complain, device_acceptance,
-    environment_refusal, exit_status, limits_as_errors, names_mappings, no_iommu, selected,
-    soak_bound, soak_status, startup_notice,
+    BoundConfig, Given, InForce, SMOKE, SMOKE_BOUND, Selected, SoakConfig, complain,
+    device_acceptance, environment_refusal, exit_status, helped, names_mappings, no_iommu,
+    selected, soak_bound, soak_status, startup_notice,
 };
+
+const HELP: &str = include_str!("../../help/kestrike-soak.txt");
 
 const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for an ebs volume> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> KESTRIKE_SERVING_WINDOW_US=<microseconds above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak";
 
@@ -99,6 +32,13 @@ fn number(value: Option<OsString>, default: u64) -> Option<Given<u64>> {
     Some(Given { value, given: true })
 }
 
+fn ended((status, error): Ran) -> u8 {
+    if let Some(error) = error {
+        complain(error);
+    }
+    status
+}
+
 fn acceptance(selector: &OsStr) -> u8 {
     let mappings = std::env::var_os("KESTRIKE_MAPPINGS")
         .filter(|mappings| selector == "1" && names_mappings(Path::new(mappings)));
@@ -107,32 +47,43 @@ fn acceptance(selector: &OsStr) -> u8 {
         return 2;
     };
     let allow_no_iommu = no_iommu(std::env::var_os("KESTRIKE_ALLOW_NO_IOMMU").as_deref());
-    let (status, error) = exit_status(device_acceptance(mappings.as_ref(), allow_no_iommu));
-    if let Some(error) = error {
-        complain(error);
-    }
-    status
+    ended(exit_status(device_acceptance(
+        mappings.as_ref(),
+        allow_no_iommu,
+    )))
 }
 
 fn main() -> ExitCode {
     ExitCode::from(status())
 }
 
+fn named(run: impl FnOnce() -> u8) -> u8 {
+    let names = std::env::vars_os().map(|(name, _)| name);
+    match environment_refusal(names) {
+        Some(refusal) => ended((2, Some(format!("kestrike-soak: {refusal}")))),
+        None => run(),
+    }
+}
+
 fn status() -> u8 {
-    let unset = |error: std::io::Error| {
-        complain(format_args!("kestrike-soak: SIGXFSZ: {error}"));
-        2
-    };
-    if let Err(error) = limits_as_errors() {
-        return unset(error);
-    }
-    if let Some(refusal) = environment_refusal(std::env::vars_os().map(|(name, _)| name)) {
-        complain(format_args!("kestrike-soak: {refusal}"));
-        return 2;
-    }
     let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
-    let run = || soak(std::env::var_os, ran);
-    selected(selector.as_deref(), run, acceptance).unwrap_or_else(unset)
+    let words = std::env::args_os().skip(1);
+    let run = || named(|| soak(std::env::var_os, ran));
+    let accept = |selector: &OsStr| named(|| acceptance(selector));
+    match selected(words, selector.as_deref(), run, accept) {
+        Ok(Selected::Ran(status)) => status,
+        Ok(Selected::Help) => ended(helped(HELP.trim_end_matches('\n'))),
+        Ok(Selected::Refused(word)) => {
+            complain(format_args!(
+                "kestrike-soak: the command line holds {word:?}, and it takes --help or -h alone; the program reads its inputs from the environment, which kestrike-soak --help lists"
+            ));
+            2
+        }
+        Err(error) => {
+            complain(format_args!("kestrike-soak: SIGXFSZ: {error}"));
+            2
+        }
+    }
 }
 
 fn configs(seconds: u64, seed: u64, allow_no_iommu: bool) -> (SoakConfig, BoundConfig) {
@@ -181,17 +132,13 @@ fn soak(read: impl Fn(&'static str) -> Option<OsString>, ran: impl FnOnce(Run<'_
     let allow_no_iommu = no_iommu(read("KESTRIKE_ALLOW_NO_IOMMU").as_deref());
     let (config, bound) = configs(seconds.value, seed.value, allow_no_iommu.value);
     let stated = |name| read(name)?.into_string().ok();
-    let (status, diagnostic) = ran(Run {
+    ended(ran(Run {
         mappings,
         receipt: Path::new(&receipt),
         config,
         bound,
         taken: InForce::soak(seconds, seed, allow_no_iommu, stated),
-    });
-    if let Some(diagnostic) = diagnostic {
-        complain(diagnostic);
-    }
-    status
+    }))
 }
 
 #[cfg(test)]

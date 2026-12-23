@@ -217,8 +217,8 @@ pub(super) trait Sink {
     fn print(&mut self, record: String) -> std::io::Result<()>;
 }
 
-/// One output thread owns `writer` and drops it on exit. The output thread blocks `SIGXFSZ` so a file write at the
-/// size limit can report `EFBIG`.
+/// One output thread owns `writer` and drops it on exit. With `SIGXFSZ` blocked on that thread, a write that would
+/// extend a file already at its size limit can return `EFBIG`.
 pub(super) struct Threaded {
     records: Option<std::sync::mpsc::Sender<(String, Instant)>>,
     written: std::sync::mpsc::Receiver<std::io::Result<bool>>,
