@@ -3223,8 +3223,47 @@ The cases under `crates/kestrike-tools/tests/cell_start_scan/` parse each Rust
 source under the measurement cell's test directory
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
 process start there that their read of the source's syntax credits neither to
-a live spawn guard of its function nor to the cache crate's spawner written by
-its whole path. The credit is a read of syntax. A source whose one item is a
+a live spawn guard of its function, nor to the guard parameter of a cell start
+function, nor to the cache crate's spawner written by its whole path. The
+credit is a read of syntax.
+
+The cell's two binding forms, the directory's `binding.rs` and
+`binding_start.rs`, define the guard type `Quiet`, whose one private field
+holds the guard that `bind::fixture::spawn_quiet` returns, and each form's
+wrapper `spawn_quiet` is the one function that builds it. Two cell start
+functions stand beside the wrapper in both forms: `spawned` takes `&Quiet` and
+a `&mut Command` and returns the spawned child, and `unshared`, an `unsafe`
+function built under `cfg(test)`, takes `&Quiet` and the flags of `unshare`. A
+call of either builds only with a borrow of a `Quiet`, so the compiler holds
+that the caller has a live spawn guard across the call, and the scan reads no
+start at the call. Rust's privacy admits the field to the form's own module
+and to the modules that the form declares, the sources under `binding/` among
+them, and the compiler refuses a `Quiet` built anywhere else. A raw `Command`
+or `unshare` start still builds in every build of the cell, since the crate's
+`clippy::disallowed_methods` list names no process start, so the scan fails on
+one outside a guard as before. The scan credits a start in the body of a cell
+start function to that function's guard parameter. It reads such a function by
+syntax: a top-level function, `async` excepted, with a parameter written
+`NAME: &Quiet`, in a source that the directory walk names `binding.rs` or
+`binding_start.rs`. It gives that credit only where the source's tokens hold
+the name `Quiet`, at any depth, in these places alone: once as the name of a
+top-level struct with one named field of inherited visibility, an empty
+generics list and no attribute but doc comments; in one top-level function
+named `spawn_quiet`, as its return type and in its body, the one literal
+`Quiet { FIELD: bind::fixture::spawn_quiet() }`; and as the type of such
+parameters. So it credits no start under a parameter typed by an alias of the
+type, by `MutexGuard`, by `&mut Quiet` or by `Quiet` itself, none in a method
+or in a function inside a module or a block, none in a source of another
+name, and none in a form that names `Quiet` in another place, as in a second
+constructor, an `impl` block, a type alias or a macro's tokens. The
+parameter's credit follows a guard's rules: a statement that names the
+parameter ends it, a closure in the function reads apart, the scan fails on a
+fork there, and it fails on a call of the spawner there. The scan reads those
+names and shapes and no type behind them. That the field holds the fixture's
+guard is the compiler's check of the wrapper's literal, and a `Quiet` that a
+module declared in a form builds in a file of its own is unread.
+
+A source whose one item is a
 call of a macro whose path ends in `head_form`, with no outer attribute on the
 call, reads as a source of the items that the call's tokens parse to. The
 reading matches the call by its path's last segment alone: a call that the
@@ -4864,7 +4903,8 @@ require:
   cases parse each Rust source under the measurement cell's test directory
   `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
   process start there that their read of the source's syntax credits neither
-  to a live spawn guard of its function nor to the cache crate's spawner
+  to a live spawn guard of its function, nor to the guard parameter of a cell
+  start function, nor to the cache crate's spawner
   written by its whole path, a check the cell's own tests leave to these cases. A
   change at or under the cases'
   directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
