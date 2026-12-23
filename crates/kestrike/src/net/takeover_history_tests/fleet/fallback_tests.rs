@@ -2688,11 +2688,26 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
         let tenure = serving.tenure;
         match then {
             Then::Refill(n) => {
-                assert!(filled(&mut fleet.cells[FAULTED].world, serving, n));
+                assert!(filled(
+                    &mut fleet.cells[FAULTED].world,
+                    serving,
+                    n,
+                    &mut actors::duties_alone
+                ));
             }
             Then::Captured(n, beside) => {
-                assert!(filled(&mut fleet.cells[FAULTED].world, serving, n));
-                assert!(filled(&mut fleet.cells[FAULTED].world, serving, beside));
+                assert!(filled(
+                    &mut fleet.cells[FAULTED].world,
+                    serving,
+                    n,
+                    &mut actors::duties_alone
+                ));
+                assert!(filled(
+                    &mut fleet.cells[FAULTED].world,
+                    serving,
+                    beside,
+                    &mut actors::duties_alone
+                ));
             }
             Then::RefusedSweep(n) => fleet.refuse_sweep = Some(n),
             Then::End

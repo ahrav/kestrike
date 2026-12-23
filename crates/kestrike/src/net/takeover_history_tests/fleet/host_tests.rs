@@ -4049,7 +4049,7 @@ fn a_volume_fault_closes_a_tenure_awaiting_its_teardown_uncounted() {
         };
         commit_shard(fleet, &taken);
         let serving = live[at].as_mut().expect("the boot tenure");
-        super::duties_ended(serving);
+        super::duties_ended(serving, &mut actors::duties);
         assert!(super::awaits_teardown(serving), "{:?}", serving.duty_exit);
         assert_ne!(serving.owner.authority_report().state, State::Serving);
         fleet.fail_volume(live, slots, at, super::volumes::Device::Stalled)?;
@@ -15322,7 +15322,6 @@ fn flight_to(
 
 fn land_by_hand(
     fleet: &mut Fleet<'_>,
-    serving: &Serving<'_>,
     mut flight: Flight,
     (outcome, decided_by): (Fetched, crate::net::fetch::Decider),
 ) {
@@ -15334,7 +15333,7 @@ fn land_by_hand(
         sent: true,
     };
     flight.get.end(&mut world.events, high_water, ended);
-    fleet.land(serving, flight, ended);
+    fleet.land(flight, ended);
 }
 
 /// A GET whose owner withdraws between its DATA and its COMPLETE ends `Incomplete(OwnerUnavailable)`, and the bytes
@@ -15468,7 +15467,7 @@ fn a_whole_read_that_ends_failed_stamps_its_tenure_s_admission_and_settles_unser
         flight.get.take(&mut world.events, high_water);
         let settled = fleet.neighbours.len();
         let failed = Fetched::Incomplete(Status::IntegrityError);
-        land_by_hand(fleet, serving, flight, (failed, Decider::Owner));
+        land_by_hand(fleet, flight, (failed, Decider::Owner));
         let [
             Event::Read {
                 answer: Answer::Failed(label, bytes),
@@ -15558,7 +15557,7 @@ fn a_sweep_get_cut_behind_an_invalidated_object_s_whole_bytes_counts_a_stale_hit
                 "object {n}: the record holds the bytes the client surfaced under its tenure's route"
             );
             let (swept, exposed, hits) = (fleet.swept, fleet.swept_whole, fleet.log.stale_hits);
-            land_by_hand(fleet, serving, flight, ended);
+            land_by_hand(fleet, flight, ended);
             let served = u32::from(ended == complete);
             assert_eq!(fleet.swept, swept + served, "object {n}: {ended:?}");
             let whole_bytes = u32::from(short == 0);
@@ -15635,7 +15634,7 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
                 (route, row),
                 "deposed {deposed}"
             );
-            land_by_hand(fleet, serving, flight, cut_short);
+            land_by_hand(fleet, flight, cut_short);
             let world = &fleet.cells[at].world;
             let cut = matches!(
                 &world.events[row],
@@ -15691,7 +15690,7 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
                 );
                 assert_eq!(world.events.len(), row + 1, "{len} bytes under {route:?}");
             }
-            land_by_hand(fleet, serving, flight, cut_short);
+            land_by_hand(fleet, flight, cut_short);
         }
         let judged = check_clients(&fleet.cells[at].world.history(None));
         assert_eq!(
@@ -15933,6 +15932,13 @@ fn a_background_get_that_drops_behind_an_admitted_start_joins_the_history_at_its
                 (1, 0, Some(route)),
                 "premise: the client admitted the START and no byte"
             );
+            if !deposed {
+                let later = fleet.cells[at].world.outrank();
+                assert!(
+                    later > tenure,
+                    "premise: the route moved behind the admission"
+                );
+            }
             let interrupted = fleet.cycles.work.interrupted;
             let member = fleet.cells[at].holder;
             fleet.drop_window(live, member);
@@ -15988,7 +15994,7 @@ fn a_sweep_get_its_owner_answers_missing_counts_a_miss_behind_a_refused_frame_of
         let flight = flight_to(fleet, serving, (at, n), Purpose::Sweep);
         serving.unrouted += 1;
         let (missed, swept) = (fleet.swept_missing, fleet.swept);
-        land_by_hand(fleet, serving, flight, (Fetched::Missing, Decider::Owner));
+        land_by_hand(fleet, flight, (Fetched::Missing, Decider::Owner));
         assert_eq!((fleet.swept_missing, fleet.swept), (missed + 1, swept));
         let miss = matches!(
             fleet.cells[at].world.events.last(),
@@ -16024,77 +16030,322 @@ fn a_background_get_whose_client_holds_its_outcome_at_the_drop_settles_by_that_o
     fleet.alarms.scripted = true;
     let _inline = Inline::set();
     let whole = content(n, first(n));
+    let mut met = 0;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        fleet.drain(live)?;
+        for read_ahead in [false, true] {
+            fleet.admissions.clear();
+            let pages = fleet.page_counts(at);
+            fleet.send(live, at, n, Purpose::Background);
+            let [flight] = fleet.flights.as_mut_slice() else {
+                panic!("premise: the one GET in flight");
+            };
+            let serving = live[at].as_mut().expect("the boot tenure");
+            let tenure = serving.tenure;
+            let events = fleet.cells[at].world.events.len();
+            for _ in 0..64 {
+                serving.step();
+                let held = serving.client.outcome(flight.get.id).is_some();
+                if held && !read_ahead {
+                    break;
+                }
+                serving.observe(&mut fleet.cells[at].world, &mut flight.get);
+                if held {
+                    break;
+                }
+            }
+            let outcome = serving.client.outcome(flight.get.id);
+            let recorded = flight.get.ended.map(|ended| ended.outcome);
+            let complete = Some(Fetched::Complete);
+            match read_ahead {
+                true => assert_eq!((outcome, recorded), (None, complete)),
+                false => assert_eq!((outcome, recorded), (complete, None)),
+            }
+            let (served, interrupted) = (fleet.cycles.work.served, fleet.cycles.work.interrupted);
+            let member = fleet.cells[at].holder;
+            if read_ahead {
+                let later = fleet.cells[at].world.outrank();
+                assert!(
+                    later > tenure,
+                    "premise: the route moved behind the GET's end"
+                );
+            }
+            fleet.drop_window(live, member);
+            assert!(fleet.flights.is_empty(), "the drop settled the GET");
+            let [
+                Event::Surfaced,
+                Event::Read {
+                    high_water,
+                    accepted: true,
+                    answer: Answer::Hit(label, bytes),
+                    ..
+                },
+                rest @ ..,
+            ] = &fleet.cells[at].world.events[events..]
+            else {
+                panic!("the GET added no complete read behind the row its first byte reserved");
+            };
+            let moved = matches!(rest, [Event::Activate { .. }]);
+            assert_eq!(moved, read_ahead, "the rows behind the read");
+            assert_eq!(
+                *high_water,
+                Some(tenure),
+                "the read holds the route of the turn its client ended the GET"
+            );
+            let judged = crate::oracle::check_clients(&fleet.cells[at].world.history(None));
+            judged.unwrap_or_else(|verdict| panic!("{verdict:?}"));
+            assert!(*label == first(n), "the object's first label");
+            assert_eq!(bytes, &whole);
+            let work = &fleet.cycles.work;
+            assert_eq!(
+                (work.served, work.interrupted),
+                (served + 1, interrupted),
+                "a settled GET counts served"
+            );
+            let hit = Admission {
+                shard: fleet.cells[at].placement.shard,
+                tenure,
+                admitted: Admitted::Hit,
+                pages,
+            };
+            assert_eq!(fleet.admissions, [hit]);
+            met += 1;
+        }
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    assert_eq!(met, 2, "each GET settled");
+}
+
+#[test]
+fn a_background_get_whose_record_holds_its_end_settles_by_it_once_its_tenure_left_the_slot() {
+    use super::super::{Answer, Event, GetEnd, content, first};
+    use crate::net::fetch::Decider;
+    use crate::net::frame::Status;
+    let (at, n) = (1, 6);
+    let config = Config::large(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let whole = content(n, first(n));
+    let mut met = 0;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        fleet.drain(live)?;
+        let ends = [
+            (Fetched::Complete, Decider::Owner),
+            (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait),
+        ];
+        let arms = ends.into_iter().flat_map(|end| [(end, false), (end, true)]);
+        for ((outcome, decided_by), by_turn) in arms {
+            let arm = format!("{outcome:?}, settled by the fleet's turn: {by_turn}");
+            let serving = live[at].as_ref().expect("the boot tenure");
+            let gone = Tenure {
+                g: serving.tenure.g,
+                a: serving.tenure.a - 2,
+            };
+            let mut flight = flight_to(fleet, serving, (at, n), Purpose::Background);
+            flight.get.tenure = gone;
+            flight.get.bytes = whole.clone();
+            let world = &mut fleet.cells[at].world;
+            let high_water = world.high_water();
+            flight.get.take(&mut world.events, high_water);
+            let ended = GetEnd {
+                outcome,
+                decided_by,
+                sent: true,
+            };
+            flight.get.end(&mut world.events, high_water, ended);
+            let row = flight.get.surfaced.expect("the row of the reply's frames");
+            let reads = |fleet: &Fleet<'_>| {
+                let own =
+                    |event: &&Event| matches!(event, Event::Read { tenure, .. } if *tenure == gone);
+                fleet.cells[at].world.events.iter().filter(own).count()
+            };
+            let recorded = reads(fleet);
+            let (served, interrupted) = (fleet.cycles.work.served, fleet.cycles.work.interrupted);
+            fleet.flights.push(flight);
+            match by_turn {
+                true => fleet.turn(live),
+                false => fleet.drop_window(live, fleet.cells[at].holder),
+            }
+            let left = fleet.flights.iter().any(|flight| flight.get.tenure == gone);
+            assert!(!left, "{arm}: the GET settled");
+            let complete = outcome == Fetched::Complete;
+            let work = &fleet.cycles.work;
+            assert_eq!(
+                (work.served, work.interrupted),
+                (served + u32::from(complete), interrupted),
+                "{arm}: the GET settles by its record and counts as no interrupted GET"
+            );
+            assert_eq!(reads(fleet), recorded, "{arm}: the settle adds no read");
+            let kept = match &fleet.cells[at].world.events[row.place] {
+                Event::Surfaced => complete,
+                Event::Read {
+                    answer: Answer::Cut(..),
+                    ..
+                } => !complete,
+                _ => false,
+            };
+            assert!(
+                kept,
+                "{arm}: the row of the reply's frames stands as the end left it"
+            );
+            met += 1;
+        }
+        let serving = live[at].as_ref().expect("the boot tenure");
+        let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
+        flight.get.bytes = whole.clone();
+        let world = &mut fleet.cells[at].world;
+        let high_water = world.high_water();
+        flight.get.take(&mut world.events, high_water);
+        let ended = GetEnd {
+            outcome: Fetched::Complete,
+            decided_by: Decider::Owner,
+            sent: true,
+        };
+        flight.get.end(&mut world.events, high_water, ended);
+        let settled = fleet.neighbours.len();
+        fleet.flights.push(flight);
+        let emptied = live[at].take();
+        fleet.turn(live);
+        live[at] = emptied;
+        let gets = fleet.neighbours[settled..].iter();
+        let served: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(
+            served,
+            [(at, true)],
+            "a foreground GET with a recorded end settles by it over an empty slot"
+        );
+        met += 1;
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    assert_eq!(met, 5, "each GET settled");
+}
+
+#[test]
+fn a_get_whose_tenure_left_its_slot_is_dropped_and_read_through_no_other_client() {
+    use super::super::{Answer, Event, first};
+    let (at, asked, stray) = (1, 5, 6);
+    let config = Config::zone_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
     let mut met = false;
     let ran = fleet.play_script_with(draws, |fleet, live, _| {
         for _ in 0..hosts::TAIL_ROUNDS {
             fleet.turn(live);
         }
         fleet.drain(live)?;
-        fleet.admissions.clear();
-        let pages = fleet.page_counts(at);
-        fleet.send(live, at, n, Purpose::Background);
-        let [flight] = fleet.flights.as_mut_slice() else {
-            panic!("premise: the one GET in flight");
-        };
-        let serving = live[at].as_mut().expect("the boot tenure");
+        fleet.send(live, at, asked, Purpose::Neighbour);
+        let serving = live[at].as_ref().expect("the boot tenure");
         let tenure = serving.tenure;
-        let events = fleet.cells[at].world.events.len();
-        for _ in 0..64 {
-            if flight.get.ended.is_some() {
-                break;
-            }
-            serving.step();
-            serving.observe(&mut fleet.cells[at].world, &mut flight.get);
+        let gone = Tenure {
+            g: tenure.g,
+            a: tenure.a - 2,
+        };
+        let mut left = flight_to(fleet, serving, (at, stray), Purpose::Neighbour);
+        left.get.id = fleet.flights[0].get.id;
+        left.get.tenure = gone;
+        fleet.flights.insert(0, left);
+        let (events, settled) = (fleet.cells[at].world.events.len(), fleet.neighbours.len());
+        fleet.drain(live)?;
+        let gets = fleet.neighbours[settled..].iter();
+        let served: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(
+            served,
+            [(at, false), (at, true)],
+            "the GET of the tenure that left settles unserved, and the slot's own GET is served"
+        );
+        let joined = &fleet.cells[at].world.events[events..];
+        let reads: Vec<_> = (joined.iter())
+            .filter_map(|event| match event {
+                Event::Read {
+                    n,
+                    tenure,
+                    answer: Answer::Hit(label, _),
+                    ..
+                } => Some((*n, *tenure, *label == first(asked))),
+                Event::Read { n, tenure, .. } => Some((*n, *tenure, false)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reads,
+            [(asked, tenure, true)],
+            "the slot's client answers its own GET alone"
+        );
+        met = true;
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    assert!(met, "both GETs settled");
+}
+
+#[test]
+fn a_get_in_flight_is_read_through_each_round_of_a_driver_that_steps_its_cell() {
+    use super::super::{Answer, Event, first};
+    let (at, n) = (1, 6);
+    let config = Config::zone_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut met = false;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
         }
-        assert_eq!(
-            flight.get.ended.map(|ended| ended.outcome),
-            Some(Fetched::Complete),
-            "premise: the client holds the GET's outcome ahead of the fleet's next turn"
-        );
-        let (served, interrupted) = (fleet.cycles.work.served, fleet.cycles.work.interrupted);
-        let member = fleet.cells[at].holder;
-        let later = fleet.cells[at].world.outrank();
+        fleet.drain(live)?;
+        let (events, settled) = (fleet.cells[at].world.events.len(), fleet.neighbours.len());
+        fleet.send(live, at, n, Purpose::Neighbour);
+        let polls = live[at].as_ref().expect("the boot tenure").polls;
+        let fill = fleet.config.shape.objects + 2;
+        let acknowledged = fleet.acknowledge(live, at, (fill, 2));
         assert!(
-            later > tenure,
-            "premise: the route moved behind the GET's end"
+            acknowledged,
+            "premise: the driver published its FILL and acknowledged its INVALIDATE"
         );
-        fleet.drop_window(live, member);
-        assert!(fleet.flights.is_empty(), "the drop settled the GET");
-        let [
-            Event::Surfaced,
-            Event::Read {
-                high_water,
-                accepted: true,
-                answer: Answer::Hit(label, bytes),
-                ..
-            },
-            Event::Activate { .. },
-        ] = &fleet.cells[at].world.events[events..]
-        else {
-            panic!("the GET added no complete read behind the row its first byte reserved");
+        let serving = live[at].as_ref().expect("the boot tenure");
+        assert!(
+            serving.polls > polls + 1,
+            "premise: the driver stepped the cell's tenure more than one round"
+        );
+        let get = &fleet.flights[0].get;
+        assert!(
+            get.ended.is_some() || get.polls == serving.polls,
+            "the driver read the GET behind each poll of its rounds"
+        );
+        fleet.drain(live)?;
+        let gets = fleet.neighbours[settled..].iter();
+        let served: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
+        assert_eq!(served, [(at, true)], "the GET settles served");
+        let hit = |event: &Event| {
+            matches!(
+                event,
+                Event::Read {
+                    n: read,
+                    answer: Answer::Hit(label, _),
+                    ..
+                } if *read == n && *label == first(n)
+            )
         };
-        assert_eq!(
-            *high_water,
-            Some(tenure),
-            "the read holds the route of the turn its client ended the GET"
-        );
-        let judged = crate::oracle::check_clients(&fleet.cells[at].world.history(None));
-        judged.unwrap_or_else(|verdict| panic!("{verdict:?}"));
-        assert!(*label == first(n), "the object's first label");
-        assert_eq!(bytes, &whole);
-        let work = &fleet.cycles.work;
-        assert_eq!(
-            (work.served, work.interrupted),
-            (served + 1, interrupted),
-            "a settled GET counts served"
-        );
-        let hit = Admission {
-            shard: fleet.cells[at].placement.shard,
-            tenure,
-            admitted: Admitted::Hit,
-            pages,
-        };
-        assert_eq!(fleet.admissions, [hit]);
+        let joined = &fleet.cells[at].world.events[events..];
+        assert_eq!(joined.iter().filter(|event| hit(event)).count(), 1);
         met = true;
         Ok(())
     });

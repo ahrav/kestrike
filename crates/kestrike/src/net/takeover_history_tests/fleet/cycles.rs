@@ -959,22 +959,26 @@ impl Fleet<'_> {
         self.flights = kept;
         for mut flight in cut {
             let sent_to = flight.get.tenure;
-            if let Some(serving) = live[flight.at].as_mut().filter(|s| s.tenure == sent_to) {
-                let world = &mut self.cells[flight.at].world;
-                if let Some(ended) = serving.observe(world, &mut flight.get) {
-                    self.land(serving, flight, ended);
-                    continue;
-                }
+            let serving = live[flight.at].as_mut().filter(|s| s.tenure == sent_to);
+            if let (None, Some(serving)) = (flight.get.ended, serving) {
+                serving.observe(&mut self.cells[flight.at].world, &mut flight.get);
             }
-            self.interrupt(flight);
+            match flight.get.ended {
+                Some(ended) => self.land(flight, ended),
+                None => self.interrupt(flight),
+            }
         }
     }
 
     /// Settles a background GET whose tenure dropped before its outcome.
     pub(super) fn interrupt(&mut self, flight: super::Flight) {
-        self.cycles.work.interrupted += 1;
+        let whole = flight.whole();
         flight.get.dropped(&mut self.cells[flight.at].world.events);
-        if flight.whole() {
+        match flight.purpose {
+            Purpose::Background => self.cycles.work.interrupted += 1,
+            purpose => self.settle(flight.at, (purpose, flight.loss), (false, false, whole)),
+        }
+        if whole {
             let hit = super::oracles::Admitted::Hit;
             self.admit(flight.at, flight.get.tenure, hit, flight.pages);
         }
@@ -1022,10 +1026,9 @@ impl Fleet<'_> {
             let serving = live[at].as_mut().expect("an opened tenure");
             let (world, flights) = (&mut self.cells[at].world, &mut self.flights);
             let round = |serving: &mut super::Serving<'_>, world: &mut super::World| {
-                for flight in flights.iter_mut().filter(|flight| flight.at == at) {
-                    serving.observe(world, &mut flight.get);
-                }
+                super::read_flights(flights, at, world, serving);
                 serving.step();
+                super::read_flights(flights, at, world, serving);
             };
             let filled = holds && turn && serving.try_fill(world, fill, round);
             if filled {

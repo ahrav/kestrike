@@ -4582,8 +4582,9 @@ impl<'c> Fleet<'c> {
             .filter(removed)
             .collect();
         let cell = &mut self.cells[at];
-        let acknowledged =
-            duties_acknowledged_each(&mut cell.world, serving, &held, actors::duties);
+        let mut turn = cell_turn(&mut self.flights, at);
+        let acknowledged = duties_acknowledged_each(&mut cell.world, serving, &held, &mut turn);
+        drop(turn);
         for n in held {
             if acknowledged.contains(&n) {
                 cell.invalidated.insert(n);
@@ -4609,10 +4610,15 @@ impl<'c> Fleet<'c> {
             return false;
         };
         let tenure = serving.tenure;
-        let opened = duties_opened(serving);
-        let submitted = self.page_counts(at);
+        let mut turn = cell_turn(&mut self.flights, at);
         let world = &mut self.cells[at].world;
-        let filled = opened && filled(world, serving, fill);
+        let opened = duties_opened(serving, &mut |serving| turn(world, serving));
+        drop(turn);
+        let submitted = self.page_counts(at);
+        let mut turn = cell_turn(&mut self.flights, at);
+        let world = &mut self.cells[at].world;
+        let filled = opened && filled(world, serving, fill, &mut turn);
+        drop(turn);
         if filled {
             self.admit(at, tenure, oracles::Admitted::Fill, submitted);
         }
@@ -4620,8 +4626,10 @@ impl<'c> Fleet<'c> {
         let held = opened && super::hold(serving, invalidate) == Ok(true);
         let faulted = at == hosts::DUTY_CELL && self.faulted.is_some_and(|(of, ..)| of == tenure);
         let held_at = faulted.then(|| self.page_commits(at));
+        let mut turn = cell_turn(&mut self.flights, at);
         let world = &mut self.cells[at].world;
-        let acknowledged = held && duties_acknowledged(world, serving, invalidate, actors::duties);
+        let acknowledged = held && duties_acknowledged(world, serving, invalidate, &mut turn);
+        drop(turn);
         if let Some(held_at) = held_at {
             let acknowledged_at = acknowledged.then(|| self.page_commits(at));
             self.faulted = Some((tenure, held_at, acknowledged_at));
@@ -4638,7 +4646,9 @@ impl<'c> Fleet<'c> {
                 // or its current version under another namespace.
                 let shard = self.cells[at].placement.shard;
                 self.stale_read.aim(shard, stale);
-                duties_ended(serving);
+                let mut turn = cell_turn(&mut self.flights, at);
+                let world = &mut self.cells[at].world;
+                duties_ended(serving, &mut |serving| turn(world, serving));
             }
         }
         if acknowledged {
@@ -4960,23 +4970,21 @@ impl<'c> Fleet<'c> {
             self.window = false;
         }
         for mut flight in std::mem::take(&mut self.flights) {
-            // A background GET whose tenure dropped settles interrupted, with no outcome.
             let sent_to = flight.get.tenure;
-            let dropped = (live[flight.at].as_ref()).is_none_or(|s| s.tenure != sent_to);
-            if flight.purpose == Purpose::Background && dropped {
-                self.interrupt(flight);
-                continue;
+            let serving = live[flight.at].as_mut().filter(|s| s.tenure == sent_to);
+            if let (None, Some(serving)) = (flight.get.ended, serving) {
+                serving.observe(&mut self.cells[flight.at].world, &mut flight.get);
             }
-            let serving = live[flight.at].as_mut().expect("a flight's shard serves");
-            let world = &mut self.cells[flight.at].world;
-            match serving.observe(world, &mut flight.get) {
-                Some(ended) => self.land(serving, flight, ended),
-                None => self.flights.push(flight),
+            let served_by = live[flight.at].as_ref().map(|serving| serving.tenure);
+            match flight.get.ended {
+                Some(ended) => self.land(flight, ended),
+                None if served_by == Some(sent_to) => self.flights.push(flight),
+                None => self.interrupt(flight),
             }
         }
     }
 
-    fn land(&mut self, serving: &Serving<'_>, flight: Flight, ended: GetEnd) {
+    fn land(&mut self, flight: Flight, ended: GetEnd) {
         let whole = flight.whole();
         let exact = ended.outcome == Fetched::Complete && whole;
         let missing = ended.outcome == Fetched::Missing;
@@ -4988,10 +4996,6 @@ impl<'c> Fleet<'c> {
             get,
         } = flight;
         if whole {
-            assert_eq!(
-                serving.tenure, get.tenure,
-                "a GET settles under the tenure it was sent to"
-            );
             self.admit(at, get.tenure, oracles::Admitted::Hit, pages);
         }
         self.settle(at, (purpose, loss), (exact, missing, whole));
@@ -5304,7 +5308,11 @@ impl<'c> Fleet<'c> {
             for due in due.filter(|due| due.round == round) {
                 if std::mem::take(&mut refusing) {
                     let serving = live[due.at].as_mut().expect("a serving neighbour");
-                    self.planted |= drop_from_ram(serving, due.n);
+                    let mut turn = cell_turn(&mut self.flights, due.at);
+                    let world = &mut self.cells[due.at].world;
+                    let dropped =
+                        drop_from_ram(serving, due.n, &mut |serving| turn(world, serving));
+                    self.planted |= dropped;
                 }
                 self.cells[due.at].requested.push(due.n);
                 self.send(live, due.at, due.n, Purpose::Neighbour);
@@ -6693,8 +6701,8 @@ fn owner_changes(history: &[ShardRecord]) -> u32 {
 
 /// Waits for the tenure's serving duties to open its suffix, which an invalidation requires, then invalidates object
 /// `n` in RAM. Returns whether the invalidation removed an entry.
-fn drop_from_ram(serving: &mut Serving<'_>, n: u8) -> bool {
-    duties_opened(serving) && serving.drop_entry(n)
+fn drop_from_ram(serving: &mut Serving<'_>, n: u8, turn: Turn<'_>) -> bool {
+    duties_opened(serving, turn) && serving.drop_entry(n)
 }
 
 /// The rounds [`duties_opened`] steps a tenure for its duties' open.
@@ -6704,7 +6712,7 @@ const OPEN_ROUNDS: u32 = 64;
 /// returns whether it ended `Opened`, read after the last step as well: the duties viewed the records, confirmed the
 /// shard record by an exact-version write and, when the record names a checkpoint, reserved the tenure's suffix. A
 /// tenure with no duties, or whose duties named an exit, opens nothing.
-fn duties_opened(serving: &mut Serving<'_>) -> bool {
+fn duties_opened(serving: &mut Serving<'_>, turn: Turn<'_>) -> bool {
     use crate::host::duties::Open;
     for _ in 0..OPEN_ROUNDS {
         let Some(duties) = serving
@@ -6719,7 +6727,7 @@ fn duties_opened(serving: &mut Serving<'_>) -> bool {
             Open::Stopped => return false,
             Open::Due | Open::Viewing | Open::Confirming | Open::Opening => {}
         }
-        if actors::duties(serving).is_some() {
+        if turn(serving).is_some() {
             return false;
         }
     }
@@ -6729,10 +6737,35 @@ fn duties_opened(serving: &mut Serving<'_>) -> bool {
 
 /// A local fill of object `n` on `serving`, stepped with its serving duties: one duty turn follows each owner poll
 /// between the fill's writes, as in a fleet round. Returns whether the fill published.
-fn filled(world: &mut World, serving: &mut Serving<'_>, n: u8) -> bool {
-    serving.fill_stepped(world, n, crate::storage::CacheVersion(0), |serving| {
-        let _ = actors::duties(serving);
+fn filled(world: &mut World, serving: &mut Serving<'_>, n: u8, turn: CellTurn<'_>) -> bool {
+    let version = crate::storage::CacheVersion(0);
+    serving.fill_stepped(world, n, version, |serving, world| {
+        let _ = turn(world, serving);
     })
+}
+
+type Turn<'t> = &'t mut dyn FnMut(&mut Serving<'_>) -> Option<crate::host::Exit>;
+
+type CellTurn<'t> = &'t mut dyn FnMut(&mut World, &mut Serving<'_>) -> Option<crate::host::Exit>;
+
+fn read_flights(flights: &mut [Flight], at: usize, world: &mut World, serving: &mut Serving<'_>) {
+    let tenure = serving.tenure;
+    let own = |flight: &&mut Flight| flight.at == at && flight.get.tenure == tenure;
+    for flight in flights.iter_mut().filter(own) {
+        serving.observe(world, &mut flight.get);
+    }
+}
+
+fn cell_turn(
+    flights: &mut [Flight],
+    at: usize,
+) -> impl FnMut(&mut World, &mut Serving<'_>) -> Option<crate::host::Exit> {
+    move |world, serving| {
+        read_flights(flights, at, world, serving);
+        let exit = actors::duties(serving);
+        read_flights(flights, at, world, serving);
+        exit
+    }
 }
 
 /// The withdrawal cause an authority report names, or `None` when the authority reads `Serving`.
@@ -6813,12 +6846,12 @@ fn awaits_teardown(serving: &Serving<'_>) -> bool {
 }
 
 /// Steps `serving` with its serving duties, at most [`OPEN_ROUNDS`] rounds, until an exit ends them.
-fn duties_ended(serving: &mut Serving<'_>) {
+fn duties_ended(serving: &mut Serving<'_>, turn: Turn<'_>) {
     for _ in 0..OPEN_ROUNDS {
         if serving.duty_exit.is_some() || serving.duties.is_none() {
             return;
         }
-        let _ = actors::duties(serving);
+        let _ = turn(serving);
     }
 }
 
@@ -6834,7 +6867,7 @@ fn duties_acknowledged(
     world: &mut World,
     serving: &mut Serving<'_>,
     n: u8,
-    turn: fn(&mut Serving<'_>) -> Option<crate::host::Exit>,
+    turn: CellTurn<'_>,
 ) -> bool {
     duties_acknowledged_each(world, serving, &[n], turn) == [n]
 }
@@ -6847,7 +6880,7 @@ fn duties_acknowledged_each(
     world: &mut World,
     serving: &mut Serving<'_>,
     held: &[u8],
-    turn: fn(&mut Serving<'_>) -> Option<crate::host::Exit>,
+    turn: CellTurn<'_>,
 ) -> Vec<u8> {
     let mut pending = held.to_vec();
     let mut acknowledged = Vec::new();
@@ -6857,7 +6890,7 @@ fn duties_acknowledged_each(
         }
         // A tenure that had exited takes no turn, and its last turn's list is no acknowledgment of this offer.
         let ran = serving.duty_exit.is_none();
-        let exited = !ran || turn(serving).is_some();
+        let exited = !ran || turn(world, serving).is_some();
         note_capture(world, serving);
         if !ran {
             break;

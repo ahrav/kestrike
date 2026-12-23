@@ -6423,7 +6423,10 @@ impl<'c> Fleet<'c> {
             && self.config.planted_at(Plant::RestoredEntryMiss, at)
             && let Some(n) = first
         {
-            self.planted |= super::drop_from_ram(serving, n);
+            let mut turn = super::cell_turn(&mut self.flights, at);
+            let world = &mut self.cells[at].world;
+            let dropped = super::drop_from_ram(serving, n, &mut |serving| turn(world, serving));
+            self.planted |= dropped;
         }
         let member = self.cells[at].holder;
         self.cells[at].attempt(member);

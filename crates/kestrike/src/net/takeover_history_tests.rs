@@ -446,6 +446,27 @@ impl GetRecord {
         self.ended = Some(ended);
     }
 
+    fn settle(
+        mut self,
+        world: &mut World,
+        (outcome, bytes, decided_by): (Fetched, Vec<u8>, Decider),
+        surfaced: Option<Surfaced>,
+    ) -> bool {
+        let high_water = world.high_water();
+        self.surfaced = surfaced;
+        if surfaced.is_none() && !bytes.is_empty() {
+            self.take(&mut world.events, high_water);
+        }
+        self.bytes = bytes;
+        let ended = GetEnd {
+            outcome,
+            decided_by,
+            sent: true,
+        };
+        self.end(&mut world.events, high_water, ended);
+        outcome == Fetched::Complete
+    }
+
     fn dropped(&self, events: &mut [Event]) {
         if let Some(kept) = self.surfaced {
             let cut = Answer::Cut(self.label(), self.bytes.clone());
@@ -1681,11 +1702,6 @@ impl World {
         true
     }
 
-    /// Asserts the premise under which each group's judgment equals the whole history's: no damage row lies between
-    /// two reads of one tenure, and a tenure that read before a damage row had by then read every object an earlier
-    /// event names. A member whose key is never looked up takes its damage bound from the first lookup of any key in
-    /// the judged history, so with every object read, each group holds a read before the row when the whole history
-    /// does.
     fn damage_outside_reads(&self) {
         let reads: Vec<(usize, Tenure, u8)> = (self.events.iter().enumerate())
             .filter_map(|(at, event)| Some((at, event.answered()?)))
@@ -1709,17 +1725,14 @@ impl World {
                     };
                     reads.iter().any(by_tenure)
                 };
-                let listed = |n: u8| self.objects.iter().any(|object| object.n == n);
-                let unasked = |event: &&Event| match event {
+                let asked = |event: &Event| match event {
                     Event::Read {
-                        n,
                         answer: Answer::Unanswered(_),
                         ..
-                    } => !listed(*n),
-                    _ => false,
+                    } => None,
+                    event => event.object(),
                 };
-                let named = self.events[..at].iter().filter(|event| !unasked(event));
-                let known = named.filter_map(Event::object);
+                let known = self.events[..at].iter().filter_map(asked);
                 if let Some(unread) = known.into_iter().find(|&n| !read(n)) {
                     panic!(
                         "tenure {tenure:?} read before the damage on {row} and never read object {unread}"
@@ -2125,6 +2138,17 @@ fn an_unanswered_get_of_an_unlisted_object_asks_no_read_ahead_of_a_damage_row() 
     );
     assert!(unanswered, "premise: the GET joins as no reply");
     world.events.push(Event::Damaged { unit: 7 });
+    world.damage_outside_reads();
+    world.events.push(Event::Publish {
+        n: 200,
+        label: first(200),
+        tenure: Some(Tenure { g: 3, a: 12 }),
+    });
+    world.objects.push(Object {
+        n: 200,
+        units: None,
+        later: None,
+    });
     world.damage_outside_reads();
 }
 
@@ -2982,8 +3006,13 @@ impl<'w> Serving<'w> {
         if get.ended.is_some() {
             return get.ended;
         }
+        assert_eq!(
+            self.tenure, get.tenure,
+            "object {}: a GET is read through the client of the tenure it was sent to",
+            get.n
+        );
         assert!(
-            self.tenure != get.tenure || self.polls <= get.polls + 1,
+            self.polls <= get.polls + 1,
             "object {}: a client poll passed with no reading of its GET",
             get.n
         );
@@ -3024,20 +3053,8 @@ impl<'w> Serving<'w> {
         (outcome, bytes, decided_by): (Fetched, Vec<u8>, Decider),
         surfaced: Option<Surfaced>,
     ) -> bool {
-        let mut get = GetRecord::new(RequestId::from_wire(1), (n, labels), self);
-        let high_water = world.high_water();
-        get.surfaced = surfaced;
-        if surfaced.is_none() && !bytes.is_empty() {
-            get.take(&mut world.events, high_water);
-        }
-        get.bytes = bytes;
-        let ended = GetEnd {
-            outcome,
-            decided_by,
-            sent: true,
-        };
-        get.end(&mut world.events, high_water, ended);
-        outcome == Fetched::Complete
+        let get = GetRecord::new(RequestId::from_wire(1), (n, labels), self);
+        get.settle(world, (outcome, bytes, decided_by), surfaced)
     }
 
     /// The fingerprint and the first device unit of each slot the storage holds resident.
@@ -3125,7 +3142,7 @@ impl<'w> Serving<'w> {
     /// A local fill of object `n` under its first label, streamed through the owner and published when every write
     /// completed, which records the tenure's publication. Returns whether it published.
     fn fill_at(&mut self, world: &mut World, n: u8, version: crate::storage::CacheVersion) -> bool {
-        self.fill_stepped(world, n, version, |serving| {
+        self.fill_stepped(world, n, version, |serving, _| {
             serving.step();
         })
     }
@@ -3136,7 +3153,7 @@ impl<'w> Serving<'w> {
         world: &mut World,
         n: u8,
         version: crate::storage::CacheVersion,
-        mut step: impl FnMut(&mut Self),
+        step: impl FnMut(&mut Self, &mut World),
     ) -> bool {
         let (metadata, body) = (METADATA as usize, BODY as usize);
         let key = object_key(n);
@@ -3145,7 +3162,7 @@ impl<'w> Serving<'w> {
         let Ok(fill) = reserved else {
             return false;
         };
-        self.stream(world, n, fill, |serving, _| step(serving))
+        self.stream(world, n, fill, step)
     }
 
     /// [`Serving::fill`] that publishes nothing and returns `false` when the storage refuses the fill's begin, such
@@ -4844,9 +4861,10 @@ fn a_read_cut_short_carries_the_reading_of_its_cut_and_a_complete_read_the_readi
                 Fetched::Complete => Decider::Owner,
                 _ => Decider::Wait,
             };
+            let get = GetRecord::new(RequestId::from_wire(1), (1, &[first(1)]), c);
             c.unrouted += u32::from(refused);
             let got = (outcome, content(1, first(1)), decided_by);
-            c.record(world, 1, &[first(1)], got, surfaced);
+            get.settle(world, got, surfaced);
             let Some(Event::Read {
                 high_water,
                 accepted,
@@ -4917,9 +4935,10 @@ fn a_get_its_client_ended_with_no_frame_received_joins_the_history_as_no_reply()
             let events = world.events.len();
             let high_water = world.high_water();
             let row = admitted.then(|| Surfaced::reserve(&mut world.events, high_water));
+            let get = GetRecord::new(RequestId::from_wire(1), (1, &[first(1)]), c);
             c.unrouted += 1;
             let got = (Fetched::Failed(status), Vec::new(), decided_by);
-            assert!(!c.record(world, 1, &[first(1)], got, row));
+            assert!(!get.settle(world, got, row));
             let [Event::Read { answer, .. }] = &world.events[events..] else {
                 panic!("the GET added no single read to the history");
             };
@@ -5330,9 +5349,10 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
             assert_eq!(world.high_water(), Some(later), "premise: the route moved");
             let events = world.events.len();
             let cut_short = Fetched::Incomplete(Status::OwnerUnavailable);
+            let get = GetRecord::new(RequestId::from_wire(1), (1, &[first(1)]), c);
             c.unrouted += u32::from(refused);
             let got = (cut_short, content(1, first(1)), decided_by);
-            c.record(world, 1, &[first(1)], got, Some(first_byte));
+            get.settle(world, got, Some(first_byte));
             let reserved = matches!(
                 &world.events[first_byte.place],
                 Event::Read {
@@ -5376,20 +5396,6 @@ fn an_owner_s_error_behind_surfaced_bytes_joins_the_history_at_its_settle() {
     }
 }
 
-/// What the client's route does with a reply of a deposed tenure, and the control "omit session check", under each
-/// owner clock strategy. C takes the volume over and serves. A GET's reply is read from the device and waits on the
-/// link while C stops answering its peers; the reconciler designates D, D takes the volume over and preempts C, and
-/// the client's route binds D's tenure. The buffered reply still reaches the client, whose shard route refuses its
-/// frames at receive because the route is above C's tenure; the GET ends with no byte surfaced, and the history
-/// records it as a response the client rejected, so the history of both tenures passes. Plant: `NO_ROUTE_CHECK`, a
-/// client that checks no route, admits the frames and surfaces the reply's bytes, the history records them as
-/// accepted, and `World::judged` fails "a client accepted a response tagged below its high-water". Under `Frozen`
-/// C stays serving and the planted GET completes; when a moving clock's Report withdraws C before the completion,
-/// the planted GET ends incomplete after surfacing the same bytes. D's whole tenure runs inside C's closure and
-/// advances D's clock alone, so C resumes one round after its last turn: under `Honest` and `Slow` the arms model a
-/// successor whose takeover and service fit inside one of C's rounds. The control witnesses the order of the route
-/// and the reply under each strategy; C and D share no elapsed timeline in it. Before D is designated C has
-/// reported periodically under a moving clock and once under `Frozen`.
 #[test]
 fn control_a_client_that_checks_no_route_accepts_a_deposed_tenures_reply_and_fails() {
     use super::client::NO_ROUTE_CHECK;
