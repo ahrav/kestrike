@@ -5641,6 +5641,37 @@ fn a_repair_refuses_a_record_outside_the_stored_form_ahead_of_its_first_line() {
 }
 
 #[test]
+fn a_repair_holds_at_a_directory_removed_behind_its_record_s_read() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    for key in ["a claim", "z claim"] {
+        recorded_at(&plan.root, key);
+    }
+    let failures = plan.root.join("failures");
+    let order = held_at(&failures).names().unwrap();
+    assert_eq!(order.len(), 2, "{order:?}");
+    let listed = |at: usize| order[at].to_str().unwrap().to_owned();
+    let (first, last) = (listed(0), listed(1));
+    let (removed, mut standing) = (failures.join(&last), true);
+    let observe = move |step| {
+        if step == Step::Write && std::mem::take(&mut standing) {
+            std::fs::remove_dir_all(&removed).unwrap();
+        }
+    };
+    let mut keys = BTreeMap::new();
+    let held = crate::store::fixture::observed(observe, || repaired(session.root, &mut keys));
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("changed during the repair")),
+        "{held:?}"
+    );
+    let lines = findings(&plan.root);
+    let listed: Vec<_> = lines.iter().map(|line| &line["id"]).collect();
+    assert_eq!(listed, [&json!(first)]);
+    let counted: Vec<String> = keys.keys().map(|key| id(key)).collect();
+    assert_eq!(counted, [first]);
+}
+
+#[test]
 fn a_directory_without_a_whole_record_of_its_key_admits_no_repeat() {
     session!(case, plan, worker, session);
     let files = [

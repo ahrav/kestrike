@@ -568,11 +568,26 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
             continue;
         }
         let directory = failures.subdirectory(&found).map_err(Unreadable::from)?;
-        let (key, record) = recorded(directory.as_ref(), &name)?;
-        let line = line(&name, &record);
-        stored.push((name.into_owned(), key, line));
+        let read = recorded(directory.as_ref(), &name)?;
+        stored.push((name.into_owned(), directory, read));
     }
-    for (name, key, line) in stored {
+    for (name, first, read) in stored {
+        let again = failures
+            .subdirectory(OsStr::new(&name))
+            .map_err(Unreadable::from)?;
+        let same = match (&first, &again) {
+            (Some(first), Some(again)) => {
+                first.identity().map_err(held)? == again.identity().map_err(held)?
+            }
+            _ => false,
+        };
+        if !same || recorded(again.as_ref(), &name)? != read {
+            return Err(Error::Held(format!(
+                "failures/{name} changed during the repair"
+            )));
+        }
+        let (key, record) = read;
+        let line = line(&name, &record);
         if !listed.contains(&*name) {
             failures.sync().map_err(held)?;
             let list = match &mut list {
