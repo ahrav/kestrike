@@ -470,12 +470,10 @@ fn a_refused_cause_or_remedy_line_keeps_the_exit_status() {
             "limit {bytes}"
         );
     }
-    let full = fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .unwrap();
-    let status = command(&args).stderr(full).status().unwrap();
-    assert_eq!(status.code(), Some(2), "/dev/full: {status:?}");
+    for (what, run) in refusing(&args, Refused::Errors) {
+        assert_eq!(run.status.code(), Some(2), "{what}: {:?}", run.status);
+        assert!(run.stdout.is_empty(), "{what}");
+    }
     assert!(!state.exists());
     let _ = fs::remove_dir_all(&dir);
 }
