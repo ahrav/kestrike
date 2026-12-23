@@ -637,10 +637,10 @@ impl ZoneBounds {
 
     /// SILENT-STANDBY (`zone_loop::silent`): how long a named standby on a live host may go without a wait entry in
     /// a report the loop accepted before its shard reads silent, [`STANDBY_WAIT_US`] and the fresh window, on the
-    /// loop's clock. The first term covers a restart of the standby's process and the agent's staleness rule. The
-    /// fresh window, at least two report periods, covers the seal that follows the process's first status and the
-    /// spacing of accepted reports under which the loop still reads the host live. The sum saturates, and a
-    /// saturated bound reads no standby silent.
+    /// loop's clock. The first term covers a restart of the standby's process up to its first status and the
+    /// agent's staleness rule. The fresh window, at least two report periods, is the time that process has from
+    /// that status to a wait entry in a report the loop accepts: its role read, the agent's next seal and the
+    /// report's delivery. The sum saturates, and a saturated bound reads no standby silent.
     pub fn standby_silent_us(&self) -> u64 {
         STANDBY_WAIT_US.saturating_add(self.fresh_us)
     }

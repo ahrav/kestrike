@@ -1,4 +1,5 @@
 use crate::failover::reconcile::Reconciler;
+use crate::failover::report::{Phase, RecordedRole, VolumeEntry};
 use crate::failover::sim::host;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::{Tick, ZoneLoop};
@@ -120,9 +121,11 @@ fn a_new_loop_s_bound_starts_behind_its_first_accepted_report_of_the_host() {
     let mut fixture = zone(1);
     designate_all(&fixture);
     fixture.stopped.insert((3, 1));
-    let aged = tick(&mut fixture, &[], NAMED + 300 * S);
-    assert_eq!(read(&aged, 1).0, PROTECTED, "one survey starts the run");
-    let aged = tick(&mut fixture, &[], NAMED + 400 * S);
+    for at in 0..=9 {
+        let aged = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&aged, 1).0, PROTECTED, "{at}0 s");
+    }
+    let aged = tick(&mut fixture, &[], NAMED + 100 * S);
     assert_eq!(read(&aged, 1).0, SILENT);
     let recording = Recording {
         inner: AsReconciler(fixture.store.clone()),
@@ -130,7 +133,7 @@ fn a_new_loop_s_bound_starts_behind_its_first_accepted_report_of_the_host() {
     };
     let client = Client::open(recording, MemLog::default()).unwrap();
     fixture.zone = ZoneLoop::new(Reconciler::new(client), fixture.zone.bounds.clone());
-    let restarted = NAMED + 410 * S;
+    let restarted = NAMED + 110 * S;
     let first = tick(&mut fixture, &[], restarted);
     assert_eq!(read(&first, 1).0.0, ShardState::StandbyUnknown);
     for at in 1..=10 {
@@ -229,4 +232,121 @@ fn the_control_that_reads_an_owner_of_any_verdict_as_live_reads_the_standby_sile
         (needs, 0, true),
         "the planted owner condition reads a standby beside an owner that publishes nothing as silent"
     );
+}
+
+/// H3 seals its wait entry for 200 s and then stops: the bound runs from the last accepted report that holds it.
+#[test]
+fn a_standby_whose_entry_stops_reads_silent_past_the_bound_behind_its_last_accepted_entry() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    for at in 0..=20 {
+        let waiting = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&waiting, 1), (PROTECTED, 0, false), "{at}0 s");
+    }
+    fixture.stopped.insert((3, 1));
+    for at in 21..=29 {
+        let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&inside, 1), (PROTECTED, 0, false), "{at}0 s");
+    }
+    let past = tick(&mut fixture, &[], NAMED + 300 * S);
+    assert_eq!(read(&past, 1), (SILENT, 1, true));
+}
+
+/// H3 publishes `entry` in place of its wait entry of shard 1.
+fn tick_with(fixture: &mut Fixture, entry: VolumeEntry, now_us: u64) -> Tick {
+    for number in (1..=fixture.hosts).filter(|&number| number != 3) {
+        fixture.publish(number, &[]);
+    }
+    fixture.publish(3, &[entry]);
+    let directory = Ok(fixture.directory());
+    fixture.zone.tick(directory, &mut fixture.world, now_us)
+}
+
+/// The wait entry is one in phase `Standby` of the shard and its active volume, whatever role it states. A rule
+/// that reads the role, or any entry of the shard, reads the first two rows as waiting; one that reads the role
+/// `Standby` alone reads the third as silent.
+#[test]
+fn the_wait_entry_is_read_by_its_phase_and_its_volume() {
+    let other = crate::failover::records::VolumeId::new("vol-0000000000000beef").unwrap();
+    type Change = fn(&mut VolumeEntry);
+    let parked: Change = |entry| entry.phase = Some(Phase::Parked);
+    let unrecorded: Change = |entry| entry.role = Some(RecordedRole::Unrecorded);
+    let rows: [(&str, Option<Change>, _); 3] = [
+        ("phase parked", Some(parked), SILENT),
+        ("another volume", None, SILENT),
+        ("role unrecorded", Some(unrecorded), PROTECTED),
+    ];
+    for (row, change, expected) in rows {
+        let mut fixture = zone(1);
+        designate_all(&fixture);
+        let mut entry = fixture.waits(3).remove(0);
+        assert_eq!(entry.phase, Some(Phase::Standby));
+        match change {
+            Some(change) => change(&mut entry),
+            None => entry.volume = other,
+        }
+        fixture.stopped.insert((3, 1));
+        let mut last = tick_with(&mut fixture, entry, NAMED);
+        for at in 1..=10 {
+            last = tick_with(&mut fixture, entry, NAMED + at * 10 * S);
+        }
+        assert_eq!(read(&last, 1).0, expected, "{row}");
+    }
+}
+
+/// At 100 s H3 publishes no new report, so the loop accepts none there. A rule that measures the absence to the
+/// survey's time reads the standby silent at 100 s.
+#[test]
+fn the_bound_is_crossed_by_an_accepted_report_of_the_standby_s_host() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    for at in 0..=9 {
+        let inside = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        assert_eq!(read(&inside, 1), (PROTECTED, 0, false), "{at}0 s");
+    }
+    let unpublished = tick(&mut fixture, &[3], NAMED + 100 * S);
+    assert_eq!(read(&unpublished, 1), (PROTECTED, 0, false));
+    let published = tick(&mut fixture, &[], NAMED + 110 * S);
+    assert_eq!(read(&published, 1), (SILENT, 1, true));
+    let kept = tick(&mut fixture, &[3], NAMED + 120 * S);
+    assert_eq!(read(&kept, 1), (SILENT, 1, true), "a silent reading stands");
+}
+
+/// The instance listing fails on the survey at 50 s. A rule that ends the run on every survey without two live
+/// verdicts starts the bound again at 60 s and reads the standby silent from 160 s.
+#[test]
+fn a_survey_with_no_instance_listing_keeps_the_run_and_reads_no_standby_silent() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    for at in 0..=11 {
+        fixture.world.faults.instances = at == 5 || at == 11;
+        let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
+        match at {
+            5 | 11 => assert_eq!(row.1, 0, "{at}0 s: {row:?}"),
+            10 => assert_eq!(row, (SILENT, 1, true)),
+            _ => assert_eq!(row, (PROTECTED, 0, false), "{at}0 s"),
+        }
+    }
+}
+
+/// The loop makes no survey between 40 s and `resumed`. A gap of the fresh window, 30 s, keeps the run; a longer
+/// one starts a new run at the first survey behind it. A rule that keeps the run across every gap reads the
+/// standby silent at 100 s in both rows.
+#[test]
+fn a_run_ends_where_its_evidence_stands_on_no_survey_for_longer_than_the_fresh_window() {
+    for (resumed, silent_at) in [(7, 10), (8, 18)] {
+        let mut fixture = zone(1);
+        designate_all(&fixture);
+        fixture.stopped.insert((3, 1));
+        for at in (0..=4).chain(resumed..=20) {
+            let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
+            let expected = match at < silent_at {
+                true => (PROTECTED, 0, false),
+                false => (SILENT, 1, true),
+            };
+            assert_eq!(row, expected, "resumed at {resumed}0 s, at {at}0 s");
+        }
+    }
 }

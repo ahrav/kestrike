@@ -10,13 +10,16 @@
 //!   standby's pair enrolled for its live attach of the active volume. Behind an owner's loss the named standby
 //!   takes the shard over and its wait entry leaves the reports, and a host that reads unknown, in conflict or
 //!   lost is judged by that verdict.
+//! - A shard's run ([`Run`]) holds the surveys on which the evidence stands for one standby and one active
+//!   volume. A survey that leaves the shard's records unread, or that reads the owner or the standby unknown,
+//!   keeps the run and adds the shard to no silent set. A survey that reads either host lost or in conflict, or
+//!   the record with another standby, volume or enrollment, ends the run, and a survey more than the fresh
+//!   window behind the run's latest starts a new one.
 //! - The bound is [`ZoneBounds::standby_silent_us`](crate::failover::zone_loop::config::ZoneBounds::standby_silent_us)
-//!   on the loop's clock. It starts at the later of two loop times: the first survey of the current unbroken run
-//!   of surveys on which the evidence stands for this standby and this active volume, and the last accepted
-//!   report that holds the entry. A survey on which the evidence does not stand ends the run, so the bound starts
-//!   again at the next survey on which it does. A host reads live from its second accepted report, so a run
-//!   starts behind the loop's first accepted report of the host.
-//! - A survey that leaves a shard's records unread keeps the shard's run and adds the shard to no silent set.
+//!   on the loop's clock. It starts at the later of two loop times: the run's first survey, and the last
+//!   accepted report that holds the entry. The last report of the standby's host that the loop accepted crosses
+//!   it, so a survey that accepts none keeps the shard's reading. A host reads live from its second accepted
+//!   report, so a new loop's run starts one report behind its first accepted report of the host.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,9 +30,17 @@ use crate::failover::zone_loop::observe::Observation;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
 
-/// Per shard, the standby and active volume of its current run of surveys on which the evidence of SILENT-STANDBY
-/// stands, with the loop time of the run's first survey.
-pub(crate) type Named = BTreeMap<Shard, (Host, VolumeId, u64)>;
+/// Per shard, the current run of surveys on which the evidence of SILENT-STANDBY stands.
+pub(crate) type Named = BTreeMap<Shard, Run>;
+
+/// One shard's run: its standby and active volume, and the loop times of its first survey and of its latest.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Run {
+    standby: Host,
+    volume: VolumeId,
+    since_us: u64,
+    stood_us: u64,
+}
 
 #[cfg(test)]
 thread_local! {
@@ -38,11 +49,14 @@ thread_local! {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// SILENT-STANDBY: the shards of `observation` whose named standby is silent at `now_us`. The call keeps the
-    /// run of each shard it leaves unread, starts or keeps the run of each shard the evidence stands for, and
-    /// drops every other run, those of the shards the directory no longer lists among them.
+    /// SILENT-STANDBY: the shards of `observation` whose named standby is silent on the survey at `now_us`. The
+    /// call drops the wait stamps outside the bound, keeps the run of each shard it leaves unread or reads beside
+    /// a host of unknown verdict, starts or keeps the run of each shard the evidence stands for, and drops every
+    /// other run, those of the shards the directory no longer lists among them.
     pub(super) fn silent(&mut self, observation: &Observation, now_us: u64) -> BTreeSet<Shard> {
         let mut silent = BTreeSet::new();
+        let bound_us = self.bounds.standby_silent_us();
+        self.reports.expire_waits(bound_us);
         let Ok(view) = &observation.zone else {
             return silent;
         };
@@ -50,41 +64,60 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let owner_unread = OWNER_UNREAD.get();
         #[cfg(not(test))]
         let owner_unread = false;
-        let bound_us = self.bounds.standby_silent_us();
-        let named = &mut self.survey.named;
+        let fresh_us = self.bounds.fresh_us();
+        let runs = &mut self.survey.named;
         let listed = |shard: &Shard| view.shards.iter().any(|held| held.shard == *shard);
-        named.retain(|shard, _| listed(shard));
+        runs.retain(|shard, _| listed(shard));
+        let verdict = |host: Host| {
+            let seen = view.hosts.iter().find(|seen| seen.entry.host == host);
+            seen.map(|seen| seen.verdict)
+        };
         for held in &view.shards {
             let Ok(records) = &held.records else {
                 continue;
             };
-            let live = |host: Host| {
-                let seen = view.hosts.iter().find(|seen| seen.entry.host == host);
-                seen.is_some_and(|seen| seen.verdict == HostEvidence::Live)
-            };
-            let standing = records.as_ref().and_then(|records| {
+            let named = records.as_ref().and_then(|records| {
                 let (record, active) = (&records.record, &records.active);
                 let standby = record.standby.filter(|_| record.reach == Reach::Shared)?;
                 let enrolled = active.volume == record.active && active.enrolled(standby).is_some();
-                let owner = owner_unread || live(record.owner);
-                (enrolled && owner && live(standby)).then_some((standby, record.active))
+                enrolled.then_some((records, standby))
             });
-            let Some((standby, volume)) = standing else {
-                named.remove(&held.shard);
+            let run = runs.get(&held.shard).copied();
+            let Some((records, standby)) = named else {
+                runs.remove(&held.shard);
                 continue;
             };
-            let kept = named.get(&held.shard).copied();
-            let since = match kept.filter(|&(host, active, _)| (host, active) == (standby, volume))
-            {
-                Some((.., since)) => since,
-                None => {
-                    named.insert(held.shard, (standby, volume, now_us));
-                    now_us
-                }
+            let (owner, volume) = (records.record.owner, records.record.active);
+            let run = run.filter(|run| (run.standby, run.volume) == (standby, volume));
+            let owner = match owner_unread {
+                true => Some(HostEvidence::Live),
+                false => verdict(owner),
             };
+            match (owner, verdict(standby)) {
+                (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
+                (Some(HostEvidence::Live | HostEvidence::Unknown), Some(standby))
+                    if run.is_some()
+                        && matches!(standby, HostEvidence::Live | HostEvidence::Unknown) =>
+                {
+                    continue;
+                }
+                _ => {
+                    runs.remove(&held.shard);
+                    continue;
+                }
+            }
+            let run = run.filter(|run| now_us.saturating_sub(run.stood_us) <= fresh_us);
+            let since_us = run.map_or(now_us, |run| run.since_us);
+            let stood = Run {
+                standby,
+                volume,
+                since_us,
+                stood_us: now_us,
+            };
+            runs.insert(held.shard, stood);
             let waited = self.reports.waited(standby, held.shard, volume);
-            let start = since.max(waited.unwrap_or(0));
-            if now_us.saturating_sub(start) > bound_us {
+            let taken_us = self.reports.taken_us(standby).unwrap_or(0);
+            if taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us {
                 silent.insert(held.shard);
             }
         }

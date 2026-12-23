@@ -6,7 +6,8 @@ use crate::failover::loss::Health;
 use crate::failover::records::{ERA, Host, VolumeId};
 use crate::failover::report::tests as report_tests;
 use crate::failover::report::{
-    BOOTS, BootAdmission, BuildIdentity, Gauge, HostReport, Reader, ReportKey, Writer, field_at,
+    BOOTS, BootAdmission, BuildIdentity, Gauge, HostReport, Reader, ReportKey, VolumeEntry, Writer,
+    field_at,
 };
 use crate::failover::sim::host;
 use crate::failover::standbys::Zone as ZoneNumber;
@@ -1724,6 +1725,72 @@ fn report_memory_holds_no_report_of_an_instance_the_directory_replaced() {
     let renamed = Directory::<ReconcilerProjection>::new(renamed, keys).unwrap();
     reports.track(&renamed, START + S);
     assert!(reports.latest(host(1)).is_none());
+}
+
+/// A report whose entries are the waits of `volumes`, each in phase `Standby`.
+fn waiting(sequence: u64, volumes: impl Iterator<Item = usize>) -> HostReport {
+    use crate::failover::report::{Phase, RecordedRole};
+    let wait = |at: usize| VolumeEntry {
+        phase: Some(Phase::Standby),
+        ..report_tests::bare(&format!("vol-{at:x}"), RecordedRole::Standby)
+    };
+    HostReport {
+        entries: volumes.map(wait).collect(),
+        ..report(1, sequence)
+    }
+}
+
+fn waited(reports: &ReportMemory, at: usize) -> Option<u64> {
+    let entry = &waiting(1, at..=at).entries[0];
+    reports.waited(host(1), entry.shard, entry.volume)
+}
+
+/// The reader keeps the second boot, and its first higher sequence promotes no boot (`Boot::rose`). A memory that
+/// stamps the waits of promoting reports alone holds no stamp here.
+#[test]
+fn a_report_that_promotes_no_boot_stamps_its_wait_entries() {
+    let mut reports = ReportMemory::default();
+    reports.track(&directory(1, 1), START);
+    reports.accepted(report(1, 1), BootAdmission::New { slot: 0 }, START);
+    let mut risen = waiting(1, 1..=1);
+    risen.writer.boot = [0x5c; 16];
+    reports.accepted(risen, BootAdmission::Kept { slot: 1 }, START + S);
+    assert_eq!(reports.latest(host(1)).map(|held| held.sequence), Some(1));
+    assert_eq!(waited(&reports, 1), Some(START + S));
+    assert_eq!(reports.taken_us(host(1)), Some(START + S));
+    let repeat = waiting(1, 1..=1);
+    reports.accepted(repeat, BootAdmission::Kept { slot: 0 }, START + 2 * S);
+    assert_eq!(
+        reports.taken_us(host(1)),
+        Some(START + S),
+        "a sequence the slot holds is not recorded"
+    );
+}
+
+/// The second report holds `MAX_ENTRIES` other waits. A memory that keeps the latest `MAX_ENTRIES` stamps drops
+/// the first report's stamp, 10 s old, on the second.
+#[test]
+fn a_wait_stamp_leaves_by_its_age_behind_the_host_s_last_report_alone() {
+    use crate::failover::report::MAX_ENTRIES;
+    let bound = 93 * S;
+    let mut reports = ReportMemory::default();
+    reports.track(&directory(1, 1), START);
+    reports.accepted(waiting(1, 0..=0), BootAdmission::New { slot: 0 }, START);
+    let kept = BootAdmission::Kept { slot: 0 };
+    reports.accepted(waiting(2, 1..=MAX_ENTRIES), kept, START + TICK);
+    reports.expire_waits(bound);
+    assert_eq!(waited(&reports, 0), Some(START));
+    assert_eq!(waited(&reports, MAX_ENTRIES), Some(START + TICK));
+    reports.expire_waits(bound);
+    reports.accepted(waiting(3, 1..=1), kept, START + bound);
+    reports.expire_waits(bound);
+    assert_eq!(waited(&reports, 0), Some(START), "at the bound");
+    reports.accepted(waiting(4, 1..=1), kept, START + bound + 1);
+    assert_eq!(waited(&reports, 0), Some(START), "until the caller expires");
+    reports.expire_waits(bound);
+    assert_eq!(waited(&reports, 0), None, "past the bound");
+    assert_eq!(waited(&reports, 2), Some(START + TICK));
+    assert_eq!(waited(&reports, 1), Some(START + bound + 1));
 }
 
 /// A report that takes no baseline and stamps no advance leaves the held report as it was, so the held report and
