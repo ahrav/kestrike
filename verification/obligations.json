@@ -26642,7 +26642,8 @@
         "failover::zone_loop::tests::survey::a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_inflight_unit_to_another_start",
         "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_census_entry_host_whose_report_shows_a_standing_machine",
         "failover::zone_loop::tests::survey::a_census_slot_whose_host_shows_a_standing_machine_leaves_its_inflight_unit_to_another_start",
-        "failover::zone_loop::tests::survey::a_census_slot_host_that_shows_a_standing_machine_takes_no_attach_record_and_no_attach_request"
+        "failover::zone_loop::tests::survey::a_census_slot_host_that_shows_a_standing_machine_takes_no_attach_record_and_no_attach_request",
+        "failover::zone_loop::tests::takeover_fence::a_deposed_host_whose_last_report_shows_a_serving_machine_is_no_candidate_behind_its_gone_entry"
       ],
       "controls": [
         {

@@ -5,11 +5,12 @@ use crate::failover::report::{
     held_tenure,
 };
 use crate::failover::retire::Target;
+use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::config::FENCE_PERIODS;
 use crate::failover::zone_loop::evidence::{HostEvidence, InstanceState};
 use crate::failover::zone_loop::plan::{Step, Survey};
-use crate::failover::zone_loop::status::{Blocker, ShardState};
+use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::Shard;
 use crate::storage::store::Key;
 
@@ -762,6 +763,58 @@ fn the_deposed_host_takes_no_standby_designation_while_its_entry_stays_ended() {
     assert!(
         gone_at > 0,
         "the entry went gone behind its settled listings"
+    );
+    cell.clean();
+}
+
+#[test]
+fn a_deposed_host_whose_last_report_shows_a_serving_machine_is_no_candidate_behind_its_gone_entry()
+{
+    let (mut cell, owner) = fenced_cell();
+    let (lost, standby) = (cell.shard(1), cell.shard(1).standby.unwrap());
+    run(&mut cell, Some(standby), TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let others = (1..=6).filter(|&number| ![owner.get(), standby.get()].contains(&number));
+    others.for_each(|number| cell.lose(number));
+    take_over(&cell, 1);
+    let serving = VolumeEntry {
+        shard: lost.shard,
+        tenure: held_tenure(Target::of(&lost)),
+        phase: Some(OwnerPhase::Serving),
+        serving: Some(crate::failover::serving::State::Serving),
+        ..bare(lost.active.as_str(), RecordedRole::Owner)
+    };
+    let latest = |cell: &Cell| cell.volume(1).latest_entry(owner).map(|(_, e)| e.kind);
+    for tick in 0..80 {
+        let survey = cell.survey_of(|number| match number == owner.get() {
+            true => vec![serving],
+            false => Vec::new(),
+        });
+        assert_eq!(
+            state_of(survey.plan(), 1),
+            (ShardState::NoCandidate, Some(Blocker::NoEligibleHost)),
+            "tick {tick}, behind the entry's {:?}",
+            latest(&cell)
+        );
+        cell.actuate(&survey);
+        cell.after_actuate();
+    }
+    assert_eq!(latest(&cell), Some(EventKind::Gone));
+    assert_eq!(cell.shard(1).standby, None);
+    let (survey, _) = cell.tick();
+    let (need, phase) = (Need::Standby, EnrollPhase::Unreserved);
+    assert_eq!(
+        state_of(survey.plan(), 1),
+        (
+            ShardState::Enrolling {
+                need,
+                phase,
+                host: owner
+            },
+            None
+        ),
+        "a report that shows no serving machine makes the host the candidate"
     );
     cell.clean();
 }
