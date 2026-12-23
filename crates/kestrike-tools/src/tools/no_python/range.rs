@@ -37,19 +37,23 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 /// leaves the parents of its boundary commits out, and a range that holds such a commit, or a
 /// commit stored with no whole header, has no verdict.
 ///
-/// On the base's side `chain` reads, in a shallow repository, each commit of the base's
-/// history that Git gives no parent. Where the stored header of one names a parent, the
-/// history is cut there, and what the whole history holds below the cut is not left out of
-/// the range. The range then has a verdict only where its oldest commit descends from each
-/// such commit, so that none of its commits can stand below a cut. `chain` fetches nothing
-/// and shortens no range.
+/// On the base's side `chain` asks Git whether the repository is shallow and takes `false`
+/// for a whole history and `true` for a shallow one. In a shallow repository it reads each
+/// commit of the base's history that Git gives no parent. Where the stored header of one
+/// names a parent, the history is cut there, and what the whole history holds below the cut
+/// is not left out of the range. The range then has a verdict only where its oldest commit
+/// descends from each such commit, so that none of its commits can stand below a cut. `chain`
+/// fetches nothing and shortens no range.
 ///
 /// # Errors
 ///
 /// `chain` returns the errors of [`output`], an error for a reply line that is not a
 /// commit id followed by parent ids, an error for a commit whose stored header names a
-/// parent that the reply leaves out or is not whole, and an error for a base whose history
-/// is cut where a commit of the range may stand below the cut.
+/// parent that the reply leaves out or is not whole, an error for a reply to the question of
+/// a shallow repository that is neither word, as the reply of a Git that does not know the
+/// question, an error for a shallow history in which Git names no commit without a parent
+/// for the base, and an error for a base whose history is cut where a commit of the range
+/// may stand below the cut.
 pub fn chain(
     start: Start<'_>,
     head: &str,
@@ -104,11 +108,30 @@ pub fn chain(
     // descends from each such boundary commit cannot stand below one, and each listed commit
     // descends from the oldest.
     if let Some((oldest, _)) = commits.first() {
+        // Git answers `true` or `false`. Another reply shows neither a whole history nor a
+        // cut one, and a shallow history in which no commit of the base's stands without a
+        // parent shows no place where it could be cut.
         let shallow = output(start, &["rev-parse", "--is-shallow-repository"])?;
         let mut cut = Vec::new();
         let ends = match shallow.trim_ascii() {
-            b"true" => output(start, &["rev-list", "--max-parents=0", base])?,
-            _ => Vec::new(),
+            b"false" => Vec::new(),
+            b"true" => {
+                let ends = output(start, &["rev-list", "--max-parents=0", base])?;
+                if ends.trim_ascii().is_empty() {
+                    return Err(format!(
+                        "git rev-list --max-parents=0: the reply names no commit at which the \
+                         history of the base {base} ends, so the range has no verdict"
+                    ));
+                }
+                ends
+            }
+            _ => {
+                return Err(
+                    "git rev-parse --is-shallow-repository: the reply is neither `true` nor \
+                     `false`, so the range has no verdict"
+                        .to_owned(),
+                );
+            }
         };
         let form = || "git rev-list --max-parents=0: a line has another form".to_owned();
         for end in std::str::from_utf8(&ends).map_err(|_| form())?.lines() {

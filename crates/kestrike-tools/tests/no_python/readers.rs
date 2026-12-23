@@ -882,6 +882,45 @@ fn a_kept_parent_s_rows_are_charged_ahead_of_the_lists_of_the_commit_above_it() 
     assert_eq!(since(own + rows - 1), (Err(LISTS_FULL.to_owned()), below));
 }
 
+/// Git answers the question of a shallow repository with `true` or `false`, and a range
+/// reads the base's side by that answer. The stand-in Git here answers the question with
+/// the word it is given, gives an empty list of the base's commits without a parent, and is
+/// Git for everything else. With `false` the range of the tip has its verdict, the line of
+/// the tip's file `a.py`, written by hand. A reply that is neither word, here the question
+/// printed back, as a Git that does not know it prints it, gives the range no verdict in one
+/// line, and so does `true` beside the empty list, in which no commit shows where the base's
+/// history ends. A range that takes each reply but `true` for a whole history gives the
+/// second its verdict, and one that reads the empty list as a history with no cut gives the
+/// third its verdict.
+#[test]
+fn a_range_has_no_verdict_behind_a_reply_that_shows_neither_a_whole_history_nor_its_ends() {
+    let repo = passing("no-python-range-reply");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("a.py", "x = 1\n")]);
+    let started = Cell::new(0);
+    let since = |reply: &str| {
+        let script = format!(
+            r#"case "$1 $2" in
+        "rev-parse --is-shallow-repository") printf '%s\n' '{reply}';;
+        "rev-list --max-parents=0") exit 0;;
+        *) exec git "$@";;
+    esac"#
+        );
+        let start = scripted(&repo, &script, &started);
+        ranged(&start, &tip, &base, usize::MAX, &mut { FOUND })
+    };
+    let named = "a.py: the file's name is a Python file's".to_owned();
+    assert_eq!(since("false"), Ok(vec![(tip.clone(), vec![named])]));
+    let neither = "git rev-parse --is-shallow-repository: the reply is neither `true` nor \
+                   `false`, so the range has no verdict";
+    assert_eq!(since("--is-shallow-repository"), Err(neither.to_owned()));
+    let endless = format!(
+        "git rev-list --max-parents=0: the reply names no commit at which the history of the \
+         base {base} ends, so the range has no verdict"
+    );
+    assert_eq!(since("true"), Err(endless));
+}
+
 /// The fault lines of a range are charged to one room across its commits. Each of the two
 /// commits here holds the file `a.py`, so each draws one line of 40 bytes, which takes its
 /// bytes, the three words of its `String` and 32 bytes for the allocator's record. A room of
