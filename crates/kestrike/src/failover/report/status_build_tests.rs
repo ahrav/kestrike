@@ -58,6 +58,7 @@ pub(crate) fn zone_status(shards: Vec<ShardStatus>) -> ZoneStatus {
         },
         unnamed: Some(0),
         gate: None,
+        owed: 0,
         tick: 1,
         started_us: 0,
     }
@@ -81,6 +82,8 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         verdict,
         answered: true,
         report: report.map(std::sync::Arc::new),
+        advanced_us: None,
+        preceded_us: None,
         down: verdict == HostEvidence::Lost,
     }
 }
