@@ -435,7 +435,7 @@ pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
     sweep, sweep_at,
 };
-pub(crate) use mappings::{Unconfirmed, Unsynced};
+pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;

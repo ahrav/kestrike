@@ -100,7 +100,7 @@ use crate::bind::{
 };
 use crate::bind::{
     Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock, Place, Unconfirmed,
-    Unsynced, canonical_number, sweep_at,
+    Unlooked, Unsynced, canonical_number, sweep_at,
 };
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
@@ -534,7 +534,7 @@ impl LocalStore {
             Ok(file) => file,
             Err(error) => {
                 let installed = Unconfirmed::of(&error) == Some(Unconfirmed::Installed);
-                if Unsynced::of(&error) || installed {
+                if Unsynced::of(&error) || Unlooked::of(&error) || installed {
                     self.unsynced.insert(*key);
                     self.unsynced.append(&mut self.unnamed);
                 } else {

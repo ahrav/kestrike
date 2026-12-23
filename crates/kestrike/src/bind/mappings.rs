@@ -604,6 +604,27 @@ impl std::fmt::Display for Unsynced {
 
 impl std::error::Error for Unsynced {}
 
+#[derive(Debug)]
+pub(crate) struct Unlooked(io::Error);
+
+impl Unlooked {
+    pub(crate) fn of(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    }
+
+    fn error(failed: io::Error) -> io::Error {
+        io::Error::new(failed.kind(), Self(failed))
+    }
+}
+
+impl std::fmt::Display for Unlooked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Unlooked {}
+
 /// The rename that publishes a record write's staging file `from` onto the record's name `to` in the held
 /// directory: [`HeldDirectory::rename`] for the replacing form, and for the create-only form a rename that
 /// leaves a standing entry.
@@ -1117,7 +1138,11 @@ impl Mappings {
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.borrow().readable()
         }));
-        Self::confirmed(installed, synced.map_err(Unsynced::error))?;
+        let unsynced: fn(io::Error) -> io::Error = match installed {
+            Ok(_) => Unsynced::error,
+            Err(_) => Unlooked::error,
+        };
+        Self::confirmed(installed, synced.map_err(unsynced))?;
         Ok(file)
     }
 
