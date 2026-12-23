@@ -118,6 +118,7 @@ mod cancel;
 mod clock;
 mod lock;
 mod place;
+mod selected;
 mod worktree;
 
 #[cfg(all(test, target_os = "linux"))]

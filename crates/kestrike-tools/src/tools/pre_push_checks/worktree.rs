@@ -95,7 +95,7 @@ use crate::text::{Text, strip_str};
 use super::cancel::{self, Lingering, Unwaited};
 use super::lock::{self, Held, Unheld};
 use super::place::{self, Place};
-use super::{Exit, NAME, fail, failed, say, shown};
+use super::{Exit, NAME, fail, failed, say, selected, shown};
 
 #[path = "comparison.rs"]
 mod comparison;
@@ -198,8 +198,7 @@ pub(super) enum Ended {
 }
 
 /// `run_checks` adds a detached worktree of `tip`, runs each of `checks` in it in order, and returns the
-/// failed checks' entries. A check whose command ended other than with status 0 gives its command,
-/// followed by `: ` and the sentence of [`advice`] where the check has one; a row refused before its
+/// failed checks' entries. A row refused before its
 /// `cargo` starts gives its command, `: ` and the refusal's reason.
 /// Each check starts in `environ` with the worktree as its working directory and
 /// its own process group. Contract and judge rows capture standard output and compare it with
@@ -709,14 +708,18 @@ fn checks_in(
                             tip,
                             base,
                         };
-                        failures.extend(base_results(
-                            plan.environ(),
-                            top,
-                            &arms,
-                            *check,
-                            &report,
-                            &label,
-                        )?);
+                        let reasons =
+                            base_results(plan.environ(), top, &arms, *check, &report, &label)?;
+                        let mut by = String::new();
+                        if *check == Check::Judges && !reasons.is_empty() {
+                            by = format!("{}: ", selected::clause(plan, tip, *check, Some(base)));
+                            cancel::check().map_err(Ended::Cancelled)?;
+                        }
+                        failures.extend(
+                            reasons
+                                .into_iter()
+                                .map(|reason| format!("{label}: {by}{reason}")),
+                        );
                     }
                 }
                 Err(error) => failures.push(format!("{command}: tip {}: {error}", short(tip))),
@@ -729,9 +732,14 @@ fn checks_in(
                 super::said(io::stdout().as_fd(), text).map_err(Ended::Stream)?;
             }
         } else if code != Some(0) {
+            let mut failure = command;
+            if row.tools_target {
+                failure = format!("{failure}: {}", selected::clause(plan, tip, *check, None));
+                cancel::check().map_err(Ended::Cancelled)?;
+            }
             failures.push(match advice(*check) {
-                Some(advice) => format!("{command}: {advice}"),
-                None => command,
+                Some(advice) => format!("{failure}: {advice}"),
+                None => failure,
             });
         }
     }
@@ -921,22 +929,18 @@ fn base_results(
     } = *arms;
     let skipped = |why: &str| -> Result<Vec<String>, Ended> {
         say(&format!("pre-push: {label}: {why}, so {}", alone(check))).map_err(Ended::Stream)?;
-        Ok(tip
-            .refusals(&comparison::Report::empty(check))
-            .into_iter()
-            .map(|reason| format!("{label}: {reason}"))
-            .collect())
+        Ok(tip.refusals(&comparison::Report::empty(check)))
     };
     match in_history(environ, base, head)? {
         Ok(true) => (),
         Ok(false) => return skipped("the tip's history ends short of this commit"),
-        Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
+        Err(reason) => return Ok(vec![reason]),
     }
     let tree = make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
     let run = || {
         match add(environ, &tree, base) {
             Err(Ended::Git(error)) => {
-                return Ok(vec![format!("{label}: checkout failed: {error}")]);
+                return Ok(vec![format!("checkout failed: {error}")]);
             }
             added => added?,
         }
@@ -948,7 +952,7 @@ fn base_results(
         match added {
             Ok(false) => (),
             Ok(true) => return skipped(&format!("the tip adds {marker} to this commit's tree")),
-            Err(error) => return Ok(vec![format!("{label}: {marker}: {error}")]),
+            Err(error) => return Ok(vec![format!("{marker}: {error}")]),
         }
         if check == Check::Contract {
             match older_than_validator(environ, &tree, base, marker)? {
@@ -958,11 +962,11 @@ fn base_results(
                         "this commit's tree holds {marker} and no entry at {VALIDATOR}"
                     ));
                 }
-                Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
+                Err(reason) => return Ok(vec![reason]),
             }
         }
         if let Err(reason) = private_build(top, &tree, base)? {
-            return Ok(vec![format!("{label}: {reason}")]);
+            return Ok(vec![reason]);
         }
         let file = comparison::capture(&tree)
             .map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
@@ -999,11 +1003,8 @@ fn base_results(
                 ))
                 .map_err(Ended::Stream)?;
                 tip.refusals(&report)
-                    .into_iter()
-                    .map(|reason| format!("{label}: {reason}"))
-                    .collect()
             }
-            Err(error) => vec![format!("{label}: {error}")],
+            Err(error) => vec![error],
         };
         Ok(failures)
     };

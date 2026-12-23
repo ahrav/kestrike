@@ -114,10 +114,19 @@ fn an_unavailable_old_tip_refuses_even_when_origin_main_equals_the_tip() {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let failures = run.failures();
     assert_eq!(failures.len(), 2, "{}", run.stderr);
-    assert!(failures.iter().all(|line| {
-        line.contains("remote base 0123456789ab: git merge-base --is-ancestor")
-            && line.ends_with("ended with exit status: 128")
-    }));
+    let read = "git merge-base --is-ancestor";
+    let unnamed = "selected by an input of the chaos contract or a remote commit this clone lacks";
+    assert!(
+        failures[0].contains(&format!("remote base 0123456789ab: {read}"))
+            && failures[1].contains(&format!("remote base 0123456789ab: {unnamed}: {read}")),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        failures
+            .iter()
+            .all(|line| line.ends_with("ended with exit status: 128"))
+    );
     assert_eq!(fx.worktrees(), 1);
 }
 
@@ -191,7 +200,15 @@ fn only_newly_failing_named_cases_refuse_the_judges_row() {
     assert_eq!(same.stdout, "");
     let new = fx.push(&[(&tip, &green)]);
     assert_eq!(new.code, Some(1), "{}", new.stderr);
-    assert!(new.failures()[0].ends_with("new: chaos_case"));
+    assert_eq!(
+        new.failures(),
+        [format!(
+            "{JUDGES_RUN}: refs/heads/x: remote base {}: selected by {CONTROLS}: new: chaos_case",
+            &green[..12]
+        )],
+        "{}",
+        new.stderr
+    );
     assert_eq!(new.stdout, failed, "a refused row replays its tip's output");
 }
 
@@ -394,7 +411,7 @@ fn a_base_older_than_the_judges_library_starts_no_cases() {
         [
             links.to_owned(),
             format!(
-                "{label}: incomplete comparison: the base ran no case chaos_case, which fails at the tip"
+                "{label}: selected by chaos/READINESS.md and 8 more: incomplete comparison: the base ran no case chaos_case, which fails at the tip"
             )
         ],
         "{}",
@@ -458,7 +475,7 @@ fn a_failing_case_is_new_against_a_base_pass_alone_and_incomplete_against_an_ign
         let run = fx.push(&[(&tip, base)]);
         let expected: Vec<String> = refusal
             .iter()
-            .map(|reason| format!("{judges} {}: {reason}", &base[..12]))
+            .map(|reason| format!("{judges} {}: selected by {CONTROLS}: {reason}", &base[..12]))
             .collect();
         assert_eq!(run.failures(), expected, "{}", run.stderr);
         assert_eq!(
@@ -520,7 +537,10 @@ fn a_truncated_base_case_report_refuses_the_row_and_leaves_no_worktree_or_held_l
         assert_eq!(run.code, Some(1), "{}", run.stderr);
         assert_eq!(
             run.failures(),
-            [format!("{judges} {}: {reason}", &base[..12])],
+            [format!(
+                "{judges} {}: selected by {CONTROLS}: {reason}",
+                &base[..12]
+            )],
             "{}",
             run.stderr
         );

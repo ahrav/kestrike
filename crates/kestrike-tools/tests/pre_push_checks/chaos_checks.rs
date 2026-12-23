@@ -433,10 +433,12 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
     let held = fx.commit(&[(TLA_CHECK_CASES, "")]);
     let tip = fx.commit(&[(script, "# b\n")]);
     fx.git(&["checkout", "-q", "--detach", &head]);
-    let failed = format!(
-        "pre-push: failed: {TLA_CHECK_RUN}: check the TLC registry, model inputs and recorded answers against the runner and judge"
-    );
-    for remote in [held.as_str(), ZERO] {
+    let advice =
+        "check the TLC registry, model inputs and recorded answers against the runner and judge";
+    for (remote, selected) in [
+        (held.as_str(), "selected by tla/Lifecycle.cfg"),
+        (ZERO, "selected with no comparison base"),
+    ] {
         fx.clear();
         if remote == ZERO {
             fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
@@ -447,6 +449,7 @@ fn a_runner_script_push_runs_the_library_s_cases_and_their_failure_names_the_rec
         assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
         assert_eq!(fx.targets(), [target.as_str()]);
         let last = run.stderr.lines().last().unwrap_or_default();
+        let failed = format!("pre-push: failed: {TLA_CHECK_RUN}: {selected}: {advice}");
         assert_eq!(last, failed, "{}", run.stderr);
         assert_eq!(
             run.stderr.contains("no comparison base"),
