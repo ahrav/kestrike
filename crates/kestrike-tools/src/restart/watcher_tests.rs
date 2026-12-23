@@ -59,6 +59,10 @@ echo "$!" > "$PWD/left"
 
 const LIMIT: Duration = Duration::from_secs(60);
 const BOUND: Duration = Duration::from_secs(10);
+/// A start through `fork` returns once every copy of its close-on-exec pipe has closed, and a child
+/// that another thread of the test process forks meanwhile holds a copy until it runs its program or
+/// ends, so the wait for a start beside other cases runs far past the lives of their children.
+const STARTED: Duration = Duration::from_secs(600);
 
 const UNHELD: &str = "the case holds its role unreaped";
 const UNWAITED: &str = "left no status to wait for";
@@ -459,6 +463,12 @@ fn forked(body: impl FnOnce() -> libc::c_int) -> libc::pid_t {
 }
 
 fn thread_end_ends_its_sleeper() {
+    thread_end_ends_a_sleeper_started_within(BOUND);
+}
+
+/// The case takes the sleeper from its forking thread within `wait`. The kill it asserts stands
+/// behind that wait and keeps [`BOUND`].
+fn thread_end_ends_a_sleeper_started_within(wait: Duration) {
     let (started, taken) = mpsc::channel();
     let (release, held) = mpsc::channel::<()>();
     let forking = std::thread::spawn(move || {
@@ -468,7 +478,7 @@ fn thread_end_ends_its_sleeper() {
             .expect("the case takes the sleeper");
         let _the_case_dropped_its_end = held.recv();
     });
-    let sleeper = taken.recv_timeout(BOUND).expect("the sleeper started");
+    let sleeper = taken.recv_timeout(wait).expect("the sleeper started");
     let begun = Instant::now();
     while !sleeper.sleeps() {
         assert!(
@@ -485,7 +495,7 @@ fn thread_end_ends_its_sleeper() {
 
 #[test]
 fn a_forked_child_gets_sigkill_when_the_thread_that_forked_it_ends() {
-    thread_end_ends_its_sleeper();
+    thread_end_ends_a_sleeper_started_within(STARTED);
 }
 
 #[test]
