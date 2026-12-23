@@ -83,6 +83,17 @@ fn control(root: &Path) -> HeldDir {
     HeldDir::open(&control).unwrap()
 }
 
+fn judged_as(root: &Path, rerun: &str) -> String {
+    let control = root.join("control");
+    let stored = control.join("failures").join(id(PLANTED));
+    let mut record = json(&stored.join("record.json"));
+    record["rerun"] = json!(rerun);
+    std::fs::write(stored.join("record.json"), record.to_string()).unwrap();
+    let row = line(&id(PLANTED), &record);
+    std::fs::write(control.join("findings.jsonl"), &row).unwrap();
+    row
+}
+
 /// The control counts and the alarm `fuzz.json` under `root` holds.
 fn controls(root: &Path) -> (u64, u64, bool) {
     let record = read(root).unwrap().unwrap();
@@ -944,7 +955,28 @@ fn a_control_is_caught_only_by_the_planted_claim_reproduced_and_stored() {
         assert_eq!(session.stop.get(), None, "{claim}");
     }
     let caught = |filed: &Filed| caught(&control, filed).unwrap();
+    let (record, list) = (
+        base.join("failures").join(id(PLANTED)).join("record.json"),
+        base.join("findings.jsonl"),
+    );
+    let verdict = |rerun: &str| {
+        let mut stored = json(&record);
+        stored["rerun"] = json!(rerun);
+        std::fs::write(&record, stored.to_string()).unwrap();
+    };
+    verdict("reproduced");
+    assert!(!caught(&filed(PLANTED, Some("reproduced"))));
+    let rows = std::fs::read_to_string(&list).unwrap();
+    let rows = rows.replace(r#""rerun":"not run""#, r#""rerun":"reproduced""#);
+    std::fs::write(&list, rows).unwrap();
     assert!(caught(&filed(PLANTED, Some("reproduced"))));
+    verdict("diverged");
+    let differs = super::caught(&control, &filed(PLANTED, Some("reproduced")));
+    assert!(
+        matches!(&differs, Err(Error::Held(reason)) if reason.contains("another rerun")),
+        "{differs:?}"
+    );
+    verdict("reproduced");
     for rerun in [
         Some("unreproduced"),
         Some("diverged"),
@@ -1001,6 +1033,7 @@ fn a_control_that_ended_is_counted_whatever_stop_came_after_it() {
         Control::Missed
     );
     filed.rerun = Some("reproduced");
+    judged_as(&plan.root, "reproduced");
     assert_eq!(
         session.judged(&control, Some(&filed)).unwrap(),
         Control::Caught
@@ -1057,6 +1090,7 @@ fn an_unchecked_control_changes_no_count_and_a_counted_one_sets_no_stop() {
     let control = control(&plan.root);
     let mut filed = claimed(&session, PLANTED);
     filed.rerun = Some("reproduced");
+    judged_as(&plan.root, "reproduced");
     let (list, aside) = (base.join("findings.jsonl"), case.root.join("aside"));
     std::fs::rename(&list, &aside).unwrap();
     std::fs::create_dir(&list).unwrap();
@@ -3346,6 +3380,7 @@ fn a_control_directory_that_left_its_name_is_judged_held_with_the_counts_unchang
     session!(case, plan, worker, session);
     let control = control(&plan.root);
     let stored = claimed(&session, PLANTED);
+    judged_as(&plan.root, "reproduced");
     let caught = Filed {
         key: stored.key,
         rerun: Some("reproduced"),
@@ -3381,6 +3416,7 @@ fn a_control_directory_displaced_during_the_judgment_s_reads_is_held_uncounted()
     session!(case, plan, worker, session);
     let control = control(&plan.root);
     let stored = claimed(&session, PLANTED);
+    judged_as(&plan.root, "reproduced");
     let caught = Filed {
         key: stored.key,
         rerun: Some("reproduced"),
@@ -5174,6 +5210,7 @@ fn the_judgment_reads_the_findings_list_through_an_admitted_handle() {
     session!(case, plan, worker, session);
     let control = control(&plan.root);
     let stored = claimed(&session, PLANTED);
+    judged_as(&plan.root, "reproduced");
     let filed = Filed {
         key: stored.key,
         rerun: Some("reproduced"),
@@ -5598,6 +5635,47 @@ fn a_full_table_reserves_no_key_whose_directory_left_behind_the_admission_s_look
     let filed = filed.unwrap();
     assert_eq!((filed.key.as_str(), filed.rerun), (OTHER, Some("not run")));
     assert_eq!(count(&plan.root, "a claim"), None);
+}
+
+#[test]
+fn a_repeat_keeps_its_files_where_the_stored_input_of_a_rerun_is_gone() {
+    session!(case, plan, worker, session);
+    let stored = recorded_at(&plan.root, "a claim");
+    let mut record = whole("a claim");
+    record["rerun"] = json!("reproduced");
+    std::fs::write(stored.join("record.json"), record.to_string()).unwrap();
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let held = filed(&session, &artifacts);
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("input is no regular file")),
+        "{held:?}"
+    );
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    std::fs::write(stored.join("input"), "first").unwrap();
+    let repeat = filed(&session, &artifacts).unwrap();
+    assert_eq!((repeat.key.as_str(), repeat.rerun), ("a claim", None));
+    assert!(names(&artifacts).is_empty());
+}
+
+#[test]
+fn a_repair_lists_a_directory_whose_only_row_differs_from_its_record() {
+    session!(case, plan, worker, session);
+    recorded_at(&plan.root, "a claim");
+    let name = id("a claim");
+    let other = json!({"id": name, "key": "another claim"});
+    std::fs::write(plan.root.join("findings.jsonl"), format!("{other}\n")).unwrap();
+    for _ in 0..2 {
+        repaired(session.root, &mut BTreeMap::new()).unwrap();
+        assert_eq!(
+            findings(&plan.root),
+            [other.clone(), row(&name, &whole("a claim"))]
+        );
+    }
 }
 
 #[test]
@@ -6147,9 +6225,10 @@ fn a_record_without_its_newline_catches_no_control() {
         "a row beside a directory with no record catches no control: {bare:?}"
     );
     recorded_at(&case.root.join("control"), PLANTED);
-    std::fs::write(&list, format!("{{\"id\":\"{listed}\"}}")).unwrap();
+    let row = judged_as(&case.root, "reproduced");
+    std::fs::write(&list, row.trim_end()).unwrap();
     assert!(!caught(&base, &filed).unwrap());
-    std::fs::write(&list, format!("{{\"id\":\"{listed}\"}}\n")).unwrap();
+    std::fs::write(&list, row).unwrap();
     assert!(caught(&base, &filed).unwrap());
 }
 

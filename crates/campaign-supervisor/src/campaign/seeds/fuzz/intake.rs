@@ -511,10 +511,8 @@ fn semantic(bundle: &[u8]) -> Digest {
     Digest::finish(hasher)
 }
 
-/// The `findings.jsonl` line of the failure directory `id`, built from
-/// its `record.json` at intake and at a start's repair alike.
-fn line(id: &str, record: &Value) -> String {
-    let line = json!({
+fn row(id: &str, record: &Value) -> Value {
+    json!({
         "id": id,
         "key": record["key"],
         "build": record["build"],
@@ -522,25 +520,40 @@ fn line(id: &str, record: &Value) -> String {
         "run": record["run"],
         "directory": format!("failures/{id}"),
         "rerun": record["rerun"],
-    });
-    format!("{line}\n")
+    })
 }
 
-/// The IDs `findings.jsonl` under `base` lists.
-fn listed(base: &HeldDir) -> Result<BTreeSet<String>, Error> {
+/// The `findings.jsonl` line of the failure directory `id`, built from
+/// its `record.json` at intake and at a start's repair alike.
+fn line(id: &str, record: &Value) -> String {
+    format!("{}\n", row(id, record))
+}
+
+type Rows = BTreeMap<String, Vec<Value>>;
+
+fn listed(base: &HeldDir) -> Result<Rows, Error> {
     let list = base.listed(&entry("findings.jsonl"));
     let list = list.map_err(Unreadable::from)?;
-    list.as_ref().map_or(Ok(BTreeSet::new()), ids)
+    list.as_ref().map_or(Ok(Rows::new()), rows)
 }
 
-fn ids(list: &ListFile<'_>) -> Result<BTreeSet<String>, Error> {
+fn rows(list: &ListFile<'_>) -> Result<Rows, Error> {
     let bytes = list.read(LIST_BOUND)?;
-    Ok(String::from_utf8_lossy(&bytes)
-        .split_inclusive('\n')
-        .filter_map(|line| line.strip_suffix('\n'))
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter_map(|line| line["id"].as_str().map(str::to_owned))
-        .collect())
+    let mut rows = Rows::new();
+    let text = String::from_utf8_lossy(&bytes);
+    let whole = text.split_inclusive('\n');
+    let whole = whole.filter_map(|line| line.strip_suffix('\n'));
+    for row in whole.filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
+        if let Some(id) = row["id"].as_str().map(str::to_owned) {
+            rows.entry(id).or_default().push(row);
+        }
+    }
+    Ok(rows)
+}
+
+fn holds(rows: &Rows, id: &str, record: &Value) -> bool {
+    rows.get(id)
+        .is_some_and(|rows| rows.contains(&row(id, record)))
 }
 
 /// Makes the records under `base` agree with its failure directories:
@@ -554,9 +567,9 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
     let mut listed = match list.as_mut() {
         Some(list) => {
             list.trim(LIST_BOUND).map_err(held)?;
-            ids(list)?
+            rows(list)?
         }
-        None => BTreeSet::new(),
+        None => Rows::new(),
     };
     let Some(failures) = directory(base, OsStr::new("failures"))? else {
         return Ok(());
@@ -578,18 +591,18 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         }
         let Stored { key, record, .. } = read;
         let line = line(&name, &record);
-        if !listed.contains(&*name) {
+        if !holds(&listed, &name, &record) {
             failures.sync().map_err(held)?;
             let list = match &mut list {
                 Some(list) => list,
                 vacant => {
                     let mut opened = base.list(&file).map_err(held)?;
                     opened.trim(LIST_BOUND).map_err(held)?;
-                    listed = ids(&opened)?;
+                    listed = rows(&opened)?;
                     vacant.insert(opened)
                 }
             };
-            if !listed.contains(&*name) {
+            if !holds(&listed, &name, &record) {
                 list.append(line.as_bytes()).map_err(held)?;
                 printed(&line);
             }
@@ -665,6 +678,18 @@ impl Stored {
         let file = self.dir.opened(OsStr::new("record.json"))?;
         Ok(file.map(|file| file.identity()) == Some(self.file))
     }
+
+    fn kept(&self) -> Result<(), Error> {
+        let input = self.dir.opened(OsStr::new("input"));
+        if self.record["rerun"] == "not run" || matches!(input, Ok(Some(_))) {
+            return Ok(());
+        }
+        Err(Error::Held(format!(
+            "failures/{}/input is no regular file that opens, and the record's rerun ran on \
+             it; the repeat's files stay",
+            id(&self.key)
+        )))
+    }
 }
 
 fn named(base: &HeldDir, key: &str) -> Result<Option<HeldDir>, Error> {
@@ -696,7 +721,16 @@ pub(super) fn caught(base: &HeldDir, filed: &Filed) -> Result<bool, Error> {
     if !filed.key.starts_with("planted: complete violation") || filed.rerun != Some("reproduced") {
         return Ok(false);
     }
-    Ok(known(base, &filed.key)? && listed(base)?.contains(&id(&filed.key)))
+    let Some(stored) = stored(base, &filed.key)? else {
+        return Ok(false);
+    };
+    let name = id(&filed.key);
+    if stored.record["rerun"].as_str() != filed.rerun {
+        return Err(Error::Held(format!(
+            "failures/{name}/record.json holds another rerun than the control's filing"
+        )));
+    }
+    Ok(holds(&listed(base)?, &name, &stored.record))
 }
 
 const ASIDE: &str = "corpus.intake";
@@ -1300,7 +1334,7 @@ impl Session<'_> {
         // the drop of `reserved` can take the lock.
         let mut reserved = None;
         let mut reads = 0;
-        let (mut filing, key, _stored) = loop {
+        let (mut filing, key, stored) = loop {
             let seen = Seen::read(base.dir, &found.key, rooted);
             let mut filing = self.filing.lock().expect("no thread panics holding it");
             match filing.admitted(base, rooted, &found.key, seen, &mut fault)? {
@@ -1335,6 +1369,9 @@ impl Session<'_> {
         if repeat {
             found.standing(&failure.artifacts)?;
             failure.standing()?;
+        }
+        if let Some(stored) = stored.filter(|_| key != OTHER) {
+            stored.kept()?;
         }
         let rerun = if repeat {
             None
