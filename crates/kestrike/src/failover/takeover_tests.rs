@@ -1300,6 +1300,78 @@ impl Store for RacedBump {
     }
 }
 
+#[test]
+fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_costs_one_nomination() {
+    use crate::failover::reconcile::{Listing, ReconcileError, Reconciler, Settle, StandbyGate};
+    use crate::storage::store::sim::{AsReconciler, MemLog};
+    let store = restart_tests::store(shard_record(), with_c());
+    let st = store.clone();
+    let race = move |bump: Box<dyn FnOnce() -> Outcome>| {
+        let gate = StandbyGate::qualified();
+        let client = Client::open(AsReconciler(st.clone()), MemLog::default()).unwrap();
+        let mut steps = Reconciler::new(client);
+        let target = Target::of(&shard_record());
+        let fence = (steps.deposition(&gate, shard(), target, c_host(), &[])).unwrap();
+        let lost = Arm::Timeout { commit: false };
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, lost] {
+            st.schedule(arm);
+        }
+        let owner_s = Some(instance_of(shard_record().owner));
+        let ended = steps.end_deposed(&gate, &fence, owner_s, &[], &[]);
+        assert_eq!(ended, Err(ReconcileError::Store(StoreError::Unknown)));
+        let fence = (steps.deposition(&gate, shard(), target, c_host(), &[])).unwrap();
+        let listings = [1, 2].map(|at| Listing { at, instances: &[] });
+        let timing = Settle {
+            requested: 0,
+            settle: 1,
+        };
+        (steps.mark_deposed(&gate, &fence, &[], &listings, timing)).unwrap();
+        let writes = st.0.borrow().commit_count(&Key::Shard(shard()));
+        assert_eq!(writes, 1, "no write-back of the shard record commits");
+        bump()
+    };
+    let racing = RacedBump {
+        inner: store.clone(),
+        race: Some(Box::new(race)),
+    };
+    let mut restarting = restart_tests::Card::new();
+    let refused = restart_tests::restart()
+        .run(
+            &mut Client::open(racing, MemLog::default()).unwrap(),
+            &restart_tests::sample(),
+            &mut restarting,
+        )
+        .unwrap_err();
+    let ended = crate::failover::restart::Check::Local(Local::Ended);
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (ended, None, None)
+    );
+    assert_eq!(restarting.log, FULL);
+    let bumped = ShardRecord {
+        attempts: shard_record().attempts + 1,
+        ..shard_record()
+    };
+    assert_eq!(
+        shard_now(&store),
+        bumped,
+        "the bump commits behind the mark"
+    );
+    let reservation = a_holds_c_registered();
+    let mut card = Card::new(c_pair(), &reservation);
+    let stale = takeover(Target::of(&shard_record()), c_host())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap_err();
+    assert_eq!((stale.check, stale.recovery), (Check::Stale, None));
+    assert!(card.log.is_empty());
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+    takeover(Target::of(&bumped), c_host())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap();
+    assert_eq!(card.log, FULL);
+    assert_eq!(shard_now(&store), taken(&bumped, c_host()));
+}
+
 /// A takeover replayed after its CAS committed reads a record naming C owner and refuses `Restart` with no device
 /// call and no write.
 #[test]
