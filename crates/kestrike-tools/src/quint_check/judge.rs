@@ -668,7 +668,6 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 ///
 /// `judge` returns [`Refused::Incomplete`] for an integer `status` outside `0..=255` or equal to 124, 130, 137 or 143.
 /// `judge` returns [`Refused::Value`] for a family the dispatch refuses only after `status` passes validation.
-/// `judge` refuses a violation's log when a quoted string contains a line break other than a line feed.
 /// For a TLC case, `judge` returns [`Refused::Mismatch`] when `summary` returns `Err` or `Ok(None)`, or when the summary reports zero distinct states or fewer generated states than distinct states.
 /// For a violation trace, `judge` returns the first applicable refusal in this order: [`Refused::Mismatch`] for a `stray_header` match, an error from `blocks`, an error from `violated`, [`Refused::Mismatch`] for an unnumbered state header, or [`Refused::Mismatch`] for a state numbered 0.
 /// When `judge` reaches a declared lasso check, it returns [`Refused::Mismatch`] if the case passes or names an invariant. Otherwise, `judge` propagates a `lasso` error or returns `facts` with the value from `lasso` under `"lasso"`.
