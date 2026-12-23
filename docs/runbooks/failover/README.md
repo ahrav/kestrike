@@ -576,7 +576,8 @@ only the key says which page the value is.
 A step takes each outcome of the read by its own text first. Where the step names no other act, it takes these.
 A decoded record: the step's branches. `no item:` and the key: the step's rule for that absence, and where it
 states none, the act for a record that cannot be read. `key refused`: read the key again from
-its source and read once more. `no decoder`: correct the decoder's build or its place on `PATH` and read once
+its source and read once more. `no decoder`: correct the decoder's build or its place on `PATH`, or remove an
+alias or a function that the shell holds under `kestrike-record`, and read once
 more. Where either outcome stands, escalate with the printed lines. `read failed` and
 `item unreadable`: escalate with the output, behind the one further read that a corrected fault of the
 operator's side allows. A `ver:` line with a `val:` line and no field: escalate with the output; the decoder
@@ -649,7 +650,9 @@ order of the ids.
 
 ```bash
 (
-  umask 077; set -C; dir=$(mktemp -d) && cd "$dir" || { echo 'listing failed'; exit 2; }
+  umask 077; set -C
+  unset -n dir rows && unset -v dir rows && dir=$(mktemp -d) && cd "$dir" ||
+    { echo 'listing failed'; exit 2; }
   echo "listings: $dir" >&2
   rows='NF != 2 || $1 !~ /^vol-[0-9a-f]+$/ || $2 !~ words || $1 == last {
     print "refused row: " $0 > "/dev/stderr"; bad = 1 } { last = $1 } END { exit bad }'
@@ -673,7 +676,11 @@ order of the ids.
 ```
 
 Enter the form whole and add no option to it: an option that limits a listing leaves the joined lines
-incomplete, and the lines do not show it. The form works in a new directory that `mktemp -d` makes and
+incomplete, and the lines do not show it. The form unsets its two names, `dir` and `rows`, as a name
+reference and then as a variable ahead of their first use, so no attribute and no reference to another name
+that the shell holds under one of them reaches the directory or the row check; a name of the two that the
+shell holds read-only ends the form with `listing failed` ahead of both calls. The form works in a new
+directory that `mktemp -d` makes and
 names it on standard error; with `set -C` each of its files is written new, and the two listings, their
 sorted copies and the joined lines stay there for the step's evidence. Both calls ignore the endpoint URLs
 that the shell's environment and the profile's configuration set and run the AWS CLI on `PATH`, whatever
@@ -685,24 +692,27 @@ row of another shape, and an id that stands twice with two words, is printed on 
 `refused row:` and fails the form. The check reads the id, the state and the status alone. A
 volume that the status listing leaves out prints `none` in the place of its status, and a step reads `none`
 as it reads `insufficient-data`: the volume has no health value. A status row for a volume that the first
-listing lacks prints no line. `listing failed`, with exit status 2, means that the directory, a listing, a
+listing lacks prints no line. `listing failed`, with exit status 2, means that the unset of the form's names,
+the directory, a listing, a
 sort, a row's check, the join or the print of the joined lines failed, which the message on standard error
 names. A step takes the lines only where the form exits 0. Behind `listing failed` the step holds no joined
 listing and no volume's health from it: it takes its own path for a listing that fails, and where it names
-none it lists once more, and behind a second failure stops and escalates to its runbook's escalation owner
+none it corrects a fault of the operator's side where standard error names one, lists once more, and behind a
+second failure, or a named fault that it cannot correct, stops and escalates to its runbook's escalation owner
 with the messages. The two sorts, the two checks and the join run under `LC_ALL=C`, written ahead of each
 command, so they agree on one byte order whatever locale the shell holds.
 
 The form ran 5 times against a stand-in endpoint, a local server that answers the two EC2 actions with fixed
-replies, under AWS CLI 2.38.0, bash 5.2 and GNU coreutils 8.32 on an aarch64 host. A stand-in `aws` first on
+replies, under AWS CLI 2.38.0, bash 5.2, GNU Awk 5.1.0 and GNU coreutils 8.32 on an aarch64 host. A stand-in `aws` first on
 `PATH` gave the AWS CLI that endpoint on its command line, since the form ignores a configured one. The
 replies held four volumes on two pages, in another order than their ids', with a status row for three of
 them and a status row for a fifth volume. Each run printed the same four lines in id order, with `none` for
 the volume that had no status row, and exited 0. One further run for each listing, answered with an error,
 printed `listing failed` and exited 2. A case of the record decoder's command-line tests runs the block as
 it stands here against a stand-in `aws` that prints fixed rows: it holds both calls' arguments, the alias,
-the function and the endpoint variable the form passes by, equal rows read once, each refused row and a
-join that fails. Neither is a run against EC2: the form has not run there.
+the function and the endpoint variable the form passes by, equal rows read once, each refused row, a
+join that fails, and a case attribute, a name reference and a read-only attribute that the shell holds
+under one of the form's two names. Neither is a run against EC2: the form has not run there.
 
 ## Parameters
 

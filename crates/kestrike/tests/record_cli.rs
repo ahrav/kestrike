@@ -1437,6 +1437,8 @@ fn readme_s_listing_join_prints_one_line_a_volume_and_fails_on_a_listing_it_cann
     let mut sections = readme.split("\n### Joining the zone's two volume listings\n");
     let section = sections.nth(1).unwrap();
     assert!(sections.next().is_none());
+    let section = section.split("\n## ").next().unwrap();
+    let section = section.split("\n### ").next().unwrap();
     let mut blocks = section.split("```bash\n").skip(1);
     let form = blocks.next().unwrap().split("\n```\n").next().unwrap();
     assert!(blocks.next().is_none());
@@ -1492,7 +1494,7 @@ fn readme_s_listing_join_prints_one_line_a_volume_and_fails_on_a_listing_it_cann
         (
             "",
             listed(volumes),
-            listed(&format!("{statuses}vol-0e\\tunknown\\n")),
+            listed(&format!("{statuses}vol-0d\\tunknown\\n")),
             failed,
         ),
         (
@@ -1504,6 +1506,12 @@ fn readme_s_listing_join_prints_one_line_a_volume_and_fails_on_a_listing_it_cann
         (
             "",
             listed(&format!("{volumes}vol-0f\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}vol-0f\\tin-use\\tin-use\\n")),
             listed(statuses),
             failed,
         ),
@@ -1525,6 +1533,32 @@ fn readme_s_listing_join_prints_one_line_a_volume_and_fails_on_a_listing_it_cann
             listed(statuses),
             failed,
         ),
+        (
+            "declare -u rows",
+            listed(&format!("{volumes}vol-0f\\tgone\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "declare -l rows",
+            listed(volumes),
+            listed(&format!("{statuses}vol-0d\\tunknown\\n")),
+            failed,
+        ),
+        (
+            "declare -u rows",
+            listed(volumes),
+            listed(statuses),
+            (0, joined),
+        ),
+        (
+            "declare -n dir=HOME rows=PATH",
+            listed(volumes),
+            listed(statuses),
+            (0, joined),
+        ),
+        ("readonly rows", listed(volumes), listed(statuses), failed),
+        ("readonly dir", listed(volumes), listed(statuses), failed),
     ];
     for (shadow, volumes, statuses, (status, printed)) in cases {
         let prefix = format!(
@@ -1538,6 +1572,7 @@ fn readme_s_listing_join_prints_one_line_a_volume_and_fails_on_a_listing_it_cann
         assert_eq!(text(&output.stdout), printed, "{case}: {stderr}");
         let both = !volumes.ends_with("exit 254");
         let wanted = match both {
+            _ if shadow.starts_with("readonly ") => "",
             true => asked_both.as_str(),
             false => {
                 &asked_both[..asked_both
