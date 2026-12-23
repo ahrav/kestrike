@@ -107,11 +107,12 @@ type Ran = (u8, Option<String>);
 
 fn ran(run: Run<'_>) -> Ran {
     let Run { receipt, taken, .. } = &run;
-    soak_status(soak_bound(run.mappings, run.config, run.bound, |state| {
+    let outcome = soak_bound(run.mappings, run.config, run.bound, |state| {
         let file = state.open_receipt(receipt, taken)?;
         startup_notice(format_args!("kestrike-soak: {taken}"));
         Ok(file)
-    }))
+    });
+    soak_status(outcome, receipt)
 }
 
 fn soak(read: impl Fn(&'static str) -> Option<OsString>, ran: impl FnOnce(Run<'_>) -> Ran) -> u8 {

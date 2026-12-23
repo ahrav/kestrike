@@ -190,7 +190,8 @@ Exit status, each with what stands behind it:
      ended inconclusive. The receipt holds the lines the run wrote, and a
      failed receipt write leaves it short of them. Where the first write
      cannot empty a regular receipt that stood, the receipt keeps the
-     earlier run's bytes and none of this run's lines. In the device
+     earlier run's bytes and none of this run's lines, and a second line
+     on standard error names that receipt. In the device
      acceptance mode the attach or a supply is refused, and the refusal or
      the record stands on standard output.
   2  The program ended on an error: a word of the command line it does not
