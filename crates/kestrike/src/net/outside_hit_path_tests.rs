@@ -541,7 +541,7 @@ fn outside_probe_prints_the_owner_clock_of_a_hit() {
     }
     if std::env::var_os("OUTSIDE_HIT_KERNELS").is_some() {
         sha_blocks();
-        for len in [4_096, 8_192, 16_384] {
+        for len in [128, 256, 512, 4_096, 8_192, 16_384] {
             kernels(len);
         }
     }
