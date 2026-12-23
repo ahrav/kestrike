@@ -1612,26 +1612,36 @@ fn a_start_released_inside_the_wait_behind_its_cut_ends_at_its_permit() {
     drop(passes);
 }
 
+/// The limit is ten minutes, which a start beside other cases returns inside: such a start waits
+/// for the children that their threads forked meanwhile to run their programs or end. The pause
+/// behind the first clock reading follows the start: it ends where the start's setter runs and lasts
+/// the whole limit where the setter does not. A cut that takes its first reading inside `launched`
+/// has the start's thread beside its pause; a cut that takes it ahead of that thread pauses the
+/// limit out, the setter's second stands behind the pause, and the start is refused.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_inside_its_limit() {
+    use std::sync::mpsc;
+
     let scratch = Scratch::new("pool-start-beside-a-paused-cut");
     let quint = scratch.0.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\n");
     let directory = scratch.0.clone();
+    let (entered, enters) = mpsc::channel::<()>();
     let set = move |command: &mut std::process::Command| {
+        let _ = entered.send(());
         thread::sleep(Duration::from_secs(1));
         command.current_dir(&directory).stdout(Stdio::null());
     };
+    let limit = Duration::from_secs(600);
     let paused = std::cell::Cell::new(false);
     let clock = || {
         let read = std::time::Instant::now();
         if !paused.replace(true) {
-            thread::sleep(Duration::from_millis(2500));
+            let _ = enters.recv_timeout(limit);
         }
         read
     };
-    let limit = Duration::from_secs(3);
     let at = std::time::Instant::now();
     let outcome = super::limited_with(quint.as_os_str(), set, limit, &|| None, &clock);
     let elapsed = at.elapsed();
