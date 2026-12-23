@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Deadline, Judged, PHASE, STOPPED, Stepped, UNREAD, Unjudged, attach, concluded,
-    exit_status, limits, ordered, output, printed, reported, reserved, selected, step,
+    CHANGED, Deadline, Judged, PHASE, STOPPED, Selected, Stepped, UNREAD, Unjudged, attach,
+    concluded, exit_status, limits, ordered, output, printed, reported, reserved, selected, step,
 };
 use super::bound::{Recorded, SMOKE_BOUND, conclude, names_mappings, recorded, soak_bound};
 use super::output::{Descriptor, Output, Sink, Threaded};
@@ -3433,7 +3433,27 @@ fn state_dir(base: &Path, mode: u32) -> std::path::PathBuf {
     state
 }
 
-const RULE: &str = "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run";
+const RULE: &str = "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs";
+
+#[test]
+fn the_owner_lock_refuses_a_tmpfs_state_directory_ahead_of_its_lock_entry() {
+    let base = owner_lock_scratch("tmpfs");
+    let state = state_dir(&base, 0o700);
+    let locked = |kind: crate::bind::local_fs::Magic| {
+        let _typed = crate::bind::authority_tests::Typed::new(&state, Ok(kind));
+        let locked = super::bound::owner_lock(&state.join("mappings")).map(drop);
+        (locked, state.join("bind.lock").exists())
+    };
+    assert_eq!(
+        [locked(libc::TMPFS_MAGIC), locked(libc::XFS_SUPER_MAGIC)],
+        [
+            (Err(format!("{RULE}: StateDirectory")), false),
+            (Ok(()), true)
+        ],
+        "(the owner lock, a lock file behind it) with the state directory read as tmpfs, then as XFS"
+    );
+    std::fs::remove_dir_all(&base).unwrap();
+}
 
 #[test]
 fn the_owner_lock_refuses_a_supplied_path_through_a_link_under_proc() {
@@ -4474,22 +4494,25 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
                 );
             };
             default();
-            let soak = selected(None, ignored, |_| panic!("the acceptance mode started"));
+            let soak = selected(std::iter::empty(), None, ignored, |_| {
+                panic!("the acceptance mode started")
+            });
             assert_eq!(
                 soak.map_err(|error| error.to_string()),
-                Ok(true),
+                Ok(Selected::Ran(true)),
                 "the soak run's start"
             );
             default();
             let selector = std::ffi::OsStr::new("2");
             let acceptance = selected(
+                std::iter::empty(),
                 Some(selector),
                 || panic!("the soak run started"),
                 |given| (given == selector, ignored()),
             );
             assert_eq!(
                 acceptance.map_err(|error| error.to_string()),
-                Ok((true, true)),
+                Ok(Selected::Ran((true, true))),
                 "the acceptance mode's start, with its selector"
             );
         },
