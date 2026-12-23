@@ -3905,6 +3905,12 @@ struct Fleet<'c> {
     hosts: Vec<HostActor>,
     faults: Faults,
     log: HostLog,
+    /// The blocker of each takeover whose own period was refused and ended its process for a rerun
+    /// (`Rerun::Takeover`), with the index of its row in [`HostLog::takeovers`], in the order the fleet logged the
+    /// rows. The row's `refused` reads `None` once the next incarnation acquired a tenure, and this list keeps the
+    /// blocker that period named. It stands beside the host log and in no report, so no report line and no digest
+    /// reads it: a case reads it inside its run.
+    takeover_blockers: Vec<(usize, String)>,
     nominated: VecDeque<(
         usize,
         crate::failover::records::VolumeId,
@@ -4293,6 +4299,7 @@ impl<'c> Fleet<'c> {
             hosts: Vec::new(),
             faults,
             log: HostLog::default(),
+            takeover_blockers: Vec::new(),
             nominated: VecDeque::new(),
             readings: std::collections::BTreeMap::new(),
             probe_keys: std::collections::BTreeMap::new(),

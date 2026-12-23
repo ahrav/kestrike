@@ -6131,9 +6131,10 @@ impl<'c> Fleet<'c> {
             ) => {
                 let exit = crate::host::Exit::Rerun(crate::host::Rerun::Takeover);
                 self.note_exit(member, at, &exit);
-                self.log
-                    .takeovers
-                    .push(attempt(Some(super::owners::blocker(&exit, refusal))));
+                let blocker = super::owners::blocker(&exit, refusal);
+                self.takeover_blockers
+                    .push((self.log.takeovers.len(), blocker.clone()));
+                self.log.takeovers.push(attempt(Some(blocker)));
                 let mut local = super::owners::OwnerLocal(local);
                 let mut plane = crate::failover::fresh::tests::plane();
                 let mut refusals = crate::failover::fresh::Refusals::default();

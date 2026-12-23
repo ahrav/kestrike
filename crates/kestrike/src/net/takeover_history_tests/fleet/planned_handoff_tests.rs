@@ -12,6 +12,72 @@ const H0: u64 = 1001;
 const H5: u64 = 1006;
 const S3: u32 = HANDED as u32 + 1;
 
+/// The blocker of each takeover of `report`'s run whose own period was refused and ended its process for a
+/// rerun, as the period's shard, host and blocker in the order the fleet logged the periods: the list the fleet
+/// keeps beside its host log (`Fleet::takeover_blockers`), read where the host loop ended in a second run of the
+/// report's configuration, which returns that report. The row of such a period reads no refusal in the report
+/// once the process's next incarnation acquired a tenure, so the report alone names no blocker for it.
+fn refused_takeovers(report: &Report) -> Vec<(u32, u64, String)> {
+    let config = &report.config;
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _guards = guards(config);
+    let mut refused = Vec::new();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.run_hosts(live, slots)?;
+        let rows = &fleet.log.takeovers;
+        let kept = fleet.takeover_blockers.iter();
+        refused = kept
+            .map(|(row, blocker)| (rows[*row].shard, rows[*row].host, blocker.clone()))
+            .collect();
+        Ok(())
+    });
+    assert_eq!(
+        ran.as_ref(),
+        Ok(report),
+        "the second run reads another report"
+    );
+    refused
+}
+
+/// H0's takeover of the handed shard behind a transfer that named a target which never served it, over the
+/// passing `report` of the scenario's run. The record's first version behind the transfer that names H0 owner, the
+/// takeover's write, stands one attempt above the transfer's. The takeover's period issues one reservation
+/// command, its first Report, and no Register or preempt, and its own refusal names `Holder`: the fleet keeps
+/// that blocker beside its host log, while the period's row reads no refusal, since the process's next
+/// incarnation acquired the tenure. That tenure, H0's last recovery of the shard, and the record's last version
+/// stand two attempts above the transfer's.
+fn h0_takes_the_shard_back_one_attempt_above_the_transfer_and_serves_it_two_above(report: &Report) {
+    let (_, versions) = &report.evidence.histories[HANDED];
+    let at = (versions.iter()).position(|record| record.owner.get() == H5);
+    let at = at.expect("a version naming the target owner");
+    let transfer = versions[at].attempts;
+    let taken = (versions[at..].iter()).find(|record| record.owner.get() == H0);
+    let taken = taken.expect("a version naming the outgoing owner again");
+    let last = versions.last().expect("the shard's last record");
+    assert_eq!(
+        (taken.attempts, last.attempts),
+        (transfer + 1, transfer + 2),
+        "{versions:?}"
+    );
+    let served = report.shards[HANDED].recoveries.last();
+    let served = served.expect("H0's load");
+    assert_eq!(
+        (served.host.get(), served.tenure.a),
+        (H0, 2 * u64::from(transfer + 2))
+    );
+    let periods: Vec<&hosts::Attempt> = (report.hosts.takeovers.iter())
+        .filter(|attempt| (attempt.shard, attempt.host) == (S3, H0))
+        .collect();
+    let [period] = periods[..] else {
+        panic!("one takeover period of H0 on shard {S3}: {periods:?}");
+    };
+    assert_eq!(period.commands, ["report"], "{period:?}");
+    assert_eq!(period.refused, None, "{period:?}");
+    assert_eq!(refused_takeovers(report), [(S3, H0, "Holder".to_owned())]);
+}
+
 /// After boot, the zone loop's deploy phase admits the controller's `Handoff` of shard 3, one of H0's three shards,
 /// and delivers the sealed transfer request only to H0's tenure of shard 3. H0's serving duties drain, publish, seal,
 /// certify, withdraw, write the transfer to H5, the shard's named standby, and stop. H5's standby wait reads the
@@ -783,10 +849,6 @@ pub(super) fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_o
         versions[at].standby, None,
         "the transfer names the ended target"
     );
-    let taken = (versions[at..].iter())
-        .find(|record| record.owner.get() == H0)
-        .expect("a version naming the outgoing owner again");
-    assert!(taken.attempts > versions[at].attempts, "{versions:?}");
     let last = versions.last().unwrap();
     assert_eq!(
         (last.owner.get(), last.generation),
@@ -829,6 +891,7 @@ pub(super) fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_o
         .map(|attempt| (attempt.shard, attempt.host))
         .collect();
     assert_eq!(taken, [(S3, H0)]);
+    h0_takes_the_shard_back_one_attempt_above_the_transfer_and_serves_it_two_above(&report);
     let recovered = shard.recoveries.last().expect("H0's load");
     assert_eq!(recovered.host.get(), H0);
     assert!(
@@ -1333,6 +1396,7 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
                 .map(|attempt| (attempt.shard, attempt.host))
                 .collect();
             assert_eq!(taken, [(S3, H0)], "{name}");
+            h0_takes_the_shard_back_one_attempt_above_the_transfer_and_serves_it_two_above(&report);
             assert_eq!(hosts, [H0, H0], "{name}: H5 never restarts");
             assert_eq!(exits, [(boot, crate::host::Exit::Stopped)], "{name}");
             let topology = super::topology::Topology::draw(
