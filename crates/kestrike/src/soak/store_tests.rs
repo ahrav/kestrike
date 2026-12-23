@@ -4884,8 +4884,11 @@ fn the_reset_s_look_refuses_a_plan_over_a_marked_stage_whose_layout_the_sweep_ke
         &directory.join("watermark"),
         &Watermark::default().encode().unwrap(),
     );
-    let stage = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
-    staged(&directory.join("watermark.tmp"), stage);
+    // Four marks in sixty-five slots, where a record lays four marks out in sixty-four, beside a log that holds
+    // no mark.
+    let marked = include_bytes!("../storage/store/fixtures/watermark-v2.marks");
+    let stage = Watermark::decode(marked).unwrap().encoded_in(65);
+    staged(&directory.join("watermark.tmp"), &stage);
     let store = LocalStore::over(dir.clone(), owner).unwrap();
     let file = |name: &str| {
         let entry = fs::symlink_metadata(dir.at(name)).ok()?;

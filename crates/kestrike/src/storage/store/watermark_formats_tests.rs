@@ -2092,3 +2092,82 @@ fn the_sweep_keeps_a_stage_in_a_converted_table_s_layout_beside_a_log_of_other_m
         );
     }
 }
+
+/// A state directory keeps its staging entries across a change of build, so the sweep meets the stage that a
+/// writer of format 3 leaves when it stops between its link and its rename. `FileLog::swept` removes a format 3
+/// stage in a record's table beside a log that loads, and a format 3 stage in another slot count beside a log
+/// that holds its marks in that slot count. It keeps a format 3 stage in another slot count beside a log of
+/// other marks or of another slot count, and a format 3 stage whose marks lie out of key order.
+#[test]
+fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_any_other() {
+    use std::os::fd::AsFd;
+
+    let marks: Vec<_> = (1..=40).map(numbered).collect();
+    let earlier = &marks[..38];
+    let reversed: Vec<_> = marks.iter().rev().cloned().collect();
+    let (recorded, converted) = (encoded3(&marks, 80), encoded3(&marks, 70));
+    let rows = [
+        (
+            "a record's table beside a format 3 log of earlier marks",
+            recorded.clone(),
+            encoded3(earlier, 76),
+            true,
+        ),
+        (
+            "a record's table beside a format 2 log of earlier marks",
+            recorded,
+            watermark(earlier).encode().unwrap(),
+            true,
+        ),
+        (
+            "seventy slots beside the format 2 log of these marks in seventy slots",
+            converted.clone(),
+            watermark(&marks).encoded(70),
+            true,
+        ),
+        (
+            "seventy slots beside a format 2 log of earlier marks in seventy slots",
+            converted.clone(),
+            watermark(earlier).encoded(70),
+            false,
+        ),
+        (
+            "seventy slots beside the format 2 log of these marks in seventy-two slots",
+            converted,
+            watermark(&marks).encoded(72),
+            false,
+        ),
+        (
+            "a record's table with its marks against key order",
+            encoded3(&reversed, 80),
+            watermark(earlier).encode().unwrap(),
+            false,
+        ),
+    ];
+    for (case, stage, beside, removed) in rows {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-other", 0o700);
+        let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+        put(&path, &beside);
+        put(&staged, &stage);
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(path.clone()).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let stands = std::fs::read(&staged).ok().map(|bytes| bytes == stage);
+        let left = (stands, std::fs::read(&path).unwrap() == beside);
+        std::fs::remove_dir_all(&directory).unwrap();
+        let named = "kept the staging entry \"mark.tmp\": bytes its record's proof refuses";
+        let expected = match removed {
+            true => (Vec::new(), (None, true)),
+            false => (vec![named.to_owned()], (Some(true), true)),
+        };
+        assert_eq!(
+            (kept, left),
+            expected,
+            "(the reports, (the stage holds its bytes, the log holds its bytes)): {case}"
+        );
+    }
+}

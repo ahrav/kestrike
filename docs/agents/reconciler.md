@@ -28,7 +28,8 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   `init` cannot tell that from an entry that was there before the service,
   such as a file system root's `lost+found`. Every open of the state directory, by `init` and by `run`,
   first removes a `watermark.tmp` of the service's user that holds no bytes or
-  the empty watermark. It removes one that holds marks where its bytes are the
+  the empty watermark. It removes one that holds marks, in either format the
+  service reads, where its bytes are the
   table a whole record writes for those marks, the file a crash between the
   record writer's link and its rename leaves, or the marks of the `watermark`
   beside it in key order in that file's slot count, the file a stop inside a
