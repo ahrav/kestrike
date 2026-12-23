@@ -326,6 +326,9 @@ fn recipe_settings(name: &str, len: usize, more: Pairs) -> Result<Settings, Refu
             "{name}: BOUND comes from the recipe's length"
         )));
     }
+    if len == 0 {
+        return Err(Refusal(format!("{name}: a recipe holds an action")));
+    }
     Ok(settings(len, more))
 }
 

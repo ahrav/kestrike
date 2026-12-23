@@ -838,6 +838,18 @@ fn a_run_s_twin_declares_its_recipe_s_length_plus_one_states_and_its_safety_case
         mutated.map(|_| ()).unwrap_err().to_string(),
         "suffix-mutant-given: BOUND comes from the recipe's length"
     );
+    let empty = run_cases("given", &[], "done", &[]);
+    assert_eq!(
+        empty.map(|_| ()).unwrap_err().to_string(),
+        "suffix-run-given: a recipe holds an action"
+    );
+    let parts = mutant("given", "runSafety", &[&[]], &[], &[]);
+    assert_eq!(
+        parts.map(|_| ()).unwrap_err().to_string(),
+        "suffix-mutant-given: a recipe holds an action"
+    );
+    let [one, _] = run_cases("given", &["seal"], "done", &[]).unwrap();
+    assert_eq!(one.fields().settings.entries(), [entry("BOUND", "1")]);
 }
 
 #[test]
