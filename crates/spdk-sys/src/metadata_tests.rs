@@ -763,6 +763,21 @@ fn an_nvme_archive_that_calls_the_doorbell_buffer_config_sender_is_refused_by_it
             "{refused}"
         );
     }
+    let merged = member(
+        "nvme.o",
+        "nvme_ctrlr_cmd_doorbell_buffer_config T 10c0 134\n\
+         nvme_ctrlr_set_doorbell_buffer_config_done t 1300 c0\n",
+    );
+    let callback = named.replacen(
+        "calls nvme_ctrlr_cmd_doorbell_buffer_config",
+        "defines nvme_ctrlr_set_doorbell_buffer_config_done",
+        1,
+    );
+    assert_eq!(
+        check_doorbell_request(archive, b"/opt/spdk\n", &merged),
+        Err(callback),
+        "{merged}"
+    );
     let undefined = "/opt/spdk/lib/libspdk_nvme.a defines no nvme_ctrlr_cmd_doorbell_buffer_config";
     for refused in [
         String::new(),

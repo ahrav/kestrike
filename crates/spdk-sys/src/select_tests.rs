@@ -4659,6 +4659,22 @@ fn a_build_refuses_an_install_whose_nvme_archive_calls_the_doorbell_buffer_confi
         "the build of an archive that calls the sender ended with no `{line}`:\n{}",
         refused.stderr
     );
+    let merged = "static int nvme_ctrlr_set_doorbell_buffer_config_done(void) { return 0; }\n\
+                  int nvme_ctrlr_cmd_doorbell_buffer_config(void) {\n\
+                  return nvme_ctrlr_set_doorbell_buffer_config_done();\n}\n";
+    stand_in_archive(&warm.tree.0, &archive, &std::format!("{driver}{merged}"));
+    let refused = warm.cargo(&["build"], "measured", None);
+    let line = line.replacen(
+        "calls nvme_ctrlr_cmd_doorbell_buffer_config",
+        "defines nvme_ctrlr_set_doorbell_buffer_config_done",
+        1,
+    );
+    assert!(
+        !refused.passed && refused.stderr.contains(&line),
+        "the build of an archive whose one member holds the sender and the request's callback \
+         ended with no `{line}`:\n{}",
+        refused.stderr
+    );
     stand_in_archive(&warm.tree.0, &archive, &std::format!("{driver}{sender}"));
     let admitted = warm.cargo(&["build"], "measured", None);
     assert!(
