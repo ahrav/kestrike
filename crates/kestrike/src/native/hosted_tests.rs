@@ -2487,6 +2487,29 @@ fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
     );
 }
 
+/// A stand-in file system type of `0x6969` makes `admitted_on` refuse the state directory.
+#[test]
+fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
+    fn served(_: std::os::fd::BorrowedFd<'_>) -> std::io::Result<libc::c_long> {
+        Ok(0x6969)
+    }
+    let client = Client::new("serve", false);
+    let admit = || super::hosted::admitted_on(&Host::system(), &client.start, Duration::ZERO);
+    let stood = files(&client.state);
+    crate::bind::STAND_IN_TYPE.set(Some(served));
+    let refused = admit().map(drop);
+    crate::bind::STAND_IN_TYPE.set(None);
+    let rule = "is to stand on a local file system type: its file system's type reads 0x6969";
+    assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
+    assert_eq!(files(&client.state), stood, "the records stand");
+    assert_eq!(names(&client.bound), [""; 0], "no lock");
+    let admitted = admit().map(drop);
+    let went_on = admitted
+        .as_ref()
+        .is_err_and(|said| said.starts_with("the mappings: "));
+    assert!(went_on, "{admitted:?}");
+}
+
 /// A start refuses a mappings file whose own entry is a proc mount of the host's mount table, ahead of both
 /// locks. The file is a whole inventory that the rule of owner admits, and the stand-in table names its
 /// entry, `mappings` in the admitted mappings' directory, and nothing else of the client as a proc mount:

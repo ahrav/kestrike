@@ -247,7 +247,7 @@ use super::bringup::{self, DataplaneConfig, Held, Native, ReleaseReport, Stages}
 use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
-use crate::bind::{HeldDirectory, Host, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
+use crate::bind::{HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
@@ -278,7 +278,7 @@ pub use runtime::{
     Failure, OUTSTANDING_PERIOD_US, Runtime, Stage, StageRefusal, StartError, StopReport, start,
 };
 use runtime::{Observer, Rig, Wire};
-use trust::{client_inventory, held_by, outside_proc, owned, private, trust};
+use trust::{client_inventory, held_by, no_entry, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
@@ -1848,7 +1848,9 @@ fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, Stri
         let held = match OwnerLock::acquire(directory) {
             Ok(lock) => return Ok(lock),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => began.elapsed(),
-            Err(error) => return Err(format!("{what}: {error}")),
+            Err(error) => {
+                return Err(format!("{what}: taking the lock `{LOCK_NAME}`: {error}"));
+            }
         };
         let Some(left) = wait.checked_sub(held).filter(|left| !left.is_zero()) else {
             return Err(format!("another holder has the lock of {what}"));
@@ -1917,7 +1919,10 @@ pub(crate) fn admitted_on(
     wait: Duration,
 ) -> Result<(Locks, Mappings, String), String> {
     if !words.state.is_dir() {
-        return Err(format!("--state names no directory: {:?}", words.state));
+        return Err(match no_entry(&words.state) {
+            Some(absent) => format!("--state: {absent}"),
+            None => format!("--state names no directory: {:?}", words.state),
+        });
     }
     let trusted = trust()?;
     private(host, &words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
@@ -2251,7 +2256,10 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
                         .to_owned(),
                     "check:running",
                 ),
-                _ => (error.to_string(), "check:state"),
+                _ => (
+                    format!("taking the lock `{LOCK_NAME}`: {error}"),
+                    "check:state",
+                ),
             })?;
             Ok((lock, trusted))
         });

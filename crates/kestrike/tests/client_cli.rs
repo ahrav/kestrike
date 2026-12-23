@@ -478,15 +478,13 @@ fn check_names_the_start_it_judges_on_the_error_stream() {
         assert_eq!(output.status.code(), Some(0), "{said}");
         (String::from_utf8(output.stdout).unwrap(), said)
     };
-    let (line, said) = check_of(&root.join("absent"));
+    let absent = root.join("absent");
+    let (line, said) = check_of(&absent);
     assert_eq!(line, result(false, "\"check:state\""));
-    let unread = said.strip_suffix("; no record was read\n");
-    let unread =
-        unread.and_then(|said| said.strip_prefix("kestrike-client: check:state: --state: "));
-    assert!(
-        unread.is_some_and(|refusal| !refusal.contains('\n')),
-        "{said}"
+    let unread = format!(
+        "kestrike-client: check:state: --state: {absent:?} names no entry; no record was read\n"
     );
+    assert_eq!(said, unread);
     let none = "no end record and no ready record stand: no start has left a record here";
     let Some(host) = host_count() else {
         let (line, said) = check_of(&dir);
@@ -577,6 +575,80 @@ fn check_names_the_start_it_judges_on_the_error_stream() {
         said.contains(": the end record names run=c word=serve "),
         "{said}"
     );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_refused_state_directory_names_the_check_its_path_failed() {
+    let root = scratch("state-slips");
+    let [shared, bound, locked] = ["shared", "bound", "locked"].map(|name| root.join(name));
+    for made in [&shared, &bound, &locked] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    mode(&shared, 0o707);
+    let (absent, looped) = (root.join("absent"), root.join("looped"));
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+    let linked = Path::new("/proc/self/cwd");
+    let mut slips = vec![
+        (absent.clone(), format!("{absent:?} names no entry")),
+        (
+            shared.clone(),
+            format!(
+                "{shared:?} is to be writable by root and this user alone: its mode reads 0707"
+            ),
+        ),
+        (
+            looped.clone(),
+            format!(
+                "{looped:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
+            ),
+        ),
+        (
+            linked.to_owned(),
+            format!(
+                "{linked:?} is an entry of a proc file system, which names another directory to another process"
+            ),
+        ),
+    ];
+    let sysfs = Path::new("/sys/kernel");
+    if sysfs.is_dir() {
+        let local = "is to stand on a local file system type: its file system's type reads";
+        slips.push((sysfs.to_owned(), format!("{sysfs:?} {local} 0x62656572")));
+    }
+    for (state, slip) in &slips {
+        let checked = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
+        let said = String::from_utf8_lossy(&checked.stderr);
+        assert_eq!(checked.status.code(), Some(0), "{said}");
+        let line = String::from_utf8_lossy(&checked.stdout);
+        assert_eq!(line, result(false, "\"check:state\""), "{said}");
+        let unread = format!("kestrike-client: check:state: --state: {slip}; no record was read\n");
+        assert_eq!(said, unread);
+        let stop: [&OsStr; 5] = [
+            "stop".as_ref(),
+            "--state".as_ref(),
+            state.as_os_str(),
+            "--".as_ref(),
+            "true".as_ref(),
+        ];
+        let stopped = client(&stop);
+        let said = String::from_utf8_lossy(&stopped.stderr);
+        assert_eq!(stopped.status.code(), Some(1), "{said}");
+        assert_eq!(said, format!("kestrike-client: --state: {slip}\n"));
+    }
+    let mappings = bound.join("mappings");
+    for (state, slip) in &slips[..2] {
+        refused("serve", state, &mappings, &format!("--state: {slip}\n"));
+    }
+    fs::create_dir(locked.join("bind.lock")).unwrap();
+    let checked = client(&["check".as_ref(), "--state".as_ref(), locked.as_os_str()]);
+    let said = String::from_utf8_lossy(&checked.stderr);
+    assert_eq!(checked.stdout, result(false, "\"check:state\"").as_bytes());
+    let lock = "kestrike-client: check:state: --state: taking the lock `bind.lock`: ";
+    assert!(said.starts_with(lock), "{said}");
+    let lock = "kestrike-client: the state directory: taking the lock `bind.lock`: ";
+    refused("serve", &locked, &mappings, lock);
+    mode(&shared, 0o700);
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -972,8 +1044,13 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         left("an absent mappings' directory");
         let no_state = dir.join("no-state");
         let mappings = bound.join("mappings");
-        refused(step, &no_state, &mappings, "--state names no directory");
+        let absent_state = format!("--state: {no_state:?} names no entry\n");
+        refused(step, &no_state, &mappings, &absent_state);
         assert!(!no_state.exists(), "{step}");
+        let file = dir.join("file");
+        written(&file, "no directory\n");
+        refused(step, &file, &mappings, "--state names no directory");
+        fs::remove_file(&file).unwrap();
         // Either directory where another user can write it.
         mode(&other, 0o770);
         let shared = other.join("mappings");
