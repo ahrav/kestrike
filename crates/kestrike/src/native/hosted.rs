@@ -2094,13 +2094,20 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
     };
     match End::read(state, trusted) {
         Ok(end) if end.run != run => failed(format_args!(
-            "the end record is another start's than the one that was up: {end:?}"
+            "the end record is another start's than the one that was up: it names run={}, and the ready record named run={}",
+            end.run.escape_debug(),
+            run.escape_debug()
         )),
         Ok(end) if end.kind == Kind::Serve && end.ok() => 0,
         Ok(end) => failed(format_args!(
-            "the end record reads no stop that freed: {end:?}"
+            "the end record reads no stop that freed: {}: {}",
+            end.unmet().unwrap_or("it is the record of a start-fail"),
+            end.record(&[]).line("END").escape_debug()
         )),
-        Err(_) => failed("the state directory holds no whole end record"),
+        Err(Unread::Absent) => failed("the state directory holds no whole end record: none stands"),
+        Err(Unread::Unmade(why)) => failed(format_args!(
+            "the state directory holds no whole end record: {why}"
+        )),
     }
 }
 

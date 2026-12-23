@@ -738,7 +738,8 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     // The ready record names run `a`; the words leave the end record of run `b`.
     let (status, said) = stop(&ended);
     assert_eq!(status, Some(1), "another start's end record");
-    assert!(said.contains("another start's"), "{said}");
+    let other = "the end record is another start's than the one that was up: it names run=b, and the ready record named run=a";
+    assert!(said.contains(other), "{said}");
     fs::remove_file(&end).unwrap();
     plant("a");
     // Words that leave the same end record and end at 1.
@@ -757,20 +758,73 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     let absent = root.join("no-such-program");
     let cannot = stop(&[absent.as_os_str()]).0;
     assert_eq!(cannot, Some(1), "the words cannot run");
-    let nothing = stop(&["true".as_ref()]).0;
+    let (nothing, said) = stop(&["true".as_ref()]);
     assert_eq!(nothing, Some(1), "no end record behind the words");
-    for (word, counts, held, ok) in [
-        ("start-fail", good, "none", true),
-        ("serve", good, "PortStop", false),
-        ("serve", [ten, six, nine], "none", false),
-        ("serve", [ten, ten, ten], "none", false),
-        ("serve", ["unread", six, ten], "none", false),
-        ("serve", [ten, "unasked", ten], "none", false),
+    let none = "the state directory holds no whole end record: none stands";
+    assert!(said.contains(none), "{said}");
+    let freed = "the end record reads no stop that freed: ";
+    let level = "the first less the environment's share";
+    for (word, counts, held, ok, fact) in [
+        (
+            "start-fail",
+            good,
+            "none",
+            true,
+            format!("{freed}it is the record of a start-fail: END format=1 word=start-fail run=a "),
+        ),
+        (
+            "serve",
+            good,
+            "PortStop",
+            false,
+            format!(
+                "{freed}the release held: END format=1 word=serve run=a ready=true failed=none held=PortStop "
+            ),
+        ),
+        (
+            "serve",
+            [ten, six, nine],
+            "none",
+            false,
+            format!("{freed}the third count is lower than {level}: END format=1 "),
+        ),
+        (
+            "serve",
+            [ten, ten, ten],
+            "none",
+            false,
+            format!("{freed}the second count is not lower than {level}: END format=1 "),
+        ),
+        (
+            "serve",
+            ["unread", six, ten],
+            "none",
+            false,
+            format!("{freed}a count is unread: END format=1 "),
+        ),
+        (
+            "serve",
+            [ten, "unasked", ten],
+            "none",
+            false,
+            format!("{freed}a count is unread: END format=1 "),
+        ),
         // A verdict the record's own counts do not give.
-        ("serve", [ten, six, nine], "none", true),
+        (
+            "serve",
+            [ten, six, nine],
+            "none",
+            true,
+            format!(
+                "no whole end record: the end record holds ok=true, where its other pairs give: the third count is lower than {level}"
+            ),
+        ),
     ] {
         end_record(&planted, (word, "a"), counts, held, ok);
-        assert_eq!(stop(&ended).0, Some(1), "{word} {counts:?} {held}");
+        let (status, said) = stop(&ended);
+        assert_eq!(status, Some(1), "{word} {counts:?} {held}");
+        assert!(said.contains(&fact), "{word} {counts:?} {held}: {said}");
+        assert!(!said.contains("End {"), "{word} {counts:?} {held}: {said}");
         fs::remove_file(&end).unwrap();
     }
     plant("a");
@@ -790,7 +844,8 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     fs::write(&planted, cut.strip_suffix('\n').unwrap()).unwrap();
     let (status, said) = stop(&ended);
     assert_eq!(status, Some(1), "an end record without its last line feed");
-    assert!(said.contains("no whole end record"), "{said}");
+    let cut_short = "no whole end record: the end record does not end with a line feed: it is cut inside its last pair";
+    assert!(said.contains(cut_short), "{said}");
     fs::remove_file(&end).unwrap();
     plant("a");
     // A backing no arena's configuration holds: 2 to the 33rd pages of 1 GiB are 2 to the 63rd bytes, one byte past the largest extent the arena's validator takes. Each record's counts give its backing, so its verdict agrees with its facts. The control backs the arena with one page fewer.
