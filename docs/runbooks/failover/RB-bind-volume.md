@@ -346,13 +346,13 @@ statements, and what does not:
   ENI beside no controller address, beside two and beside one outside the address form; and the `record: refused:` line and no `ls`
   line for a relative `dir`. They ran 0 times as root, 0 times on a FUSE or network file system, and 0 times
   with a `find`, `head` or `ls` that passed its bound.
-- Step 2's revision read, as revision 35 writes it: it ran once on one aarch64 host (Linux 6.12, git 2.50.1) as an
-  unprivileged user, with a clone of the repository as `{bind_checkout}` and a `kestrike-bind` built there by the
-  build command of the tool's help. The tool printed `kestrike-bind` and the clone's commit and exited 0,
-  `rev-parse HEAD` printed the same 40 digits, and the status read printed no line. With a tracked file's time
-  changed ahead of the reads, the bytes of `.git/index` were the same behind them, where a plain `git status` in the
-  same clone rewrote the file. A build of the same clone given no value printed `unrecorded` in the commit's place and
-  exited 1. The tool's cases hold its answer, and no case runs the two `git` commands. The read ran 0 times as
+- Step 2's revision read and its blob read by the tool's revision, as revision 35 writes them: they ran once on one
+  aarch64 host (Linux 6.12, git 2.50.1) as an unprivileged user, with a clone of the repository as
+  `{bind_checkout}` and a `kestrike-bind` built there by the build command of the tool's help. The tool printed
+  `kestrike-bind` and the clone's commit and exited 0, and the blob read with that commit printed two equal lines.
+  With a revision the clone lacks, the blob read printed `fatal: Needed a single revision`. A build of the same
+  clone given no value printed `unrecorded` in the commit's place and exited 1. The tool's cases hold its answer,
+  and no case runs the blob read. The reads ran 0 times as
   root, 0 times on a host with a bound volume and 0 times ahead of a bind.
 - The Timeout's read, `kestrike-inspect bind-record`, which holds the reads that revision 17 wrote into step 3's
   Timeout: its code stands under `bind/` with its cases, which run it over a planted root and a record that the
@@ -827,24 +827,22 @@ done
   step 1's namespace, its partitions and the two character devices. The first heading holds the names of
   step 1's device lines, and the second heading holds their kinds and their numbers, in hexadecimal
   `major:minor`, as many as step 1 printed device lines; the two lists can stand in another order.
-- **Action:** as root, in the host's PID namespace, from any directory, first make the revision read, three
-  commands that change nothing: `kestrike-bind --version`, the binary step 3 runs, then
-  `git --no-optional-locks -C {bind_checkout} rev-parse HEAD` and
-  `git --no-optional-locks -C {bind_checkout} status --porcelain --untracked-files=no`. The tool's answer opens no
-  file, and `--no-optional-locks` keeps the status read from the write of `.git/index` that a plain `git status`
-  makes after a tracked file's time changes. Then, only where the revision read holds what the Expected invariant
-  states of it, read the owners of the script and of
+- **Action:** as root, in the host's PID namespace, from any directory, first make the revision read:
+  `kestrike-bind --version`, the binary step 3 runs. The tool's answer opens no file and starts no program of the
+  checkout, and no `git` command runs in the checkout ahead of the two reads below. The first line of the answer
+  holds the revision the tool was built from, or the word `unrecorded`. Then read the owners of the script and of
   each directory on the way to it, `LC_ALL=C namei -l {bind_checkout}/scripts/bind-holders.sh`; then the type of the
   file system of `/` and of each name the kernel passes on the way to the script, one name at a time as the kernel
   resolves the path, the names of each link's target among them:
   `rest={bind_checkout}/scripts/bind-holders.sh; cur=; n=0; case $rest in /*) LC_ALL=C stat -f -c '%t %n' -- / ;; *) echo "path: not absolute"; rest= ;; esac; while [ -n "$rest" ]; do c=${rest%%/*}; if [ "$c" = "$rest" ]; then rest=; else rest=${rest#*/}; fi; case $c in ''|.) continue ;; esac; q=$cur/$c; LC_ALL=C stat -f -c '%t %n' -- "$q" 2>&1; if [ -L "$q" ]; then n=$((n + 1)); if [ "$n" -gt 40 ]; then echo "links: more than 40"; break; fi; if ! t=$(readlink -- "$q"; s=$?; echo .; exit $s); then echo "link: unread: $q"; break; fi; t=${t%.}; t=${t%?}; case $t in /*) cur= ;; esac; rest=$t${rest:+/$rest}; else cur=$q; fi; done`;
   then, only where those two reads hold what the Expected invariant states of them, whether the script's bytes equal
-  the blob of the checkout's `HEAD`, by the blob's ID and the ID of the file's bytes as they stand, which no filter,
-  attribute or index entry of the checkout changes, and that second ID only where the script is a regular file:
-  `git -C {bind_checkout} rev-parse --verify HEAD:scripts/bind-holders.sh; find {bind_checkout}/scripts/bind-holders.sh -maxdepth 0 -type f -exec timeout 10 git -C {bind_checkout} hash-object --no-filters -- scripts/bind-holders.sh \;`;
+  the blob of the tool's revision, by the blob's ID and the ID of the file's bytes as they stand, which no filter,
+  attribute or index entry of the checkout changes, and that second ID only where the script is a regular file.
+  `<revision>` stands for the 40 or 64 digits of the tool's first line, and for `HEAD` where that line holds `unrecorded`:
+  `git -C {bind_checkout} rev-parse --verify <revision>:scripts/bind-holders.sh; find {bind_checkout}/scripts/bind-holders.sh -maxdepth 0 -type f -exec timeout 10 git -C {bind_checkout} hash-object --no-filters -- scripts/bind-holders.sh \;`;
   and run the command under these fields where the three reads hold what the Expected invariant states of them. Two
-  equal lines show that the script's bytes in the working tree equal the blob that `HEAD` holds, and the revision
-  read shows that `HEAD` is the revision `kestrike-bind` was built from, where its build recorded one.
+  equal lines show that the script's bytes in the working tree equal the blob of the script at the revision
+  `kestrike-bind` was built from, where its build recorded one, and at the checkout's `HEAD` where it recorded none.
   It runs the script of the checkout `{bind_checkout}`, which the operator file names: the checkout on
   `{bind_host}` of the revision `kestrike-bind` was built from. `scripts/bind-holders.sh` is the read. It takes the
   controller's name, refuses a controller that does not list exactly one namespace, and prints two headings: the
@@ -890,10 +888,9 @@ done
   tree of `/sys` changes the names and numbers the read looks for. `kestrike-bind` judges the paths it reads against
   its own mount table, by its own rules.
 - **Expected invariant:** the revision read: `kestrike-bind --version` prints a first line of `kestrike-bind`, a
-  blank and a revision of 40 or 64 hexadecimal digits with no `-dirty` behind them, and exits 0; `rev-parse HEAD`
-  prints that revision; and the status read prints no line. Or the tool's first line holds the word `unrecorded`
-  in the revision's place and it exits 1: its build recorded no revision, so the read compares nothing, and the
-  step goes on with the checkout the operator file names.
+  blank and a revision of 40 or 64 hexadecimal digits with no `-dirty` behind them, and exits 0. Or the tool's
+  first line holds the word `unrecorded` in the revision's place and it exits 1: its build recorded no revision,
+  and the blob read compares the script with the `HEAD` of the checkout the operator file names.
   `namei` prints the script's path and one line for each name on the way to it, each
   line but a link's, whose mode begins with `l`, with the owner `root` and no `w` in the group's and the
   others' places of its mode. The type read prints one line for `/` and one for each name on the way, the names of each
@@ -993,15 +990,11 @@ done
   the host denies the read. Take a root shell with every capability and run this step again. A holder that was
   stopped counts as gone once its `/proc/PID` is gone, or its `status` there reads a zombie (`State:` with `Z`) and
   `Threads:` 1: until then it can still hold the namespace open, a zombie leader whose other threads run included.
-  A first line of the tool with a revision other than the line of `rev-parse HEAD`: `{bind_checkout}` is a checkout
-  of another revision than the binary. Run no script. Where the operator file names the checkout of the binary's
-  revision, run this step again from its start with that path; otherwise escalate to `{escalation_owner}` with the
-  revision read's output. A revision that ends `-dirty`, or a line of the status read: the binary was built from a
-  tree whose tracked files differed from its commit, or the checkout's tracked files differ from `HEAD`, and no
-  checkout reproduces what runs. Run no script, and escalate to `{escalation_owner}` with the revision read's
-  output. Any other output of the revision read, as a first line of another form, an exit status of the tool other
-  than 0 behind a revision or other than 1 behind `unrecorded`, or an error line of `git`: the read shows no
-  revision to compare. Run no script, and escalate to `{escalation_owner}` with the output. A
+  A revision that ends `-dirty`: the binary was built from a tree whose tracked files differed from its commit, and
+  no commit holds the script it was built beside. Run no script, and escalate to `{escalation_owner}` with the
+  revision read's output. Any other output of the revision read, as a first line of another form or an exit status
+  of the tool other than 0 behind a revision or other than 1 behind `unrecorded`: the read shows no revision. Run
+  no script, and escalate to `{escalation_owner}` with the output. A
   line of `namei` with another owner than `root`, or with a `w` in the group's or the others' place, on any name but
   a link: another user can change the script that runs as root, and its output shows nothing. Run no script, and
   escalate to `{escalation_owner}` with the lines. A line of the type read that opens with another type, as an
@@ -1010,8 +1003,9 @@ done
   `links: more than 40` or `link: unread:`: the owner and mode that `namei` printed for that name can be what a
   daemon, a server or an overlay's backing layer reports, and its output shows nothing. Run no script, and escalate
   to `{escalation_owner}` with the lines. Two `git` lines that differ: the script in the working tree differs from
-  the blob of `HEAD`; one line: the script is no regular file, a link or a FIFO among them, or its hash passed 10
-  seconds; an error line: `HEAD` holds no such blob, or the read could not compare them. Run no script, and escalate
+  the blob of the tool's revision; one line: the script is no regular file, a link or a FIFO among them, or its hash passed 10
+  seconds; an error line: the checkout holds no such blob at that revision, as a checkout that lacks the tool's
+  commit does, or the read could not compare them. Run no script, and escalate
   to `{escalation_owner}` with the lines and the output of `ls -lnd -- {bind_checkout}/scripts/bind-holders.sh`,
   which runs no program of the checkout's configuration. A line that says the script
   `{bind_checkout}/scripts/bind-holders.sh` does not exist, as `namei` prints it with `No such file or directory`
@@ -1035,9 +1029,9 @@ done
 - **Retry or reconcile:** repeat until a read prints no line behind two headings that hold step 1's device
   lines and exits 0. Each read stands for its own moment only.
 - **Rollback or roll-forward:** none; the step changes nothing.
-- **Evidence:** the revision read: the first line of `kestrike-bind --version` with its exit status, and the output
-  of the two `git` commands; where that first line holds `unrecorded`, the evidence says that the
-  checkout is the operator file's word alone. The output of `namei`, of the type read and of the `git` read of the
+- **Evidence:** the revision read: the first line of `kestrike-bind --version` with its exit status; where that
+  first line holds `unrecorded`, the evidence says that the script was compared with the checkout's `HEAD` and
+  that the checkout is the operator file's word alone. The output of `namei`, of the type read and of the `git` read of the
   script, and each read's output, exit status and time. For a line by name, also
   each read the Deviation asks for it, the `readlink`, the `ls -d`, the read of the mapping and the read of the
   path: the command as run, its output, its exit status where it returned, or the time it was given up where it did
