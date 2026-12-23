@@ -57,7 +57,7 @@ use serde_json::{Value, json};
 use super::pen::{self, Limits, Pen};
 use super::{Error, archived, claim, end, fit, gated, held, invalid, outside_archive};
 use crate::archive::Program;
-use crate::record::{Provenance, Text};
+use crate::record::{Digest, Provenance, Text};
 use crate::store::cgroup::Root;
 use crate::store::{present_host, regular_files, remove_tree};
 
@@ -1026,13 +1026,21 @@ fn read(root: &Path) -> Result<Option<Record>, Error> {
 /// # Errors
 ///
 /// [`Error::Held`] when record parsing fails.
+/// `decoded` requires `last.build` to parse as a [`Digest`] and returns
+/// [`Error::Held`] for other text.
 fn decoded(bytes: Option<Vec<u8>>) -> Result<Option<Record>, Error> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| Error::Held(format!("fuzz.json: {error}")))
+    let record: Record = serde_json::from_slice(&bytes)
+        .map_err(|error| Error::Held(format!("fuzz.json: {error}")))?;
+    let build = record.last.as_ref().map(|last| last.build.as_str());
+    if build.is_some_and(|build| Digest::parse(build).is_none()) {
+        return Err(Error::Held(
+            "fuzz.json: the last run's build is no SHA-256 digest".into(),
+        ));
+    }
+    Ok(Some(record))
 }
 
 fn store(root: &crate::store::HeldDir, record: &Record) -> io::Result<()> {
