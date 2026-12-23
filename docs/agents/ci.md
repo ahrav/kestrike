@@ -3586,9 +3586,10 @@ judge of any other job names none. `row` refuses a keyed job with no
 module or an empty one, another job with a module and a second `--module`
 at exit 2 with no receipt, and hands the module to the read-only path of
 `credit`; `admit` refuses a row whose judge's module misfits its job or
-is not its record's own. No arm of `row` serves a keyed job, so `row`
-ends on a row of one at exit 2, and `admit` reads no link of a row to a
-record of one. `row` reads the lane run whose evidence
+is not its record's own. An arm of `row` serves the job `loom`, and
+none serves `genmc`, `kani` or `tlc`, so `row` ends on a row of one of
+those three at exit 2, and `admit` reads no link of a row to a record of
+one. `row` reads the lane run whose evidence
 directory `EVIDENCE` names, with the receipt the lane's receipt step saved
 there, through the read-only path of `credit`; with no `EVIDENCE` it runs
 the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
@@ -3682,6 +3683,39 @@ scratch copies; a run the
 system kills leaves `verify-receipts-row-*` under `TMPDIR`, which
 `git worktree remove --force --force <directory>/tree` and the directory's
 removal clear.
+
+A row of the Loom lane names its module and selects one record of that
+module, or exact tests of the library that holds the module as
+`--package <package> --target lib`: the package is the one whose targets in
+`scripts/test-inventory.json` hold the module's declared target, and
+`admit` and `row` refuse another package or target. A run of exact tests
+and a mutant run read the judged commit's targets from Cargo's metadata
+and are exit 2 where the package's library reports its tests under another
+name than the module's declared target. A credited or a mismatched detail
+states the search the lane ran under, ahead of the records the row
+assumes: `search loom v<version> under each model's own bounds, with no
+LOOM_ variable in the lane's environment`. The version is the `- loom v`
+line of the lane's pins, and the rest is what `loom-env.txt` of the
+evidence records, the file in which the lane lists the `LOOM_` variables
+that its environment kept behind their clearing. Evidence with no such
+file, or with a variable listed there, and a receipt whose pins name no
+one version of Loom, are exit 2: a run that states no search gives no
+verdict. A run from a clean tree reads the Cargo configuration in effect
+for its scratch copy ahead of the lane's first step and is exit 2 where
+its `env` table sets a `LOOM_` name, which Cargo would give each test it
+starts; it records that reading as `loom-cargo-env.txt` in the evidence,
+and its detail ends that entry with `or in Cargo's env table`. A stored
+run's evidence states the lane's environment alone, so its detail makes
+no statement on the Cargo configuration of the host that ran it. A model's
+own bounds are the ones its builder sets in the source at the judged
+commit. The recipe is the hosted `loom` job's two steps under the
+workflow's `STABLE`, `NIGHTLY`, `LOOM`, `CARGO_BUILD_JOBS` and
+`RUST_TEST_THREADS`, and then the lane's receipt step. `--mutant` applies
+the row's line and reruns each test of the selection through
+`reproduce-test --release` under `RUSTFLAGS="--cfg loom"`, with no
+`LOOM_` variable in the rerun's environment and a watchdog of 3,600
+seconds a test; the reproducer starts the test executable itself, so no
+`env` table of Cargo reaches a rerun.
 
 ## Pre-push checks
 

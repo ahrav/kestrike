@@ -56,8 +56,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     lane's judgment, and a module other than the row's own names another judge than the\n\
     row's. Each of these is refused behind the placement of the receipt, so it clears an\n\
     earlier receipt at the path --receipt names. row hands the module to the read-only path\n\
-    of credit, which decides whether the job and the module cover the record. No arm of row\n\
-    serves a keyed job, so a row of one ends at exit 2, and admit reads no link of a row to a\n\
+    of credit, which decides whether the job and the module cover the record. An arm of row\n\
+    serves the job loom and none serves genmc, kani or tlc, so a row of one of those three\n\
+    ends at exit 2, and admit reads no link of a row to a\n\
     record of one. The word amends the verification contract's specification, whose clause\n\
     has a judge string keep its form: the judge of a keyed job names its module in that one\n\
     word, and the judge of any other job names none.\n\
@@ -120,7 +121,18 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     declares the mutant's old and new text as its one replacement in the file at the mutant's\n\
     path; no such control, or two, is exit 2. Exit 1 names that control with its declared\n\
     outcome, where the row's expected text ends that line and holds the outcome whole; with\n\
-    another expected text it is exit 2.\n";
+    another expected text it is exit 2.\n\
+    For the loom lane row judges a record of the judge's module, or exact tests of the\n\
+    library that holds the module, named as --package and --target lib. A credited or a\n\
+    mismatched detail states the search the lane ran under, ahead of the records the row\n\
+    assumes: the version of Loom from the lane's pins, and that loom-env.txt of the evidence\n\
+    records no LOOM_ variable, so each model ran under its own builder's bounds. A run from a\n\
+    clean tree also refuses a LOOM_ entry of the env table of the Cargo configuration in\n\
+    effect for its copy, at exit 2 ahead of the lane, and its detail states that as well; a\n\
+    stored run's evidence states the lane's environment alone. Evidence with no loom-env.txt\n\
+    or with a variable recorded there, and a receipt whose pins name no one version of Loom,\n\
+    are exit 2. --mutant reruns each test of the selection through reproduce-test --release\n\
+    under --cfg loom and no LOOM_ variable, with a watchdog of 3600 seconds a test.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

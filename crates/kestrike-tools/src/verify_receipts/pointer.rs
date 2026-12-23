@@ -28,6 +28,7 @@ use super::pointer_standing as standing;
 use super::quint_cases::{Listed, Runner};
 use super::report::{Refusal, TOOL};
 use super::row::{reported, unexpected};
+use super::row_loom::{LOOM, library};
 use super::row_receipt::absolute;
 use super::shared::nonblank;
 use crate::environ::Environ;
@@ -44,8 +45,10 @@ const HELD: &str = "ledger-held";
 const LEFT: &str = "ledger-left";
 /// A verification ledger's project file that is missing or gives no list to compare.
 const PROJECT_FILE: &str = "ledger-project";
-/// The job whose records a row links beside [`QUINT`], and whose tests a row selects by id.
+/// A row selects `workspace` tests by id in a target that `row` can map to the judge's package.
 pub(super) const WORKSPACE: &str = "workspace";
+/// The rule links a row to a record of one of these jobs.
+const LINKED: [&str; 3] = [WORKSPACE, QUINT, LOOM];
 /// The target by which a judge names a package's library. The library's own name is Cargo's
 /// to give, which the rule does not ask, so it holds a row of that target to no one name of
 /// the inventory, and by [`library_gap`] to a package that the inventory lists.
@@ -233,11 +236,13 @@ fn module_gap(named: &Judge, record: Option<&Object>) -> Option<String> {
 /// tree, its record is none of the catalog under the named job, its module misfits its job or
 /// is another than its record's own, by [`module_gap`], behind that refusal of its record and
 /// ahead of each other refusal of its selection, or its exact tests are selected
-/// for another lane than `workspace` or of a target that the command `row` cannot map: the
+/// of a target that the command `row` cannot map: the
 /// lane's run reports a target by its executable's name, the judge's word with `_` for each
 /// `-`, which the inventory lists for the judge's package and for no other, by the reading
 /// the command holds its own plan to ([`reported`]); a judge's [`LIBRARY`] is held to a
-/// package the inventory lists, by [`library_gap`]. A row whose
+/// package the inventory lists, by [`library_gap`]. The rule accepts exact test selections
+/// only for `workspace` and `loom`, and for `loom` only of the package and the library that
+/// [`library`] returns for the judge's module. A row whose
 /// `mutant.expect` is a text is held to the form by which the command takes a rejection,
 /// by the command's own reading ([`unexpected`]); the rule reads nothing else of a mutant and runs none. It also says why a row that reads `credited` stands over
 /// a Quint record with a case the lane withholds from credit, whether or not that case's block
@@ -295,7 +300,7 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
                 "{CATALOG} holds no record {linked} of the job {job}, which its judge names"
             ),
             _ if let Some(reason) = module_gap(&named, record) => reason,
-            Selection::Record(_) if ![WORKSPACE, QUINT].contains(&job) => {
+            Selection::Record(_) if !LINKED.contains(&job) => {
                 format!("the rule reads no link of a row to a record of the job {job}")
             }
             Selection::Record(linked) => {
@@ -312,8 +317,24 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
                 };
                 reason
             }
+            Selection::Exact {
+                package, target, ..
+            } if job == LOOM => {
+                let module = named.module.unwrap_or_default();
+                let gap = match library(head.inventory, module) {
+                    Ok((own, _)) if own == package && target == LIBRARY => None,
+                    Ok((own, _)) => Some(format!(
+                        "the lane's run of the module {module} reports the library of the package {own} alone, and its judge names {package} {target}"
+                    )),
+                    Err(undeclared) => Some(undeclared),
+                };
+                match gap {
+                    Some(gap) => gap,
+                    None => return assumed_gap(tree, row),
+                }
+            }
             Selection::Exact { .. } if job != WORKSPACE => format!(
-                "its judge selects exact tests, which the rule reads for the job {WORKSPACE} alone"
+                "its judge selects exact tests, which the rule reads for the jobs {WORKSPACE} and {LOOM} alone"
             ),
             Selection::Exact {
                 package, target, ..

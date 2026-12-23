@@ -2026,11 +2026,8 @@ fn a_top_level_line_that_is_no_plain_key_is_refused_by_a_sentence_of_its_own() {
 /// though a run of it would credit the record, and a module that is only the opening of its
 /// record's own is another as well. Each is a link that does not resolve and names the
 /// module, a record's own
-/// quoted, so that a module of two lines in the catalog is one line of the refusal. A row of
-/// a keyed job whose module is its record's own meets the standing refusal of a link the
-/// rule does not read, a Loom record's and a profiled checker's alike, as its selection of
-/// exact tests meets the standing one of the lane they are read for: the rule admits no row
-/// of a keyed job. Ahead of them all stands the refusal of a judge that holds an absolute
+/// quoted, so that a module of two lines in the catalog is one line of the refusal.
+/// Ahead of them all stands the refusal of a judge that holds an absolute
 /// path, which reads the judge's words and so the module's: a module that opens with `/` is
 /// no link, whatever its job and its record. The rule asks the module of a row whatever its
 /// status: each row is refused by the same line where it reads `credited`.
@@ -2051,7 +2048,7 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
         )
     };
     let spare = "the job workspace takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"";
-    let unread = "the rule reads no link of a row to a record of the job loom";
+    let unread = "the rule reads no link of a row to a record of the job genmc";
     let tests = |job: &str| format!("--job {job} {EXACT}");
     let linked = |id: &'static str, words: &str, reason: &str| {
         (id, words.to_owned(), "ledger-link", reason.to_owned())
@@ -2104,11 +2101,7 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
             &tests("workspace --module credit_model"),
             spare,
         ),
-        linked(
-            "own",
-            "--job loom --module credit_model --record model",
-            unread,
-        ),
+        linked("own", "--job genmc --module pr --record weak", unread),
         linked(
             "own-of-a-checker",
             "--job kani --module pr --record proof",
@@ -2116,8 +2109,13 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
         ),
         linked(
             "own-of-tests",
+            &tests("genmc --module pr"),
+            "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
+        ),
+        linked(
+            "own-of-loom-tests",
             &tests("loom --module credit_model"),
-            "its judge selects exact tests, which the rule reads for the job workspace alone",
+            "scripts/test-inventory.json declares no Loom module credit_model with a target",
         ),
         linked(
             "elsewhere",
@@ -2166,4 +2164,70 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
         let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
         assert_eq!(said, expected, "rows that read {status}");
     }
+}
+
+#[test]
+fn the_rule_reads_a_loom_row_s_link_and_holds_its_exact_tests_to_the_module_s_library() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "model", "job": "loom", "module": "credit_model", "tests": [], "controls": []}]}"#;
+    const INVENTORY: &str = r#"{"loom": {"credit_model": {"target": "replay"}},
+        "ordinary": {"replay": {"targets": ["replay"]}, "other": {"targets": ["other"]}}}"#;
+    let rows = [
+        ("linked", "--record model", None),
+        (
+            "of-the-library",
+            "--package replay --target lib --test a",
+            None,
+        ),
+        (
+            "of-another-package",
+            "--package other --target lib --test a",
+            Some("names other lib"),
+        ),
+        (
+            "of-another-target",
+            "--package replay --target replay_it --test a",
+            Some("names replay replay_it"),
+        ),
+    ];
+    let scratch = Scratch::new("pointer-loom");
+    let top = scratch.0.as_path();
+    let write = |path: &str, text: &str| {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    };
+    write(
+        "verification/e/project.yaml",
+        "frozen_paths:\n  - verification/e/statements/\n",
+    );
+    let row = |(id, words, _): &(&str, &str, Option<&str>)| {
+        format!(
+            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job loom --module credit_model {words}"}}"#
+        )
+    };
+    let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
+    write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
+    let (catalog, inventory) = (
+        json::parse(CATALOG).unwrap(),
+        json::parse(INVENTORY).unwrap(),
+    );
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let pointed = judgment(
+        top,
+        &Environ::new(),
+        &catalog,
+        &inventory,
+        &quint,
+        &named,
+        None,
+    );
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+    let library = "the lane's run of the module credit_model reports the library of the package replay alone, and its judge";
+    let refused = rows.iter().filter_map(|(id, _, named)| {
+        named.map(|named| format!("ledger-link: {LINE}: row {id}: {library} {named}"))
+    });
+    assert_eq!(said, refused.collect::<Vec<_>>());
 }
