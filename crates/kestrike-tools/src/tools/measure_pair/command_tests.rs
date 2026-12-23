@@ -1958,8 +1958,10 @@ fn a_record_whose_sync_fails_leaves_no_entry() {
 /// output and no entry. Where the name does not
 /// read, here in a directory whose every permission bit the link's step took away, the
 /// publication says that whether the record is written is unknown, with both causes, and the
-/// record in fact stands; the superuser reads the name whatever its directory's mode, and is
-/// answered that the record is written.
+/// record in fact stands; a process that the system lets pass a directory's permission bits
+/// reads the name whatever its directory's mode, and is answered that the record is written:
+/// the case takes which of the two it is from a lookup of a control entry of that directory
+/// under the mode 000.
 ///
 /// The case rejects a publication that reads every error of the link as a record not written,
 /// one that takes any entry at the name for the record, one that reads a name it cannot
@@ -2002,9 +2004,9 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
         "the path is one the system takes"
     );
     let ended = desk.lines(&gate(), &["--record", long.to_str().expect("UTF-8")]);
-    let named = format!(
-        "measure-pair: {long:?}: the record is not written: File name too long (os error 36)"
-    );
+    // The system's words for a name too long, as the C library of the build spells them.
+    let too_long = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+    let named = format!("measure-pair: {long:?}: the record is not written: {too_long}");
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
     assert_eq!(ended.err, [named]);
     let listed = fs::read_dir(desk.path("")).expect("the directory lists");
@@ -2016,6 +2018,7 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
 
     let closed = desk.path("closed");
     fs::create_dir(&closed).expect("the directory is made");
+    let control = desk.put("closed/control", "");
     let mode = |bits| fs::set_permissions(&closed, Permissions::from_mode(bits));
     let unread = closed.join("record.json");
     let shut = |file: &File, held: &File, name: &CStr| {
@@ -2024,10 +2027,11 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
         Err(lost())
     };
     let unknown = created(&unread, whole, File::sync_all, shut);
+    // Whether this process reads a name of the directory under the mode 000, as one that
+    // the system lets pass a directory's permission bits does, is read on a control entry.
+    let passes = fs::symlink_metadata(&control).is_ok();
     mode(0o700).expect("the directory takes its mode again");
-    // SAFETY: `geteuid` takes no argument and always succeeds.
-    let root = unsafe { libc::geteuid() } == 0;
-    let expected = match root {
+    let expected = match passes {
         true => Ok(()),
         false => Err(format!(
             "{unread:?}: whether the record is written is unknown: its link returned an error \
@@ -2146,18 +2150,23 @@ fn a_record_is_published_in_a_directory_that_gives_no_read_permission() {
 
 /// The record's directory is read from its path once: where the directory is moved aside
 /// inside the write and another is set at its name, the record stands in the directory that
-/// was opened, and the other holds nothing.
+/// was opened, and the other holds nothing. Each directory is given the mode 0700, whatever
+/// mask the test process was started under.
 ///
 /// The case rejects a link that reads the record's whole path again behind the write.
 #[test]
 fn a_record_stands_in_the_directory_that_was_opened_for_it() {
     let desk = Desk::new();
     let (run, aside) = (desk.path("run"), desk.path("aside"));
-    fs::create_dir(&run).expect("the run's directory is made");
+    let made = |directory: &Path| {
+        fs::create_dir(directory)?;
+        fs::set_permissions(directory, Permissions::from_mode(0o700))
+    };
+    made(&run).expect("the run's directory is made");
     let moved = |file: &mut dyn Write| {
         file.write_all(b"{}\n")?;
         fs::rename(&run, &aside)?;
-        fs::create_dir(&run)
+        made(&run)
     };
     created(&run.join("record.json"), moved, File::sync_all, linked).expect("the record is linked");
     let record = fs::read_to_string(aside.join("record.json"));
@@ -2311,8 +2320,9 @@ fn a_record_path_of_the_system_s_bound_for_a_path_is_refused() {
     let past = sized(bound, "past.json");
     let refused = created(&past, whole, File::sync_all, linked);
     let refused = refused.expect_err("the path passes the bound");
-    let long = "the record is not written: File name too long (os error 36)";
-    assert!(refused.ends_with(long), "{refused}");
+    let too_long = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+    let long = format!("the record is not written: {too_long}");
+    assert!(refused.ends_with(&long), "{refused}");
     let entry = fs::symlink_metadata(desk.path("past.json")).expect_err("no entry is made");
     assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
 }
