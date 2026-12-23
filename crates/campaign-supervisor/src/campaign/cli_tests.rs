@@ -45,16 +45,38 @@ fn a_sweep_with_no_workers_is_rejected_before_a_cgroup_root_is_sought() {
 #[test]
 fn a_fuzz_run_refuses_its_arguments_before_a_cgroup_root_is_sought() {
     let case = Case::new();
-    let range = "1 to 2147483647 seconds, 1 to 1024 workers";
+    let seconds = "it takes 1 to 2147483647 seconds";
+    let workers = "it takes 1 to 1024 workers";
+    let processes = "it takes 1 to 4194304 processes";
     for (name, line, reason) in [
         ("fuzz", vec![], "missing --for"),
-        ("fuzz", vec!["--for", "0"], range),
-        ("fuzz", vec!["--for", "2147483648"], range),
-        ("fuzz", vec!["--for", "60", "--workers", "0"], range),
-        ("fuzz", vec!["--for", "60", "--workers", "1025"], range),
-        ("fuzz", vec!["--for", "60", "--memory", "0"], range),
-        ("fuzz", vec!["--for", "60", "--processes", "0"], range),
-        ("fuzz", vec!["--for", "60", "--processes", "4194305"], range),
+        (
+            "fuzz",
+            vec!["--for", "0"],
+            "--for 0 is refused: it takes 1 to 2147483647 seconds",
+        ),
+        ("fuzz", vec!["--for", "2147483648"], seconds),
+        (
+            "fuzz",
+            vec!["--for", "60", "--workers", "0"],
+            "--workers 0 is refused: it takes 1 to 1024 workers",
+        ),
+        ("fuzz", vec!["--for", "60", "--workers", "1025"], workers),
+        (
+            "fuzz",
+            vec!["--for", "60", "--memory", "0"],
+            "--memory 0 is refused: it takes 1 byte or more",
+        ),
+        (
+            "fuzz",
+            vec!["--for", "60", "--processes", "0"],
+            "--processes 0 is refused: it takes 1 to 4194304 processes",
+        ),
+        (
+            "fuzz",
+            vec!["--for", "60", "--processes", "4194305"],
+            processes,
+        ),
         (
             "fuzz root",
             vec!["--for", "60", "--scope", "elsewhere"],
@@ -435,4 +457,336 @@ fn sweep_status_prints_the_summary_lines_under_its_flag_alone() {
         execute("sweep", &words(&case.root, &["--summary"])),
         Err(Error::Rejected(_))
     ));
+}
+
+/// The option keys each command's parser takes, written out by hand from
+/// the commands' own descriptions; `corpus` is its two forms.
+const TABLE: [(&str, &[&str]); 17] = [
+    (
+        "admit",
+        &[
+            "--target",
+            "--suffixes",
+            "--siblings",
+            "--explore",
+            "--state",
+            "--archive",
+            "--profile",
+            "--campaign",
+            "--run",
+            "--attempts",
+            "--watchdog",
+            "--cgroup-root",
+            "--set",
+        ],
+    ),
+    ("configure", &["--state", "--set"]),
+    ("show", &["--state"]),
+    ("status", &["--state"]),
+    (
+        "dispatch",
+        &[
+            "--state",
+            "--archive",
+            "--cgroup-root",
+            "--for",
+            "--max-attempts",
+            "--poll",
+            "--kill-wait",
+        ],
+    ),
+    ("findings", &["--state"]),
+    (
+        "dispose",
+        &["--state", "--finding", "--disposition", "--evidence"],
+    ),
+    (
+        "triage",
+        &[
+            "--state",
+            "--from-run",
+            "--step",
+            "--archive",
+            "--cgroup-root",
+        ],
+    ),
+    (
+        "calibrate",
+        &[
+            "--state",
+            "--archive",
+            "--profile",
+            "--run",
+            "--watchdog",
+            "--cgroup-root",
+            "--set",
+        ],
+    ),
+    ("report", &["--state"]),
+    (
+        "corpus",
+        &[
+            "--state",
+            "--archive",
+            "--bundle",
+            "--milestone",
+            "--cgroup-root",
+            "--asset",
+        ],
+    ),
+    ("collect", &["--state", "--dry-run"]),
+    (
+        "sweep",
+        &[
+            "--root",
+            "--archive",
+            "--campaign",
+            "--profiles",
+            "--workers",
+            "--batch",
+            "--wall",
+            "--for",
+            "--memory",
+            "--processes",
+            "--cgroup-root",
+            "--scope",
+            "--verdict",
+            "--set",
+        ],
+    ),
+    ("sweep-status", &["--root", "--summary"]),
+    (
+        "confirm",
+        &["--root", "--archive", "--slots", "--cgroup-root", "--scope"],
+    ),
+    (
+        "fuzz",
+        &[
+            "--root",
+            "--archive",
+            "--for",
+            "--workers",
+            "--memory",
+            "--processes",
+            "--cgroup-root",
+            "--scope",
+            "--verdict",
+        ],
+    ),
+    ("fuzz-status", &["--root"]),
+];
+
+/// The words of `text` that open with `--`, each cut at its first
+/// character that no option key holds.
+fn named(text: &str) -> std::collections::BTreeSet<&str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|word| word.starts_with("--"))
+        .collect()
+}
+
+/// `<command> --help` alone exits 0 for each of the 17 commands, and the
+/// text it prints opens with the usage of that command and names exactly
+/// the keys the command's parser takes.
+#[test]
+fn each_command_answers_help_and_names_each_key_of_its_table() {
+    use super::super::usage::{COMMANDS, help};
+    assert_eq!(
+        COMMANDS.iter().collect::<std::collections::BTreeSet<_>>(),
+        TABLE.iter().map(|(command, _)| command).collect()
+    );
+    let asked = ["--help".into()];
+    for (command, keys) in TABLE {
+        assert_eq!(run(command, &asked), Supervisor::Success, "{command}");
+        let text = help(command, &asked).expect("the command prints its usage");
+        assert!(
+            text.starts_with(&format!("usage: campaign {command} ")),
+            "{command}: {text}"
+        );
+        assert_eq!(named(&text), keys.iter().copied().collect(), "{command}");
+        let words: Vec<OsString> = keys
+            .iter()
+            .filter(|key| !["--explore", "--dry-run", "--summary"].contains(key))
+            .flat_map(|key| {
+                let value = if *key == "--set" { "slots=1" } else { "1" };
+                [OsString::from(key), value.into()]
+            })
+            .collect();
+        let forms: &[&str] = match command {
+            "corpus" => &["corpus-add", "corpus-remove"],
+            command => &[command],
+        };
+        let taken = |form: &str, key: &OsString| {
+            !matches!(
+                Args::parse(form, &[key.clone(), "1=1".into()]),
+                Err(Error::Rejected(reason)) if reason.contains("unknown or repeated option")
+            )
+        };
+        for pair in words.chunks(2) {
+            assert!(
+                forms.iter().any(|form| taken(form, &pair[0])),
+                "{command} takes {:?}",
+                pair[0]
+            );
+        }
+        assert!(help(command, &["--help".into(), "--help".into()]).is_none());
+        assert!(help(command, &[]).is_none());
+    }
+    assert!(help("sim", &asked).is_none());
+}
+
+/// The three texts written out for `corpus`, `admit` and `triage` keep
+/// the sentences their custody cases read.
+#[test]
+fn the_three_written_help_texts_keep_their_sentences() {
+    use super::super::usage::help;
+    let asked = ["--help".into()];
+    let corpus = help("corpus", &asked).unwrap();
+    assert!(corpus.starts_with("usage: campaign corpus add"));
+    for sentence in [
+        "corpus_bytes",
+        "frees one corpus_count slot",
+        "four 1 MiB stream bounds",
+    ] {
+        assert!(corpus.contains(sentence), "{sentence}");
+    }
+    for form in ["add", "remove"] {
+        assert_eq!(
+            help("corpus", &[form.into(), "--help".into()]),
+            Some(corpus.clone())
+        );
+    }
+    let admit = help("admit", &asked).unwrap();
+    for sentence in [
+        "--target ASSET",
+        "--watchdog SECONDS",
+        "corpus version current at admission",
+    ] {
+        assert!(admit.contains(sentence), "{sentence}");
+    }
+    let triage = help("triage", &asked).unwrap();
+    assert!(triage.contains("explicit reduce may repeat"));
+}
+
+/// The command list names each of the 17 commands once.
+#[test]
+fn the_command_list_names_each_command() {
+    use super::super::usage::{COMMANDS, commands};
+    let list = commands();
+    let words: Vec<&str> = list.split_whitespace().collect();
+    for command in COMMANDS {
+        assert_eq!(
+            words.iter().filter(|word| **word == command).count(),
+            1,
+            "{command}: {list}"
+        );
+    }
+}
+
+/// Each of a sweep's six range conditions refuses alone, with a line that
+/// names its option and the value given, and the sweep's root stays unmade.
+#[test]
+fn each_sweep_range_refuses_alone_and_names_its_option_and_value() {
+    let case = Case::new();
+    for (line, reason) in [
+        (
+            [("--profiles", "upload,,get"), ("--workers", "1")],
+            "--profiles upload,,get is refused: it takes profile names with no empty name",
+        ),
+        (
+            [("--profiles", "upload"), ("--workers", "0")],
+            "--workers 0 is refused: it takes 1 to 1024 workers",
+        ),
+        (
+            [("--profiles", "upload"), ("--workers", "1025")],
+            "--workers 1025 is refused: it takes 1 to 1024 workers",
+        ),
+        (
+            [("--profiles", "upload"), ("--batch", "0")],
+            "--batch 0 is refused: it takes more than 0 seconds",
+        ),
+        (
+            [("--profiles", "upload"), ("--wall", "0.0")],
+            "--wall 0.0 is refused: it takes more than 0 seconds",
+        ),
+        (
+            [("--profiles", "upload"), ("--memory", "0")],
+            "--memory 0 is refused: it takes 1 byte or more",
+        ),
+        (
+            [("--profiles", "upload"), ("--processes", "0")],
+            "--processes 0 is refused: it takes 1 to 4194304 processes",
+        ),
+        (
+            [("--profiles", "upload"), ("--processes", "4194305")],
+            "--processes 4194305 is refused: it takes 1 to 4194304 processes",
+        ),
+    ] {
+        let swept = swept(&case, &line);
+        assert!(
+            matches!(&swept, Err(Error::Rejected(found)) if found == reason),
+            "{reason}: {swept:?}"
+        );
+        assert!(!case.root.join("sweep").exists(), "{reason}");
+    }
+}
+
+/// `--set root=N` is refused where the settings are read, so `sweep`,
+/// `admit`, `calibrate` and `configure` each refuse it with one line that
+/// names `root`, and none makes its state or its root.
+#[test]
+fn a_root_setting_is_refused_in_the_same_words_by_each_command_that_takes_settings() {
+    let case = Case::new();
+    let absent = case.root.join("absent");
+    let path = absent.to_str().unwrap();
+    let reason = "--set root=1 is refused: a run's root is its seed, which admission derives";
+    for (command, line) in [
+        (
+            "sweep",
+            vec![
+                "--root",
+                path,
+                "--archive",
+                "/absent",
+                "--campaign",
+                "host",
+                "--profiles",
+                "upload",
+            ],
+        ),
+        (
+            "admit",
+            vec![
+                "--state",
+                path,
+                "--archive",
+                "/absent",
+                "--campaign",
+                "host",
+                "--profile",
+                "upload",
+            ],
+        ),
+        (
+            "calibrate",
+            vec![
+                "--state",
+                path,
+                "--archive",
+                "/absent",
+                "--profile",
+                "upload",
+            ],
+        ),
+        ("configure", vec!["--state", path]),
+    ] {
+        let mut words: Vec<OsString> = line.into_iter().map(OsString::from).collect();
+        words.extend(["--set".into(), "root=1".into()]);
+        let ran = execute(command, &words);
+        assert!(
+            matches!(&ran, Err(Error::Rejected(found)) if found == reason),
+            "{command}: {:?}",
+            ran.as_ref().err()
+        );
+        assert!(!absent.exists(), "{command}");
+    }
 }
