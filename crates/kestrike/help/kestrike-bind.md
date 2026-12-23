@@ -609,9 +609,9 @@ standard error takes each of them. A remedy names no removal of a record and no
 change of an entry another user could have written: it names another
 `--state-dir`, a file the approving deployment installs again, the
 release of a binding that its owner has confirmed, or the escalation
-that leaves the record in place. A remedy that names a release names
-`--other-state-dir` for each other owner's state directory beside the
-binding's own `--state-dir`: a release reads another owner's records
+that leaves the record in place. A remedy that gives a release command
+names `--other-state-dir` for each other owner's state directory beside
+the binding's own `--state-dir`: a release reads another owner's records
 only in the directories its command names.
 
 Each line the tool starts on standard error opens with `kestrike-bind: `.

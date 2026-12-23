@@ -85,6 +85,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "the metadata's `mac`, `device-number`, `network-card`, `local-ipv4s` or `subnet-ipv4-cidr-block`, or the device's `addr_assign_type`, `device` or `driver_override`, is missing or malformed.",
         "`local-ipv4s` also stands for a metadata address that is not the interface's one address inside its subnet or that the device does not carry, and `addr_assign_type` for a MAC that is not the device's permanent one.",
         "A bare kind or operating system error names none: `Lock(Kind(PermissionDenied))` stands, among others, for a device lock directory that its group or other users can reach.",
+        "A remedy that gives a release command names `--other-state-dir` for each other owner's state directory beside the binding's own `--state-dir`",
         "a symbolic link or behind more links than the kernel follows, a directory, below an entry that is no directory or named with a trailing separator,",
         "RB-bind-volume step 3 routes the line of a kept entry, which names the step; the line of a failed sweep names no entry and no step.",
         "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
