@@ -723,6 +723,7 @@ fn bind_slip(
             error @ (MappingsError::Version | MappingsError::Instance | MappingsError::Boot),
         ) => record_slip(error, arguments),
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
+        BindError::Wc(WcError::Interface(symbol)) => interface_slip(symbol, arguments, manifest),
         BindError::Wc(WcError::Loaded(name)) => loaded_slip(name, arguments, manifest),
         BindError::Wc(WcError::Module(name)) => module_slip(name, arguments, manifest),
         BindError::Posture => posture_slip(arguments),
@@ -732,7 +733,6 @@ fn bind_slip(
             WcError::Manifest(_)
             | WcError::ManifestFile { .. }
             | WcError::ManifestModule(_)
-            | WcError::Interface(_)
             | WcError::Mapping
             | WcError::Unverifiable,
         )
@@ -931,6 +931,51 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
             },
         ),
     }
+}
+
+fn interface_slip(
+    symbol: &str,
+    arguments: &Arguments,
+    manifest: Option<&WcManifest>,
+) -> Option<Slip> {
+    let config = match manifest {
+        Some(manifest) => format!("/boot/config-{}", manifest.kernel),
+        None => "/boot/config-<release> of the running kernel".to_owned(),
+    };
+    let cause = match symbol {
+        "CONFIG_IOMMUFD" | "CONFIG_VFIO_DEVICE_CDEV" => format!(
+            "{config} assigns {symbol}, and the tool takes a kernel whose configuration leaves \
+             it unassigned"
+        ),
+        "CONFIG_VFIO_IOMMU_TYPE1" => {
+            format!("the host has a guest IOMMU, and {config} holds {symbol} at neither y nor m")
+        }
+        "CONFIG_VFIO_NOIOMMU" => {
+            format!("the host has no guest IOMMU, and {config} does not hold {symbol} at y")
+        }
+        "iommu" => format!(
+            "the IOMMU class /sys/class/iommu could not be read, or a mount covers it, so the \
+             tool cannot tell which VFIO backend {config} must hold"
+        ),
+        _ => return None,
+    };
+    let escalate = "escalate with this output to the owner of the host's bindings";
+    let remedy = match (symbol, &arguments.action) {
+        (_, Action::Release) => format!(
+            "{escalate}, and leave the record {} in place",
+            arguments.record()
+        ),
+        ("iommu", Action::Bind(_)) => format!(
+            "run kestrike-bind in the host's own mount namespace, where /sys/class/iommu reads \
+             the kernel's own class; where the refusal stays, {escalate}"
+        ),
+        (_, Action::Bind(_)) => format!(
+            "{RELEASED}, boot a kernel whose configuration meets the rule kestrike-bind --help \
+             states, with the manifest the approving deployment wrote for that kernel; where \
+             no such kernel is approved, {escalate}"
+        ),
+    };
+    Slip::of(cause, remedy)
 }
 
 fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>) -> Option<Slip> {
@@ -2072,6 +2117,65 @@ mod tests {
     }
 
     #[test]
+    fn an_interface_refusal_names_the_rule_its_symbol_stands_for_and_the_configuration_file() {
+        let refused = |symbol| BindError::Wc(WcError::Interface(symbol));
+        let first = |symbol: &str| format!("kestrike-bind: Wc(Interface(\"{symbol}\"))");
+        let (bind, release) = (bind_request(&[]), release_request(&[]));
+        let manifest = approving("");
+        let boot = "once every binding of this host is released, boot a kernel whose configuration \
+                    meets the rule kestrike-bind --help states";
+        let escalate = "escalate with this output to the owner of the host's bindings";
+        let rows: [(&str, &str, &str); 5] = [
+            (
+                "CONFIG_IOMMUFD",
+                "/boot/config-k assigns CONFIG_IOMMUFD",
+                boot,
+            ),
+            (
+                "CONFIG_VFIO_DEVICE_CDEV",
+                "/boot/config-k assigns CONFIG_VFIO_DEVICE_CDEV",
+                boot,
+            ),
+            (
+                "CONFIG_VFIO_IOMMU_TYPE1",
+                "the host has a guest IOMMU, and /boot/config-k holds CONFIG_VFIO_IOMMU_TYPE1 at \
+                 neither y nor m",
+                boot,
+            ),
+            (
+                "CONFIG_VFIO_NOIOMMU",
+                "the host has no guest IOMMU, and /boot/config-k does not hold \
+                 CONFIG_VFIO_NOIOMMU at y",
+                boot,
+            ),
+            (
+                "iommu",
+                "the IOMMU class /sys/class/iommu could not be read, or a mount covers it",
+                "run kestrike-bind in the host's own mount namespace",
+            ),
+        ];
+        for (symbol, cause, remedy) in rows {
+            let bound = bind_lines(&refused(symbol), &bind, Some(&manifest));
+            assert_slip(&bound, &first(symbol), &[cause], &[remedy, escalate]);
+            let released = bind_lines(&refused(symbol), &release, None);
+            assert_slip(
+                &released,
+                &first(symbol),
+                &[&cause.replace(
+                    "/boot/config-k",
+                    "/boot/config-<release> of the running kernel",
+                )],
+                &[escalate, "leave the record /run/kb/mappings in place"],
+            );
+            for word in ["boot a kernel", "run kestrike-bind"] {
+                assert!(!released[2].contains(word), "{word}: {released:#?}");
+            }
+        }
+        let unknown = bind_lines(&refused("CONFIG_OTHER"), &bind, Some(&manifest));
+        assert_eq!(unknown, [first("CONFIG_OTHER")]);
+    }
+
+    #[test]
     fn a_control_character_of_a_cause_or_remedy_prints_as_its_escape() {
         let slip = Slip {
             cause: "/run/a\nkestrike-bind: remedy: forged\u{1b}[2K".to_owned(),
@@ -2643,7 +2747,7 @@ mod tests {
         };
         let state_line =
             "DeviceState { bdf: \"0000:00:1f.0\", driver: None, driver_override: None }";
-        let alone: [(BindError, String); 30] = [
+        let alone: [(BindError, String); 29] = [
             (
                 BindError::OtherOwner {
                     bdf: "0000:00:1f.0".into(),
@@ -2752,10 +2856,6 @@ mod tests {
             (
                 BindError::Eni(EniError::Management),
                 "kestrike-bind: Eni(Management)".into(),
-            ),
-            (
-                BindError::Wc(WcError::Interface("iommu")),
-                "kestrike-bind: Wc(Interface(\"iommu\"))".into(),
             ),
             (
                 BindError::Mappings(MappingsError::Boot),
