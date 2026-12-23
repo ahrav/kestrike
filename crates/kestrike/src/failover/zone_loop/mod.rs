@@ -14,8 +14,9 @@
 //! `silence.silent_us <= rule.fresh_us`; a host's first report sets the baseline and leaves `advanced` false.
 //! `DirectoryState::Retired` takes precedence over both `silence` and `instance`: `host_evidence` returns `Lost`.
 //!
-//! In `actuate`, `Lost` verdicts feed the census reservation and release, and an accepted report supplies a
-//! candidate's headroom and the era of its attach entry. Store records authorize every write that changes a shard's
+//! In `actuate`, `Lost` verdicts feed the census reservation and release, the survey's silent reading feeds the
+//! reservation of a silent standby's successor (SILENT-STANDBY), and an accepted report supplies a candidate's
+//! headroom and the era of its attach entry. Store records authorize every write that changes a shard's
 //! owner, generation or attempt. In `replace`, the survey's volume judgement starts a replacement receipt, and the
 //! flip names the host of the replacement's recorded attach event the shard's owner.
 //!

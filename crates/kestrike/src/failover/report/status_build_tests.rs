@@ -564,6 +564,7 @@ fn each_survey_state_fixes_its_class_or_defers_to_the_entry() {
         (ShardState::NoCandidate, None),
         (ShardState::Closed, None),
         (ShardState::StandbyUnknown, None),
+        (ShardState::StandbySilent, None),
         (ShardState::OwnerUnknown, None),
         (ShardState::VolumeImpaired, Some(Class::Blocked)),
         (ShardState::LossUnconfirmed, Some(Class::Blocked)),

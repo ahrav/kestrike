@@ -238,10 +238,10 @@ impl Fixture {
         self.world.reports.insert(host(number), bytes);
     }
 
-    /// The wait entries host `number` seals for its named standby roles, as a host that runs its processes does:
-    /// for each shard whose record names the host standby with its pair enrolled for a live attach of the active
-    /// volume, the entry `host::recover::standing` builds for that wait, in phase `Standby` as the host agent seals
-    /// it. A wait in `stopped` gives none.
+    /// The wait entries host `number` seals, as a host that runs its processes does: for each shard of another
+    /// owner whose active volume holds the host's enrolled pair for a live attach, the entry
+    /// `host::recover::standing` builds for that wait, in phase `Standby` as the host agent seals it. A wait in
+    /// `stopped` gives none.
     pub(crate) fn waits(&self, number: u64) -> Vec<VolumeEntry> {
         use crate::failover::poll::Holder;
         use crate::failover::records::{Record, VolumeRecord};
@@ -261,8 +261,8 @@ impl Fixture {
             };
             let volume = &volume;
             let stopped = self.stopped.contains(&(number, shard));
-            let named = record.standby == Some(waiting) && volume.enrolled(waiting).is_some();
-            if !named || stopped {
+            let waits = record.owner != waiting && volume.enrolled(waiting).is_some();
+            if !waits || stopped {
                 continue;
             }
             let holder = Holder {

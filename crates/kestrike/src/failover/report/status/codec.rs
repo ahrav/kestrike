@@ -27,7 +27,7 @@ use crate::net::ownership::Shard;
 const MAGIC: &[u8; 4] = b"RSTS";
 const DOMAIN: &[u8; 16] = b"ebs-recon-status";
 const KEY_DOMAIN: &[u8] = b"ebs-recon-status-key";
-/// The 4-byte counts of a part: seven classes, the stale count, five standby states, two needs, nineteen
+/// The 4-byte counts of a part: seven classes, the stale count, five standby states, two needs, twenty
 /// blockers, four attach counts, five closed causes, four receipt and four volume counts, four verdicts, the
 /// self-suspect count, four store outcomes, the event counts, the omitted count, the count of owners whose
 /// attach ended and the count of shards enrolling past the stuck bound.

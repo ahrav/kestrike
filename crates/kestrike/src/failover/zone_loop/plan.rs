@@ -14,14 +14,16 @@
 //!   and plans no step.
 //! - SILENT-STANDBY: a shard in [`Context::silent`] (`zone_loop::silent`), whose owner and named standby read live
 //!   while no accepted report shows the standby waiting, is not protected (`Zone::protected`), so its exposure
-//!   clock runs, and it needs a standby (`Zone::succeeds`): its need is [`Need::Standby`], which the owner's live
-//!   verdict admits, and never `Need::Fresh`. The silent standby has failed for the shard's census slot
-//!   (`Zone::slot_failed`) and is no incumbent and no candidate of that start, so the plan reserves another host
-//!   that `Zone::choose` accepts, and the reservation's loss evidence names the silent standby
-//!   (`Tick::lost` in `zone_loop::actuate`). From that reservation on the shard is under SLOT-HOST: the silent
-//!   standby stays named, with its attach, until the entry host's designation wins the shard record's write. Where
-//!   no other host takes the start the shard reads `StandbySilent` with `Blocker::StandbySilent` and plans no
-//!   step. The rule ends no attach.
+//!   clock runs, and it needs a standby: its need is [`Need::Standby`], which the owner's live verdict admits, and
+//!   never `Need::Fresh`. The silent standby has failed for the shard's census slot (`Zone::slot_failed`) and is no
+//!   incumbent and no candidate of that start, so the plan reserves another host that `Zone::choose` accepts, and
+//!   the reservation's loss evidence names the silent standby (`Tick::lost` in `zone_loop::actuate`). From that
+//!   reservation on the shard is under SLOT-HOST: the silent standby stays named, with its attach, until the entry
+//!   host's designation wins the shard record's write. A host whose pair is enrolled on the active volume is a
+//!   candidate, and takes the designation, only while its held report holds its own wait entry
+//!   (`Zone::waits`). From the volume checks on, the shard's row carries `Blocker::StandbySilent` for as long as the
+//!   standby reads silent, and reads `StandbySilent` where no host holds or takes the census slot
+//!   (`ShardPlan::name_silent`). The rule ends no attach.
 //! - HELD-RESTART: a shard whose owner's live report holds a held restart's diagnostic entry at the record's tenure or
 //!   one attempt below it (`ShardRecords::held`) carries `Blocker::RestartHeld` as its host-side blocker, ahead of the
 //!   owner entry's holds, with QUORUM-PREMISE's blockers first. The match is diagnostic evidence only: it inhibits no
@@ -418,6 +420,17 @@ pub struct ShardPlan {
     pub unit: Unit,
 }
 
+impl ShardPlan {
+    /// SILENT-STANDBY: the row of a shard whose named standby is silent carries `Blocker::StandbySilent`, and
+    /// reads `StandbySilent` where no host holds or takes the census slot.
+    fn name_silent(&mut self) {
+        self.blocker = Some(Blocker::StandbySilent);
+        if !matches!(self.state, ShardState::Enrolling { .. }) {
+            (self.state, self.closed) = (ShardState::StandbySilent, None);
+        }
+    }
+}
+
 /// What a shard's census slot reads of the in-flight units on one plan (UNITS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
@@ -702,7 +715,8 @@ fn unfinished(records: &ShardRecords, host: Host) -> bool {
 
 /// The shard's need under the caller's loss evidence `lost`: [`standbys::need_of`] with an [`unfinished`] standby
 /// read as lost. The plan, the transfer hold (`zone_loop::deploy`) and the status part's need counts
-/// (`report::status`) all read the need here, so each gives a shard the need the plan schedules.
+/// (`report::status`) all read the need here. The plan alone adds a standby need for an entry host that displaces
+/// a live named standby and for the successor of a silent one (`Zone::assess`).
 pub(crate) fn need_of(records: &ShardRecords, lost: impl Fn(Host) -> bool) -> Option<Need> {
     let lost = |host| lost(host) || unfinished(records, host);
     standbys::need_of(&records.record, &records.active, lost)
@@ -1065,12 +1079,18 @@ impl<'a> Zone<'a> {
         (record.standby).filter(|_| self.silent.contains(&record.shard))
     }
 
-    /// SILENT-STANDBY: whether the shard's one need is a successor of its silent standby: the records give no
-    /// need of their own and the census entry names no other host than that standby (SLOT-HOST).
-    fn succeeds(&self, records: &ShardRecords) -> bool {
-        self.silent(records).is_some()
-            && need_of(records, |host| self.lost(host)).is_none()
-            && self.displaced(records).is_none()
+    /// SILENT-STANDBY: whether `host` may take the shard's standby role: beside a silent standby, a host whose
+    /// pair is enrolled on the active volume may only while its held report holds its own wait entry.
+    fn waits(&self, records: &ShardRecords, host: Host) -> bool {
+        let record = &records.record;
+        let wait = |entry: &VolumeEntry| {
+            entry.phase == Some(OwnerPhase::Standby)
+                && (entry.shard, entry.volume) == (record.shard, record.active)
+        };
+        let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
+        self.silent(records).is_none()
+            || records.active.enrolled(host).is_none()
+            || report.is_some_and(|report| report.entries.iter().any(wait))
     }
 
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
@@ -1357,20 +1377,15 @@ impl<'a> Zone<'a> {
         if need == Need::Standby && self.verdict(record.owner) != HostEvidence::Live {
             return done(ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
         }
-        let silent = (ShardState::StandbySilent, Blocker::StandbySilent);
-        let succeeds = self.succeeds(records);
+        let silent = self.silent(records).is_some();
         if need == Need::Standby && self.device_guard(records, owner) {
-            let (state, blocker) = match succeeds {
-                true => silent,
+            let (state, blocker) = match silent {
+                true => (ShardState::StandbySilent, Blocker::StandbySilent),
                 false => (ShardState::NoCandidate, Blocker::DeviceFailureHold),
             };
             return done(state, Some(blocker));
         }
         let (state, blocker, work, closed) = match self.enroll(records, need, ends) {
-            // SILENT-STANDBY: where no other host takes the start, the state names the silent standby.
-            (state, ..) if succeeds && !matches!(state, ShardState::Enrolling { .. }) => {
-                (silent.0, Some(silent.1), Work::Idle, None)
-            }
             (state, blocker, Work::InFlight(..) | Work::Start(_), closed)
                 if judged.health.is_none() =>
             {
@@ -1379,7 +1394,7 @@ impl<'a> Zone<'a> {
             }
             enrolled => enrolled,
         };
-        let plan = ShardPlan {
+        let mut plan = ShardPlan {
             shard,
             state,
             blocker: blocker.or(host_side),
@@ -1388,13 +1403,16 @@ impl<'a> Zone<'a> {
             closed,
             unit: Unit::Absent,
         };
+        if silent {
+            plan.name_silent();
+        }
         (plan, work)
     }
 
     /// SLOT-HOST: the one host the shard's start may reserve, `None` when any candidate may take it. The census
     /// entry's host is the incumbent unless it is the owner, has failed or is in `ends`. Behind such an entry, at any
     /// target, and with no entry, the incumbent is a named standby that holds a live attach of the active volume and
-    /// does not read lost, whether or not its pair is enrolled: a failed entry host yields its entry to that standby
+    /// reads neither lost nor silent, whether or not its pair is enrolled: a failed entry host yields its entry to that standby
     /// alone, and with no entry, or an entry of the owner, that standby is the incumbent `Population::admit` judges.
     /// While that standby reads unknown or in conflict `Zone::enroll` stops the shard at `LossUnconfirmed`, also
     /// behind a failed entry host, where `Population::admit` judges the entry host alone and its loss opens the slot
@@ -1566,6 +1584,7 @@ impl<'a> Zone<'a> {
             })
             .filter(|view| view.verdict == HostEvidence::Live && view.entry.host != record.owner)
             .filter(|view| self.silent(records) != Some(view.entry.host))
+            .filter(|view| self.waits(records, view.entry.host))
             .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
             .filter(|view| !self.moving.holds(view.entry.host))
             .filter(|view| !self.stuck(records, view.entry.host));
@@ -2874,17 +2893,6 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         &mut shards,
         &mut steps,
     );
-    // SILENT-STANDBY: a successor's start that `admit` left with no host reads its silent standby.
-    for &(at, start) in &queue {
-        let plan = &mut shards[at];
-        if zone.succeeds(start.records) && !matches!(plan.state, ShardState::Enrolling { .. }) {
-            (plan.state, plan.blocker, plan.closed) = (
-                ShardState::StandbySilent,
-                Some(Blocker::StandbySilent),
-                None,
-            );
-        }
-    }
     let mut reserving: BTreeSet<Shard> = (steps.iter())
         .filter(|step| reserves(step))
         .map(Step::shard)
@@ -2938,6 +2946,12 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             shards[at].blocker = Some(Blocker::CensusFull);
         }
     }
+    // SILENT-STANDBY: a start that the admission or a pass above left with no host reads its silent standby.
+    for &(at, start) in &queue {
+        if zone.silent(start.records).is_some() {
+            shards[at].name_silent();
+        }
+    }
     steps.extend(releases);
     let replaces = zone.replacements(&ordered, &shards, (holds, &steps));
     steps.extend(replaces);
@@ -2968,7 +2982,7 @@ pub(crate) struct Memory {
     seen: Completeness,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
     pub(super) exposure: Exposure,
-    /// SILENT-STANDBY: when the loop first read each shard's present standby named on its present active volume.
+    /// SILENT-STANDBY: each shard's current run of surveys on which the rule's evidence stands.
     pub(super) named: Named,
     /// The census slots that hold an in-flight unit behind the last survey that read a census: those its plan
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves

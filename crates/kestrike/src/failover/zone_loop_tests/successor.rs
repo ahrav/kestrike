@@ -225,3 +225,135 @@ fn a_takeover_by_the_silent_standby_behind_the_moved_entry_commits_and_the_new_t
     assert_eq!(next.owner, silent);
     assert!(next.standby.is_some_and(|standby| standby != silent));
 }
+
+const NAMES_SILENT: Option<Blocker> = Some(Blocker::StandbySilent);
+
+/// Shard 1's standby is silent and the plan has reserved its successor, which the cell returns with the standby.
+fn succeeding(hosts: u64) -> (Cell, Host, Host) {
+    let mut cell = designated(hosts);
+    let silent = cell.shard(1).standby.unwrap();
+    cell.fixture.stopped.insert((silent.get(), 1));
+    for _ in 0..10 {
+        tick(&mut cell);
+    }
+    let (survey, _, slot) = tick(&mut cell);
+    let (state, blocker) = state_of(survey.plan(), 1);
+    assert!(matches!(state, ShardState::Enrolling { .. }), "{state:?}");
+    assert_eq!(blocker, NAMES_SILENT, "the reserving row names the standby");
+    (cell, silent, slot.unwrap())
+}
+
+/// The successor's process does not wait. A plan that designates an enrolled entry host whatever its reports
+/// hold names the successor on the third tick, and the shard reads `Protected` beside a second silent standby.
+#[test]
+fn a_successor_takes_the_designation_once_its_own_wait_entry_stands() {
+    let (mut cell, silent, successor) = succeeding(6);
+    cell.fixture.stopped.insert((successor.get(), 1));
+    for at in 0..15 {
+        let (survey, named, slot) = tick(&mut cell);
+        let (state, blocker) = state_of(survey.plan(), 1);
+        assert!(matches!(state, ShardState::Enrolling { .. }), "{state:?}");
+        assert_eq!(blocker, NAMES_SILENT, "tick {at}");
+        let steps = kinds(&survey);
+        assert!(steps.iter().all(|step| step.0 != "designate"), "{steps:?}");
+        assert_eq!((named, slot), (Some(silent), Some(successor)), "tick {at}");
+    }
+    assert!(cell.volume(1).enrolled(successor).is_some());
+    cell.fixture.stopped.remove(&(successor.get(), 1));
+    let (survey, named, _) = tick(&mut cell);
+    assert_eq!(kinds(&survey), [("designate", successor)]);
+    assert_eq!(named, Some(successor));
+    let (survey, ..) = tick(&mut cell);
+    assert_eq!(state_of(survey.plan(), 1), PROTECTED);
+}
+
+/// The first standby keeps its enrolled attach and no waiting process, and the successor's process stops behind
+/// its designation. The successor reads `Protected` for its own bound and then `StandbySilent`, and it stays
+/// named: the first standby is no candidate, and its attach closes the volume to a third host. A plan that passes
+/// over the named standby alone reserves the first standby again, which ranks first by its attach, and reads
+/// `Protected` for one bound behind each trade.
+#[test]
+fn two_hosts_with_no_waiting_process_trade_no_designation() {
+    for hosts in [3, 6] {
+        let (mut cell, first, second) = succeeding(hosts);
+        cell.run_until(10, |cell| cell.shard(1).standby == Some(second));
+        assert!(cell.volume(1).enrolled(first).is_some());
+        cell.fixture.stopped.insert((second.get(), 1));
+        for at in 0..40 {
+            let (survey, named, slot) = tick(&mut cell);
+            let expected = match at < 10 {
+                true => PROTECTED,
+                false => (ShardState::StandbySilent, NAMES_SILENT),
+            };
+            assert_eq!(state_of(survey.plan(), 1), expected, "{hosts}: tick {at}");
+            assert_eq!(
+                (kinds(&survey), named, slot),
+                (vec![], Some(second), Some(second))
+            );
+        }
+        cell.fixture.stopped.remove(&(first.get(), 1));
+        cell.run_until(10, |cell| cell.shard(1).standby == Some(first));
+        let named = cell.shard(1).standby;
+        assert_eq!(named, Some(first), "{hosts}: a waiting host succeeds");
+    }
+}
+
+/// The silent standby's wait entry returns behind the reservation of its successor: the row drops the blocker,
+/// and the successor's enrollment goes on to its designation (SLOT-HOST).
+#[test]
+fn an_entry_that_returns_behind_the_reservation_leaves_the_successor_s_enrollment_standing() {
+    let (mut cell, silent, successor) = succeeding(6);
+    cell.fixture.stopped.clear();
+    let (survey, named, slot) = tick(&mut cell);
+    let (state, blocker) = state_of(survey.plan(), 1);
+    assert!(matches!(state, ShardState::Enrolling { .. }), "{state:?}");
+    assert_eq!(blocker, None);
+    assert_eq!((named, slot), (Some(silent), Some(successor)));
+    cell.run_until(10, |cell| cell.shard(1).standby == Some(successor));
+    assert_eq!(cell.shard(1).standby, Some(successor));
+}
+
+/// The successor's host is lost behind its reservation, in a zone with no other host. A plan that reads the
+/// silent standby only while the census entry names no other host reads `NoCandidate` here.
+#[test]
+fn a_successor_that_is_lost_leaves_the_row_naming_the_silent_standby() {
+    let (mut cell, silent, successor) = succeeding(3);
+    cell.lose(successor.get());
+    let mut last = tick(&mut cell);
+    for _ in 0..40 {
+        last = tick(&mut cell);
+    }
+    let (survey, named, _) = last;
+    let silenced = (ShardState::StandbySilent, NAMES_SILENT);
+    assert_eq!(state_of(survey.plan(), 1), silenced);
+    assert_eq!((kinds(&survey), named), (vec![], Some(silent)));
+}
+
+/// The silent standby's host reports a device-failure hold on the shard's volume, so DEVICE-HOLD-GUARD starts no
+/// successor in a zone with hosts to take one. A plan that reads the guard's `NoCandidate` there leaves the
+/// row without the silent standby.
+#[test]
+fn a_device_failure_hold_beside_the_silent_standby_starts_no_successor_and_the_row_names_the_standby()
+ {
+    use crate::failover::report::Phase;
+    let mut cell = designated(6);
+    let silent = cell.shard(1).standby.unwrap();
+    let mut held = cell.fixture.waits(silent.get()).remove(0);
+    held.phase = Some(Phase::Held);
+    let mut rows = Vec::new();
+    for _ in 0..20 {
+        let survey = cell.survey_of(|number| match number == silent.get() {
+            true => vec![held],
+            false => Vec::new(),
+        });
+        cell.actuate(&survey);
+        cell.after_actuate();
+        rows.push((state_of(survey.plan(), 1), kinds(&survey)));
+    }
+    assert_eq!(rows[0].0.0, ShardState::Protected);
+    let silenced = (ShardState::StandbySilent, NAMES_SILENT);
+    for (at, row) in rows.iter().enumerate().skip(11) {
+        assert_eq!(*row, (silenced, vec![]), "tick {at}");
+    }
+    assert_eq!(cell.shard(1).standby, Some(silent));
+}
