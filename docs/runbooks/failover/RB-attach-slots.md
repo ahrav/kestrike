@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -59,15 +59,14 @@ outcomes read `Alarm(Binding)` on an `End` of that host (`ZoneLoop::actuate` in
 `failover/zone_loop/actuate.rs`). No step runs for that line, so it takes no store write, and the shard's
 other steps run as they do without it. While the plan refuses the end of the host that holds the shard's
 census slot, that slot holds no in-flight unit and takes no attach step. The listing refuses the rows in
-three cases (BIND-LISTED, `bind_listed` in `failover/reconcile.rs`): it omits an instance that a row gives
-a live entry that binds none and shows an instance that no attach or ended entry binds once those entries
-hold their rows' instances; the rows cannot fill the record, a live entry that binds none having no single
-row or two entries taking one instance, and the listing shows an instance that no stored attach or ended
-entry binds; or the listing shows the instance that the row gives the entry that ends while another live
-entry that binds none has no row, or a row whose instance the listing omits. In each case the listed
-instance may be another host's attachment, and the detach behind the end would go to it. The listing shows
+two cases (BIND-LISTED, `end_refused` in `failover/reconcile.rs`): it shows an instance that no attach or
+ended entry binds and that no row gives a host whose newest entry binds none; or the rows give the
+instance of the entry that ends to another live entry that binds none. In the first case the listed
+instance may be the host's own attachment under a wrong row, or another host's. An instance that the
+listing omits refuses nothing, whichever entry binds it. The listing shows
 a contradiction with the rows and does not prove which host an instance belongs to: rows that exchange the
-instances of two hosts pass while the listing shows both. The end's write asks the same function of the
+instances of two hosts pass while the listing shows both, and so do two wrong rows that name only listed
+or unattached instances. The end's write asks the same function of the
 record it reads (`Reconciler::end_attach_bound`), so an end step that meets that state over a record that
 moved behind its survey alarms `Binding` as well and writes nothing. On a tick with no listing of the
 volume the end step of an entry that binds no instance waits `Unlisted` and writes nothing. That wait
@@ -243,7 +242,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       and the shard shows its `LiveCap` row alone. Only where that host holds the shard's census slot, which
       is no shard that reads `LiveCap`, its attach step alarms `Binding` on every tick outside warm-up.
       Where the directory lists no entry for that host, another attach or ended entry of the record binds
-      the instance it lists, or the volume's listing refuses the directory's rows (BIND-LISTED, the three
+      the instance it lists, or the volume's listing refuses the directory's rows (BIND-LISTED, the two
       cases above), the end is refused: the plan holds no step for it
       (`Zone::ends`), on every tick
       outside warm-up the outcomes read `Alarm(Binding)` on an `End` of the host (`Plan::refused`), and the
@@ -258,9 +257,8 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       carries another key that is not spent, while the record stands so, and no operator act frees it on
       this tree; escalate to `{escalation_owner}` with the record, the directory rows of the record's
       hosts and the listing. An end that the listing refuses is planned again once the listing admits the
-      rows: the listed instance that no entry binds detaches, another unbound entry whose instance the
-      listing omits ends first, or a restarted process that runs the gated actuation admits a directory
-      whose row names the attached instance
+      rows: the listed instance that no entry binds detaches, or a restarted process that runs the gated
+      actuation admits a directory whose row names the attached instance
       ([the reconciler guide](../../agents/reconciler.md) states which instance a row names and how a
       corrected row is admitted). No process on this tree runs that end. The read that shows whose
       attachment a listed instance is, from a source other than the directory and that listing, and the

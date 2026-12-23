@@ -296,14 +296,14 @@ The standby attach record then leaves the entry unbound, the slot keeps its
 census place, and each
 later survey judges its own record and listing: the slot asks for a unit
 again on the first one that admits the binding. The end of an unbound
-entry is a separate write under the same check: where such an entry of a
+entry is a separate write under the same rule: where such an entry of a
 host outside the shard's roles grows stuck, its end binds the host's
 directory instance (`Reconciler::end_attach_bound`), and the detach behind
-it goes to that instance. That write asks the function that the standby
-attach record asks (`bind_listed`) of the volume record it read, every row
-of the directory and the tick's listing of the volume.
+it goes to that instance. That write asks its own function (`end_refused`)
+of the volume record it read, every row of the directory and the tick's
+listing of the volume.
 
-The function refuses in three cases:
+The first standby record is refused in two cases (`bind_listed`):
 
 1. The listing omits an instance that a row gives an unbound live entry and
    shows an instance that the check counts for no entry.
@@ -311,23 +311,42 @@ The function refuses in three cases:
    single row or two entries would take one instance, and the listing shows
    an instance that no stored attach or ended entry binds. An empty listing
    refuses nothing.
-3. The listing shows the instance that a row gives one unbound live entry
-   while another unbound live entry has no row, or a row whose instance the
-   listing omits.
 
-For an end, the third case reads the entry that ends: the end of the other
-entry, whose row's instance the listing omits, stays admitted. Of two such
-entries the one whose attachment is gone ends first, and the listed one ends
-on the next tick. The first standby record binds every unbound live entry in
-one write, so the third case refuses it whichever entry the listing shows. A
-volume whose only unbound entry is its owner's first attach is recorded as
-before. Two rows that name different instances for one host account for no
-listed instance.
+The end of an unbound entry is refused in two cases (`end_refused`):
+
+1. The listing shows an instance that no attach or ended entry binds and
+   that no row gives a host whose newest entry names no instance. This holds
+   whether or not the listing shows the instance of the entry that ends.
+2. The rows give the entry's instance to another unbound live entry. One of
+   the two rows is then wrong.
+
+Where another attach or ended entry already binds the row's instance, the end
+returns `Conflict` and writes nothing, as it did before the listing's check,
+and the plan refuses that end by the same line.
+
+An instance that the listing omits refuses neither write, whichever entry
+binds it or would bind it. A host that terminated leaves its row's instance
+out of the listing, and the loop ends no unbound entry of the owner, of the
+named standby or of an enrolled host, so a write that waited on such an
+entry would wait for good. Two stuck entries end in either order. Two rows
+that name different instances for one host account for no listed instance.
+
+Where every row is true, no end and no first record is refused. Where
+exactly one row is wrong, no end and no first record binds an entry by it
+while the listing can show the row wrong: the row names another entry's
+instance, or the listing shows the host's own. A wrong row that names an
+instance no host holds, of a host whose own instance the listing omits, binds
+an instance that holds no attachment.
 
 The listing shows a contradiction with the rows. It does not prove which
 host an instance belongs to: rows that exchange the instances of two hosts
-pass while the listing shows both. An independent source of each host's
-instance is separate work.
+pass while the listing shows both, and so do two wrong facts that name only
+listed or unattached instances. With the owner's row or binding on an
+unattached instance and a stuck host's row on the owner's attached one, the
+stuck host's end detaches the owner's attachment. The slot is then free, and
+in the zone double the loop names the next standby and the shard reads
+`Protected` again within twenty ticks with no change of the directory. An
+independent source of each host's instance is separate work.
 
 The two writers read different rows. The end reads every row of the
 directory: the entry's host can be one that the directory places in another
@@ -344,7 +363,9 @@ read `Alarm(Binding)` on an `End` of that host, with no store write and no
 detach, and the entry stays live and unbound. While the plan refuses the end
 of a slot's host, the slot holds no in-flight unit and takes no `Attach`
 step. It keeps its census place and asks for a unit again on the first
-survey whose plan refuses the end no longer. An end step that meets the same
+survey whose plan refuses the end no longer. A slot whose planned end waits
+for a listing that the survey does not hold reads the same until a survey
+reads the listing. An end step that meets the same
 state over a record that moved behind its survey returns the same alarm and
 returns its write to the tick. On a survey with no listing of the volume the
 end step of an unbound entry waits `Unlisted` and returns its write. The
@@ -357,7 +378,10 @@ entry that binds its instance ends with no listing.
 
 Under a row that names the host's attached instance, the record step's
 `RowUnlisted` wait and the end's `Binding` alarm end once the other listed
-instance detaches.
+instance detaches. No step of the loop detaches an instance that no entry
+binds, so a listed instance that nothing accounts for holds every end of an
+unbound entry of the volume until it detaches or the directory's row for its
+host is corrected.
 A row that names another instance takes a corrected directory: a later
 version keeps each host's instance, so a corrected row is admitted only as
 the first directory of a restarted process that runs the gated actuation.
