@@ -8,7 +8,7 @@
 //! the fence's receipt, `chaos/receipts/fences/<fence-id>.json` under the checkout's top. The
 //! ledger it is given is that checkout's own: its last name is `ledger.json` and its directory
 //! resolves to the `chaos` directory of the top's resolved form, and the tool reads the file at
-//! that place.
+//! that place. The row is the one row of the ledger's list of fences that holds the fence's id.
 //! Ahead of the removal, and again ahead of the write, the tool holds the receipt's directory to
 //! its place: under `chaos/receipts/` of the top, with no link on the way down to it. The removal
 //! and the write take the receipt by its name, and the removal is synced through the directory
@@ -33,7 +33,7 @@
 //! two strings as the tool started them and a refusal. An ending ahead of the removal starts no
 //! command and leaves an earlier receipt as it stands: words, an id, a ledger or a row the tool
 //! cannot read, a ledger that is not the checkout's own or whose place cannot be resolved, a
-//! fence the ledger does not hold, a start with SIGCHLD ignored, a
+//! fence the ledger does not hold or holds more than once, a start with SIGCHLD ignored, a
 //! receipts' directory that is absent or that stands outside its place or behind a link, and a
 //! receipt the tool cannot remove. The judgment of the receipts' directory comes a second time,
 //! ahead of the write: where the directory was moved or put behind a link while the commands
@@ -53,7 +53,7 @@
 //! The tool exits 0 behind a written receipt, with one line on standard output. It exits 1 for a
 //! probe that was not refused, and 2 for words it cannot read, an id of another form than the
 //! ledger's ids, a ledger that is not the checkout's own, a ledger or a row it cannot read, a
-//! receipts' directory out of its place, a
+//! fence the ledger holds more than once, a receipts' directory out of its place, a
 //! receipt it cannot remove or write, a removal it cannot sync, a command that does not start or
 //! that it does not see end within 120 seconds, and an identity command that fails or prints
 //! nothing, which ends the tool ahead of the probe. Each of those exits writes one line on
@@ -78,7 +78,7 @@ mod recorder {
 
     use super::NAME;
     use crate::chaos_contract::ledger::ID;
-    use crate::chaos_contract::{as_dict, get, rows_by_id, text};
+    use crate::chaos_contract::{as_dict, as_list, get, row_id, text};
     use crate::chaos_harness::reach::DEADLINE;
     use crate::chaos_harness::{read_json, replace_file};
     use crate::chaos_judges::core::receipt::stamp_now;
@@ -190,11 +190,20 @@ mod recorder {
         }
         let ledger = read_json(&own(top, Path::new(ledger))?, LEDGER_BYTES)
             .map_err(|fault| unrecorded(fault.words().to_string()))?;
-        let rows = rows_by_id(get(as_dict(&ledger), "fences"));
-        let Some(row) = rows.get(&fence) else {
+        // The fence's row is the one row of the ledger's list that holds its id: a list that
+        // holds the id twice names no row for the tool to start.
+        let mut rows = as_list(get(as_dict(&ledger), "fences"))
+            .iter()
+            .filter(|row| row_id(row) == Some(&fence));
+        let Some(row) = rows.next() else {
             return Err(unrecorded(format!("the ledger holds no fence {fence}")));
         };
-        let probe = as_dict(get(row, "probe"));
+        if rows.next().is_some() {
+            return Err(unrecorded(format!(
+                "the ledger holds the fence {fence} more than once"
+            )));
+        }
+        let probe = as_dict(get(as_dict(row), "probe"));
         let stated = |key: &str| match get(probe, key) {
             Value::String(line) if text(get(probe, key)) => Ok(line),
             _ => Err(unrecorded(format!(

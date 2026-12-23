@@ -142,7 +142,7 @@ fence with no receipt, and so does an exit 2 behind the tool's removal of the ea
 receipt. An exit 2 ahead of the removal starts no command and leaves an earlier receipt
 as it stands: the tool could not read its words, the ledger or the row, the ledger is
 not that checkout's own `chaos/ledger.json` or its place cannot be resolved, the ledger
-holds no such fence, the tool was started with SIGCHLD
+holds no such fence or holds its id more than once, the tool was started with SIGCHLD
 ignored, the directory
 `chaos/receipts/fences/` is absent or is reached through a link, or the receipt could
 not be removed. The tool judges that directory a second time ahead of its write: where

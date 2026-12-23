@@ -70,11 +70,21 @@ const RECEIPT: [&str; 2] = [
 /// The form of a receipt's time, with `0` for a digit.
 const TIME: &str = "0000-00-00T00:00:00Z";
 
-fn ledger(identity: &str, command: &str, expect: &str) -> String {
+/// `row` is a row of [`FENCE`] with the three probe texts.
+fn row(identity: &str, command: &str, expect: &str) -> String {
     let stated = r#""text": "The stand-in has no reach.", "enforced_by": "a stand-in""#;
     format!(
-        r#"{{"fences": [{{"id": "{FENCE}", {stated}, "probe": {{"identity": "{identity}", "command": "{command}", "expect": "{expect}"}}}}]}}"#
+        r#"{{"id": "{FENCE}", {stated}, "probe": {{"identity": "{identity}", "command": "{command}", "expect": "{expect}"}}}}"#
     )
+}
+
+/// `listed` is a ledger whose fences are `rows`.
+fn listed(rows: &[String]) -> String {
+    format!(r#"{{"fences": [{}]}}"#, rows.join(", "))
+}
+
+fn ledger(identity: &str, command: &str, expect: &str) -> String {
+    listed(&[row(identity, command, expect)])
 }
 
 /// `tree` makes a top level whose ledger gives [`FENCE`] the three probe texts, with the stand-ins
@@ -433,4 +443,33 @@ fn a_ledger_of_another_checkout_ends_the_tool_ahead_of_both_commands() {
     assert_eq!(probed_from(&own.0, &own.0).status.code(), Some(0));
     assert!(own.0.join(STARTED).exists(), "the top's own ledger");
     assert_eq!(receipts(&own.0), ["one-fence.json"]);
+}
+
+/// The tool starts the one row of the ledger's list that holds the fence's id. Where the list
+/// holds the id twice, with a valid refusing row last or with two rows alike, the tool ends with
+/// status 2 and one line ahead of its removal and of both commands: the earlier receipt holds
+/// its bytes, and neither stand-in made its file. A tool that takes the last row of an id starts
+/// it and records its refusal.
+#[test]
+fn a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands() {
+    let refusing = row(IDENTITY, REFUSED, EXPECT);
+    let lists = [
+        (
+            "another row ahead of a refusing one",
+            row(IDENTITY, THROUGH, EXPECT),
+        ),
+        ("two rows alike", refusing.clone()),
+    ];
+    for (name, first) in lists {
+        let tree = tree(IDENTITY, REFUSED, EXPECT);
+        let twice = listed(&[first, refusing.clone()]);
+        fs::write(tree.0.join("chaos/ledger.json"), twice).expect("the ledger is written");
+        earlier(&tree.0);
+        stopped(&probed(&tree.0, FENCE), 2, name);
+        let kept = fs::read_to_string(tree.0.join(PLACE)).ok();
+        assert_eq!(kept.as_deref(), Some("{}\n"), "{name}");
+        for made in [ASKED, STARTED] {
+            assert!(!tree.0.join(made).exists(), "{name}: {made}");
+        }
+    }
 }
