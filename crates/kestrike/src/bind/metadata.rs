@@ -7,6 +7,9 @@
 //! head included, accumulates into one buffer of the byte bound, refused at
 //! the first byte past it. The returned body is that same buffer with its
 //! head drained, so one owned copy of a response exists at a time.
+//!
+//! The error of a response whose status is other than 200 and 404 carries that status as its cause
+//! ([`ImdsStatus`]); its kind and its text are `InvalidData`'s.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -191,6 +194,28 @@ fn timed_out(error: io::Error) -> io::Error {
     }
 }
 
+/// The status of a response other than 200 and 404, the cause of the `InvalidData` error [`body`] returns for
+/// it. It displays as that kind does, so the error's text is the kind's own with or without the cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImdsStatus(u16);
+
+impl ImdsStatus {
+    /// The status behind `error`, where `error` is a metadata request's error for a response of a status other
+    /// than 200 and 404.
+    pub fn of(error: &io::Error) -> Option<u16> {
+        let status = error.get_ref()?.downcast_ref::<Self>()?;
+        Some(status.0)
+    }
+}
+
+impl fmt::Display for ImdsStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", io::ErrorKind::InvalidData)
+    }
+}
+
+impl std::error::Error for ImdsStatus {}
+
 /// The body of a 200 response, in `response`'s own buffer with the head
 /// drained; `NotFound` for a 404.
 ///
@@ -208,7 +233,8 @@ fn timed_out(error: io::Error) -> io::Error {
 /// # Errors
 ///
 /// `InvalidData` for a response outside that framing, one carrying a
-/// `Transfer-Encoding` header, or a status other than 200 and 404.
+/// `Transfer-Encoding` header, or a status other than 200 and 404; the
+/// last carries its status ([`ImdsStatus`]).
 pub(super) fn body(mut response: String) -> io::Result<String> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let text = response.as_str();
@@ -256,7 +282,7 @@ pub(super) fn body(mut response: String) -> io::Result<String> {
             Ok(response)
         }
         404 => Err(io::ErrorKind::NotFound.into()),
-        _ => Err(invalid()),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, ImdsStatus(code))),
     }
 }
 

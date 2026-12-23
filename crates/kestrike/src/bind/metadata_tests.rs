@@ -7,7 +7,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::metadata::{Imds, LIMITS, Limits, Metadata};
+use super::metadata::{Imds, ImdsStatus, LIMITS, Limits, Metadata};
 
 /// How the loopback server answers one request.
 #[derive(Clone)]
@@ -280,6 +280,20 @@ fn a_silent_server_refuses_after_one_wait() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// A response of a status other than 200 and 404 carries its status as the error's cause and reads as the kind
+/// `InvalidData` alone reads; a 404 and a response outside the framing carry no status.
+#[test]
+fn a_response_of_another_status_carries_its_status_and_reads_as_invalid_data() {
+    let refused = super::metadata::body("HTTP/1.1 403 Forbidden\r\n\r\n".to_owned()).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(ImdsStatus::of(&refused), Some(403));
+    assert_eq!(refused.to_string(), "invalid data");
+    for response in ["HTTP/1.1 404 Not Found\r\n\r\n", "garbage"] {
+        let error = super::metadata::body(response.to_owned()).unwrap_err();
+        assert_eq!(ImdsStatus::of(&error), None, "{response}");
+    }
 }
 
 /// Each framing case: the response bytes and the body or error kind the

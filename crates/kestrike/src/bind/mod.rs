@@ -433,7 +433,7 @@ pub(crate) use mappings::{
     sweep, sweep_at,
 };
 pub(crate) use mappings::{Unconfirmed, Unsynced};
-pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use metadata::{ENDPOINT, Imds, ImdsStatus, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub(crate) use tool::{Word, raw};

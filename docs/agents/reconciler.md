@@ -745,6 +745,50 @@ unexpired, and sends no request if it finds them expired. A run and a tick
 of the service can therefore differ with no change at the provider between
 them.
 
+## Credential read
+
+A call reads the instance role's credentials when its client holds none,
+or when the ones it holds have under 10 minutes left and the client's last
+read of them began 5 s ago or more. The read is three requests to the
+instance metadata service at 169.254.169.254, port 80: one IMDSv2 session
+of 60 s (`PUT /latest/api/token`), the role listing
+(`/latest/meta-data/iam/security-credentials/`) and the listed role's
+document. With no credentials held the three share 500 ms; with unexpired
+ones held they share at most half the time the call has left, and a read
+that fails leaves the held ones in use. A read that fails with none held
+ends its call at stage `Credentials` with the read's kind, and the call
+sends nothing. At a start that call is the table's open, so the run exits 1
+with
+`store table "<table>": DescribeTable call failed: Fault { action: "DescribeTable", stage: Credentials, kind: <kind>, elapsed: <time> }`
+and the unit starts it again every 30 s. A zone listing's line
+([Failed reads](#failed-reads)) and `verdict`'s line
+([Verdict output](#verdict-output)) print the kind in words, as
+`<action> failed at Credentials after <time>: <words>`.
+
+Four answers of the metadata service have a kind of their own. The option
+names are those of the instance's metadata options
+(`aws ec2 describe-instances --query 'Reservations[].Instances[].MetadataOptions'`):
+
+| `kind`, and its words | What the read met | What the read needs of the instance |
+| --- | --- | --- |
+| `PermissionDenied`, `permission denied` | A request got status 403: the metadata service is turned off for the instance, or it refuses the request. | `HttpEndpoint` reads `enabled`. |
+| `InvalidInput`, `invalid input parameter` | A request got status 401: the service did not accept the session token the read opened, which it answers for a token that is invalid or has expired. | A session the service keeps for the read: the next read opens a new one, so a kind that repeats goes to the service's owner with the line. |
+| `ResourceBusy`, `resource busy` | A request got status 503, the service's answer to a request it could not complete and asks for again, or 429. | Nothing of the options: the service limits the requests an instance sends it, and the next read asks again. |
+| `TimedOut`, `timed out` | The three requests did not end inside their wait: one got no answer, or the answers came late. | `HttpPutResponseHopLimit` covers the hops between the instance's interface and the service's process: EC2 sends the session's answer across at most that many, 1 by default, so a process one hop behind the interface, as in a container, gets none. |
+
+Every other failure keeps the kind of its own error: `NotFound`
+(`entity not found`) for status 404, an instance with no role or a listed
+role with no document; `InvalidData` (`invalid data`) for another status,
+a response outside the client's HTTP framing, a listing with no role, with
+more than one or with a name that is no single path segment, or a document
+without `Code` `Success`, its three key fields and an `Expiration` still
+ahead; `ConnectionRefused` or `NetworkUnreachable` where nothing listens
+at the address in the service's network namespace; `FileTooLarge` for an
+answer above 64 KiB; and `WouldBlock` (`operation would block`) where both
+of the client's refresh threads are still inside a request of an earlier
+read. A state of the instance in this list stands until someone changes
+the instance, and each restart ends the same way until then.
+
 ## Deployment
 
 `crates/kestrike-reconciler/kestrike-reconciler.service` runs `run`

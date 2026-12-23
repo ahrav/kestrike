@@ -820,6 +820,50 @@ fn an_unusable_listing_or_document_fails_the_refresh() {
     }
 }
 
+/// A metadata request that the service answers with a status ends the call at `Stage::Credentials` with the
+/// kind of that status, at the session request, at the listing and at the document alike, and the call sends
+/// nothing. The statuses are the ones EC2 documents for the service: 403 for a service that the instance's
+/// metadata options turn off, 401 for a session token it does not accept, 503 for a request to send again, and
+/// 404 for a path that holds nothing. 429 reads as 503 does, and 500 keeps `InvalidData`.
+#[test]
+fn a_refused_metadata_request_reads_by_its_status_at_each_of_the_three_requests() {
+    let statuses = [
+        ("403 Forbidden", ErrorKind::PermissionDenied),
+        ("401 Unauthorized", ErrorKind::InvalidInput),
+        ("429 Too Many Requests", ErrorKind::ResourceBusy),
+        ("503 Service Unavailable", ErrorKind::ResourceBusy),
+        ("404 Not Found", ErrorKind::NotFound),
+        ("500 Internal Server Error", ErrorKind::InvalidData),
+    ];
+    for (status, kind) in statuses {
+        for refused in [TOKEN_PATH, LISTING_PATH, DOCUMENT_PATH] {
+            let metadata = imds(move |path| {
+                Answer::Reply(match path {
+                    path if path == refused => reply(status, b""),
+                    TOKEN_PATH => reply("200 OK", b"token"),
+                    LISTING_PATH => reply("200 OK", b"cache-role"),
+                    _ => reply("200 OK", document("AKIDGOOD", origin() + MINUTE).as_bytes()),
+                })
+            });
+            let service = serve(|_| Answer::Reply(reply("200 OK", b"{}")));
+            let mut client = client(
+                Https::plain(),
+                service.host(),
+                metadata.address,
+                Manual::at(origin()),
+                Duration::from_secs(1),
+            );
+            let fault = client.send(&call()).unwrap_err();
+            assert_eq!(
+                (fault.stage, fault.kind),
+                (Stage::Credentials, kind),
+                "{status} at {refused}"
+            );
+            assert_eq!(service.served.connections(), 0, "{status} at {refused}");
+        }
+    }
+}
+
 #[test]
 fn a_listing_of_one_role_with_a_line_ending_is_read() {
     for listing in ["cache-role\n", "cache-role\r\n"] {

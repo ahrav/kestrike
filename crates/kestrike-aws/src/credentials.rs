@@ -15,6 +15,10 @@
 //! send keeps the other half. `keys` checks the credentials it returns
 //! against one clock reading and returns that reading for signing.
 //!
+//! A refresh that fails names what its metadata request met by its error
+//! kind (`kind`): the service's refusals read by their status, and every
+//! other failure keeps the kind of its own error.
+//!
 //! The refresh runs on one of the role's helper threads, of which a role
 //! keeps at most `REFRESHERS`. A refresh that finds each of them still
 //! inside a request of an earlier refresh is refused with `WouldBlock`,
@@ -27,7 +31,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
 
 use kept_threads::Workers;
-use kestrike::bind::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
+use kestrike::bind::{ENDPOINT, Imds, ImdsStatus, LIMITS, Limits, Metadata};
 
 use crate::clock::{Clock, parse_utc};
 use crate::sign::Keys;
@@ -234,11 +238,28 @@ fn collect(
         })?
 }
 
+/// The kind a failed metadata request gives its refresh. A response of a
+/// status reads by that status: 403, which the service answers while the
+/// instance's metadata options turn it off or refuse the request, as
+/// `PermissionDenied`; 401, its answer to a session token it does not
+/// accept, as `InvalidInput`; and 429 and 503, its answers to a request to
+/// send again, as `ResourceBusy`. Every other error keeps its own kind:
+/// `NotFound` for 404, `InvalidData` for another status or a response
+/// outside the HTTP framing, `TimedOut` for a request with no answer inside
+/// its wait, and the connect's or the write's kind.
+fn kind(error: io::Error) -> io::ErrorKind {
+    match ImdsStatus::of(&error) {
+        Some(403) => io::ErrorKind::PermissionDenied,
+        Some(401) => io::ErrorKind::InvalidInput,
+        Some(429 | 503) => io::ErrorKind::ResourceBusy,
+        _ => error.kind(),
+    }
+}
+
 /// `read` requires exactly one role in the listing and uses `is_role_name`
 /// to validate its name as a single path segment before appending it to
 /// `LISTING`. It starts each metadata request only before `cutoff`.
 fn read(endpoint: SocketAddr, limits: Limits, cutoff: Instant) -> Result<Held, io::ErrorKind> {
-    let kind = |error: io::Error| error.kind();
     let before_cutoff = || {
         if Instant::now() < cutoff {
             Ok(())
