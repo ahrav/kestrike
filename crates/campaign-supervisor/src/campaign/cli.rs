@@ -242,7 +242,7 @@ fn reported(value: serde_json::Value, failure: Option<Error>) -> Result<serde_js
     match failure {
         None => Ok(value),
         Some(failure) => {
-            let _ = writeln!(std::io::stdout().lock(), "{value}");
+            crate::output::line(&value);
             Err(failure)
         }
     }
@@ -872,22 +872,12 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
 
 pub fn run(command: &str, args: &[OsString]) -> Supervisor {
     if let Some(text) = super::usage::help(command, args) {
-        let _ = writeln!(std::io::stdout().lock(), "{text}");
+        crate::output::line(text);
         return Supervisor::Success;
     }
     match execute(command, args) {
         Ok(output) => {
-            let mut stdout = std::io::BufWriter::with_capacity(64 << 10, std::io::stdout().lock());
-            let written = match &output {
-                Output::Value(value) | Output::Verdict(value) => {
-                    serde_json::to_writer(&mut stdout, value).map_err(std::io::Error::from)
-                }
-                Output::Status(snapshot) => snapshot.write(&mut stdout),
-                Output::Lines(text) => stdout.write_all(text.as_bytes()),
-            };
-            let _ = written
-                .and_then(|()| writeln!(stdout))
-                .and_then(|()| stdout.flush());
+            crate::output::print(|out| written(&output, out));
             output.exit()
         }
         Err(error) => {
@@ -895,6 +885,19 @@ pub fn run(command: &str, args: &[OsString]) -> Supervisor {
             error.exit()
         }
     }
+}
+
+fn written(output: &Output, out: &mut dyn Write) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::with_capacity(64 << 10, out);
+    match output {
+        Output::Value(value) | Output::Verdict(value) => {
+            serde_json::to_writer(&mut out, value).map_err(std::io::Error::from)?;
+        }
+        Output::Status(snapshot) => snapshot.write(&mut out)?,
+        Output::Lines(text) => out.write_all(text.as_bytes())?,
+    }
+    writeln!(out)?;
+    out.flush()
 }
 
 #[cfg(test)]

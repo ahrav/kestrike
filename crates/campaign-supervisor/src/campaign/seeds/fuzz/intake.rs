@@ -462,7 +462,7 @@ pub(super) fn failing(artifacts: &HeldDir) -> Result<bool, Error> {
 
 /// Prints `line`; a closed standard output leaves the finding stored.
 fn printed(line: &str) {
-    let _ = io::Write::write_all(&mut io::stdout(), line.as_bytes());
+    crate::output::print(|out| out.write_all(line.as_bytes()));
 }
 
 /// The digest two runs of one input share: the SHA-256 of the records

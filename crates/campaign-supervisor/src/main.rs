@@ -24,8 +24,7 @@
 //! Output defaults to the command-named directory under its artifact directory.
 //! Other entries inside that artifact directory are refused before workers run.
 //! Reduce requires an external output directory.
-//! Malformed `sim` arguments exit 2. A failed write to standard output or
-//! error leaves the exit code unchanged.
+//! Malformed `sim` arguments exit 2.
 
 #![deny(unsafe_code)]
 
@@ -51,8 +50,7 @@ fn main() -> ExitCode {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         Some("gate") => campaign_supervisor::exit::Gate::run(&args[1..]),
         Some("--help") if args.len() == 1 => {
-            use std::io::Write;
-            let _ = writeln!(std::io::stdout(), "{}", commands());
+            campaign_supervisor::output::line(commands());
             Exit::Supervisor(Supervisor::Success)
         }
         _ => {
@@ -63,7 +61,7 @@ fn main() -> ExitCode {
             Exit::Supervisor(Supervisor::Rejected)
         }
     };
-    ExitCode::from(exit.code())
+    ExitCode::from(campaign_supervisor::output::status(exit.code()))
 }
 
 fn commands() -> String {
@@ -131,7 +129,6 @@ fn warn(line: &str) {
 mod launcher {
     use std::collections::BTreeMap;
     use std::ffi::OsString;
-    use std::io::Write;
     use std::path::{Path, PathBuf};
 
     use campaign_supervisor::exit::Sim;
@@ -159,9 +156,8 @@ mod launcher {
         Launch(Input, Options),
     }
 
-    /// Prints `line` to standard output; a failed write is ignored.
     pub(super) fn say(line: &impl std::fmt::Display) {
-        let _ = writeln!(std::io::stdout(), "{line}");
+        campaign_supervisor::output::line(line);
     }
 
     pub(super) fn archive(output: &Path, cargo: &Path) -> Sim {

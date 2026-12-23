@@ -239,3 +239,132 @@ fn a_state_path_with_no_directory_is_refused_and_nothing_is_made() {
     assert_eq!(made.status.code(), Some(0), "{}", text(&made.stderr));
     assert!(absent.join("config.json").is_file());
 }
+
+const SWEEP: &str = r#"{"build":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","campaign":"host","counts":{},"archive":"kept","profiles":{"upload":{"next":5,"runs":5,"pass":5,"uncredited":{},"suspects":0,"replays":0,"turns":0,"operations":0,"decisions":0,"faults_delivered":0,"active_us":0,"skipped_s":0,"skipped_us":0,"busy_us":0,"history":false}},"elapsed_ms":7000}"#;
+
+fn swept(scratch: &Scratch) -> String {
+    let root = scratch.0.join("root");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .expect("the root is made");
+    fs::write(root.join("sweep.json"), SWEEP).expect("the totals are written");
+    root.to_str().expect("the scratch path is UTF-8").to_owned()
+}
+
+fn lines(root: &str) -> Vec<Vec<&str>> {
+    vec![
+        vec!["--help"],
+        vec!["show", "--help"],
+        vec!["admit", "--help"],
+        vec!["sweep-status", "--root", root],
+        vec!["sweep-status", "--root", root, "--summary"],
+    ]
+}
+
+#[test]
+fn a_full_device_at_standard_output_is_told_and_exits_4() {
+    let scratch = Scratch::new();
+    let root = swept(&scratch);
+    let whole = campaign(&["sweep-status", "--root", &root]);
+    assert_eq!(whole.status.code(), Some(0), "{}", text(&whole.stderr));
+    assert!(text(&whole.stdout).starts_with(r#"{"campaign":"host","#));
+    for line in lines(&root) {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("the full device opens");
+        let ended = Command::new(env!("CARGO_BIN_EXE_campaign"))
+            .args(&line)
+            .stdin(Stdio::null())
+            .stdout(full)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("the binary starts");
+        assert_eq!(
+            text(&ended.stderr),
+            "campaign: standard output: No space left on device (os error 28)\n",
+            "{line:?}"
+        );
+        assert_eq!(ended.status.code(), Some(4), "{line:?}");
+    }
+}
+
+#[test]
+fn a_pipe_with_no_reader_at_standard_output_is_told_and_exits_4() {
+    let scratch = Scratch::new();
+    let root = swept(&scratch);
+    for line in lines(&root) {
+        let (reader, writer) = std::io::pipe().expect("a pipe opens");
+        drop(reader);
+        let ended = Command::new(env!("CARGO_BIN_EXE_campaign"))
+            .args(&line)
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("the binary starts");
+        assert_eq!(
+            text(&ended.stderr),
+            "campaign: standard output: Broken pipe (os error 32)\n",
+            "{line:?}"
+        );
+        assert_eq!(ended.status.code(), Some(4), "{line:?}");
+    }
+}
+
+#[test]
+fn a_refusal_with_nothing_to_print_keeps_its_status_and_names_no_stream() {
+    let scratch = Scratch::new();
+    let root = scratch.0.to_str().expect("the scratch path is UTF-8");
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device opens");
+    let ended = Command::new(env!("CARGO_BIN_EXE_campaign"))
+        .args(["sweep-status", "--root", root])
+        .stdin(Stdio::null())
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the binary starts");
+    assert_eq!(
+        text(&ended.stderr),
+        "campaign sweep-status: the root holds no sweep\n"
+    );
+    assert_eq!(ended.status.code(), Some(2));
+}
+
+#[test]
+fn a_command_that_ends_nonzero_keeps_its_status_and_still_names_the_stream() {
+    let scratch = Scratch::new();
+    let artifacts = scratch.0.join("artifacts");
+    let line = [
+        "sim",
+        "capabilities",
+        "--archive",
+        "/absent",
+        "--artifacts",
+        artifacts.to_str().expect("the scratch path is UTF-8"),
+    ];
+    let whole = campaign(&line);
+    assert_eq!(whole.status.code(), Some(2));
+    assert!(text(&whole.stdout).contains(r#""class":"rejected""#));
+    assert_eq!(text(&whole.stderr), "");
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device opens");
+    let ended = Command::new(env!("CARGO_BIN_EXE_campaign"))
+        .args(line)
+        .stdin(Stdio::null())
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the binary starts");
+    assert_eq!(
+        text(&ended.stderr),
+        "campaign: standard output: No space left on device (os error 28)\n"
+    );
+    assert_eq!(ended.status.code(), Some(2));
+}
