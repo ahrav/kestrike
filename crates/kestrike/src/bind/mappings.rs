@@ -301,7 +301,8 @@ fn removed_staging(
         return Err(Keeping::Bound(meta.len()));
     }
     if meta.len() > 0 {
-        let file = super::held_directory::reopened(&pinned, false).map_err(Keeping::Unopened)?;
+        let file =
+            super::held_directory::reopened(name, &pinned, false).map_err(Keeping::Unopened)?;
         if !(family.whole)(record, &file).map_err(Keeping::Unexamined)? {
             return Err(Keeping::Unproved);
         }
@@ -345,7 +346,12 @@ enum Failure {
 }
 
 impl KeptStaging {
+    /// If any entry satisfies `misplaced()`, `joined` formats every entry with an empty `act`.
     pub fn joined(kept: &[Self], directory: &Path, act: &str) -> String {
+        let act = match kept.iter().any(Self::misplaced) {
+            true => "",
+            false => act,
+        };
         let lines: Vec<String> = kept
             .iter()
             .map(|kept| kept.located(directory, act).to_string())
@@ -353,8 +359,19 @@ impl KeptStaging {
         lines.join("; ")
     }
 
+    pub fn misplaced(&self) -> bool {
+        let placement = |cause: &Keeping| match cause {
+            Keeping::Unopened(error) | Keeping::Unexamined(error) => {
+                super::Misplaced::of(error).is_some()
+            }
+            _ => false,
+        };
+        matches!(&self.0, Kept::Entry(_, cause) if placement(cause))
+    }
+
     /// For a kept entry, the display reads `kept the staging entry "<name>" in <directory>: <cause>; <act>`. A
     /// failure of the sweep uses [`KeptStaging`]'s display format.
+    /// If the entry satisfies `misplaced()` or `act` is empty, the display ends at `<cause>`.
     pub fn located<'a>(&'a self, directory: &'a Path, act: &'a str) -> impl std::fmt::Display + 'a {
         Located {
             kept: self,
@@ -433,10 +450,11 @@ impl std::fmt::Display for Located<'_> {
         let (directory, act) = (self.directory.display(), self.act);
         match &self.kept.0 {
             Kept::Entry(name, cause) => {
-                write!(
-                    f,
-                    "kept the staging entry {name:?} in {directory}: {cause}; {act}"
-                )
+                write!(f, "kept the staging entry {name:?} in {directory}: {cause}")?;
+                match act.is_empty() || self.kept.misplaced() {
+                    true => Ok(()),
+                    false => write!(f, "; {act}"),
+                }
             }
             Kept::Sweep(_) => self.kept.fmt(f),
         }
@@ -1074,8 +1092,13 @@ impl Mappings {
     /// [`Unconfirmed::DisplacedUncleared`], with the kind of the failure, where the look at the staging name or
     /// the unlink failed: the staging file may then stand, and the sweep of the watermark log's next open keeps
     /// a staged file that holds marks beside an absent log, over which that open is refused.
-    pub(crate) fn write_kept_over(path: &Path, bytes: &[u8], read: &File) -> io::Result<File> {
-        Self::kept(path, bytes, true, Some(read))
+    pub(crate) fn write_kept_over(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        read: &File,
+    ) -> io::Result<File> {
+        Self::kept_in(directory, name, bytes, true, Some(read))
     }
 
     /// The write of [`write_kept`](Self::write_kept); with `private` that of
@@ -1084,11 +1107,21 @@ impl Mappings {
     fn kept(path: &Path, bytes: &[u8], private: bool, read: Option<&File>) -> io::Result<File> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
-        let directory = HeldDirectory::open(parent)?;
-        let file = Self::installed_in(&directory, name, bytes, private, read)?;
-        let installed = directory.links(name, &file);
+        Self::kept_in(HeldDirectory::open(parent)?, name, bytes, private, read)
+    }
+
+    pub(crate) fn kept_in(
+        directory: impl std::borrow::Borrow<HeldDirectory>,
+        name: &OsStr,
+        bytes: &[u8],
+        private: bool,
+        read: Option<&File>,
+    ) -> io::Result<File> {
+        let file = Self::installed_in(directory.borrow(), name, bytes, private, read)?;
+        let installed = directory.borrow().links(name, &file);
+        // A directory passed by value closes when this closure returns, ahead of the directory's sync.
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
-            directory.readable()
+            directory.borrow().readable()
         }));
         Self::confirmed(installed, synced.map_err(Unsynced::error))?;
         Ok(file)
