@@ -102,7 +102,8 @@ fn covered(hit: (u64, u64), units: &[u64]) -> Vec<u64> {
 }
 
 #[test]
-fn one_misread_of_a_data_unit_of_a_two_unit_slot_keeps_every_object_with_a_row_on_it() {
+fn one_misread_of_a_data_unit_of_a_two_unit_slot_holds_the_start_and_costs_no_object_with_a_row_on_it()
+ {
     for seed in SEEDS {
         let base = roomy(seed);
         let held = base.world.held.clone();
@@ -110,42 +111,30 @@ fn one_misread_of_a_data_unit_of_a_two_unit_slot_keeps_every_object_with_a_row_o
             .into_iter()
             .flat_map(|at| [(at, Bad::Lying), (at, Bad::Other(base.slot[3 - at]))])
         {
+            let what = format!("seed {seed} unit {at} {bad:?}");
             let unit = base.slot[at];
             let mut world = base.world.fork();
-            let inc = world.incarnate(Identity::owner(), READ, lie(unit, bad));
-            let ran = inc.ran();
+            let first = world.incarnate(Identity::owner(), READ, lie(unit, bad));
+            held_and_nothing_written(&first, &what);
+            assert_eq!((first.applied, issues(&first, unit)), (1, 2), "{what}");
+            let warm = refusal_of(&first).warm;
             assert_eq!(
-                (inc.applied, issues(&inc, unit)),
-                (1, 2),
-                "seed {seed} unit {at} {bad:?}"
+                (warm.failed_units, warm.unread_units, warm.disputed_units),
+                (0, 1, 1),
+                "{what}"
             );
+            let next = world.incarnate(Identity::owner(), READ, None);
+            let ran = next.ran();
             let warm = ran.warm.as_ref().expect("the load's report").warm;
-            assert_eq!(
-                (warm.failed_units, warm.unread_units, warm.reread_units),
-                (0, 0, 1),
-                "seed {seed} unit {at} {bad:?}"
-            );
-            assert_eq!(
-                warm.installed as usize,
-                held.len(),
-                "seed {seed} unit {at} {bad:?}"
-            );
-            assert_eq!(
-                tally(ran, &held, &base.ever),
-                whole(&held),
-                "seed {seed} unit {at} {bad:?}"
-            );
-            assert_eq!(firing(&ran.entries), NONE, "seed {seed} unit {at} {bad:?}");
-            assert_eq!(
-                inc.after.checkpoint, inc.before.checkpoint,
-                "seed {seed} unit {at} {bad:?}"
-            );
+            assert_eq!(warm.installed as usize, held.len(), "{what}");
+            assert_eq!(tally(ran, &held, &base.ever), whole(&held), "{what}");
+            assert_eq!(firing(&ran.entries), NONE, "{what}");
         }
     }
 }
 
 #[test]
-fn one_misread_of_a_slot_read_of_one_two_or_four_units_loads_every_object() {
+fn one_misread_of_a_slot_read_of_one_two_or_four_units_leaves_each_changed_unit_unread() {
     let base = roomy(1);
     let held = base.world.held.clone();
     for units in READS {
@@ -154,33 +143,32 @@ fn one_misread_of_a_slot_read_of_one_two_or_four_units_loads_every_object() {
         {
             let unit = base.slot[at];
             let mut world = base.world.fork();
-            let inc = with_reads(units, || {
-                world.incarnate(Identity::owner(), READ, lie(unit, bad))
+            let (first, next) = with_reads(units, || {
+                let first = world.incarnate(Identity::owner(), READ, lie(unit, bad));
+                (first, world.incarnate(Identity::owner(), READ, None))
             });
             let what = format!("reads of {units} units, unit {at}, {bad:?}");
-            let ran = inc.ran();
-            let read = covered(inc.hit.expect("the read that lied"), &base.slot);
+            held_and_nothing_written(&first, &what);
+            let read = covered(first.hit.expect("the read that lied"), &base.slot);
             longest = longest.max(read.len());
             assert!(read.contains(&unit), "{what}: {read:?}");
-            assert_eq!(inc.applied, 1, "{what}");
+            assert_eq!(first.applied, 1, "{what}");
             for unit in &base.slot {
                 let twice = usize::from(read.contains(unit));
-                assert_eq!(issues(&inc, *unit), 1 + twice, "{what}: unit {unit}");
+                assert_eq!(issues(&first, *unit), 1 + twice, "{what}: unit {unit}");
             }
-            let warm = ran.warm.as_ref().expect("the load's report").warm;
+            let warm = refusal_of(&first).warm;
             assert_eq!(
                 (
                     warm.failed_units,
-                    warm.unread_units,
-                    warm.reread_units as usize
+                    warm.unread_units as usize,
+                    warm.disputed_units as usize
                 ),
-                (0, 0, read.len()),
+                (0, read.len(), read.len()),
                 "{what}"
             );
-            assert_eq!(warm.installed as usize, held.len(), "{what}");
-            assert_eq!(tally(ran, &held, &base.ever), whole(&held), "{what}");
-            assert_eq!(firing(&ran.entries), NONE, "{what}");
-            assert_eq!(inc.after.checkpoint, inc.before.checkpoint, "{what}");
+            assert_eq!(tally(next.ran(), &held, &base.ever), whole(&held), "{what}");
+            assert_eq!(firing(&next.ran().entries), NONE, "{what}");
         }
         assert_eq!(
             longest > 1,
@@ -191,9 +179,8 @@ fn one_misread_of_a_slot_read_of_one_two_or_four_units_loads_every_object() {
 }
 
 #[test]
-fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
+fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_holds_the_start_and_costs_no_record() {
     let base = base(1);
-    let held = &base.world.held;
     let blocks: Vec<u64> = (base.certified.iter().copied())
         .chain(base.later.iter().copied())
         .chain([base.last, base.unwritten])
@@ -203,43 +190,22 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
         for (unit, bad) in (blocks.iter())
             .flat_map(|unit| [(*unit, Bad::Lying), (*unit, Bad::Other(base.slot[0]))])
         {
-            let mut world = base.world.fork();
-            let form = Form::Once(bad);
-            let incs = with_reads(units, || recover(&mut world, (unit, form), [2, 0]));
             let what = format!("reads of {units} blocks, unit {unit}, {bad:?}");
-            let first = &incs[0];
-            let hit = first.hit.expect("the read that lied");
-            let read = covered(hit, &blocks);
+            let mut world = base.world.fork();
+            let lied = (unit, Form::Once(bad));
+            let incs = with_reads(units, || recover(&mut world, lied, [2, 0]));
+            held_and_nothing_written(&incs[0], &what);
+            let read = covered(incs[0].hit.expect("the read that lied"), &blocks);
             longest = longest.max(read.len());
             assert!(read.contains(&unit), "{what}: {read:?}");
-            assert_eq!(first.applied, 1, "{what}");
+            assert_eq!(incs[0].applied, 1, "{what}");
             for block in &read {
-                assert_eq!(
-                    issues(first, *block),
-                    3,
-                    "{what}: block {block}: a block of a read that lied loads or takes its class on two equal reads behind the lie"
-                );
+                assert_eq!(issues(&incs[0], *block), 2, "{what}: block {block}");
             }
-            assert_eq!(first.after.checkpoint, first.before.checkpoint, "{what}");
-            assert!(
-                !matches!(first.opened, Opened::Short(_)),
-                "{what}: a read that lied once holds no incarnation"
-            );
-            assert_eq!(incs.len(), 1, "{what}");
-            let warm = first.ran().warm.as_ref().expect("the tenure's report").warm;
-            assert_eq!(
-                (
-                    warm.suffix_damage,
-                    warm.suffix_unread,
-                    warm.suffix_tails,
-                    warm.reread_tails
-                ),
-                (0, 0, 1, 1),
-                "{what}"
-            );
-            assert_eq!(firing(&first.ran().entries), NONE, "{what}");
-            let ran = incs.last().unwrap().ran();
-            assert_eq!(tally(ran, held, &base.ever), whole(held), "{what}");
+            let warm = refusal_of(&incs[0]).warm;
+            assert!(warm.disputed_blocks > 0, "{what}");
+            assert_eq!(warm.disputed_blocks, warm.suffix_missed, "{what}");
+            serves_warm(&incs[1], &base, &what);
         }
         assert_eq!(
             longest > 1,
@@ -250,40 +216,24 @@ fn one_misread_of_a_journal_read_of_one_two_or_four_blocks_costs_no_record() {
 }
 
 #[test]
-fn one_misread_of_the_second_issue_of_the_read_that_holds_the_log_s_end_costs_no_record() {
+fn one_misread_of_the_second_issue_of_the_read_that_holds_the_log_s_end_holds_the_start_and_costs_no_record()
+ {
     let base = base(1);
-    let held = &base.world.held;
     for units in READS {
         for bad in [Bad::Lying, Bad::Other(base.slot[0])] {
+            let what = format!("reads of {units} blocks, {bad:?}");
             let mut world = base.world.fork();
             let lied = (base.unwritten, Form::Second(bad));
             let incs = with_reads(units, || recover(&mut world, lied, [2, 0]));
-            let what = format!("reads of {units} blocks, {bad:?}");
-            let first = &incs[0];
+            held_and_nothing_written(&incs[0], &what);
             assert_eq!(
-                (first.applied, issues(first, base.unwritten)),
-                (1, 3),
-                "{what}: the second issue lied, and the read is issued a third time"
+                (incs[0].applied, issues(&incs[0], base.unwritten)),
+                (1, 2),
+                "{what}: the second issue lied"
             );
-            assert_eq!(first.after.checkpoint, first.before.checkpoint, "{what}");
-            assert!(
-                !matches!(first.opened, Opened::Short(_)),
-                "{what}: a read that lied once holds no incarnation"
-            );
-            assert_eq!(incs.len(), 1, "{what}");
-            let warm = first.ran().warm.as_ref().expect("the tenure's report").warm;
-            assert_eq!(
-                (
-                    warm.suffix_damage,
-                    warm.suffix_unread,
-                    warm.suffix_tails,
-                    warm.reread_tails
-                ),
-                (0, 0, 1, 0),
-                "{what}"
-            );
-            assert_eq!(firing(&first.ran().entries), NONE, "{what}");
-            assert_eq!(tally(first.ran(), held, &base.ever), whole(held), "{what}");
+            let warm = refusal_of(&incs[0]).warm;
+            assert!(warm.disputed_blocks > 0, "{what}");
+            serves_warm(&incs[1], &base, &what);
         }
     }
 }
@@ -302,7 +252,7 @@ fn a_restart_with_no_fault_reads_each_unit_once_and_the_block_of_the_tail_twice(
 }
 
 #[test]
-fn damaged_blocks_ahead_of_a_last_block_misread_once_drop_the_checkpoint_as_a_right_read_of_it_does()
+fn damaged_blocks_ahead_of_a_last_block_misread_once_hold_the_start_and_the_next_start_drops_the_checkpoint()
  {
     let plan = Plan {
         one: Some(One::Remove),
@@ -325,13 +275,18 @@ fn damaged_blocks_ahead_of_a_last_block_misread_once_drop_the_checkpoint_as_a_ri
                     Form::Rest(_) => (ahead[0], 0),
                     _ => (base.last, 1),
                 };
-                let incs = with_reads(1, || recover(&mut world, (unit, form), [2, 0]));
-                let first = &incs[0];
+                let starts = [2 + usize::try_from(applied).unwrap(), 0];
+                let incs = with_reads(1, || recover(&mut world, (unit, form), starts));
+                assert_eq!(incs[0].applied, applied, "{what}");
+                if applied > 0 {
+                    held_and_nothing_written(&incs[0], &what);
+                    assert_eq!(refusal_of(&incs[0]).warm.disputed_blocks, 1, "{what}");
+                }
+                let first = &incs[usize::try_from(applied).unwrap()];
                 assert!(
                     first.held_on("Unloadable(StaleWrite)", ("Drop", "Dropped")),
                     "{what}"
                 );
-                assert_eq!(first.applied, applied, "{what}");
                 let warm = first
                     .end()
                     .warm
@@ -351,7 +306,7 @@ fn damaged_blocks_ahead_of_a_last_block_misread_once_drop_the_checkpoint_as_a_ri
     }
 }
 
-fn keep_beside(media: &Media, block: &[u8]) -> u64 {
+pub(super) fn keep_beside(media: &Media, block: &[u8]) -> u64 {
     let mut media = media.borrow_mut();
     let units = media.len() / IO_UNIT;
     let at = |unit: usize| unit * IO_UNIT..(unit + 1) * IO_UNIT;
@@ -405,8 +360,8 @@ fn a_replacement_s_block_that_opens_once_with_another_record_behind_a_failed_rea
         );
         assert_eq!(
             (first.applied, issues(first, base.last)),
-            (2, 3),
-            "{what}: the third issue is right"
+            (2, 2),
+            "{what}: no read is issued a third time"
         );
         assert!(first.before.checkpoint.is_some(), "{what}");
         assert_eq!(first.after.checkpoint, first.before.checkpoint, "{what}");

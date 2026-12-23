@@ -22,28 +22,10 @@
 //!   Incorrect bytes in a device read can invalidate checks for multiple units and blocks in that read.
 //!   The decode defers a window whose read failed a unit's check and requests the whole read again ([`Reread`]).
 //!   The decode uses the second read to decode the deferred window.
-//!   A unit loads when its second read opens it and its first read failed a check or returned the same unit
-//!   checksum. A unit counts as failed when both reads fail the same check and their unit checksums match.
-//!   Every other pair of reads counts the unit as unread: two reads that open it with different checksums, a second
-//!   read that fails a different check or fails with another unit checksum, and a second read that returns fewer
-//!   than `UNIT_LEN` bytes for the unit.
-//!   A contradiction between decoded units, or a refusal of the guard, counts as the slot's
-//!   damage when every unit that opened did so on its first read. Otherwise each unit that opened on its second read
-//!   alone counts as unread, and the load ends `Unreadable`.
-//!   The replay requests the containing read again for each suffix's first hole and for each block that verifies
-//!   under the other block-write encoding, and it runs over each read's latest bytes.
 //!   A read opens a block when the block passes its header and chunk checks and its parts decode.
 //!   A block that any issue of its read left without bytes is unread for this load.
 //!   The bytes of a block that was never written fail the magic check.
-//!   A failure of a suffix's records counts as damage when each block that the failed check read has returned its
-//!   latest bytes twice, and so has each other block of that suffix that was read more than once.
 //!   If a record remains open at the suffix's end, the record check fails at the suffix's last block.
-//!   Replay requests a third read for each block that still requires confirmation. A block that the third read
-//!   leaves unsettled counts as unread.
-//!   A block that was read again stays unread where the check of its suffix's records needs its latest bytes a
-//!   second time and does not get them.
-//!   The replay requests reads in at most [`CONFIRM_ROUNDS`] rounds. After the last round, a block that needs a
-//!   further read counts as unread.
 //! - The checkpoint's ancestry suffixes replay as one job beside the slot's windows, and each destination gives its
 //!   whole entries their fate under the replay's [`Patch`] and withholds those of a session the reader does not admit,
 //!   as the replay withholds them; the load is the destination's kept entries and the suffix's live entries routed to
@@ -100,8 +82,8 @@ use super::super::record::{
     verify_header,
 };
 use super::capture::CaptureEntry;
-use super::delta::{Block, BlockHole, Identity, identity_of, open, verifies};
-use super::delta_replay::{Checked, Fate, Fetch, Hole, Patch, Seek, SuffixReport, lsns, patch};
+use super::delta::{BlockHole, Identity, identity_of};
+use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, lsns, patch};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
     fingerprint, key_high, last_fits, shared_key,
@@ -1295,11 +1277,7 @@ pub struct SlotLoad {
     pub slot_withheld: u64,
     /// The slot's whole entries the decode found on its intact units, before the suffix.
     pub slot_found: u64,
-    /// Slot units whose first read failed a check and whose second read verified (CONFIRM-BEFORE-COUNT).
-    pub reread_units: u32,
-    /// `reread_tails` counts suffix tails added by the final replay relative to the first-read replay, comparing
-    /// tails by LSN and cause.
-    pub reread_tails: u32,
+    pub disputed_units: u32,
     /// The replay's patch, which the load holds until it is dropped: finishing a load then releases no large
     /// allocation while the helpers release the seals' buffers.
     patch: Arc<Patch>,
@@ -1319,8 +1297,7 @@ impl SlotLoad {
             slot_superseded: 0,
             slot_withheld: 0,
             slot_found: 0,
-            reread_units: 0,
-            reread_tails: 0,
+            disputed_units: 0,
             patch: Arc::new(Patch::new(&SuffixReport::default(), std::iter::empty())),
         }
     }
@@ -1397,9 +1374,7 @@ thread_local! {
     pub(crate) static REPLAY_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Counts the suffix replay passes that replay jobs ran on this thread.
     pub(crate) static REPLAYS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    /// When `LATEST_OPENS` is true, replay jobs on this thread load every block that the block's latest read opens: a
-    /// negative control.
-    pub(crate) static LATEST_OPENS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static KEEP_DISPUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Seals on this thread keep the entries the patch supersedes: a negative control.
     pub(crate) static KEEP_SUPERSEDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Seals on this thread keep every entry of a chunk no window job classified: a negative control.
@@ -1934,15 +1909,12 @@ impl Facts {
     }
 }
 
-/// `Window` covers units `[first, first + count)`. Unit `first + i` counts as unread when
-/// `i >= bytes.len() / UNIT_LEN` or bit `i` of `absent` is set.
 #[derive(Debug)]
 pub struct Window {
     context: Arc<Context>,
     first: u32,
     count: u32,
     bytes: Vec<u8>,
-    absent: u64,
     patch: Option<Arc<Patch>>,
     /// The most rows the window holds: [`ROWS`] for each unit of its read.
     room: usize,
@@ -1976,6 +1948,7 @@ pub struct WindowOut {
     /// A reservation for the window's entry chunks failed.
     refused: bool,
     confirms: bool,
+    disputed: u32,
     /// The window's read buffer, emptied, which the decode keeps for a later read's copy.
     bytes: Vec<u8>,
     /// The unit whose rows pass the window's room and the count of its rows the window holds.
@@ -2004,68 +1977,14 @@ pub struct ReplayJob {
     prefix: Layout,
     cut: u64,
     ancestry: Vec<Suffix>,
-    /// Maps each suffix read's first LSN to its block count, the bytes of its latest issue and that issue's absent
-    /// mask: bit `i` is set when the issue holds no bytes of block `i`.
-    blocks: BTreeMap<u64, (u64, Vec<u8>, u64)>,
-    /// Maps the first LSN of each read issued more than once to the bytes and the absent mask of its earlier issues,
-    /// in issue order.
-    earlier: BTreeMap<u64, Vec<(Vec<u8>, u64)>>,
-    /// The first LSN of each read whose latest issue awaits the replay's judgment.
-    landed: Vec<u64>,
-    rounds: u32,
-    tails: Option<Vec<Hole>>,
-    kept: Option<Kept>,
-    /// A read sets `changed` when its latest bytes differ from its previous bytes; the next replay clears it.
-    changed: bool,
-    /// The LSNs that count as unread, in ascending order.
-    withheld: Vec<u64>,
-    unreadable: Vec<u64>,
+    blocks: Reads,
 }
 
-/// The maximum number of rounds of second and third reads one replay requests.
-pub const CONFIRM_ROUNDS: u32 = super::super::checkpoint::READ_DEPTH as u32;
+type Reads = BTreeMap<u64, (u64, Vec<u8>)>;
 
-fn is_absent(absent: u64, at: u64) -> bool {
-    at < u64::from(u64::BITS) && absent >> at & 1 == 1
-}
-
-/// How the replay counts a block or requests another read, from the bytes its read's issues returned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Settled {
-    Loads,
-    Classed,
-    Unread,
-    /// The replay needs another issue of the read to decide how to count the block.
-    Open,
-}
-
-/// The replay result retained while its requested reads are pending.
-type Kept = (Vec<CaptureEntry>, SuffixReport, Arc<Patch>, Checked);
-
-/// A replay job and the `(first LSN, block count)` reads it requests again.
-type Again = (Box<ReplayJob>, Vec<(u64, u64)>);
-
-/// A replay job that waits for the reads it requests again, each by its `(first LSN, block count)`. The fields are
-/// private, so a caller hands the value to [`SlotDecode::landed`] as [`run`] returned it:
-///
-/// ```compile_fail,E0616
-/// use kestrike::storage::checkpoint::Done;
-/// fn emptied(done: Done) {
-///     if let Done::Reread(mut waiting) = done {
-///         waiting.reads.clear();
-///     }
-/// }
-/// ```
-///
-/// ```compile_fail,E0624
-/// fn take(decode: &mut kestrike::storage::checkpoint::SlotDecode) {
-///     let _ = decode.take_reread(|_, _| true);
-/// }
-/// ```
-#[derive(Debug)]
-pub struct Waiting {
-    job: Box<ReplayJob>,
-    reads: Vec<(u64, u64)>,
+fn image(bytes: &[u8], place: u64) -> Option<&[u8]> {
+    let at = place as usize * UNIT_LEN;
+    bytes.get(at..at + UNIT_LEN)
 }
 
 /// A read the decode requests again, whole (CONFIRM-BEFORE-COUNT).
@@ -2085,7 +2004,7 @@ pub struct Replayed {
     report: SuffixReport,
     chunks: Vec<Chunk>,
     units: u64,
-    reread_tails: u32,
+    firsts: Reads,
 }
 
 /// A job of one slot decode. It owns what it writes and shares only the decode's immutable context and patches, so
@@ -2105,7 +2024,6 @@ pub enum Done {
     Window(Box<WindowOut>),
     Dest(Box<DestJob>),
     Replay(Box<Replayed>),
-    Reread(Waiting),
 }
 
 impl Done {
@@ -2151,123 +2069,29 @@ pub fn run(work: Work) -> Done {
             job.refused |= job.guard.key == Some(LoadRefusal::Memory);
             Done::Dest(job)
         }
-        Work::Replay(job) => match job.replay() {
-            Ok(replayed) => Done::Replay(Box::new(replayed)),
-            Err((job, reads)) => Done::Reread(Waiting { job, reads }),
-        },
+        Work::Replay(job) => Done::Replay(Box::new(job.replay())),
     }
 }
 
 impl ReplayJob {
-    fn replay(mut self: Box<Self>) -> Result<Replayed, Again> {
+    fn replay(self: Box<Self>) -> Replayed {
         #[cfg(test)]
         assert!(!REPLAY_PANIC.with(std::cell::Cell::get));
-        let context = Arc::clone(&self.context);
-        let more = self.rounds < CONFIRM_ROUNDS;
-        let (mut again, mut unread) = (Vec::new(), Vec::new());
-        for read in std::mem::take(&mut self.landed) {
-            let (Some(&(count, ..)), Some(earlier)) =
-                (self.blocks.get(&read), self.earlier.get(&read))
-            else {
-                continue;
-            };
-            for lsn in read..read + count {
-                match self.settled(read, lsn) {
-                    Settled::Loads | Settled::Classed => {}
-                    Settled::Open if more && earlier.len() < 2 => again.push((read, count)),
-                    Settled::Open | Settled::Unread => unread.push(lsn),
-                }
-            }
-        }
-        let changed = std::mem::take(&mut self.changed);
-        let fresh = self.withhold(unread) || changed;
-        let kept = self.kept.take().filter(|_| !fresh);
-        let (mut live, mut report, mut patch, mut checked) = kept.unwrap_or_else(|| self.patched());
-        let mut unread = Vec::new();
-        let mut ranges = checked.clone();
-        if !report.withheld.is_empty() {
-            let firsts = self.ancestry.iter();
-            let firsts = firsts.map(|suffix| lsns(suffix, self.cut, &self.prefix).start);
-            ranges.extend(firsts.map(|first| (first, first)));
-        }
-        for (lsn, read) in self.once(&ranges) {
-            let issues = 1 + self.earlier.get(&read.0).map_or(0, Vec::len);
-            match more && issues < 3 {
-                true => again.push(read),
-                false => unread.push(lsn),
-            }
-        }
-        if self.withhold(unread) {
-            drop((live, report, patch, checked));
-            (live, report, patch, checked) = self.patched();
-        }
-        let holes = self.unconfirmed_holes(&report);
-        if more && !(holes.is_empty() && again.is_empty()) {
-            let mut reads = again;
-            reads.extend(holes.iter().map(|hole| hole.1));
-            reads.sort_unstable();
-            reads.dedup();
-            self.rounds += 1;
-            self.tails.get_or_insert_with(|| report.tails.clone());
-            self.kept = Some((live, report, patch, checked));
-            return Err((self, reads));
-        }
-        for (lsn, _) in holes {
-            report.unread.push(lsn);
-            report.missed += 1;
-        }
-        let first = self.tails.as_deref();
-        let differs = |tail: &&Hole| first.is_some_and(|first| !first.contains(tail));
-        let reread_tails = report.tails.iter().filter(differs).count() as u32;
-        let mut units = 0u64;
-        let mut chunks: Vec<Entries> = (0..context.destinations)
-            .map(|_| Entries::default())
-            .collect();
-        for entry in live {
-            units = units.saturating_add(units_of(&entry.extents, &context.limits));
-            let (print, dest) = context.route(&entry.key);
-            chunks[dest].push(&entry, print);
-        }
-        let chunks = chunks.into_iter().map(Chunk::of).collect();
-        Ok(Replayed {
-            context,
-            patch,
-            report,
-            chunks,
-            units,
-            reread_tails,
-        })
-    }
-
-    fn withhold(&mut self, unread: Vec<u64>) -> bool {
-        let held = self.withheld.len();
-        self.withheld.extend(unread);
-        self.withheld.sort_unstable();
-        self.withheld.dedup();
-        self.withheld.len() != held
-    }
-
-    fn patched(&self) -> Kept {
         #[cfg(test)]
         REPLAYS.with(|replays| replays.set(replays.get() + 1));
-        let context = &self.context;
-        let reader = (context.crc, context.checkpoint.shard, context.reader);
+        let context = Arc::clone(&self.context);
         let replayed = patch(
             context.write,
-            reader,
+            (context.crc, context.checkpoint.shard, context.reader),
             (&self.prefix, &context.limits),
             self.cut,
             &self.ancestry,
             |lsn, unit| match self.unit(lsn) {
-                _ if self.unreadable.binary_search(&lsn).is_ok() && self.unreturned(lsn) => {
-                    Fetch::Unreadable
-                }
-                _ if self.withheld.binary_search(&lsn).is_ok() => Fetch::Unread,
                 Some(bytes) => {
                     unit.copy_from_slice(bytes);
-                    Fetch::Read
+                    true
                 }
-                None => Fetch::Unread,
+                None => false,
             },
         );
         let (live, report, patch, checked) = replayed.unwrap_or_else(|_| {
@@ -2285,185 +2109,59 @@ impl ReplayJob {
                 Checked::new(),
             )
         });
-        (live, report, Arc::new(patch), checked)
-    }
-
-    /// `unreturned(lsn)` is false exactly when at least one issue of the load returned bytes for block `lsn`.
-    fn unreturned(&self, lsn: u64) -> bool {
-        let Some((&read, &(count, ..))) = self.blocks.range(..=lsn).next_back() else {
-            return true;
-        };
-        lsn - read >= count || self.images(read, lsn).iter().all(Option::is_none)
+        let judged = self.judged(&report, &checked);
+        let mut firsts = self.blocks;
+        firsts.retain(|read, _| judged.contains(read));
+        let mut units = 0u64;
+        let mut chunks: Vec<Entries> = (0..context.destinations)
+            .map(|_| Entries::default())
+            .collect();
+        for entry in live {
+            units = units.saturating_add(units_of(&entry.extents, &context.limits));
+            let (print, dest) = context.route(&entry.key);
+            chunks[dest].push(&entry, print);
+        }
+        let chunks = chunks.into_iter().map(Chunk::of).collect();
+        Replayed {
+            context,
+            patch: Arc::new(patch),
+            report,
+            chunks,
+            units,
+            firsts,
+        }
     }
 
     fn unit(&self, lsn: u64) -> Option<&[u8]> {
-        let (first, (_, bytes, absent)) = self.blocks.range(..=lsn).next_back()?;
-        let place = lsn - first;
-        let at = place as usize * UNIT_LEN;
-        bytes
-            .get(at..at + UNIT_LEN)
-            .filter(|_| !is_absent(*absent, place))
+        let (first, (_, bytes)) = self.blocks.range(..=lsn).next_back()?;
+        image(bytes, lsn - first)
     }
 
-    fn images(&self, read: u64, lsn: u64) -> Vec<Option<&[u8]>> {
-        let place = lsn - read;
-        let at = place as usize * UNIT_LEN;
-        let held = |absent: u64| !is_absent(absent, place);
-        let earlier = self.earlier.get(&read).into_iter().flatten();
-        let earlier =
-            earlier.map(|(issue, absent)| issue.get(at..at + UNIT_LEN).filter(|_| held(*absent)));
-        let latest = self.blocks.get(&read);
-        let latest = latest
-            .and_then(|(_, issue, absent)| issue.get(at..at + UNIT_LEN).filter(|_| held(*absent)));
-        earlier.chain([latest]).collect()
-    }
-
-    fn settled(&self, read: u64, lsn: u64) -> Settled {
-        let holds = |suffix: &&Suffix| lsns(suffix, self.cut, &self.prefix).contains(&lsn);
-        let Some(session) = self
-            .ancestry
-            .iter()
-            .find(holds)
-            .map(|suffix| suffix.session)
-        else {
-            return Settled::Loads;
+    fn judged(&self, report: &SuffixReport, checked: &[(u64, u64)]) -> BTreeSet<u64> {
+        let holes = report.damage.iter().chain(&report.tails);
+        let holes = holes.filter(|hole| hole.cause != BlockHole::Unread);
+        let ranges = checked.iter().flat_map(|&(from, at)| from..=at);
+        let rested = (holes.map(|hole| hole.lsn))
+            .chain(report.other.iter().copied())
+            .chain(ranges);
+        let holding = |lsn: u64| {
+            let (&first, &(count, _)) = self.blocks.range(..=lsn).next_back()?;
+            (lsn - first < count).then_some(first)
         };
-        let images = self.images(read, lsn);
-        if images.iter().any(Option::is_none) {
-            return Settled::Unread;
-        }
-        let holes: Vec<Option<BlockHole>> = (images.iter())
-            .map(|image| self.hole(session, lsn, *image))
-            .collect();
-        let sealed: Vec<bool> = (images.iter().zip(&holes))
-            .map(|(image, hole)| self.sealed(session, lsn, *image, hole.as_ref()))
-            .collect();
-        let last = images.len() - 1;
-        let pairs = || (0..last).flat_map(|a| (a + 1..=last).map(move |b| (a, b)));
-        if pairs().any(|(a, b)| sealed[a] && sealed[b] && images[a] != images[b]) {
-            return Settled::Unread;
-        }
-        let agreed = (0..last).any(|at| images[at] == images[last]);
-        if holes[last].is_none() {
-            #[cfg(test)]
-            let agreed = agreed || LATEST_OPENS.with(std::cell::Cell::get);
-            return match agreed || last == 0 {
-                true => Settled::Loads,
-                false => Settled::Open,
-            };
-        }
-        let other = (0..last).any(|at| sealed[at] && images[at] != images[last]);
-        match agreed && !other {
-            true => Settled::Classed,
-            false => Settled::Open,
-        }
-    }
-
-    fn sealed(
-        &self,
-        session: u64,
-        lsn: u64,
-        bytes: Option<&[u8]>,
-        hole: Option<&BlockHole>,
-    ) -> bool {
-        let context = &self.context;
-        let block = Block {
-            shard: context.checkpoint.shard,
-            session,
-            lsn,
-        };
-        let (crc, other, reader) = (context.crc, context.write.other(), context.reader);
-        match (hole, bytes) {
-            (None | Some(BlockHole::Content), _) => true,
-            (Some(BlockHole::Header(HeaderMismatch::Key)), Some(bytes)) => {
-                verifies(crc, other, block, reader, bytes)
-            }
-            _ => false,
-        }
-    }
-
-    /// `hole` returns `Some(BlockHole::Unread)` for missing bytes. For present bytes, it returns the error from
-    /// opening block `lsn` of `session`, or `None` on success.
-    fn hole(&self, session: u64, lsn: u64, bytes: Option<&[u8]>) -> Option<BlockHole> {
-        let context = &self.context;
-        let Some(bytes) = bytes else {
-            return Some(BlockHole::Unread);
-        };
-        let mut unit = bytes.to_vec();
-        let block = Block {
-            shard: context.checkpoint.shard,
-            session,
-            lsn,
-        };
-        let (crc, write, reader) = (context.crc, context.write, context.reader);
-        open(crc, write, block, reader, &mut unit, Vec::new()).err()
-    }
-
-    fn once(&self, checked: &[(u64, u64)]) -> Vec<(u64, (u64, u64))> {
-        let mut once = Vec::new();
-        for &(from, at) in checked {
-            let Some(lsns) = self.suffix_of(at) else {
+        let mut judged: BTreeSet<u64> = rested.filter_map(holding).collect();
+        for tail in report.tails.iter().filter(|_| report.unread.is_empty()) {
+            let suffixes = self.ancestry.iter();
+            let mut suffixes = suffixes.map(|suffix| lsns(suffix, self.cut, &self.prefix));
+            let Some(suffix) = suffixes.find(|lsns| lsns.contains(&tail.lsn)) else {
                 continue;
             };
-            for (&read, &(count, ..)) in self.blocks.range(..lsns.end) {
-                let reread = self.earlier.contains_key(&read);
-                for lsn in lsns.start.max(read)..lsns.end.min(read.saturating_add(count)) {
-                    let images = self.images(read, lsn);
-                    let Some((latest, earlier)) = images.split_last() else {
-                        continue;
-                    };
-                    let whole = images.iter().all(Option::is_some);
-                    let twice = earlier.contains(latest);
-                    let held = self.withheld.binary_search(&lsn).is_ok();
-                    if (reread || (from..=at).contains(&lsn)) && whole && !twice && !held {
-                        once.push((lsn, (read, count)));
-                    }
-                }
-            }
-        }
-        once
-    }
-
-    fn suffix_of(&self, lsn: u64) -> Option<std::ops::Range<u64>> {
-        let suffixes = self.ancestry.iter();
-        let mut suffixes = suffixes.map(|suffix| lsns(suffix, self.cut, &self.prefix));
-        suffixes.find(|lsns| lsns.contains(&lsn))
-    }
-
-    /// Each entry pairs an LSN with the `(first LSN, block count)` of the once-issued read that holds it. The LSN is a
-    /// first hole, a block of the other encoding, or the read's first block behind a tail in the tail's suffix. The
-    /// replay uses the suffix's recorded end as the exclusive bound on blocks that can hold an acknowledged record
-    /// behind the tail. When `report.unread` is empty, the list covers each read that overlaps a tail's suffix after
-    /// the tail and whose first LSN is absent from `self.earlier`.
-    fn unconfirmed_holes(&self, report: &SuffixReport) -> Vec<(u64, (u64, u64))> {
-        let read = |hole: &&Hole| hole.cause != BlockHole::Unread;
-        let holes = report.damage.iter().chain(&report.tails).filter(read);
-        let lsns = holes
-            .map(|hole| hole.lsn)
-            .chain(report.other.iter().copied());
-        let held = lsns.filter_map(|lsn| {
-            let (&first, &(count, ..)) = self.blocks.range(..=lsn).next_back()?;
-            (lsn - first < count && !self.earlier.contains_key(&first))
-                .then_some((lsn, (first, count)))
-        });
-        let mut held: Vec<_> = held.collect();
-        if !report.unread.is_empty() {
-            return held;
-        }
-        let mut asked: BTreeSet<u64> = held.iter().map(|(_, read)| read.0).collect();
-        asked.extend(self.earlier.keys());
-        for tail in &report.tails {
-            let Some(lsns) = self.suffix_of(tail.lsn) else {
-                continue;
+            let behind = |&(&first, &(count, _)): &(&u64, &(u64, Vec<u8>))| {
+                first.max(tail.lsn + 1) < suffix.end.min(first.saturating_add(count))
             };
-            for (&first, &(count, ..)) in self.blocks.range(..lsns.end) {
-                let later = first.max(tail.lsn + 1)..lsns.end.min(first.saturating_add(count));
-                if !later.is_empty() && asked.insert(first) {
-                    held.push((later.start, (first, count)));
-                }
-            }
+            let later = self.blocks.range(..suffix.end).filter(behind);
+            judged.extend(later.map(|(&first, _)| first));
         }
-        held
+        judged
     }
 }
 
@@ -2480,6 +2178,7 @@ impl Window {
     fn held(self) -> WindowOut {
         let (context, first) = (&self.context, self.first);
         let (mut damage, mut tally) = (Vec::new(), Tally::default());
+        let mut disputed = 0;
         // Every decoded unit's rows lie in one vector, each unit's in the range it decoded to.
         let mut rows: Vec<Row> = Vec::with_capacity(self.room);
         let (mut units, mut rest) = (Vec::with_capacity(self.count as usize), None);
@@ -2497,8 +2196,7 @@ impl Window {
             };
             let keep = start..start + fits;
             let (mut counted, before) = (Tally::default(), tally);
-            let held = !is_absent(self.absent, u64::from(unit - first));
-            let decoded = match self.bytes.get(at..at + UNIT_LEN).filter(|_| held) {
+            let decoded = match self.bytes.get(at..at + UNIT_LEN) {
                 Some(bytes) if !self.undecoded.contains(&unit) => {
                     let tally = if self.rest.is_some() {
                         &mut counted
@@ -2509,27 +2207,22 @@ impl Window {
                         context.unit(context.write, unit, bytes, tally, (&mut rows, keep.clone()));
                     let seen = |failed| (unit, (failed, context.crc.checksum(bytes)));
                     let first = self.confirms.as_deref().filter(|_| self.rest.is_none());
-                    let opened = |held: &(u32, Seen)| held.0 == unit && held.1.0.is_none();
-                    let missing = |held: &(u32, Seen)| {
-                        held.0 == unit && matches!(held.1.0, Some(UnitDamage::Unread { .. }))
-                    };
+                    let lacked = first.is_some_and(|first| {
+                        first.contains(&(unit, (Some(UnitDamage::Unread { unit }), 0)))
+                    });
                     match decoded {
                         Err(_) if self.rest.is_some() => Err(None),
-                        Ok(filled) => match first {
-                            Some(first)
-                                if first.iter().any(missing)
-                                    || (first.iter().any(opened)
-                                        && !first.contains(&seen(None))) =>
-                            {
-                                rows.truncate(from);
-                                *tally = before;
-                                Err(None)
-                            }
-                            _ => Ok(filled),
-                        },
+                        Ok(_) if first.is_some_and(|first| !first.contains(&seen(None))) => {
+                            rows.truncate(from);
+                            *tally = before;
+                            disputed += u32::from(!lacked);
+                            Err(None)
+                        }
+                        Ok(filled) => Ok(filled),
                         Err(failed) => match seen(Some(failed)) {
                             seen if first.is_some_and(|first| !first.contains(&seen)) => {
                                 *tally = before;
+                                disputed += u32::from(!lacked);
                                 Err(None)
                             }
                             (_, (_, sum)) => {
@@ -2681,6 +2374,7 @@ impl Window {
             facts,
             refused,
             confirms: self.confirms.is_some(),
+            disputed,
             bytes,
             rest,
             room: self.room,
@@ -2708,7 +2402,8 @@ pub struct SlotDecode {
     unread: Vec<u32>,
     confirming: BTreeMap<u32, Arc<[(u32, Seen)]>>,
     rereads: VecDeque<Reread>,
-    second: Vec<u32>,
+    firsts: Reads,
+    disputed: u32,
     /// The whole entries the stitched windows routed.
     found: u64,
     /// Per destination: its guard while no job holds it, the facts of the stitched windows it has not taken, and the
@@ -2809,14 +2504,6 @@ impl SlotDecode {
                 cut,
                 ancestry: ancestry.to_vec(),
                 blocks: BTreeMap::new(),
-                earlier: BTreeMap::new(),
-                landed: Vec::new(),
-                rounds: 0,
-                tails: None,
-                kept: None,
-                changed: false,
-                withheld: Vec::new(),
-                unreadable: Vec::new(),
             })),
             left: lsns.try_fold(0, |sum: u64, lsns| {
                 sum.checked_add(lsns.end.saturating_sub(lsns.start))
@@ -2831,7 +2518,8 @@ impl SlotDecode {
             unread: Vec::new(),
             confirming: BTreeMap::new(),
             rereads: VecDeque::new(),
-            second: Vec::new(),
+            firsts: BTreeMap::new(),
+            disputed: 0,
             found: 0,
             reads: 0,
             replayed: None,
@@ -2948,19 +2636,7 @@ impl SlotDecode {
     /// The decode job of units `[first, first + count)`, clipped to the named units, from `bytes`, the whole units a
     /// read returned in a buffer the job takes; the units past them count as unread. The job classifies its entries
     /// under the patch once the replay landed.
-    pub(in crate::storage) fn window(&self, first: u32, count: u32, bytes: Vec<u8>) -> Work {
-        self.window_absent(first, count, bytes, 0)
-    }
-
-    /// The decode job covers `[first, first + count)`, clipped to the named units. Within the clipped window, the job
-    /// treats unit `first + i` as unread when `i >= bytes.len() / UNIT_LEN` or bit `i` of `absent` is set.
-    pub(in crate::storage) fn window_absent(
-        &self,
-        first: u32,
-        count: u32,
-        mut bytes: Vec<u8>,
-        absent: u64,
-    ) -> Work {
+    pub(in crate::storage) fn window(&self, first: u32, count: u32, mut bytes: Vec<u8>) -> Work {
         let count = count.min(self.context.named.saturating_sub(first));
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
@@ -2969,7 +2645,6 @@ impl SlotDecode {
             first,
             count,
             bytes,
-            absent,
             patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
             room: count as usize * ROWS,
             rest: None,
@@ -2980,37 +2655,36 @@ impl SlotDecode {
 
     /// Takes `bytes`, a read of the `count` suffix LSNs from `lsn`, empty when the read failed; the replay reads a
     /// unit the bytes do not hold whole as unread.
-    pub(in crate::storage) fn blocks(&mut self, lsn: u64, count: u64, bytes: Vec<u8>) {
-        self.blocks_absent(lsn, count, bytes, 0);
-    }
-
-    pub(in crate::storage) fn blocks_absent(
-        &mut self,
-        lsn: u64,
-        count: u64,
-        mut bytes: Vec<u8>,
-        absent: u64,
-    ) {
+    pub(in crate::storage) fn blocks(&mut self, lsn: u64, count: u64, mut bytes: Vec<u8>) {
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
-        bytes.shrink_to_fit();
-        if let Some(replay) = &mut self.replay
-            && let Some((_, first, before)) = replay.blocks.insert(lsn, (count, bytes, absent))
-        {
-            let latest = replay.blocks.get(&lsn).map(|read| (&read.1, read.2));
-            replay.changed |= Some((&first, before)) != latest;
-            replay.earlier.entry(lsn).or_default().push((first, before));
-            replay.landed.push(lsn);
+        match &mut self.replay {
+            Some(replay) => {
+                bytes.shrink_to_fit();
+                replay.blocks.insert(lsn, (count, bytes));
+            }
+            None => self.compare(lsn, &bytes),
         }
         self.left = self.left.saturating_sub(count);
         self.reads += 1;
     }
 
-    pub(in crate::storage) fn unreadable(&mut self, lsn: u64) {
-        if let Some(replay) = &mut self.replay
-            && replay.unit(lsn).is_none()
-            && let Err(at) = replay.unreadable.binary_search(&lsn)
-        {
-            replay.unreadable.insert(at, lsn);
+    fn compare(&mut self, read: u64, second: &[u8]) {
+        let Some((count, first)) = self.firsts.remove(&read) else {
+            return;
+        };
+        let Some(replayed) = &mut self.replayed else {
+            return;
+        };
+        #[cfg(test)]
+        if KEEP_DISPUTED.with(std::cell::Cell::get) {
+            return;
+        }
+        for place in 0..count {
+            let (first, second) = (image(&first, place), image(second, place));
+            if first.is_none() || first != second {
+                let disputed = first.is_some() && second.is_some();
+                replayed.report.withhold(read + place, disputed);
+            }
         }
     }
 
@@ -3080,13 +2754,8 @@ impl SlotDecode {
                     }
                     (false, true) => {}
                     _ => {
-                        if let Some(first) = self.confirming.remove(&out.first) {
-                            let again = |unit: u32| out.damage.iter().any(|held| held.0 == unit);
-                            let verified =
-                                |held: &&(u32, Seen)| held.1.0.is_some() && !again(held.0);
-                            let second = first.iter().filter(verified).map(|held| held.0);
-                            self.second.extend(second);
-                        }
+                        self.confirming.remove(&out.first);
+                        self.disputed += out.disputed;
                         self.landed.entry(out.first).or_insert(out);
                     }
                 }
@@ -3099,13 +2768,13 @@ impl SlotDecode {
                 self.queues[job.dest] = job.windows;
                 self.homes[job.dest] = Some(job.guard);
             }
-            Done::Replay(replayed) if ours(&replayed.context) => self.replayed = Some(replayed),
-            Done::Reread(Waiting { job, reads }) if ours(&job.context) => {
-                self.left = reads.iter().map(|read| read.1).sum();
-                self.replay = Some(job);
-                let reads = reads.into_iter();
-                self.rereads
-                    .extend(reads.map(|(lsn, count)| Reread::Blocks { lsn, count }));
+            Done::Replay(mut replayed) if ours(&replayed.context) => {
+                self.firsts = std::mem::take(&mut replayed.firsts);
+                self.left = self.firsts.values().map(|read| read.0).sum();
+                let again = self.firsts.iter();
+                let again = again.map(|(&lsn, &(count, ..))| Reread::Blocks { lsn, count });
+                self.rereads.extend(again);
+                self.replayed = Some(replayed);
             }
             _ => {}
         }
@@ -3125,7 +2794,6 @@ impl SlotDecode {
                         first: rest.first,
                         count: rest.count,
                         bytes: rest.bytes,
-                        absent: 0,
                         patch: (self.replayed.as_ref()).map(|replayed| Arc::clone(&replayed.patch)),
                         room: rest.room,
                         rest: Some(rest.skip),
@@ -3250,7 +2918,8 @@ impl SlotDecode {
     pub fn done(&self) -> bool {
         let sealed =
             (self.homes.iter()).all(|home| home.as_ref().is_some_and(|guard| guard.sealed));
-        self.helper_failed || (self.next >= self.context.named && self.rest.is_none() && sealed)
+        self.helper_failed
+            || (self.next >= self.context.named && self.rest.is_none() && sealed && self.left == 0)
     }
 }
 
@@ -3498,10 +3167,9 @@ impl SlotDecode {
             chunks,
             units: suffix,
             patch,
-            reread_tails,
             ..
         } = *self.replayed?;
-        let (held, failed, mut unread, found) = (self.damage, self.failed, self.unread, self.found);
+        let (held, failed, unread, found) = (self.damage, self.failed, self.unread, self.found);
         let content = |at: usize| UnitDamage::Content { unit: at as u32 };
         let mixed = self.tally.mixed().map(|unit| unit as usize);
         let compact = self.tally.has_compact();
@@ -3555,32 +3223,14 @@ impl SlotDecode {
         let units = sum(|g| g.units).saturating_add(suffix);
         let unchecked = self.context.checked.is_err();
         let guarded = verdict(&self.context, self.tally, (found, entries, units), &guards);
-        let refused = !unchecked && matches!(guarded, Err((_, Some(_), _)));
-        let mut second = self.second;
-        second.sort_unstable();
-        let doubted = (inconsistent || refused) && !second.is_empty();
-        if doubted {
-            for &unit in &second {
-                if !(failed.contains(&unit) || unread.contains(&unit)) {
-                    unread.push(unit);
-                }
-            }
-            unread.sort_unstable();
-        }
         let first = match held {
-            _ if doubted => {
-                let lowest = unread.first().map(|&unit| UnitDamage::Unread { unit });
-                held.filter(|held| !matches!(held, UnitDamage::Unread { .. }))
-                    .or(lowest)
-            }
             Some(UnitDamage::Unread { .. }) if inconsistent => {
                 Some(content(shows.or(broken).unwrap_or(counted_at)))
             }
             _ => held.or(shows.map(content)).or(broken.map(content)),
         }
-        .or((inconsistent && !doubted).then(|| content(counted_at)));
+        .or(inconsistent.then(|| content(counted_at)));
         let (verdict, cause, final_set) = match guarded {
-            _ if doubted => (Err(LoadRefusal::Unreadable), None, false),
             _ if inconsistent => (
                 Err(LoadRefusal::StaleWrite),
                 (!unchecked).then_some(LoadCause::Saved),
@@ -3615,8 +3265,7 @@ impl SlotDecode {
             slot_superseded,
             slot_withheld,
             slot_found: found,
-            reread_units: second.len() as u32,
-            reread_tails,
+            disputed_units: self.disputed,
             patch,
         })
     }

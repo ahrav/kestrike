@@ -54,7 +54,6 @@
 //!   bound. Each [`open_suffix`] reservation starts at the log's placement and ends at or below
 //!   `min(floor, start) + J`, the capacity the log takes when it opens over that record's floor.
 //! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread holds one additional window until completion. A suffix reread that waits for a free window stays queued while the reader issues the slot rereads queued behind it.
-//! - `RetakeKeepsWindow`: a split read retains its original window until the decode releases it. Its one-unit reads share that window. Whenever fewer than [`READ_DEPTH`] reads are outstanding and no pending suffix read holds its range, [`SlotReader::next_read`] issues a queued one-unit read regardless of the held-window count. The decode receives the reassembled range as one read, preserving whole-read window and chunk accounting.
 
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
@@ -1442,44 +1441,6 @@ pub struct SlotReader {
     bytes: usize,
     runs: Vec<(u64, u64)>,
     blocks: Vec<(DeviceRange, u64)>,
-    /// `retakes` holds the failed reads that [`split`](Self::split) took, oldest first.
-    retakes: std::collections::VecDeque<Retake>,
-    /// `again` lists each outstanding read that `retake` issued.
-    again: Vec<DeviceRange>,
-    /// `spent` counts the one-unit reads that [`exhausted`](Self::exhausted) ended.
-    spent: usize,
-}
-
-pub const SPLIT_UNITS: usize = READ_LEN as usize / IO_UNIT;
-
-/// The reader retries a failed multi-unit read with one-unit reads and passes the combined bytes to the decoder as
-/// one read of `range`.
-#[derive(Debug)]
-struct Retake {
-    range: DeviceRange,
-    /// `lsn` is the first LSN of a suffix read; `None` marks a slot read.
-    lsn: Option<u64>,
-    /// `issued` counts the one-unit reads issued; they cover units `0..issued` of `range`.
-    issued: u32,
-    /// Bit `i` of `flying` is set while the read of unit `i` is outstanding.
-    flying: u64,
-    /// Bit `i` of `absent` is set when the read of unit `i` ended without the unit's bytes.
-    absent: u64,
-    /// `bytes` spans `range`: each unit read holds its bytes, every other unit zeros.
-    bytes: Vec<u8>,
-}
-
-impl Retake {
-    fn queued(&self) -> bool {
-        self.issued < self.range.byte_len() / IO_UNIT as u32
-    }
-
-    fn unit(&self, read: DeviceRange) -> Option<u32> {
-        let (unit, range) = (IO_UNIT as u64, self.range);
-        let inside = read.start() >= range.start() && read.end() <= range.end();
-        (u64::from(read.byte_len()) == unit && inside)
-            .then(|| ((read.start() - range.start()) / unit) as u32)
-    }
 }
 
 impl SlotReader {
@@ -1640,9 +1601,6 @@ impl SlotReader {
             bytes,
             runs,
             blocks: Vec::new(),
-            retakes: std::collections::VecDeque::new(),
-            again: Vec::new(),
-            spent: 0,
         })
     }
 
@@ -1669,12 +1627,6 @@ impl SlotReader {
         let exhausted = self.next >= self.end && self.runs.is_empty();
         if self.decode.done() {
             return None;
-        }
-        if let Some(at) = self.retakes.iter().position(Retake::queued) {
-            let deep = self.flight.len() + self.blocks.len() >= READ_DEPTH;
-            let (next, _) = self.retake_next(at);
-            let pending = self.blocks.iter().any(|(pending, _)| *pending == next);
-            return (!deep && !pending).then(|| self.retake(at));
         }
         if self.decode.pending_reread().is_some() {
             return self.reread(held);
@@ -1711,96 +1663,6 @@ impl SlotReader {
         let window_end = (at / self.read_len + 1) * self.read_len;
         let len = window_end.min(self.end) - at;
         DeviceRange::new(at, len as u32).expect("a slot read is in range")
-    }
-
-    /// `retake_next` returns the next read range for `retakes[at]`. The flag tells `retake` to remove the entry when
-    /// issuing that read.
-    fn retake_next(&self, at: usize) -> (DeviceRange, bool) {
-        let (unit, retake) = (IO_UNIT as u64, &self.retakes[at]);
-        if retake.issued == 0 && self.spent >= SPLIT_UNITS {
-            return (retake.range, true);
-        }
-        let start = retake.range.start() + u64::from(retake.issued) * unit;
-        let range =
-            DeviceRange::new(start, unit as u32).expect("a unit of a read in range is in range");
-        (range, false)
-    }
-
-    /// `retake` normally issues the next one-unit read of `retakes[at]`. If `spent` has reached [`SPLIT_UNITS`] at the
-    /// retake's first read, `retake` removes the entry and issues its whole range.
-    fn retake(&mut self, at: usize) -> DeviceRange {
-        let (range, whole) = self.retake_next(at);
-        let retake = &mut self.retakes[at];
-        let lsn = if whole {
-            retake.lsn
-        } else {
-            if retake.issued == 0 {
-                let len = retake.range.byte_len() as usize;
-                retake.bytes = self.decode.spare();
-                retake.bytes.reserve_exact(len);
-                retake.bytes.resize(len, 0);
-            }
-            let place = u64::from(retake.issued);
-            retake.flying |= 1 << retake.issued;
-            retake.issued += 1;
-            retake.lsn.map(|lsn| lsn + place)
-        };
-        if whole {
-            self.retakes.remove(at);
-        }
-        self.again.push(range);
-        match lsn {
-            Some(lsn) => self.blocks.push((range, lsn)),
-            None => self.flight.push(range),
-        }
-        range
-    }
-
-    /// For `retakes[at]`, `retaken` copies the unit at `read` from `bytes`, or sets the unit's `absent` bit when
-    /// `bytes` holds less than one unit. Once every unit's read ended, the decode takes the retake's bytes and
-    /// `absent` mask as one read of its range.
-    fn retaken(&mut self, at: usize, read: DeviceRange, bytes: &[u8]) -> Option<Work> {
-        let retake = &mut self.retakes[at];
-        let place = retake.unit(read)? as usize;
-        match retake.lsn {
-            Some(_) => self.blocks.retain(|(issued, _)| *issued != read),
-            None => self.flight.retain(|issued| *issued != read),
-        }
-        self.again.retain(|issued| *issued != read);
-        retake.flying &= !(1 << place);
-        match bytes.get(..IO_UNIT) {
-            Some(unit) => retake.bytes[place * IO_UNIT..][..IO_UNIT].copy_from_slice(unit),
-            None => retake.absent |= 1 << place,
-        }
-        if retake.queued() || retake.flying != 0 {
-            return None;
-        }
-        let Retake {
-            range,
-            lsn,
-            absent,
-            bytes,
-            ..
-        } = self.retakes.remove(at)?;
-        let count = range.byte_len() / IO_UNIT as u32;
-        match lsn {
-            Some(lsn) => {
-                self.decode
-                    .blocks_absent(lsn, u64::from(count), bytes, absent);
-                None
-            }
-            None => {
-                let first = ((range.start() - self.start) / IO_UNIT as u64) as u32;
-                Some(self.decode.window_absent(first, count, bytes, absent))
-            }
-        }
-    }
-
-    fn retaking(&self, read: DeviceRange) -> Option<usize> {
-        let flying = |retake: &Retake| {
-            (retake.unit(read)).is_some_and(|place| retake.flying >> place & 1 == 1)
-        };
-        self.retakes.iter().position(flying)
     }
 
     fn reread(&mut self, held: usize) -> Option<DeviceRange> {
@@ -1846,10 +1708,6 @@ impl SlotReader {
             bytes.capacity() <= self.read_len as usize,
             "a read's buffer exceeds its charge"
         );
-        if let Some(at) = self.retaking(range) {
-            return self.retaken(at, range, &bytes);
-        }
-        self.again.retain(|issued| *issued != range);
         let count = range.byte_len() / IO_UNIT as u32;
         if let Some(at) = self.blocks.iter().position(|(issued, _)| *issued == range) {
             let (_, lsn) = self.blocks.swap_remove(at);
@@ -1874,9 +1732,6 @@ impl SlotReader {
     pub fn completed_copy(&mut self, range: DeviceRange, bytes: &[u8]) -> Option<Work> {
         #[cfg(test)]
         COPIES.with(|copies| copies.set(copies.get() + 1));
-        if let Some(at) = self.retaking(range) {
-            return self.retaken(at, range, bytes);
-        }
         let mut copy = self.decode.spare();
         copy.reserve_exact(bytes.len());
         copy.extend_from_slice(bytes);
@@ -1888,55 +1743,6 @@ impl SlotReader {
     #[must_use]
     pub fn failed(&mut self, range: DeviceRange) -> Option<Work> {
         self.completed(range, Vec::new())
-    }
-
-    /// `split` takes the outstanding read of `range` for a retake and returns `true`. If `range` spans one unit, no
-    /// outstanding read matches `range`, or `spent` has reached [`SPLIT_UNITS`], `split` returns `false` and
-    /// preserves all outstanding reads.
-    pub fn split(&mut self, range: DeviceRange) -> bool {
-        if range.byte_len() as usize <= IO_UNIT || self.spent >= SPLIT_UNITS {
-            return false;
-        }
-        let lsn = match self.blocks.iter().position(|(issued, _)| *issued == range) {
-            Some(at) => Some(self.blocks.swap_remove(at).1),
-            None => {
-                let Some(at) = self.flight.iter().position(|&read| read == range) else {
-                    return false;
-                };
-                self.flight.swap_remove(at);
-                None
-            }
-        };
-        self.retakes.push_back(Retake {
-            range,
-            lsn,
-            issued: 0,
-            flying: 0,
-            absent: 0,
-            bytes: Vec::new(),
-        });
-        true
-    }
-
-    /// Returns true if `retake` issued the outstanding read of `range`, either as a one-unit read or as a retry of
-    /// the entire failed read.
-    pub fn split_issue(&self, range: DeviceRange) -> bool {
-        self.again.contains(&range)
-    }
-
-    /// The caller reports a read after the device fails every attempt allowed by the retry budget. `exhausted` counts a
-    /// one-unit read in `spent`, marks a one-unit suffix read's LSN unreadable, and ends the read as
-    /// [`failed`](Self::failed) does.
-    #[must_use]
-    pub fn exhausted(&mut self, range: DeviceRange) -> Option<Work> {
-        if range.byte_len() as usize == IO_UNIT {
-            self.spent += 1;
-            let block = self.blocks.iter().find(|(issued, _)| *issued == range);
-            if let Some(&(_, lsn)) = block {
-                self.decode.unreadable(lsn);
-            }
-        }
-        self.failed(range)
     }
 
     /// The decode, whose jobs the caller runs on the recovery helpers.

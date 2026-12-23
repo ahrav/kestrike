@@ -13,8 +13,6 @@
 //! - ROOT-GATE: a warm bootstrap probes slot A and then slot B the same way before its first slot or delta read. A root pair that FOREIGN-FORMAT reads as another format ends it `ForeignFormat` with no other read, and a whole root of another version beside an unreadable slot, a pair no read decided, ends it `SlotUnreadable` at that slot (`warm_gate` in `recovery::root`); any other pair, an unreadable or invalid slot and a root whose version field was damaged included, goes on to the warm load under `Labeled::Shared`, so a damaged root area holds no warm volume; under another label `warm_gate_under` decides the pair, which admits a warm load only under a committed label that a valid root carries. On a sealed area under such a label, two invalid nominal slots send the warm bootstrap to read slot A at its recorded unit. A wider slot A whose crc32c checks sends the next read to slot B at the byte of that unit, and the pair ends with its validation refusal. Any other slot A sends the bootstrap through each slot B candidate of the cold bootstrap's scan before it ends with the gate's outcome. A pair with a valid root takes the two nominal reads alone. On a sealed area, a warm load that ends refused with the cause `Saved` or `Limit` and no unread unit or block, over a pair that passed the gate and that the cold decision would write under, or whose slot A records a longer unit beside a slot B whose read returned a block, waits while the bootstrap reads the pair as a cold bootstrap reads it: slot A at its recorded length, slot B and each slot B candidate, each charged to the recovery I/O share. Those reads decide `WarmReport::cold_root`: a refusing pair, a whole root at a candidate or a failed read among them stores `false`. Where none of them stores `false`, the bootstrap submits a confirming read of slot A's first block behind the last candidate. An answer is stored, and the bootstrap ends with the load's refusal, only by the call whose `Word::withhold_loading` moves the readiness word; a call that finds the word moved stops the bootstrap with the outcome `Bootstrapping`. A confirming read that completes whole stores `true` while the serving machine admits a checkpoint-root command and the volume reads no device loss behind that admission; where the machine denies it, the bootstrap withholds readiness and stops with the outcome `Bootstrapping`. A confirming read that fails or completes short stores `false`. A volume close or an observed device loss before the answer stops the bootstrap with the outcome `Bootstrapping`, and a device loss the volume observes later clears a stored answer. A load that opens makes the gate's two root reads alone.
 //! - Every bootstrap that ends without opening closes the storage's admission through [`Storage::close`](super::super::Storage::close), so fills refuse `Closed`: a refusal names its cause in the outcome, and a RESET write that a stop ends, a volume close or the volume's loss keeps the outcome it had, `Bootstrapping` or `Unformatted`, because an interrupted write's persistence remains uncertain. During an atomic area's scan, a stop, a volume close or the volume's loss reports `SlotUnreadable` at slot B, and the BOOTSTRAP-DEADLINE hold then writes back `Bootstrapping`.
 //! - BOOTSTRAP-DEADLINE: each accepted metadata submit of a running bootstrap stamps its command with a monotonic sample at or above the highest the bootstrap observed, or leaves the stamp for a later `metadata_step` check to fill. A check whose sample exceeds a stamp by more than [`BOOTSTRAP_COMMAND_BOUND_US`], in a tick whose `pick_drained` holds, withholds readiness and stops the bootstrap with the outcome it had; during an atomic area's scan that stop keeps `Bootstrapping`.
-//! - READ-RETRIES: A warm slot or suffix read retries `Failed` with `Failure::Device` at most `metadata_retries` times. `Failed` with `Failure::Device` after retry exhaustion, `Failed` with `Failure::Short` or `Failure::Deposed`, and `Quiesced` or `Abandoned` each mark the read's units or blocks unread.
-//! - ONE-UNIT-RETRY: When a multi-unit slot or suffix read ends `Failed` with `Failure::Device`, each replacement one-unit read counts the original failure toward its retry limit. The reader passes the one-unit reads' bytes to the decode as the original read. After `SPLIT_UNITS` one-unit reads of a load fail past the retry limit, each later failed multi-unit read retries whole under READ-RETRIES.
 
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
@@ -23,7 +21,7 @@ use std::sync::atomic::Ordering;
 use super::super::cache::coverage::Coverage;
 use super::super::checkpoint::READ_DEPTH;
 use super::super::device::{
-    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, Failure, PoolKind, Rejected, Terminal,
+    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, PoolKind, Rejected, Terminal,
 };
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
@@ -218,7 +216,7 @@ pub(super) struct Command<'a> {
     pub(super) target: Target,
     pub(super) recorded: Recorded,
     pub(super) buffer: Option<Buffer<'a>>,
-    /// The counter tracks this command's retries after `Failed` terminals, up to `metadata_retries`.
+    /// `Failed` terminals after which this command's write was staged again, at most `metadata_retries`.
     pub(super) failures: u32,
     /// While the bootstrap runs, `submit` records an accepted command's clock sample where it is at or above the highest
     /// sample the bootstrap observed (`sample_floor`); otherwise the first such sample of a later deadline check
@@ -804,7 +802,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 if target == Target::Slot {
                     // A read the device refused for good counts as unread; the reader decides the load.
-                    self.slot_read(range, super::warm::Landed::Failed);
+                    self.slot_read(range, None);
                     return 0;
                 }
                 if let Target::Probe { slot, .. } = target {
@@ -878,7 +876,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         metadata.stage(ROOT, command);
     }
 
-    /// Applies the terminal of `cell`'s command: a read's bytes become its slot's probe, a persisted root write advances the RESET, a failed root write is staged again within its retries, a checkpoint-unit command ends once as `Written`, `Read` or `Failed`, a suffix block write parks whether its terminal was `Written` for the next delta stage, a slot or suffix read that ends `Failed` with `Failure::Device` within its retries has its range taken by `slot_split` for a retake (ONE-UNIT-RETRY) or is staged again (READ-RETRIES), any other failed or stopped read ends as unreadable, a stopped write during the bootstrap ends it with no evidence, a stopped write once open clears its cell, and a terminal that arrives after its command was dropped only counts.
+    /// Applies the terminal of `cell`'s command: a read's bytes become its slot's probe, a persisted root write advances the RESET, a failed root write is staged again within its retries, a checkpoint-unit command ends once, as `Written` or `Read` for a device success while the volume still admits checkpoint-unit commands and as `Failed` for every other terminal, a suffix block write parks whether its terminal was `Written` for the next delta stage, a failed or stopped read ends as unreadable, a stopped write during the bootstrap ends it with no evidence, a stopped write once open clears its cell, and a terminal that arrives after its command was dropped only counts.
     pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>) {
         if matches!(terminal, Terminal::Read { .. } | Terminal::Written { .. }) {
             self.report.metadata_done += 1;
@@ -957,51 +955,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (Terminal::Read { done, .. }, Target::Slot) => {
                 metadata.commands[cell] = None;
                 let len = recorded.range.byte_len() as usize;
-                self.slot_read(
-                    recorded.range,
-                    super::warm::Landed::Read(&done.bytes()[..len]),
-                );
-            }
-            (
-                Terminal::Failed {
-                    buffer,
-                    failure: Failure::Device,
-                    status,
-                    ..
-                },
-                Target::Slot,
-            ) if status.reports_error()
-                && command.failures < metadata.retries
-                && metadata.reading.is_some() =>
-            {
-                self.recovery.warm_read_retried();
-                if self.slot_split(recorded.range) {
-                    self.metadata.commands[cell] = None;
-                    drop(buffer);
-                } else if let Some(command) = self.metadata.commands[cell].as_mut() {
-                    command.failures += 1;
-                    command.buffer = Some(buffer);
-                    command.stamp = Sample::NONE;
-                    self.metadata.staged += 1;
-                }
-            }
-            (
-                Terminal::Failed {
-                    buffer,
-                    failure: Failure::Device,
-                    status,
-                    ..
-                },
-                Target::Slot,
-            ) if status.reports_error() => {
-                metadata.commands[cell] = None;
-                drop(buffer);
-                self.slot_read(recorded.range, super::warm::Landed::Exhausted);
+                self.slot_read(recorded.range, Some(&done.bytes()[..len]));
             }
             (ended, Target::Slot) => {
                 metadata.commands[cell] = None;
                 drop(ended);
-                self.slot_read(recorded.range, super::warm::Landed::Failed);
+                self.slot_read(recorded.range, None);
             }
             (terminal @ Terminal::Written { .. }, _) => {
                 let persisted = Persisted::of(&terminal, &recorded, &metadata.area);

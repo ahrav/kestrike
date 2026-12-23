@@ -304,7 +304,7 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
 }
 
 #[test]
-fn a_single_reach_restart_holds_on_an_unreadable_block_that_a_later_suffix_follows_and_loads_once_it_reads()
+fn a_single_reach_restart_holds_on_an_unreadable_replacement_that_a_later_suffix_follows_and_loads_once_it_reads()
  {
     let (store, media, replaced) = warm_volume_holding((0, 1), false, |replace, _| vec![replace]);
     let world = World::over(store);
@@ -345,12 +345,12 @@ fn a_single_reach_restart_holds_on_an_unreadable_block_that_a_later_suffix_follo
                 let warm = owner.recovery_report().warm;
                 assert_eq!(
                     (
-                        warm.suffix_followed_unreadable,
+                        warm.disputed_blocks,
                         warm.suffix_unread,
                         warm.suffix_missed,
                         warm.cause
                     ),
-                    (1, 1, 1, None),
+                    (0, 1, 1, None),
                     "start {start}"
                 );
                 assert_eq!(writes, 0, "start {start}: the refused load wrote nothing");

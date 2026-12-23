@@ -49,28 +49,6 @@ pub struct Hole {
     pub cause: BlockHole,
 }
 
-/// The result of a replay's read of one LSN.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fetch {
-    /// A completed read filled the buffer with the LSN's unit.
-    Read,
-    /// The unit's content is unknown.
-    Unread,
-    /// The device failed every one-block read of the load's retry budget for this LSN, and no completed read of the
-    /// load returned the block.
-    Unreadable,
-}
-
-#[cfg(test)]
-impl From<bool> for Fetch {
-    fn from(read: bool) -> Self {
-        match read {
-            true => Self::Read,
-            false => Self::Unread,
-        }
-    }
-}
-
 /// What a replay found beside its live entries. A caller installs the entries only once the report is
 /// [`installable`](Self::installable), and reports the holes.
 #[must_use]
@@ -91,7 +69,7 @@ pub struct SuffixReport {
     /// The LSNs whose unit the device could not read, the region's end of each suffix recorded longer than it, and,
     /// when the replay refuses its limits, the first LSN it leaves unread.
     pub unread: Vec<u64>,
-    pub followed_unreadable: Vec<u64>,
+    pub disputed: Vec<u64>,
     /// The LSNs at or above their suffix's certified end whose block passes the other block-write encoding's checks
     /// of its length, record header and chunk checksum and, for the sealed encoding, its sector stamps
     /// (`delta::verifies`); the check parses no part.
@@ -115,6 +93,20 @@ impl SuffixReport {
     /// outcome and leave the report installable; the warm install still refuses a load with a withheld entry.
     pub fn installable(&self) -> bool {
         self.unread.is_empty() && self.damage.is_empty() && self.other.is_empty()
+    }
+
+    pub(super) fn withhold(&mut self, lsn: u64, disputed: bool) {
+        self.disputed.extend(disputed.then_some(lsn));
+        self.other.retain(|&held| held != lsn);
+        if !self.unread.contains(&lsn) {
+            self.unread.push(lsn);
+            self.unread.sort_unstable();
+            self.missed += 1;
+        }
+        let holes = self.damage.iter_mut().chain(&mut self.tails);
+        for hole in holes.filter(|hole| hole.lsn == lsn) {
+            hole.cause = BlockHole::Unread;
+        }
     }
 
     /// The class of the damage holes whose block was read: `Limit` when `limited` counts each of them, `Saved` when
@@ -486,13 +478,13 @@ pub fn lsns(suffix: &Suffix, cut: u64, layout: &Layout) -> std::ops::Range<u64> 
 /// Replays `ancestry` over `entries`, the named checkpoint's, from `cut`, as [`records`] reads it; the batch form of
 /// [`patch`] and [`Patch::fate`], which resolves the checkpoint's entries with the suffix's.
 #[cfg(test)]
-pub fn replay<F: Into<Fetch>>(
+pub fn replay(
     reader: (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     mut entries: Vec<CaptureEntry>,
     cut: u64,
     ancestry: &[Suffix],
-    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> F,
+    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
 ) -> Result<SuffixLoad, LoadRefusal> {
     let ranged = ranged(limits, reader.2)?;
     let unfit = entries.extract_if(.., |entry| {
@@ -526,7 +518,7 @@ pub fn patch(
     (layout, limits): (&Layout, &LoadLimits),
     cut: u64,
     ancestry: &[Suffix],
-    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> Fetch,
+    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
 ) -> Result<(Vec<CaptureEntry>, SuffixReport, Patch, Checked), LoadRefusal> {
     let (entries, levels, mut report, checked) = records(
         write,
@@ -577,40 +569,28 @@ pub fn bytes(blocks: u64) -> Option<usize> {
     let parts = size_of::<Part>().div_ceil(PART_HEADER);
     usize::try_from(blocks)
         .ok()?
-        .checked_mul(ISSUES * UNIT_LEN + room() * (per_byte + parts))
+        .checked_mul(UNIT_LEN + room() * (per_byte + parts))
 }
 
-const ISSUES: usize = 3;
-
-/// Replays the records of `ancestry` from `cut` after `entries`, for the reader of session `reader` over the delta
-/// region of `layout`: `entries` followed by the inserts each record applies, in replay order, the end of each level,
-/// `entries` first, and the report without supersession. An insert that does not fit `limits` for the reader is a
-/// hole at its record, and a REPLACE whose insert is such a hole still excludes its old identity (FRONTIER). `read`
-/// fills the buffer with LSN `lsn`'s unit and returns its [`Fetch`], once per LSN of each suffix's
-/// [`lsns`], oldest suffix first, LSNs ascending: blocks after a hole are still read for their exclusions; a failed
-/// read is `Unread`. A suffix longer than the region is read to the region's end, which is then unread, and a record
-/// still open at a suffix's end is damage.
-///
 /// # Errors
 ///
 /// `Limits` when `limits` are invalid.
-fn records<F: Into<Fetch>>(
+fn records(
     write: BlockWrite,
     (crc, shard, reader): (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     mut entries: Vec<CaptureEntry>,
     cut: u64,
     ancestry: &[Suffix],
-    mut read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> F,
+    mut read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
 ) -> Result<(Vec<CaptureEntry>, Vec<usize>, SuffixReport, Checked), LoadRefusal> {
     let ranged = ranged(limits, reader)?;
     let mut load = SuffixReport::default();
     let mut checked = Checked::new();
     let mut levels = vec![entries.len()];
     let (mut unit, mut spare) = (Box::new([0; UNIT_LEN]), Vec::new());
-    for (at, suffix) in ancestry.iter().enumerate() {
+    for suffix in ancestry {
         let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);
-        let (followed, mut apart) = (at + 1 < ancestry.len(), Vec::new());
         let (mut began, mut range) = (None::<u64>, None::<(u64, u64)>);
         let (session, region) = (suffix.session, region_end(suffix, layout));
         load.unread.extend((suffix.end > region).then_some(region));
@@ -623,8 +603,7 @@ fn records<F: Into<Fetch>>(
             };
             let below = lsn < suffix.certified;
             let mut crossed = false;
-            let fetched: Fetch = read(lsn, &mut unit).into();
-            let decoded = if fetched == Fetch::Read {
+            let decoded = if read(lsn, &mut unit) {
                 match open(crc, write, block, reader, &mut unit[..], spare) {
                     Err(hole @ BlockHole::Header(HeaderMismatch::Key))
                         if !below || first.is_none() =>
@@ -649,11 +628,6 @@ fn records<F: Into<Fetch>>(
             let missed = matches!(failed, Some((BlockHole::Unread, _)));
             load.missed += u64::from(missed);
             load.unread.extend(missed.then_some(lsn));
-            // `apart` holds candidate LSNs until the first-hole classification determines whether they join
-            // `followed_unreadable`.
-            if fetched == Fetch::Unreadable && !below && followed {
-                apart.push(lsn);
-            }
             if let (Some(first), true) = (first.as_mut(), passed) {
                 first.damaged = true;
             }
@@ -739,10 +713,7 @@ fn records<F: Into<Fetch>>(
                 load.damage.push(hole);
                 load.limited += u64::from(limited);
             }
-            Some(FirstHole { hole, .. }) => {
-                load.tails.push(hole);
-                load.followed_unreadable.append(&mut apart);
-            }
+            Some(FirstHole { hole, .. }) => load.tails.push(hole),
             None if assembler.open.is_some() => {
                 load.damage.push(Hole { lsn, cause });
                 range = began.map(|from| (from, lsn));

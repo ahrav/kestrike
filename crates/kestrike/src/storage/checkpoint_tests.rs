@@ -1641,178 +1641,6 @@ fn a_failed_read_loses_only_its_units_and_a_failed_check_outranks_it() {
     }
 }
 
-#[test]
-fn a_split_read_is_issued_one_unit_a_read_and_only_the_unit_whose_read_fails_is_unread() {
-    let (entries, layout, ck, encoded) = two_windows();
-    let bytes = prefix(&layout, 0, &encoded);
-    let mut reader = two_window_reader(&layout, ck, entries.len());
-    let (first, second) = (reader.next_read().unwrap(), reader.next_read().unwrap());
-    let units = u64::from(first.byte_len()) / IO_UNIT as u64;
-    assert!(units > 1 && !reader.split_issue(first));
-    assert!(reader.split(first), "a read of {units} units splits");
-    let bad = first.start() + 5 * IO_UNIT as u64;
-    let mut singles = Vec::new();
-    while singles.len() < units as usize {
-        let mut issued = Vec::new();
-        while let Some(range) = reader.next_read() {
-            issued.push(range);
-        }
-        assert!(
-            !issued.is_empty() && issued.len() < READ_DEPTH,
-            "the one-unit reads stay within the reader's depth beside the second read"
-        );
-        for range in issued {
-            assert_eq!(u64::from(range.byte_len()), IO_UNIT as u64);
-            assert!(reader.split_issue(range), "{range:?}");
-            assert!(!reader.split(range), "a one-unit read stays whole");
-            let at = range.start() as usize;
-            match range.start() == bad {
-                true => reader.fail_read(range),
-                false => reader.complete(range, &bytes[at..at + IO_UNIT]),
-            }
-            assert!(!reader.split_issue(range), "{range:?}");
-            singles.push(range.start());
-        }
-    }
-    let starts: Vec<u64> = (0..units)
-        .map(|at| first.start() + at * IO_UNIT as u64)
-        .collect();
-    assert_eq!(singles, starts, "one read a unit, in unit order");
-    let at = second.start() as usize;
-    reader.complete(second, &bytes[at..at + second.byte_len() as usize]);
-    let (damage, load) = damaged(reader.load());
-    assert_eq!(
-        (&damage.failed[..], &damage.unread[..]),
-        (&[][..], &[5][..])
-    );
-    assert_eq!(load, GuardedLoad::Warm(outside(&entries, 5)));
-}
-
-/// The second and third reads each span more than `WINDOWS` units, so splitting either produces more one-unit reads
-/// than the reader has windows.
-fn four_window_reader() -> (Vec<CaptureEntry>, Vec<u8>, SlotReader, Vec<DeviceRange>) {
-    let entries = entries(41 * 64 * 4);
-    let (layout, ck, bytes) = slot_image(&entries, false);
-    let mut reader = slot_reader(&layout, ck, load_limits(entries.len()), 4);
-    let issued: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
-    let units = |range: &DeviceRange| range.byte_len() as usize / IO_UNIT;
-    assert!(units(&issued[1]) > WINDOWS && units(&issued[2]) > WINDOWS);
-    (entries, bytes, reader, issued)
-}
-
-fn complete_each(
-    reader: &mut SlotReader,
-    bytes: &[u8],
-    mut outstanding: std::collections::VecDeque<DeviceRange>,
-) {
-    loop {
-        outstanding.extend(std::iter::from_fn(|| reader.next_read()));
-        let Some(range) = outstanding.pop_front() else {
-            return;
-        };
-        let at = range.start() as usize;
-        reader.complete(range, &bytes[at..at + range.byte_len() as usize]);
-    }
-}
-
-fn beside(
-    issued: &[DeviceRange],
-    split: &[DeviceRange],
-) -> std::collections::VecDeque<DeviceRange> {
-    let other = |range: &&DeviceRange| !split.contains(range);
-    issued.iter().filter(other).copied().collect()
-}
-
-#[test]
-fn two_reads_split_in_reverse_unit_order_load_the_whole_slot() {
-    let (entries, bytes, mut reader, issued) = four_window_reader();
-    let (low, high) = (issued[1], issued[2]);
-    assert!(reader.split(high) && reader.split(low));
-    complete_each(&mut reader, &bytes, beside(&issued, &[low, high]));
-    assert!(
-        reader.done(),
-        "the one-unit reads of the lower read are issued while the higher read's units wait to stitch"
-    );
-    assert_eq!(
-        canon(whole(reader.load())),
-        GuardedLoad::Warm(canonical(entries))
-    );
-}
-
-#[test]
-fn a_split_read_whose_first_unit_fails_its_check_is_read_again_and_the_slot_loads() {
-    let (entries, mut bytes, mut reader, issued) = four_window_reader();
-    let split = issued[1];
-    let unit = (split.start() - issued[0].start()) as usize / IO_UNIT;
-    bytes[split.start() as usize + IO_UNIT - 1] ^= 1;
-    assert!(reader.split(split));
-    complete_each(&mut reader, &bytes, beside(&issued, &[split]));
-    assert!(
-        reader.done(),
-        "the second read of the failed unit is issued while the units behind it wait to stitch"
-    );
-    let (damage, load) = damaged(reader.load());
-    assert_eq!(
-        (&damage.failed[..], &damage.unread[..]),
-        (&[unit as u32][..], &[][..])
-    );
-    assert_eq!(
-        canon(load),
-        GuardedLoad::Warm(canonical(outside(&entries, unit)))
-    );
-}
-
-#[test]
-fn a_split_read_whose_units_all_read_loads_the_chunks_of_the_whole_read() {
-    let chunks = |split: bool| {
-        let (entries, bytes, mut reader, issued) = four_window_reader();
-        let taken: &[DeviceRange] = if split { &issued[1..2] } else { &[] };
-        assert!(taken.iter().all(|range| reader.split(*range)));
-        complete_each(&mut reader, &bytes, beside(&issued, taken));
-        let load = reader.load();
-        let chunks: usize = load.shards.iter().map(Vec::len).sum();
-        assert_eq!(canon(whole(load)), GuardedLoad::Warm(canonical(entries)));
-        chunks
-    };
-    assert_eq!(
-        chunks(true),
-        chunks(false),
-        "a warm load's plan counts chunks by the reads the reader issues whole"
-    );
-}
-
-#[test]
-fn a_device_that_fails_every_read_bounds_the_reads_taken_one_unit_a_read() {
-    let entries = entries(41 * 64 * 4);
-    let (layout, ck, _) = slot_image(&entries, false);
-    let mut reader = slot_reader(&layout, ck, load_limits(entries.len()), 4);
-    let per_read = READ_LEN as usize / IO_UNIT;
-    let (mut singles, mut whole) = (0, 0);
-    loop {
-        let issued: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
-        if issued.is_empty() {
-            break;
-        }
-        for range in issued {
-            let several = range.byte_len() as usize > IO_UNIT;
-            if several && reader.split(range) {
-                continue;
-            }
-            *(if several { &mut whole } else { &mut singles }) += 1;
-            let job = reader.exhausted(range);
-            settle(reader.decode(), job);
-        }
-    }
-    assert!(
-        singles < 2 * per_read,
-        "{singles} one-unit reads of a slot of {} units",
-        ck.units
-    );
-    assert!(whole > 0, "a read behind the bound fails whole");
-    let (damage, _) = damaged(reader.load());
-    assert_eq!(damage.unread, (0..ck.units).collect::<Vec<_>>());
-}
-
 /// An entry whose rows straddle a failed read has a row on an unread unit, so it is lost with that read, as
 /// unreadable damage; the whole entries after it load.
 #[test]
@@ -5163,7 +4991,7 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
             };
             assert_eq!(
                 (issues, slot.suffix.missed as usize, slot.suffix.unread),
-                (3 * unread.len(), unread.len(), unread),
+                (2 * unread.len(), unread.len(), unread),
                 "{what}"
             );
             assert!(
@@ -5331,7 +5159,7 @@ fn a_suffix_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal() {
 }
 
 #[test]
-fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_show_the_damage_ahead() {
+fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_one_that_differs_is_unread() {
     let count = 300;
     let entries = entries(count);
     let mut limits = load_limits(count);
@@ -5350,9 +5178,7 @@ fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_show_the_d
         let first = layout.units - region;
         let unit_of = |place: u64| first + (from + place) % region;
         let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
-        let last = unit_of(blocks - 1) as usize * IO_UNIT;
         let mut issues = vec![0; blocks as usize];
-        let mut beside_last = Vec::new();
         loop {
             let reads: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
             let jobs: Vec<_> = std::iter::from_fn(|| reader.decode().work()).collect();
@@ -5362,20 +5188,15 @@ fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_show_the_d
             for range in reads {
                 let (start, end) = (range.start() as usize, range.end() as usize);
                 let mut read = bytes[start..end].to_vec();
-                let mut held = Vec::new();
                 for place in 0..blocks {
                     let at = unit_of(place) as usize * IO_UNIT;
                     if !(start..end).contains(&at) {
                         continue;
                     }
                     issues[place as usize] += 1;
-                    held.push(place);
                     if last_whole && place == blocks - 1 && issues[place as usize] == 1 {
                         read[at - start..][..IO_UNIT].fill(0x11);
                     }
-                }
-                if (start..end).contains(&last) {
-                    beside_last = held;
                 }
                 if let Some(job) = reader.completed(range, read) {
                     reader.decode().landed(run(job));
@@ -5399,104 +5220,28 @@ fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_show_the_d
             "{what}"
         );
         assert!(
-            (twice..blocks).all(|place| {
-                let thrice = last_whole && beside_last.contains(&place);
-                issues[place as usize] == 2 + u64::from(thrice)
-            }),
-            "{what}: the read of a block that opens on its second issue is issued a third time"
+            issues[twice as usize..].iter().all(|count| *count == 2),
+            "{what}"
         );
         let holes = |holes: &[crate::storage::recovery::delta_replay::Hole]| -> Vec<u64> {
             holes.iter().map(|hole| hole.lsn - from).collect()
         };
-        let (damage, tails) = match last_whole {
-            true => (vec![hole], vec![]),
-            false => (vec![], vec![hole]),
-        };
         assert_eq!(
             (holes(&load.suffix.damage), holes(&load.suffix.tails)),
-            (damage, tails),
+            (vec![], vec![hole]),
             "{what}"
+        );
+        let unread: Vec<u64> = last_whole
+            .then_some(from + blocks - 1)
+            .into_iter()
+            .collect();
+        assert_eq!(
+            (&load.suffix.unread, &load.suffix.disputed),
+            (&unread, &unread),
+            "{what}: the last block's two reads differ where the first misread it"
         );
         assert_eq!(load.suffix.installable(), !last_whole, "{what}");
     }
-}
-
-/// After `split`, each one-unit read has its own device range. A one-unit read whose range a pending suffix read
-/// holds waits for that read's terminal, so each terminal lands on the LSNs of its own read.
-#[test]
-fn a_one_unit_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal() {
-    let count = 300;
-    let entries = entries(count);
-    let mut limits = load_limits(count);
-    limits.slot_count = 8 * count + 64;
-    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
-    let levels = dense_levels(0, count, &limits);
-    let (layout, ck, mut ancestry, bytes) = suffix_image(&entries, &levels, (&[], false));
-    let (unit, region) = (
-        IO_UNIT as u64,
-        crate::storage::recovery::delta::blocks(&layout),
-    );
-    let delta = (layout.units - region) * unit;
-    let mut probe = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
-    let mut last = None;
-    while let Some(range) = probe.next_read().filter(|range| range.start() >= delta) {
-        last = Some(range);
-        let start = range.start() as usize;
-        probe.complete(range, &bytes[start..start + range.byte_len() as usize]);
-    }
-    let last = last.expect("the suffix issues a read");
-    let blocks = u64::from(last.byte_len()) / unit;
-    assert!(blocks > 1, "the last read spans several blocks");
-    let earlier = *ancestry.last().expect("one suffix");
-    let lsn = earlier.end - blocks;
-    // The later suffix's one LSN maps to the device range of the last read's first block.
-    ancestry.push(Suffix {
-        session: earlier.session + 2,
-        start: lsn + region,
-        certified: lsn + region,
-        end: lsn + region + 1,
-    });
-    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
-    loop {
-        let range = reader.next_read().expect("the earlier suffix's reads");
-        if range == last {
-            break;
-        }
-        let start = range.start() as usize;
-        reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
-    }
-    let single = reader.next_read().expect("the later suffix's read");
-    assert_eq!(
-        (single.start(), u64::from(single.byte_len())),
-        (last.start(), unit),
-        "the later suffix reads the first block of {last:?}"
-    );
-    assert!(reader.split(last), "a read of {blocks} blocks splits");
-    for _ in 0..WINDOWS {
-        assert_eq!(
-            reader.next_read(),
-            None,
-            "the one-unit read of {single:?} waits while the later suffix's read of it is pending"
-        );
-    }
-    reader.fail_read(single);
-    assert_eq!(
-        reader.next_read(),
-        Some(single),
-        "the one-unit read issues once the later suffix's read ended"
-    );
-    reader.complete(single, &bytes[single.start() as usize..][..IO_UNIT]);
-    while let Some(range) = reader.next_read() {
-        let start = range.start() as usize;
-        reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
-    }
-    let slot = reader.load();
-    assert_eq!(
-        slot.suffix.unread,
-        [lsn + region],
-        "the failed terminal lands on the later suffix's LSN, and the earlier suffix's blocks are read"
-    );
-    assert!(!slot.installable());
 }
 
 #[test]
@@ -5767,131 +5512,16 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad>
 fn a_slot_reread_is_issued_while_a_suffix_reread_ahead_of_it_waits_for_a_window() {
     let slot_first = load_with_a_lagging_window_at_the_cap(false)
         .expect("control: the slot reread requested first is issued at the cap");
+    let damage = slot_first.damage.as_ref().expect("the misread unit");
     assert_eq!(
-        (slot_first.reread_units, slot_first.damage.is_none()),
-        (1, true),
-        "control: the misread unit verified on its second read"
+        (damage.failed.len(), damage.unread.len()),
+        (0, 1),
+        "control: the misread unit's two reads differ"
     );
     assert_eq!(slot_first.suffix.tails.len(), 1, "one suffix tail");
     let suffix_first = load_with_a_lagging_window_at_the_cap(true)
         .expect("the slot reread behind a waiting suffix reread is issued, and the load ends");
     assert_eq!(suffix_first, slot_first);
-}
-
-#[test]
-fn a_second_read_of_a_suffix_taken_one_block_a_read_confirms_its_hole_and_no_third_read_follows() {
-    let count = 41 * 4;
-    let entries = entries(count);
-    let mut limits = load_limits(count);
-    limits.slot_count = 2 * count + 1200;
-    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
-    let fresh = (1000..1080).map(|serial| suffix_entry(serial, count, 5, 0, &limits));
-    let levels = vec![fresh.map(Record::Insert).collect::<Vec<_>>()];
-    let (_, _, whole, _) = suffix_image(&entries, &levels, (&[], true));
-    let hole = whole[0].end - 1;
-    let (layout, ck, ancestry, bytes) = suffix_image(&entries, &levels, (&[hole], true));
-    let delta = (layout.units - crate::storage::recovery::delta::blocks(&layout)) * IO_UNIT as u64;
-    let read = |range: DeviceRange| bytes[range.start() as usize..range.end() as usize].to_vec();
-    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
-    let (mut seen, mut second, mut singles) = (Vec::new(), None, 0);
-    loop {
-        let reads: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
-        let jobs: Vec<_> = std::iter::from_fn(|| reader.decode().work()).collect();
-        if reads.is_empty() && jobs.is_empty() {
-            break;
-        }
-        for range in reads {
-            let again = range.start() >= delta && seen.contains(&range);
-            seen.push(range);
-            if again {
-                assert_eq!(second, None, "a third read of the suffix: {range:?}");
-                assert!(reader.split(range), "the second read spans several blocks");
-                second = Some(range);
-                continue;
-            }
-            singles += usize::from(reader.split_issue(range));
-            if let Some(job) = reader.completed(range, read(range)) {
-                reader.decode().landed(run(job));
-            }
-        }
-        for job in jobs {
-            reader.decode().landed(run(job));
-        }
-    }
-    let second = second.expect("the replay requests the read that held the hole again");
-    let at = delta + hole * IO_UNIT as u64;
-    assert!(
-        second.start() < at && at < second.end(),
-        "the hole stands behind its read's first block"
-    );
-    assert_eq!(
-        singles,
-        second.byte_len() as usize / IO_UNIT,
-        "one read a block"
-    );
-    assert!(
-        reader.done(),
-        "the one-block reads confirm the hole as the read they replace"
-    );
-    let load = reader.finish().expect("no helper failed");
-    let tails: Vec<u64> = load.suffix.tails.iter().map(|tail| tail.lsn).collect();
-    assert_eq!(
-        (&tails[..], &load.suffix.unread[..]),
-        (&[hole][..], &[][..])
-    );
-    assert!(load.suffix.installable() && load.damage.is_none());
-}
-
-#[test]
-fn a_second_read_of_a_slot_window_taken_one_unit_a_read_confirms_its_failed_unit_and_no_third_read_follows()
- {
-    let (entries, mut bytes, mut reader, issued) = four_window_reader();
-    let window = issued[1];
-    let place = 3;
-    let unit = (window.start() - issued[0].start()) as usize / IO_UNIT + place;
-    bytes[window.start() as usize + (place + 1) * IO_UNIT - 1] ^= 1;
-    let (mut seen, mut second, mut singles) = (Vec::new(), None, 0);
-    let mut outstanding: std::collections::VecDeque<DeviceRange> = issued.iter().copied().collect();
-    loop {
-        outstanding.extend(std::iter::from_fn(|| reader.next_read()));
-        let Some(range) = outstanding.pop_front() else {
-            break;
-        };
-        let again = seen.contains(&range);
-        seen.push(range);
-        if again {
-            assert_eq!(second, None, "a third read of the slot: {range:?}");
-            assert!(reader.split(range), "the second read spans several units");
-            second = Some(range);
-            continue;
-        }
-        singles += usize::from(reader.split_issue(range));
-        let at = range.start() as usize;
-        reader.complete(range, &bytes[at..at + range.byte_len() as usize]);
-    }
-    assert_eq!(
-        second,
-        Some(window),
-        "the decode requests the window's read again"
-    );
-    assert_eq!(
-        singles,
-        window.byte_len() as usize / IO_UNIT,
-        "one read a unit"
-    );
-    assert!(
-        reader.done(),
-        "the one-unit reads confirm the unit as the read they replace"
-    );
-    let (damage, load) = damaged(reader.load());
-    assert_eq!(
-        (&damage.failed[..], &damage.unread[..]),
-        (&[unit as u32][..], &[][..])
-    );
-    assert_eq!(
-        canon(load),
-        GuardedLoad::Warm(canonical(outside(&entries, unit)))
-    );
 }
 
 /// A matching capture number identifies a pass only within its shard and session.

@@ -273,18 +273,6 @@ fn slot_starts(control: &SimControl) -> Vec<u64> {
         .collect()
 }
 
-/// `fail_issues` returns the number of `Kernel(-5)` faults the device accepts for slot or suffix reads at `start` in
-/// this call.
-fn fail_issues(control: &SimControl, start: u64) -> usize {
-    use super::super::super::device::DeviceStatus;
-    use super::super::super::device::sim::Fault;
-    let failed = Fault::Status(DeviceStatus::Kernel(-5));
-    let issues = slot_submitted(control).into_iter();
-    let issues =
-        issues.filter(|&(token, at)| at == start && control.try_fault(token, failed).is_ok());
-    issues.count()
-}
-
 /// The byte length of the root area.
 fn root_area() -> u64 {
     crate::failover::records::ROOT_UNITS * IO_UNIT as u64
@@ -821,6 +809,8 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
 /// attach over the same media loads warm.
 #[test]
 fn a_failed_slot_read_counts_as_unread_and_installs_nothing() {
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
     let (store, entries, named, layout, _, writer) = checkpointed(3);
     let before = store.borrow().clone();
     for maintenance in [1, 4] {
@@ -838,14 +828,15 @@ fn a_failed_slot_read_counts_as_unread_and_installs_nothing() {
             },
             |storage, volume, control| {
                 let mut out = Vec::with_capacity(16);
-                let mut faulted = 0;
-                let mut start = None;
+                let mut faulted = false;
                 for _ in 0..128 {
                     if !volume.readiness().initializing() {
                         break;
                     }
-                    start = start.or(slot_submitted(control).first().map(|read| read.1));
-                    faulted += start.map_or(0, |start| fail_issues(control, start));
+                    if !faulted && let Some(&(token, _)) = slot_submitted(control).first() {
+                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                        faulted = true;
+                    }
                     control.tick(64);
                     let _ = volume.poll_storage(0, &mut out);
                     if let Some((ran, released)) = volume
@@ -857,13 +848,7 @@ fn a_failed_slot_read_counts_as_unread_and_installs_nothing() {
                         released.extend(ran.drain(..));
                     }
                 }
-                let retries = volume.storage.metadata_retries;
-                let report = volume.recovery_report();
-                assert_eq!(
-                    (faulted as u32, report.warm.read_retries),
-                    (1 + retries, retries),
-                    "the read fails once and once more for each retry of its budget"
-                );
+                assert!(faulted, "a read was faulted");
                 assert_eq!(
                     volume.metadata_outcome(),
                     MetadataOutcome::Unloadable(LoadRefusal::Unreadable)
@@ -901,8 +886,16 @@ fn a_failed_slot_read_counts_as_unread_and_installs_nothing() {
     }
 }
 
+/// A device status fault on the read at each position of a warm attach over a three-object checkpoint and one planted
+/// suffix block leaves that unit or block unread: the attempt ends `Unloadable(Unreadable)` with no device write, no
+/// resident entry and the media unchanged, and a clean attach after it loads warm. The faulted attach retries no read,
+/// issues every other read of the clean attach, and reports the one unit or block unread, a faulted block alone
+/// missed and no suffix overlong: a hold by the volume's drop rule. The attach with no fault submits the suffix
+/// block's read, then one read per slot unit, so the sweep faults each of those reads once.
 #[test]
 fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
     let (store, entries, named, layout, session, _) = checkpointed(3);
     let removed = entries
         .iter()
@@ -982,33 +975,26 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
         for n in 1..=reads.len() {
             relaunch_sourced(&store, maintenance, source, |storage, volume, control| {
                 let mut fault = None;
-                let mut failed = 0;
                 for _ in 0..128 {
                     if !volume.readiness().initializing() {
                         break;
                     }
-                    fault = fault.or(slot_submitted(control).get(n - 1).map(|read| read.1));
-                    failed += fault.map_or(0, |start| fail_issues(control, start));
+                    if fault.is_none()
+                        && let Some(&(token, start)) = slot_submitted(control).get(n - 1)
+                    {
+                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                        fault = Some(start);
+                    }
                     super::tests::tick(volume, control);
                 }
                 let fault = fault.expect("the read is submitted and faulted");
                 faulted.push(fault);
-                let retries = volume.storage.metadata_retries as usize;
-                let issued = slot_starts(control);
-                let again = issued.iter().filter(|start| **start == fault).count() - 1;
-                let mut first_issues = Vec::new();
-                for start in issued {
-                    if !first_issues.contains(&start) {
-                        first_issues.push(start);
-                    }
-                }
                 assert_eq!(
-                    (first_issues, again, failed),
-                    (reads.clone(), retries, 1 + retries),
-                    "read {n}: the failed read is issued again for each retry and every later read is issued"
+                    slot_starts(control),
+                    reads,
+                    "read {n}: the failed read is not retried and every later read is issued"
                 );
                 let report = volume.recovery_report().warm;
-                assert_eq!(report.read_retries as usize, retries, "read {n}");
                 let expected = if fault >= region {
                     (0, 1, 1, None)
                 } else {
@@ -1679,7 +1665,7 @@ fn aliased_open(
         )
     };
     relaunch_sourced(store, maintenance, source, |storage, volume, control| {
-        let (mut first, mut most) = (None, 0);
+        let (mut first, mut confirmed, mut most) = (None, false, 0);
         for at in 0..128u32 {
             if !volume.readiness().initializing() {
                 break;
@@ -1697,6 +1683,10 @@ fn aliased_open(
                 control.fault(token, Fault::CorruptSuccess);
                 first = Some((token, at + 4));
             }
+            if let (false, Some(&(token, _))) = (confirmed, reads.get(2)) {
+                control.fault(token, Fault::CorruptSuccess);
+                confirmed = true;
+            }
             let events = control.capture().events;
             let ended = |token| {
                 events.iter().any(|event| {
@@ -1706,7 +1696,10 @@ fn aliased_open(
             let held = reads.iter().filter(|&&(token, _)| !ended(token)).count();
             most = most.max(held);
         }
-        assert!(first.is_some(), "the open reads the shared range");
+        assert!(
+            first.is_some() && confirmed,
+            "the open reads the shared range for each suffix and the first hole once more"
+        );
         let report = volume.recovery_report().warm;
         let outcome = volume.metadata_outcome();
         let served = if outcome == MetadataOutcome::Open {
@@ -1793,10 +1786,11 @@ fn two_suffixes_reading_one_block_end_a_four_buffer_open_as_a_one_buffer_open_do
 /// `Unreadable` with `warm.cause == None`. The first suffix block adds two entries to the slot's three, exceeding the
 /// cap of four, so a suffix of that block alone ends `Entries` with `LoadCause::Limit`. When both suffix reads succeed,
 /// the same load ends `Entries` with `LoadCause::Limit`, and a slot whose own entries pass the cap keeps `Entries` with
-/// `LoadCause::Limit` beside the failed read. When the slot fits the entry cap, suffix inserts exceed it, and
-/// `warm.suffix_followed_unreadable` counts the only failed read, the load ends `Unreadable` with `warm.cause == None`.
+/// `LoadCause::Limit` beside the failed read.
 #[test]
 fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() {
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
     use super::super::super::recovery::LoadCause;
     use super::super::super::recovery::delta::Block;
     use super::super::super::recovery::delta_tests::packed_at;
@@ -1820,29 +1814,33 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
         certified: 2,
         end: 2,
     };
-    let loaded = |cap: u32, ancestry: &[Suffix], fails: bool| {
+    let loaded = |cap: u32, suffix: Suffix, fails: bool| {
         let capped = Layout {
             entries: cap,
             ..layout
         };
-        let suffix = ancestry[0];
-        let source = naming(named, capped, ancestry.to_vec());
+        let source = naming(named, capped, vec![suffix]);
         relaunch_sourced(&store, 1, source, |_, volume, control| {
-            let mut faulted = 0;
+            let mut faulted = false;
             for _ in 0..128 {
                 if !volume.readiness().initializing() {
                     break;
                 }
-                if fails {
-                    faulted += fail_issues(control, missed);
+                let read = slot_submitted(control)
+                    .into_iter()
+                    .find(|(_, at)| *at == missed);
+                if fails
+                    && !faulted
+                    && let Some((token, _)) = read
+                {
+                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                    faulted = true;
                 }
                 super::tests::tick(volume, control);
             }
-            let retries = volume.storage.metadata_retries as usize;
             assert_eq!(
-                faulted,
-                if fails { 1 + retries } else { 0 },
-                "cap {cap}: each issue of the second suffix block's read was faulted where the run fails it"
+                faulted, fails,
+                "cap {cap}: the second suffix block's read was faulted where the run fails it"
             );
             assert_eq!(
                 device_reads(control).contains(&(missed, IO_UNIT as u32)),
@@ -1854,11 +1852,7 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
                 warm.slot_superseded, 0,
                 "cap {cap}: every insert names a key and a slot of its own"
             );
-            (
-                volume.metadata_outcome(),
-                warm.cause,
-                (warm.suffix_missed, warm.suffix_followed_unreadable),
-            )
+            (volume.metadata_outcome(), warm.cause, warm.suffix_missed)
         })
     };
     let refused = |refusal| MetadataOutcome::Unloadable(refusal);
@@ -1868,126 +1862,24 @@ fn a_final_set_past_the_entry_cap_beside_a_failed_suffix_read_ends_unreadable() 
         ..whole
     };
     assert_eq!(
-        loaded(4, &[first_block], false),
-        (
-            refused(LoadRefusal::Entries),
-            Some(LoadCause::Limit),
-            (0, 0)
-        ),
+        loaded(4, first_block, false),
+        (refused(LoadRefusal::Entries), Some(LoadCause::Limit), 0),
         "three slot entries and the first block's two inserts pass a cap of four"
     );
     assert_eq!(
-        loaded(4, &[whole], true),
-        (refused(LoadRefusal::Unreadable), None, (1, 0)),
+        loaded(4, whole, true),
+        (refused(LoadRefusal::Unreadable), None, 1),
         "three slot entries and two suffix inserts pass a cap of four behind the failed read"
     );
     assert_eq!(
-        loaded(4, &[whole], false),
-        (
-            refused(LoadRefusal::Entries),
-            Some(LoadCause::Limit),
-            (0, 0)
-        ),
+        loaded(4, whole, false),
+        (refused(LoadRefusal::Entries), Some(LoadCause::Limit), 0),
         "the load read whole"
     );
     assert_eq!(
-        loaded(2, &[whole], true),
-        (
-            refused(LoadRefusal::Entries),
-            Some(LoadCause::Limit),
-            (1, 0)
-        ),
+        loaded(2, whole, true),
+        (refused(LoadRefusal::Entries), Some(LoadCause::Limit), 1),
         "three slot entries pass a cap of two beside the failed read"
-    );
-    let followed = [
-        Suffix {
-            certified: 1,
-            ..whole
-        },
-        Suffix {
-            session: session + 2,
-            start: 2,
-            certified: 2,
-            end: 3,
-        },
-    ];
-    assert_eq!(
-        loaded(4, &followed, true),
-        (refused(LoadRefusal::Unreadable), None, (1, 1)),
-        "the failed read is of a block at the certified end of a suffix that a later suffix follows"
-    );
-}
-
-#[test]
-fn a_completion_count_above_the_request_leaves_a_block_of_a_followed_suffix_unread() {
-    use super::super::super::device::DeviceStatus;
-    use super::super::super::device::sim::Fault;
-    use super::super::super::recovery::delta::Block;
-    use super::super::super::recovery::delta_tests::packed_at;
-    let (store, entries, named, layout, session, _) = checkpointed(3);
-    let mut inserted = inserting(&entries);
-    let insert = inserted(10);
-    let block = Block {
-        shard: shard(),
-        session,
-        lsn: 0,
-    };
-    let first = packed_at(block, [(0, &insert)]);
-    assert_eq!(first.len(), 1, "one block");
-    plant_suffix(&store, &layout, 0, &[first[0].clone()]);
-    let region = layout.units - super::super::super::recovery::delta::blocks(&layout);
-    let at_end = (region + 1) * IO_UNIT as u64;
-    let followed = [
-        Suffix {
-            session,
-            start: 0,
-            certified: 1,
-            end: 2,
-        },
-        Suffix {
-            session: session + 2,
-            start: 2,
-            certified: 2,
-            end: 3,
-        },
-    ];
-    let loaded = |status: DeviceStatus| {
-        let source = naming(named, layout, followed.to_vec());
-        relaunch_sourced(&store, 1, source, |_, volume, control| {
-            let mut faulted = 0;
-            for _ in 0..128 {
-                if !volume.readiness().initializing() {
-                    break;
-                }
-                let issues = slot_submitted(control).into_iter();
-                let fault = Fault::Status(status);
-                faulted += issues
-                    .filter(|&(token, at)| at == at_end && control.try_fault(token, fault).is_ok())
-                    .count();
-                super::tests::tick(volume, control);
-            }
-            let retries = volume.storage.metadata_retries as usize;
-            let warm = volume.recovery_record().warm;
-            (
-                volume.metadata_outcome(),
-                (faulted, 1 + retries),
-                (warm.suffix_followed_unreadable, warm.suffix_unread),
-            )
-        })
-    };
-    let unreadable = MetadataOutcome::Unloadable(LoadRefusal::Unreadable);
-    let (outcome, (faulted, budget), counts) = loaded(DeviceStatus::Kernel(-5));
-    assert_eq!(
-        (outcome, faulted == budget, counts),
-        (unreadable, true, (1, 1)),
-        "control: an error status on every issue of the budget names the block apart"
-    );
-    let above = DeviceStatus::Kernel(IO_UNIT as i32 + 1);
-    let (outcome, (faulted, _), counts) = loaded(above);
-    assert_eq!(
-        (outcome, faulted, counts),
-        (unreadable, 1, (0, 1)),
-        "a count above the request is issued once and leaves the block unread"
     );
 }
 
@@ -6883,36 +6775,26 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
                 }
                 for (token, start) in slot_submitted(control) {
                     let fault = faults.iter().find(|(at, _)| *at == start);
-                    if let Some(&(_, fault)) = fault
-                        && control.try_fault(token, fault).is_ok()
-                    {
+                    if let (Some(&(_, fault)), false) = (fault, faulted.contains(&start)) {
+                        control.fault(token, fault);
                         faulted.push(start);
                     }
                 }
                 super::tests::tick(volume, control);
             }
-            let retries = volume.storage.metadata_retries as usize;
-            let issues = |lsn: u64| match faults.iter().find(|(start, _)| *start == at(lsn)) {
-                Some((_, fault)) if *fault == failed => 1 + retries,
-                Some(_) => 1,
-                None => 1 + usize::from(lsn == 0),
-            };
-            let planned: Vec<u64> = (faults.iter())
-                .flat_map(|(start, _)| {
-                    std::iter::repeat_n(*start, issues((*start - region) / IO_UNIT as u64))
-                })
-                .collect();
-            faulted.sort_unstable();
+            let planned: Vec<u64> = faults.iter().map(|(at, _)| *at).collect();
             assert_eq!(
                 faulted, planned,
-                "case {case}: a failed read is faulted at its issue and at each retry, and a short read once"
+                "case {case}: each planned read is faulted"
             );
             let starts = slot_starts(control);
             let read = |lsn: u64| starts.iter().filter(|&&start| start == at(lsn)).count();
             assert!(
-                (0..blocks).all(|lsn| read(lsn) == issues(lsn)),
-                "case {case}: each block is read alone, the block of a first hole that a whole read returned \
-                 twice: {starts:?}"
+                (0..blocks).all(|lsn| {
+                    let hole = lsn == 0 && faults.iter().all(|(start, _)| *start != at(0));
+                    read(lsn) == 1 + usize::from(hole)
+                }),
+                "case {case}: each block is read alone, the block of a first hole that its read returned twice: {starts:?}"
             );
             let refusal = LoadRefusal::Unreadable;
             assert_eq!(
@@ -7481,25 +7363,22 @@ impl Written {
         let wide = super::sim_tests::storage(1);
         let shown =
             relaunch_sourced_on(wide, &self.store, 1, source, |storage, volume, control| {
-                let mut faulted = 0;
+                let mut fault = given.fault;
                 for _ in 0..128 {
                     if !volume.readiness().initializing() {
                         break;
                     }
-                    if let Some((at, planted)) = given.fault {
-                        let issues = slot_submitted(control).into_iter();
-                        let issues = issues.filter(|read| read.1 == at);
-                        faulted += issues
-                            .filter(|read| control.try_fault(read.0, planted).is_ok())
-                            .count();
+                    if let Some((at, planted)) = fault
+                        && let Some((token, _)) = slot_submitted(control)
+                            .into_iter()
+                            .find(|read| read.1 == at)
+                    {
+                        control.fault(token, planted);
+                        fault = None;
                     }
                     super::tests::tick(volume, control);
                 }
-                assert_eq!(
-                    faulted == 0,
-                    given.fault.is_none(),
-                    "each issue of the read to fault was submitted and faulted"
-                );
+                assert_eq!(fault, None, "the read to fault was submitted");
                 let readiness = volume.readiness();
                 assert!(
                     !readiness.initializing(),

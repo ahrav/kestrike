@@ -85,94 +85,62 @@ fn holes(holes: &[Hole]) -> Vec<u64> {
     holes.iter().map(|hole| hole.lsn).collect()
 }
 
-fn shows_damage(blocks: &[Rest], certified: u64, reads: &[(u64, u64)], once: &[u64], hole: u64) {
+fn holds(blocks: &[Rest], certified: u64, reads: &[(u64, u64)], once: &[u64], hole: u64) {
     let what = format!("{blocks:?} in {reads:?}, certified {certified}");
     let journal = Journal::of(blocks);
     let wrong = |lsn: u64, issue: usize| issue == 0 && once.contains(&lsn);
     let (load, issues) = journal.load(journal.decode(certified), reads, wrong);
     let report = &load.suffix;
-    let tails = holes(&report.tails);
     assert!(
         !load.installable(),
-        "{what}: the load installs without a later whole block's REMOVE: tails {tails:?}, issues {issues:?}"
+        "{what}: the load installs without a later whole block's REMOVE: {report:?}, issues {issues:?}"
     );
     assert_eq!(
-        (holes(&report.damage), tails),
-        (vec![hole], vec![]),
+        (&report.unread[..], &report.disputed[..], report.missed),
+        (once, once, once.len() as u64),
         "{what}"
     );
-    assert_eq!((&report.unread[..], report.missed), (&[][..], 0), "{what}");
-    let expected = reads.iter().map(|&(first, count)| {
-        let wrong = once.iter().any(|lsn| (first..first + count).contains(lsn));
-        2 + usize::from(wrong)
-    });
-    assert_eq!(issues, expected.collect::<Vec<_>>(), "{what}");
+    assert!(issues.iter().all(|&count| count <= 2), "{what}: {issues:?}");
+
+    let (next, _) = journal.load(journal.decode(certified), reads, |_, _| false);
+    let report = &next.suffix;
+    assert_eq!(
+        (holes(&report.damage), holes(&report.tails), &report.unread),
+        (vec![hole], vec![], &vec![]),
+        "{what}: the next load reads each block right"
+    );
 }
 
 #[test]
-fn a_damaged_last_block_of_a_read_is_damage_where_the_next_read_misreads_its_whole_block_once() {
+fn a_damaged_last_block_of_a_read_holds_where_the_next_read_misreads_its_whole_block_once() {
     let blocks = [Whole, Damaged, Whole, Unwritten];
     for certified in [0, 1] {
-        shows_damage(&blocks, certified, &[(0, 2), (2, 2)], &[2], 1);
+        holds(&blocks, certified, &[(0, 2), (2, 2)], &[2], 1);
     }
 }
 
 #[test]
-fn two_damaged_blocks_at_a_read_s_end_are_damage_where_the_next_read_misreads_its_whole_block_once()
-{
+fn two_damaged_blocks_at_a_read_s_end_hold_where_the_next_read_misreads_its_whole_block_once() {
     let blocks = [Whole, Damaged, Damaged, Whole, Unwritten];
     for certified in [0, 1] {
-        shows_damage(&blocks, certified, &[(0, 3), (3, 2)], &[3], 1);
+        holds(&blocks, certified, &[(0, 3), (3, 2)], &[3], 1);
     }
 }
 
 #[test]
-fn a_damaged_block_ahead_of_a_wholly_damaged_read_is_damage_where_the_read_behind_misreads_once() {
+fn a_damaged_block_ahead_of_a_wholly_damaged_read_holds_where_the_read_behind_misreads_once() {
     let blocks = [Whole, Damaged, Damaged, Damaged, Whole, Unwritten];
     for certified in [0, 1] {
-        shows_damage(&blocks, certified, &[(0, 2), (2, 2), (4, 2)], &[4], 1);
+        holds(&blocks, certified, &[(0, 2), (2, 2), (4, 2)], &[4], 1);
     }
 }
 
-/// Block 0 lies below the certified end. Its second read opens it, and block 1 becomes the first hole.
 #[test]
-fn a_first_hole_that_a_second_read_uncovers_is_damage_where_the_read_behind_it_misread_once() {
-    let blocks = [Whole, Damaged, Whole];
-    shows_damage(&blocks, 1, &[(0, 2), (2, 1)], &[0, 2], 1);
-}
-
-#[test]
-fn an_acknowledged_block_at_the_suffix_s_recorded_end_shows_the_damage_ahead_of_it() {
+fn an_acknowledged_block_at_the_suffix_s_recorded_end_misread_once_holds_the_load() {
     let blocks = [Whole, Damaged, Damaged, Damaged, Damaged, Whole];
     for certified in [0, 1] {
-        shows_damage(&blocks, certified, &[(0, 2), (2, 2), (4, 2)], &[5], 1);
+        holds(&blocks, certified, &[(0, 2), (2, 2), (4, 2)], &[5], 1);
     }
-}
-
-#[test]
-fn a_tail_first_seen_in_the_last_round_leaves_a_later_block_unread_and_holds() {
-    let rounds = u64::from(CONFIRM_ROUNDS);
-    let mut blocks = vec![Whole; CONFIRM_ROUNDS as usize];
-    blocks.extend([Damaged, Whole]);
-    let mut reads: Vec<(u64, u64)> = (0..rounds - 2).map(|lsn| (lsn, 1)).collect();
-    reads.extend([(rounds - 2, 3), (rounds + 1, 1)]);
-    let journal = Journal::of(&blocks);
-    let wrong = |lsn: u64, issue: usize| match issue {
-        0 => ![rounds - 1, rounds].contains(&lsn),
-        1 => lsn == rounds - 1,
-        _ => false,
-    };
-    let (load, issues) = journal.load(journal.decode(rounds), &reads, wrong);
-    let report = &load.suffix;
-    assert!(!load.installable(), "{report:?}");
-    assert_eq!(
-        (holes(&report.damage), holes(&report.tails)),
-        (vec![], vec![rounds])
-    );
-    assert_eq!((&report.unread[..], report.missed), (&[rounds + 1][..], 1));
-    let mut expected = vec![3; reads.len()];
-    expected[reads.len() - 1] = 1;
-    assert_eq!(issues, expected, "no round is left for the last read");
 }
 
 fn installs(journal: &Journal, load: SlotLoad, tails: &[u64], gone: &[u64], what: &str) {
@@ -271,42 +239,69 @@ fn choices<T: Copy>(values: &[T]) -> Vec<[T; 3]> {
         .collect()
 }
 
-/// Each block returns wrong bytes on at most one issue, and the load's report equals the report of the bytes at rest.
 #[test]
-fn one_misread_a_block_leaves_the_report_of_the_bytes_at_rest_over_every_split_of_three_blocks() {
+fn a_load_over_one_misread_a_block_installs_only_what_its_first_reads_give_over_every_split_of_three_blocks()
+ {
     let splits: [&[(u64, u64)]; 4] = [
         &[(0, 3)],
         &[(0, 1), (1, 2)],
         &[(0, 2), (2, 1)],
         &[(0, 1), (1, 1), (2, 1)],
     ];
-    let mut rows = 0;
+    let (mut rows, mut installed) = (0, 0);
     for blocks in choices(&[Whole, Damaged, Unwritten]) {
         let journal = Journal::of(&blocks);
-        let first = blocks.iter().position(|rest| *rest != Whole);
         for wrong in choices(&[None, Some(0), Some(1)]) {
             for (certified, reads) in (0..=3).flat_map(|at| splits.map(|reads| (at, reads))) {
                 let what =
                     format!("{blocks:?} in {reads:?}, wrong {wrong:?}, certified {certified}");
                 let lie = |lsn: u64, issue: usize| wrong[lsn as usize] == Some(issue);
-                let (load, _) = journal.load(journal.decode(certified), reads, lie);
-                let damaged = first
-                    .is_some_and(|at| (at as u64) < certified || blocks[at..].contains(&Whole));
-                let hole: Vec<u64> = first.map(|at| at as u64).into_iter().collect();
-                let (damage, tails) = match damaged {
+                let (load, issues) = journal.load(journal.decode(certified), reads, lie);
+                assert!(issues.iter().all(|&count| count <= 2), "{what}: {issues:?}");
+                let opens = |lsn: usize| blocks[lsn] == Whole && wrong[lsn] != Some(0);
+                let read = |lsn: usize| {
+                    let held = |&(first, count): &(u64, u64)| {
+                        (first..first + count).contains(&(lsn as u64))
+                    };
+                    reads.iter().position(held).expect("each block has a read")
+                };
+                let differs = |lsn: &usize| match wrong[*lsn] {
+                    Some(_) => issues[read(*lsn)] == 2,
+                    None => false,
+                };
+                let unread: Vec<u64> = (0..3).filter(differs).map(|lsn| lsn as u64).collect();
+                let hole = (0..3).find(|&lsn| !opens(lsn));
+                let damaged = hole.is_some_and(|at| (at as u64) < certified || (at..3).any(opens));
+                let report = &load.suffix;
+                assert_eq!(
+                    (&report.unread, &report.disputed),
+                    (&unread, &unread),
+                    "{what}"
+                );
+                assert_eq!(load.installable(), unread.is_empty() && !damaged, "{what}");
+                let hole: Vec<u64> = hole.map(|at| at as u64).into_iter().collect();
+                let judged = match damaged {
                     true => (hole, vec![]),
                     false => (vec![], hole),
                 };
-                let report = &load.suffix;
                 assert_eq!(
-                    (holes(&report.damage), holes(&report.tails), &report.unread),
-                    (damage, tails, &vec![]),
-                    "{what}"
+                    (holes(&report.damage), holes(&report.tails)),
+                    judged,
+                    "{what}: the first reads' judgment"
                 );
-                assert_eq!(load.installable(), !damaged, "{what}");
+                if load.installable() {
+                    let gone: Vec<usize> = (0..3).filter(|&lsn| opens(lsn)).collect();
+                    let kept = journal.entries.iter().enumerate();
+                    let kept = kept.filter(|(at, _)| !gone.contains(at));
+                    let kept = kept.map(|(_, entry)| entry.clone()).collect();
+                    let warm = GuardedLoad::Warm(canonical(kept));
+                    assert_eq!(whole(load), warm, "{what}: the records of the first reads");
+                    installed += 1;
+                }
                 rows += 1;
             }
         }
     }
     assert_eq!(rows, 27 * 27 * 16);
+    assert!(installed > 0, "some history installs");
 }

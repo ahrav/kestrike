@@ -2155,7 +2155,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
     let mut ticks = turns(&control);
     // The device fails the read of the suffix block once the load submitted it, ahead of the tick that runs it.
     let now_us = || {
-        if block == Block::Unreadable {
+        if block == Block::Unreadable && !faulted.get() {
             for event in &control.capture().events {
                 if let Captured::Submitted {
                     token,
@@ -2166,7 +2166,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
                     && device.start() == block_at
                 {
                     let failed = Fault::Status(DeviceStatus::Kernel(-5));
-                    faulted.set(control.try_fault(token, failed).is_ok() || faulted.get());
+                    faulted.set(control.try_fault(token, failed).is_ok());
                 }
             }
         }

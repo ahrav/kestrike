@@ -124,7 +124,7 @@ impl Medium {
             ancestry,
             |lsn, unit| {
                 *unit = self.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
-                Fetch::Read
+                true
             },
         )
         .unwrap()
