@@ -1561,6 +1561,47 @@ fn a_suite_that_ran_every_required_test_ends_0_behind_its_text_and_the_judge_s_r
     );
 }
 
+/// The usage as a caller reads it, written out: the case holds the tool's text to these bytes.
+const USAGE: &str = "\
+usage: suite-with-selection [CARGO-ARGUMENT...] [-- TEST-ARGUMENT...]
+
+Runs the workspace's test suite where a caller would run `cargo test --workspace
+--no-fail-fast`, from the checkout's root and under the caller's environment, and
+then judges the selection that run made. Started with no word, it builds and runs
+the whole suite. The words ahead of `--` are Cargo's and the words behind it the
+test programs', as in `cargo test`. `-h` or `--help` as the one word prints this
+text and starts no Cargo call. The head comment of
+crates/kestrike-tools/src/tools/suite_with_selection/mod.rs states the steps, the
+closing line and the exit status.
+";
+
+/// Asked for its usage by `-h` or `--help` as its one word, the tool prints the usage on standard output,
+/// ends 0 and starts no Cargo call; the cases' common check holds `TMPDIR` empty, so it made no work
+/// directory either. A tool that hands the word to Cargo, as it hands every other word ahead of `--`,
+/// starts the build step's calls with it, and the stand-in's record of a call refuses it here. Beside
+/// another word, `-h` is the caller's word for Cargo: the build step's first call holds it.
+#[test]
+fn a_start_whose_one_word_asks_for_the_usage_prints_it_and_starts_no_cargo_call() {
+    for word in ["-h", "--help"] {
+        let case = Case::new();
+        let ended = case.judged(&passing(), &[word]);
+        assert_eq!((ended.code, ended.err.as_str()), (0, ""), "{word}");
+        assert_eq!(ended.out, USAGE, "{word}");
+        assert_eq!(ended.calls(), [], "{word}");
+    }
+    let case = Case::new();
+    let ended = case.judged(&passing(), &["-h", "--locked"]);
+    let calls = ended.calls();
+    let (step, words, _) = calls.first().expect("the build step started a call");
+    assert_eq!(
+        (*step, words.join(" ")),
+        (
+            "build-tools",
+            "test -p kestrike-tools --no-run -h --locked".to_owned()
+        )
+    );
+}
+
 /// Copies the files `names` of the checkout, by their paths from its top, to the same paths under `top`.
 fn copied(top: &Path, names: &[&str]) {
     for name in names {

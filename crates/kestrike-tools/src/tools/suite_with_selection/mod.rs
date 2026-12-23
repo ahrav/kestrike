@@ -6,6 +6,11 @@
 //! whose first word is `--test-program-runner` is Cargo's start of that entry: it runs no build, no
 //! stream and no judge and prints no closing line, so it is no run of the suite.
 //!
+//! A start whose one word is `-h` or `--help` asks for the usage. It prints the usage on standard output
+//! and ends 0, or 1 behind a line on standard error where that write fails, and it is no run of the suite
+//! either: it starts no Cargo call, makes no work directory and prints no closing line. Beside another
+//! word, `-h` and `--help` are the caller's words for Cargo, as every other word ahead of `--` is.
+//!
 //! A caller runs this tool where it would run `cargo test --workspace --no-fail-fast`, from the checkout's
 //! root, with the environment it would give that command: the tool changes no variable, so the target
 //! directory, the profile and the toolchain are the caller's. Up to three `cargo test` calls then run
@@ -410,6 +415,19 @@ mod linux {
     /// The pause between two polls of the commands that run inside one [`TICK`].
     const PAUSE: Duration = Duration::from_millis(5);
     const PREFIX: &str = "suite-with-selection.";
+    /// What a start whose one word is `-h` or `--help` prints on standard output.
+    const USAGE: &str = "\
+usage: suite-with-selection [CARGO-ARGUMENT...] [-- TEST-ARGUMENT...]
+
+Runs the workspace's test suite where a caller would run `cargo test --workspace
+--no-fail-fast`, from the checkout's root and under the caller's environment, and
+then judges the selection that run made. Started with no word, it builds and runs
+the whole suite. The words ahead of `--` are Cargo's and the words behind it the
+test programs', as in `cargo test`. `-h` or `--help` as the one word prints this
+text and starts no Cargo call. The head comment of
+crates/kestrike-tools/src/tools/suite_with_selection/mod.rs states the steps, the
+closing line and the exit status.
+";
 
     /// Why the tool ends ahead of its last line.
     #[derive(Debug)]
@@ -1576,7 +1594,10 @@ mod linux {
     /// return with the process's standard error turned to the entry's file, with a handler of
     /// SIGXFSZ installed and with SIGPIPE ignored, the two settings it tries to make ahead of its
     /// one line; it reads the result of neither, and where one did not take, the write of that line
-    /// can end the entry by the signal, with no status. Every other
+    /// can end the entry by the signal, with no status.
+    ///
+    /// Where the one word of `args` is `-h` or `--help`, `run` is `usage`: it reads no `top`, installs
+    /// no handler, starts no command and makes no directory. Every other
     /// `args` is a run of the suite, and the rest of this comment is about that run.
     ///
     /// It installs handlers of SIGXFSZ, SIGTERM,
@@ -1596,7 +1617,28 @@ mod linux {
         {
             return runner::run(words);
         }
+        if let [word] = args
+            && (word == "-h" || word == "--help")
+        {
+            return usage();
+        }
         run_tool(top, args, std::env::var_os("TMPDIR").as_deref())
+    }
+
+    /// Writes [`USAGE`] to standard output and returns 0, or writes a line that names the failed write
+    /// to standard error and returns 1. The write sets no disposition of SIGPIPE: the calling process is
+    /// to ignore that signal, as [`run`] states, so that a standard output with no reader is the failed
+    /// write. A standard output that is closed is no failed write: the standard library reports none
+    /// for it, and the status is 0.
+    fn usage() -> u8 {
+        let mut out = io::stdout();
+        match out.write_all(USAGE.as_bytes()).and_then(|()| out.flush()) {
+            Ok(()) => 0,
+            Err(error) => {
+                say(&format!("{NAME}: cannot write the usage: {error}\n"));
+                1
+            }
+        }
     }
 }
 
