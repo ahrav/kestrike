@@ -78,8 +78,7 @@ impl SuffixLimits {
 }
 
 pub fn widest_span() -> u64 {
-    let forms = [BlockWrite::Atomic, BlockWrite::Sealed];
-    forms.into_iter().map(Packer::widest).max().unwrap_or(0) as u64
+    Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
 }
 
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first

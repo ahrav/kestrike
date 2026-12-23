@@ -25,23 +25,20 @@ enum Bound {
     ReservedBelowCapacity,
 }
 
+const FLOOR: u64 = 3;
+
 impl Bound {
-    fn first_lsn_and_nearest_bound(self) -> (u64, u64) {
+    fn start_blocks_end(self) -> (u64, u64, u64) {
         match self {
-            Self::Tenure | Self::Reserved => (3, 43),
-            Self::Capacity => (13, 43),
-            Self::ReservedBelowCapacity => (13, 41),
+            Self::Tenure => (3, 40, 43),
+            Self::Capacity => (13, 40, 43),
+            Self::Reserved => (3, 60, 43),
+            Self::ReservedBelowCapacity => (13, 40, 41),
         }
     }
 
     fn log(self, write: BlockWrite) -> SuffixLog {
-        let (start, _) = self.first_lsn_and_nearest_bound();
-        let (blocks, floor, end) = match self {
-            Self::Tenure => (40, 3, 43),
-            Self::Capacity => (40, 3, 43),
-            Self::Reserved => (60, 3, 43),
-            Self::ReservedBelowCapacity => (40, 3, 41),
-        };
+        let (start, blocks, end) = self.start_blocks_end();
         let layout = Layout {
             units: FIRST_SLOT_UNIT + blocks,
             slots: 0,
@@ -57,7 +54,7 @@ impl Bound {
         let mut log = SuffixLog::default();
         log.seals(write);
         let crc = (Crc32c::detect(), shard());
-        assert!(log.open(crc, (LIMITS, &layout), suffix, floor));
+        assert!(log.open(crc, (LIMITS, &layout), suffix, FLOOR));
         assert_eq!(log.block_write(), write);
         log
     }
@@ -110,7 +107,7 @@ fn part_fill(log: &mut SuffixLog, records: usize) -> usize {
 #[test]
 fn the_widest_record_ends_four_blocks_past_an_empty_block_and_five_past_a_part_full_one() {
     for write in FORMS {
-        let (start, _) = Bound::Reserved.first_lsn_and_nearest_bound();
+        let (start, ..) = Bound::Reserved.start_blocks_end();
         let mut empty = Bound::Reserved.log(write);
         let landed = empty.append(0, &widest());
         assert_eq!(landed, Ok(position(start + 4, 0)), "{write:?}");
@@ -144,7 +141,7 @@ fn below_a_margin_of_five_blocks_a_refusal_for_a_bound_finds_its_signal_down() {
     for write in FORMS {
         for bound in [Bound::Tenure, Bound::Capacity, Bound::Reserved] {
             for margin in 0..5 {
-                let (_, nearest) = bound.first_lsn_and_nearest_bound();
+                let (.., nearest) = bound.start_blocks_end();
                 let mut log = bound.log(write);
                 advance(&mut log, nearest - margin - 1);
                 part_fill(&mut log, if margin == 4 { 30 } else { 0 });
@@ -170,7 +167,7 @@ fn at_a_margin_of_the_widest_span_each_refusal_for_a_bound_finds_its_signal_up()
     ];
     for write in FORMS {
         for bound in bounds {
-            let (start, nearest) = bound.first_lsn_and_nearest_bound();
+            let (start, _, nearest) = bound.start_blocks_end();
             let (mut landed, mut refusals) = (0, Vec::new());
             for head in start..nearest {
                 for records in [0, 30] {
