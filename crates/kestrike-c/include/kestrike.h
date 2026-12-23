@@ -147,9 +147,9 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_DATAPLANE_RESERVE 113
 /* a client's `slots` and `window` */
 #define KESTRIKE_START_CONFIG_CLIENTS_CAPS 114
-/* a client's `fetch_retry_us`: at least 1,000 */
+/* a client's `fetch_retry_us` */
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_RETRY_US 115
-/* a client's `fetch_attempts`: at least 3 */
+/* a client's `fetch_attempts` */
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_ATTEMPTS 116
 /* a client's `bootstrap_attempts` */
 #define KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_ATTEMPTS 117
