@@ -197,6 +197,56 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// An option of the image scan given twice exits 2 with the line that names it, on rows whose later value
+/// alone verifies: a corrupted image ahead of the golden one, the range of the failing candidate ahead of an
+/// empty one, and a chunk length the scan refuses ahead of the fixture's. A scan that takes the later of two
+/// values exits 0 on each row.
+#[test]
+fn an_option_given_twice_is_refused_where_its_later_value_alone_verifies() {
+    let dir = scratch("twice");
+    fs::write(dir.join("golden.img"), golden()).unwrap();
+    let mut bytes = golden();
+    bytes[BODY.len() - 1] ^= 0xff;
+    fs::write(dir.join("corrupted.img"), &bytes).unwrap();
+    // Each line's words, run in the directory of the two images.
+    let run = |line: &str| {
+        let mut scan = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+        let scan = scan.env_clear().current_dir(&dir).args(line.split(' '));
+        scan.output().unwrap()
+    };
+    // The premises: each row's first value alone fails or is refused, and its second alone verifies.
+    for (line, ends) in [
+        ("--image corrupted.img --chunk-len 4096 --range 0:4096", 1),
+        ("--image corrupted.img --chunk-len 4096 --range 0:0", 0),
+        ("--image golden.img --chunk-len 4096", 0),
+        ("--image golden.img --chunk-len 1", 2),
+    ] {
+        assert_eq!(status(&run(line)), Some(ends), "{line}");
+    }
+    for (name, line) in [
+        (
+            "--image",
+            "--image corrupted.img --image golden.img --chunk-len 4096",
+        ),
+        (
+            "--range",
+            "--image corrupted.img --chunk-len 4096 --range 0:4096 --range 0:0",
+        ),
+        (
+            "--chunk-len",
+            "--image golden.img --chunk-len 1 --chunk-len 4096",
+        ),
+    ] {
+        let output = run(line);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(status(&output), Some(2), "{line}: {stderr}");
+        let opens = format!("kestrike-inspect: {name} is given twice; give --image");
+        assert!(stderr.starts_with(&opens), "{line}: {stderr}");
+        assert!(output.stdout.is_empty(), "{line}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `open(2)` on a FIFO with no writer waits for one unless the open is
 /// non-blocking, so this wait is bounded: a scan still running after ten
 /// seconds is killed and the test fails instead of hanging the suite.

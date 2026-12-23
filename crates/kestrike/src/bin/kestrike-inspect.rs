@@ -11,7 +11,9 @@
 //! The process exits with status 1 when a candidate fails and status 2 for
 //! a usage, open, size, read, or write error. Sizing accepts only a regular
 //! file or a block device.
-//! The scan covers the whole image by default.
+//! The scan covers the whole image by default. It reads one image with one
+//! chunk length over one range: an option given twice is a usage error, so
+//! no verdict stands for the later of two images or two ranges alone.
 //!
 //! Arguments are read as OS strings: `--image` takes any path the OS can
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
@@ -134,8 +136,8 @@ mod clock_probe {
         pub(super) wait_ms: Option<u64>,
     }
 
-    /// Puts `value` into `slot`, or names a word given twice.
-    fn set<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), String> {
+    /// Puts `value` into `slot`, or names a word given twice. Both commands take each of their words once.
+    pub(super) fn set<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), String> {
         match slot.replace(value) {
             None => Ok(()),
             Some(_) => Err(format!("{name} is given twice")),
@@ -664,16 +666,13 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 .to_str()
                 .ok_or_else(|| usage(&format!("{name} needs UTF-8")))
         };
+        // The scan reads one image with one chunk length over one range, so a word given twice is refused: the
+        // later of two values would otherwise stand for both.
+        let once = |refusal: String| usage(&refusal);
         let parsed = match name {
-            "--image" => {
-                image = Some(PathBuf::from(&value));
-                Ok(())
-            }
+            "--image" => clock_probe::set(&mut image, name, PathBuf::from(&value)).map_err(once),
             "--chunk-len" => text().and_then(|text| match text.parse::<u32>() {
-                Ok(len) => {
-                    chunk_len = Some(len);
-                    Ok(())
-                }
+                Ok(len) => clock_probe::set(&mut chunk_len, name, len).map_err(once),
                 Err(_) => Err(usage("--chunk-len needs a byte count")),
             }),
             "--range" => text().and_then(|text| {
@@ -681,10 +680,7 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                     .split_once(':')
                     .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
                 {
-                    Some(bounds) => {
-                        range = Some(bounds);
-                        Ok(())
-                    }
+                    Some(bounds) => clock_probe::set(&mut range, name, bounds).map_err(once),
                     None => Err(usage("--range needs <start>:<end> byte offsets")),
                 }
             }),
