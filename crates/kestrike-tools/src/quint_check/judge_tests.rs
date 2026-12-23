@@ -3705,6 +3705,44 @@ fn the_average_is_read_whole_and_a_replay_s_longest_trace_and_action_counts_stay
 }
 
 #[test]
+fn a_replay_s_action_that_the_session_model_does_not_list_is_refused() {
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let log = text(get(connect, "log"));
+    let whole = rejudged(connect, log);
+    assert!(whole.is_ok(), "{whole:?}");
+    let last = "stabilize:3 agreement=all";
+    let first = "per_action=init:3,";
+    for held in [last, first] {
+        assert_eq!(log.matches(held).count(), 1, "{held}");
+    }
+    let unlisted = |name: &str| {
+        Err(Refused::Mismatch(format!(
+            "connect-replay: the replay counts the action {}, which the session model does not list",
+            shown(name)
+        )))
+    };
+    for (name, counted) in [
+        ("unlisted", "stabilize:3,unlisted:1 agreement=all"),
+        ("", "stabilize:3,:1 agreement=all"),
+        ("Init", "stabilize:3,Init:1 agreement=all"),
+        ("unlisted", "stabilize:3,unlisted:0 agreement=all"),
+    ] {
+        assert_eq!(
+            rejudged(connect, &log.replace(last, counted)),
+            unlisted(name),
+            "{counted}"
+        );
+    }
+    let ahead = log
+        .replace(first, "per_action=init:3,early:1,")
+        .replace(last, "stabilize:3,late:1 agreement=all");
+    assert_eq!(rejudged(connect, &ahead), unlisted("early"));
+}
+
+#[test]
 fn a_quoted_string_with_the_summary_s_words_in_a_wrapped_value_is_no_summary() {
     let temporal = stray(false);
     let wrapped = "State 2: <step>\n/\\ x = << \"a\",\n\"no states generated\" >>\n\n";

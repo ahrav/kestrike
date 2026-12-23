@@ -850,6 +850,10 @@ fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
             let pair = python::repr(&Value::String(pair.into()));
             refuse! { Value, name, "per_action holds {pair} in place of an action and its count" }
         };
+        if !session.actions.iter().any(|listed| listed == action) {
+            let action = quoted(action);
+            refuse! { Mismatch, name, "the replay counts the action {action}, which the session model does not list" }
+        }
         let count = int(count)?;
         if over.is_none() && count > actions {
             over = Some((action, count.clone()));
