@@ -78,6 +78,7 @@ struct Seen {
     overdue_ticks: BTreeMap<u32, usize>,
     refused: Vec<String>,
     able: BTreeMap<u32, Vec<u64>>,
+    refusals: BTreeMap<(u64, u32), usize>,
 }
 
 #[derive(Debug, Default)]
@@ -104,6 +105,10 @@ struct Mesh {
     held: BTreeMap<(u64, u32), u64>,
     bumps: bool,
     side: fn(u64) -> u8,
+    refusing: Vec<u64>,
+    unopenable: Vec<(u64, u32)>,
+    unopened: BTreeMap<(u64, u32), u64>,
+    later: BTreeMap<(u64, u32), u64>,
     seen: Seen,
 }
 
@@ -133,6 +138,10 @@ impl Mesh {
             held: BTreeMap::new(),
             bumps: false,
             side: whole,
+            refusing: Vec::new(),
+            unopenable: Vec::new(),
+            unopened: BTreeMap::new(),
+            later: BTreeMap::new(),
             seen: Seen::default(),
         }
     }
@@ -155,7 +164,7 @@ impl Mesh {
                 ..Status::idle(
                     entry.shard,
                     entry.volume,
-                    run(entry.shard.get()),
+                    self.run_of(number, entry.shard.get()),
                     entry.phase.unwrap(),
                 )
             });
@@ -178,6 +187,7 @@ impl Mesh {
             let Mail { beats, probes } = self.mail.remove(&number).unwrap_or_default();
             let mut statuses = self.statuses[&number].clone();
             statuses.extend(self.held_statuses(number, now));
+            statuses.extend(self.unopened_statuses(number, now));
             let (beats, probes) = (slices(&beats), slices(&probes));
             let headroom = Headroom {
                 ram: known,
@@ -288,7 +298,20 @@ impl Mesh {
         if record.standby != Some(host(by)) || Target::of(&record) != target {
             return;
         }
+        if self.refusing.contains(&by) {
+            *self.seen.refusals.entry((by, number)).or_default() += 1;
+            return;
+        }
         super::super::actuate::take_over(&self.lab.cell, number);
+        let deposed = record.owner.get();
+        if self.unopened.remove(&(deposed, number)).is_some() {
+            self.quiet.retain(|quiet| *quiet != (deposed, number));
+            *self.later.entry((deposed, number)).or_default() += 1_000;
+        }
+        if self.unopenable.contains(&(by, number)) {
+            self.hush(by, number);
+            self.unopened.insert((by, number), now + STEP);
+        }
         self.lab.moved.push(number);
         self.seen.moves.push(Move {
             at_us: now,
@@ -469,6 +492,24 @@ enum Fault {
     End(u64),
     Speak(u64, u32),
     Hold(u64, u32),
+    Refuse(u64),
+    Unopenable(u64, u32),
+}
+
+impl Mesh {
+    fn apply(&mut self, fault: Fault) {
+        match fault {
+            Fault::Hush(number, shard) => self.hush(number, shard),
+            Fault::End(number) => self.end(number),
+            Fault::Speak(number, shard) => self.quiet.retain(|quiet| *quiet != (number, shard)),
+            Fault::Hold(number, shard) => {
+                self.hush(number, shard);
+                self.held.insert((number, shard), self.lab.cell.now_us);
+            }
+            Fault::Refuse(number) => self.refusing.push(number),
+            Fault::Unopenable(number, shard) => self.unopenable.push((number, shard)),
+        }
+    }
 }
 
 fn play(size: (u64, u32), faults: &[(usize, Fault)], watched: &[u32], ticks: usize) -> (Mesh, u64) {
@@ -488,15 +529,7 @@ fn play_with(
     let from = mesh.lab.cell.now_us;
     for tick in 0..ticks {
         for (_, fault) in faults.iter().filter(|(at, _)| *at == tick) {
-            match *fault {
-                Fault::Hush(number, shard) => mesh.hush(number, shard),
-                Fault::End(number) => mesh.end(number),
-                Fault::Speak(number, shard) => mesh.quiet.retain(|quiet| *quiet != (number, shard)),
-                Fault::Hold(number, shard) => {
-                    mesh.hush(number, shard);
-                    mesh.held.insert((number, shard), mesh.lab.cell.now_us);
-                }
-            }
+            mesh.apply(*fault);
         }
         mesh.round();
         if tick == 8 {
@@ -756,7 +789,11 @@ impl Mesh {
             return Default::default();
         };
         let long = self.streak.iter().filter(|(_, streak)| **streak >= after);
-        long.map(|(number, _)| host(*number)).collect()
+        let stated = self.refusing.iter().copied();
+        long.map(|(number, _)| *number)
+            .chain(stated)
+            .map(host)
+            .collect()
     }
 }
 
@@ -922,6 +959,46 @@ impl Mesh {
     }
 }
 
+fn restarted(elapsed_us: u64) -> Option<u64> {
+    let (mut start, mut cycle) = (0, 0);
+    while start < elapsed_us {
+        start += H + (1u64 << cycle.min(3)) * H;
+        cycle += 1;
+    }
+    (start == elapsed_us).then_some(cycle)
+}
+
+impl Mesh {
+    fn run_of(&self, number: u64, shard: u32) -> (u32, Incarnation) {
+        let later = self.later.get(&(number, shard)).copied().unwrap_or(0);
+        (
+            shard,
+            Incarnation::new(u64::from(shard) + 1 + later).unwrap(),
+        )
+    }
+
+    fn unopened_statuses(&self, number: u64, now: u64) -> Vec<Status> {
+        let own = self.unopened.iter().filter(|((by, _), _)| *by == number);
+        let statuses = own.filter_map(|(&(_, shard), &since)| {
+            let record = &self.records[shard as usize - 1];
+            let cycle = restarted(now.checked_sub(since)?)?;
+            let later = self.later.get(&(number, shard)).copied().unwrap_or(0);
+            let incarnation = Incarnation::new(u64::from(shard) + 2 + later + cycle).unwrap();
+            let ended = match cycle {
+                0 => Ended::Rerun,
+                _ => Ended::Held,
+            };
+            let run = (shard + cycle as u32, incarnation);
+            (record.owner == host(number)).then(|| Status {
+                target: Some(Target::of(record)),
+                ended: Some(ended),
+                ..Status::idle(record.shard, record.active, run, Phase::Starting)
+            })
+        });
+        statuses.collect()
+    }
+}
+
 fn play_held(held: &[(u64, u32)], bumps: bool, watched: &[u32], ticks: usize) -> (Mesh, u64) {
     let mut mesh = Mesh::settled(ZONE);
     mesh.bumps = bumps;
@@ -998,15 +1075,7 @@ fn play_at(
     let from = mesh.lab.cell.now_us;
     for tick in 0..ticks {
         for (_, fault) in faults.iter().filter(|(at, _)| *at == tick) {
-            match *fault {
-                Fault::Hush(number, shard) => mesh.hush(number, shard),
-                Fault::End(number) => mesh.end(number),
-                Fault::Speak(number, shard) => mesh.quiet.retain(|quiet| *quiet != (number, shard)),
-                Fault::Hold(number, shard) => {
-                    mesh.hush(number, shard);
-                    mesh.held.insert((number, shard), mesh.lab.cell.now_us);
-                }
-            }
+            mesh.apply(*fault);
         }
         mesh.round();
     }
@@ -1076,3 +1145,6 @@ fn a_threshold_of_eleven_moves_the_shards_of_lost_hosts_and_a_cut_off_side_still
     let moves = at(11, &ten).0;
     assert!(moves.len() == 24 && all_at(&moves, 40));
 }
+
+mod device_side;
+mod shared_bit;
