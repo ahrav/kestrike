@@ -3889,6 +3889,62 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
     }
 }
 
+/// `native/install.sh record` reads the record of the prefix's own build, and no more of it than
+/// the crate's build reads. Over a prefix and a foreign tree that each hold a record with the
+/// pinned `Source` line and no metadata, so that a record that passes these checks reaches the
+/// refusal of an install whose flags name no core: the prefix's own record passes, and so does one
+/// behind a `share` that is a link to a directory of the prefix; behind a `share` that is a link
+/// to the foreign tree's, `record` refuses the record as one outside the resolved prefix. A
+/// record of 1 MiB, the bound of the build's read, passes, and one of a byte more is refused by
+/// its size, ahead of either search for its `Source` line. A `record` that read the record its
+/// name leads to, or read it whole, reaches the refusal of the flags in all five states.
+#[test]
+fn record_refuses_a_record_outside_the_resolved_prefix_and_one_above_the_build_s_bound() {
+    const BOUND: usize = 1 << 20;
+    const NEXT: &str = "the install's flags name no -mcpu or -march core";
+    let tree = Tree::new("install-record-own");
+    let (root, foreign) = (tree.0.join("prefix"), tree.0.join("foreign"));
+    let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
+    let source = std::format!("Source: SPDK {spdk} DPDK {dpdk}\n");
+    for tree in [&root, &foreign] {
+        std::fs::create_dir_all(tree.join("share/spdk-sys")).unwrap();
+        std::fs::write(tree.join("share/spdk-sys/build.txt"), &source).unwrap();
+    }
+    // Whether `record` ends at `reason` and at neither of the other two refusals.
+    let outside = "outside the resolved prefix".to_string();
+    let above = std::format!("holds more than {BOUND} bytes");
+    let refused = |reason: &str, state: &str| {
+        let mut record = Command::new("bash");
+        let record = record
+            .arg(script())
+            .arg("record")
+            .arg(&root)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&record.stderr);
+        let reasons = [NEXT, outside.as_str(), above.as_str()];
+        let given: Vec<&str> = reasons.into_iter().filter(|r| stderr.contains(r)).collect();
+        assert_eq!(record.status.code(), Some(1), "{state}: {stderr}");
+        assert_eq!(given, [reason], "{state}: {stderr}");
+    };
+    refused(NEXT, "the prefix's own record");
+    let (share, kept) = (root.join("share"), root.join("kept"));
+    std::fs::rename(&share, &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, &share).unwrap();
+    refused(NEXT, "a link that stays under the prefix");
+    std::fs::remove_file(&share).unwrap();
+    std::os::unix::fs::symlink(foreign.join("share"), &share).unwrap();
+    refused(&outside, "a link that leads out of the prefix");
+    std::fs::remove_file(&share).unwrap();
+    std::fs::rename(&kept, &share).unwrap();
+    for (bytes, reason) in [(BOUND, NEXT), (BOUND + 1, above.as_str())] {
+        let rest = "#".repeat(bytes - source.len() - 1);
+        let record = std::format!("{source}{rest}\n");
+        std::fs::write(share.join("spdk-sys/build.txt"), record).unwrap();
+        refused(reason, &std::format!("a record of {bytes} bytes"));
+    }
+}
+
 #[test]
 fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_and_adds_none() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
