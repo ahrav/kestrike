@@ -1143,6 +1143,14 @@ fn published(
             )));
         }
         failures.sync().map_err(held)?;
+        if !base
+            .holds(OsStr::new("failures"), &failures)
+            .map_err(held)?
+        {
+            return Err(Error::Held(
+                "failures gives another entry than the directory the publication synced".into(),
+            ));
+        }
         standing_under(base, "failures", &id, staged)?;
         reached = Renamed::Synced;
         Ok(())

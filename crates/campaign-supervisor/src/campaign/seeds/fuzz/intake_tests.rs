@@ -5568,37 +5568,44 @@ fn a_drain_settles_each_held_copy_behind_its_filing() {
 #[test]
 fn a_failures_directory_that_leaves_its_name_behind_the_rename_gives_no_line() {
     use crate::step::Step;
-    session!(case, plan, worker, session);
-    let files = [
-        ("first-failure.claim", "a claim\n"),
-        ("first-failure.input", "i"),
-    ];
-    let artifacts = left(&session, "w0", &files);
-    let (failures, away) = (plan.root.join("failures"), plan.root.join("away"));
-    let (at, to, renamed, mut swap) = (
-        failures.clone(),
-        away.clone(),
-        failures.join(id("a claim")),
-        true,
-    );
-    let observe = move |step| {
-        if step == Step::Sync && renamed.exists() && std::mem::take(&mut swap) {
-            std::fs::rename(&at, &to).unwrap();
-            std::fs::create_dir(&at).unwrap();
-        }
-    };
-    let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
-    assert!(
-        away.join(id("a claim")).join("record.json").exists(),
-        "premise: the rename ran in the directory that left its name"
-    );
-    assert!(findings(&plan.root).is_empty(), "{held:?}");
-    assert!(
-        matches!(&held, Err(Error::Held(reason)) if reason.contains("gives another entry")),
-        "{held:?}"
-    );
-    assert_eq!(count(&plan.root, "a claim"), None);
-    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    for returned in [false, true] {
+        session!(case, plan, worker, session);
+        let files = [
+            ("first-failure.claim", "a claim\n"),
+            ("first-failure.input", "i"),
+        ];
+        let artifacts = left(&session, "w0", &files);
+        let (failures, away) = (plan.root.join("failures"), plan.root.join("away"));
+        let (at, to, renamed, mut swap) = (
+            failures.clone(),
+            away.clone(),
+            failures.join(id("a claim")),
+            true,
+        );
+        let observe = move |step| {
+            if step == Step::Sync && renamed.exists() && std::mem::take(&mut swap) {
+                std::fs::rename(&at, &to).unwrap();
+                std::fs::create_dir(&at).unwrap();
+                if returned {
+                    std::fs::rename(to.join(id("a claim")), &renamed).unwrap();
+                }
+            }
+        };
+        let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+        let parent = if returned { &failures } else { &away };
+        assert!(
+            parent.join(id("a claim")).join("record.json").exists(),
+            "premise: the rename ran in the directory that left its name"
+        );
+        assert!(away.is_dir(), "{returned}");
+        assert!(findings(&plan.root).is_empty(), "{returned}: {held:?}");
+        assert!(
+            matches!(&held, Err(Error::Held(reason)) if reason.contains("gives another entry")),
+            "{returned}: {held:?}"
+        );
+        assert_eq!(count(&plan.root, "a claim"), None);
+        assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    }
 }
 
 #[test]
