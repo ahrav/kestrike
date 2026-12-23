@@ -1,13 +1,15 @@
-//! For `--version` and `-V`, each shipped binary prints its name, the source revision its build recorded and
-//! one line for each format it reads or writes.
+//! For `--version` and `-V`, a binary that calls [`answer`] prints its name, the source revision its build
+//! recorded and one line for each format it reads or writes. `kestrike-bind`, `kestrike-soak`,
+//! `kestrike-inspect`, `kestrike-client`, `kestrike-record` and `kestrike-reconciler` call it.
+//! `kestrike-owner` answers both options with its refusal.
 //!
 //! REVISION-FORM: a recorded revision is a commit's full name, 40 or 64 lowercase hexadecimal digits, with
 //! `-dirty` behind it where the built tree's tracked files differ from that commit. [`revision`] reads an
 //! absent value and the empty one as an unrecorded revision. A build that gives any other value fails to
-//! compile, because each binary evaluates [`revision`] in a constant.
+//! compile, because each of the six evaluates [`revision`] in a constant.
 //!
-//! OWN-UNIT: each binary reads [`VARIABLE`] through `option_env!` in its own source, so a build with another
-//! value compiles those sources again and reuses this library.
+//! Each of the six reads [`VARIABLE`] through `option_env!` in its own source, so a build with another value
+//! compiles those sources again and reuses this library.
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
