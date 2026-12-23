@@ -9,10 +9,12 @@
 //!   both readers the one value: the check, so that the cell's verdict was given under the arm the case
 //!   judged by, and the start and the owner, behind the crash's read.
 //! - ONE-WORD-TWO-READERS: The instant's variable also names the instant of a crash exercise's kill, which
-//!   [`super::instants::Given::read`] reads, and that reader refuses a word outside its three. The gated start
+//!   [`super::instants::Given::read`] reads, and that reader refuses a word outside its eight: the two held
+//!   instants, `streaming` and the five pass instants. It takes the five pass words as words of a crash; the
+//!   crash exercise's `fill` refuses a pass word, and its `check` judges no cycle armed with one. The gated start
 //!   and its owner observe the variable once ([`observed`]) and route that one value: they hand it to the
 //!   crash's reader through [`crash_words`], where a word of the nine reads as absent, and
-//!   [`named`] reads an empty word and a word of that reader's three as no state. So a command arms by at most
+//!   [`named`] reads an empty word and a word of that reader's eight as no state. So a command arms by at most
 //!   one of the two readers and hands its unit that reader's settings alone, and a word that neither takes is
 //!   refused once, by the crash's reader, which both commands call first, with this module's text beside its
 //!   line ([`beside`]).
@@ -41,7 +43,10 @@ The gated start and its owner also read:
                              segment-landed, header-write, header-landed, suffix-write, suffix-landed; another word
                              exits 2, and so does root-slot-landed on the network-disk kind; an empty word and a
                              word of a crash's instant (payload-write-outstanding, suffix-write-outstanding,
-                             streaming) name no state here. suffix-write is a state of the write path, read under
+                             streaming, and the five pass words walk-done, unit-written, units-verified,
+                             publish-submitted and publish-committed, which the crash's reader takes as words
+                             of a crash, gated::crash::fill refuses and gated::crash::check does not judge)
+                             name no state here. suffix-write is a state of the write path, read under
                              the event arm alone; suffix-write-outstanding is a crash's instant, read under either.
                              The check of gated::commands reads the same two words and no crash: under event it
                              exits 2 for a word of a crash's instant, since it then judges a state's reading and
@@ -204,7 +209,7 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
 /// # Errors
 ///
 /// The arm's name for a word that is neither `event` nor `control`, and [`refused`] for an instant's word outside
-/// the nine names and a crash's three, or one that is not UTF-8.
+/// the nine names and a crash's eight, the five pass words among them, or one that is not UTF-8.
 pub(crate) fn worded(var: Var<'_>) -> Result<Word, String> {
     let reader = Reader(var);
     let arm = Arm::parse(reader.set(ARM)?.as_deref()).ok_or_else(|| Reader::name(ARM))?;
@@ -256,8 +261,9 @@ pub(crate) fn once(var: Var<'_>, name: String) -> impl Fn(&str) -> Option<OsStri
 
 /// `beside` is the one refusal of a gated start and of a gated owner for what the crash's reader refused,
 /// `crash`. Where that names the instant's variable, the word is one neither reader takes: the crash reader's
-/// line, which lists its three words, stands with this module's text of the two words beside it, which lists
-/// the nine, so the refusal names every word the variable admits. A refusal of another variable stands alone.
+/// line, which lists its eight words, the five pass words among them, stands with this module's text of the two
+/// words beside it, which lists the nine, so the refusal names every word the variable admits. A refusal of
+/// another variable stands alone.
 pub(crate) fn beside(crash: &str) -> String {
     match crash.starts_with(&Reader::name(INSTANT)) {
         true => format!("{crash}\n{WORDS}"),
