@@ -270,6 +270,15 @@ static STEP: LazyLock<Regex> = LazyLock::new(|| {
 /// TLC opens a trace with this line.
 const INITIAL: &str = "State 1: <Initial predicate>";
 
+/// TLC closes a lasso's trace with this line: the state its cycle returns to and the action of the return.
+static BACK_EDGE: LazyLock<Regex> = LazyLock::new(|| {
+    let (digit, word) = (&*python::DIGIT, &*python::WORD);
+    classes::compiled(&format!(
+        r"\ABack to state (?P<number>[1-9]{digit}*): <{word}+(?:\(.*\))? {}>\z",
+        location(digit, word)
+    ))
+});
+
 /// The longest line, in code points, that a counterexample's block may hold with a double quote in it.
 const QUOTED_LINE_LIMIT: usize = 65536;
 
@@ -459,14 +468,38 @@ pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
 /// report's header pattern nor its span pattern whole makes the answer false.
 pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
     let (lines, start, end) = counterexample(log);
-    if lines[end..].iter().any(|line| {
-        state_header(line, 0).is_some() && !(HEADER.is_match(line) || SPAN.is_match(line))
-    }) {
+    if continued(&lines[end..]) {
         return false;
     }
     numbered(&lines, start, end)
         .and_then(|mut found| found.pop())
         .is_some_and(|step| actions.iter().any(|action| action.as_ref() == step))
+}
+
+fn continued(behind: &[&str]) -> bool {
+    behind.iter().any(|line| {
+        state_header(line, 0).is_some() && !(HEADER.is_match(line) || SPAN.is_match(line))
+    })
+}
+
+/// `ends_in_lasso` is true when the counterexample's block holds the initial state's line, then steps numbered
+/// 2, 3 and so on, and then, as its last header candidate, TLC's back-to-state line with the number of one of
+/// those states. A trace that ends in stuttering, or whose back-to-state line TLC never printed, makes the
+/// answer false, as does a header candidate behind the block that [`ends_with`] refuses.
+pub fn ends_in_lasso(log: &str) -> bool {
+    let (lines, start, end) = counterexample(log);
+    let Some(last) = (start..end).rfind(|&at| STATE_WORD.is_match(lines[at])) else {
+        return false;
+    };
+    let Some(back) = BACK_EDGE.captures(lines[last]) else {
+        return false;
+    };
+    !continued(&lines[end..])
+        && numbered(&lines, start, last).is_some_and(|steps| {
+            back["number"]
+                .parse::<usize>()
+                .is_ok_and(|number| number <= steps.len() + 1)
+        })
 }
 
 #[cfg(test)]

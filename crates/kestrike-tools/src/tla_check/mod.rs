@@ -29,7 +29,7 @@ pub(crate) mod recorded_support;
 pub use archive::{Archive, member};
 pub use case::{
     COMPLETED, Case, EXIT_STATUS, PROFILES, Settings, cases, completes, exit_status, killing,
-    violation,
+    needs_lasso, violation,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use configuration::configuration_from_text;
@@ -43,8 +43,8 @@ pub use definitions::{
 pub use error::Error;
 pub use kill::{kill_basis, module_lines, read_definitions};
 pub use log::{
-    Location, Section, ends_with, listed, outcomes, parsed, state_counts, steps, takes_step,
-    uncovered,
+    Location, Section, ends_in_lasso, ends_with, listed, outcomes, parsed, state_counts, steps,
+    takes_step, uncovered,
 };
 #[cfg(target_os = "linux")]
 pub use run::{RunFailure, run_case};

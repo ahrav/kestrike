@@ -1,40 +1,51 @@
 ------------------------------ MODULE LossFence ------------------------------
 (***************************************************************************)
 (* The loss flip of one shard from its displaced active volume to its      *)
-(* verified spare, behind the loss fence of every zone reconciler.         *)
-(* The shard record, the replacement receipt and the displaced volume's    *)
-(* record each take exact-version writes; a write conditioned on a read    *)
-(* commits only where no write of that record landed since the read. The   *)
-(* model holds no version numbers: each reader keeps whether its read is   *)
-(* still current, and every committed write of a record makes every other *)
-(* read of it stale, which is the one comparison an exact write makes.     *)
+(* verified spare, behind the loss fence of every zone reconciler. The     *)
+(* shard record, the replacement receipt and the displaced volume's record *)
+(* each take exact-version writes; a write conditioned on a read commits   *)
+(* only where no write of that record landed since the read. The model     *)
+(* holds no version numbers: each reader keeps whether its read is still   *)
+(* current, and every committed write of a record makes every other read   *)
+(* of it stale, which is the one comparison an exact write makes.          *)
 (*                                                                         *)
 (* Two loops fence the shard. Each survey stamps the return of the last    *)
-(* survey's detach request and lists the displaced volume's attachments.   *)
-(* A survey that reaches the fence reads the witness (the shard, the       *)
-(* receipt and the displaced record's bound entries) and keeps it as the   *)
-(* fence's; a wait ahead of the fence reads no witness and writes its      *)
-(* barrier over the fence's stored one, over a witness read again where    *)
-(* the stored one refuses, or over a witness read for that barrier alone   *)
-(* where the loop holds no fence. A bound instance listed writes the       *)
-(* shard record and the receipt back unchanged at the witness's reads (the *)
-(* barrier) in a step behind the listing's, and the detach request         *)
-(* follows in a step of its own; the first survey after the request        *)
-(* stamps its return and writes the barrier again. A return of the step    *)
-(* that writes no barrier leaves the barrier to the tick's post-pass.      *)
-(* Two clean listings, the first one settle period behind the fence's      *)
-(* origin and the second one settle period behind the first, admit the     *)
-(* flip: it writes the displaced record (the mark) and sends the shard     *)
-(* commit, which the store applies at once or holds parked and applies     *)
-(* later, conditioned on the witness's shard read alone. A binder records  *)
-(* a standby entry on the displaced volume and writes the shard record     *)
-(* back at its read, and its attach request follows in a step of its own.  *)
-(* The displaced owner can relist: the provider shows                      *)
-(* its instance again with no store write. A loop that reads the named     *)
-(* spare's attaching host lost abandons the attempt: it retires the spare, *)
-(* writes the shard record and the receipt's next attempt, and every       *)
-(* fence of the earlier attempt ends; the next attempt's spare stands on a  *)
-(* live host behind a fence of its own.                                    *)
+(* survey's detach request and lists the displaced volume's attachments. A *)
+(* survey that reaches the fence reads the witness (the shard, the receipt *)
+(* and the displaced record's bound entries) and keeps it as the fence's;  *)
+(* a wait ahead of the fence reads no witness and writes its barrier over  *)
+(* the fence's stored one, over a witness read again where the stored one  *)
+(* refuses, or over a witness read for that barrier alone where the loop   *)
+(* holds no fence. A bound instance listed writes the shard record and the *)
+(* receipt back unchanged at the witness's reads (the barrier) in a step   *)
+(* behind the listing's, and one detach request for each of them follows   *)
+(* in a step of its own, each later one behind a reread of both records;   *)
+(* the first survey after them stamps their return and writes the barrier  *)
+(* again. A return of the step that writes no barrier leaves the barrier   *)
+(* to the tick's post-pass. A hold writes the receipt held and then the    *)
+(* shard record back, in two steps, and a survey that reads the receipt    *)
+(* held leaves the hold's barrier to its tick's post-pass. A barrier       *)
+(* refused at a moved version, or by a hold at the witness it would read,  *)
+(* reads the shard record alone and writes it back at that read, in two    *)
+(* steps, and the step ends there. A barrier attempt can commit nothing,   *)
+(* and then leaves every parked commit as it stood. Two clean listings,    *)
+(* the first one settle period behind the fence's origin and the second    *)
+(* one settle period behind the first, admit the flip: it writes the       *)
+(* displaced record (the mark) and sends the shard commit, which the store *)
+(* applies at once or holds parked and applies later, conditioned on the   *)
+(* witness's shard read alone. A binder records a standby entry on the     *)
+(* displaced volume and writes the shard record back at its read, and its  *)
+(* attach is admitted in a step of its own and takes effect at any step up *)
+(* to a settle period behind that admission. The displaced owner can       *)
+(* relist: the provider shows its instance again with no store write.      *)
+(* Where a case allows it, a step can outlast its tick ahead of its        *)
+(* witness's read or between that read and its barrier, and a fence made   *)
+(* fresh, or made again over a moved version, holds its origin pending to  *)
+(* its loop's next survey. A loop that reads the named spare's attaching   *)
+(* host lost abandons the attempt: it retires the spare, writes the shard  *)
+(* record and the receipt's next attempt, and every fence of the earlier   *)
+(* attempt ends; the next attempt's spare stands on a live host behind a   *)
+(* fence of its own.                                                       *)
 (***************************************************************************)
 EXTENDS Integers
 
@@ -51,26 +62,32 @@ CONSTANTS
     Aheads,       \* 1 where a step can wait or return ahead of the fence for the spare, else 0
     Alarms,       \* 1 where a fence's bound can pass, else 0
     Floor,        \* the ticks a fence made fresh adds to its making survey's time
+    Stalls,       \* 1 where a fence step can outlast its tick ahead of its barrier, else 0
+    Lates,        \* 1 where a step can outlast its tick ahead of its witness's read, else 0
+    Pends,        \* 1 where a fence made fresh or made again holds its origin pending, else 0
     Abandons      \* 1 where the named spare's host can be lost and its attempt abandoned, else 0
 
 ASSUME /\ {Settle, MaxTime, MaxRelists, MaxRestarts, Ends, Floor} \subseteq Nat
-       /\ {Binders, Holds, Turns, Aheads, Alarms, Abandons} \subseteq {0, 1}
+       /\ {Binders, Holds, Turns, Aheads, Alarms, Stalls, Lates, Pends, Abandons} \subseteq {0, 1}
 
 None == -1
+Pending == -2
 Times == None..MaxTime
 Hosts == {"o", "b"}
-Phases == {"idle", "read", "wrote", "back", "sent", "landed", "done"}
+Phases == {"idle", "read", "wrote", "back", "admitted", "landed", "done"}
 
 Max(a, b) == IF a >= b THEN a ELSE b
 
 VARIABLES
     now,       \* the survey clock, in ticks
     flipped,   \* the shard record names the spare active at the next generation
-    rheld,     \* an operator's hold has latched the receipt
+    rheld,     \* a hold has written the receipt held
+    hback,     \* that hold owes its shard write-back
     att,       \* the hosts whose instance the displaced volume is attached to
     leaving,   \* the attached hosts whose requested detach has not taken effect
     relisted,  \* ghost: the attached hosts whose attachment is a relisting
-    seen,      \* ghost: the attached hosts a listing showed before the flip, its barrier behind it
+    seen,      \* ghost: the attached hosts a listing showed before the flip, a committed shard write behind it
+    open,      \* ghost: the attached hosts of a listing whose step ended with its barrier uncommitted
     relists,   \* relistings so far
     restarts,  \* restarts so far
     confirmed, \* the tick's evidence confirms the loss
@@ -78,9 +95,10 @@ VARIABLES
     bph,       \* the binder's phase
     bcur,      \* the binder's shard read is current
     bdcur,     \* the binder's read of the displaced record is current
+    bby,       \* the last tick in which the admitted attach can take effect, or None
     ends,      \* ends of an entry so far
     alarmed,   \* ghost: a loop raised the Fence alarm
-    heldSend,  \* ghost: a barrier whose receipt write-back read the receipt held let a detach out
+    heldSend,  \* ghost: a barrier or a reread that read the receipt held let a detach out
     fwith,     \* ghost: the flip committed at the binder's shard read
     early,     \* ghost: the committed flip's first listing stands early
     pc,        \* each loop's place in its survey
@@ -90,7 +108,7 @@ VARIABLES
     rcur,      \* each loop's stored witness read of the receipt is current
     went,      \* each loop's stored witness's bound entries
     origin,    \* each fence's settle origin, or None
-    kept,      \* each fence's first clean listing, or None
+    kept,      \* each fence's first clean listing, or None, or Pending while its origin is
     sent,      \* each loop sent a detach in its last survey
     due,       \* each fence owes the barrier behind a stamped return
     past,      \* each fence's bound has passed since its start
@@ -101,6 +119,7 @@ VARIABLES
     pkEarly,   \* ghost: that commit's first listing stood early
     own,       \* each loop holds in memory a detach it sent for the fence
     lst,       \* the hosts each loop's survey listing showed, until its barrier
+    late,      \* the ticks since the survey each loop's step belongs to, 0 where it began in this tick
     slost,     \* each loop's survey reads the named spare's attaching host lost
     abandoned, \* the attempts abandoned so far
     pkAt,      \* the attempt each loop's shard commit in flight was sent for
@@ -108,37 +127,39 @@ VARIABLES
     flipAt,    \* ghost: the attempt the committed flip was sent for, or None
     flipLost   \* ghost: the committed flip was sent while its loop read the spare's host lost
 
-store == << flipped, rheld, dent, ends >>
-world == << now, att, leaving, relisted, seen, relists, restarts, confirmed >>
-binder == << bph, bcur, bdcur >>
+store == << flipped, rheld, hback, dent, ends >>
+world == << now, att, leaving, relisted, seen, open, relists, restarts, confirmed >>
+binder == << bph, bcur, bdcur, bby >>
 ghosts == << alarmed, heldSend, fwith, early >>
 loop == << pc, done, held, cur, rcur, went, origin, kept, sent, due, past, dmax, own, lst >>
 commits == << pkOn, pkCur, pkEarly >>
-next == << slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast >>
+next == << slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast, late >>
 vars == << store, world, binder, ghosts, loop, commits, next >>
 
 TypeOK ==
     /\ now \in 0..MaxTime
-    /\ flipped \in BOOLEAN /\ rheld \in BOOLEAN
+    /\ flipped \in BOOLEAN /\ rheld \in BOOLEAN /\ hback \in BOOLEAN
     /\ att \subseteq Hosts /\ leaving \subseteq att
-    /\ relisted \subseteq att /\ seen \subseteq att
+    /\ relisted \subseteq att /\ seen \subseteq att /\ open \subseteq att
     /\ relists \in 0..MaxRelists /\ restarts \in 0..MaxRestarts
     /\ confirmed \in BOOLEAN
     /\ dent \subseteq Hosts /\ ends \in 0..Ends
     /\ bph \in Phases /\ bcur \in BOOLEAN /\ bdcur \in BOOLEAN
+    /\ bby \in None..(MaxTime + Settle)
     /\ alarmed \in BOOLEAN /\ heldSend \in BOOLEAN
     /\ fwith \in BOOLEAN /\ early \in BOOLEAN
-    /\ pc \in [Loops -> {"idle", "look", "read", "bar", "send", "post"}]
+    /\ pc \in [Loops -> {"idle", "look", "held", "read", "bar", "rebar", "send", "again", "post"}]
     /\ done \in [Loops -> BOOLEAN] /\ held \in [Loops -> BOOLEAN]
     /\ cur \in [Loops -> BOOLEAN] /\ rcur \in [Loops -> BOOLEAN]
     /\ went \in [Loops -> SUBSET Hosts]
-    /\ origin \in [Loops -> None..(MaxTime + Floor)] /\ kept \in [Loops -> Times]
+    /\ origin \in [Loops -> None..(MaxTime + Floor)] /\ kept \in [Loops -> Times \cup {Pending}]
     /\ sent \in [Loops -> BOOLEAN] /\ due \in [Loops -> BOOLEAN]
     /\ past \in [Loops -> BOOLEAN] /\ dmax \in Times /\ own \in [Loops -> BOOLEAN]
     /\ spast \in [Loops -> BOOLEAN]
     /\ lst \in [Loops -> SUBSET Hosts]
     /\ pkOn \in [Loops -> BOOLEAN] /\ pkCur \in [Loops -> BOOLEAN]
     /\ pkEarly \in [Loops -> BOOLEAN]
+    /\ late \in [Loops -> 0..MaxTime]
     /\ slost \in [Loops -> BOOLEAN] /\ abandoned \in 0..Abandons
     /\ pkAt \in [Loops -> 0..Abandons] /\ pkLost \in [Loops -> BOOLEAN]
     /\ flipAt \in None..Abandons /\ flipLost \in BOOLEAN
@@ -149,11 +170,11 @@ TypeOK ==
 \* The owner's one relisting stands for an attachment the fence detaches.
 Init ==
     /\ now = 0
-    /\ flipped = FALSE /\ rheld = FALSE
-    /\ att = {} /\ leaving = {} /\ relisted = {} /\ seen = {}
+    /\ flipped = FALSE /\ rheld = FALSE /\ hback = FALSE
+    /\ att = {} /\ leaving = {} /\ relisted = {} /\ seen = {} /\ open = {}
     /\ relists = 0 /\ restarts = 0 /\ confirmed = TRUE
     /\ dent = {"o"} /\ ends = 0
-    /\ bph = "idle" /\ bcur = FALSE /\ bdcur = FALSE
+    /\ bph = "idle" /\ bcur = FALSE /\ bdcur = FALSE /\ bby = None
     /\ alarmed = FALSE /\ heldSend = FALSE /\ fwith = FALSE /\ early = FALSE
     /\ pc = [l \in Loops |-> "idle"]
     /\ done = [l \in Loops |-> FALSE] /\ held = [l \in Loops |-> FALSE]
@@ -166,9 +187,13 @@ Init ==
     /\ lst = [l \in Loops |-> {}]
     /\ pkOn = [l \in Loops |-> FALSE] /\ pkCur = [l \in Loops |-> FALSE]
     /\ pkEarly = [l \in Loops |-> FALSE]
+    /\ late = [l \in Loops |-> 0]
     /\ slost = [l \in Loops |-> FALSE] /\ abandoned = 0
     /\ pkAt = [l \in Loops |-> 0] /\ pkLost = [l \in Loops |-> FALSE]
     /\ flipAt = None /\ flipLost = FALSE
+
+\* A shard commit is in flight at a current read, so it can still land.
+Parked == \E l \in Loops : pkOn[l] /\ pkCur[l]
 
 \* A committed write of the shard record by loop `w`, or by no loop where
 \* `w` is none of them: every other read of the record, each parked
@@ -179,6 +204,15 @@ ShardWritten(w) ==
     /\ pkCur' = [l \in Loops |-> FALSE]
     /\ bcur' = FALSE
 
+\* A shard write ahead of the flip ends the window of every listing before
+\* it, whichever writer commits it: each commit parked ahead of the write
+\* refuses, and one parked behind it follows two clean listings that stand
+\* behind the write.
+Written(w) ==
+    /\ ShardWritten(w)
+    /\ seen' = IF flipped THEN seen ELSE seen \cup ((open \cup UNION {lst[l] : l \in Loops}) \cap att)
+    /\ open' = {}
+
 ReceiptWritten(w) == rcur' = [l \in Loops |-> l = w]
 
 \* The barrier commits its receipt write-back, and so lets the detach go
@@ -186,24 +220,51 @@ ReceiptWritten(w) == rcur' = [l \in Loops |-> l = w]
 BarReceipt(l) == cur[l] /\ rcur[l] /\ ~rheld
 
 \* The barrier's two write-backs: the shard record at the witness's read,
-\* then the receipt at the witness's read. The shard write-back commits
+\* then the receipt at the witness's read. The shard write-back commits only
 \* where the witness's shard read is current, whatever the receipt holds.
 Barred(l) ==
-    IF BarReceipt(l)
-    THEN ShardWritten(l) /\ ReceiptWritten(l)
-    ELSE IF cur[l]
-         THEN ShardWritten(l) /\ UNCHANGED rcur
-         ELSE UNCHANGED << cur, pkCur, bcur, rcur >>
+    /\ cur[l] /\ Written(l)
+    /\ IF BarReceipt(l) THEN ReceiptWritten(l) ELSE UNCHANGED rcur
 
-\* The survey's end: the loop has surveyed in this tick, and an overdue
-\* fence raises Fence where the step neither settles nor flips.
-Ended(l, alarm) ==
+\* A barrier attempt that the store refuses, fails or leaves unknown commits
+\* nothing: every parked commit stays as it stood.
+Unbarred == UNCHANGED << cur, pkCur, bcur, rcur >>
+
+\* The survey's end: the loop has surveyed in this tick.
+Over(l) ==
     /\ pc' = [pc EXCEPT ![l] = "idle"]
     /\ done' = [done EXCEPT ![l] = TRUE]
     /\ lst' = [lst EXCEPT ![l] = {}]
-    /\ alarmed' = (alarmed \/ (alarm /\ past[l]))
 
-Settled(l) == kept[l] # None /\ now >= kept[l] + Settle
+\* The step raises Fence at the survey's end where `alarm` holds.
+Closed(l, alarm) == Over(l) /\ alarmed' = (alarmed \/ alarm)
+
+\* An overdue fence raises Fence where the step neither settles nor flips.
+Ended(l, alarm) == Closed(l, alarm /\ past[l])
+
+\* The end of a step that attempts no barrier. A step that owes none ends its
+\* listing's window here. A step that owes one and omits it ends the window
+\* here as well, so `FlipUnreachable` catches each control that omits one.
+Shown(l) == seen' = (IF flipped THEN seen ELSE seen \cup (lst[l] \cap att)) /\ UNCHANGED open
+
+\* A step whose barrier committed nothing leaves its listing's window open to
+\* the next committed write of the shard record. The window can admit a commit
+\* already parked; a flip sent later follows two clean listings behind it.
+Missed(l) == open' = (IF Parked THEN open \cup (lst[l] \cap att) ELSE open) /\ UNCHANGED seen
+
+\* The shard record's read behind a refused barrier (`Reconciler::hold_barrier`):
+\* it reads that record alone, so it succeeds under a hold, and the write-back
+\* follows in a step of its own (`Rewrite`). Until then `cur` holds whether
+\* that read is current.
+Rebarred(l) ==
+    /\ pc' = [pc EXCEPT ![l] = "rebar"]
+    /\ cur' = [cur EXCEPT ![l] = TRUE]
+    /\ UNCHANGED << done, lst, seen, open, pkCur, bcur, rcur >>
+
+\* The time of the survey loop `l`'s step belongs to.
+At(l) == now - late[l]
+
+Settled(l) == kept[l] \in Nat /\ At(l) >= kept[l] + Settle
 
 \* The loss stage's bound has passed for loop `l` (FENCE-STAGE,
 \* `ZoneLoop::stage_past`): a wait ahead of the fence and a return behind
@@ -214,7 +275,32 @@ Stamped(l) == IF sent[l] THEN Max(origin[l], now) ELSE origin[l]
 
 \* The settle origin of the fence a step holds: a fence made fresh takes its
 \* making survey's time plus a tick, as the loop's start floor does.
-Made(l) == IF held[l] THEN origin[l] ELSE Max(origin[l], now + Floor)
+Made(l) == IF held[l] THEN origin[l] ELSE Max(origin[l], At(l) + Floor)
+
+\* What a step that takes no first listing leaves in `kept`. A fence made
+\* fresh holds its origin pending (`Fencing`'s `pending`): its witness can be
+\* read later than its survey, behind a detach the survey's time precedes. It
+\* keeps no first listing until the loop's next survey raises the origin
+\* (`Look`).
+Unkept(l) == IF kept[l] = Pending \/ (Pends = 1 /\ ~held[l]) THEN Pending ELSE None
+
+\* The fences of the loops in `S` end at a step of loop `l`, each with all its
+\* loop kept for it: the stored witness, the origin, the first listing, the
+\* bound, the owed barrier and the memory of a detach. In the code they are
+\* the fields of one `Fencing`, which `ZoneLoop::forget` removes whole at the
+\* loop's first survey that reads another active volume or another attempt
+\* (failover/zone_loop/actuate.rs line 1676, `Fencing::stands`,
+\* failover/zone_loop/reclaim.rs line 186), and a restarted loop starts with
+\* no fence (failover/zone_loop/mod.rs line 189). Another loop in the middle
+\* of its fence step keeps the entries it read for that step.
+Dropped(l, S) ==
+    LET ended(f, none) == [m \in Loops |-> IF m \in S THEN none ELSE f[m]]
+    IN /\ held' = ended(held, FALSE)
+       /\ went' = [m \in Loops |-> IF m \in S /\ (m = l \/ pc[m] \notin {"read", "bar", "rebar", "send", "again"})
+                                  THEN {} ELSE went[m]]
+       /\ origin' = ended(origin, None) /\ kept' = ended(kept, None)
+       /\ sent' = ended(sent, FALSE) /\ due' = ended(due, FALSE)
+       /\ past' = ended(past, FALSE) /\ own' = ended(own, FALSE)
 
 \* A survey (`ZoneLoop::actuate` over the zone view): the stamp of the last
 \* survey's detach request, whose return is this survey's time
@@ -222,21 +308,30 @@ Made(l) == IF held[l] THEN origin[l] ELSE Max(origin[l], now + Floor)
 \* which any instance drops the first listing (SIGHTING-RESETS,
 \* `ZoneLoop::forget_sighted`). The step behind it reads the listing and
 \* writes the barrier it owes. A flipped shard reads Past and drops the
-\* fence, and a held receipt ends the step (`ZoneLoop::replace`).
+\* fence, and a receipt the survey reads held ends the step
+\* (`ZoneLoop::replace`) and leaves the hold's barrier to the tick's post-pass
+\* (`Post`), where a commit is parked for it to refuse. The model releases no
+\* hold, so each later survey of the loop ends here and reads nothing of its
+\* fence, which is dropped.
 Look(l) ==
     /\ pc[l] = "idle" /\ ~done[l]
-    /\ sent' = [sent EXCEPT ![l] = FALSE]
-    /\ due' = [due EXCEPT ![l] = due[l] \/ sent[l]]
-    /\ origin' = [origin EXCEPT ![l] = Stamped(l)]
     /\ IF flipped \/ rheld
-       THEN /\ done' = [done EXCEPT ![l] = TRUE]
-            /\ held' = [held EXCEPT ![l] = held[l] /\ ~flipped]
-            /\ UNCHANGED << pc, lst, kept >>
+       THEN /\ Dropped(l, {l})
+            /\ cur' = [cur EXCEPT ![l] = FALSE] /\ rcur' = [rcur EXCEPT ![l] = FALSE]
+            /\ IF ~flipped /\ Parked
+               THEN /\ pc' = [pc EXCEPT ![l] = "held"]
+                    /\ lst' = [lst EXCEPT ![l] = att]
+                    /\ UNCHANGED done
+               ELSE /\ done' = [done EXCEPT ![l] = TRUE]
+                    /\ UNCHANGED << pc, lst >>
        ELSE /\ pc' = [pc EXCEPT ![l] = "look"]
+            /\ sent' = [sent EXCEPT ![l] = FALSE]
+            /\ due' = [due EXCEPT ![l] = due[l] \/ sent[l]]
+            /\ origin' = [origin EXCEPT ![l] = IF kept[l] = Pending THEN Max(Stamped(l), now + Floor) ELSE Stamped(l)]
             /\ lst' = [lst EXCEPT ![l] = att]
-            /\ kept' = [kept EXCEPT ![l] = IF att # {} THEN None ELSE kept[l]]
-            /\ UNCHANGED << done, held >>
-    /\ UNCHANGED << store, world, binder, ghosts, cur, rcur, went, past, dmax, own, commits, next >>
+            /\ kept' = [kept EXCEPT ![l] = IF kept[l] = Pending \/ att # {} THEN None ELSE kept[l]]
+            /\ UNCHANGED << done, held, cur, rcur, went, past, own >>
+    /\ UNCHANGED << store, world, binder, ghosts, dmax, commits, next >>
 
 \* The witness of a step that reaches the fence (`ZoneLoop::promote`, then
 \* `Reconciler::witness` or `Reconciler::displacement`), read as the
@@ -257,8 +352,8 @@ Witness(l) ==
                /\ cur' = [cur EXCEPT ![l] = TRUE]
                /\ rcur' = [rcur EXCEPT ![l] = TRUE]
                /\ went' = [went EXCEPT ![l] = dent]
-               /\ origin' = [origin EXCEPT ![l] = IF moved THEN Max(origin[l], now + Floor) ELSE origin[l]]
-               /\ kept' = [kept EXCEPT ![l] = IF renew THEN None ELSE kept[l]]
+               /\ origin' = [origin EXCEPT ![l] = IF moved THEN Max(origin[l], At(l) + Floor) ELSE origin[l]]
+               /\ kept' = [kept EXCEPT ![l] = IF moved /\ Pends = 1 THEN Pending ELSE IF renew THEN None ELSE kept[l]]
                /\ UNCHANGED << done, alarmed, lst >>
     /\ UNCHANGED << store, world, binder, heldSend, fwith, early >>
     /\ UNCHANGED << held, sent, due, past, dmax, own, commits, next >>
@@ -267,6 +362,10 @@ Witness(l) ==
 \* stored witness while the loop holds a fence (`ZoneLoop::fence_sighted`),
 \* and otherwise a witness read for that barrier alone (`ZoneLoop::sighting`).
 Seen(l) == IF held[l] THEN went[l] ELSE dent
+
+\* The survey listed an instance those entries hold, so the step owes the
+\* barrier.
+Owes(l) == lst[l] \cap Seen(l) # {}
 
 \* The barrier over the fence's stored witness refuses, `Conflict`, where the
 \* shard record moved since that witness or its receipt read did and reads
@@ -283,30 +382,49 @@ Refused(l) == rheld /\ ~(held[l] /\ ~Again(l))
 \* A wait's barrier (`ZoneLoop::sighting_bar`) that no hold refuses: the
 \* shard record's write-back commits, at the stored witness's read or at
 \* the read taken again, and the receipt's commits where the receipt reads
-\* unheld and pays the barrier a stamped return owes. A witness read again
-\* holds the current entries.
-Sight(l) ==
-    /\ ShardWritten(l)
-    /\ IF rheld THEN UNCHANGED rcur ELSE ReceiptWritten(l)
-    /\ went' = [went EXCEPT ![l] = IF held[l] /\ ~Again(l) THEN went[l] ELSE dent]
-    /\ due' = [due EXCEPT ![l] = due[l] /\ rheld]
+\* unheld and pays the barrier a stamped return owes. The fence the loop holds
+\* or takes (`fenced`) stores the written versions, and the entries of a
+\* witness read again. A witness read for the barrier alone is dropped:
+\* `ZoneLoop::fence_barred` stores a barrier's versions in a standing fence
+\* and starts none (failover/zone_loop/reclaim.rs line 1201).
+Sight(l, fenced) ==
+    LET w == IF fenced THEN l ELSE None
+    IN /\ Written(w)
+       /\ IF rheld THEN UNCHANGED rcur ELSE ReceiptWritten(w)
+       /\ went' = [went EXCEPT ![l] = IF ~fenced THEN {} ELSE IF held[l] /\ ~Again(l) THEN went[l] ELSE dent]
+       /\ due' = [due EXCEPT ![l] = due[l] /\ rheld]
 
 \* A barrier written over a witness read again raises the fence's origin to
 \* this survey's time plus a tick where its shard read moved.
 Raised(l) == Again(l) /\ ~rheld
 
-\* The end of a wait's step, which raises `alarm` on the alarms: the survey
-\* ends with the listing's barrier behind it, or, where a hold refused that
-\* barrier, the hold's barrier of the tick's post-pass follows.
-Waited(l, alarm) ==
-    /\ alarmed' = (alarmed \/ alarm)
-    /\ IF lst[l] \cap Seen(l) # {} /\ Refused(l)
-       THEN /\ pc' = [pc EXCEPT ![l] = "post"]
-            /\ UNCHANGED << done, lst, seen >>
-       ELSE /\ pc' = [pc EXCEPT ![l] = "idle"]
-            /\ done' = [done EXCEPT ![l] = TRUE]
-            /\ lst' = [lst EXCEPT ![l] = {}]
-            /\ seen' = IF flipped THEN seen ELSE seen \cup (lst[l] \cap att)
+\* The barrier of a wait or of the post-pass over the survey's listing, which
+\* the step writes where `owes` holds. An attempt that commits nothing leaves
+\* the listing's window open (`Missed`). The unconfirmed wait takes a fence
+\* where the loop holds none (`takes`), its witness read for it.
+Sighted(l, owes, takes) ==
+    LET made == IF takes THEN Made(l) ELSE origin[l]
+    IN \/ /\ owes /\ ~Refused(l)
+          /\ Sight(l, held[l] \/ takes)
+          /\ kept' = [kept EXCEPT ![l] = IF Pends = 1 /\ (Raised(l) \/ (takes /\ ~held[l])) THEN Pending ELSE kept[l]]
+          /\ origin' = [origin EXCEPT ![l] = IF Raised(l) THEN Max(origin[l], At(l) + Floor) ELSE made]
+       \/ /\ IF owes THEN Missed(l) ELSE Shown(l)
+          /\ kept' = [kept EXCEPT ![l] = IF takes /\ ~held[l] THEN Unkept(l) ELSE kept[l]]
+          /\ origin' = [origin EXCEPT ![l] = made]
+          /\ IF takes /\ ~held[l]
+             THEN /\ cur' = [cur EXCEPT ![l] = TRUE]
+                  /\ rcur' = [rcur EXCEPT ![l] = TRUE]
+                  /\ went' = [went EXCEPT ![l] = dent]
+                  /\ UNCHANGED << pkCur, bcur >>
+             ELSE Unbarred /\ UNCHANGED went
+          /\ UNCHANGED due
+
+\* A wait's or the post-pass's barrier that a hold refuses at the witness it
+\* would read: the step goes on to the shard record's own read and write-back.
+Withheld(l, takes) ==
+    /\ Owes(l) /\ Refused(l) /\ Rebarred(l)
+    /\ went' = [went EXCEPT ![l] = IF takes THEN Seen(l) ELSE went[l]]
+    /\ UNCHANGED << due, origin, kept >>
 
 \* The unconfirmed wait (`ZoneLoop::fence_restaged`, then `fence_overdue`):
 \* a loop that holds no fence of the shard takes one, its witness and its
@@ -320,18 +438,11 @@ Waited(l, alarm) ==
 Wait(l) ==
     /\ pc[l] = "look" /\ ~confirmed /\ ~own[l] /\ ~slost[l]
     /\ held' = [m \in Loops |-> held[m] \/ m = l]
-    /\ IF lst[l] \cap Seen(l) # {} /\ ~Refused(l)
-       THEN /\ Sight(l)
-            /\ origin' = [origin EXCEPT ![l] = IF Raised(l) THEN Max(origin[l], now + Floor) ELSE Made(l)]
-       ELSE /\ cur' = [cur EXCEPT ![l] = cur[l] \/ ~held[l]]
-            /\ rcur' = [rcur EXCEPT ![l] = rcur[l] \/ ~held[l]]
-            /\ went' = [went EXCEPT ![l] = Seen(l)]
-            /\ origin' = [origin EXCEPT ![l] = Made(l)]
-            /\ UNCHANGED << pkCur, bcur, due >>
-    /\ Waited(l, past[l])
+    /\ \/ Sighted(l, Owes(l), TRUE) /\ Ended(l, TRUE)
+       \/ Withheld(l, TRUE) /\ alarmed' = (alarmed \/ past[l])
     /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
-    /\ UNCHANGED << bph, bdcur, heldSend, fwith, early >>
-    /\ UNCHANGED << kept, sent, past, dmax, own, pkOn, pkEarly, next >>
+    /\ UNCHANGED << bph, bdcur, bby, heldSend, fwith, early >>
+    /\ UNCHANGED << sent, past, dmax, own, pkOn, pkEarly, next >>
 
 \* A wait of the step ahead of its fence for the spare's state or its host's
 \* (`ZoneLoop::ahead_of_fence`), on the loss evidence the step admits or the
@@ -345,14 +456,12 @@ Wait(l) ==
 \* raises it whether or not the loop holds a fence (`StageAlarm`).
 Ahead(l) ==
     /\ Aheads = 1 /\ pc[l] = "look" /\ (confirmed \/ own[l]) /\ ~slost[l]
-    /\ IF Seen(l) \cap lst[l] # {} /\ ~Refused(l)
-       THEN /\ Sight(l)
-            /\ origin' = [origin EXCEPT ![l] = IF Raised(l) THEN Max(origin[l], now + Floor) ELSE origin[l]]
-       ELSE UNCHANGED << cur, pkCur, bcur, rcur, went, due, origin >>
-    /\ Waited(l, own[l] \/ (lst[l] # {} /\ past[l]) \/ StageAlarm(l))
+    /\ LET alarm == own[l] \/ (lst[l] # {} /\ past[l]) \/ StageAlarm(l)
+       IN \/ Sighted(l, Owes(l), FALSE) /\ Closed(l, alarm)
+          \/ Withheld(l, FALSE) /\ alarmed' = (alarmed \/ alarm)
     /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
-    /\ UNCHANGED << bph, bdcur, heldSend, fwith, early >>
-    /\ UNCHANGED << held, kept, sent, past, dmax, own, pkOn, pkEarly, next >>
+    /\ UNCHANGED << bph, bdcur, bby, heldSend, fwith, early >>
+    /\ UNCHANGED << held, sent, past, dmax, own, pkOn, pkEarly, next >>
 
 \* A return of the step behind the named spare that writes no barrier in
 \* the step (a layout refusal, a retired spare, the era's conflict, the
@@ -367,42 +476,41 @@ Bare(l) ==
     /\ UNCHANGED << store, world, binder, heldSend, fwith, early, commits, next >>
     /\ UNCHANGED << done, held, cur, rcur, went, origin, kept, sent, due, past, dmax, own, lst >>
 
-\* The tick's post-pass behind its steps: a shard no step of the tick barred
-\* takes a wait's barrier over the survey's listing
-\* (`ZoneLoop::unplanned_barriers`), and a shard whose receipt reads held
-\* and records the spare as created takes the hold's barrier, the shard
-\* record written back at a read of its own (HOLD-BARRIER,
-\* `ZoneLoop::held_barriers`).
+\* The tick's post-pass behind its steps, on what the survey read: a shard no
+\* step of the tick barred takes a wait's barrier over the survey's listing
+\* (`ZoneLoop::unplanned_barriers`), and a shard whose receipt the survey read
+\* held takes the hold's barrier, the shard record written back at a read of
+\* its own (HOLD-BARRIER, `ZoneLoop::held_barriers`), in the two steps of a
+\* refused barrier.
 Post(l) ==
-    /\ pc[l] = "post"
-    /\ seen' = IF flipped THEN seen ELSE seen \cup (lst[l] \cap att)
-    /\ IF rheld
-       THEN /\ ShardWritten(None)
-            /\ UNCHANGED << rcur, went, due, origin >>
-       ELSE IF lst[l] \cap Seen(l) = {}
-            THEN UNCHANGED << cur, pkCur, bcur, rcur, went, due, origin >>
-            ELSE /\ Sight(l)
-                 /\ origin' = [origin EXCEPT ![l] = IF Raised(l) THEN Max(origin[l], now + Floor) ELSE origin[l]]
-    /\ Ended(l, FALSE)
+    /\ \/ /\ pc[l] = "post"
+          /\ \/ Sighted(l, Owes(l), FALSE) /\ Ended(l, FALSE)
+             \/ Withheld(l, FALSE) /\ UNCHANGED alarmed
+       \/ /\ pc[l] = "held"
+          /\ Rebarred(l) /\ UNCHANGED << alarmed, went, due, origin, kept >>
     /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
-    /\ UNCHANGED << bph, bdcur, heldSend, fwith, early >>
-    /\ UNCHANGED << held, kept, sent, past, dmax, own, pkOn, pkEarly, next >>
+    /\ UNCHANGED << bph, bdcur, bby, heldSend, fwith, early >>
+    /\ UNCHANGED << held, sent, past, dmax, own, pkOn, pkEarly, next >>
 
 \* The barrier owed behind a stamped return (`ZoneLoop::fence_bar_due`,
 \* then `Reconciler::bar`), ahead of the fence step of the same survey. A
 \* barrier that commits renews the fence over its own writes, which raise
-\* no origin and drop the first listing; one that refuses ends the survey.
+\* no origin and drop the first listing; one that commits no receipt
+\* write-back, or nothing, ends the survey, and one refused at a moved version
+\* goes on to `Rebar`.
 Bar(l) ==
-    /\ pc[l] = "read" /\ due[l] /\ ~slost[l]
+    /\ pc[l] = "read" /\ due[l] /\ ~slost[l] /\ cur[l]
     /\ held' = [held EXCEPT ![l] = TRUE]
-    /\ Barred(l)
-    /\ IF BarReceipt(l)
-       THEN /\ due' = [due EXCEPT ![l] = FALSE]
-            /\ kept' = [kept EXCEPT ![l] = None]
-            /\ UNCHANGED << pc, done, alarmed, lst >>
-       ELSE /\ Ended(l, TRUE)
-            /\ UNCHANGED << due, kept >>
-    /\ UNCHANGED << store, world, bph, bdcur, heldSend, fwith, early >>
+    /\ \/ /\ Barred(l) /\ BarReceipt(l)
+          /\ due' = [due EXCEPT ![l] = FALSE]
+          /\ kept' = [kept EXCEPT ![l] = Unkept(l)]
+          /\ UNCHANGED << pc, done, alarmed, lst >>
+       \/ /\ \/ Barred(l) /\ ~BarReceipt(l)
+             \/ Unbarred /\ Missed(l)
+          /\ Ended(l, TRUE)
+          /\ UNCHANGED << due, kept >>
+    /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
+    /\ UNCHANGED << bph, bdcur, bby, heldSend, fwith, early >>
     /\ UNCHANGED << went, origin, sent, past, dmax, own, pkOn, pkEarly, next >>
 
 \* The fence step's listing (`ZoneLoop::fence`, behind its fresh listing of
@@ -417,7 +525,7 @@ Listed(l) ==
     /\ lst' = [lst EXCEPT ![l] = att \cup lst[l]]
     /\ held' = [held EXCEPT ![l] = TRUE]
     /\ origin' = [origin EXCEPT ![l] = Made(l)]
-    /\ kept' = [kept EXCEPT ![l] = None]
+    /\ kept' = [kept EXCEPT ![l] = Unkept(l)]
     /\ UNCHANGED << store, world, binder, ghosts, commits, next >>
     /\ UNCHANGED << done, cur, rcur, went, sent, due, past, dmax, own >>
 
@@ -426,34 +534,87 @@ Listed(l) ==
 \* at the witness's reads. Behind acknowledged write-backs over a listing of
 \* bound instances alone, the detach request follows; a listing that also
 \* shows an instance the witness binds no entry for alarms Foreign behind
-\* the barrier and sends nothing.
+\* the barrier and sends nothing. A receipt write-back a hold refuses follows
+\* the committed shard write-back, which ends the listing's window. A shard
+\* write-back refused at a moved version goes on to `Rebar`; one that fails or
+\* stays unknown leaves the window open.
 Detach(l) ==
-    /\ pc[l] = "bar"
-    /\ Barred(l) /\ seen' = IF flipped THEN seen ELSE seen \cup (lst[l] \cap att)
-    /\ IF BarReceipt(l) /\ lst[l] \subseteq went[l]
-       THEN /\ pc' = [pc EXCEPT ![l] = "send"]
-            /\ heldSend' = (heldSend \/ rheld)
-            /\ UNCHANGED << done, lst, alarmed >>
-       ELSE /\ Ended(l, lst[l] \subseteq went[l])
-            /\ UNCHANGED heldSend
+    /\ pc[l] = "bar" /\ cur[l]
+    /\ \/ /\ Barred(l)
+          /\ IF BarReceipt(l) /\ lst[l] \subseteq went[l]
+             THEN /\ pc' = [pc EXCEPT ![l] = "send"]
+                  /\ heldSend' = (heldSend \/ rheld)
+                  /\ UNCHANGED << done, lst, alarmed >>
+             ELSE /\ Ended(l, lst[l] \subseteq went[l])
+                  /\ UNCHANGED heldSend
+       \/ /\ Unbarred /\ Missed(l) /\ UNCHANGED heldSend
+          /\ Ended(l, lst[l] \subseteq went[l])
     /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
-    /\ UNCHANGED << bph, bdcur, fwith, early >>
+    /\ UNCHANGED << bph, bdcur, bby, fwith, early >>
     /\ UNCHANGED << held, went, origin, kept, sent, due, past, dmax, own, pkOn, pkEarly, next >>
 
-\* The detach request of every bound instance the listing showed, behind the
-\* barrier's acknowledged write-backs: the loop keeps the request in memory
-\* where it still holds the fence, which an abandon between the barrier and
-\* the request has ended.
+\* A barrier of the fence step refused at a version that moved since the
+\* step's witness. That witness's read can precede the listing, so a commit
+\* parked at the newer version can stand, and the shard record is read again
+\* behind the listing.
+Rebar(l) ==
+    /\ pc[l] = "bar" \/ (pc[l] = "read" /\ due[l] /\ ~slost[l])
+    /\ ~cur[l]
+    /\ Rebarred(l)
+    /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
+    /\ UNCHANGED << binder, ghosts, pkOn, pkEarly, next >>
+    /\ UNCHANGED << held, went, origin, kept, sent, due, past, dmax, own >>
+
+\* The shard record written back at that read. A write-back that is refused,
+\* fails or stays unknown commits nothing and leaves the listing's window open.
+\* The step ends at either outcome with its detach unsent, its first listing
+\* dropped and its flip unsent, and the fence's stored witness reads stale at
+\* the next survey.
+Rewrite(l) ==
+    /\ pc[l] = "rebar"
+    /\ \/ cur[l] /\ Written(None)
+       \/ cur' = [cur EXCEPT ![l] = FALSE] /\ UNCHANGED << pkCur, bcur >> /\ Missed(l)
+    /\ Ended(l, TRUE)
+    /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
+    /\ UNCHANGED << bph, bdcur, bby, heldSend, fwith, early >>
+    /\ UNCHANGED << held, rcur, went, origin, kept, sent, due, past, dmax, own, pkOn, pkEarly, next >>
+
+\* One detach request of the batch (`ZoneLoop::promote`'s loop over the due
+\* bound instances the listing showed), the first behind the barrier's
+\* acknowledged write-backs and each later one behind a reread (`Reread`):
+\* the loop keeps the request in memory where it still holds the fence, which
+\* an abandon between the barrier and the request has ended. A hold can latch
+\* between the barrier or the reread and this request.
 Send(l) ==
     /\ pc[l] = "send"
-    /\ leaving' = leaving \cup (lst[l] \cap att)
+    /\ \E h \in lst[l] :
+          /\ leaving' = leaving \cup ({h} \cap att)
+          /\ IF lst[l] = {h}
+             THEN Ended(l, TRUE)
+             ELSE /\ pc' = [pc EXCEPT ![l] = "again"]
+                  /\ lst' = [lst EXCEPT ![l] = lst[l] \ {h}]
+                  /\ UNCHANGED << done, alarmed >>
     /\ sent' = [sent EXCEPT ![l] = held[l]]
     /\ dmax' = now
     /\ own' = [own EXCEPT ![l] = held[l]]
-    /\ Ended(l, TRUE)
-    /\ UNCHANGED << store, now, att, relisted, seen, relists, restarts, confirmed >>
+    /\ UNCHANGED << store, now, att, relisted, seen, open, relists, restarts, confirmed >>
     /\ UNCHANGED << binder, heldSend, fwith, early >>
     /\ UNCHANGED << held, cur, rcur, went, origin, kept, due, past, commits, next >>
+
+\* The reread ahead of each later request of the batch
+\* (`Reconciler::barred_stands`): the receipt and then the shard record, each
+\* still at the version the barrier wrote, let one more request out, and a
+\* record that moved stops the batch.
+Reread(l) ==
+    /\ pc[l] = "again"
+    /\ IF cur[l] /\ rcur[l]
+       THEN /\ pc' = [pc EXCEPT ![l] = "send"]
+            /\ heldSend' = (heldSend \/ rheld)
+            /\ UNCHANGED << done, lst, alarmed >>
+       ELSE /\ Ended(l, TRUE)
+            /\ UNCHANGED heldSend
+    /\ UNCHANGED << store, world, binder, fwith, early, commits, next >>
+    /\ UNCHANGED << held, cur, rcur, went, origin, kept, sent, due, past, dmax, own >>
 
 \* A listing that shows only instances the witness binds no entry for
 \* alarms Foreign and drops the first listing; the step sends nothing.
@@ -462,7 +623,7 @@ Foreign(l) ==
     /\ att \cup lst[l] # {} /\ (att \cup lst[l]) \cap went[l] = {}
     /\ held' = [held EXCEPT ![l] = TRUE]
     /\ origin' = [origin EXCEPT ![l] = Made(l)]
-    /\ kept' = [kept EXCEPT ![l] = None]
+    /\ kept' = [kept EXCEPT ![l] = Unkept(l)]
     /\ Ended(l, FALSE)
     /\ UNCHANGED << store, world, binder, heldSend, fwith, early >>
     /\ UNCHANGED << cur, rcur, went, sent, due, past, dmax, own, commits, next >>
@@ -475,7 +636,8 @@ Keep(l) ==
     /\ held' = [held EXCEPT ![l] = TRUE]
     /\ origin' = [origin EXCEPT ![l] = Made(l)]
     /\ kept' = [kept EXCEPT ![l] =
-                    IF kept[l] = None /\ now >= Made(l) + Settle THEN now ELSE kept[l]]
+                    IF Unkept(l) = Pending THEN Pending
+                    ELSE IF kept[l] = None /\ At(l) >= Made(l) + Settle THEN At(l) ELSE kept[l]]
     /\ Ended(l, FALSE)
     /\ UNCHANGED << store, world, binder, heldSend, fwith, early >>
     /\ UNCHANGED << cur, rcur, went, sent, due, past, dmax, own, commits, next >>
@@ -503,15 +665,18 @@ Flip(l) ==
             /\ Ended(l, FALSE)
        ELSE /\ UNCHANGED << bdcur, commits, pkAt, pkLost >>
             /\ Ended(l, TRUE)
-    /\ UNCHANGED << store, world, bph, bcur, heldSend, fwith, early >>
-    /\ UNCHANGED << slost, abandoned, flipAt, flipLost, spast >>
+    /\ UNCHANGED << store, world, bph, bcur, bby, heldSend, fwith, early >>
+    /\ UNCHANGED << slost, abandoned, flipAt, flipLost, spast, late >>
     /\ UNCHANGED << cur, rcur, went, origin, kept, sent, due, past, dmax, own >>
 
 \* The store applies a shard commit in flight (`Client::flip`): it commits
-\* where its condition is current and refuses otherwise.
+\* where its condition is current and refuses otherwise. The commit's ghosts
+\* end with it, since no step reads them once it is out of flight.
 Land(l) ==
     /\ pkOn[l]
     /\ pkOn' = [pkOn EXCEPT ![l] = FALSE]
+    /\ pkEarly' = [pkEarly EXCEPT ![l] = FALSE]
+    /\ pkAt' = [pkAt EXCEPT ![l] = 0] /\ pkLost' = [pkLost EXCEPT ![l] = FALSE]
     /\ IF pkCur[l]
        THEN /\ flipped' = TRUE
             /\ fwith' = bcur
@@ -520,25 +685,28 @@ Land(l) ==
             /\ flipLost' = pkLost[l]
             /\ ShardWritten(None)
        ELSE UNCHANGED << flipped, fwith, early, cur, pkCur, bcur, flipAt, flipLost >>
-    /\ UNCHANGED << rheld, dent, ends, world, bph, bdcur, alarmed, heldSend >>
-    /\ UNCHANGED << pc, done, held, rcur, went, origin, kept, sent, due, past, dmax, own, lst, pkEarly >>
-    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, spast >>
+    /\ UNCHANGED << rheld, hback, dent, ends, world, bph, bdcur, bby, alarmed, heldSend >>
+    /\ UNCHANGED << pc, done, held, rcur, went, origin, kept, sent, due, past, dmax, own, lst >>
+    /\ UNCHANGED << slost, abandoned, spast, late >>
 
 \* `Reconciler::record_standby` of a peer: its reads of the displaced
 \* record and of the shard record, which still names the displaced volume.
 BRead ==
     /\ Binders = 1 /\ bph = "idle" /\ ~flipped
     /\ bph' = "read" /\ bcur' = TRUE /\ bdcur' = TRUE
-    /\ UNCHANGED << store, world, ghosts, loop, commits, next >>
+    /\ UNCHANGED << bby, store, world, ghosts, loop, commits, next >>
 
 \* Its exact-version write of the displaced record adds the standby's bound
-\* entry; a refused one ends the step with no attach request.
+\* entry; a refused one ends the step with no attach request. The write spends
+\* the read it is conditioned on (failover/reconcile.rs line 1454), and the
+\* step's end spends its read of the shard record.
 BWrite ==
     /\ bph = "read"
+    /\ bdcur' = FALSE
     /\ IF bdcur
-       THEN bph' = "wrote" /\ dent' = dent \cup {"b"}
-       ELSE bph' = "done" /\ UNCHANGED dent
-    /\ UNCHANGED << flipped, rheld, ends, world, bcur, bdcur, ghosts, loop, commits, next >>
+       THEN bph' = "wrote" /\ dent' = dent \cup {"b"} /\ UNCHANGED bcur
+       ELSE bph' = "done" /\ bcur' = FALSE /\ UNCHANGED dent
+    /\ UNCHANGED << flipped, rheld, hback, ends, world, bby, ghosts, loop, commits, next >>
 
 \* Its exact-version write-back of the shard record at its read; a refused
 \* write-back returns Conflict and the binder sends no attach request.
@@ -546,26 +714,34 @@ BBack ==
     /\ bph = "wrote"
     /\ IF bcur
        THEN /\ bph' = "back"
-            /\ ShardWritten(None)
+            /\ Written(None)
        ELSE /\ bph' = "done"
-            /\ UNCHANGED << cur, pkCur, bcur >>
-    /\ UNCHANGED << store, world, bdcur, ghosts, pc, done, held, rcur, went >>
+            /\ UNCHANGED << cur, pkCur, bcur, seen, open >>
+    /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
+    /\ UNCHANGED << bdcur, bby, ghosts, pc, done, held, rcur, went >>
     /\ UNCHANGED << origin, kept, sent, due, past, dmax, own, lst, pkOn, pkEarly, next >>
 
-\* The attach step behind the recorded entry (`ZoneLoop::attach`): its read
-\* of the shard record, which must still name the displaced volume active,
-\* and its attach request, which carries no version condition. The request
-\* follows the write-back within the tick of that write-back.
-BSend ==
+\* The attach step's admission behind the recorded entry (`ZoneLoop::attach`):
+\* its read of the shard record, which must still name the displaced volume
+\* active, and of the spare, which the model admits beside a named spare and
+\* the code refuses (SPARE-CLOSES-ATTACH). The admission follows the
+\* write-back within that write-back's tick. The request behind it carries no
+\* version condition.
+BAdmit ==
     /\ bph = "back"
-    /\ bph' = IF flipped THEN "done" ELSE "sent"
+    /\ IF flipped
+       THEN bph' = "done" /\ UNCHANGED bby
+       ELSE bph' = "admitted" /\ bby' = now + Settle
     /\ UNCHANGED << store, world, bcur, bdcur, ghosts, loop, commits, next >>
 
-\* The standby's attach takes effect within the tick of its request.
+\* The provider's attach of the standby takes effect at any step from its
+\* admission to the end of the settle period behind it, whether or not a flip
+\* has committed since (the settle premise: `detach_settle_us` covers the
+\* landing delay of an earlier request).
 BLand ==
-    /\ bph = "sent"
-    /\ bph' = "landed" /\ att' = att \cup {"b"}
-    /\ UNCHANGED << store, now, leaving, relisted, seen, relists, restarts, confirmed >>
+    /\ bph = "admitted"
+    /\ bph' = "landed" /\ bby' = None /\ att' = att \cup {"b"}
+    /\ UNCHANGED << store, now, leaving, relisted, seen, open, relists, restarts, confirmed >>
     /\ UNCHANGED << bcur, bdcur, ghosts, loop, commits, next >>
 
 \* A peer's `Reconciler::end` of a live entry: one exact-version write of
@@ -573,14 +749,39 @@ BLand ==
 End ==
     /\ ends < Ends /\ ~flipped
     /\ ends' = ends + 1 /\ bdcur' = FALSE
-    /\ UNCHANGED << flipped, rheld, dent, world, bph, bcur, ghosts, loop, commits, next >>
+    /\ UNCHANGED << flipped, rheld, hback, dent, world, bph, bcur, bby, ghosts, loop, commits, next >>
 
-\* An operator's hold latches the receipt.
+\* A hold's first write (`Reconciler::latch`): the receipt written held by an
+\* exact-version write. The model releases no hold, so no flip is sent behind
+\* this write: each later step ends at the held receipt
+\* (failover/zone_loop/replace.rs line 487), and the fence's witness refuses
+\* it (failover/reconcile.rs line 1856). Only a flip's decision reads the
+\* settle clock, a fence's origin and first listing (`ZoneLoop::fence`,
+\* failover/zone_loop/reclaim.rs lines 1059 to 1064), so the clock and the
+\* ghost of the last detach are dropped here, and with them all that a loop
+\* between two surveys keeps for its fence, since its next survey reads the
+\* receipt held.
 Hold ==
     /\ Holds = 1 /\ ~rheld
-    /\ rheld' = TRUE /\ ReceiptWritten(None)
+    /\ rheld' = TRUE /\ hback' = TRUE /\ ReceiptWritten(None)
+    /\ origin' = [l \in Loops |-> None] /\ kept' = [l \in Loops |-> None] /\ dmax' = None
+    /\ LET idle(f, none) == [l \in Loops |-> IF pc[l] = "idle" THEN none ELSE f[l]]
+       IN /\ held' = idle(held, FALSE) /\ cur' = idle(cur, FALSE) /\ went' = idle(went, {})
+          /\ sent' = idle(sent, FALSE) /\ due' = idle(due, FALSE)
+          /\ past' = idle(past, FALSE) /\ own' = idle(own, FALSE)
     /\ UNCHANGED << flipped, dent, ends, world, binder, ghosts >>
-    /\ UNCHANGED << pc, done, held, cur, went, origin, kept, sent, due, past, dmax, own, lst, commits, next >>
+    /\ UNCHANGED << pc, done, lst, commits, next >>
+
+\* The hold's second write (HOLD-BARRIER, `Reconciler::hold_barrier`): the
+\* shard record written back unchanged at a read taken behind the held
+\* receipt. The hold latches here: every commit parked at an earlier shard
+\* read refuses from this write on, and one that lands ahead of it commits.
+HoldBack ==
+    /\ hback
+    /\ hback' = FALSE /\ Written(None)
+    /\ UNCHANGED << flipped, rheld, dent, ends, now, att, leaving, relisted, relists, restarts, confirmed >>
+    /\ UNCHANGED << bph, bdcur, bby, ghosts, pc, done, held, rcur, went >>
+    /\ UNCHANGED << origin, kept, sent, due, past, dmax, own, lst, pkOn, pkEarly, next >>
 
 \* The provider lists the displaced owner's instance on the volume again,
 \* with no store write.
@@ -588,20 +789,22 @@ Relist ==
     /\ relists < MaxRelists /\ "o" \notin att
     /\ relists' = relists + 1
     /\ att' = att \cup {"o"} /\ relisted' = relisted \cup {"o"}
-    /\ UNCHANGED << store, now, leaving, seen, restarts, confirmed, binder, ghosts, loop, commits, next >>
+    /\ UNCHANGED << store, now, leaving, seen, open, restarts, confirmed, binder, ghosts, loop, commits, next >>
 
 \* A requested detach takes effect.
 Leave(h) ==
     /\ h \in leaving
     /\ att' = att \ {h} /\ leaving' = leaving \ {h}
     /\ relisted' = relisted \ {h} /\ seen' = seen \ {h}
+    /\ open' = open \ {h}
     /\ UNCHANGED << store, now, relists, restarts, confirmed, binder, ghosts, loop, commits, next >>
 
-\* The tick's evidence on the loss turns.
+\* The tick's evidence on the loss turns while the fence's stage stands, the
+\* one stage whose steps read it.
 Evidence ==
-    /\ Turns = 1
+    /\ Turns = 1 /\ ~flipped /\ ~rheld
     /\ confirmed' = ~confirmed
-    /\ UNCHANGED << store, now, att, leaving, relisted, seen, relists, restarts >>
+    /\ UNCHANGED << store, now, att, leaving, relisted, seen, open, relists, restarts >>
     /\ UNCHANGED << binder, ghosts, loop, commits, next >>
 
 \* A loop restarts between two surveys at which it owes no stamp and no
@@ -610,15 +813,12 @@ Evidence ==
 Restart(l) ==
     /\ restarts < MaxRestarts /\ pc[l] = "idle" /\ ~sent[l] /\ ~due[l]
     /\ restarts' = restarts + 1
-    /\ held' = [held EXCEPT ![l] = FALSE]
-    /\ origin' = [origin EXCEPT ![l] = None]
-    /\ kept' = [kept EXCEPT ![l] = None]
-    /\ past' = [past EXCEPT ![l] = FALSE]
-    /\ own' = [own EXCEPT ![l] = FALSE]
+    /\ Dropped(l, {l})
+    /\ cur' = [cur EXCEPT ![l] = FALSE] /\ rcur' = [rcur EXCEPT ![l] = FALSE]
     /\ spast' = [spast EXCEPT ![l] = FALSE]
-    /\ UNCHANGED << store, now, att, leaving, relisted, seen, relists, confirmed >>
-    /\ UNCHANGED << binder, ghosts, pc, done, cur, rcur, went, sent, due, dmax, lst, commits >>
-    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost >>
+    /\ UNCHANGED << store, now, att, leaving, relisted, seen, open, relists, confirmed >>
+    /\ UNCHANGED << binder, ghosts, pc, done, dmax, lst, commits >>
+    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost, late >>
 
 \* The bound of `FENCE_PERIODS` settle periods passes for a held fence.
 Elapse(l) ==
@@ -635,16 +835,16 @@ Age(l) ==
     /\ Alarms = 1 /\ ~spast[l] /\ ~flipped /\ ~rheld
     /\ spast' = [spast EXCEPT ![l] = TRUE]
     /\ UNCHANGED << store, world, binder, ghosts, loop, commits >>
-    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost >>
+    /\ UNCHANGED << slost, abandoned, pkAt, pkLost, flipAt, flipLost, late >>
 
 \* The survey of a loop reads the named spare's attaching host lost
 \* (`HostEvidence::Lost`), apart from what the other loops read; the next
 \* attempt's spare stands on a live host.
 SpareLost(l) ==
-    /\ Abandons = 1 /\ abandoned < Abandons /\ pc[l] = "idle" /\ ~slost[l] /\ ~flipped
+    /\ Abandons = 1 /\ abandoned < Abandons /\ pc[l] = "idle" /\ ~slost[l] /\ ~flipped /\ ~rheld
     /\ slost' = [slost EXCEPT ![l] = TRUE]
     /\ UNCHANGED << store, world, binder, ghosts, loop, commits >>
-    /\ UNCHANGED << abandoned, pkAt, pkLost, flipAt, flipLost, spast >>
+    /\ UNCHANGED << abandoned, pkAt, pkLost, flipAt, flipLost, spast, late >>
 
 \* The loops whose fence the abandon keeps across the attempt: none.
 Carried(l) == {}
@@ -669,39 +869,36 @@ Abandon(l) ==
        THEN /\ Ended(l, FALSE)
             /\ UNCHANGED << store, world, binder, heldSend, fwith, early, held, cur, rcur, went >>
             /\ UNCHANGED << origin, kept, sent, due, past, dmax, own, commits, next >>
-       ELSE /\ ShardWritten(Writer(l)) /\ ReceiptWritten(Writer(l))
-            /\ held' = [m \in Loops |-> m \in Carried(l) /\ held[m]]
-            /\ origin' = [m \in Loops |-> IF m \in Carried(l) THEN origin[m] ELSE None]
-            /\ kept' = [m \in Loops |-> IF m \in Carried(l) THEN kept[m] ELSE None]
-            /\ own' = [m \in Loops |-> m \in Carried(l) /\ own[m]]
-            /\ sent' = [m \in Loops |-> m \in Carried(l) /\ sent[m]]
-            /\ due' = [m \in Loops |-> m \in Carried(l) /\ due[m]]
-            /\ past' = [m \in Loops |-> m \in Carried(l) /\ past[m]]
+       ELSE /\ Written(Writer(l)) /\ ReceiptWritten(Writer(l))
+            /\ Dropped(l, Loops \ Carried(l))
             /\ slost' = [m \in Loops |-> FALSE]
             /\ spast' = [m \in Loops |-> FALSE]
             /\ abandoned' = abandoned + 1
             /\ Ended(l, FALSE)
-            /\ UNCHANGED << store, world, bph, bdcur, heldSend, fwith, early, went, dmax >>
-            /\ UNCHANGED << pkOn, pkEarly, pkAt, pkLost, flipAt, flipLost >>
+            /\ UNCHANGED << store, now, att, leaving, relisted, relists, restarts, confirmed >>
+            /\ UNCHANGED << bph, bdcur, bby, heldSend, fwith, early, dmax >>
+            /\ UNCHANGED << pkOn, pkEarly, pkAt, pkLost, flipAt, flipLost, late >>
 
-\* The next tick, once every loop has surveyed and the standby's attach
-\* request and its effect have followed the binder's write-back. The clock
-\* stops at `MaxTime`, and surveys go on there.
+\* The next tick, once every loop has surveyed, the attach's admission has
+\* followed the binder's write-back and an admitted attach has a tick left to
+\* take effect in. The clock stops at `MaxTime`, and surveys go on there.
 Tick ==
-    /\ \A l \in Loops : done[l]
-    /\ bph \notin {"back", "sent"}
+    /\ \A l \in Loops : done[l] \/ (Stalls = 1 /\ pc[l] \in {"read", "bar", "rebar"}) \/ (Lates = 1 /\ pc[l] = "look")
+    /\ bph # "back" /\ ~(bph = "admitted" /\ now >= bby)
     /\ now' = IF now < MaxTime THEN now + 1 ELSE now
     /\ done' = [l \in Loops |-> FALSE]
-    /\ UNCHANGED << store, att, leaving, relisted, seen, relists, restarts, confirmed >>
-    /\ UNCHANGED << binder, ghosts, commits, next >>
+    /\ UNCHANGED << store, att, leaving, relisted, seen, open, relists, restarts, confirmed >>
+    /\ late' = [l \in Loops |-> IF done[l] THEN 0 ELSE late[l] + now' - now]
+    /\ UNCHANGED << binder, ghosts, commits, slost, abandoned, pkAt, pkLost, flipAt, flipLost, spast >>
     /\ UNCHANGED << pc, held, cur, rcur, went, origin, kept, sent, due, past, dmax, own, lst >>
 
 Next ==
     \/ \E l \in Loops : Look(l) \/ Witness(l) \/ Wait(l) \/ Ahead(l) \/ Bare(l) \/ Post(l) \/ Bar(l)
-                       \/ Listed(l) \/ Detach(l) \/ Send(l) \/ Foreign(l) \/ Keep(l) \/ Flip(l)
+                       \/ Listed(l) \/ Detach(l) \/ Rebar(l) \/ Rewrite(l) \/ Send(l) \/ Reread(l) \/ Foreign(l)
+                       \/ Keep(l) \/ Flip(l)
                        \/ Land(l) \/ Restart(l) \/ Elapse(l) \/ Age(l) \/ SpareLost(l) \/ Abandon(l)
-    \/ BRead \/ BWrite \/ BBack \/ BSend \/ BLand \/ End
-    \/ Hold \/ Relist \/ Evidence \/ Tick
+    \/ BRead \/ BWrite \/ BBack \/ BAdmit \/ BLand \/ End
+    \/ Hold \/ HoldBack \/ Relist \/ Evidence \/ Tick
     \/ \E h \in Hosts : Leave(h)
 
 Spec == Init /\ [][Next]_vars
@@ -709,30 +906,31 @@ Spec == Init /\ [][Next]_vars
 \* The rest of a survey behind its start, whichever branch the evidence and
 \* the listing select.
 Survey(l) == Witness(l) \/ Wait(l) \/ Ahead(l) \/ Bare(l) \/ Post(l) \/ Bar(l) \/ Listed(l)
-             \/ Detach(l) \/ Send(l) \/ Foreign(l) \/ Keep(l) \/ Flip(l) \/ Abandon(l)
+             \/ Detach(l) \/ Rebar(l) \/ Rewrite(l) \/ Send(l) \/ Reread(l) \/ Foreign(l) \/ Keep(l) \/ Flip(l) \/ Abandon(l)
 
 \* Weak fairness for the start and the rest of every loop's survey, for the
 \* fence's bound, the loss stage's bound and the clock, and for the
-\* standby's attach request and its effect; the loss evidence, the
+\* standby's attach admission and its effect; the loss evidence, the
 \* provider, the store's commits, holds and restarts take no fairness.
 FairSpec ==
     /\ Spec
     /\ \A l \in Loops : WF_vars(Look(l)) /\ WF_vars(Survey(l)) /\ WF_vars(Elapse(l)) /\ WF_vars(Age(l))
-    /\ WF_vars(Tick) /\ WF_vars(BSend) /\ WF_vars(BLand)
+    /\ WF_vars(Tick) /\ WF_vars(BAdmit) /\ WF_vars(BLand)
 
 -----------------------------------------------------------------------------
 \* No flip commits while the displaced owner can reach its volume: once the
 \* flip commits, every host attached to the displaced volume is a relisting
-\* that no listing showed before the commit with its barrier behind it. A
-\* listing's window ends at the barrier step behind that listing; a commit
-\* that lands between a listing and its barrier, and a relisting the
-\* provider shows after every loop's last listing, are the stated limits.
+\* that no listing showed before the commit with a committed write of the
+\* shard record behind it. A listing's window ends at the first such write; a
+\* commit that lands ahead of it, whatever attempts committed nothing in
+\* between, and a relisting the provider shows after every loop's last
+\* listing, are the stated limits.
 FlipUnreachable == flipped => att \subseteq (relisted \ seen)
 
 \* A binder and a flip that read one shard version never both commit: the
 \* flip commits at the binder's read only where the binder's write-back
 \* refuses and it sends no attach.
-BinderOrFlip == ~(flipped /\ fwith /\ bph \in {"back", "sent", "landed"})
+BinderOrFlip == ~(flipped /\ fwith /\ bph \in {"back", "admitted", "landed"})
 
 \* The committed flip's first listing stands at least a tick and a settle
 \* period behind every detach any loop sent, the tick being the stamp of that
@@ -740,8 +938,9 @@ BinderOrFlip == ~(flipped /\ fwith /\ bph \in {"back", "sent", "landed"})
 FlipBehindDetaches == flipped => ~early
 
 \* No detach goes out behind a barrier whose receipt write-back read the
-\* receipt held. A hold that latches behind that write-back and ahead of the
-\* request is the stated limit.
+\* receipt held, and no later request of a batch behind a reread that read it
+\* held. A hold that latches behind that write-back or that reread and ahead
+\* of the request is the stated limit.
 DetachUnheld == ~heldSend
 
 \* The receipt's attempt fences the abandoned spare: the committed flip is

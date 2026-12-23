@@ -1,14 +1,18 @@
 ------------------------------ MODULE LossFenceMC ------------------------------
 (* The inverted properties whose violations witness the loss fence model's *)
 (* named states and steps: a flip that commits, a commit that lands while  *)
-(* the relisted owner's instance is attached, a binder and a flip that      *)
-(* both commit at two shard versions, a parked commit the barrier refuses,  *)
+(* the relisted owner's instance is attached, a binder and a flip that     *)
+(* both commit at two shard versions, a parked commit the barrier refuses, *)
 (* a barrier whose receipt write-back a hold refuses, a Wait behind a      *)
 (* restart that raises Fence, a flip that commits on the attempt after an  *)
-(* abandon, and the three windows of the split steps: a commit behind a    *)
-(* listing or a return whose barrier has yet to run, and a detach request  *)
-(* behind a hold.                                                          *)
-EXTENDS LossFence
+(* abandon, and the windows of the split steps: a commit behind a listing  *)
+(* or a return whose barrier has yet to run, a commit between a hold's two *)
+(* writes, and a detach request behind a hold that latched behind its      *)
+(* barrier or its reread.                                                  *)
+EXTENDS LossFence, TLC
+
+\* The exchanges of the loops, for the SYMMETRY of LossFence.cfg.
+LoopSymmetry == Permutations(Loops)
 
 LfNoFlip == ~flipped
 \* The stated limit: a commit applied between the relisting and any loop's
@@ -23,7 +27,7 @@ LfNoStaleLanding == [][\A l \in Loops : ~(Land(l) /\ ~pkCur[l])]_vars
 \* A listing of a bound instance behind a hold that latched after the
 \* witness: the shard write-back commits, the receipt's refuses, and no
 \* detach goes out.
-LfNoHeldRefusal == [][\A l \in Loops : ~(Detach(l) /\ rheld /\ cur[l])]_vars
+LfNoHeldRefusal == [][\A l \in Loops : ~(Detach(l) /\ rheld /\ seen' # seen)]_vars
 \* A Wait behind a loop's restart raises Fence; `wait-without-restage`
 \* shows the restage it rests on.
 LfNoRestartedAlarm ==
@@ -39,6 +43,12 @@ LfNoLandBehindReturn ==
 \* The barrier-to-request window: a detach request goes out while the
 \* receipt reads held, a hold having latched behind the barrier.
 LfNoHeldRequest == [][\A l \in Loops : ~(Send(l) /\ rheld)]_vars
+\* The reread-to-request window: a later request of the batch goes out while
+\* the receipt reads held, a hold having latched behind its reread.
+LfNoHeldLaterRequest == [][\A l \in Loops : ~(Send(l) /\ rheld /\ sent[l])]_vars
+\* The hold's window: a commit parked ahead of a hold lands between the
+\* hold's receipt write and its shard write-back.
+LfNoLandInsideHold == [][\A l \in Loops : ~(Land(l) /\ pkCur[l] /\ rheld)]_vars
 \* A flip commits on the attempt after an abandon.
 LfNoNextFlip == ~(flipped /\ abandoned > 0)
 =============================================================================
