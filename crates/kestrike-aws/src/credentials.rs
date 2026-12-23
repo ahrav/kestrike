@@ -4,7 +4,11 @@
 //! use when the refresh fails. A call that holds unexpired credentials
 //! skips the refresh when the last refresh attempted was under the same
 //! deadline, so the pages of one paged read attempt at most one refresh
-//! while their credentials stay unexpired; a call that holds none always
+//! while their credentials stay unexpired. It also skips the refresh when
+//! the last refresh began less than `REFRESH_SPACING` before the call's
+//! first clock reading: with an advancing credential clock, calls inside
+//! `REFRESH_MARGIN` attempt at most one refresh per `REFRESH_SPACING`
+//! while their credentials stay unexpired. A call that holds none always
 //! attempts one. The caller waits for the refresh for at
 //! most `REFRESH_WAIT` clipped to the call's deadline; while it holds
 //! unexpired credentials it waits for at most half the time left, so the
@@ -36,6 +40,12 @@ pub const REFRESH_MARGIN: Duration = Duration::from_secs(10 * 60);
 /// The longest a call waits for a refresh.
 pub const REFRESH_WAIT: Duration = Duration::from_millis(500);
 
+/// A call that holds unexpired credentials skips the refresh when the
+/// clock that dates them shows an elapsed time in `[0, REFRESH_SPACING)`
+/// since the last refresh began. Such a call signs with the held
+/// credentials.
+pub const REFRESH_SPACING: Duration = Duration::from_secs(5);
+
 /// Each refresh opens its own session with this lifetime in seconds.
 const TOKEN_TTL: u32 = 60;
 
@@ -54,6 +64,8 @@ pub struct Role {
     held: Option<Held>,
     /// The deadline of the last refresh attempted.
     attempted: Option<Instant>,
+    /// The clock reading at which the last refresh began.
+    begun: Option<SystemTime>,
     /// The threads that read the metadata service for this role.
     helpers: Workers,
 }
@@ -85,6 +97,7 @@ impl Role {
             endpoint,
             held: None,
             attempted: None,
+            begun: None,
             helpers: Workers::new("credential refresh", REFRESHERS),
         }
     }
@@ -95,7 +108,9 @@ impl Role {
     /// credentials are held or their remaining lifetime is less than
     /// `REFRESH_MARGIN` at that reading. With unexpired credentials held,
     /// it skips the refresh when the last refresh attempted was under the
-    /// same `deadline`. After a refresh it reads `clock` again and checks
+    /// same `deadline`, or began less than `REFRESH_SPACING` before that
+    /// reading; a reading earlier than the last refresh's start counts as
+    /// past the spacing. After a refresh it reads `clock` again and checks
     /// the credentials against that reading.
     ///
     /// # Errors
@@ -118,9 +133,14 @@ impl Role {
             self.held = None;
         }
         let left = self.held.as_ref().map(|held| held.remaining(now));
-        let attempted = left.is_some() && self.attempted == Some(deadline);
+        let spaced = self.begun.is_some_and(|begun| {
+            now.duration_since(begun)
+                .is_ok_and(|since| since < REFRESH_SPACING)
+        });
+        let attempted = left.is_some() && (self.attempted == Some(deadline) || spaced);
         if left.is_none_or(|left| left < REFRESH_MARGIN) && !attempted {
             self.attempted = Some(deadline);
+            self.begun = Some(now);
             let refreshed = fetch(self.endpoint, deadline, left.is_some(), &self.helpers);
             now = clock.now();
             match refreshed.and_then(|held| {

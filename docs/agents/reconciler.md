@@ -736,7 +736,10 @@ waits at most 500 ms. The service signs with the credentials it holds for as
 long as the host's wall clock reads them unexpired: once less than 10
 minutes of their lifetime remain (`REFRESH_MARGIN` in
 `crates/kestrike-aws/src/credentials.rs`), a read first attempts one refresh
-under its deadline. Where that refresh fails, it signs with the held
+under its deadline, unless the client's last refresh began less than 5 s
+before (`REFRESH_SPACING`): the reads of those 5 s sign with the held
+credentials and send the metadata service nothing, so a tick of many store
+reads waits for at most one refresh of each client. Where that refresh fails, it signs with the held
 credentials still if a reading taken behind the refresh finds them
 unexpired, and sends no request if it finds them expired. A run and a tick
 of the service can therefore differ with no change at the provider between
