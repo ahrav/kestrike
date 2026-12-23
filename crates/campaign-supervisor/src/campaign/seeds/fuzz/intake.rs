@@ -1160,7 +1160,6 @@ impl Session<'_> {
         // the drop of `reserved` can take the lock.
         let mut reserved = None;
         let mut filing = self.filing.lock().expect("no thread panics holding it");
-        let mut waited = false;
         let key = loop {
             match filing.admitted(base, rooted, &found.key, &mut fault)? {
                 Admitted::Known(key) => break key,
@@ -1172,7 +1171,6 @@ impl Session<'_> {
                     break key;
                 }
                 Admitted::Staged => {
-                    waited = true;
                     filing = self
                         .stored
                         .wait(filing)
@@ -1184,8 +1182,9 @@ impl Session<'_> {
         if let Some(fault) = fault.filter(|_| !(repeat && key == OTHER)) {
             return Err(fault);
         }
-        if waited && repeat && key != OTHER {
+        if repeat {
             found.standing(&failure.artifacts)?;
+            failure.standing()?;
         }
         let rerun = if repeat {
             None

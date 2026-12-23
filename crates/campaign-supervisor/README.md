@@ -1310,11 +1310,12 @@ the same rule, whatever key the rerun gave. A rerun's process starts in
 the staged directory, so once it has ended intake reads the staged
 input, bundle and claim again: a file whose bytes differ from the ones
 intake staged, and a file at a name intake left vacant, end the run with
-exit 4 with no verdict stored and nothing published. A failure that
-waited for another intake's staging of its key is counted as a repeat
-only where each earlier read still stands. The cleanup of a filed failure removes a second hard link
+exit 4 with no verdict stored and nothing published. A failure is
+counted as a repeat only where, at its admission, each earlier read
+still stands and its artifact directory still stands at its name. The cleanup of a filed failure removes a second hard link
 of a file it removes from the artifact directory, where that link gives
-the status the first removal left.
+the status the first removal left and the size and modification time
+that intake read for it.
 
 `findings.jsonl` is a regular file with one link. A FIFO, a symlink or a
 second hard link at its name ends the run with exit 4 and leaves the

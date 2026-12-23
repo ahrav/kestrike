@@ -5759,6 +5759,67 @@ fn a_repeat_admitted_behind_a_wait_checks_its_captures_again() {
 }
 
 #[test]
+fn a_repeat_admitted_with_no_wait_checks_its_captures_and_its_directory_again() {
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    recorded_at(&plan.root, "a claim");
+    for (name, displaced, reason) in [
+        ("w0", false, "first-failure.claim"),
+        ("w1", true, "left its name"),
+    ] {
+        let artifacts = left(&session, name, &files);
+        let aside = artifacts.with_extension("aside");
+        let (step, steps) = std::sync::mpsc::channel();
+        let (ack, acks) = std::sync::mpsc::channel();
+        let mut paused = true;
+        let observe = move |_| {
+            if paused {
+                step.send(()).unwrap();
+                paused = acks.recv().unwrap();
+            }
+        };
+        let held = std::thread::scope(|scope| {
+            let (session, artifacts, aside) = (&session, &artifacts, &aside);
+            scope.spawn(move || {
+                while steps.recv().is_ok() {
+                    if session.filing.try_lock().is_ok() {
+                        ack.send(true).unwrap();
+                        continue;
+                    }
+                    if displaced {
+                        std::fs::rename(artifacts, aside).unwrap();
+                        std::fs::create_dir(artifacts).unwrap();
+                    } else {
+                        replaced(artifacts, &[("first-failure.claim", "a claim\n")]);
+                    }
+                    ack.send(false).unwrap();
+                    break;
+                }
+            });
+            crate::store::fixture::observed(observe, || filed(session, artifacts))
+        });
+        assert!(
+            matches!(&held, Err(Error::Held(text)) if text.contains(reason)),
+            "{name}: {held:?}"
+        );
+        assert_eq!(count(&plan.root, "a claim"), None, "{name}");
+        let kept = if displaced { &aside } else { &artifacts };
+        assert_eq!(names(kept), files.map(|(file, _)| file), "{name}");
+        assert!(
+            !session
+                .filing
+                .lock()
+                .unwrap()
+                .storing
+                .contains(&(plan.root.clone(), "a claim".to_owned()))
+        );
+    }
+}
+
+#[test]
 fn a_record_without_its_newline_catches_no_control() {
     let case = Case::new();
     let base = control(&case.root);
