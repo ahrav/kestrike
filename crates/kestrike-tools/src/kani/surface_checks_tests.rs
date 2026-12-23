@@ -18,6 +18,11 @@ use crate::paths::tests::Scratch;
 use crate::text::Text;
 
 const PACKAGE: &str = "[package]\nname = \"x\"\n";
+const PROOF: &str = concat!("kani", "::", "proof");
+
+fn proved(lead: &str) -> String {
+    format!("{lead}#[{PROOF}]\nfn holds() {{}}\n")
+}
 const DEPENDS: &str = "\n[dependencies]\nspdk-sys = { path = \"../spdk-sys\" }\n";
 
 struct Top(Scratch);
@@ -415,7 +420,8 @@ fn a_harness_in_a_declared_source_outside_the_library_target_refuses() {
         "[[example]]\nname = \"shown\"\npath = \"src/shown.rs\"\n\n",
         "[[bench]]\nname = \"timed\"\npath = \"src/timed.rs\"\n",
     );
-    let harness = "fn f() {}\n#[kani::proof]\nfn holds() {}\n";
+    let harness = proved("fn f() {}\n");
+    let harness = harness.as_str();
     let outside = [
         "crates/kestrike/src/bin/measure.rs",
         "crates/kestrike/src/bin/measure/main.rs",
@@ -462,7 +468,8 @@ fn a_harness_in_a_declared_source_outside_the_library_target_refuses() {
 #[test]
 fn a_target_path_that_is_absolute_or_climbs_above_the_checkout_refuses_a_declared_source() {
     let source = "crates/kestrike/src/tool.rs";
-    let harness = "fn f() {}\n#[kani::proof]\nfn holds() {}\n";
+    let harness = proved("fn f() {}\n");
+    let harness = harness.as_str();
     let plain = checkout(&[(source, harness)]);
     let absolute = plain.join(source);
     let named = plain.file_name().and_then(|name| name.to_str()).unwrap();
@@ -508,7 +515,8 @@ fn a_target_path_that_is_absolute_or_climbs_above_the_checkout_refuses_a_declare
 #[test]
 fn a_target_path_through_a_linked_directory_refuses_a_declared_source() {
     let source = "crates/kestrike/src/tool.rs";
-    let harness = "fn f() {}\n#[kani::proof]\nfn holds() {}\n";
+    let harness = proved("fn f() {}\n");
+    let harness = harness.as_str();
     let package = "[package]\nname = \"x\"\n\n[[bin]]\nname = \"tool\"\npath = \"linked/../linked/tool.rs\"\n";
     let top = checkout_of(package, &[(source, harness)]);
     std::os::unix::fs::symlink("src", top.join("crates/kestrike/linked")).expect("the link");
@@ -530,7 +538,8 @@ fn a_target_path_through_a_linked_directory_refuses_a_declared_source() {
 
 #[test]
 fn a_manifest_that_does_not_parse_refuses_the_surface_check() {
-    let harness = "#[kani::proof]\nfn holds() {}\n";
+    let harness = proved("");
+    let harness = harness.as_str();
     for package in [
         "[package]\nname = \"x\"\n[[bin]\n",
         "\u{feff}[package]\nname = \"x\"\n",
@@ -777,16 +786,14 @@ fn the_check_returns_the_declared_sources_that_spell_a_proof() {
     let made = "crates/kestrike/src/made.rs";
     let helped = "crates/kestrike/src/helped.rs";
     let plain = "crates/kestrike/src/plain.rs";
+    let spaced = format!("fn f() {{}}\n#[kani {} proof]\nfn holds() {{}}\n", "::");
+    let body =
+        format!("macro_rules! made {{ ($name:ident) => {{ #[{PROOF}] fn $name() {{}} }}; }}\n");
+    let hidden = format!("fn any() -> u8 {{ kani::any() }}\n// #[{PROOF}]\n");
     let top = checkout(&[
-        (SOURCE, "fn f() {}\n#[kani :: proof]\nfn holds() {}\n"),
-        (
-            made,
-            "macro_rules! made { ($name:ident) => { #[kani::proof] fn $name() {} }; }\n",
-        ),
-        (
-            helped,
-            "fn any() -> u8 { kani::any() }\n// #[kani::proof]\n",
-        ),
+        (SOURCE, spaced.as_str()),
+        (made, body.as_str()),
+        (helped, hidden.as_str()),
         (plain, "fn kani() {}\n"),
     ]);
     let proved = check_surface_in(
@@ -796,6 +803,130 @@ fn the_check_returns_the_declared_sources_that_spell_a_proof() {
     )
     .expect("the sources pass");
     assert_eq!(proved, [Text::from(SOURCE), Text::from(made)]);
+}
+
+#[test]
+fn a_dependency_path_that_a_base_moves_refuses_by_the_entry() {
+    let based = |manifest: &str, entry: &str| {
+        format!(
+            "{manifest} gives {entry} a base, which places its path below a directory that the \
+             manifest does not state, so the judge cannot place the package"
+        )
+    };
+    for base in ["workspace", "named"] {
+        let text = format!(
+            "{PACKAGE}\n[build-dependencies]\nspdk-sys = {{ path = \"../spdk-sys\", base = \
+             \"{base}\" }}\n"
+        );
+        assert_eq!(
+            refused(check_manifests(&packaged(PACKAGE, &text))),
+            based("crates/kestrike/Cargo.toml", "build-dependencies.spdk-sys"),
+            "{base}"
+        );
+        let workspace = format!(
+            "[workspace]\n\n[patch.crates-io]\nspdk-sys = {{ path = \"crates/spdk-sys\", base = \
+             \"{base}\" }}\n"
+        );
+        assert_eq!(
+            refused(check_manifests(&packaged(&workspace, PACKAGE))),
+            based("Cargo.toml", "patch.crates-io.spdk-sys"),
+            "{base}"
+        );
+    }
+}
+
+#[test]
+fn a_reached_manifest_that_names_a_workspace_of_its_own_refuses_by_the_manifest() {
+    let own = |manifest: &str, key: &str| {
+        format!(
+            "{manifest} holds {key}, a workspace of its own, and the judge reads the \
+             dependencies a workspace gives from the Cargo.toml at the top alone"
+        )
+    };
+    let shared = "[workspace]\n\n[workspace.dependencies]\nother = \"1\"\n";
+    let top = packaged(shared, PACKAGE);
+    std::fs::write(
+        top.join("crates/spdk-sys/Cargo.toml"),
+        format!(
+            "{PACKAGE}\n[dependencies]\nother.workspace = true\n\n[workspace.dependencies]\nother \
+             = {{ path = \"../other\" }}\n"
+        ),
+    )
+    .expect("the manifest is rewritten");
+    assert_eq!(
+        refused(check_manifests(&top)),
+        own("crates/spdk-sys/Cargo.toml", "workspace")
+    );
+    let pointed = "[package]\nname = \"x\"\nworkspace = \"../..\"\n";
+    assert_eq!(
+        refused(check_manifests(&packaged(PACKAGE, pointed))),
+        own("crates/kestrike/Cargo.toml", "package.workspace")
+    );
+    assert!(check_manifests(&packaged(shared, PACKAGE)).is_ok());
+}
+
+#[test]
+fn a_declared_source_outside_the_files_the_judge_scans_refuses_by_its_name() {
+    let outside = "crates/other/src/helper.rs";
+    let top = checkout(&[
+        (SOURCE, "fn f() {}\n"),
+        (outside, "fn any() -> u8 { kani::any() }\n"),
+    ]);
+    assert_eq!(
+        refused(check_surface_in(
+            &top,
+            &declared(&[outside], &[]),
+            &isolated()
+        )),
+        format!(
+            "the declared source {outside} stands in the checkout outside the files the judge \
+             scans, so no rule reads it"
+        )
+    );
+    for held in [
+        "crates/kestrike/src/absent.rs",
+        "crates/kestrike/./src//lib.rs",
+    ] {
+        let read = check_surface_in(&top, &declared(&[held], &[]), &isolated());
+        assert!(read.is_ok(), "{held}: {read:?}");
+    }
+}
+
+#[test]
+fn a_target_path_whose_link_stands_behind_a_missing_or_plain_component_refuses() {
+    let source = "crates/kestrike/src/tool.rs";
+    let harness = proved("fn f() {}\n");
+    let linked = |path: &str| {
+        let package =
+            format!("[package]\nname = \"x\"\n\n[[bin]]\nname = \"tool\"\npath = \"{path}\"\n");
+        let top = checkout_of(&package, &[(source, harness.as_str())]);
+        std::os::unix::fs::symlink("src", top.join("crates/kestrike/linked")).expect("the link");
+        git(&top, &["add", "-A"]);
+        refused(check_surface_in(
+            &top,
+            &declared(&[source], &[]),
+            &isolated(),
+        ))
+    };
+    for lead in ["nope", "Cargo.toml"] {
+        let path = format!("{lead}/../linked/tool.rs");
+        assert_eq!(
+            linked(&path),
+            format!(
+                "crates/kestrike/Cargo.toml gives the bin target 'tool' the path '{path}', which \
+                 passes through the symbolic link crates/kestrike/linked, so the library rule \
+                 cannot place its root"
+            )
+        );
+    }
+    let climbing = "linked/../../../../tool.rs";
+    assert_eq!(
+        linked(climbing),
+        format!(
+            "crates/kestrike/Cargo.toml gives the bin target 'tool' the path '{climbing}', which \
+             is absolute or climbs above the checkout, so the library rule cannot place its root"
+        )
+    );
 }
 
 #[test]
@@ -959,8 +1090,8 @@ fn the_listing_s_file_keys_are_the_declared_sources_that_spell_a_proof() {
     assert!(joined(listing, &["a.rs", "b.rs"]).is_ok());
     let unlisted = |source: &str| {
         format!(
-            "the declared source {source} spells kani::proof and kani-list.json lists no \
-             harness in it: the Kani build compiles no harness of that source"
+            "the declared source {source} spells {PROOF} and kani-list.json lists no harness \
+             in it: the Kani build compiles no harness of that source"
         )
     };
     assert_eq!(
@@ -975,11 +1106,23 @@ fn the_listing_s_file_keys_are_the_declared_sources_that_spell_a_proof() {
     assert!(joined(emptied, &["b.rs"]).is_ok());
     assert_eq!(
         refused(joined(listing, &["a.rs"])),
-        "kani-list.json lists a harness in 'b.rs', which is no declared source that spells \
-         kani::proof: the source rule read no harness there"
+        format!(
+            "kani-list.json lists a harness in 'b.rs', which is no declared source that spells \
+             {PROOF}: the source rule read no harness there"
+        )
     );
     let nested = r#"{"standard-harnesses": {"src//b.rs": ["m::b"], "src/./a.rs": ["m::a"]}}"#;
     assert!(joined(nested, &["src/a.rs", "src/b.rs"]).is_ok());
+    let stepped = r#"{"standard-harnesses": {"src/sub/../a.rs": ["m::a"]}}"#;
+    assert!(joined(stepped, &["src/a.rs"]).is_ok());
+    for unplaced in ["/src/a.rs", "../src/a.rs"] {
+        let listing = format!(r#"{{"standard-harnesses": {{"{unplaced}": ["m::a"]}}}}"#);
+        assert_eq!(
+            refused(joined(&listing, &["src/a.rs"])),
+            unlisted("src/a.rs")
+        );
+        assert!(refused(joined(&listing, &[])).starts_with("kani-list.json lists a harness in"));
+    }
     for unkeyed in ["{}", "[]", r#"{"standard-harnesses": {}}"#] {
         assert!(joined(unkeyed, &[]).is_ok(), "{unkeyed}");
         assert_eq!(refused(joined(unkeyed, &["a.rs"])), unlisted("a.rs"));

@@ -1365,15 +1365,21 @@ is not read: the recorded checkout of the replay reaches `crates/spdk-sys` alone
 two packages they were recorded with. The walk leaves `dev-dependencies` out, since the lane's build,
 `cargo kani --lib`, compiles none: a listing and a batch of Kani 0.68.0 on this tree compiled
 `kestrike`, `spdk-sys` and `kept-threads` and no dev-dependency. An entry whose form does not say
-whether it names a local package is refused by name.
+whether it names a local package is refused by name, and so is an entry with a `base`, which places
+its path below a directory the manifest does not state. A reached manifest that holds a `workspace`
+table or a `package.workspace` key is refused: the walk reads the dependencies a workspace gives from
+the top's `Cargo.toml` alone. A declared source that stands in the checkout outside the files the
+judge scans is refused by its name, and one the checkout does not hold is passed over.
 
 Two rules hold a declared source to the library target, and each decides what the other cannot.
 
 - The path rule (`check_surface`) decides for every `kani::` path of a declared source, a harness or
   not. The path is refused where the source stands outside `crates/kestrike/src`, under its `bin`
   directory, at its `main.rs`, or at the `path` of a `[[bin]]`, `[[test]]`, `[[example]]` or
-  `[[bench]]` table of the package's manifest. A target path in that manifest that is absolute, climbs
-  above the checkout or passes through a symbolic link is refused by the target's name and the path.
+  `[[bench]]` table of the package's manifest. A target path in that manifest that is absolute or
+  climbs above the checkout is refused by the target's name and the path, ahead of any read of the
+  file system, and so is one that passes through a symbolic link, as it is written or with its `.` and
+  `..` steps folded.
   The rule reads the source's path and the manifest. It reads no module tree and no `cfg`, and it takes
   Cargo's default layout, a library rooted at `src/lib.rs` and binaries found under `src/bin`.
 - The listing rule (`check_listed`, in the judgment) decides whether the build compiles a harness
@@ -1384,7 +1390,11 @@ Two rules hold a declared source to the library target, and each decides what th
   the source rule reads the spelling `kani::proof`. So each declared source that spells `kani::proof`
   must be a file key with a harness under it, or the judgment refuses by the source's name, and each
   such key must be one of those sources, or the judgment refuses by the key. A file under `src` that
-  no module declares, or that only a module the Kani build leaves out declares, has no key.
+  no module declares, or that only a module the Kani build leaves out declares, has no key. A key and
+  a source are compared with their `.` and `..` steps folded, with no symbolic link resolved, and a
+  key that is absolute or climbs above the checkout names no source. The rule is per file: a source
+  with one listed harness passes it though a `cfg` leaves out another proof of the same file, which
+  the comparison of the harness names shows only where the declaration names that harness.
 
 The path rule alone decides for a declared source that spells no `kani::proof`, such as one that
 holds symbolic constructors: the listing holds no key for it. The command `inventory` compares the

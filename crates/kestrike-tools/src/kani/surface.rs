@@ -463,6 +463,22 @@ fn admit(
 
 fn local(parsed: &DeTable<'_>, manifest: &str) -> Result<Stated, Error> {
     let mut stated = Stated::default();
+    if manifest != MANIFEST {
+        let package = holder(parsed.get("package").map(Spanned::get_ref));
+        let own = if parsed.get("workspace").is_some() {
+            Some("workspace")
+        } else if package.is_some_and(|package| package.get("workspace").is_some()) {
+            Some("package.workspace")
+        } else {
+            None
+        };
+        if let Some(key) = own {
+            return Err(tool_failure(format!(
+                "{manifest} holds {key}, a workspace of its own, and the judge reads the \
+                 dependencies a workspace gives from the {MANIFEST} at the top alone"
+            )));
+        }
+    }
     let mut holders = vec![(String::new(), Some(parsed))];
     for (name, spec) in members(parsed.get("target")) {
         holders.push((format!("target.{name}."), holder(Some(spec))));
@@ -520,6 +536,12 @@ fn placed(
         DeValue::Table(spec) => spec,
         _ => return Err(unplaced(manifest, entry)),
     };
+    if spec.get("base").is_some() {
+        return Err(tool_failure(format!(
+            "{manifest} gives {entry} a base, which places its path below a directory that the \
+             manifest does not state, so the judge cannot place the package"
+        )));
+    }
     match spec.get("path").map(Spanned::get_ref) {
         Some(DeValue::String(path)) => {
             let path: &str = path.as_ref();
@@ -713,23 +735,25 @@ pub(crate) fn check_surface_in(
     environ: &Environ,
 ) -> Result<Vec<Text>, Error> {
     let mut proved = Vec::new();
-    let declared: Vec<PathBuf> = expected
+    let declared: Vec<(&Text, PathBuf)> = expected
         .sources
         .iter()
-        .filter_map(Text::to_os)
-        .map(|name| top.join(name))
+        .filter_map(|name| Some((name, top.join(name.to_os()?))))
         .collect();
     let roots: std::cell::OnceCell<Vec<PathBuf>> = std::cell::OnceCell::new();
-    for path in build_sources(top, environ)? {
-        let path = top.join(path);
+    let listed: Vec<PathBuf> = build_sources(top, environ)?
+        .into_iter()
+        .map(|path| top.join(path))
+        .collect();
+    for path in &listed {
         if path.extension().is_none_or(|extension| extension != "rs") {
             continue;
         }
-        let raw = source_text(&path).map_err(unreadable)?;
+        let raw = source_text(path).map_err(unreadable)?;
         if !raw.contains("kani") {
             continue;
         }
-        let relative = path.strip_prefix(top).unwrap_or(&path);
+        let relative = path.strip_prefix(top).unwrap_or(path);
         let source = text_of(relative);
         let opening = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
         if opening.starts_with("#!") && !opening.starts_with("#![") {
@@ -766,8 +790,28 @@ pub(crate) fn check_surface_in(
                 }
             }
         };
-        if check_spellings(&source, &text, declared.contains(&path), &library)? {
+        let named = declared.iter().any(|(_, held)| held == path);
+        if check_spellings(&source, &text, named, &library)? {
             proved.push(source);
+        }
+    }
+    for (name, path) in &declared {
+        if listed.contains(path) {
+            continue;
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => {
+                return Err(tool_failure(format!(
+                    "the declared source {name} stands in the checkout outside the files the \
+                     judge scans, so no rule reads it"
+                )));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(Error::Os(error)),
         }
     }
     Ok(proved)
@@ -796,12 +840,19 @@ fn target_roots(top: &Path) -> Result<Vec<PathBuf>, Error> {
                     && let Some(DeValue::String(path)) = target.get("path").map(Spanned::get_ref)
                 {
                     let written = Path::new(COMPILED[0]).join(path.as_ref());
-                    let root = folded(&written);
                     let named = match target.get("name").map(Spanned::get_ref) {
                         Some(DeValue::String(named)) => Text::from(named.as_ref()).repr(),
                         _ => "with no name".to_owned(),
                     };
-                    if let Some(link) = linked(top, &written) {
+                    let root = folded(&written).ok_or_else(|| {
+                        tool_failure(format!(
+                            "{name} gives the {kind} target {named} the path {}, which is \
+                             absolute or climbs above the checkout, so the library rule cannot \
+                             place its root",
+                            Text::from(path.as_ref()).repr()
+                        ))
+                    })?;
+                    if let Some(link) = linked(top, &written).or_else(|| linked(top, &root)) {
                         return Err(tool_failure(format!(
                             "{name} gives the {kind} target {named} the path {}, which passes \
                              through the symbolic link {}, so the library rule cannot place its \
@@ -810,14 +861,7 @@ fn target_roots(top: &Path) -> Result<Vec<PathBuf>, Error> {
                             link.display()
                         )));
                     }
-                    roots.push(root.ok_or_else(|| {
-                        tool_failure(format!(
-                            "{name} gives the {kind} target {named} the path {}, which is \
-                             absolute or climbs above the checkout, so the library rule cannot \
-                             place its root",
-                            Text::from(path.as_ref()).repr()
-                        ))
-                    })?);
+                    roots.push(root);
                 }
             }
         }
@@ -1080,10 +1124,8 @@ pub fn check_listed(proved: &[Text], listing: &Value) -> Result<(), Error> {
         Value::Object(listing) => keyed(listing),
         _ => Vec::new(),
     };
-    let same = |one: &Text, other: &Text| match (one.to_os(), other.to_os()) {
-        (Some(one), Some(other)) => Path::new(&one) == Path::new(&other),
-        _ => false,
-    };
+    let placed = |name: &Text| name.to_os().and_then(|path| folded(Path::new(&path)));
+    let same = |one: &Text, other: &Text| matches!((placed(one), placed(other)), (Some(one), Some(other)) if one == other);
     if let Some(source) = (proved.iter()).find(|source| !listed.iter().any(|key| same(key, source)))
     {
         return Err(tool_failure(format!(

@@ -424,6 +424,7 @@ fn relisted(evidence: &Path, change: impl FnOnce(&mut Object)) {
 }
 
 const ROOT: &str = "crates/kestrike/src/lib.rs";
+const PROOF: &str = concat!("kani", "::", "proof");
 
 fn derived(change: impl FnOnce(&mut Object)) -> (Value, Value) {
     let top = checkout();
@@ -470,11 +471,11 @@ fn a_listing_with_no_key_for_a_declared_source_that_spells_a_proof_refuses_by_th
     assert_eq!(code, Value::Integer(2u64.into()));
     assert_eq!(
         reason,
-        string(
-            "the declared source crates/kestrike/src/failover/arbiter_kani.rs spells kani::proof \
-             and kani-list.json lists no harness in it: the Kani build compiles no harness of \
-             that source"
-        )
+        string(&format!(
+            "the declared source crates/kestrike/src/failover/arbiter_kani.rs spells {PROOF} and \
+             kani-list.json lists no harness in it: the Kani build compiles no harness of that \
+             source"
+        ))
     );
 }
 
@@ -493,10 +494,10 @@ fn a_listing_with_a_key_that_is_no_declared_source_refuses_by_the_key() {
     assert_eq!(code, Value::Integer(2u64.into()));
     assert_eq!(
         reason,
-        string(
+        string(&format!(
             "kani-list.json lists a harness in 'crates/kestrike/src/lib.rs', which is no \
-             declared source that spells kani::proof: the source rule read no harness there"
-        )
+             declared source that spells {PROOF}: the source rule read no harness there"
+        ))
     );
 }
 

@@ -1754,7 +1754,9 @@ fn a_recorded_listing_under_the_library_s_root_takes_the_two_proved_sources_as_i
     let top = object(member(head(), "top").unwrap()).unwrap();
     let mut proved: Vec<&str> = top
         .iter()
-        .filter(|(_, content)| text(content).is_ok_and(|content| content.contains("kani::proof")))
+        .filter(|(_, content)| {
+            text(content).is_ok_and(|content| content.contains(concat!("kani", "::", "proof")))
+        })
         .map(|(name, _)| name.to_str().expect("a UTF-8 path"))
         .collect();
     proved.sort_unstable();
