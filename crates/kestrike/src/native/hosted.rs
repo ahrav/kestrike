@@ -2124,32 +2124,105 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// could not admit or lock, `check:running` where another holder has the
 /// lock: a start, which keeps it until its process exits, or another
 /// `check` at that moment.
+///
+/// When `check` judges an end record, its diagnostic pairs the cause with the record's `run`, `word`, and `ok` values.
 pub(crate) fn check(
     state: Result<(&HeldDirectory, Trusted), &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
-) -> String {
-    let end = state.map(|(state, trusted)| End::read(state, trusted).ok());
+) -> (String, Option<String>) {
+    let end = state.map(|(state, trusted)| {
+        End::read(state, trusted).map_err(|unread| match unread {
+            Unread::Unmade(why) => why,
+            Unread::Absent => unended(state, trusted),
+        })
+    });
     let host = counts();
-    let reason = match (end, &host) {
-        (Err(refused), _) => Some(refused),
-        (_, None) => Some("check:count"),
-        (Ok(None), _) => Some("check:record"),
-        (Ok(Some(end)), Some(host)) => match &end.first {
-            None => Some("check:first"),
-            Some(first) if first != host => Some("check:unequal"),
-            Some(_) if end.held != "none" => Some("check:release"),
-            Some(_) => {
-                let third = Some(host.clone());
-                let met = End { third, ..end }.ok();
-                (!met).then_some("check:start")
-            }
-        },
+    let reason = match (&end, &host) {
+        (Err(refused), _) => Some((*refused, None)),
+        (Ok(end), None) => {
+            let read = end.as_ref().map_or_else(String::clone, judged);
+            let cause =
+                format!("the host's free hugepages under {HUGEPAGES} could not be read; {read}");
+            Some(("check:count", Some(cause)))
+        }
+        (Ok(Err(unread)), _) => Some(("check:record", Some(unread.clone()))),
+        (Ok(Ok(end)), Some(host)) => {
+            let cause = match &end.first {
+                None => Some((
+                    "check:first",
+                    "it holds first=unread, so the host's count has no first count to equal"
+                        .to_owned(),
+                )),
+                Some(first) if first != host => Some((
+                    "check:unequal",
+                    format!(
+                        "the host's count reads {}, and the record holds first={}",
+                        counted(Some(host)),
+                        counted(Some(first))
+                    ),
+                )),
+                Some(_) if end.held != "none" => Some((
+                    "check:release",
+                    format!("the release held at {}", end.held.escape_debug()),
+                )),
+                Some(_) => {
+                    let third = Some(host.clone());
+                    let unmet = End {
+                        third,
+                        ..end.clone()
+                    }
+                    .unmet();
+                    unmet.map(|unmet| {
+                        let host = counted(Some(host));
+                        let cause =
+                            format!("with the host's count, {host}, as its third count: {unmet}");
+                        ("check:start", cause)
+                    })
+                }
+            };
+            cause.map(|(code, cause)| (code, Some(format!("{}: {cause}", judged(end)))))
+        }
+    };
+    let said = match (&reason, &end, &host) {
+        (None, Ok(Ok(end)), Some(host)) => Some(format!(
+            "check: ok: {}: the host's count, {}, equals its first count",
+            judged(end),
+            counted(Some(host))
+        )),
+        (Some((code, cause)), ..) => cause.as_ref().map(|cause| format!("{code}: {cause}")),
+        (None, ..) => None,
     };
     let ok = reason.is_none();
-    let reason = reason.map_or("null".to_owned(), |code| format!("\"{code}\""));
-    format!(
+    let reason = reason.map_or("null".to_owned(), |(code, _)| format!("\"{code}\""));
+    let line = format!(
         "RESULT {{\"ok\": {ok}, \"open\": null, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}}\n"
-    )
+    );
+    (line, said)
+}
+
+fn judged(end: &End) -> String {
+    let (run, word) = (end.run.escape_debug(), end.kind.word());
+    match end.unmet() {
+        None => format!("the end record names run={run} word={word} ok=true"),
+        Some(unmet) => format!("the end record names run={run} word={word} ok=false ({unmet})"),
+    }
+}
+
+fn unended(state: &HeldDirectory, trusted: Trusted) -> String {
+    match Record::read(state, READY, trusted) {
+        Err(Unread::Absent) => {
+            "no end record and no ready record stand: no start has left a record here".to_owned()
+        }
+        Err(Unread::Unmade(why)) => format!("no end record stands, and {why}"),
+        Ok((pairs, last)) => match served(&pairs, &last) {
+            Some(run) => format!(
+                "no end record stands, and the ready record names run={}: that start came up, and its process ended with no end record written",
+                run.escape_debug()
+            ),
+            None => "no end record stands, and the ready record is none a `serve` published whole"
+                .to_owned(),
+        },
+    }
 }
 
 /// `check` for the state directory `state` names: the line [`check`]
@@ -2178,12 +2251,17 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
     let held = lock
         .as_ref()
         .map(|(lock, trusted)| (lock.directory(), *trusted));
-    let line = check(held.map_err(|(_, code)| *code), counts);
+    let (line, said) = check(held.map_err(|(_, code)| *code), counts);
     // RECORDS: the lock goes back here, ahead of the write, which can wait on its reader.
     let refused = lock.err();
     let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
-    if let Some((refused, _)) = refused {
-        complain(format_args!("--state: {refused}"));
+    if let Some((refused, code)) = refused {
+        complain(format_args!(
+            "{code}: --state: {refused}; no record was read"
+        ));
+    }
+    if let Some(said) = said {
+        complain(said);
     }
     match written {
         Ok(()) => 0,

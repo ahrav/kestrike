@@ -465,6 +465,121 @@ fn check_prints_one_result_line_and_exits_zero() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn check_names_the_start_it_judges_on_the_error_stream() {
+    let root = scratch("check-cause");
+    let dir = root.join("state");
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    let (ready, end) = (dir.join("ready"), dir.join("end"));
+    let check_of = |state: &Path| {
+        let output = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{said}");
+        (String::from_utf8(output.stdout).unwrap(), said)
+    };
+    let (line, said) = check_of(&root.join("absent"));
+    assert_eq!(line, result(false, "\"check:state\""));
+    let unread = said.strip_suffix("; no record was read\n");
+    let unread =
+        unread.and_then(|said| said.strip_prefix("kestrike-client: check:state: --state: "));
+    assert!(
+        unread.is_some_and(|refusal| !refusal.contains('\n')),
+        "{said}"
+    );
+    let none = "no end record and no ready record stand: no start has left a record here";
+    let Some(host) = host_count() else {
+        let (line, said) = check_of(&dir);
+        assert_eq!(line, result(false, "\"check:count\""));
+        let unread = "the host's free hugepages under /sys/kernel/mm/hugepages could not be read";
+        assert_eq!(
+            said,
+            format!("kestrike-client: check:count: {unread}; {none}\n")
+        );
+        let _ = fs::remove_dir_all(&root);
+        return;
+    };
+    let (line, said) = check_of(&dir);
+    assert_eq!(line, result(false, "\"check:record\""));
+    assert_eq!(said, format!("kestrike-client: check:record: {none}\n"));
+    alone(|| {
+        let _running = kestrike::bind::OwnerLock::acquire(&dir).unwrap();
+        let (line, said) = check_of(&dir);
+        assert_eq!(line, result(false, "\"check:running\""));
+        let holder = "kestrike-client: check:running: --state: another holder has the lock: a start of this client has not exited, or another check runs; no record was read\n";
+        assert_eq!(said, holder);
+    });
+    let came_up = "format=1\nword=serve\nrun=a\nfirst=2048kB:10\nsecond=2048kB:6\nstart_us=1500\nus.Arena=700\nus.Burst=40\n";
+    written(&ready, came_up);
+    let (line, said) = check_of(&dir);
+    assert_eq!(line, result(false, "\"check:record\""));
+    let killed = "kestrike-client: check:record: no end record stands, and the ready record names run=a: that start came up, and its process ended with no end record written\n";
+    assert_eq!(said, killed);
+    let other = format!("1kB:1,{host}");
+    let other = other.trim_end_matches(',');
+    end_record(&end, ("serve", "a"), [other, other, other], "none", false);
+    let (line, said) = check_of(&dir);
+    assert_eq!(line, result(false, "\"check:unequal\""));
+    let judged = "kestrike-client: check:unequal: the end record names run=a word=serve ok=false (";
+    let counts = format!(", and the record holds first={other}\n");
+    assert!(
+        said.starts_with(judged) && said.ends_with(&counts),
+        "{said}"
+    );
+    assert!(said.contains("): the host's count reads "), "{said}");
+    // If the host's free hugepage count changes between `host_count()` and the child's read, `check` reports `check:unequal`.
+    let moved = result(false, "\"check:unequal\"");
+    let second = lowered(&host).unwrap_or_else(|| host.clone());
+    end_record(
+        &end,
+        ("serve", "b"),
+        [&host, &second, &host],
+        "PortStop",
+        false,
+    );
+    let (line, said) = check_of(&dir);
+    let release = "kestrike-client: check:release: the end record names run=b word=serve ok=false (the release held): the release held at PortStop\n";
+    match line == result(false, "\"check:release\"") {
+        true => assert_eq!(said, release),
+        false => assert_eq!(line, moved, "{said}"),
+    }
+    // A start refused before it takes its locks preserves the end record, so `check` names `run=c` on stderr.
+    let met = second != host;
+    end_record(&end, ("serve", "c"), [&host, &second, &host], "none", met);
+    let stood = files(&dir);
+    let unbound = root.join("unbound/mappings");
+    let refused = client(&start("serve", &dir, &unbound));
+    let unsaid = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{unsaid}");
+    assert!(
+        refused.stdout.is_empty() && !unsaid.contains("run="),
+        "{unsaid}"
+    );
+    assert_eq!(files(&dir), stood, "the refused start left the records");
+    let (line, said) = check_of(&dir);
+    let earlier = match met {
+        true => format!(
+            "kestrike-client: check: ok: the end record names run=c word=serve ok=true: the host's count, {host}, equals its first count\n"
+        ),
+        false => format!(
+            "kestrike-client: check:start: the end record names run=c word=serve ok=false (a count is unread): with the host's count, {host}, as its third count: a count is unread\n"
+        ),
+    };
+    let expected = match met {
+        true => result(true, "null"),
+        false => result(false, "\"check:start\""),
+    };
+    match line == expected {
+        true => assert_eq!(said, earlier),
+        false => assert_eq!(line, moved, "{said}"),
+    }
+    assert!(
+        said.contains(": the end record names run=c word=serve "),
+        "{said}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A `bind.lock` entry that is a second name of the state directory's `end` record, left at mode 0666, is no
 /// lock file: `check` answers `check:state`, with the refusal on the error stream, and the record keeps its
 /// mode and both its names, so the step sets no record another user could have written to a mode it then
@@ -1279,7 +1394,7 @@ fn a_directory_named_through_a_process_relative_link_is_refused() {
     let (status, line, said) = check(&client.state);
     assert_eq!(status, Some(0), "{said}");
     assert!(!line.contains("check:state"), "{line}");
-    assert!(said.is_empty(), "{said}");
+    assert!(!said.contains("--state: "), "{said}");
     let stood = files(&client.state);
 
     let (status, line, said) = check(&state);
