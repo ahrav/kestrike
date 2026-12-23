@@ -1,0 +1,806 @@
+id	primary	flags	ground	under	act
+W1-001	P	B	b	pre	read the format comparison record and the release descriptor
+W1-002	P	-	b	pre	stop and send no Start where the record is incomplete or does not match
+W1-003	X	-	-	-	-
+W1-004	P	-	b	pre	record the rollout plan's answer; stop where it gives none
+W1-005	X	B	-	-	-
+W1-006	P	-	b	pre	check the planned rollback's release against its own comparison record
+W1-007	P	g	b	pre	what that record must hold
+W1-008	P	-	b	pre	the same between the rollback's target and each other build of the deployment evidence
+W1-009	P	-	b	pre	stop where that record is missing or does not pass
+W1-010	P	-	b	pre	read the two lists of the precondition
+W1-011	P	-	b	pre	stop where either list cannot be read
+W1-012	P	-	b	pre	stop on volume format 4 outside the target's read range
+W1-013	P	-	b	pre	stop on shard record format 4 outside the target's read range
+W1-014	X	-	-	-	-
+W1-015	P	-	b	pre	stop on recovery block version 0x8005 outside the target's read range
+W1-016	P	-	s	pre	read status.json: holds, complete, client, gate and the shard rows
+W1-017	P	-	b	pre	find one distinct format set for the target and each fresh reported digest
+W1-018	X	B	-	-	-
+W1-019	P	-	k	pre	read the shard record of every shard row and note format, reach, attempt count and label
+W1-020	P	g	b	pre	stop where a record's format lies outside the target's read range
+W1-021	P	-	o	pre	list every shard key of the store table to its last page and read each record's format
+W1-022	P	-	o	pre	a listing that fails or stops short counts as an unread record
+W1-023	P	-	o	pre	record the absence of a record that a consistent read and the census both show
+W1-024	P	-	o	pre	a missing record under a census slot counts as unread
+W1-025	P	g	k	pre	read the census slot with kestrike-record
+W1-026	G	-	-	-	-
+W1-027	P	g	b	pre	stop on a retained shard record of format 4 outside the target's read range
+W1-028	G	-	-	-	-
+W1-029	G	-	-	-	-
+W1-030	P	-	k	pre	stop where a shard record or its format cannot be read
+W1-031	G	-	-	-	-
+W1-032	P	-	b	pre	apply RB-rollback step 1's three stops to the planned rollback's artifact
+W1-033	X	-	-	-	-
+W1-034	X	-	-	-	-
+W1-035	G	-	-	-	-
+W1-036	X	-	-	-	-
+W1-037	G	-	-	-	-
+W1-038	X	-	-	-	-
+W2-001	P	-	b	send	apply step 1's comparison record check to the release this send carries and to the planned rollback's
+W2-002	P	B	b	send	confirm the deployment matches the deployment evidence of RB-activation step 11
+W2-003	X	-	-	-	-
+W2-004	P	-	b	send	repeat the deployment and compatibility checks where the deployment differs from that evidence
+W2-005	P	-	b	send	take the end below if either check fails
+W2-006	P	-	b	send	before each send of a Start read step 1's two lists again and apply its stops
+W2-007	P	-	b	send	what each read of the two lists takes in
+W2-008	P	-	b	send	read again every shard row's record and apply the stored-format stop to the send's target
+W2-009	P	-	k	send	an unread record or an unreached shard row withholds the send
+W2-010	P	-	k	send	record the directory_version and the shard list of the read
+W2-011	R	B	-	-	-
+W2-012	P	-	c	send	withhold the send where the controller's evidence cannot be shown
+W2-013	P	-	b	send	return to step 1 where a list changed and the gate reads Idle or Done
+W2-014	P	-	b	auth	where a list changed under another state read each changed list whole, apply the stops, then the last deployment check and the send
+W2-015	X	-	-	-	-
+W2-016	X	-	-	-	-
+W2-017	X	-	-	-	-
+W2-018	X	-	-	-	-
+W2-019	P	-	h	stop	withhold the pending send and record the failed check
+W2-020	P	-	c	stop	stop the installed wave's dispatch by RB-emergency-stop step 1 and record each host it restarted
+W2-021	X	-	-	-	-
+W2-022	G	-	-	-	-
+W2-023	G	A	-	-	-
+W2-024	G	-	-	-	-
+W2-025	G	-	-	-	-
+W2-026	X	B	-	-	-
+W2-027	G	-	-	-	-
+W2-028	G	-	-	-	-
+W2-029	P	Bg	h	stop	this step licenses no stop of actuation
+W2-030	X	-	-	-	-
+W2-031	G	-	-	-	-
+W2-032	X	-	-	-	-
+W2-033	P	-	c	stop	first run RB-emergency-stop's step 1 at once
+W2-034	P	E	h	stop	second escalate at once with the failed check, the until_us last read, each undecided command and each restarted host
+W2-035	G	-	-	-	-
+W2-036	P	-	h	stop	third hold the block
+W2-037	P	-	c	stop	while no readback shows the suspension go on to no later step, send no Abandon, and take two reads alone from RB-emergency-stop step 2 beside step 3's reads
+W2-038	G	-	-	-	-
+W2-039	P	g	h	stop	the bar stands to the exit whatever state the wave reads
+W2-040	P	B	c	stop	the block's one exit: observed_us at or above until_us, every earlier command's decision read, the dispatch stop standing
+W2-041	P	B	c	stop	while a decision is unread or the document's run is unproved the block stands and the escalation stays open
+W2-042	P	g	c	stop	behind the exit record how the wave ended, keep the escalation open, go on in RB-emergency-stop from step 2's abandons
+W2-043	X	-	-	-	-
+W2-044	G	-	-	-	-
+W2-045	P	-	h	stop	where the end is met at Done send no rollout command and move no host
+W2-046	G	-	-	-	-
+W2-047	P	-	c	stop	enter RB-emergency-stop for the installed release also where no host is in flight
+W2-048	P	BE	c	stop	the end is quiet only on a readback of the zone; where it cannot be shown escalate
+W2-049	P	-	h	stop	record the read, the stop and each restarted host, keep the hold, move no host of the color outside the gate
+W2-050	X	-	-	-	-
+W2-051	R	B	-	-	-
+W2-052	R	-	-	-	-
+W2-053	X	-	-	-	-
+W2-054	X	-	-	-	-
+W2-055	P	B	b	send	without the proof that each such write had ended do not send
+W2-056	R	-	-	-	-
+W2-057	R	-	-	-	-
+W2-058	P	B	b	send	without the proof that each run and attach had ended do not send
+W2-059	R	-	-	-	-
+W2-060	R	-	-	-	-
+W2-061	R	-	-	-	-
+W2-062	R	-	-	-	-
+W2-063	R	B	-	-	-
+W2-064	R	-	-	-	-
+W2-065	R	B	-	-	-
+W2-066	P	-	h	send	record the hold's end
+W2-067	R	-	-	-	-
+W2-068	G	-	-	-	-
+W2-069	G	-	-	-	-
+W2-070	G	-	-	-	-
+W2-071	R	g	-	-	-
+W2-072	X	-	-	-	-
+W2-073	X	-	-	-	-
+W2-074	P	-	b	send	last make the current deployment check again for the command about to be sent
+W2-075	P	-	c	send	withhold the send where the controller's evidence of the checked deployment cannot be shown
+W2-076	P	-	c	send	queue a command only once every check of this Action has passed
+W2-077	P	B	c	send	the send
+W2-078	G	A	-	-	-
+W3-001	P	-	s	Verifying/*,Admitting/null	the reader reads gate and the hosts' reports each tick
+W3-002	G	-	-	-	-
+W3-003	X	-	-	-	-
+W3-004	X	-	-	-	-
+W3-005	G	-	-	-	-
+W3-006	P	-	c	ctl	read step 1's two lists again
+W3-007	R	-	-	-	-
+W3-008	P	-	c	ctl	what the read takes in
+W3-009	P	-	c	ctl	what the read takes in
+W3-010	P	-	c	ctl	record
+W3-011	R	B	-	-	-
+W3-012	R	-	-	-	-
+W3-013	R	-	-	-	-
+W3-014	P	-	c	ctl	stop the dispatch, escalate, record
+W3-015	X	-	-	-	-
+W3-016	P	-	c	ctl	four more preconditions, the last on the controller's evidence
+W3-017	R	-	-	-	-
+W3-018	P	g	c	ctl	the gate's commands hold no suspension (Command in rollout/gate.rs)
+W3-019	G	B	-	-	-
+W3-020	P	-	c	ctl	go on to no later step, send no Abandon
+W3-021	P	-	c	ctl	the block and its one exit
+W3-022	R	-	-	-	-
+W3-023	R	-	-	-	-
+W3-024	P	-	c	ctl	record the move as withheld, escalate
+W3-025	R	-	-	-	-
+W3-026	P	g	c	ctl	rollout host_move::a_tick_stamps_a_standing_move_only_when_its_store_reads_are_whole
+W3-027	G	B	-	-	-
+W3-028	R	A	-	-	-
+W3-029	R	g	-	-	-
+W3-030	G	-	-	-	-
+W3-031	R	-	-	-	-
+W3-032	R	g	-	-	-
+W3-033	G	B	-	-	-
+W3-034	R	A	-	-	-
+W3-035	R	g	-	-	-
+W3-036	P	g	c	ctl	zone_loop deploy::a_host_move_is_refused_on_the_loop_s_view_which_reads_the_directory_s_shards_alone; rollout host_move::a_gate_at_its_bound_of_moved_hosts_refuses_a_further_host_and_passes_a_host_with_a_receipt
+W3-037	R	-	-	-	-
+W3-038	R	-	-	-	-
+W3-039	R	-	-	-	-
+W3-040	R	g	-	-	-
+W3-041	R	-	-	-	-
+W3-042	R	g	-	-	-
+W3-043	P	-	c	ctl	record the rollout as partial, escalate
+W3-044	R	A	-	-	-
+W3-045	R	-	-	-	-
+W3-046	R	-	-	-	-
+W3-047	R	g	-	-	-
+W3-048	R	-	-	-	-
+W3-049	R	-	-	-	-
+W3-050	G	-	-	-	-
+W3-051	R	g	-	-	-
+W3-052	R	Ag	-	-	-
+W3-053	G	-	-	-	-
+W3-054	G	-	-	-	-
+W3-055	R	E	-	-	-
+W3-056	R	E	-	-	-
+W3-057	G	-	-	-	-
+W3-058	R	-	-	-	-
+W3-059	G	-	-	-	-
+W3-060	G	-	-	-	-
+W3-061	R	g	-	-	-
+W3-062	R	Ag	-	-	-
+W3-063	G	A	-	-	-
+W3-064	G	-	-	-	-
+W3-065	R	-	-	-	-
+W3-066	R	E	-	-	-
+W3-067	P	-	c	ctl	record the host and escalate
+W3-068	G	B	-	-	-
+W3-069	G	-	-	-	-
+W3-070	R	-	-	-	-
+W3-071	G	-	-	-	-
+W3-072	P	g	c	ctl	rollout rules::a_finished_release_stays_done_when_a_shard_moves_onto_one_of_its_hosts; complete::a_member_handed_to_a_host_of_a_done_color_holds_its_wave
+W3-073	G	B	-	-	-
+W3-074	R	-	-	-	-
+W3-075	R	-	-	-	-
+W3-076	R	-	-	-	-
+W3-077	G	-	-	-	-
+W3-078	R	-	-	-	-
+W3-079	G	-	-	-	-
+W3-080	P	A	c	ctl	a handoff by RB-handoff is the escalation owner's other path
+W3-081	X	B	-	-	-
+W3-082	P	Bg	c	ctl	Gate::handoff takes the target from the record's standby at the admitting tick
+W3-083	P	-	c	ctl	the path ends, record
+W3-084	R	A	-	-	-
+W3-085	R	g	-	-	-
+W3-086	R	E	-	-	-
+W3-087	R	g	-	-	-
+W3-088	R	g	-	-	-
+W3-089	X	B	-	-	-
+W3-090	G	-	-	-	-
+W3-091	G	-	-	-	-
+W3-092	G	-	-	-	-
+W3-093	P	-	c	ctl	the approver agrees, record, escalate
+W3-094	R	g	-	-	-
+W3-095	G	-	-	-	-
+W3-096	R	g	-	-	-
+W3-097	R	-	-	-	-
+W3-098	R	-	-	-	-
+W3-099	G	-	-	-	-
+W3-100	G	-	-	-	-
+W3-101	R	-	-	-	-
+W3-102	R	-	-	-	-
+W3-103	P	B	c	ctl	record the lost gate's last state
+W3-104	G	-	-	-	-
+W3-105	R	A	-	-	-
+W3-106	G	-	-	-	-
+W3-107	R	g	-	-	-
+W3-108	R	-	-	-	-
+W3-109	R	AE	-	-	-
+W3-110	G	-	-	-	-
+W3-111	G	-	-	-	-
+W3-112	G	-	-	-	-
+W3-113	G	-	-	-	-
+W3-114	G	-	-	-	-
+W3-115	G	-	-	-	-
+W3-116	G	-	-	-	-
+W3-117	G	-	-	-	-
+W3-118	G	-	-	-	-
+W3-119	G	-	-	-	-
+W3-120	G	-	-	-	-
+W3-121	G	-	-	-	-
+W3-122	R	g	-	-	-
+W3-123	G	-	-	-	-
+W3-124	G	-	-	-	-
+W3-125	G	-	-	-	-
+W3-126	R	-	-	-	-
+W3-127	R	g	-	-	-
+W3-128	R	BE	-	-	-
+W3-129	R	-	-	-	-
+W3-130	R	-	-	-	-
+W3-131	R	B	-	-	-
+W3-132	R	g	-	-	-
+W3-133	R	A	-	-	-
+W3-134	R	g	-	-	-
+W3-135	R	-	-	-	-
+W3-136	R	E	-	-	-
+W3-137	R	-	-	-	-
+W3-138	G	-	-	-	-
+W3-139	G	-	-	-	-
+W3-140	R	g	-	-	-
+W3-141	R	E	-	-	-
+W3-142	R	g	-	-	-
+W3-143	G	-	-	-	-
+W3-144	G	-	-	-	-
+W3-145	G	-	-	-	-
+W3-146	R	g	-	-	-
+W3-147	R	g	-	-	-
+W3-148	R	B	-	-	-
+W3-149	R	-	-	-	-
+W3-150	R	g	-	-	-
+W3-151	R	g	-	-	-
+W3-152	R	g	-	-	-
+W3-153	R	g	-	-	-
+W3-154	R	-	-	-	-
+W3-155	R	-	-	-	-
+W3-156	P	-	c	ctl	record the halt and escalate
+W3-157	R	A	-	-	-
+W3-158	R	A	-	-	-
+W3-159	G	-	-	-	-
+W3-160	G	-	-	-	-
+W3-161	G	-	-	-	-
+W3-162	G	-	-	-	-
+W3-163	G	-	-	-	-
+W3-164	G	-	-	-	-
+W3-165	G	-	-	-	-
+W3-166	G	-	-	-	-
+W3-167	G	-	-	-	-
+W3-168	G	-	-	-	-
+W3-169	G	-	-	-	-
+W3-170	G	-	-	-	-
+W3-171	P	-	c	ctl	record the refusal and refer the configuration
+W3-172	R	g	-	-	-
+W3-173	G	B	-	-	-
+W4-001	P	-	s	Held/*	read the reason
+W4-002	P	g	s	Held/Store,Held/ControlPlane,Held/Hosts,Held/Enrolling,Held/Rebuilding,Held/Resumed,Held/StandbyInFlight,Held/OwnerInFlight,Held/NoStandby,Held/Stale,Held/Headroom,Held/Placement,Held/OwnerNotServing,Held/Roll	these reasons clear by themselves once their input clears
+W4-003	G	-	-	-	-
+W4-004	P	E	c	Held/Store	the hold of a standing move ends at its HostMoved; where the controller cannot send it record the hosts under a move and escalate
+W4-005	G	-	-	-	-
+W4-006	G	-	-	-	-
+W4-007	P	-	q	Held/*	whenever a wave admits nothing read the gate's host moves, whatever reason stands
+W4-008	G	-	-	-	-
+W4-009	P	-	h	Held/NoStandby	for a shard of Instance or Attached reach step 1's Deviation names the act
+W4-010	G	-	-	-	-
+W4-011	G	-	-	-	-
+W4-012	G	-	-	-	-
+W4-013	G	-	-	-	-
+W4-014	G	-	-	-	-
+W4-015	G	-	-	-	-
+W4-016	G	-	-	-	-
+W4-017	G	-	-	-	-
+W4-018	G	-	-	-	-
+W4-019	G	-	-	-	-
+W4-020	P	BE	b	Held/Inventory	until the read of every omitted shard's volumes exists send no reopen behind the fourth cause and escalate
+W4-021	P	B	b	Held/Inventory	until the readback of judged listings exists read every shard the directory omitted on any tick of the old gate
+W4-022	G	-	-	-	-
+W4-023	G	-	-	-	-
+W4-024	R	-	-	-	-
+W4-025	P	g	o	Held/Inventory	read each held host report for an entry of an omitted shard, and the attachments of each volume it names
+W4-026	P	g	h	Held/Inventory	name the naming host in the escalation
+W4-027	P	B	h	Held/Inventory	a read that finds no entry rules out no cause; the escalation records inventory with no entry found
+W4-028	X	B	-	-	-
+W4-029	P	E	h	Held/Inventory	this step only reads and escalates, at once for inventory; the way on is the escalation owner's
+W4-030	P	-	c	Idle/NoWave	a handoff refused inventory starts again at RB-handoff step 1; an admitted one waits for its retry
+W4-031	X	-	-	-	-
+W4-032	P	-	o	Held/Inventory	the detach is the escalation owner's; show its end by two reads kept as evidence
+W4-033	P	-	s	Held/Inventory	read 1: the role, from each held host report
+W4-034	P	E	s	Held/Inventory	read 1 closes only where a report lists the volume and none lists it as a serving owner
+W4-035	P	g	c	Held/Inventory	read 1 stays open while the gate holds the volume's name and no held report lists the volume
+W4-036	P	E	h	Held/Inventory	the escalation records read 1 as open and the detach route stays closed
+W4-037	P	g	o	Held/Inventory	read 2: the volume's attachments from the instance listing, and what counts as an attachment
+W4-038	X	B	-	-	-
+W4-039	P	g	s	Held/Inventory	until the gate's confirmation can be read no later tick's pair confirms the end for the host
+W4-040	P	E	h	Held/Inventory	record with reads 1 and 2 that the gate's confirmation is unread; the escalation stays open
+W4-041	P	-	h	Held/Inventory	the detach's bound; past it the escalation stands with the last result of each read
+W4-042	G	-	-	-	-
+W4-043	G	-	-	-	-
+W4-044	G	-	-	-	-
+W4-045	G	-	-	-	-
+W4-046	G	-	-	-	-
+W4-047	G	-	-	-	-
+W4-048	G	-	-	-	-
+W4-049	G	-	-	-	-
+W4-050	G	-	-	-	-
+W4-051	G	-	-	-	-
+W4-052	G	A	-	-	-
+W4-053	G	A	-	-	-
+W4-054	G	-	-	-	-
+W4-055	G	A	-	-	-
+W4-056	G	-	-	-	-
+W4-057	G	-	-	-	-
+W4-058	G	-	-	-	-
+W4-059	G	-	-	-	-
+W4-060	G	-	-	-	-
+W4-061	X	-	-	-	-
+W4-062	P	Eg	h	Held/Rebuilding	a gate that has not taken the controller's action log clears only at a rebuild; refer it to the controller's owner
+W4-063	P	-	h	Held/*	none of these calls for Resume
+W4-064	P	-	h	Held/Store,Held/ControlPlane	fix the input by its own runbook
+W4-065	P	Ag	c	Held/Authorization	authorization clears only at an accepted Start or Rollback of the installed release under a current authorization
+W4-066	P	-	c	Held/Authorization	each such send goes through step 2, or RB-rollback step 2 for a Rollback
+W4-067	P	Ag	c	Held/Authorization	behind an abandoned canary the way forward is the replacement's Start under a current authorization, or a Rollback of another release id
+W4-068	G	A	-	-	-
+W4-069	P	Ag	c	Held/Moved	moved clears when another release id replaces the canary's release, behind an Abandon of an unreleased canary, or by an Abandon of the resumed action whose record moved
+W4-070	P	g	h	Held/Moved	a moved that stands on an unread record clears by itself: do not abandon
+W4-071	G	-	-	-	-
+W4-072	G	-	-	-	-
+W4-073	P	g	s	Held/Busy	busy clears by itself when the other action is released on its evidence
+W4-074	G	-	-	-	-
+W4-075	G	-	-	-	-
+W4-076	P	B	c	Held/Busy	which action holds the host reads from the gate's action list
+W4-077	P	E	h	Held/Busy	step 7 holds no proof for an abandon of either resumed action: escalate
+W4-078	X	-	-	-	-
+W4-079	P	-	c	Held/Inventory	first the stop by RB-emergency-stop and its step 4 account, with the directory unchanged
+W4-080	P	-	h	Held/Inventory	then the directory change, and the document that reads the amended directory_version
+W4-081	P	-	c	Held/Inventory	then the end of the controller's stop
+W4-082	P	-	c	Held/Inventory	only then the Start, through step 2
+W4-083	X	-	-	-	-
+W4-084	X	-	-	-	-
+W4-085	X	-	-	-	-
+W4-086	P	g	c	Held/Inventory	which Start step 2's Precondition admits behind that stop
+W4-087	P	AEg	c	Held/Inventory	a re-listed shard on a host of a done color: record the host and the shard, escalate, restart it by the Start of another release id
+W4-088	G	-	-	-	-
+W4-089	G	A	-	-	-
+W4-090	G	-	-	-	-
+W4-091	G	-	-	-	-
+W4-092	G	-	-	-	-
+W4-093	P	g	c	Held/Inventory,Halted/*	on a tick refused at the bound of the kept owners read the command's decision, not the state, and clear the bound first
+W4-094	X	B	-	-	-
+W4-095	P	E	h	Held/Inventory	escalate both further causes at once
+W4-096	G	-	-	-	-
+W4-097	P	E	c	Held/Moved	moved with every listed shard done: record the shard and its owner, escalate, restart the shard by the Start of another release id
+W5-001	P	-	s	Halted/RestartRefused	read the reason; restart-refused: open RB-blocker for the host, or RB-unknown-write for a hold on a watched shard
+W5-002	P	-	s	Halted/RestartRefused	read the owner's host report entry of each watched action's shard to find the hold
+W5-003	G	-	-	-	-
+W5-004	P	E	s	Halted/RestartRefused,Halted/Withdrawal,Halted/LoadDamage,Halted/Takeover,Halted/ReplacementHeld	the store hold's procedure; withdrawal and load-damage by name alone; takeover: escalate; replacement-held: RB-correlated-hold
+W5-005	P	BE	q	Halted/ReplacementHeld,Halted/StoreRegression,Halted/Digest,Halted/Incompatible,Halted/ProgressUnverified,Halted/ResumedTwice	replacement-held's exit to step 6; store-regression: the store guide; digest and incompatible by name alone; progress-unverified: read the reports and attachment listings as step 4 does, escalate each entry, read the gate's host moves; resumed-twice by name alone
+W6-001	P	-	b	Halted/*	before the Resume apply step 1's comparison record check and step 2's deployment check to the installed release
+W6-002	P	E	h	Halted/*	where either check fails send no Resume, leave the halt latched, move no host outside the gate and escalate
+W6-003	X	-	-	-	-
+W6-004	P	-	c	Halted/*	the read counts only while the hold of step 2's action is shown to stand or to have ended
+W6-005	P	-	b	Halted/*	before the Resume read step 1's two lists again and apply its stops to the installed release's target
+W6-006	P	-	b	Halted/*	that read takes with it every shard row's record and the stored-format stop
+W6-007	P	-	k	Halted/*	record the directory_version and the shard list of the read
+W6-008	R	B	-	-	-
+W6-009	P	-	c	Halted/*	where the controller's evidence or the hold cannot be shown the read counts as a list unread
+W6-010	P	Eg	b	Halted/*	where a list cannot be read or a stop holds send no Resume, leave the halt latched and escalate
+W6-011	P	-	b	Halted/*	what that read takes in
+W6-012	X	-	-	-	-
+W6-013	P	g	c	Halted/*	in either case send no Resume and stop the installed wave by RB-emergency-stop; record each restarted host
+W6-014	X	-	-	-	-
+W6-015	P	E	b	Halted/*	make the current deployment check again last; where it fails send no Resume and escalate
+W6-016	P	-	c	Halted/*	behind that check the Resume goes out alone, with no Start of another release id in its batch
+W6-017	X	-	-	-	-
+W6-018	P	B	c	Halted/*	the send
+W6-019	G	A	-	-	-
+W6-020	R	-	-	-	-
+W7-001	P	B	c	abandon	the act is blocked
+W7-002	G	A	-	-	-
+W7-003	P	Bg	c	abandon	an Abandon of a resumed action under proof 2 is blocked as well
+W7-004	X	-	-	-	-
+W8-001	P	B	c	removed	the act is blocked
+W8-002	G	A	-	-	-
+R1-001	P	B	b	rb	read the format comparison record and the release descriptor
+R1-002	P	-	b	rb	stop and send no Rollback where the record is incomplete or does not match
+R1-003	P	-	b	rb	read the two lists of the precondition
+R1-004	P	-	b	rb	end where either list cannot be read
+R1-005	P	-	b	rb	end on volume format 4 outside the earlier artifact's read range
+R1-006	P	-	b	rb	end on shard record format 4 outside the earlier artifact's read range
+R1-007	X	-	-	-	-
+R1-008	P	g	b	rb	read every shard row's record and end where a stored format lies outside that range
+R1-009	P	-	b	rb	end on recovery block version 0x8005 outside the earlier artifact's read range
+R1-010	P	-	k	rb	read status.json and the shard record of every shard row
+R1-011	P	-	o	rb	list every shard key of the store table to its last page and read each record's format
+R1-012	P	-	o	rb	a listing that fails or stops short counts as an unread record
+R1-013	P	-	o	rb	record the absence of a record that a consistent read and the census both show
+R1-014	P	-	o	rb	a missing record under a census slot counts as unread
+R1-015	P	g	k	rb	read the census slot with kestrike-record
+R1-016	G	-	-	-	-
+R1-017	P	g	b	rb	end on a retained shard record of format 4 outside the earlier artifact's read range
+R1-018	G	-	-	-	-
+R1-019	P	-	k	rb	end where a shard record or its format cannot be read
+R1-020	G	-	-	-	-
+R1-021	P	-	b	rb	check that the comparison record holds a verified set for every fresh reported digest
+R1-022	P	-	b	rb	where a digest has no verified set record it, stop, send no Rollback and move no host
+R1-023	P	-	b	rb	apply this stop also to a late report checked in the Deviation
+R1-024	X	-	-	-	-
+R1-025	P	g	b	rb	compare the earlier artifact's set with each fresh reported digest's set in both directions, family by family
+R1-026	G	-	-	-	-
+R1-027	X	B	-	-	-
+R1-028	X	-	-	-	-
+R1-029	G	-	-	-	-
+R1-030	X	-	-	-	-
+R2-001	P	-	b	rb	apply step 1's comparison record check to the release this send carries
+R2-002	P	B	b	rb	confirm the deployment matches the deployment evidence of RB-activation step 11
+R2-003	X	-	-	-	-
+R2-004	P	-	b	rb	repeat the deployment and compatibility checks where the deployment differs
+R2-005	P	-	b	rb	take the end below if either check fails
+R2-006	P	-	b	rb	before each send of the rollback read step 1's two lists again and apply its stops
+R2-007	P	-	b	rb	withhold the send where either list cannot be read
+R2-008	P	-	b	rb	what each read of the two lists takes in
+R2-009	P	-	b	rb	read again every shard row's record and apply the stored-format stop to the earlier artifact
+R2-010	P	-	k	rb	an unread record or an unreached shard row withholds the send
+R2-011	P	-	k	rb	record the directory_version and the shard list of the read
+R2-012	R	B	-	-	-
+R2-013	P	-	c	rb	withhold the send where the controller's evidence cannot be shown
+R2-014	P	-	h	rb	withhold the pending send and record the failed check
+R2-015	P	-	c	rb	stop the installed rollback wave's dispatch by RB-emergency-stop step 1 and record each restarted host
+R2-016	X	-	-	-	-
+R2-017	G	-	-	-	-
+R2-018	G	A	-	-	-
+R2-019	G	-	-	-	-
+R2-020	G	-	-	-	-
+R2-021	X	B	-	-	-
+R2-022	G	-	-	-	-
+R2-023	G	-	-	-	-
+R2-024	P	Bg	h	rb	this step licenses no stop of actuation
+R2-025	X	-	-	-	-
+R2-026	G	-	-	-	-
+R2-027	X	-	-	-	-
+R2-028	P	-	c	rb	first run RB-emergency-stop's step 1 at once
+R2-029	P	E	h	rb	second escalate at once with the failed check, the until_us last read, each undecided command and each restarted host
+R2-030	G	-	-	-	-
+R2-031	P	-	h	rb	third hold the block
+R2-032	P	-	c	rb	while no readback shows the suspension go on to no later step, send no Abandon, take two reads alone
+R2-033	G	-	-	-	-
+R2-034	P	g	h	rb	the bar stands to the exit whatever state the wave reads
+R2-035	P	B	c	rb	the block's one exit
+R2-036	P	B	c	rb	while a decision is unread the block stands and the escalation stays open
+R2-037	P	g	c	rb	behind the exit record how the wave ended, keep the escalation open, go on in RB-emergency-stop
+R2-038	X	-	-	-	-
+R2-039	G	-	-	-	-
+R2-040	P	-	b	rb	return to step 1 for its comparison only where both lists are read, no stop holds and a list changed
+R2-041	P	-	c	rb	where a check of step 1 then stops the procedure under an installed rollback wave this step's end applies
+R2-042	P	-	h	rb	where the end is met at Done send no rollout command and move no host
+R2-043	G	-	-	-	-
+R2-044	P	-	c	rb	enter RB-emergency-stop for the installed release also where no host is in flight
+R2-045	P	BE	c	rb	the end is quiet only on a readback of the zone; where it cannot be shown escalate
+R2-046	P	-	h	rb	record the read, the stop and each restarted host, keep the hold, move no host of the color outside the gate
+R2-047	X	-	-	-	-
+R2-048	R	B	-	-	-
+R2-049	R	-	-	-	-
+R2-050	X	-	-	-	-
+R2-051	X	-	-	-	-
+R2-052	P	B	b	rb	without the proof that each such write had ended do not send
+R2-053	R	-	-	-	-
+R2-054	R	-	-	-	-
+R2-055	P	B	b	rb	without the proof that each run and attach had ended do not send
+R2-056	R	-	-	-	-
+R2-057	R	-	-	-	-
+R2-058	R	-	-	-	-
+R2-059	R	-	-	-	-
+R2-060	R	B	-	-	-
+R2-061	R	-	-	-	-
+R2-062	R	B	-	-	-
+R2-063	P	-	h	rb	record the hold's end
+R2-064	R	-	-	-	-
+R2-065	G	-	-	-	-
+R2-066	G	-	-	-	-
+R2-067	G	-	-	-	-
+R2-068	R	g	-	-	-
+R2-069	X	-	-	-	-
+R2-070	X	-	-	-	-
+R2-071	P	-	b	rb	last make the current deployment check again for the command about to be sent
+R2-072	P	-	c	rb	withhold the send where the controller's evidence of the checked deployment cannot be shown
+R2-073	P	-	c	rb	queue a command only once every check of this Action has passed
+R2-074	P	B	c	rb	the send
+R2-075	G	A	-	-	-
+R2-076	R	-	-	-	-
+R3-001	P	-	h	rb	follow RB-wave from step 3
+R3-002	R	-	-	-	-
+R3-003	P	E	b	rb	ahead of a Resume apply the two checks to the rollback's release; where either fails send no Resume and escalate
+R3-004	X	-	-	-	-
+R3-005	P	-	c	rb	the read counts only while the hold of step 2's action is shown to stand or to have ended
+R3-006	P	-	b	rb	ahead of a Resume read both lists again with every shard row's record and apply the stops
+R3-007	P	-	k	rb	record the directory_version and the shard list of the read
+R3-008	R	B	-	-	-
+R3-009	P	-	c	rb	where the controller's evidence or the hold cannot be shown the read counts as a list unread
+R3-010	P	E	b	rb	where a list cannot be read or a stop holds send no Resume, leave the halt latched and escalate
+R3-011	P	-	b	rb	what that read takes in
+R3-012	X	-	-	-	-
+R3-013	P	g	c	rb	in either case send no Resume and stop the wave by RB-emergency-stop; record each restarted host
+R3-014	P	-	c	rb	where nothing stops it the Resume goes out by RB-wave step 6 behind the last deployment check
+R3-015	R	Bg	-	-	-
+R3-016	P	-	c	rb	ahead of each move outside the gate read both lists again and apply the stops; else the host is not moved
+R3-017	R	-	-	-	-
+R3-018	P	-	c	rb	what that read takes in
+R3-019	P	-	c	rb	that read takes with it every shard row's record and the stored-format stop; else the host is not moved
+R3-020	P	-	c	rb	record the directory_version and the shard list of the read
+R3-021	R	B	-	-	-
+R3-022	R	-	-	-	-
+R3-023	P	-	c	rb	where the evidence or the proof cannot be shown the host is not moved
+R3-024	P	E	c	rb	where that read met a stop keep the hold, stop the wave's dispatch, escalate and record
+R3-025	X	-	-	-	-
+R3-026	P	g	c	rb	four more preconditions of each move, in order
+R3-027	P	-	c	rb	where one fails the host is not moved
+R3-028	P	E	c	rb	where a move ends at a stop the installed wave goes on: stop its dispatch, record, keep the hold, escalate
+R3-029	G	B	-	-	-
+R3-030	P	-	c	rb	while no readback shows the suspension go on to no later step of RB-wave, send no Abandon, take two reads alone
+R3-031	P	g	c	rb	the block stands, whatever state the wave reads, to the one exit of step 2's end
+R3-032	R	-	-	-	-
+R3-033	R	-	-	-	-
+R3-034	P	E	c	rb	past the timeout record the move as withheld and the rollout as partial, and escalate
+R3-035	R	-	-	-	-
+R3-036	P	g	c	rb	last of all read again that the host still owns no shard and hold that reading through the move
+R3-037	R	B	-	-	-
+R3-038	R	A	-	-	-
+R3-039	R	-	-	-	-
+R3-040	G	-	-	-	-
+R3-041	R	-	-	-	-
+R3-042	R	g	-	-	-
+R3-043	R	B	-	-	-
+R3-044	R	A	-	-	-
+R3-045	R	-	-	-	-
+R3-046	P	E	c	rb	one progress bound from the first refusal of a HostMove record the move as withheld and the rollout as partial, and escalate
+R3-047	R	-	-	-	-
+R3-048	R	-	-	-	-
+R3-049	R	-	-	-	-
+R3-050	R	g	-	-	-
+R3-051	R	-	-	-	-
+R3-052	R	-	-	-	-
+R3-053	P	E	c	rb	past the bound with no reading of the flag set record the rollout as partial and escalate
+R3-054	R	-	-	-	-
+R3-055	R	-	-	-	-
+R3-056	R	-	-	-	-
+R3-057	R	g	-	-	-
+R3-058	R	-	-	-	-
+R3-059	R	-	-	-	-
+R3-060	G	-	-	-	-
+R3-061	G	-	-	-	-
+R3-062	R	E	-	-	-
+R3-063	R	E	-	-	-
+R3-064	R	-	-	-	-
+R3-065	R	A	-	-	-
+R3-066	R	Ag	-	-	-
+R3-067	R	-	-	-	-
+R3-068	R	-	-	-	-
+R3-069	R	E	-	-	-
+R3-070	P	E	c	rb	where the restart's beginning cannot be established record the host and escalate
+R3-071	G	B	-	-	-
+R3-072	G	-	-	-	-
+R3-073	R	-	-	-	-
+R3-074	G	-	-	-	-
+R3-075	P	Eg	c	rb	a host of a done color that gained a shard: record the host and the shard and escalate
+R3-076	X	B	-	-	-
+R3-077	R	-	-	-	-
+R3-078	P	-	c	rb	past the bound with no answer the procedure ends with the later color unsent; record the host, the shard and the escalation
+R3-079	R	-	-	-	-
+R3-080	G	-	-	-	-
+R3-081	R	-	-	-	-
+R3-082	G	A	-	-	-
+R3-083	P	-	c	rb	the escalation owner's other path: a handoff of the shard onto a standby on the earlier artifact
+R3-084	X	B	-	-	-
+R3-085	P	Bg	c	rb	read the admitted action's target; where it is another standby the path ends and the escalation stands
+R3-086	P	-	c	rb	where the admitted handoff ends with no transfer the path ends; record the shard and the action's state
+R3-087	R	g	-	-	-
+R3-088	R	g	-	-	-
+R3-089	R	E	-	-	-
+R3-090	R	B	-	-	-
+R3-091	R	-	-	-	-
+R3-092	G	-	-	-	-
+R3-093	R	-	-	-	-
+R3-094	R	-	-	-	-
+R3-095	R	E	-	-	-
+R3-096	R	-	-	-	-
+R3-097	R	E	-	-	-
+R3-098	R	-	-	-	-
+R3-099	G	-	-	-	-
+R3-100	R	-	-	-	-
+R3-101	R	E	-	-	-
+R3-102	P	-	c	rb	the one branch on: the approver may have the phase opened again once behind a Length refusal
+R3-103	R	g	-	-	-
+R3-104	R	-	-	-	-
+R3-105	G	-	-	-	-
+R3-106	G	-	-	-	-
+R3-107	G	-	-	-	-
+R3-108	G	-	-	-	-
+R3-109	X	B	-	-	-
+E1-001	P	B	c	es	stop the zone's deploy dispatch at the controller, every color
+E1-002	G	-	-	-	-
+E1-003	R	-	-	-	-
+E1-004	G	-	-	-	-
+E1-005	P	E	c	es	a stop that leaves a command able to go out is no stop: escalate
+E1-006	P	-	c	es	read the controller's action log for every Abandon it sent before the stop
+E1-007	P	BE	c	es	until that readback exists keep dispatch stopped and escalate
+E2-001	P	g	s	es	read the gate's clock as observed_us in status.json
+E2-002	G	-	-	-	-
+E2-003	G	-	-	-	-
+E2-004	G	-	-	-	-
+E2-005	P	-	b	es	the document and the authorization must come from one run of the loop
+E2-006	G	-	-	-	-
+E2-007	P	B	b	es	without the proof of the document's run the expiry is not proved
+E2-008	G	-	-	-	-
+E2-009	G	-	-	-	-
+E2-010	G	-	-	-	-
+E2-011	P	-	b	es	judge the gate past the end only from a document that follows a deploy phase proved at or above until_us
+E2-012	X	B	-	-	-
+E2-013	P	-	b	es	the abandons wait for no such proof: observed_us at or above until_us in a document of that run proves the end
+E2-014	P	g	h	es	Held with Authorization shows only when nothing masks it; do not send Resume to reveal the reason
+E2-015	G	-	-	-	-
+E2-016	G	-	-	-	-
+E2-017	G	-	-	-	-
+E2-018	G	-	-	-	-
+E2-019	P	E	h	es	if the expiry cannot be proved keep dispatch stopped and escalate
+E2-020	P	AB	c	es	then, and not before, send an Abandon for each unreleased action through the controller's command path
+E2-021	G	-	-	-	-
+E3-001	P	B	b	es	the act is blocked: no code closes a zone and color to writable traffic
+E4-001	P	g	q	es	keep the dispatch stopped and read, for each abandoned action, until one of three proofs shows
+E4-002	P	-	q	es	under any other status wait for proof 1 or 2, or obtain proof 3
+E4-003	P	-	h	es	elapsed time is no proof
+E4-004	P	g	q	es	for an abandoned transfer the proof also accounts for the transfer write
+E4-005	P	-	q	es	a record at or below the action's tenure is no proof
+E4-006	P	-	q	es	the instance read counts for a transfer only with a later shard-record read or the refused-transfer report
+E4-007	P	-	q	es	each report read of an operation id counts only from the former owner's entry at the action's tenure
+E4-008	P	-	q	es	the report read of proof 2 counts from the entry of the host the record names owner
+E4-009	P	-	h	es	then choose: a new wave of another release id, or a rollback
+E4-010	P	g	c	es	a Start of the same release continues the stopped wave only when no action was abandoned in the zone
+E4-011	P	-	c	es	send each Start through RB-wave step 2 and each Rollback through RB-rollback step 2
+E4-012	P	-	c	es	a Resume of an installed wave goes behind RB-wave step 6's checks and reads
+W1-dev-001	P	-	s	pre	any of these fails: do not start
+W1-dev-008	P	E	h	pre,Held/NoStandby	a host that owns a shard of Instance or Attached reach: record the host and the shard row and escalate before the start
+W1-dev-011	P	E	k	pre	a retained format-4 single-reach record at attempt zero with a label: do not start, and escalate with the record
+W1-ev-001	P	-	h	ev	keep the document, the two lists, the listing, each record's format and the plan's answer
+W1-ev-002	P	-	h	ev	keep each shard record's format as decoded
+W1-ev-003	P	-	h	ev	keep the format comparison record or why it did not pass
+W1-inv-001	P	-	s	pre	no hold, every source complete, client Admitted, no shard ReplacementHeld, RetirementRequested or blocked on a host hold, gate.state Idle or Done
+W1-pre-001	P	-	b	pre	what must be in hand: the release, its comparison record, a planned rollback's, and the two lists
+W1-retry-001	P	-	h	pre	read again later
+W1-tp-001	P	-	s	pre	the zone and the color
+W2-dev-001	P	-	c	send	the decision reads Refused with digest or incompatible: stop
+W2-dev-003	P	g	c	send	busy: release the other action on its evidence or by step 7, then send again behind the pre-send checks
+W2-dev-006	P	-	c	Halted/*	halted: clear the halt by step 6 and send the Start behind that Resume's decision
+W2-dev-007	P	g	c	Halted/*	the Resume of a halted installed wave goes out alone; a Rollback of another release id that the gate installs clears the halt as well
+W2-dev-008	P	-	c	Halted/*	where the installed release's fault stands repair the cause first or roll back
+W2-dev-009	P	-	c	send	authorization, rebuilding, store or order: correct the named input and send again behind the pre-send checks
+W2-dev-010	P	-	c	send	the state does not move: read the command's decision before a resend
+W2-ev-001	P	-	h	ev	keep the command, the next documents, the lists and the shard record read
+W2-ev-002	P	-	h	ev	keep the format comparison record or why it did not pass
+W2-ev-003	P	-	h	ev	keep the proof of the current deployment or why it could not be shown
+W2-ev-004	P	-	h	ev	for an installed wave under the step's end keep the stop's time, the escalation, the readback and the reading that ended the block
+W2-inv-001	P	-	s	Admitting/null,Verifying/Canary	gate.state moves to Admitting, then Verifying; the first admission is the canary
+W2-pre-002	P	-	s	pre	for a Start at Idle or Done: step 1
+W2-pre-003	P	g	c	Held/Authorization,abandon	for every other Start the precondition of the step that sends the operator here: step 4 for a renewal or the replacement behind an abandoned canary, step 7 for another release id behind an abandoned canary
+W2-pre-005	P	-	c	send	for every send the pre-send checks and an authorization the controller minted; RB-emergency-stop step 4 governs one further Start
+W2-pre-007	P	-	c	send	the Start of the other release id goes out behind that step's account of each abandoned action
+W2-pre-008	P	-	c	send	the same entry takes the Start of another release id behind step 4's stop for a re-listed shard of a done color
+W2-retry-002	P	-	c	send	repeat the pre-send checks for each Start sent again; one wave per zone
+W2-to-001	P	-	s	send	two ticks
+W2-to-002	P	-	c	stop	the block's bound: the remaining life of the authorization the gate holds plus one tick
+W2-to-003	P	-	c	stop	where the reading is not had by then the block stands and the escalation stays open
+W2-tp-001	P	-	c	send	the authorization names the zone and the wave's color, its target is the release's target, its end lies above the gate's clock, the color order holds the color once
+W3-dev-001	P	-	s	Held/*	Held: step 4
+W3-dev-002	P	-	s	Halted/*	Halted: step 5
+W3-ev-001	P	-	c	ev	keep the evidence of a move, a stop, a lost gate, a reopen or a rebuild
+W3-ev-002	P	-	c	ev	keep the evidence of a move, a stop, a lost gate, a reopen or a rebuild
+W3-ev-003	P	-	c	ev	keep the evidence of a move, a stop, a lost gate, a reopen or a rebuild
+W3-ev-004	P	-	c	ev	keep the evidence of a move, a stop, a lost gate, a reopen or a rebuild
+W3-ev-005	P	-	c	ev	keep the evidence of a move, a stop, a lost gate, a reopen or a rebuild
+W3-ev-006	P	-	c	ev	keep the evidence of a move, a stop, a lost gate, a reopen or a rebuild
+W3-ev-007	P	-	c	ev	keep the evidence of a move, a stop, a lost gate, a reopen or a rebuild
+W3-ev-008	P	-	c	ev	keep the evidence of a move, a stop, a lost gate, a reopen or a rebuild
+W3-ev-009	P	-	c	ev	keep the evidence of a move, a stop, a lost gate, a reopen or a rebuild
+W3-ev-010	P	-	c	ev	keep the evidence of a move, a stop, a lost gate, a reopen or a rebuild
+W3-tp-001	P	-	s	Verifying/*,Admitting/null	the zone's gate
+W4-dev-001	P	E	h	Held/*	the hold outlasts the bound: escalate
+W4-dev-002	P	E	s	Held/Roll	for roll name the owner whose entry reads the flag, with what the handoff-due row read on it
+W4-dev-003	P	BE	c	Held/Busy	for busy name the host and each unreleased action that holds it, with each exit status
+W4-dev-004	P	-	c	Held/Busy	where the other action has not resumed the escalation says when its step 3 timeout ends
+W4-dev-005	P	E	o	Held/Inventory	for inventory name each entry the read found and each attachment, or say that none was found
+W4-ev-001	P	-	h	ev	keep the reason over time and the inventory reads
+W4-ev-002	P	-	h	ev	for a re-listed shard keep the gate field of the first tick that lists it and each send made meanwhile
+W4-ev-003	P	-	h	ev	for a wave held on an omitted or moved member keep the shard, its recorded owner and the gate field
+W4-pre-001	P	-	s	Held/*	gate.state Held
+W4-pre-003	P	-	c	Idle/NoWave	for a refused handoff: its decision reads Refused with inventory and the gate admitted no action
+W4-pre-004	P	-	c	Idle/NoWave	for an admitted handoff: its record stands as admitted, the gate's record shows its retry not admitted
+W4-to-001	P	-	s	Held/*	the hold alarm bound
+W4-tp-001	P	-	s	Held/*	gate.reason
+W5-ev-001	P	-	h	ev	keep the reason and the host entries
+W5-pre-001	P	-	s	Halted/*	gate.state Halted; wave-halted pages
+W5-tp-001	P	-	s	Halted/*	gate.reason
+W6-dev-001	P	-	s	Halted/*	Halted again with the same reason: the cause still stands; return to step 5
+W6-dev-003	P	g	c	Halted/ResumedTwice	resumed-twice: abandon the retry by step 7 under its proof, then roll back
+W6-dev-005	P	-	c	Halted/ResumedTwice	a handoff's retry: the case ends at the abandon of the retry and an approved Resume
+W6-ev-001	P	-	h	ev	keep the command, the next documents and the reads made ahead of the Resume
+W6-ev-002	P	-	h	ev	keep the comparison record and the deployment proof, or the check that withheld the Resume
+W6-pre-001	P	g	c	Halted/*	step 5's cause is repaired: the halting action reads verified or was abandoned, the checks and reads pass, the approver agrees
+W6-retry-001	P	g	h	Halted/*	a lost reply: do not resend
+W6-retry-002	P	-	s	Halted/*	Halted again behind an applied Resume is a new halt: return to step 5 for a new diagnosis and approval
+W6-to-001	P	-	s	Halted/*	two ticks
+W6-tp-001	P	-	s	Halted/*	gate.state Halted with the reason step 5 diagnosed, read now
+W7-dev-001	P	g	c	abandon	the canary was abandoned: go forward only by a Start or Rollback of another release id
+W7-dev-002	P	-	c	abandon	send that Start through step 2 and that Rollback through RB-rollback step 2
+W7-dev-003	P	g	c	abandon	where the wave is halted the replacement's Start goes behind the installed release's Resume, which goes out first and alone
+W7-dev-004	P	g	c	abandon	a Rollback of another release id waits for no Resume and goes out under the latched halt
+W7-dev-005	P	-	c	abandon	at Held with authorization the replacement's Start stands under step 4's precondition
+W7-ev-001	P	-	h	ev	keep both persons, the action id and the proof as read
+W7-ev-002	P	-	h	ev	for each report read keep the entry's shard and tenure with the report's boot and sequence
+W7-ev-003	P	-	h	ev	for proof 1 keep the instance state and the hibernation answer
+W7-ev-004	P	-	h	ev	for proof 2 keep the report entry and the shard record
+W7-ev-005	P	-	h	ev	for proof 3 keep the shard record
+W7-ev-006	P	-	h	ev	for proof 4 keep the report entry
+W7-ev-007	P	-	h	ev	for a transfer under proof 1 keep what shows the transfer write settled
+W7-pre-001	P	g	c	abandon	the four cases an abandon is for; the approver checked the target proof
+W7-retry-001	P	g	c	abandon	a lost reply: read the target proof again and, while it holds, send the Abandon of the same id again
+W7-rf-001	P	-	c	abandon	a Start or Rollback of another release id is the way forward
+W7-to-001	P	-	s	abandon	two ticks
+W7-tp-001	P	B	c	abandon	the action's id in the gate's action list
+W7-tp-003	P	-	c	abandon	proof 1: the host's instance reads terminated, or stopped with hibernation ruled out
+W7-tp-005	P	-	c	abandon	proof 2, first read: the owner's report names the operation with a resumed status
+W7-tp-007	P	-	c	abandon	under any other status the proof fails: do not abandon
+W7-tp-008	P	-	c	abandon	proof 2, second read: the shard record names another owner, generation, attempt counter or standby
+W7-tp-009	P	g	c	abandon	a record at the action's own tenure that names another standby counts only with the report read
+W7-tp-010	P	g	c	abandon	proof 3: for an unreleased canary the shard record names another owner or generation
+W7-tp-011	P	g	c	abandon	an attempt counter that alone differs is no proof
+W7-tp-012	P	-	c	abandon	proof 4: the owner's report names the retry's operation with a resumed status
+W7-tp-013	P	-	c	abandon	under any other status the proof fails: do not abandon
+W7-tp-014	P	g	c	abandon	for a transfer the proof also accounts for the transfer write
+W7-tp-015	P	-	c	abandon	before the abandon show that write committed, refused or fenced by a later shard-record read
+W7-tp-016	P	-	c	abandon	a record at or below the action's tenure is no proof
+W7-tp-018	P	-	c	abandon	or the owner's report names the transfer's operation with the refused-transfer status
+W7-tp-019	P	-	c	abandon	each report read counts only from the former owner's entry at the action's tenure
+W7-tp-021	P	-	c	abandon	proof 1 counts for a transfer only together with one of those reads
+W7-tp-022	P	E	h	abandon	where none shows the write committed, refused or fenced do not abandon: escalate
+W7-tp-023	P	-	c	abandon	a missing record or the moved label alone is no proof
+W7-tp-024	P	E	h	abandon	where no proof holds do not abandon: escalate
+W8-dev-001	P	-	c	removed	unknown: the directory stands at another version or lists the shard
+W8-dev-002	P	-	c	removed	read proof 1 again and make a new record under the version read; never resend the earlier command
+W8-dev-003	P	-	c	removed	stale: repeat the three reads once every listed host holds a fresh report
+W8-dev-004	P	-	c	removed	inventory: the gate holds a name of a volume of the shard, or its names passed their bound
+W8-dev-005	P	E	c	removed	a listed host's fresh report lists the volume as able to hold a role: send no removal and escalate
+W8-dev-006	P	-	c	removed	a name kept from a retired host's report or an earlier tick: repeat the reads once a fresh report reads the volume retired or deleted
+W8-dev-007	P	BE	b	removed	where no listed host reports the volume the way on is blocked: escalate
+W8-dev-008	P	E	c	removed	names past their bound: escalate, and repeat the reads on the gate that replaces this one
+W8-dev-009	P	-	c	removed	busy: settle or abandon the action by step 7, then repeat the reads
+W8-dev-010	P	-	c	removed	rebuilding: wait for the rebuild
+W8-ev-001	P	-	h	ev	keep the requester and the approver, the shard, the version, the three reads, the command and its decision
+W8-pre-001	P	-	h	removed	the shard left the zone for good and the escalation owner recorded the change
+W8-pre-002	P	B	c	removed	the gate's list of kept owners names the shard, or step 4 read Held with inventory over it
+W8-pre-003	P	-	q	removed	no action of the gate stands unreleased on the shard: settle or abandon it first
+W8-pre-004	P	-	h	removed	the approver checked the target proof
+W8-pre-005	P	-	h	removed	a shard the directory will list again takes step 4's route and no removal
+W8-retry-001	P	B	c	removed	behind a lost reply read the list of kept owners before any resend
+W8-to-001	P	-	c	removed	the decision of the tick that takes the command
+W8-tp-001	P	-	h	removed	three reads, made now by the person on call and again by the approver
+W8-tp-002	P	-	s	removed	read 1: the directory_version of the latest status.json, with no row of the shard, read twice a tick apart
+W8-tp-004	P	-	s	removed	read 2: every listed host holds a fresh report and none holds a live entry of the shard
+W8-tp-005	P	g	b	removed	the volume listing shows no volume of the shard attached to any listed host's instance
+W8-tp-007	P	-	k	removed	read 3: two checks for each host the directory reads retired
+W8-tp-008	P	-	s	removed	the report check on the retired host's last held report
+W8-tp-009	P	-	o	removed	the instance check: the retired host's instance reads terminated, or the listing shows no volume of the shard attached
+W8-tp-011	P	g	o	removed	the instance check is the operator's for every retired host
