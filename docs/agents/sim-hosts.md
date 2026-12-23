@@ -99,10 +99,10 @@ and `report` for root objects a listing shows absent or empty. A bucket
 encrypted with SSE-KMS also needs `kms:Decrypt` for every read and
 `kms:GenerateDataKey` for every write on its key.
 
-One runner writes each `hosts/<instance-id>/`: a second `sim-host run` of
-an instance exits before its first store call, as [a stint](#a-stint)
-describes. The [profile probe](#the-profile-probe) reads the host's own
-`builds/` and makes no store call.
+A second `sim-host run` of an instance exits before its first store
+call, as [a stint](#a-stint) describes, so one runner process at a time
+writes `hosts/<instance-id>/`. The [profile probe](#the-profile-probe)
+reads the host's own `builds/` and makes no store call.
 
 ## Prepare a host
 
@@ -371,8 +371,9 @@ start of its next stint and sweeps it from the stint after its
 [profile probe](#the-profile-probe), and a change of `profiles` alone
 keeps each host's root. The build that `current.json` names lists
 `contended`, as every build of `main` since the profile was added does;
-the probe refuses a copy whose build lacks a profile of the assignment,
-and each host keeps sweeping its previous copy.
+the probe of a build whose launcher takes `--profile` refuses a copy
+whose build lacks a profile of the assignment, and each host keeps
+sweeping its previous copy.
 
 With `wall` equal to `stint`, a run that starts just before the `--for`
 time can keep the sweep open for about one more stint length, as step 7
@@ -453,19 +454,23 @@ bytes (1 MiB plus 4 KiB), or that cannot be stored, is refused and the
 previous copy stays in force. A copy also waits for the
 [profile probe](#the-profile-probe) of its build and profiles, and a copy
 the probe refuses leaves the previous copy in force. A read that fails
-or does not parse leaves the copy that `state.json` names in force, and
+or does not parse changes neither the copy in force nor the last
+documents that parsed, which still take force once their build is
+fetched and their pair admitted, and
 the health record names the error under `assignment_error` until a read
 parses. A read still running after the 15 seconds goes on beside the
 stint, and when it then fails, its error reaches the health file with the
 next write of the record, up to 60 seconds later while the runner's poll
 runs. A copy that
 is missing or differs from its digest is written again from the next
-read. A refusal, and a stored copy that did not load at start, stay named
+read whose pair has a verdict that admits it. A refusal, and a stored copy that did not load at start, stay named
 under `assignment_error` until the runner accepts a copy, in the
 `stopped` record too, whatever the reads in between return; beside a
 read's error the record names the two joined by `; `, the copy's first.
-The read at start gives the stint length of the waits the runner
-sets on its roots after a restart.
+The waits the runner sets on its roots after a restart take the stint
+length of the copy in force once the read at start is composed. With no
+copy in force they take the stint of that read's document, and 60
+seconds when no document was read either.
 
 | Field | Meaning |
 | --- | --- |
@@ -480,27 +485,37 @@ sets on its roots after a restart.
 | `stint` | seconds per stint (`--for`), and the wait after a failure, 1 to 4294967295 |
 
 Any other field makes the document unreadable. The build comes from
-`current.json`. A change to the build, `name` or `counts` opens a new root
-at the next stint that has the build on disk and probed, because a root
-binds one build, one campaign and one set of counts. A change to the set
-of `profiles` applies to the first stint that starts after its probe
-admits it. A change to any other field applies to the next stint of the
-same root.
+`current.json`. The whole copy takes force together, once the pair of
+its build and its profiles has a verdict that admits it. With the build
+and the set of `profiles` of the copy in force, that verdict stands, so
+a change to any other field applies to the next stint. A change to the
+set of `profiles`, or a new build, applies to the first stint that
+starts after its probe admits the pair; while the pair is refused or
+has no verdict, the previous copy stays in force with every field. Of
+an accepted copy, a change to the build, `name` or `counts` opens a new
+root, because a root binds one build, one campaign and one set of
+counts; any other change stays with the same root.
 
 ### The profile probe
 
 A sweep freezes a profile only when the archive's worker lists it with
 its held bounds, implemented and unqualified; a family member's name has
 no profile line of its own and is refused. The runner asks the build that
-question before a copy comes into force, so a document that names a
-profile the build cannot sweep is refused once, by name, and no host
-opens a root for it.
+question before a copy comes into force. A build whose launcher takes
+`--profile` refuses, once and by name, a document that names a profile
+the build cannot sweep, and the host opens no root for that copy. A build
+whose launcher predates the flag is not asked: its copy comes into
+force, and a sweep that meets such a profile exits 2 before any worker
+starts, which counts as a failed stint.
 
 A verdict belongs to a pair: the build and the document's profiles,
-sorted and distinct. When the copy the runner would put in force has a
-pair without a verdict, the runner probes it on its own thread, one probe
-at a time: it checks the build against `builds/<build>/record.json` and
-runs
+sorted and distinct. The build is the one the runner would sweep the
+latest documents with: the build `current.json` names when it is on disk
+and no fetch of it runs, else the last fetched build under the same
+condition, else the build of the copy in force. When that pair has no
+verdict and its build is on disk with no fetch of it running, the runner
+probes it on its own thread, one probe at a time: it checks the build
+against `builds/<build>/record.json` and runs
 
 ```sh
 builds/<build>/campaign sim capabilities --archive builds/<build>/archive \
@@ -508,17 +523,20 @@ builds/<build>/campaign sim capabilities --archive builds/<build>/archive \
 ```
 
 with the names joined by commas, waits at most 600 seconds on the
-monotonic clock, and removes `probe/` when the command ends. The probe
-judges the profiles alone. The sweep's other refusals, such as a count
-outside its listed range, a control that declares no failure or a
-history that expects no pass, still end the sweep itself.
+monotonic clock for the command, and tries to remove `probe/` when the
+command ends. A new pair waits for a running probe to end. The probe
+judges the profiles alone. The sweep's other refusals still end the
+sweep itself: another manifest version or other recorder constraints, a
+cluster line without its generator or minima, a count outside its listed
+range, a control that declares no failure, or a history that expects no
+pass and declares no failure.
 
 | Probe | What follows |
 | --- | --- |
 | exit 0 | the pair is admitted |
-| exit 2 with `usage: campaign sim` first on standard error | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until the runner restarts |
+| exit 2 with `usage: campaign sim` first on standard error | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
 | any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses; a launcher that refuses the archive itself also exits 2, with that reason |
-| any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait |
+| any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait, and the runner remembers the wait of the last failed pair alone |
 
 A verdict takes effect when the runner next builds the copy, which it
 does at its start and at the start of each stint. A document that names a
@@ -527,16 +545,20 @@ after it, and a fetched build is probed when its fetch returns. While a
 probe runs, the previous copy stays in force and `assignment_error` reads
 as before. With no copy in force, as at a first start, the runner stays
 in phase `blocked` and starts its stint when the verdict arrives. A
-refused pair is not probed again while the runner keeps its verdict: it
-keeps the verdicts of the build it would sweep next and of the build in
-force, and a restart forgets them. After a restart the pair of the copy
+refused pair is not probed again while the runner keeps its verdict. It
+keeps the verdict of the pair it would put in force and of the pair in
+force; a pair the documents left and name again is probed again. A
+fetch that returns for a build drops that build's verdicts, since it
+may have replaced the tree they judged, and a restart forgets every
+verdict. After a restart the pair of the copy
 that `state.json` names counts as admitted without a probe. A probe that
-returns after the store's documents moved to another build or another
-set of profiles is dropped, whatever it says.
+returns after the runner's pair changed, to another build or another
+set of profiles, is dropped, whatever it says.
 
 The unprobed note and a probe's refusal or failure are assignment
-errors, so [`status`](#health-and-status) exits 1 while the record names
-one.
+errors. Each adds a warning, so [`status`](#health-and-status) exits 1
+while the record names one, unless the record also holds a condition of
+exit 2, which takes precedence.
 
 ### Fetching a build
 
@@ -584,7 +606,9 @@ build there, and a failed sync after the rename removes the new
 host keeps sweeping the build it has, and the fetch is tried again after
 one stint length. A fetched build is [probed](#the-profile-probe) when
 its fetch returns and adopted at the next stint that starts after the
-probe admits it, also when `current.json` has moved again since. A new
+probe admits it. It stays the runner's choice while `current.json` names
+a build that is not on disk; a newer build that is on disk, or whose
+fetch returns first, takes its place. A new
 commit on `main` reaches a host within two stints when the download and
 the probe finish within the stint that read it.
 
@@ -682,8 +706,9 @@ the instance, or the instance id, `state.json`, the cgroup layout or the
 signal handlers fail. After taking the lock, a runner that cannot start
 writes a health record with phase `blocked` and the reason.
 
-One runner serves an instance. `run` takes an absolute `--state`; a
-relative one is a usage error, exit 64. It locks `runner.lock` in the
+One runner process at a time serves an instance. `run` takes an
+absolute `--state`, the form the unit passes; a relative one is a usage
+error, exit 64. It locks `runner.lock` in the
 state directory first, so a second runner of the same `--state` exits 2
 with `another runner holds <state>`. It then reads the instance id and
 binds the abstract Unix socket `sim-host-run.<instance-id>`, which it
@@ -691,8 +716,7 @@ holds until it exits. A second runner of the instance under another
 `--state` finds the name taken: it prints
 `another runner serves instance <instance-id>`, writes that reason to
 the `blocked` record of its own state directory and exits 2 before it
-loads `state.json` or makes a store call, so
-`hosts/<instance-id>/health.json` stays the first runner's. A metadata
+loads `state.json` or makes a store call. A metadata
 read that fails refuses the start under the state directory's lock
 alone. The unit names no network namespace, so every runner of a host
 shares the socket's name; a runner in another network namespace does
@@ -700,7 +724,16 @@ not. The socket is close-on-exec, and the kernel frees the name when the
 runner exits, a kill included, so the lock has no file to clean up and no
 clock. Where `SIM_HOST_METADATA` is set, the name is
 `sim-host-run.<instance-id>.<address>`, so the lock belongs to the id that
-address gave.
+address gave; a host leaves the variable unset, and two runners given
+different addresses do not exclude each other.
+
+The lock orders runner processes and nothing else. A put that a killed
+runner had already sent can still reach the bucket after its successor
+stored a record. An abstract name has no owner or mode: any process in
+the host's network namespace that binds the name refuses the runner the
+same way. A `sim-host`
+built before the lock binds no name, so it and a newer runner do not
+exclude each other under two state directories.
 
 ## Confirmation
 
@@ -845,49 +878,110 @@ removes the directory, as above, once no root names it.
 
 A build whose runs fail leaves each host with roots whose findings stay
 unresolved, so the fifth condition above keeps those roots and their
-`builds/<build>/` on disk after the assignment has moved on. Clear them
-host by host, as `sim`, with `jq` on `PATH`. `STATE` is the runner's
-`--state` and `BUILD` the failing build's SHA-256:
+`builds/<build>/` on disk after the assignment has moved on. Resolving a
+finding because its build was replaced is a retention decision, and it
+releases evidence: once every finding of a root is resolved and the
+other five conditions hold, the runner deletes the root with every
+bundle under it. The bucket keeps the root's three stored objects,
+`suspects.jsonl`, `findings.json` and `status.json`, and holds no
+bundle. Before you resolve a finding, copy off the host each bundle a
+person still needs. Leave unresolved each finding that still waits for
+triage or that should block a release; its root then stays. Only a
+`resolved` disposition meets the fifth condition.
 
-```sh
-NEW=$(jq -r .commit.build "$STATE/assignments/$(jq -r .assignment "$STATE/state.json").json")
-test "$NEW" != "$BUILD"
-jq -r --arg build "$BUILD" \
-  '.roots | to_entries[] | select(.value.build == $build) | .key' "$STATE/state.json" |
-while read -r CAMPAIGN; do
-  ROOT="$STATE/roots/$CAMPAIGN/confirm/state"
-  test -d "$ROOT" || continue
-  "$STATE/builds/$BUILD/campaign" findings --state "$ROOT" |
-    jq -r '.findings[] | select(.resolved == false) | .id' |
-    while read -r ID; do
-      "$STATE/builds/$BUILD/campaign" dispose --state "$ROOT" --finding "$ID" \
-        --disposition resolved --evidence "the assignment moved to build $NEW" ||
-        echo "dispose of $ID in $CAMPAIGN exited $?"
-    done
-done
-```
+The step runs as `sim` on one host, one root at a time, with `jq` on
+`PATH`. `STATE` is the runner's `--state`, `BUILD` the failing build's
+SHA-256 and `INSTANCE` this host's instance id, as `sim-host check`
+prints it under `instance`.
 
-`NEW` is the build of the copy in force. Stop at the `test` when it is
-still the failing build: the runner keeps a root of the assigned build,
-so wait until the host sweeps another build. The evidence is the text
-above with the new build's SHA-256 in it, and `dispose` records it as
-written.
+1. Check the build's files against its own record, and read the build of
+   the copy in force:
 
-| `dispose` exit | What to do |
-| --- | --- |
-| 0 | the finding is resolved |
-| 2 | `dispose` refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
-| 3 (`another process holds the state directory lock`) | a `confirm` of the root is running, or the runner is deleting the root: run the step again after the runner's next pass, and skip a root the runner has removed |
-| 4 | a record under the root's `confirm/state` does not read or verify: leave the root and read the line `dispose` printed |
+   ```sh
+   RECORD="$STATE/builds/$BUILD/record.json"
+   test "$(jq -r .build "$RECORD")" = "$BUILD" && echo "record ok"
+   test "$(sha256sum "$STATE/builds/$BUILD/archive/build" | cut -d' ' -f1)" = "$BUILD" &&
+     echo "archive ok"
+   test "$(sha256sum "$STATE/builds/$BUILD/campaign" | cut -d' ' -f1)" = \
+     "$(jq -r .campaign "$RECORD")" && echo "binary ok"
+   NEW=$(jq -r .commit.build "$STATE/assignments/$(jq -r .assignment "$STATE/state.json").json")
+   echo "the copy in force names build $NEW"
+   ```
 
-A root with no `confirm/state` has no finding to dispose. A row that
-carries `held` in place of `resolved` names a record the listing could
-not verify; the step leaves it, and its root stays until a person has
-read it. The step writes dispositions under each root's own
-`confirm/state` and nothing else: the next store pass stores the root's
-new findings, and the runner then deletes the root and, once no root
-names it, the build, when all six conditions above hold, the assigned
-build among them. The bucket keeps every object.
+   Go on only when the three lines print `ok` and `NEW` is a build's
+   SHA-256 other than `BUILD`. The three checks compare the files with
+   the host's own record; they do not authenticate the record. While
+   `NEW` is `BUILD`, `null` or empty, the host has not moved: the runner
+   keeps a root of the assigned build, so wait until the host sweeps
+   another build. The read shows what the copy named at that moment;
+   the runner itself reads the assigned build and the current root again
+   before it deletes a root.
+
+2. List the roots the step may clear: this instance's roots of the
+   build, other than the current root and a root marked `deleting`.
+
+   ```sh
+   jq -r --arg build "$BUILD" --arg instance "$INSTANCE" '.current as $current
+     | .roots | to_entries[]
+     | select(.value.build == $build and .value.instance == $instance
+         and .key != $current and .value.deleting != true)
+     | .key' "$STATE/state.json"
+   ```
+
+   A root of another instance is left as it is, and while it names the
+   build, the build stays on disk.
+
+3. For one listed root, with `CAMPAIGN` its name, list its findings. The
+   command writes nothing:
+
+   ```sh
+   ROOT="$STATE/roots/$CAMPAIGN/confirm/state"
+   "$STATE/builds/$BUILD/campaign" findings --state "$ROOT" |
+     jq -r '.findings[] | [.id, (if has("resolved") then .resolved else "held" end | tostring), (.blocker | tostring)] | @tsv'
+   ```
+
+   Each line holds a finding's id, `true` or `false` for resolved, and
+   whether it blocks a release. A root with no `confirm/state` directory
+   has no finding. A `findings` that exits other than 0 printed no
+   listing: read its line, which the health record also names under
+   `upload_error`, and leave the root. A row that reads `held` names a
+   record the listing could not verify; `dispose` does not resolve it,
+   and its root stays until a person has read it.
+
+4. Dispose one finding you reviewed, with `ID` its id. The command
+   writes only when `NEW` is a build other than `BUILD`:
+
+   ```sh
+   test "${#NEW}" -eq 64 && test "$NEW" != "$BUILD" &&
+     "$STATE/builds/$BUILD/campaign" dispose --state "$ROOT" --finding "$ID" \
+       --disposition resolved --evidence "the assignment moved to build $NEW"
+   echo "exit $?"
+   ```
+
+   The evidence is the text above with the new build's SHA-256 in it,
+   which marks the finding as retired with its build and not as fixed.
+
+   | Exit | What to do |
+   | --- | --- |
+   | 0 | `dispose` printed the disposition it recorded |
+   | 1 with nothing printed | `NEW` is no build other than `BUILD`, and nothing was written: go back to step 1 |
+   | 2 | `dispose` refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
+   | 3 (`another process holds the state directory lock`) | another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
+   | 4 | `dispose` holds, such as on a record under the root's `confirm/state` that does not read or verify: leave the root and read the line `dispose` printed |
+
+5. List the root again, as step 3 does, after each `confirm` of it has
+   ended. A root whose confirmation is `backlog`, or whose `pending` is
+   true in `state.json`, can still run queued jobs, and a later `confirm`
+   of it can record more findings. The root is clear when its
+   confirmation is `idle`, its `pending` is false and every row of its
+   listing is resolved.
+
+The step writes dispositions under each root's own `confirm/state` and
+nothing else. A later store pass stores the root's new findings, and the
+runner then deletes the root and, once no root names it, the build, when
+all six conditions above hold, the assigned build among them. A root
+that has left `.roots` of `state.json` is gone. The bucket keeps every
+object.
 
 ## Run a stored suspect line again
 
