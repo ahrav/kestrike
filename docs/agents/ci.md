@@ -5740,33 +5740,48 @@ pull request that cites a mutation report, follow
 - A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
   before the next merge that touches the same Cargo package. Start the tool
   from the checkout's top: its working directory is the tree it records, and
-  its record goes under `target/reproduce` of that directory. In the PR, cite
-  the run's result line and, from its `artifact.json`, the `revision` with
-  the `dirty` and `untracked` marks, the `release:` line of
-  `toolchain.rustc`, the recorded `environment`, `attempts_requested`, `lane`
-  and the executable's `sha256`. Cite neither the record's path nor the
-  host's name and paths that the record holds (`host.uname`,
-  `executable.path` and `package_root`). The result line is the
+  its record goes under `target/reproduce` of that directory unless
+  `--artifacts` names another. In the PR, cite
+  the run's result line and, from its `artifact.json`, each of these members
+  that the record holds: the `revision` with the `dirty` mark and whether
+  `untracked` is empty, the `release:` line of `toolchain.rustc`, the
+  recorded `environment`, `attempts_requested`, `lane` and the executable's
+  `sha256`. A run that ends ahead of a step leaves that step's members out,
+  as a failed build leaves out the executable's. Cite neither the record's
+  path nor a value that names the host or a path on it, as `host.uname`,
+  `executable.path` and `package_root` do. The result line is the
   tool's verdict: `not reproduced in N attempts` means that N attempts
-  passed, `reproduced: reproduced on attempt K` means that the case failed on
-  attempt K, and each other verdict names a run that reached neither.
+  passed, and `reproduced: reproduced on attempt K` means that the case
+  failed on attempt K. `crash` and `watchdog expiry` name an attempt that
+  ended with no judged pass or failure or ran past its bound, and each other
+  verdict says why the tool stopped; none of these shows that the case
+  failed or that it passed.
   `not reproduced` covers
   single-test isolation only. A count of attempts shows how rare a failure
   the run could still miss, and this rule sets no floor for it. Where a case
-  fails one run in 320, the rate a commit message of this tree reports, and
-  each attempt fails independently of the others, the tool
-  reads `not reproduced in 20 attempts` in 94 of 100 such runs and
-  `not reproduced in 1000 attempts` in 4 of 100, since
-  (319/320) to the power 20 is 0.94 and to the power 1,000 is 0.04.
+  run alone fails one attempt in 320 and each attempt fails independently of
+  the others, the tool reads `not reproduced in 20 attempts` in 94 of 100
+  such runs and `not reproduced in 1000 attempts` in 4 of 100, since
+  (319/320) to the power 20 is 0.94 and to the power 1,000 is 0.04. A rate
+  seen in a lane or under load does not carry over to attempts run alone:
+  the commit `197704152f` of this tree reports one failure in 320 runs of a
+  case under load and none in 9,600 runs of that case alone.
   `--lane` names the run and sets nothing, so the
-  caller puts the lane's variables listed below into the run's environment,
-  and a run with the plain profile reads `not reproduced` for a case that
-  fails under the lane's variables alone. `--target` takes `lib` or an
+  caller puts the lane's variables listed below into the run's environment.
+  A run with the plain profile reads `not reproduced` for a case that its
+  build holds and that fails under the lane's variables alone, and
+  `rejected input` for a case that only a lane's cfg compiles, as
+  `--cfg protocol_contract` and `--cfg loom` do; neither is evidence about
+  the failure. `--target` takes `lib` or an
   integration test. A case of a binary's own unit tests, which the inventory
   lists under a target such as `campaign`, `source_anchors` or
   `kestrike_bind`, reads `build failure: the build exited 101` there; run it
   by `cargo test -p NAME --bin BIN -- --exact CASE`, with BIN Cargo's name of
-  the binary, as `source-anchors` or `kestrike-bind`. Rebuild with the
+  the binary, as `source-anchors` or `kestrike-bind`, and with
+  `--include-ignored` behind the case for an ignored one. Such a run is an
+  attempt only where its summary counts one case passed or failed, since a
+  filter that selects no case exits 0 too; cite its command, the count of
+  runs and each run's summary line. Rebuild with the
   failing lane's compiler and
   environment: `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
@@ -5835,7 +5850,9 @@ pull request that cites a mutation report, follow
   which means that the cause does not start with `flaky`. A
   case of the target `kestrike` with an `ordinary` row takes
   a second row of the cfg `miri` with the same class and cause, since the
-  Miri build keeps the plain ignore. The row's `ticket` member names the
+  Miri build keeps the plain ignore. The second row is a quarantine row of
+  its own: it holds the five members too, and each of the two rows has its
+  gaps judged apart. The row's `ticket` member names the
   work that owns
   the flaky test by what it delivers, in lowercase words joined by hyphens,
   and holds no tracker number or link; the pull request names the ticket.
@@ -5848,12 +5865,10 @@ pull request that cites a mutation report, follow
   a reviewed registry edit whose pull request cites the
   still-open ticket. The validator reports a row lacking these, or expired, as
   a `policy gap`, and checks of the recipe only that its text is nonempty;
-  report a gap without blocking the pull request. The gap line has two forms:
-  `select-tests check` writes
-  `select-tests: policy gap: <cfg> <target>: <gap>` for each quarantine row of
-  the registry that has a gap on the local day, and a lane's `listing` or
-  `run` writes `select-tests: policy gap: <gap>` for the rows its listing
-  selects. Neither changes the exit. The quarantine lane checks
+  report a gap without blocking the pull request.
+  [The test selector](tools.md#the-test-selector) states the gap lines that
+  `select-tests check` and a lane's `listing` or `run` write, and their
+  exits. The quarantine lane checks
   the recipe's opening words, its target and its id, and a recipe it cannot
   use turns the lane red. The lane runs a case through its `ordinary` row
   alone. For a quarantine row of another cfg whose target and id an `ordinary`
