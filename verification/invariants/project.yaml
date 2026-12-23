@@ -2,7 +2,7 @@ system: kestrike
 scope:
   - the invariants I1 to I6 on the device kinds ebs, nvme and hdd, one row per (invariant, kind, lane) cell that an arm of the row judge judges at the row's bounds, from the one record whose text states the invariant
   - the device supplies S1 to S4 as crates/kestrike/src/storage/device/acceptance.rs:9-14 states them at the baseline commit, one row per (supply, kind) where a source states the supply as a checkable property, otherwise a trusted_base line
-  - the sources at the baseline commit 7f901c208b3e67ff15b8c29eb15bc25b3a170441, namely records of verification/obligations.json by id, Safety conjuncts of tla/*.tla and named invariants of quint/*.qnt
+  - the sources at the baseline commit 7f901c208b3e67ff15b8c29eb15bc25b3a170441, which the ledger's texts name H, namely records of verification/obligations.json by id, Safety conjuncts of tla/*.tla and named invariants of quint/*.qnt
 out_of_scope:
   - the cells on the long-running simulation lanes long-run and search-nightly, and every other record of a cell, which stay leads
   - the cells whose candidate's lane the row judge has no arm for (kani, verus, rc11, genmc)
