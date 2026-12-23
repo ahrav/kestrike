@@ -443,11 +443,25 @@ fn row_of(value: &Value, shared: &[String]) -> Result<Row, String> {
             "{of} sets {name}, a variable of the replay's own start"
         ));
     }
+    let at_top = match text_of(member(row, "directory", &of)?, &of)?.as_str() {
+        "checkout" => true,
+        "scratch" => false,
+        other => {
+            return Err(format!(
+                "{of} starts in {other:?}, which is neither checkout nor scratch"
+            ));
+        }
+    };
+    let head = match row.get("head") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err(format!("{of} holds a head other than true")),
+    };
     Ok(Row {
         arguments,
-        at_top: text_of(member(row, "directory", &of)?, &of)? == "checkout",
+        at_top,
         environment,
-        head: row.get("head") == Some(&Value::Bool(true)),
+        head,
         model,
         derived: match row.get("derived") {
             Some(derived) => pairs_of(derived, &of)?,
@@ -471,7 +485,15 @@ fn fixture_of(value: &Value) -> Result<Fixture, String> {
             [name, shard, violation, port, command, tail, log] => Ok(Made {
                 name: text_of(name, of)?,
                 shard: count_of(shard, of)?,
-                violation: count_of(violation, of)? == 1,
+                violation: match count_of(violation, of)? {
+                    0 => false,
+                    1 => true,
+                    _ => {
+                        return Err(format!(
+                            "{of} holds a case whose violation is neither 0 nor 1"
+                        ));
+                    }
+                },
                 port: match port {
                     Value::Null => None,
                     port => Some(count_of(port, of)?.to_string()),
@@ -491,6 +513,12 @@ fn fixture_of(value: &Value) -> Result<Fixture, String> {
         if !file_name(name) {
             return Err(format!(
                 "{of} holds the case {name:?}, which is no file name"
+            ));
+        }
+        if !kestrike_tools::judge_quint::SHARDS.contains(&case.shard) {
+            return Err(format!(
+                "{of} holds the case {name} of the shard {}, which is no shard",
+                case.shard
             ));
         }
         for (place, table, length) in [
@@ -1106,15 +1134,18 @@ impl Fixture {
     }
 
     /// The cases `select` picks, in the runner's order: every case for `all`, or one shard's.
-    fn selected(&self, select: &Value) -> Vec<&Made> {
+    fn selected(&self, select: &Value) -> Result<Vec<&Made>, String> {
+        let of = "a selector";
         let shard = match select {
-            Value::Integer(shard) => shard.to_string().parse::<usize>().ok(),
-            _ => None,
+            Value::String(word) if word.to_str() == Some("all") => None,
+            shard => Some(count_of(shard, of)?),
         };
-        self.cases
-            .iter()
-            .filter(|case| shard.is_none_or(|shard| case.shard == shard))
-            .collect()
+        let shards = kestrike_tools::judge_quint::SHARDS;
+        if let Some(shard) = shard.filter(|shard| !shards.contains(shard)) {
+            return Err(format!("{of} names {shard}, which is no shard"));
+        }
+        let picked = |case: &&Made| shard.is_none_or(|shard| case.shard == shard);
+        Ok(self.cases.iter().filter(picked).collect())
     }
 
     /// A case's result with its tokens `<case>`, `<port>` and `<inputs>`.
@@ -1351,8 +1382,9 @@ fn results(entry: &Object, rooted: &Rooted<'_>, fixture: &Fixture) -> String {
         Some(replace) => pairs_of(replace, of).expect(of),
         None => Vec::new(),
     };
-    let mut texts: Vec<String> = fixture
-        .selected(entry.get("select").expect(of))
+    let selected = fixture.selected(entry.get("select").expect(of));
+    let mut texts: Vec<String> = selected
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
         .into_iter()
         .filter(|case| !omitted.contains(&case.name))
         .map(|case| {
@@ -1384,8 +1416,9 @@ fn results(entry: &Object, rooted: &Rooted<'_>, fixture: &Fixture) -> String {
 /// entry's text, a file of `links` is a symbolic link, and a file of `without` is left out.
 fn cases(rooted: &Rooted<'_>, path: &str, entry: &Object, fixture: &Fixture) {
     let of = "a cases entry";
+    let selected = fixture.selected(entry.get("select").expect(of));
+    let mut selected = selected.unwrap_or_else(|refusal| panic!("{refusal}"));
     rooted.directory(path);
-    let mut selected = fixture.selected(entry.get("select").expect(of));
     selected.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     let first = match entry.get("first") {
         Some(first) => count_of(first, of).expect(of),
@@ -2686,8 +2719,9 @@ fn counted(given: &Fixture, whole: &Fixture, row: &str, files: &[Value]) -> Vec<
         }
         let select = entry.get("select").expect(of).clone();
         let sorted = |fixture: &Fixture| {
-            let mut names: Vec<String> = fixture
-                .selected(&select)
+            let selected = fixture.selected(&select);
+            let mut names: Vec<String> = selected
+                .unwrap_or_else(|refusal| panic!("{refusal}"))
                 .iter()
                 .map(|case| case.name.clone())
                 .collect();
@@ -3190,13 +3224,13 @@ fn behind_cutoffs(files: &[Value], frozen: &Fixture, listed: &Fixture) -> Result
             continue;
         }
         let select = member(entry, "select", of)?;
-        let mut recorded = frozen.selected(select);
+        let mut recorded = frozen.selected(select)?;
         recorded.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         let Some(cutoff) = recorded.get(first - 1) else {
             continue;
         };
         let ahead = |case: &&&Made| case.name <= cutoff.name;
-        if let Some(case) = listed.selected(select).iter().find(ahead) {
+        if let Some(case) = listed.selected(select)?.iter().find(ahead) {
             return Err(format!(
                 "the listed case {} sorts at or ahead of {}, the last of the first {first} recorded \
                  cases that a row makes",
@@ -3867,6 +3901,21 @@ fn a_row_without_one_of_its_outputs_is_refused() {
             "{refusal}"
         );
     }
+    for (member, value, said) in [
+        (
+            "directory",
+            Value::String("elsewhere".into()),
+            "starts in \"elsewhere\", which is neither checkout nor scratch",
+        ),
+        ("head", Value::Bool(false), "holds a head other than true"),
+        ("head", Value::Null, "holds a head other than true"),
+    ] {
+        let mut other = row.clone();
+        other.insert(member, value);
+        let refusal =
+            row_of(&Value::Object(other), &[]).expect_err("a row of another form is refused");
+        assert!(refusal.ends_with(said), "{refusal}");
+    }
 }
 
 #[test]
@@ -4068,6 +4117,61 @@ fn a_fixture_case_of_no_file_name_or_of_a_place_past_its_table_is_refused() {
             refusal.ends_with(&format!("names the place 1000000 of {table}, past its end")),
             "{refusal}"
         );
+    }
+    for (place, said) in [
+        (1, "of the shard 2, which is no shard"),
+        (2, "whose violation is neither 0 nor 1"),
+    ] {
+        let other = fixture(|case| case[place] = Value::Integer(2u64.into()));
+        let refusal = fixture_of(&other)
+            .map(|_| ())
+            .expect_err("a shard or a violation of another value is refused");
+        assert!(refusal.ends_with(said), "{refusal}");
+    }
+}
+
+#[test]
+fn a_selector_other_than_all_or_a_shard_is_refused_before_any_case_directory() {
+    let document = recorded();
+    let fixture = &document.fixture;
+    let said = |ended: std::thread::Result<()>| {
+        let panicked = ended.expect_err("a malformed selector fails");
+        let said = panicked.downcast_ref::<String>();
+        said.expect("the failure is a sentence").clone()
+    };
+    for (select, refusal) in [
+        ("null", "a selector is no count"),
+        ("\"every\"", "a selector is no count"),
+        ("-1", "a selector is no count"),
+        ("1.5", "a selector is no count"),
+        ("2", "a selector names 2, which is no shard"),
+    ] {
+        let select = json::parse_unique(select).expect("a JSON value");
+        let mut entry = Object::new();
+        entry.insert("kind", Value::String("cases".into()));
+        entry.insert("select", select);
+        entry.insert("first", Value::Integer(1u64.into()));
+        entry.insert("output", Value::String("out".into()));
+        entry.insert("head", Value::String("\"complete\": true".into()));
+        let made = Scratch::within(scratch_root(), "judge-quint-select");
+        let rooted = Rooted::opened(&made.0);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cases(&rooted, "cases", &entry, fixture);
+        }));
+        assert_eq!(said(ended), refusal);
+        let written = fs::read_dir(&made.0).expect("the row's directory lists");
+        assert_eq!(written.count(), 0, "{refusal}");
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            results(&entry, &rooted, fixture);
+        }));
+        assert_eq!(said(ended), refusal);
+        let files = [Value::Object(entry)];
+        let cut = behind_cutoffs(&files, fixture, fixture);
+        assert_eq!(cut, Err(refusal.to_owned()));
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            counted(fixture, fixture, "a row", &files);
+        }));
+        assert_eq!(said(ended), refusal);
     }
 }
 
