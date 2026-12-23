@@ -573,7 +573,7 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
         checkpointed?;
         finished.map_err(|error| Cut::new(format!("capture-finish {error:?}")))?;
         let (set, held) = (&mut store.possible, (store.read, store.own));
-        let opened = open_suffix(&mut store.client, set, held, (storage, &[]), bounds);
+        let opened = open_suffix(&mut store.client, set, held, (storage, &[]), bounds).0;
         let (read, opened) = opened.map_err(|refused| Cut::new(format!("suffix {refused:?}")))?;
         self.record = Some(*read.value());
         match opened {
