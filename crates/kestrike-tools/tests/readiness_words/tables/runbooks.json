@@ -297,7 +297,7 @@
   {"case": "a_committed_rollback_of_step_r1_ends_the_hold_of_its_own_run_alone",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"row": "Revision"}],
-   "equals": "17"},
+   "equals": "18"},
   {"case": "a_committed_rollback_of_step_r1_ends_the_hold_of_its_own_run_alone",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"row": "Revision"}],
@@ -2100,5 +2100,9 @@
           "The check is the default of every such start: it covers a zone whose running schema is unread, a zone with no running service, a stopped unit among them, and a zone's first reconciler start.",
           "It is waived only where both schemas are read and equal: the schema read from that executable and the schema the running service seals, read from the running invocation's line as the paragraph above states.",
           "The `schema` of a checkout's `status_contract.json` is no read of the schema an executable seals."],
-   "out": ["read the schema from `status.sealed`", "compare the `schema` of that build's contract", "Where they differ, or where the running schema is unread"]}
+   "out": ["read the schema from `status.sealed`", "compare the `schema` of that build's contract", "Where they differ, or where the running schema is unread"]},
+  {"case": "a_committed_control_plane_runbook_states_the_reconciler_s_command_build_and_runs_it_in_no_step",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "in": ["The command `build` is no service and the unit never starts it. It reads no configuration, opens neither the state directory nor the store table and sends no request: it prints on standard output the SHA-256 of the executable it was started from and the format set that build declares, and exits 0, 1 where it could not read its executable, which it prints as `build=unread` ahead of the same family lines, or could not write its print, and 2 for a word behind `build`, with no print. No step of this runbook runs it ([the reconciler guide](../../agents/reconciler.md#commands))."]}
 ]}
