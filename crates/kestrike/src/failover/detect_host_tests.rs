@@ -1362,6 +1362,63 @@ fn a_vetoed_suspect_leaves_the_count_until_new_dead_evidence() {
 }
 
 #[test]
+fn a_window_that_reads_alive_ends_a_veto() {
+    let mut b = bounds();
+    b.self_suspect = 2;
+    let mut w = watch_with(&[record(1, 11, 2), record(2, 12, 2)], b);
+    for t in [10, 20] {
+        tick(&mut w, t);
+    }
+    assert_eq!(
+        tick(&mut w, 30),
+        Some(RepairDemand {
+            suspects: 2,
+            until: 50
+        })
+    );
+    w.probe(reply(request_for(&w, 11), 24, Reading::Alive), 30)
+        .unwrap();
+    for (seq, t) in [(1, 35), (2, 45), (3, 55)] {
+        w.heartbeat(&beat(11, 7, seq, &[]), key, t).unwrap();
+        tick(&mut w, t + 5);
+    }
+    assert_eq!(
+        w.liveness(host(11)),
+        Some(Liveness::Alive),
+        "two healthy windows and the dwell end the vetoed suspicion"
+    );
+    for t in [70, 80] {
+        assert_eq!(tick(&mut w, t), None, "{t}: one suspect stands");
+    }
+    assert_eq!(
+        tick(&mut w, 90),
+        Some(RepairDemand {
+            suspects: 2,
+            until: 110
+        }),
+        "the peer's next suspicion counts with no DEAD vote"
+    );
+}
+
+#[test]
+fn an_alive_reply_to_a_peer_outside_a_probe_round_is_stale() {
+    let mut w = suspect();
+    let request = request_for(&w, 11);
+    w.probe(reply(request, 21, Reading::Alive), 30).unwrap();
+    let vetoed = w.snapshot();
+    let current = ProbeRequest {
+        cycle: request.cycle + 1,
+        ..request
+    };
+    assert_eq!(
+        w.probe(reply(current, 22, Reading::Alive), 31),
+        Err(WatchRefusal::Stale),
+        "the vetoed peer's own cycle takes no reply"
+    );
+    assert_eq!(w.snapshot(), vetoed);
+}
+
+#[test]
 fn an_untargeted_suspect_is_probed_and_vetoable() {
     let records = [
         record(1, 11, 2),
