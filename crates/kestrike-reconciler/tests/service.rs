@@ -1065,6 +1065,23 @@ mod runs {
         assert_eq!(document["directory_version"], json!(2), "{document}");
         let fresh = (json!(2), json!("Initial"), json!("Fresh"));
         assert_eq!(classes(&document), [unread(1), fresh], "{document}");
+        let named = format!(
+            "directory file {}: admitted",
+            scratch.path().join("directory.json").display()
+        );
+        let admissions = || {
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            let lines = log.lines().filter_map(|line| {
+                let at = line.find(&named)?;
+                Some(line[at + named.len()..].to_owned())
+            });
+            lines.collect::<Vec<_>>()
+        };
+        let both = [
+            " version 1 as this run's first directory, compared with no earlier directory",
+            ": version 1 -> 2",
+        ];
+        assert_eq!(admissions(), both);
         scratch.directory(|directory| {
             directory["version"] = json!(2);
             directory["zone_hold"] = json!(true);
@@ -1087,6 +1104,7 @@ mod runs {
         assert_eq!(document["verdicts"], Value::Null, "{document}");
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
+        assert_eq!(admissions(), both);
         let (_, calls) = calls(&scratch);
         assert!(
             calls.iter().all(|call| !call.starts_with("PutItem")),
