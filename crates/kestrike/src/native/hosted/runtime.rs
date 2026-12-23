@@ -634,10 +634,11 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// // One second on the runtime's clock.
 /// let deadline = now.saturating_add(1_000_000);
 /// // A get is refused where the table holds no free entry, where its deadline is not after the
-/// // call's own read of the clock, and behind a stop. A start awaits no session: where none is
-/// // active when the driver offers this get, it ends `OwnerUnavailable`, and a service that reads
-/// // that outcome submits a new get. The get's answer, its completion or its refusal, is kept and
-/// // printed behind the stop: a completion stays valid across a stop.
+/// // call's own read of the clock, and once admission is closed, by a stop or by the polling
+/// // thread's unwind. A start awaits no session: where none is active when the driver offers
+/// // this get, it ends `OwnerUnavailable`, and a service that reads that outcome submits a new
+/// // get. The get's answer, its completion or its refusal, is kept and printed behind the stop:
+/// // a completion stays valid across a stop.
 /// let answer =
 ///     handle.get([0x11; 32], now, deadline).map(|submitted| handle.wait(submitted.ticket));
 ///
