@@ -391,6 +391,10 @@ fn retired_local_artifacts_remain_ignored() {
 fn a_directory_named_target_is_ignored_at_every_depth_by_the_one_line() {
     let repo = Repo::new("target");
     fs::copy(top().join(".gitignore"), repo.path.join(".gitignore")).expect("the rules are copied");
+    match fs::remove_file(repo.path.join(".git/info/exclude")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{error}"),
+        _ => {}
+    }
     let reported = |name: &str| run(repo.command("git").args(["check-ignore", "-v", "--", name]));
     for name in [
         "crates/kestrike/target/reproduce",
