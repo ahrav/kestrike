@@ -585,7 +585,7 @@ lists directly ahead of it, the outcome the registry states for it and its shard
 declares a case adds its row there and leaves the recorded documents as they are. The name order
 of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds each added case to that place.
 `compare` and the listing tests read the runner's listing with the added cases taken out, and the
-registry case `each_cited_control_entry_is_its_control_text` holds an added control to its row's
+registry case `each_cited_control_entry_is_its_control_text` holds each added case to its row's
 outcome and shard. `declaration` of `crates/kestrike-tools/tests/judge_quint_replay.rs` writes
 `QUINT_INSTALL`, the `quint.install` of the registry the rows were recorded over, in place of the
 checkout's and removes the added cases from the registry and the roster that each start of the
@@ -594,6 +594,16 @@ judge's replay reads, so each row of the replay is judged under the recorded dig
 The same change adds a case to the family's test file for the new case's
 fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
 cases whose search and whose mutation the added case shares.
+
+A recorded run keeps its outcome, since its row is recorded. Where a check asks more of such a
+run's last state, an added run of the same recipe carries it:
+`watermark-run-refused-drop-keeps-the-adopted-floor` runs the recipe of
+`watermark-run-drop-refused-behind-another-writers-fifth-version`, and
+`crates/kestrike-tools/src/quint_check/watermark.rs` builds its outcome from the recorded run's
+outcome and the terms on the floor, the log's floor and the observation. A change of what the
+refused drop leaves behind goes to the added run. The family's test file holds each added
+watermark case to the SHA-256 of the input texts its verdict was read on, and passes over the
+model's digest while the model's blob differs from the recorded one, as `compare` does.
 
 `control` of `crates/kestrike-tools/src/quint_check/recorded_tests.rs` compares the recordings of the
 families that hold one case row and one input row a case, `coverage_recorded.json` and
@@ -627,7 +637,13 @@ header names them beside `over.command`, the recorder's command for them, and th
 their first recording: `over.rows` names the rows by case in `run_recorded.json` and counts them in
 the two family CLI recordings, `over.properties` names the models whose property rows
 `view_recorded.json` took again, and `over.controls` names the control rows that
-`registry_recorded.json` took again. `over.registry` of `judge_quint_replay_recorded.json` names the
+`registry_recorded.json` took again. The header of `registry_recorded.json` names the registry in
+`blobs` at the blob of the header's `commit`, where its recorder ran, and
+`the_head_names_its_commit_and_that_commit_s_blob_of_the_registry` of
+`crates/kestrike-tools/src/judge_quint/registry_tests.rs` holds the two to that pair. The rows of
+`over.controls` and of `written` restate entries of the checkout's registry, which
+`each_cited_control_entry_is_its_control_text` compares with them on each run, so a change of the
+registry leaves that blob as it is. `over.registry` of `judge_quint_replay_recorded.json` names the
 registry that recording laid over the tree beside the paths.
 
 A header that holds a `note` on the loss family beside `over` was taken with that family's files
@@ -850,6 +866,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/qualified_envelope/records.rs` | `crates/spdk-sys/native/select.rs` | Which lines of an install record are its controlled build's lineage: a line that starts with one of `Source: ` and `Patches: `, which `LINEAGE_LINE` of the Rust module matches at a line's start and which `LINEAGE` of `crates/spdk-sys/native/select.rs` holds as prefixes. `crates/spdk-sys/native/install.sh` writes the two lines into the record. `lineage` of the Rust module takes a record that holds such a line as one with a lineage only where it holds each of the two once, with a value other than the empty one, `unrecorded` and `stale`, and names it by the SHA-256 of the record's bytes; it names a record with no such line `unrecorded` and refuses every other. `lineage` of `select.rs` holds the same rule and parses the values of the two lines. `LINEAGE_LINES` of `crates/kestrike-tools/src/verify_receipts/envelope.rs` holds the same two prefixes and the same rule, by which the receipt verifier names the same identity or gives a gap. Both files refuse a record with a line that starts with `Build inputs: `, `Compilers: `, `Configure: ` or `Archive: `, the lines of one build's measurement, which stay in the install's `build.txt`: `MEASUREMENT` of `select.rs` holds the four prefixes, `MEASUREMENT_LINE` of the Rust module matches them at a line's start, and `MEASUREMENT_LINES` of `crates/kestrike-tools/src/verify_receipts/envelope.rs` gives the receipt verifier a gap for such a record. The eleven recorded rows whose record holds such a line, and the three whose record holds one of the two lineage lines alone, stand in `OTHERWISE` of `crates/kestrike-tools/src/qualified_envelope/writer_tests.rs` with the module's refusal, and `a_lineage_needs_each_of_its_two_lines_once_and_refuses_a_line_of_a_measurement` of `crates/spdk-sys/src/select_tests.rs` holds the refusal of `select.rs`. The files share the rule for a line's start: a line starts at the record's start and behind a line feed or a carriage return. The Rust module reads `\r\n`, a lone `\r` and `\n` as line ends, and `select.rs` and the receipt verifier split at `\n` and at `\r`, so a prefix behind a lone `\r` opens a line in each. `record` of `crates/spdk-sys/native/install.sh` drops each line of the six prefixes from the record it writes again and refuses a record that holds one of them behind a carriage return. A change to the set of prefixes changes both files. |
 | `crates/kestrike-tools/src/qualified_envelope/records.rs` | `scripts/rust-lane.sh` | The lineage identity of an install record: `native_identity` of `scripts/rust-lane.sh` sets `NATIVE_LINEAGE` to the SHA-256 of the record's bytes where `grep -oE` finds a `Source: ` or `Patches: ` field at a line's start and the fields it finds are the pinned `Source` line and the measured `Patches` line, once each, and to `unrecorded` where it finds none; it ends the lane at a record that holds a NUL byte, which the shell drops from what it reads, at any other set of such fields and at a read of the record that fails. `lineage` of the Rust module refuses a run whose `--lineage` is another value than that digest, or than `unrecorded` where no such line stands, and refuses a record that holds one of the two lines without the other, or one of them twice. `native_identity` ends the lane at a record with a line that starts with `Build inputs: `, `Compilers: `, `Configure: ` or `Archive: `, and `lineage` of the Rust module refuses such a record, so neither names it by a lineage. The two files share the two prefixes, the SHA-256 of the record's bytes and the rule for a line's start: the lane's patterns take a field at a line's start or behind a carriage return, `(^\|\r)`, and the Rust module starts a line behind `\n`, `\r\n` and a lone `\r`. The lane passes `NATIVE_LINEAGE` as the run's lineage, so the two definitions change together. |
 | `crates/kestrike-tools/src/scan_barriers/command.rs` | `scripts/rust-lane.sh` | The four calls of the lane `barriers` and what it reads of them: `limits` (its lines, into the step summary), `select --cargo-json FILE` (the one line it prints, the executable the lane runs and scans, and a nonzero exit as a failed lane), `identity --cargo-json FILE --target-features LIST --pins FILE --output FILE` (a nonzero exit as a failed lane) and `scan --executable PATH --output FILE --demangler CMD --identity FILE --extents FILE` (the exit, and the report's `credited`, `executable`, `sha256`, `reason`, each entry of `sites` with its `site`, `verdict`, `symbol`, `address`, `size`, `barriers`, `reason` and `calls`, and `identity` with `revision` and `ci`, which the lane's start of `lane-summary barriers` prints from the report: `barriers` of `crates/kestrike-tools/src/tools/lane_summary/scans.rs` reads those members). The cases of `crates/kestrike-tools/src/scan_barriers/command_tests.rs` hold the tool's side of the calls; no test holds the lane's words of them or joins the lane to the built tool. |
+| `crates/kestrike-tools/src/sizing_worksheet/spans.rs` | `crates/kestrike-tools/src/json.rs` | The member walk of one JSON object: each member's decoded key with the byte range of its value's text, a pair for each occurrence of a repeated key, the range from the value's first byte that is no white space to behind its last, a value's depth counted from itself, and no pair for a text that is no object of the reader's forms. `member_spans` of the JSON module builds each value with the reader and ends the process on a failed reservation; `members` of the worksheet's module delimits each key and each value by the object's structure, reads both with `json::try_parse` and returns a failed reservation as a refusal. `members_gives_the_pairs_and_the_refusals_of_the_reader_s_walk` and `both_walks_give_the_same_spans_on_the_checkout_s_worksheet_and_pin_records` of `crates/kestrike-tools/src/sizing_worksheet/spans_tests.rs` hold the pair on a table of texts and on the checkout's worksheet and two pin records. |
 | `crates/kestrike-tools/src/test_run/command.rs` | `crates/kestrike-tools/src/tools/lane_quarantine/rows.rs` | The quarantine lane's reading of a registry row's recipe, which `quarantine` of the lane script starts as `bash scripts/tool.sh lane-quarantine <evidence> <summary>`: the opening words `bash scripts/tool.sh reproduce-test`, optionally behind exactly the lane's three words `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`; the query `--registry-key`, which the lane starts as those three words, `--registry-key` and the recipe's other words, and whose answer it credits only at exit 0 with an empty standard error and one JSON object of the keys `target`, `id` and `reported` followed by a line feed: `target` and `id` compared with the row's, and the `reported` text of the run's exit the opening words of the verdict a reported row needs; and the `artifact: ` line of the run's standard error and the `artifact.json` it names, which the lane reads for the summary's executable line (`recipe` and `key` of the second module, and `Run::row` of `lane.rs` beside it). The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` hold the pair. |
 | `crates/kestrike-tools/src/test_run/run.rs` | `scripts/rust-lane.sh` | The codegen units of a release run's children: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports for its loom lane and `release_units` sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in the environment a release run is made over. The case `the_release_count_is_the_lane_scripts_count` of `crates/kestrike-tools/src/test_run/run_tests.rs` reads the lane script's one line `LIBRARY_TEST_UNITS=<n>` and fails where the two differ. |
 | `crates/kestrike-tools/src/tools/baseline_executor/kind.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md` | The constants of the kind `io2` from which the tool `baseline-executor` builds a baseline's executor, `IO2` of the Rust module, where each stands once for the tool: the start commit; the module's directory and the two names of the cell's form, `cell_form.rs` and `cell_form.start.rs`; the file of test modules with the line `mod gated;` and the line `mod io2;` that the overlay adds behind it; the package; the probe's id; the measure case's id; and the openings of the copy's name and of a staged file's name. The recipe names each of them in prose and gives the tool's one command line; the rule file `verification/measurement/targets/value-rules-io2.md` names the start commit; `crates/kestrike/src/storage/device/spdk/hardware_tests.rs` holds the two lines; and the two ids are the paths and names of `fn measure` in `hardware_tests/io2/measure.rs` and of `fn built_at_the_shipped_tick` in `hardware_tests/cell/measure.rs`. `the_constants_of_io2_are_the_names_the_checkout_and_the_kind_s_recipe_state` of `crates/kestrike-tools/src/tools/baseline_executor/tests.rs` reads those files as text. It holds `mod gated;` to one line of the file of test modules with `mod io2;` once, as the first line behind it that is no attribute line, with one line `#[cfg(test)]` between the two at most, the module's directory to that file's path and the added line's name, both forms to files of the directory, each id to its file's path and to one line that declares the function, the package to the manifest's name, the recipe to each constant and to one command line of the tool, and the rule file to the start commit. The case reads this tree's files: it holds the probe's id to this tree's cell, where the tool runs the probe of the start commit's cell, which no case reads, and it holds the recipe to the names alone, so the recipe's sentences on what the tool does are the editor's to keep. An edit of a constant changes the Rust module, the recipe and each file the case names in one change. The tool's source files are inputs of `verification/measurement/targets/workload-io2.json`, so the same change records their rows again. |
@@ -3735,12 +3752,18 @@ The ends:
   the attempt failed or no descriptor stood. The tool clears the group of a child that took that
   `KILL` once the start hands it back, SIGTERM and SIGKILL with no grace and the wait of up to 10
   seconds behind the `KILL`, and reaps it. A read that meets the pipe's end shows that every writer
-  has closed: the child has called `execve` or ended, and it gets no signal until the start hands
-  it back. Any other answer of the read shows neither, and the tool attempts no SIGKILL on it. The
+  has closed: the child has called `execve` or ended, and inside the 10 seconds of the wait it gets
+  no signal from that reading until the start hands it back. Two ends of the wait bring the SIGKILL
+  attempts stated below with no hand-back: a start that stays out to the end of those 10 seconds,
+  and a thread that starts the command and ends with no answer inside them. Any other answer of
+  the read shows neither, and the tool attempts no SIGKILL on it. The
   tool stops the group of each child that the start hands back and that took no such `KILL` as it
   stops a running command's: SIGTERM, a wait for the command's end and for the end of the group's
-  other members that ends 30 seconds behind the cut, SIGKILL, the wait of up to 10 seconds behind
-  it, and the reap. A process other than the child that holds a copy
+  other members, SIGKILL, the wait of up to 10 seconds behind it, and the reap. The wait between
+  the `TERM` and the `KILL` ends at the first reading that finds the command ended and no running
+  member of its group. Its deadline stands 30 seconds behind the cut, a clock reading the tool takes
+  at the cut ahead of any line it writes about it, so the time the start stayed out counts inside
+  the 30 seconds; the 10 seconds behind the `KILL` have their own deadline. A process other than the child that holds a copy
   of the write end, as a child that another thread of the same process forks does until its own
   `execve`, keeps the read at a writer, and the tool reads the command as ahead of its `execve` for
   that long; the tool itself forks from no other thread while the pipe stands. Where the start has
@@ -3758,6 +3781,12 @@ The ends:
   beside a recorded signal, and for a cut that did not complete; a start that has
   not returned 10 seconds behind its stop prints
   `deadline: the start of <command> did not return 10 seconds behind its stop; <command> may run`.
+  Where the thread that starts the command ends with no answer, the tool cannot tell whether a
+  command started. At the reading that finds the thread ended, inside the wait for the start's
+  return or inside the 10 seconds behind a cut, the tool makes the SIGKILL attempts of a start that
+  stays out, prints
+  `deadline: the thread that starts <command> ended with no answer; <command> may run`
+  and exits 125, also beside a recorded signal.
   The thread that forked the command lives until the tool has reaped the command or returns, so a
   parent-death signal the command requests is sent at that point and not at the start's return.
 - Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
@@ -3834,10 +3863,14 @@ name, each field from the state through the thread count and whatever fields the
 behind that count, each of a byte or more. Every other record fails the pass, so a record that
 a read cut short is no answer. A pass that fails counts as
 a member that runs for that pass alone: the wait goes on, and a later pass that finds no running
-member ends it. Where the wait reaches its 30 seconds behind a pass that failed, the tool says
-so. Behind the `KILL` the wait takes its passes the same way for up to 10 seconds, and where it
+member ends it. Where the wait reaches its bound behind a pass that failed, the tool says so, with
+the whole seconds that passed since the `TERM`. The bound stands 30 seconds behind the `TERM`, and
+for a child that a cut launch hands back 30 seconds behind the cut.
+Behind the `KILL` the wait takes its passes the same way for up to 10 seconds, and where it
 reaches that bound behind a pass that failed or found a running member, the tool says so and
-exits 125. Every wait reads the
+exits 125. The 10 seconds count from a clock reading the tool takes directly behind the clearing,
+behind its `KILL` or the attempt that sent none, and ahead of the line it writes about the
+clearing, so the write of that line runs inside them. Every wait reads the
 monotonic clock. The tool writes each line from a thread of its own and goes on after one second where
 standard error takes no byte. It ignores SIGXFSZ from its start, so a line written to a standard error
 at its file size limit fails with `EFBIG` and the stop goes on; the command starts with SIGXFSZ at its
@@ -3880,7 +3913,8 @@ that code. The handler writes the record ahead of its stop of the tool. Each of 
 the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds of the launch, the
 limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
-for each line the tool writes. A stop that arrives inside the launch ends the tool inside two waits
+for each line the tool writes outside those waits; a line written between a `KILL` and the wait
+behind it runs inside that wait's 10 seconds. A stop that arrives inside the launch ends the tool inside two waits
 of 10 seconds, or inside the 30 seconds of grace and the 10 seconds of reap where the command's
 program had started, and with `--end FILE` inside a further wait, for the write and the close of the
 file or for its close alone. The
@@ -3902,7 +3936,8 @@ Limits. A member of the group under another user ID, or one that left the group,
 tool can send. A pass reads a member under another user ID where `/proc` shows its record, so the
 stop or the drain exits 125 while that member runs; a member that left the group stands outside every pass. No case ran
 with a member under another user ID. A `/proc` that refuses a member's record to the tool fails each
-pass, the waits last their 30 and 10 seconds, and the tool exits 125: by the kernel's source a mount
+pass, the waits run to their bounds, 30 seconds behind the `TERM` (behind the cut for a child that
+a cut launch hands back) and 10 seconds behind the `KILL`, and the tool exits 125: by the kernel's source a mount
 with `hidepid=1` refuses the record of a process the tool
 may not trace. A `/proc` that leaves such a member out of its listing, as `hidepid=2` does, hides it
 from the pass. No case ran under either mount. No case holds a member that outlasts a `KILL` the

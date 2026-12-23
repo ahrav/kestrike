@@ -282,12 +282,12 @@ fn commanded(word: &str, values: &Values, sources: &mut Sources) -> Result<(Stri
 }
 
 /// `checked` reads and parses the record at `given` ahead of the committed context's reads, then
-/// returns the report of [`check`] in document order at an indent of one, a line feed, the report's
-/// `verdict` and a line feed.
+/// returns the report of [`check`] in document order at an indent of one and a line feed: one JSON
+/// document, whose `verdict` member holds the verdict.
 ///
 /// # Errors
 ///
-/// A reservation that fails for the report's text or for the verdict's line returns
+/// A reservation that fails for the report's text or for its line feed returns
 /// [`Refusal::unfit`], which [`command`] writes as the refusal line `readiness: refused: ` with
 /// nothing on standard output.
 fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, Refusal> {
@@ -297,16 +297,9 @@ fn checked(given: &Path, root: &Path, sources: &mut Sources) -> Result<String, R
     drop(data);
     let committed = committed(root, sources)?;
     let report = check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)?;
-    let verdict = match report.get("verdict") {
-        Some(Value::String(verdict)) => verdict.to_string(),
-        _ => return Err(Refusal::fault(text!("the report holds no text verdict"))),
-    };
     let mut text = json::try_indented_in_order_by(&Value::Object(report), 1)?;
-    text.try_reserve(verdict.len().saturating_add(2))
-        .map_err(|_| Refusal::unfit())?;
-    for piece in ["\n", &verdict, "\n"] {
-        text.push_str(piece);
-    }
+    text.try_reserve(1).map_err(|_| Refusal::unfit())?;
+    text.push('\n');
     Ok(text)
 }
 
