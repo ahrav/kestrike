@@ -1,14 +1,19 @@
 kestrike-soak
 kestrike-soak --help
+kestrike-soak build
 
 Runs the bound soak of the volume the state directory's mappings record, or,
-with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The program
-reads its inputs from the environment. Its command line takes one word,
---help or -h, which prints this text. Any other word, and a second word,
-ends the program with exit status 2 and one line on standard error that
-names the first word it refuses. The program reads its command line ahead of
-either mode: ahead of the mappings, the receipt, the state directory's lock
-and any device step.
+with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The two
+modes read their inputs from the environment. The command line takes one
+word: --help or -h, which prints this text, or build, which prints this
+program's own build, the SHA-256 of its executable and the format set it
+declares, as `kestrike::failover::rollout::print` states the text. For
+build the program reads no variable of the environment and no mappings
+file and reaches no device. Any other word, and a second word, ends the
+program with exit status 2 and one line on standard error that names the
+first word it refuses. The program reads its command line ahead of either
+mode: ahead of the mappings, the receipt, the state directory's lock and
+any device step.
 
 The soak run:
 
@@ -102,14 +107,18 @@ Exit status, each with what stands behind it:
   0  The soak run drained with no failure, and the receipt holds the run's
      lines. In the device acceptance mode the driver attached and its
      record accepts every supply, and the record stands on standard
-     output. For --help or -h, this text stands on standard output.
+     output. For --help or -h, this text stands on standard output. For
+     build, the print stands on standard output.
   1  The soak run recorded a failure, a failed receipt write included, or
      ended inconclusive. The receipt holds the lines the run wrote, and a
      failed receipt write leaves it short of them. Where the first write
      cannot empty a regular receipt that stood, the receipt keeps the
      earlier run's bytes and none of this run's lines. In the device
      acceptance mode the attach or a supply is refused, and the refusal or
-     the record stands on standard output.
+     the record stands on standard output. For build, the executable could
+     not be read, and the print states build=unread ahead of the declared
+     rows, or the print could not be prepared or written, with no line on
+     standard error; what standard output holds then binds no digest.
   2  The program ended on an error: a word of the command line it does not
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a
@@ -136,7 +145,9 @@ Exit status, each with what stands behind it:
      and for --help or -h the write of this text, returned an error or
      outlasted its bound of 30 seconds, or the stream could not be
      prepared for the write. The record, the refusal or the text is not
-     known to stand whole on standard output.
+     known to stand whole on standard output. The print of build is not
+     among these: a standard output that does not take it ends the program
+     with status 1, and the bound of 30 seconds does not cover its write.
 
 A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status.

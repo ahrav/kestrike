@@ -28,6 +28,9 @@ mod local_fs;
 #[path = "support/build_word.rs"]
 mod build_word;
 
+#[path = "support/build_refusal.rs"]
+mod build_refusal;
+
 /// A fresh 0700 state directory under a unique name in a private parent, created exclusively so the test owns
 /// everything under it; the run's state-directory rule admits it, and dropping the guard removes it.
 fn scratch(name: &str) -> Scratch {
@@ -81,11 +84,15 @@ fn soak(mappings: &Path, receipt: &Path, seconds: &str) -> Output {
 }
 
 /// `kestrike-soak build` prints the soak program's own build and exits 0 with an empty environment: it reads
-/// no variable, names no mappings file and reaches no device. A word behind `build` is refused with status 2
-/// and no print.
+/// no variable, names no mappings file and reaches no device. A word behind `build` is refused with status 2,
+/// no print and the program's one line for a word it does not take, which quotes that word, also where the
+/// line cannot be written, on a device that takes no byte and at the process's file size limit.
 #[test]
 fn build_prints_the_soak_program_s_build_and_reads_no_variable() {
     build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-soak").as_ref());
+    build_refusal::ends_2_where_standard_error_takes_no_byte(
+        env!("CARGO_BIN_EXE_kestrike-soak").as_ref(),
+    );
     let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
         .env_clear()
         .args(["build", "build"])
@@ -95,7 +102,7 @@ fn build_prints_the_soak_program_s_build_and_reads_no_variable() {
     assert_eq!(refused.stdout, b"");
     assert_eq!(
         String::from_utf8_lossy(&refused.stderr),
-        "kestrike-soak: build takes no argument\n"
+        refused_word("\"build\"")
     );
 }
 
@@ -492,6 +499,19 @@ fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
 /// file size limit to zero. Its standard error is the new regular file `name` of `dir`, so the first byte the child
 /// writes there raises the signal. `capped` returns the child's status and the file's length.
 fn capped(command: &mut Command, dir: &Path, name: &str) -> (std::process::ExitStatus, u64) {
+    capped_on(command, dir, name, |command, errors| {
+        command.stderr(errors);
+    })
+}
+
+/// [`capped`] with the new regular file `name` of `dir` as the stream that `stream` gives it to: the child's
+/// standard error, or its standard output.
+fn capped_on(
+    command: &mut Command,
+    dir: &Path,
+    name: &str,
+    stream: impl FnOnce(&mut Command, fs::File),
+) -> (std::process::ExitStatus, u64) {
     use std::os::unix::process::CommandExt;
     fn cap() -> std::io::Result<()> {
         let done = |done: bool| {
@@ -520,7 +540,7 @@ fn capped(command: &mut Command, dir: &Path, name: &str) -> (std::process::ExitS
         }
     }
     let path = dir.join(name);
-    let errors = fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
@@ -528,7 +548,8 @@ fn capped(command: &mut Command, dir: &Path, name: &str) -> (std::process::ExitS
     // SAFETY: `cap` runs in the forked child ahead of the exec. It makes system calls on its own stack, takes no
     // lock and allocates nothing.
     unsafe { command.pre_exec(cap) };
-    let output = command.stderr(errors).output().unwrap();
+    stream(command, file);
+    let output = command.output().unwrap();
     (output.status, fs::metadata(&path).unwrap().len())
 }
 
@@ -547,11 +568,14 @@ fn a_final_line_past_the_file_size_limit_of_standard_error_leaves_each_run_its_e
     let absent = dir.join("absent/mappings");
     let mut usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     usage.env_clear();
+    let mut behind_build = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    behind_build.env_clear().args(["build", "check"]);
     let rows = [
         ("acceptance-selector", acceptance_command("2", None)),
         ("acceptance-usage", acceptance_command("1", None)),
         ("acceptance-error", acceptance_command("1", Some(&absent))),
         ("soak-usage", usage),
+        ("a-word-behind-build", behind_build),
         (
             "soak-mappings",
             soak_command(Path::new("notes"), Path::new("receipt"), "1"),
@@ -574,6 +598,18 @@ fn a_final_line_past_the_file_size_limit_of_standard_error_leaves_each_run_its_e
         assert_eq!(status.code(), Some(2), "{row}: {status}");
         assert_eq!(taken, 0, "{row}: the capped file took no byte");
     }
+    // The print of `build` on a standard output under the same cap: the word ends 1, the status of a print that
+    // standard output did not take, and not by the limit's signal.
+    let mut build = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    build.env_clear().arg("build").current_dir("/");
+    let (status, taken) = capped_on(&mut build, &dir, "build-print", |command, print| {
+        command.stdout(print);
+    });
+    assert_eq!(
+        (status.code(), status.signal(), taken),
+        (Some(1), None, 0),
+        "the print of build at the file size limit: {status}"
+    );
 }
 
 #[test]
@@ -950,8 +986,28 @@ const HELP: &str = include_str!("../help/kestrike-soak.txt");
 
 fn refused_word(quoted: &str) -> String {
     format!(
-        "kestrike-soak: the command line holds {quoted}, and it takes --help or -h alone; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
+        "kestrike-soak: the command line holds {quoted}, and it takes --help, -h or build alone; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
     )
+}
+
+/// The print the soak executable under test owes for `build`: a build line with the SHA-256 of that
+/// executable's bytes, computed here, ahead of the 21 rows of the set this build declares, in the set's order.
+fn build_print() -> String {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(fs::read(env!("CARGO_BIN_EXE_kestrike-soak")).unwrap())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("build={digest}\n{}", build_word::declared_rows())
+}
+
+/// What a word row of the command line owes: the help text, the build's print, or the refusal that quotes a
+/// word.
+#[derive(Clone, Copy)]
+enum Answer {
+    Help,
+    Build,
+    Refused(&'static str),
 }
 
 fn mode_command(mode: &str, mappings: &Path, receipt: &Path) -> Command {
@@ -961,24 +1017,55 @@ fn mode_command(mode: &str, mappings: &Path, receipt: &Path) -> Command {
     }
 }
 
+/// A word of the command line is answered ahead of both modes, with the variables of either mode set: `--help`
+/// and `-h` print the help text, `build` prints the build's print, and every other word and each second word
+/// is refused by the one line that quotes the first word the program refuses. No row changes the standing
+/// receipt, the mappings file or the state directory, which holds no owner lock behind it; with no word the
+/// same variables take that lock. The print of `build` is the text the same executable prints under an empty
+/// environment, so no variable of either mode changes what the word prints. The refused rows around the word
+/// hold a word behind it, the word behind `--help` and `-h`, its spelling in another case, behind two dashes
+/// and one letter short, and the word with a byte that is no UTF-8.
 #[test]
 fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_and_the_owner_lock()
 {
+    use Answer::{Build, Help, Refused};
     use std::os::unix::ffi::OsStrExt;
     const STANDING: &[u8] = b"{\"line\": \"an earlier run's evidence\"}\n";
     const RECORD: &[u8] = b"not a mappings record";
-    let rows: [(&[&[u8]], Option<&str>); 11] = [
-        (&[b"--help"], None),
-        (&[b"-h"], None),
-        (&[b"--version"], Some("\"--version\"")),
-        (&[b"--dry-run"], Some("\"--dry-run\"")),
-        (&[b"check"], Some("\"check\"")),
-        (&[b"--frobnicate"], Some("\"--frobnicate\"")),
-        (&[b"--help", b"check"], Some("\"check\"")),
-        (&[b"-h", b"--version"], Some("\"--version\"")),
-        (&[b"check", b"--help"], Some("\"check\"")),
-        (&[b"a\nb"], Some("\"a\\nb\"")),
-        (&[b"\xffcheck"], Some("\"\u{fffd}check\"")),
+    let print = build_print();
+    let bare = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .arg("build")
+        .output()
+        .unwrap();
+    assert_eq!(
+        (bare.status.code(), String::from_utf8_lossy(&bare.stdout)),
+        (Some(0), print.as_str().into()),
+        "the premise: under an empty environment the executable prints its own digest and the declared rows"
+    );
+    let rows: [(&[&[u8]], Answer); 22] = [
+        (&[b"--help"], Help),
+        (&[b"-h"], Help),
+        (&[b"build"], Build),
+        (&[b"--version"], Refused("\"--version\"")),
+        (&[b"--dry-run"], Refused("\"--dry-run\"")),
+        (&[b"check"], Refused("\"check\"")),
+        (&[b"--frobnicate"], Refused("\"--frobnicate\"")),
+        (&[b"--help", b"check"], Refused("\"check\"")),
+        (&[b"-h", b"--version"], Refused("\"--version\"")),
+        (&[b"check", b"--help"], Refused("\"check\"")),
+        (&[b"a\nb"], Refused("\"a\\nb\"")),
+        (&[b"\xffcheck"], Refused("\"\u{fffd}check\"")),
+        (&[b"build", b"build"], Refused("\"build\"")),
+        (&[b"build", b"check"], Refused("\"check\"")),
+        (&[b"build", b"--help"], Refused("\"--help\"")),
+        (&[b"build", b"\xffcheck"], Refused("\"\u{fffd}check\"")),
+        (&[b"--help", b"build"], Refused("\"build\"")),
+        (&[b"-h", b"build"], Refused("\"build\"")),
+        (&[b"Build"], Refused("\"Build\"")),
+        (&[b"--build"], Refused("\"--build\"")),
+        (&[b"buil"], Refused("\"buil\"")),
+        (&[b"build\xff"], Refused("\"build\u{fffd}\"")),
     ];
     let mut seen = Vec::new();
     let mut expected = Vec::new();
@@ -988,7 +1075,7 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
         fs::write(&record, RECORD).unwrap();
         fs::write(&receipt, STANDING).unwrap();
         let stand = entries(&dir);
-        for (words, refused) in rows {
+        for (words, answer) in rows {
             let output = mode_command(mode, &record, &receipt)
                 .args(words.iter().map(|word| std::ffi::OsStr::from_bytes(word)))
                 .output()
@@ -1001,9 +1088,10 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
                 (fs::read(&receipt).unwrap(), fs::read(&record).unwrap()),
                 entries(&dir),
             ));
-            let (status, printed, line) = match refused {
-                None => (0, HELP.to_owned(), String::new()),
-                Some(quoted) => (2, String::new(), refused_word(quoted)),
+            let (status, printed, line) = match answer {
+                Help => (0, HELP.to_owned(), String::new()),
+                Build => (0, print.clone(), String::new()),
+                Refused(quoted) => (2, String::new(), refused_word(quoted)),
             };
             expected.push((
                 (mode, words),
@@ -1103,9 +1191,11 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
     );
     let absent = "kestrike-soak: reservation inputs: missing KESTRIKE_N_REG\n";
     let word = refused_word("\"--version\"");
+    let behind_build = refused_word("\"check\"");
+    let print = build_print();
     struct Ending<'a> {
         row: &'a str,
-        word: Option<&'a str>,
+        words: &'a [&'a str],
         full_output: bool,
         status: i32,
         printed: &'a str,
@@ -1115,7 +1205,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
     let rows = [
         Ending {
             row: "an absent input",
-            word: None,
+            words: &[],
             full_output: false,
             status: 2,
             printed: "",
@@ -1128,7 +1218,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
         },
         Ending {
             row: "a refused word",
-            word: Some("--version"),
+            words: &["--version"],
             full_output: false,
             status: 2,
             printed: "",
@@ -1139,8 +1229,17 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
             ],
         },
         Ending {
+            row: "a word behind build",
+            words: &["build", "check"],
+            full_output: false,
+            status: 2,
+            printed: "",
+            line: &behind_build,
+            stated: &["a word of the command line it does not take"],
+        },
+        Ending {
             row: "the help text",
-            word: Some("--help"),
+            words: &["--help"],
             full_output: false,
             status: 0,
             printed: HELP,
@@ -1149,12 +1248,33 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
         },
         Ending {
             row: "the help text on a standard output that refuses writes",
-            word: Some("--help"),
+            words: &["--help"],
             full_output: true,
             status: 3,
             printed: "",
             line: UNDELIVERED,
             stated: &["for --help or -h the write of this text, returned an error"],
+        },
+        Ending {
+            row: "the build's print",
+            words: &["build"],
+            full_output: false,
+            status: 0,
+            printed: &print,
+            line: "",
+            stated: &["For build, the print stands on standard output."],
+        },
+        Ending {
+            row: "the build's print on a standard output that refuses writes",
+            words: &["build"],
+            full_output: true,
+            status: 1,
+            printed: "",
+            line: "",
+            stated: &[
+                "For build, the executable could not be read",
+                "or the print could not be prepared or written, with no line on standard error",
+            ],
         },
     ];
     let mut seen = Vec::new();
@@ -1162,7 +1282,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
     for ending in rows {
         let Ending {
             row,
-            word,
+            words,
             full_output: full,
             status,
             printed,
@@ -1181,12 +1301,13 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
             );
         }
         for stream in ["open", "closed", "refusing"] {
-            let receipt = if word.is_some() { &standing } else { &fresh };
+            let receipt = if words.is_empty() { &fresh } else { &standing };
             let mut command = soak_command(&record, receipt, "1");
-            match word {
-                Some(word) => command.arg(word),
-                None => command.env_remove("KESTRIKE_N_REG"),
-            };
+            if words.is_empty() {
+                command.env_remove("KESTRIKE_N_REG");
+            } else {
+                command.args(words);
+            }
             if full {
                 let refusing = fs::OpenOptions::new().write(true).open("/dev/full");
                 command.stdout(refusing.unwrap());

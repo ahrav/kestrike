@@ -49,14 +49,15 @@ fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
+    let selector = || std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
     let words = std::env::args_os().skip(1);
-    match selected(words, selector.as_deref(), soak, acceptance) {
+    match selected(words, selector, soak, acceptance) {
         Ok(Selected::Ran(status)) => status,
         Ok(Selected::Help) => ended(helped(HELP.trim_end_matches('\n'))),
+        Ok(Selected::Build) => ExitCode::from(kestrike::failover::rollout::print::word()),
         Ok(Selected::Refused(word)) => {
             complain(format_args!(
-                "kestrike-soak: the command line holds {word:?}, and it takes --help or -h alone; the program reads its inputs from the environment, which kestrike-soak --help lists"
+                "kestrike-soak: the command line holds {word:?}, and it takes --help, -h or build alone; the program reads its inputs from the environment, which kestrike-soak --help lists"
             ));
             ExitCode::from(2)
         }

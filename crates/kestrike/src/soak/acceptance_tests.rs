@@ -4494,9 +4494,12 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
                 );
             };
             default();
-            let soak = selected(std::iter::empty(), None, ignored, |_| {
-                panic!("the acceptance mode started")
-            });
+            let soak = selected(
+                std::iter::empty(),
+                || None,
+                ignored,
+                |_| panic!("the acceptance mode started"),
+            );
             assert_eq!(
                 soak.map_err(|error| error.to_string()),
                 Ok(Selected::Ran(true)),
@@ -4506,7 +4509,7 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
             let selector = std::ffi::OsStr::new("2");
             let acceptance = selected(
                 std::iter::empty(),
-                Some(selector),
+                || Some(selector.to_owned()),
                 || panic!("the soak run started"),
                 |given| (given == selector, ignored()),
             );
@@ -4514,6 +4517,50 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
                 acceptance.map_err(|error| error.to_string()),
                 Ok(Selected::Ran((true, true))),
                 "the acceptance mode's start, with its selector"
+            );
+        },
+    );
+}
+
+/// The one word `build` is selected behind the `SIGXFSZ` disposition, with no read of the selector and no start
+/// of a mode: the words' iterator finds the signal ignored at its first read, the selector and both modes panic
+/// where they are called, and the result is [`Selected::Build`]. A word behind `build` is refused by that
+/// word, again with no selector read. A `selected` that read the selector ahead of the words, or ran a mode
+/// for the word, panics here.
+#[test]
+fn the_word_build_is_selected_behind_the_sigxfsz_disposition_with_no_selector_read_and_no_mode() {
+    child(
+        "the_word_build_is_selected_behind_the_sigxfsz_disposition_with_no_selector_read_and_no_mode",
+        || {
+            let ignored = || {
+                let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+                holds(libc::SIGXFSZ, &status, "SigIgn:")
+            };
+            // SAFETY: `SIG_DFL` selects the kernel's default disposition for `SIGXFSZ` alone.
+            let set = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+            assert_ne!(set, libc::SIG_ERR);
+            assert!(
+                !ignored(),
+                "the premise: the case set SIGXFSZ to its default"
+            );
+            let read = |words: &'static [&'static str]| {
+                let words = words.iter().map(move |word| {
+                    assert!(ignored(), "a word is read behind the disposition");
+                    std::ffi::OsString::from(word)
+                });
+                let result: std::io::Result<Selected<()>> = selected(
+                    words,
+                    || panic!("the selector was read"),
+                    || panic!("the soak run started"),
+                    |_| panic!("the acceptance mode started"),
+                );
+                result.map_err(|error| error.to_string())
+            };
+            assert_eq!(read(&["build"]), Ok(Selected::Build));
+            assert!(ignored(), "the word leaves SIGXFSZ ignored");
+            assert_eq!(
+                read(&["build", "check"]),
+                Ok(Selected::Refused("check".to_owned()))
             );
         },
     );
