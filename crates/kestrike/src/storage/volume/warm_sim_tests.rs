@@ -326,7 +326,16 @@ pub(crate) fn tenure_a_untrusted(
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
     let session = predecessor_session();
-    tenure_on(shard(), session, count, content, None, Some(untrusted)).0
+    tenure_on(
+        media(MEDIA),
+        shard(),
+        session,
+        count,
+        content,
+        None,
+        Some(untrusted),
+    )
+    .0
 }
 
 /// [`tenure_a_with`] for `shard`: the checkpoint and its unit identities name `shard`.
@@ -336,7 +345,20 @@ pub(crate) fn tenure_a_on(
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
     let session = crate::storage::session_on(shard, 3, 3);
-    tenure_on(shard, session, count, content, None, None).0
+    tenure_on(media(MEDIA), shard, session, count, content, None, None).0
+}
+
+pub(crate) fn tenure_a_over(store: Media, count: u8, content: impl Fn(u8) -> Vec<u8>) -> TenureA {
+    tenure_on(
+        store,
+        shard(),
+        predecessor_session(),
+        count,
+        content,
+        None,
+        None,
+    )
+    .0
 }
 
 /// Publishes `payload`, four metadata bytes then the body, as object `n` through `dev` and services both shards'
@@ -376,13 +398,22 @@ pub(crate) fn tenure_replacing(
     TenureA,
     Option<super::super::super::recovery::delta::Record>,
 ) {
-    tenure_on(shard(), session, count, content, replaced, None)
+    tenure_on(
+        media(MEDIA),
+        shard(),
+        session,
+        count,
+        content,
+        replaced,
+        None,
+    )
 }
 
 /// The tenure reads a scripted provider whose reading is the fixture's trusted one. With `untrusted`, that object
 /// is published behind the others, a millisecond of the monotonic clock later and under one queued untrusted
 /// reading, which the tenure's later publications share.
 fn tenure_on(
+    store: Media,
     shard: crate::net::ownership::Shard,
     session: crate::storage::Session,
     count: u8,
@@ -393,7 +424,6 @@ fn tenure_on(
     TenureA,
     Option<super::super::super::recovery::delta::Record>,
 ) {
-    let store = media(super::super::super::volume_fixture::MEDIA);
     let storage = storage(1);
     let buffers = super::super::super::volume_fixture::arena_with(4, 9);
     let wrote = session.get();

@@ -909,6 +909,50 @@ fn a_volume_lost_alone_is_replaced_once_at_the_next_generation_and_starts_cold_o
     others_keep_serving(&report, &[S3]);
 }
 
+const UNWRITTEN: u64 = 0xF1EE_7B10_5EED_0004;
+
+fn a_seeded_replacement_reports_as_a_zeroed_one() {
+    let config = Config::lost_alone(1);
+    let shared = passing(&config);
+    replaced_once(&shared, S3, &[]);
+    assert_eq!(shared.volumes.cold, [S3], "the replacement starts cold");
+    let zeroed = run(&config);
+    assert_eq!(
+        zeroed.as_ref().ok(),
+        Some(&shared),
+        "a second run over a zeroed replacement"
+    );
+    let seeded = {
+        let _seeded = super::volumes::Seeded::hold(UNWRITTEN);
+        run(&config)
+    };
+    assert_eq!(
+        seeded.as_ref().ok(),
+        Some(&shared),
+        "seed {UNWRITTEN:#x}: a replacement volume of seeded bytes attaches cold and formats as a zeroed one does (Plant::MagicAlone fails here)"
+    );
+}
+
+#[test]
+fn a_replacement_volume_of_seeded_bytes_attaches_cold_and_formats_as_a_zeroed_one_does() {
+    let media = crate::storage::volume_fixture::seeded_media(UNWRITTEN);
+    let prefix = crate::storage::warm_sim::PREFIX as usize * crate::storage::IO_UNIT;
+    for block in media.borrow()[..prefix].chunks(crate::storage::IO_UNIT) {
+        assert!(
+            block.iter().any(|&byte| byte != 0),
+            "seed {UNWRITTEN:#x}: each block of the metadata prefix holds nonzero bytes"
+        );
+    }
+    a_seeded_replacement_reports_as_a_zeroed_one();
+    let failed = crate::storage::unwritten_armed(a_seeded_replacement_reports_as_a_zeroed_one);
+    assert!(
+        failed.contains(
+            "a replacement volume of seeded bytes attaches cold and formats as a zeroed one does (Plant::MagicAlone fails here)"
+        ),
+        "{failed}"
+    );
+}
+
 /// s3's volume is lost while s4's is impaired: the receipt latches held, the loop's replacement step waits `Held` and
 /// the shard carries `CorrelatedHold` with no provider call, until the operator's release; the replacement then runs
 /// as for a lone loss. s4 keeps serving under `VolumeImpaired`.

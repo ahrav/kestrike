@@ -486,6 +486,30 @@ fn config(seed: u64, max_transfer: u32) -> SimConfig {
 #[cfg(test)]
 pub(crate) const MEDIA: u64 = 1 << 22;
 
+/// In the seeded warm fixture, both root slots begin with root magic, and every delta-region unit begins with record magic.
+#[cfg(test)]
+pub(crate) fn seeded_media(seed: u64) -> Media {
+    use super::recovery::unwritten_tests::{led_root, led_unit, seed as fill};
+    use super::warm_sim::{PREFIX, block_unit, region};
+    let store = media(MEDIA);
+    let mut words = super::seeded::SplitMix64::new(seed);
+    let roots = super::recovery::Layout {
+        unit: IO_UNIT as u32,
+        metadata_units: PREFIX,
+    };
+    let mut bytes = store.borrow_mut();
+    fill(&mut words, &mut bytes[..]);
+    for slot in 0..2 {
+        bytes[slot * IO_UNIT..(slot + 1) * IO_UNIT].copy_from_slice(&led_root(&mut words, roots));
+    }
+    for lsn in 0..region() {
+        let at = block_unit(lsn) as usize * IO_UNIT;
+        bytes[at..at + IO_UNIT].copy_from_slice(&led_unit(&mut words)[..]);
+    }
+    drop(bytes);
+    store
+}
+
 /// Attaches `storage`'s volume over a fresh simulated disk.
 #[cfg(test)]
 pub(crate) fn attach<'s, 'a>(

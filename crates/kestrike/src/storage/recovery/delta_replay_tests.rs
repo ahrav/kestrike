@@ -16,10 +16,12 @@ use super::delta_tests::{
     SESSION, block, packed, packed_as, packed_at, packed_sectored, push, remove, shard, wide,
 };
 use super::load_guard::{LoadCause, LoadLimits};
+use super::unwritten_tests::{armed, hole as unwritten_hole, led_unit, seed};
 use crate::failover::records::{Layout, Suffix};
 use crate::index::Key;
 use crate::storage::extent::ExtentLocator;
-use crate::storage::record::Crc32c;
+use crate::storage::record::{Crc32c, HeaderMismatch};
+use crate::storage::seeded::SplitMix64;
 
 impl Patch {
     /// The fate of the checkpoint entry `entry`.
@@ -517,6 +519,82 @@ fn a_hole_is_damage_below_the_certified_end_or_before_a_passed_block_and_otherwi
     assert_eq!(load.report.damage.len(), 1);
     assert_eq!(load.report.damage[0].lsn, 0);
     assert!(load.report.tails.is_empty());
+}
+
+const UNWRITTEN: u64 = 0x00DE_17A5_EED0_0003;
+
+type Shown = (Vec<CaptureEntry>, Vec<(u64, bool)>, Vec<(u64, bool)>, bool);
+
+fn shown(load: &SuffixLoad) -> Shown {
+    let headers = |holes: &[Hole]| {
+        let header = |hole: &Hole| (hole.lsn, matches!(hole.cause, BlockHole::Header(_)));
+        holes.iter().map(header).collect()
+    };
+    let report = &load.report;
+    (
+        load.entries.clone(),
+        headers(&report.damage),
+        headers(&report.tails),
+        load.installable(),
+    )
+}
+
+fn seeded_units() -> [Box<[u8; UNIT_LEN]>; 2] {
+    let mut words = SplitMix64::new(UNWRITTEN);
+    let mut plain = Box::new([0; UNIT_LEN]);
+    seed(&mut words, &mut plain[..]);
+    [led_unit(&mut words), plain]
+}
+
+fn never_written(units: Option<[Box<[u8; UNIT_LEN]>; 2]>) -> [Shown; 2] {
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(wide(0, 0, 1))]));
+    for (lsn, unit) in (1..).zip(units.into_iter().flatten()) {
+        medium.units.insert(lsn, unit);
+    }
+    let tail = medium.replay(&[], 0, &[suffix(0, 1, 3)]);
+    let hole = medium.replay(&[], 0, &[suffix(0, 2, 3)]);
+    [shown(&tail), shown(&hole)]
+}
+
+fn seeded_lsns_read_as_over_zeros() {
+    let a = wide(0, 0, 1);
+    let zeros = never_written(None);
+    let tail = (vec![a.clone()], vec![], vec![(1, true)], true);
+    let hole = (vec![a], vec![(1, true)], vec![], false);
+    assert_eq!(zeros, [tail, hole], "LSNs 1 and 2 hold zeros");
+    let [led, plain] = seeded_units();
+    for unit in [&led, &plain] {
+        assert!(
+            unit.iter().any(|&byte| byte != 0),
+            "seed {UNWRITTEN:#x}: a never-written unit holds nonzero bytes"
+        );
+    }
+    assert_eq!(
+        never_written(Some(seeded_units())),
+        zeros,
+        "seed {UNWRITTEN:#x}: never-written LSNs of seeded bytes read as the tail and the hole they read over zeros (Plant::MagicAlone fails here)"
+    );
+    let past_magic = Some(BlockHole::Header(HeaderMismatch::Version {
+        found: u32::from_le_bytes(led[8..12].try_into().unwrap()),
+    }));
+    assert_eq!(unwritten_hole(block(1), &led), past_magic);
+    let found = u64::from_le_bytes(plain[..8].try_into().unwrap());
+    let at_magic = Some(BlockHole::Header(HeaderMismatch::Magic { found }));
+    assert_eq!(unwritten_hole(block(2), &plain), at_magic);
+}
+
+/// With `armed`, the seeded unit carrying the record magic at LSN 1 fails the comparison with the replay over zeros.
+#[test]
+fn never_written_lsns_of_seeded_bytes_read_as_the_tail_and_the_hole_they_read_over_zeros() {
+    seeded_lsns_read_as_over_zeros();
+    let failed = armed(seeded_lsns_read_as_over_zeros);
+    assert!(
+        failed.contains(
+            "read as the tail and the hole they read over zeros (Plant::MagicAlone fails here)"
+        ),
+        "{failed}"
+    );
 }
 
 #[test]
