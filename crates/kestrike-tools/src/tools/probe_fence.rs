@@ -19,7 +19,9 @@
 //! its standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed
 //! sequence and cut to its first 4,000 code points. A command that the tool does not see end
 //! within 120 seconds of its start ends the tool, which stops the command it started and no
-//! process below it.
+//! process below it. A command that ends in time and leaves a process that holds its output open
+//! ends the tool so as well, at 120 seconds, with the line `it ran past 120 seconds`, exit 2 and
+//! no receipt.
 //!
 //! The tool writes a receipt only for a refused probe, one that exited with another status than 0
 //! and whose output, cut as above, holds the row's `probe.expect`: the receipt's own text is what
@@ -29,8 +31,11 @@
 //! command and leaves an earlier receipt as it stands: words, an id, a ledger or a row the tool
 //! cannot read, a fence the ledger does not hold, a start with SIGCHLD ignored, a receipts'
 //! directory that is absent or that stands outside its place or behind a link, and a receipt the
-//! tool cannot remove. The tool compares no receipt with a row: whether a stored receipt is stale
-//! is the validator's judgment.
+//! tool cannot remove. The judgment of the receipts' directory comes a second time, ahead of the
+//! write: where the directory was moved or put behind a link while the commands ran, the tool
+//! ends there with exit 2, behind both commands, with the earlier receipt gone and none written.
+//! The tool compares no receipt with a row: whether a stored receipt is stale is the validator's
+//! judgment.
 //!
 //! A receipt holds the fence's id, the two strings, the identity's output with the white space at
 //! its ends stripped, the probe's output and exit status, the time of the write and `refused`,

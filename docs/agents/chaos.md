@@ -140,10 +140,15 @@ command failed. Either writes one line of cause on standard error. Exit 1 leaves
 fence with no receipt, and so does an exit 2 behind the tool's removal of the earlier
 receipt. An exit 2 ahead of the removal starts no command and leaves an earlier receipt
 as it stands: the tool could not read its words, the ledger or the row, the ledger holds
-no such fence, the directory `chaos/receipts/fences/` is absent or is reached through a
-link, or the receipt could not be removed. Behind an exit 2 whose line reads
+no such fence, the tool was started with SIGCHLD ignored, the directory
+`chaos/receipts/fences/` is absent or is reached through a link, or the receipt could
+not be removed. The tool judges that directory a second time ahead of its write: where
+the directory was moved or put behind a link while the commands ran, exit 2 comes behind
+both commands, with the earlier receipt gone and none written. Behind an exit 2 whose line reads
 `cannot write`, list `chaos/receipts/fences/`: a failed write can leave its new file,
 `.<fence-id>.json.new`, there or, where it failed behind the rename, the receipt.
+Exit 120 means the tool could not write its own line; where that is the line on
+standard output, a valid receipt stands behind it.
 A receipt records
 no digest of the probe's sources: `scripts/tool.sh` builds the whole tools crate,
 `crates/kestrike-tools/`, with the workspace's `Cargo.toml`, `Cargo.lock` and `.cargo/`,
