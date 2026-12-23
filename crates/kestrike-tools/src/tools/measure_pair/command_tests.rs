@@ -2353,10 +2353,13 @@ impl Write for Shared {
 /// error holds the notes and behind them the observation's lines, each once, and standard
 /// output the lines. Where one file of a bounded size stands behind both streams and has room
 /// for the notes and the lines alone, the lines stand whole and the exit status is the
-/// run's: no byte of the observation takes their room.
+/// run's: no byte of the observation takes their room. An ending that holds no text for
+/// standard output, as a targets file that holds none of the run's rows gives, asks for no
+/// file, and standard error holds its notes and the observation behind them.
 ///
-/// The case rejects a command that writes the observation ahead of the lines, and one that
-/// writes no observation or writes it ahead of the notes.
+/// The case rejects a command that writes the observation ahead of the lines, one that
+/// writes no observation or writes it ahead of the notes, and one that writes it beside
+/// lines alone.
 #[test]
 fn the_observation_is_written_behind_the_notes_and_behind_the_lines() {
     let desk = Desk::new();
@@ -2380,6 +2383,16 @@ fn the_observation_is_written_behind_the_notes_and_behind_the_lines() {
         (code, text(err), text(out)),
         (0, format!("{notes}{reading}"), ended.out.clone())
     );
+
+    let bare = Ended {
+        code: 0,
+        out: String::new(),
+        err: ended.err.clone(),
+    };
+    let mut err = Vec::new();
+    let unasked = || -> io::Result<File> { panic!("no file is asked for") };
+    let code = written(&bare, &observed, &mut err, unasked, File::sync_data, close);
+    assert_eq!((code, text(err)), (0, format!("{notes}{reading}")));
 
     let room = (notes.len() + ended.out.len()) as u64;
     let both = desk.path("both");
