@@ -2672,3 +2672,56 @@ fn a_takeover_that_a_watched_row_grades_under_another_halt_is_noted_for_the_resu
         "the tick under the store halt graded host 1's entry a takeover, and the resume's tick latches it"
     );
 }
+
+#[test]
+fn a_noted_takeover_grade_outlasts_the_row_that_showed_it() {
+    for reopen in [false, true] {
+        let name = match reopen {
+            false => "an abandon ends the row",
+            true => "the first rebuild of a reopen ends the row",
+        };
+        let (mut gate, mut world) = unfinished();
+        let command = handoff(&world, 3, 7);
+        let moved = tick(&mut gate, &mut world, vec![command]).admitted;
+        assert_eq!(pairs(&moved), [(3, 3)], "{name}");
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(1);
+        world.inputs.store_alarm = true;
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), Some(Reason::StoreRegression), "{name}");
+        world.inputs.store_alarm = false;
+        world.later(1);
+        let record = world.records.get_mut(&shard(3)).unwrap();
+        record.owner = host(1);
+        record.attempts += 1;
+        record.standby = None;
+        let record = *record;
+        world.unreported.push(shard(3));
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(1);
+        world.unreported.clear();
+        let mut entry = serving_entry(&record);
+        entry.recovery.kind = Some(RecoveryKind::Takeover);
+        world.entries.insert(shard(3), entry);
+        world.renew(host(1));
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(1);
+        let mut commands = vec![Command::Resume];
+        match reopen {
+            false => commands.insert(0, Command::Abandon { id: moved[0].id }),
+            true => {
+                let mut kept = Gate::succeeding(bounds(), &gate);
+                let rebuilt = kept.rebuild([], [], [], None, world.now_us);
+                assert_eq!(rebuilt, Ok(()), "{name}");
+                gate = kept;
+            }
+        }
+        let resumed = tick(&mut gate, &mut world, commands);
+        assert_eq!(
+            (read(&resumed), gate.unreleased().count()),
+            (TAKEOVER, 0),
+            "{name}: the tick that graded the target's entry a takeover noted it"
+        );
+    }
+}
