@@ -1937,6 +1937,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.requests.census()
     }
 
+    /// Over its lifetime, the owner counts each admitted GET once when `send` reports consuming its COMPLETE or ERROR frame. It counts each PUT once when the PUT reaches its published or failed terminal, including failures from timeout or cancellation.
     pub fn answered(&self) -> u64 {
         let (serve, put) = (self.serve.report(), self.put.report());
         serve.completed
