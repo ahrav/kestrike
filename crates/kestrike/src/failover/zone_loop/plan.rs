@@ -3377,6 +3377,7 @@ pub(crate) mod cures {
         pub(crate) static DECLARING: RefCell<BTreeSet<Host>> = const { RefCell::new(BTreeSet::new()) };
         pub(crate) static ABANDONS: Cell<bool> = const { Cell::new(false) };
         pub(crate) static FREES: Cell<bool> = const { Cell::new(false) };
+        pub(crate) static UNOWNED: RefCell<BTreeSet<Shard>> = const { RefCell::new(BTreeSet::new()) };
     }
 
     pub(crate) fn reset() {
@@ -3384,6 +3385,11 @@ pub(crate) mod cures {
         SINCE.take();
         FAILED.take();
         DECLARING.take();
+        UNOWNED.take();
+    }
+
+    pub(crate) fn unowned(shard: Shard) -> bool {
+        UNOWNED.with_borrow(|shards| shards.contains(&shard))
     }
 
     pub(super) fn declares(host: Host) -> bool {

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
 use crate::failover::records::{ERA, Host, MIN_ERA, ShardRecord, VolumeId};
+use crate::failover::report::status::{Class, ZonePart};
 use crate::failover::report::tests::unavailable_headroom;
 use crate::failover::report::{
     BuildIdentity, Gauge, Headroom, Phase, Reader, RecordedRole, ReportKey, VolumeEntry, Writer,
@@ -141,6 +142,10 @@ struct Lab {
     busy: BTreeMap<u64, u64>,
     /// The owner's entry reads `Phase::Recovering` for these shards on this round.
     recovering: Vec<u32>,
+    /// While true, `close` runs `ZoneLoop::tick` and keeps its status part and each row's class.
+    parts: bool,
+    part: Option<ZonePart>,
+    classes: Vec<(u32, Class)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +194,9 @@ impl Lab {
             units: UNITS,
             busy: BTreeMap::new(),
             recovering: Vec::new(),
+            parts: false,
+            part: None,
+            classes: Vec::new(),
         }
     }
 
@@ -251,7 +259,16 @@ impl Lab {
         cures::LEAVES_OUT.set(self.leaves_out);
         let directory = Ok(self.cell.fixture.directory());
         let now_us = self.cell.now_us;
-        let survey = (self.cell.zone).survey(directory, &mut self.cell.fixture.world, now_us);
+        let survey = match self.parts {
+            false => (self.cell.zone).survey(directory, &mut self.cell.fixture.world, now_us),
+            true => {
+                let tick = (self.cell.zone).tick(directory, &mut self.cell.fixture.world, now_us);
+                let rows = tick.survey.status().shards.iter();
+                self.classes = rows.map(|row| row.shard.get()).zip(tick.classes).collect();
+                self.part = Some(tick.part);
+                tick.survey
+            }
+        };
         let outcomes = self.cell.actuate(&survey);
         self.cell.after_actuate();
         self.count(&survey);
@@ -518,6 +535,7 @@ impl Lab {
             .map(|entry| Status {
                 tenure: entry.tenure,
                 entry: Some(*entry),
+                ended: entry.ended,
                 ..Status::idle(
                     entry.shard,
                     entry.volume,
