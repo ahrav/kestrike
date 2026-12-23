@@ -28,9 +28,8 @@
 //! `2 + 2 * (1 + metadata_retries)` blocks per attach, run outside it. A charge is for issue: the bucket drains with
 //! the clock alone, so a command that stalls, fails or never completes holds its bytes only until they drain, and the
 //! bucket is empty one interval after its last charge.
-//! During a sealed cold bootstrap the share charges 4096 bytes at `Volume::submit` for each of these reads: a later
-//! piece of a longer slot A, a piece of slot B read at the byte a verified longer slot A names, and a piece of a
-//! slot B candidate. The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
+//! During a sealed cold bootstrap or at a sealed warm bootstrap's gate under a label other than `Labeled::Shared`, `Volume::submit` charges the recovery I/O share the submitted byte length for each later piece of a longer slot A, each piece of slot B read at the offset a verified longer slot A names, and each piece of a slot B candidate.
+//! The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
 //! Behind a refused warm load on a sealed area, the share charges every cold root read, the reads of slot A's first
 //! block and of slot B at its fixed block address included.
 //! On an atomic area under `Labeled::Unlabeled`, `Labeled::Pending` or `Labeled::Committed`, a cold or warm bootstrap
