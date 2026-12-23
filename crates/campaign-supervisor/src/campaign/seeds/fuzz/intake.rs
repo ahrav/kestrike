@@ -560,13 +560,18 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
     let Some(failures) = directory(base, OsStr::new("failures"))? else {
         return Ok(());
     };
+    let mut stored = Vec::new();
     for found in failures.names().map_err(held)? {
         let name = found.to_string_lossy();
         if name.ends_with(".tmp") {
             continue;
         }
-        let stored = failures.subdirectory(&found).map_err(Unreadable::from)?;
-        let (key, record) = recorded(stored.as_ref(), &name)?;
+        let directory = failures.subdirectory(&found).map_err(Unreadable::from)?;
+        let (key, record) = recorded(directory.as_ref(), &name)?;
+        let line = line(&name, &record);
+        stored.push((name.into_owned(), key, line));
+    }
+    for (name, key, line) in stored {
         if !listed.contains(&*name) {
             failures.sync().map_err(held)?;
             let list = match &mut list {
@@ -579,7 +584,6 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
                 }
             };
             if !listed.contains(&*name) {
-                let line = line(&name, &record);
                 list.append(line.as_bytes()).map_err(held)?;
                 printed(&line);
             }
@@ -588,6 +592,8 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
     }
     Ok(())
 }
+
+const RERUNS: [&str; 4] = ["reproduced", "unreproduced", "diverged", "not run"];
 
 fn recorded(stored: Option<&HeldDir>, name: &str) -> Result<(String, Value), Error> {
     let unread = || Error::Held(format!("failures/{name}/record.json is no record"));
@@ -598,11 +604,16 @@ fn recorded(stored: Option<&HeldDir>, name: &str) -> Result<(String, Value), Err
     let record: Value = record
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .ok_or_else(unread)?;
-    let key = record["key"].as_str().filter(|key| id(key) == *name);
-    let whole =
-        record["build"].is_string() && record["rerun"].is_string() && record["run"].is_u64();
-    let key = key.filter(|_| whole).ok_or_else(unread)?.to_owned();
-    Ok((key, record))
+    let stored = record["key"].as_str();
+    let stored = stored.filter(|stored| id(stored) == *name && key(stored) == *stored);
+    let build = record["build"].as_str().and_then(Digest::parse);
+    let rerun = record["rerun"].as_str();
+    let rerun = rerun.filter(|rerun| RERUNS.contains(rerun));
+    let revision = record.get("revision");
+    let revision = revision.is_none_or(|revision| revision.is_null() || revision.is_string());
+    let whole = build.is_some() && rerun.is_some() && revision && record["run"].is_u64();
+    let stored = stored.filter(|_| whole).ok_or_else(unread)?.to_owned();
+    Ok((stored, record))
 }
 
 fn named(base: &HeldDir, key: &str) -> Result<Option<HeldDir>, Error> {

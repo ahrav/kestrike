@@ -5483,9 +5483,69 @@ fn a_directory_at_a_key_s_name_waits_for_the_intake_that_stages_the_key() {
 fn recorded_at(root: &Path, key: &str) -> PathBuf {
     let stored = root.join("failures").join(id(key));
     std::fs::create_dir_all(&stored).unwrap();
-    let record = json!({"key": key, "run": 0, "build": "b", "rerun": "not run"});
+    let record = json!({"key": key, "run": 0, "build": "b".repeat(64), "rerun": "not run"});
     std::fs::write(stored.join("record.json"), record.to_string()).unwrap();
     stored
+}
+
+#[test]
+fn a_repair_refuses_a_record_outside_the_stored_form_ahead_of_its_first_line() {
+    session!(case, plan, worker, session);
+    let long = "k".repeat(crate::campaign::seeds::KEY_BOUND + 1);
+    let build = "b".repeat(64);
+    let record = |key: &str, build: &str, rerun: &str| json!({"key": key, "run": 0, "build": build, "rerun": rerun});
+    let mut numbered = record("numbered", &build, "not run");
+    numbered["revision"] = json!(7);
+    let refused = [
+        ("a key past the bound", record(&long, &build, "not run")),
+        (
+            "a build that is no digest",
+            record("short build", "b", "not run"),
+        ),
+        (
+            "a rerun outside the four",
+            record("odd rerun", &build, "maybe"),
+        ),
+        ("a revision that is a number", numbered),
+    ];
+    let list = plan.root.join("findings.jsonl");
+    let before = std::fs::read(plan.root.join("fuzz.json")).unwrap();
+    for stored in ["a claim", "z claim"] {
+        recorded_at(&plan.root, stored);
+    }
+    for (row, record) in refused {
+        let key = record["key"].as_str().unwrap().to_owned();
+        let stored = plan.root.join("failures").join(id(&key));
+        std::fs::create_dir_all(&stored).unwrap();
+        std::fs::write(stored.join("record.json"), record.to_string()).unwrap();
+        let mut keys = BTreeMap::new();
+        let held = repaired(session.root, &mut keys);
+        assert!(
+            matches!(&held, Err(Error::Held(reason)) if reason.contains("is no record")),
+            "{row}: {held:?}"
+        );
+        assert!(!list.exists(), "{row}: no line ahead of the refusal");
+        assert_eq!(
+            std::fs::read(plan.root.join("fuzz.json")).unwrap(),
+            before,
+            "{row}"
+        );
+        let admitted = known(session.root, &key);
+        assert!(
+            matches!(admitted, Err(Error::Held(_))),
+            "{row}: {admitted:?}"
+        );
+        std::fs::remove_dir_all(&stored).unwrap();
+    }
+    let mut revised = record("a revision", &build, "reproduced");
+    revised["revision"] = json!("r1");
+    let stored = plan.root.join("failures").join(id("a revision"));
+    std::fs::create_dir_all(&stored).unwrap();
+    std::fs::write(stored.join("record.json"), revised.to_string()).unwrap();
+    let mut keys = BTreeMap::new();
+    repaired(session.root, &mut keys).unwrap();
+    assert_eq!(findings(&plan.root).len(), 3);
+    assert_eq!(keys.len(), 3);
 }
 
 #[test]
