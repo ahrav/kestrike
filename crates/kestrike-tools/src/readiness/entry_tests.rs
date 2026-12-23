@@ -2675,6 +2675,7 @@ fn each_status_row_of_the_header_is_compared_with_the_entry() {
     page_refused(&planted, [STATUS_ROW, second], "VERIFIED", "DRAFT");
     let first = "| Status | VERIFIED |\n| Status | DRAFT |";
     page_refused(&planted, [STATUS_ROW, first], "DRAFT", "VERIFIED");
+    page_refused(&planted, [STATUS_ROW, first], "VERIFIED", "DRAFT");
     let other = "| Status | x |\n| Status | VERIFIED |";
     page_refused(&planted, [STATUS_ROW, other], "VERIFIED", "DRAFT");
     let equal = "| Status | DRAFT |\n| Status | x |\n| Status | DRAFT |";
