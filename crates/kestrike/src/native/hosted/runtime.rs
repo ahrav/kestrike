@@ -497,7 +497,10 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// // Never returns, so the process stays alive behind a release held in the device's reach, until
 /// // the host or the device is confirmed contained from outside. Parking shows nothing of the
-/// // device.
+/// // device. The hold lasts only while nothing ends the process: as `docs/agents/hosted-client.md`
+/// // says, a service takes its manager's signal in a handler or a waiting thread of its own and
+/// // calls `stop`, and a service unit's stop timeout ends a hold before the host is contained,
+/// // where ending the process is safe only after that.
 /// fn hold() -> ! {
 ///     loop {
 ///         std::thread::park();
