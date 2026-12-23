@@ -525,8 +525,31 @@ fn outside_probe_prints_the_owner_clock_of_a_hit() {
         );
     }
     if std::env::var_os("OUTSIDE_HIT_KERNELS").is_some() {
+        sha_blocks();
         for len in [4_096, 8_192, 16_384] {
             kernels(len);
         }
     }
 }
+
+/// Prints the median ticks of one chain of SHA-256 compressions over one block and over four.
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+fn sha_blocks() {
+    if !super::sha_one::detected() {
+        return;
+    }
+    let blocks = [[0x5A_u8; 64]; 4];
+    let mut state = super::SHA256_IV;
+    let four = median_ticks(20_001, |_| {
+        // SAFETY: `detected` returned true above, so the CPU has every feature `compress` enables.
+        unsafe { super::sha_one::compress(&mut state, &blocks) }
+    });
+    let one = median_ticks(20_001, |_| {
+        // SAFETY: `detected` returned true above, so the CPU has every feature `compress` enables.
+        unsafe { super::sha_one::compress(&mut state, &blocks[..1]) }
+    });
+    println!("kernels sha one {one} four {four} state {}", state[0]);
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_endian = "little", not(miri))))]
+fn sha_blocks() {}
