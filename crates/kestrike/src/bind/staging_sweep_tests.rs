@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::held_directory::HeldDirectory;
 use super::lock::{OWNER_RECORDS, OwnerLock};
 use super::mappings::{KeptStaging, Mappings, swept};
-use super::mappings_tests::sample;
+use super::mappings_tests::{eni, sample};
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use crate::failover::assignment_tests::record;
 
@@ -49,6 +49,28 @@ fn mappings_bytes() -> Vec<u8> {
     bytes
 }
 
+/// The encoder's bytes of a record with an ENI and one next hop. Under `group` the text of that next hop's MAC
+/// has its group bit set, `0b` for `0a`, and no other byte differs: the record's proof refuses a file that is
+/// whole otherwise.
+fn eni_bytes(group: bool) -> Vec<u8> {
+    let dir = scratch("encoded-eni");
+    let mut owner = sample(None);
+    owner.eni = Some(eni(1));
+    owner.write(&dir.join("mappings")).unwrap();
+    let text = fs::read_to_string(dir.join("mappings")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let (written, refused) = ("@0a:00:00:00:01:00", "@0b:00:00:00:01:00");
+    assert_eq!(
+        text.matches(written).count(),
+        1,
+        "premise: the record holds its one next hop: {text}"
+    );
+    match group {
+        true => text.replace(written, refused).into_bytes(),
+        false => text.into_bytes(),
+    }
+}
+
 fn listed(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .unwrap()
@@ -72,7 +94,7 @@ enum Swept {
 
 type Plant = fn(&Path);
 
-const ROWS: [(&str, Plant, Swept); 27] = [
+const ROWS: [(&str, Plant, Swept); 29] = [
     ("mappings.tmp", |at| private(at, b""), Swept::Removed),
     (
         "mappings.tmp",
@@ -83,6 +105,16 @@ const ROWS: [(&str, Plant, Swept); 27] = [
         "mappings.tmp",
         |at| private(at, &mappings_bytes()),
         Swept::Removed,
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, &eni_bytes(false)),
+        Swept::Removed,
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, &eni_bytes(true)),
+        Swept::Kept(PROOF),
     ),
     (
         "mappings.tmp",
