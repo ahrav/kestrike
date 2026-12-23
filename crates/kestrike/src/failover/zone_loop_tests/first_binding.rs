@@ -1,4 +1,4 @@
-use crate::failover::attachments::{InstanceId, Mismatch};
+use crate::failover::attachments::{InstanceId, Mismatch, Peer};
 use crate::failover::poll::{self, Holder, Reads, owner_listing};
 use crate::failover::records::{EventKind, Host, attachment_seq};
 use crate::failover::retire::Target;
@@ -12,7 +12,7 @@ use super::actuate::{Cell, census_of, plant_volume, shard, take_over};
 use super::config::config_of;
 use super::directory::instance;
 use super::observe::volume;
-use super::reclaim::{detaches, gone, kinds, reclaims_of};
+use super::reclaim::{detaches, enrolled_slot_host, gone, kinds, rebind, reclaims_of};
 
 /// The fixture models a stray by adding `instance(99)` only to `world.instances`.
 pub(super) fn run_stray(cell: &mut Cell) -> InstanceId {
@@ -46,22 +46,25 @@ pub(super) fn records_of(outcomes: &[Outcome], number: u32) -> Vec<Verdict> {
         .collect()
 }
 
-/// The Report lists the successor's enrolled pair alone, as the holder.
-fn successor_poll(cell: &Cell, successor: Host) -> (Option<Result<(), Mismatch>>, poll::Verdict) {
+pub(super) fn holder_poll(
+    cell: &Cell,
+    of: Host,
+    peers: &[Peer],
+) -> (Option<Result<(), Mismatch>>, poll::Verdict) {
     use crate::failover::evidence_tests::{entry, report};
     let (record, held, rows) = (cell.shard(1), cell.volume(1), cell.listed(1));
     let holder = Holder {
         volume: volume(1),
-        host: successor,
-        instance: instance(successor.get()),
+        host: of,
+        instance: instance(of.get()),
     };
     let reads = Reads {
         shard: Some(&record),
         volume: Some(&held),
         listed: Some(&rows[..]),
-        peers: &[],
+        peers,
     };
-    let own = held.enrolled(successor).unwrap();
+    let own = held.enrolled(of).unwrap();
     let registrants = [entry(1, own, true)];
     let verdict = poll::poll(
         &holder,
@@ -73,6 +76,10 @@ fn successor_poll(cell: &Cell, successor: Host) -> (Option<Result<(), Mismatch>>
         cell.bounds.bounds(),
     );
     (owner_listing(&holder, &reads), verdict)
+}
+
+fn successor_poll(cell: &Cell, successor: Host) -> (Option<Result<(), Mismatch>>, poll::Verdict) {
+    holder_poll(cell, successor, &[])
 }
 
 pub(super) fn slot(cell: &Cell, number: u32) -> Option<Entry> {
@@ -289,4 +296,106 @@ fn a_record_step_refused_over_a_record_that_moved_behind_its_survey_returns_its_
         .find(reserving)
         .map(|outcome| outcome.verdict);
     assert_eq!(reserved, Some(Verdict::Advance), "{outcomes:?}");
+}
+
+fn unbound_enrolled_pair(named: bool) -> (Cell, Host, Host) {
+    let mut cell = Cell::new(6, 1);
+    let peer = if named {
+        cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+        cell.shard(1).standby.unwrap()
+    } else {
+        enrolled_slot_host(&mut cell)
+    };
+    let owner = cell.shard(1).owner;
+    for host in [owner, peer] {
+        rebind(&cell, host, None);
+        assert!(cell.volume(1).records_pair_of(host));
+    }
+    (cell, owner, peer)
+}
+
+fn terminate(cell: &mut Cell, host: Host) {
+    cell.lose(host.get());
+    cell.fixture.world.detach(volume(1), instance(host.get()));
+    let listed = cell.listed(1);
+    assert!(!listed.contains(&instance(host.get()).as_str().to_owned()));
+}
+
+fn until_named_beside(cell: &mut Cell, beside: Host) -> (Vec<Verdict>, Option<Host>) {
+    let mut recorded = Vec::new();
+    for _ in 0..200 {
+        let (_, outcomes) = cell.tick();
+        recorded.extend(records_of(&outcomes, 1));
+        let named = cell.shard(1).standby.filter(|named| *named != beside);
+        if named.is_some() {
+            return (recorded, named);
+        }
+    }
+    (recorded, None)
+}
+
+fn latest(cell: &Cell, host: Host) -> (EventKind, Option<InstanceId>) {
+    let held = cell.volume(1);
+    let (_, event) = held.latest(host).unwrap();
+    (event.kind, event.instance)
+}
+
+#[test]
+fn a_first_record_binds_an_unbound_owner_beside_its_terminated_unbound_standby() {
+    let (mut cell, owner, lost) = unbound_enrolled_pair(true);
+    terminate(&mut cell, lost);
+    let (recorded, named) = until_named_beside(&mut cell, lost);
+    assert_eq!(recorded, [Verdict::Advance]);
+    assert!(named.is_some_and(|fresh| cell.volume(1).enrolled(fresh).is_some()));
+    assert_eq!(bound(&cell, 1, owner), Some(instance(owner.get())));
+    cell.run_until(200, |cell| cell.volume(1).ended(lost));
+    let (kind, of) = latest(&cell, lost);
+    assert!(
+        matches!(kind, EventKind::Ended | EventKind::Gone),
+        "{kind:?}"
+    );
+    assert_eq!(of, Some(instance(lost.get())));
+    assert_eq!(detaches(&cell), []);
+    cell.clean();
+}
+
+#[test]
+fn a_first_record_binds_a_terminated_unbound_owner_beside_an_unbound_enrolled_host() {
+    let (mut cell, owner, peer) = unbound_enrolled_pair(false);
+    cell.drain(peer);
+    terminate(&mut cell, owner);
+    let (recorded, named) = until_named_beside(&mut cell, peer);
+    assert_eq!(recorded, [Verdict::Advance]);
+    assert!(named.is_some_and(|fresh| cell.volume(1).enrolled(fresh).is_some()));
+    assert_eq!(bound(&cell, 1, owner), Some(instance(owner.get())));
+    let (_, of) = latest(&cell, peer);
+    assert_eq!(of, Some(instance(peer.get())));
+    assert_eq!(Some(take_over(&cell, 1)), named);
+    cell.run_until(200, |cell| cell.volume(1).ended(owner));
+    let (kind, of) = latest(&cell, owner);
+    assert!(
+        matches!(kind, EventKind::Ended | EventKind::Gone),
+        "{kind:?}"
+    );
+    assert_eq!(of, Some(instance(owner.get())));
+    cell.clean();
+}
+
+#[test]
+fn a_first_record_binds_an_unbound_owner_beside_a_terminated_unbound_enrolled_host() {
+    let (mut cell, owner, lost) = unbound_enrolled_pair(false);
+    terminate(&mut cell, lost);
+    let (recorded, named) = until_named_beside(&mut cell, lost);
+    assert_eq!(recorded, [Verdict::Advance]);
+    assert!(named.is_some_and(|fresh| cell.volume(1).enrolled(fresh).is_some()));
+    assert_eq!(bound(&cell, 1, owner), Some(instance(owner.get())));
+    cell.run_until(200, |cell| cell.volume(1).ended(lost));
+    let (kind, of) = latest(&cell, lost);
+    assert!(
+        matches!(kind, EventKind::Ended | EventKind::Gone),
+        "{kind:?}"
+    );
+    assert_eq!(of, Some(instance(lost.get())));
+    assert_eq!(detaches(&cell), []);
+    cell.clean();
 }

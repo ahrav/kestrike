@@ -1025,7 +1025,7 @@ impl<'a> Zone<'a> {
         });
         let refused = || {
             let rows = peers(self.view.directory.zone_hosts());
-            match bind_listed(volume, &rows, listing, None) {
+            match bind_listed(volume, &rows, listing) {
                 Ok(_) => false,
                 Err(ReconcileError::RowUnlisted) => true,
                 Err(_) => Closed::of(volume, host, self.bounds.bounds()).is_none(),
