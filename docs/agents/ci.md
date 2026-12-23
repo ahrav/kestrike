@@ -5739,7 +5739,11 @@ pull request that cites a mutation report, follow
   reports a pull request that adds an entry, a removed one restored included.
 - A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
   before the next merge that touches the same Cargo package. Cite the run's
-  `artifact.json` path and result line in the PR. `not reproduced` covers
+  `artifact.json` path and result line in the PR. The result line is the
+  tool's verdict: `not reproduced in N attempts` means that N attempts
+  passed, `reproduced: reproduced on attempt K` means that the case failed on
+  attempt K, and each other verdict names a run that reached neither.
+  `not reproduced` covers
   single-test isolation only. Rebuild with the failing lane's compiler and
   environment: `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
@@ -5801,7 +5805,11 @@ pull request that cites a mutation report, follow
   each a nonempty string, with `date` and `expiry` written `YYYY-MM-DD` and
   the expiry at most 90 days after the date. Its cause starts with the bytes
   `flaky` and repeats in the source attribute, as every row's cause does. The
-  rule on the cause is a byte prefix: `flakyish` passes and `Flaky` fails. A
+  rule on the cause is a byte prefix: `flakyish` passes and `Flaky` fails. The
+  selector refuses a cause outside the rule, in `check` and in each command
+  that loads the registry, with
+  `registry row <id> is flaky-quarantine but its cause states no flakiness`,
+  which means that the cause does not start with `flaky`. A
   case of the target `kestrike` with an `ordinary` row takes
   a second row of the cfg `miri` with the same class and cause, since the
   Miri build keeps the plain ignore. The row's `ticket` member names the work that owns
@@ -5823,7 +5831,11 @@ pull request that cites a mutation report, follow
   `select-tests: policy gap: <gap>` for the rows its listing selects. Neither
   changes the exit. The quarantine lane checks
   the recipe's opening words, its target and its id, and a recipe it cannot
-  use turns the lane red. The nightly
+  use turns the lane red. The lane runs a case through its `ordinary` row
+  alone. For a quarantine row of another cfg whose target and id an `ordinary`
+  quarantine row holds, as the `miri` row above, its summary line
+  `` - `<id>` (<cfg>): reproduced through its ordinary row `` means that the
+  lane starts no run for that row, and is no verdict of a run. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
 - The selection judge asks a host of either architecture for the same rows:
