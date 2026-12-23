@@ -1409,7 +1409,8 @@ fn a_host_whose_two_events_leave_is_admitted_and_one_whose_mark_stays_alone_read
     let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
     let gone_b = event(Gone, b_host(), Some(instance_of(b_host())));
     let mark_b = event(Detach, b_host(), None);
-    let rows: [(&str, &[AttachmentEvent], &[AttachmentEvent], Option<Closed>); 2] = [
+    type Events<'a> = &'a [AttachmentEvent];
+    let rows: [(&str, Events<'_>, Events<'_>, Option<Closed>); 2] = [
         ("both events leave", &[gone_b, mark_b], &[], None),
         (
             "the mark stays alone",
