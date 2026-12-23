@@ -498,13 +498,15 @@ impl Arguments {
     }
 
     fn release_command(&self) -> String {
+        let same = "kestrike-bind --release and the same --state-dir and --other-state-dir \
+                    arguments this command gave";
+        let absolute = self.state_dir.is_absolute() && self.others.iter().all(|o| o.is_absolute());
         match (quoted(&self.state_dir), self.others_given()) {
+            _ if !absolute => format!("{same}, from the working directory this command ran in"),
             (Some(state_dir), Some(others)) => {
                 format!("kestrike-bind --release --state-dir {state_dir}{others}")
             }
-            _ => "kestrike-bind --release and the same --state-dir and --other-state-dir \
-                  arguments this command gave"
-                .to_owned(),
+            _ => same.to_owned(),
         }
     }
 
@@ -563,7 +565,9 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
                      directory holds the volume, that bind stands, and kestrike-bind --release \
                      --state-dir <that directory>, with --other-state-dir for each other owner's \
                      state directory, once its owner confirms the binding and its dataplane has \
-                     stopped, returns the controller to nvme{others}"
+                     stopped, and with every other bind, release and client start kept off that \
+                     directory from the confirmation until the release takes its lock, returns \
+                     the controller to nvme{others}"
                 ),
             )
         }
@@ -773,7 +777,9 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
          otherwise escalate with this output to the owner of the host's bindings, and leave the \
          record {record} in place"
     );
-    let unconfirmed = "where what wrote a record, its binding or its dataplane's stop cannot be \
+    let unconfirmed = "keep every other bind, release and client start off the binding's \
+                       directory from the owner's statement until the release takes its lock; \
+                       where what wrote a record, its binding or its dataplane's stop cannot be \
                        confirmed, or where that build refuses a record of another owner's \
                        directory, escalate with this output to the owner of the host's bindings";
     let others_too = "--other-state-dir for each other owner's state directory";
@@ -1009,9 +1015,9 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
              is released, load the modules that manifest approves from the approving \
              deployment's files, whose SHA-256 and srcversion match their lines, unload every \
              other of vfio, vfio_pci_core and vfio_pci, and run the release again; where \
-             another binding stands or the modules cannot be returned to \
-             the ones that manifest approves, escalate with this output to the owner of the \
-             host's bindings, and leave the record {} in place",
+             another binding stands, the modules cannot be returned to the ones that manifest \
+             approves, or that manifest holds no module=vfio_pci: line, escalate with this \
+             output to the owner of the host's bindings, and leave the record {} in place",
             arguments.record()
         ),
     };
@@ -2257,7 +2263,7 @@ mod tests {
             &[
                 "where a mount covers /sys/module or the mount table cannot be read, run the release in the host's own mount namespace; otherwise, once every other binding of this host is released, load the modules that manifest approves",
                 "run the release again",
-                "where another binding stands or the modules cannot be returned to the ones that manifest approves, escalate",
+                "where another binding stands, the modules cannot be returned to the ones that manifest approves, or that manifest holds no module=vfio_pci: line, escalate",
                 "leave the record /run/kb/mappings in place",
             ],
         );
@@ -2409,6 +2415,30 @@ mod tests {
                 "{state:?} {other:?}: {lines:#?}"
             );
         }
+        let relative = "kestrike-bind --release and the same --state-dir and --other-state-dir \
+                        arguments this command gave, from the working directory this command ran in";
+        for (state, other) in [("state", "/run/b"), ("/run/kb", "b/state")] {
+            let arguments = request(&[
+                "--wc-manifest",
+                MANIFEST,
+                "--volume",
+                VOLUME,
+                "--state-dir",
+                state,
+                "--other-state-dir",
+                other,
+            ]);
+            let lines = bind_lines(&already_bound(&arguments), &arguments, None);
+            assert_eq!(lines.len(), 3, "{state:?} {other:?}: {lines:#?}");
+            assert!(
+                lines[2].contains(relative),
+                "{state:?} {other:?}: {lines:#?}"
+            );
+            assert!(
+                !lines[2].contains("--release --state-dir"),
+                "{state:?} {other:?}: {lines:#?}"
+            );
+        }
         let release = request(&["--release", "--state-dir", "/run/a\nb"]);
         let version = BindError::Mappings(MappingsError::Version);
         let lines = bind_lines(&version, &release, None);
@@ -2474,6 +2504,7 @@ mod tests {
             &[
                 "leave the record /run/kb/mappings in place and have the binding's owner state what wrote it",
                 "a binding that another kestrike-bind build made is released with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir /run/kb and --other-state-dir for each other owner's state directory",
+                "keep every other bind, release and client start off the binding's directory from the owner's statement until the release takes its lock",
                 "cannot be confirmed, or where that build refuses a record of another owner's directory, escalate with this output to the owner of the host's bindings",
             ],
         );
@@ -2488,6 +2519,7 @@ mod tests {
             &[
                 "leave each record in place and have each binding's owner state what wrote it",
                 "as that build's kestrike-bind --release --state-dir for the binding's directory and --other-state-dir for each other owner's state directory",
+                "keep every other bind, release and client start off the binding's directory from the owner's statement until the release takes its lock",
                 "cannot be confirmed, or where that build refuses a record of another owner's directory, escalate with this output to the owner of the host's bindings",
             ],
         );
@@ -2502,6 +2534,7 @@ mod tests {
             &[
                 "leave the record in place and have the owner of that --other-state-dir state what wrote it",
                 "is that owner's to release with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir <that directory> and --other-state-dir for each other owner's state directory",
+                "keep every other bind, release and client start off the binding's directory from the owner's statement until the release takes its lock",
                 "cannot be confirmed, or where that build refuses a record of another owner's directory, escalate with this output to the owner of the host's bindings",
             ],
         );
@@ -2559,8 +2592,10 @@ mod tests {
         let nvme = "no controller on the kernel's nvme driver, which /sys/class/nvme lists, carries the serial";
         let release = "that bind stands, and kestrike-bind --release --state-dir <that directory>, with \
                        --other-state-dir for each other owner's state directory, once its owner \
-                       confirms the binding and its dataplane has stopped, returns the controller \
-                       to nvme";
+                       confirms the binding and its dataplane has stopped, and with every other \
+                       bind, release and client start kept off that directory from the \
+                       confirmation until the release takes its lock, returns the controller to \
+                       nvme";
         let cases: [Case<'_>; 8] = [
             (
                 IdentityError::NotFound,
