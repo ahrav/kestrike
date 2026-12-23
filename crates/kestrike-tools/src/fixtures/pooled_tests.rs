@@ -1428,14 +1428,26 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
     );
 }
 
+/// The case holds a child of another thread ahead of its program for the reap limit of the cut.
+/// Such a child holds the start of every other case that is in flight in its process, so the
+/// case runs in a process of its own.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors() {
     use super::super::quint::{Cause, Failure};
+    use crate::restart::{case_id, rerun, started_alone};
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
 
+    const NAME: &str =
+        "a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors";
+    const START: &str = "KESTRIKE_POOL_HELD_START";
+    if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
+        let command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        return rerun(command, module_path!(), NAME, START);
+    }
     let scratch = Scratch::new("pool-late-start-beside-a-child");
     let quint = scratch.0.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
