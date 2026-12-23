@@ -37,6 +37,13 @@ pub(super) fn duties(serving: &mut Serving<'_>) -> Option<crate::host::Exit> {
     Some(exit)
 }
 
+pub(super) fn duties_alone(
+    _: &mut super::World,
+    serving: &mut Serving<'_>,
+) -> Option<crate::host::Exit> {
+    duties(serving)
+}
+
 /// `duties_between_reports` runs one turn of the serving loop at the time of `serving`'s owner's last round, with no
 /// device round: one serving turn (`Serving::serve_turn`, a call of `host::incarnation::turn`), the owner's poll at
 /// that time and then one [`Duties::turn`](crate::host::Duties::turn) at that time, the loop's order. A tenure with

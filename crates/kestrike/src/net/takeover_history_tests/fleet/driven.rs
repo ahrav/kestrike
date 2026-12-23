@@ -598,7 +598,10 @@ fn the_workload_s_fill_takes_a_duty_turn_after_each_owner_poll() {
         |_| {},
         |mut fleet| {
             let serving = fleet.live[0].as_mut().expect("a live tenure");
-            assert!(duties_opened(serving), "the duties' open");
+            assert!(
+                duties_opened(serving, &mut actors::duties),
+                "the duties' open"
+            );
             let viewed = |fleet: &Fleet<'_>| fleet.duty_views(0).volume;
             // Turns up to the one that submits a view, then the turns before the next view falls due.
             let mut before = viewed(&fleet.fleet);
@@ -615,7 +618,12 @@ fn the_workload_s_fill_takes_a_duty_turn_after_each_owner_poll() {
             }
             let (turn, before) = (serving.turn, viewed(&fleet.fleet));
             let n = fleet.fleet.config.shape.objects + 1;
-            assert!(filled(&mut fleet.fleet.cells[0].world, serving, n));
+            assert!(filled(
+                &mut fleet.fleet.cells[0].world,
+                serving,
+                n,
+                &mut actors::duties_alone
+            ));
             (serving.turn - turn, viewed(&fleet.fleet) - before)
         },
     );
@@ -1048,7 +1056,10 @@ fn a_default_tenure_holds_a_capture_policy_and_a_plain_cell_s_tenure_holds_none(
                 .collect();
             for (at, seeded) in seeded.iter().enumerate() {
                 let serving = fleet.live[at].as_mut().expect("a live tenure");
-                assert!(duties_opened(serving), "the duties' open");
+                assert!(
+                    duties_opened(serving, &mut actors::duties),
+                    "the duties' open"
+                );
                 for _ in 0..4 * OPEN_ROUNDS {
                     assert_eq!(actors::duties(serving), None);
                 }
@@ -1093,7 +1104,10 @@ fn a_published_capture_records_its_checkpoints_entries_after_the_resident_set_ch
         |mut fleet| {
             let serving = fleet.live[0].as_mut().expect("a live tenure");
             let world = &mut fleet.fleet.cells[0].world;
-            assert!(duties_opened(serving), "the duties' open");
+            assert!(
+                duties_opened(serving, &mut actors::duties),
+                "the duties' open"
+            );
             for _ in 0..4 * OPEN_ROUNDS {
                 if unobserved(world).is_some() {
                     break;
@@ -1241,7 +1255,10 @@ fn unobserved(world: &super::super::World) -> Option<crate::failover::records::N
 /// Turns `serving`'s duties, with no observation after a turn, until the shard record names a checkpoint `world`
 /// holds no capture of: a Publish the World has yet to observe.
 fn publish_unobserved(world: &super::super::World, serving: &mut super::super::Serving<'_>) {
-    assert!(duties_opened(serving), "the duties' open");
+    assert!(
+        duties_opened(serving, &mut actors::duties),
+        "the duties' open"
+    );
     for _ in 0..4 * OPEN_ROUNDS {
         if unobserved(world).is_some() {
             return;
@@ -1332,7 +1349,12 @@ fn an_acknowledgement_loop_entered_after_an_exit_still_records_a_published_captu
     deposed_after_an_unobserved_publish(None, |world, serving| {
         assert_eq!(serving.duty_exit, Some(Exit::Deposed));
         let round = serving.turn;
-        assert!(!duties_acknowledged(world, serving, 1, actors::duties));
+        assert!(!duties_acknowledged(
+            world,
+            serving,
+            1,
+            &mut actors::duties_alone
+        ));
         assert_eq!(serving.turn, round, "an ended tenure takes no turn");
         let cut = world.cut_named().expect("the record names a checkpoint");
         assert_eq!(
@@ -1359,7 +1381,12 @@ fn an_acknowledgement_turn_that_names_an_exit_still_records_a_published_capture(
     deposed_after_an_unobserved_publish(Some(exit - 1), |world, serving| {
         assert_eq!(serving.duty_exit, None, "one turn short of the exit");
         let round = serving.turn;
-        assert!(!duties_acknowledged(world, serving, 1, actors::duties));
+        assert!(!duties_acknowledged(
+            world,
+            serving,
+            1,
+            &mut actors::duties_alone
+        ));
         assert_eq!(serving.duty_exit, Some(Exit::Deposed));
         assert_eq!(serving.turn, round + 1, "the loop's first turn ended it");
         let cut = world.cut_named().expect("the record names a checkpoint");
@@ -1790,10 +1817,13 @@ fn a_restart_from_a_published_cut_that_leaves_out_a_live_group_fails_retention()
             let group = [seeded.len() as u8 + 1, seeded.len() as u8 + 2];
             let serving = fleet.live[0].as_mut().expect("a live tenure");
             let world = &mut fleet.fleet.cells[0].world;
-            assert!(duties_opened(serving), "the duties' open");
+            assert!(
+                duties_opened(serving, &mut actors::duties),
+                "the duties' open"
+            );
             for n in group {
                 assert!(
-                    filled(world, serving, n),
+                    filled(world, serving, n, &mut actors::duties_alone),
                     "the FILL of object {n} published"
                 );
             }
@@ -1807,7 +1837,10 @@ fn a_restart_from_a_published_cut_that_leaves_out_a_live_group_fails_retention()
             let recorded = fleet.fleet.cells[0].world.cuts.len();
             let serving = fleet.live[0].as_mut().expect("a live tenure");
             for n in group {
-                assert!(drop_from_ram(serving, n), "object {n} left the index");
+                assert!(
+                    drop_from_ram(serving, n, &mut actors::duties),
+                    "object {n} left the index"
+                );
             }
             let cut = turned_until_a_cut_of(&mut fleet, recorded, &seeded);
             assert!(cut != earlier && cut != CUT, "a later published cut");
@@ -1869,7 +1902,10 @@ fn control_a_restart_from_a_checkpoint_of_no_entry_fails_retention_where_an_entr
             assert_eq!(fleet.fleet.cells[0].invalidated, seeded.collect());
             let recorded = fleet.fleet.cells[0].world.cuts.len();
             let serving = fleet.live[0].as_mut().expect("a live tenure");
-            assert!(drop_from_ram(serving, fill), "the FILL left the index");
+            assert!(
+                drop_from_ram(serving, fill, &mut actors::duties),
+                "the FILL left the index"
+            );
             let cut = turned_until_a_cut_of(&mut fleet, recorded, &[]);
             assert_ne!(cut, CUT, "a published cut");
             fleet.crash(0);

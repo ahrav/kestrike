@@ -944,8 +944,8 @@ fn edited(name: &str, record: &[u8], edit: &[Value]) -> Vec<u8> {
 }
 
 /// `committed_row` runs `check` over the twin on the named row's edit of the twin's record, written to
-/// a file of its own, and returns the entry's exit, last line of `out` and `err` beside the script's
-/// recorded ones. It also holds a refusal's `out` empty and an accepted row's whole `out` to the
+/// a file of its own, and returns the entry's exit, verdict ([`recorded_verdict`]) and `err` beside the
+/// script's recorded ones. It also holds a refusal's `out` empty and an accepted row's whole `out` to the
 /// library's text over the twin, which the edits of padding and dumping leave as they parse.
 fn committed_row(twin: &mut Twin, name: &str) -> [(u8, String, String); 2] {
     let recorded = row(name);
@@ -962,17 +962,14 @@ fn committed_row(twin: &mut Twin, name: &str) -> [(u8, String, String); 2] {
     } else {
         assert_eq!(out, "", "{name}");
     }
-    let verdict = out.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
+    let verdict = recorded_verdict(&out, recorded);
     let shown = scratch.0.to_str().expect("the scratch path is UTF-8");
     let script = (
         u8::try_from(count(member(recorded, "exit"))).expect("an exit fits u8"),
         word(member(recorded, "verdict")).to_owned(),
         word(member(recorded, "stderr")).to_owned(),
     );
-    [
-        (code, verdict.to_owned(), err.replace(shown, "<scratch>")),
-        script,
-    ]
+    [(code, verdict, err.replace(shown, "<scratch>")), script]
 }
 
 fn committed_rows(names: &[&str]) {
@@ -988,8 +985,8 @@ fn committed_rows(names: &[&str]) {
 /// the tree's own documents.
 const COMPUTED: [&str; 3] = ["end-contract", "acceptance", "real-path"];
 
-/// `library` formats the report and verdict of [`check`](crate::readiness::check) for the twin's
-/// record and a context that the library's own functions build over the twin's tree and `Sources`.
+/// `library` formats the report of [`check`](crate::readiness::check) for the twin's record and a
+/// context that the library's own functions build over the twin's tree and `Sources`.
 fn library(twin: &mut Twin) -> String {
     let root = twin.sources.root().to_path_buf();
     let record = recovery_packages::parse(&twin.record, &Text::from(SUBJECT)).expect("it parses");
@@ -1021,28 +1018,45 @@ fn library(twin: &mut Twin) -> String {
     .expect("the context builds");
     let report = rd::check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)
         .expect("the record checks");
-    let verdict = word(member(&report, "verdict")).to_owned();
     format!(
-        "{}\n{verdict}\n",
+        "{}\n",
         json::indented_in_order_by(&Value::Object(report), 1)
     )
 }
 
-/// `check` prints the report with an indent of one and its members in the base row's order, then
-/// `NOT READY`. The report matches the base row's recorded values, each member of `open` as
+/// `verdict_of` parses `out`, the whole standard output of `check`, as one JSON document and
+/// returns its `verdict`.
+fn verdict_of(out: &str) -> String {
+    let report = json::parse(out).expect("the standard output of `check` is one JSON document");
+    word(member(object_of(&report), "verdict")).to_owned()
+}
+
+/// The script printed the verdict of `check` on a last line of its own, which the rows record.
+/// `recorded_verdict` returns the [`verdict_of`] `out` for a row that records `NOT READY`, and
+/// the last line of `out` for every other row.
+fn recorded_verdict(out: &str, row: &Object) -> String {
+    match word(member(row, "verdict")) {
+        "NOT READY" => verdict_of(out),
+        _ => {
+            let last = out.trim_end_matches('\n').rsplit('\n').next();
+            last.unwrap_or("").to_owned()
+        }
+    }
+}
+
+/// `check` prints the report alone, with an indent of one and its members in the base row's order,
+/// so the whole standard output parses as one JSON document whose `verdict` reads `NOT READY`. The
+/// report matches the base row's recorded values, each member of `open` as
 /// [`check::tests::spoken`] words it, outside the three members of `open` in [`COMPUTED`], and the
 /// whole text equals the library's over the same tree.
 #[test]
-fn check_prints_the_open_gates_and_the_line_not_ready() {
+fn check_prints_the_open_gates_and_the_verdict_as_one_document() {
     let mut twin = twin();
     let (code, out, err) = ran(&["check"], &mut twin.sources);
     assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(verdict_of(&out), "NOT READY");
     assert_eq!(out, library(&mut twin));
-    let (body, verdict) = out
-        .strip_suffix('\n')
-        .and_then(|text| text.rsplit_once('\n'))
-        .expect("the report stands ahead of the verdict line");
-    assert_eq!(verdict, "NOT READY");
+    let body = out.strip_suffix('\n').expect("a line feed ends the report");
     let report = json::parse(body).expect("the report is JSON");
     assert_eq!(json::indented_in_order_by(&report, 1), body);
     let report = object_of(&report);
@@ -2471,14 +2485,14 @@ fn laid_run(judging: &mut Judging, row: &Object) -> (Laid, Ran, Value) {
     (laid, ran, changed(&before, &after))
 }
 
-/// `twin_row` uses [`laid_run`] to check the exit code, the last line of standard output and
+/// `twin_row` uses [`laid_run`] to check the exit code, the verdict ([`recorded_verdict`]) and
 /// standard error against `row`, and the changed entries and the receipt's summary where the row
 /// records them. For a row named in [`TWIN_DIFFERS`] it expects that entry's exit code and standard
 /// error with an empty standard output.
 fn twin_row(judging: &mut Judging, row: &Object) {
     let name = word(member(row, "name"));
     let (laid, (code, out, err), entries) = laid_run(judging, row);
-    let verdict = out.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
+    let verdict = recorded_verdict(&out, row);
     let script = (
         u8::try_from(count(member(row, "exit"))).expect("an exit fits u8"),
         word(member(row, "verdict")).to_owned(),
@@ -2496,7 +2510,7 @@ fn twin_row(judging: &mut Judging, row: &Object) {
         None => script,
     };
     let shown = judging.shown(&err, &laid.base);
-    assert_eq!((code, verdict.to_owned(), shown), expected, "{name}");
+    assert_eq!((code, verdict, shown), expected, "{name}");
     if expected.1.is_empty() {
         assert_eq!(out, "", "{name}");
     }
@@ -2735,7 +2749,7 @@ fn judge_refuses_a_checkout_with_a_tracked_file_that_differs_from_its_commit() {
     judging.fresh();
     let (code, out, err) = judging.judge(&["check"]);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert!(out.ends_with("\nNOT READY\n"), "{out}");
+    assert_eq!(verdict_of(&out), "NOT READY");
     assert!(!judging.logged("git.log").is_empty());
     assert!(!judging.attempted(STATUS_PROBE));
     assert!(!judging.attempted(HIDDEN_PROBE));
@@ -3298,7 +3312,7 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     assert_eq!(refused, (2, String::new(), refusal("")));
     assert_eq!((whole.0, whole.2.as_str()), (0, ""));
     assert!(whole.1.len() > limit, "{} bytes", whole.1.len());
-    assert!(whole.1.ends_with("\nNOT READY\n"));
+    assert_eq!(verdict_of(&whole.1), "NOT READY");
 }
 
 /// The receipt names the acceptance inputs' path in each item that reads it and writes each `é`
