@@ -610,7 +610,12 @@ uint32_t kestrike_version(void);
  * When the process may end. A caller codes one decision behind each return
  * of kestrike_start and of kestrike_stop: whether its process may now end.
  * "Stays alive" reads: until the host or the device is confirmed contained
- * from outside, which no return and no call of this header confirms.
+ * from outside, which no return and no call of this header confirms. A row
+ * speaks of its own call alone: a process that made another call of
+ * kestrike_start, or has one under way on another thread, may end only
+ * where that call's return, or the report of its stop, says so as well,
+ * and a caller orders its starts, its retries and its exit against each
+ * other itself.
  *
  *   kestrike_start returns
  *     KESTRIKE_OK               the runtime is up, and the process ends
