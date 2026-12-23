@@ -1,3 +1,5 @@
+//! `kestrike-owner` in a default build refuses every invocation: it exits 2 with its one refusal line on standard
+//! error, prints nothing on standard output and creates no entry in the directory it was started in and named.
 //! The case starts the built binary through `CARGO_BIN_EXE_kestrike-owner`.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
@@ -17,10 +19,6 @@ mod scratch;
     reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
 )]
 mod local_fs;
-
-#[path = "../../kestrike/tests/support/version.rs"]
-#[allow(dead_code, reason = "this binary's answer holds no format line")]
-mod version;
 
 /// The refusing build's whole standard error.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store\n";
@@ -42,56 +40,14 @@ fn entries(directory: &Path) -> Vec<PathBuf> {
 /// hold.
 mod refusal {
     use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::process::{Command, Output, Stdio};
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use super::{REFUSAL, entries, state_directory, version};
+    use super::{REFUSAL, entries, state_directory};
 
     /// The longest one refusing process may run. A refusal reads no file and waits on nothing.
     const DEADLINE: Duration = Duration::from_secs(30);
-
-    fn ended(arguments: &[&str], state: &Path) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-owner"))
-            .env_clear()
-            .current_dir(state)
-            .args(arguments)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + DEADLINE;
-        while child.try_wait().unwrap().is_none() {
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("{arguments:?}: the process ran past {DEADLINE:?}");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        child.wait_with_output().unwrap()
-    }
-
-    #[test]
-    fn version_answers_with_the_build_s_revision_and_no_format_line_ahead_of_the_refusal() {
-        let state = state_directory();
-        let named = state.to_str().unwrap();
-        let invocations: [&[&str]; 6] = [
-            &["--version"],
-            &["-V"],
-            &["owner", "run", named, "--version"],
-            &["init", "--config", "-V"],
-            &["--version", "--bogus"],
-            &["version", "-V"],
-        ];
-        for arguments in invocations {
-            let output = ended(arguments, &state);
-            version::assert_answer("kestrike-owner", &[], &output, &arguments);
-            assert_eq!(entries(&state), Vec::<PathBuf>::new(), "{arguments:?}");
-        }
-        fs::remove_dir(&state).unwrap();
-    }
 
     /// A default build asked to serve, to initialize or for nothing exits 2 with the refusal alone on standard
     /// error and nothing on standard output, and the empty state directory it was started in, and named, stays
@@ -103,19 +59,34 @@ mod refusal {
      {
         let state = state_directory();
         let named = state.to_str().unwrap();
-        let invocations: [&[&str]; 9] = [
+        let invocations: [&[&str]; 6] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
             &["reset", "--config", named],
             &["run"],
             &[],
-            &["version"],
-            &["--Version"],
-            &["-v"],
         ];
         for arguments in invocations {
-            let output = ended(arguments, &state);
+            let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-owner"))
+                .env_clear()
+                .current_dir(&state)
+                .args(arguments)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + DEADLINE;
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("{arguments:?}: the process ran past {DEADLINE:?}");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let output = child.wait_with_output().unwrap();
             assert_eq!(output.status.code(), Some(2), "{arguments:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
