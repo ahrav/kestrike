@@ -529,6 +529,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         else {
             return (self.conflicted(), None);
         };
+        #[cfg(test)]
+        {
+            let found = tick
+                .view
+                .hosts
+                .iter()
+                .find(|view| view.entry.host == attacher);
+            let gone = found.is_some_and(|view| {
+                view.entry.state == DirectoryState::Retired || view.verdict == HostEvidence::Lost
+            });
+            if gone && crate::failover::zone_loop::plan::cures::ABANDONS.get() {
+                return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
+            }
+        }
         if let Some(verdict) = admits(tick.view, &record, attacher) {
             let verdict = match verdict {
                 Verdict::Wait(reason) => self.idle(refused, reason),

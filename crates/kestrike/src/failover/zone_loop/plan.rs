@@ -3303,6 +3303,7 @@ pub(crate) mod cures {
         /// The plan treats a host in `DECLARING` as failed in every census slot that names it, seeks a successor
         /// when the host is a shard's named standby, and skips the host in `Zone::choose`.
         pub(crate) static DECLARING: RefCell<BTreeSet<Host>> = const { RefCell::new(BTreeSet::new()) };
+        pub(crate) static ABANDONS: Cell<bool> = const { Cell::new(false) };
     }
 
     pub(crate) fn reset() {
