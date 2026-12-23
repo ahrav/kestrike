@@ -46,7 +46,8 @@ tree ships no controller, so no wave is installed today.
 
 ## The classes, tested
 
-60 of the 500 newly classed sentences were drawn by a rule fixed while 211 of them were still unread (index
+60 of the 500 newly classed sentences were drawn by an arithmetic rule, fixed while 150 of them were still
+unclassed (index
 `int(k * 500 / 60) + 4`). A fresh session of the same model classed them from the class definitions alone.
 
 - The primary class agrees on 45 of 60. 13 of the 15 that differ are sentences the first pass classed `X`
