@@ -5757,6 +5757,41 @@ fn a_repair_refuses_directories_and_counts_past_the_key_bound_ahead_of_its_first
 }
 
 #[test]
+fn an_append_past_the_list_s_bound_and_a_listing_past_the_scan_s_are_held() {
+    use crate::store::fixture::bounded;
+    session!(case, plan, worker, session);
+    let list = plan.root.join("findings.jsonl");
+    let mut full = vec![b'x'; LIST_BOUND as usize - 8];
+    full.push(b'\n');
+    std::fs::write(&list, &full).unwrap();
+    recorded_at(&plan.root, "a claim");
+    let repair = repaired(session.root, &mut BTreeMap::new());
+    let first = filed(&session, &left(&session, "w0", &[("crash-1", "b")]));
+    for held in [repair.map(drop), first.map(drop)] {
+        assert!(
+            matches!(&held, Err(Error::Held(reason)) if reason.contains("would pass")),
+            "{held:?}"
+        );
+    }
+    assert_eq!(std::fs::metadata(&list).unwrap().len(), full.len() as u64);
+    std::fs::remove_file(&list).unwrap();
+    let slot = plan.root.join(ASIDE).join("intake-0-0");
+    left_at(&slot, &[("one", "1"), ("two", "2")]);
+    let many = left(&session, "w1", &[("crash-1", "a"), ("crash-2", "b")]);
+    let (restore, _) = bounded(2, || restored(session.root));
+    let (listing, _) = bounded(1, || filed(&session, &many).map(drop));
+    for held in [restore, listing] {
+        assert!(
+            matches!(&held, Err(Error::Held(reason)) if reason.contains("scan bound")),
+            "{held:?}"
+        );
+    }
+    assert_eq!(names(&slot), ["one", "two"]);
+    bounded(3, || restored(session.root)).0.unwrap();
+    assert!(!slot.exists());
+}
+
+#[test]
 fn a_repeat_keeps_its_files_where_the_stored_input_of_a_rerun_is_gone() {
     session!(case, plan, worker, session);
     let stored = recorded_at(&plan.root, "a claim");

@@ -440,7 +440,7 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
             .position(|kind| name.starts_with(&format!("{kind}-")))
     };
     let mut written = Vec::new();
-    for name in artifacts.names().map_err(held)? {
+    for name in artifacts.names_within(crate::scan_bound()).map_err(held)? {
         let rank = {
             let text = name.to_string_lossy();
             if KEPT.contains(&&*text) {
@@ -611,7 +611,8 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
                 }
             };
             if !holds(&listed, &name, &record) && !relisted(&listed) {
-                list.append(line.as_bytes()).map_err(held)?;
+                list.append_within(line.as_bytes(), LIST_BOUND)
+                    .map_err(held)?;
                 printed(&line);
             }
         }
@@ -860,7 +861,9 @@ impl<'a> Hold<'a> {
         let Some(dir) = directory(self.base, OsStr::new(ASIDE))? else {
             return Ok(());
         };
-        let entries = dir.names().map_err(held)?;
+        let mut budget = crate::scan_bound();
+        let entries = dir.names_within(budget).map_err(held)?;
+        budget = budget.saturating_sub(entries.len());
         let aside = &self.discards.aside;
         let recorded = |entry: &OsString| aside.iter().any(|aside| aside.entry == *entry);
         for entry in entries.iter().filter(|entry| !recorded(entry)) {
@@ -869,7 +872,9 @@ impl<'a> Hold<'a> {
                     let text = entry.to_string_lossy();
                     let mark = text.rsplit_once('.').map(|(_, mark)| mark);
                     let filed = mark.and_then(|mark| Digest::parse(mark.strip_prefix("filed-")?));
-                    for name in slot.names().map_err(held)? {
+                    let names = slot.names_within(budget).map_err(held)?;
+                    budget = budget.saturating_sub(names.len());
+                    for name in names {
                         let copied = match (filed, slot.opened(&name)?) {
                             (Some(filed), Some(opened)) => {
                                 Digest::read(opened).map_err(held)? == filed
@@ -1152,7 +1157,8 @@ fn published(
         if relisted && rows(&list)?.contains_key(&id) {
             return Ok(None);
         }
-        list.append(line.as_bytes()).map_err(held)?;
+        list.append_within(line.as_bytes(), LIST_BOUND)
+            .map_err(held)?;
         Ok(Some(line))
     };
     (Renamed::Synced, appended())
