@@ -2491,6 +2491,23 @@ fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
     assert!(went_on, "{admitted:?}");
 }
 
+#[test]
+fn a_start_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user() {
+    let client = Client::new("serve", false);
+    let stood = files(&client.state);
+    let refused = {
+        let _overflow = StandInOverflow::holding(&client.root, &format!("{}\n", user()));
+        super::hosted::admitted_on(&Host::system(), &client.start, Duration::ZERO).map(drop)
+    };
+    let rule = format!(
+        "is to be owned by root or this user: its owner reads user {}, the kernel's overflow user ID, which an unmapped user shows",
+        user()
+    );
+    assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
+    assert_eq!(files(&client.state), stood, "the records stand");
+    assert_eq!(names(&client.bound), [""; 0], "no lock");
+}
+
 /// A start refuses a mappings file whose own entry is a proc mount of the host's mount table, ahead of both
 /// locks. The file is a whole inventory that the rule of owner admits, and the stand-in table names its
 /// entry, `mappings` in the admitted mappings' directory, and nothing else of the client as a proc mount:
