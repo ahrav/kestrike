@@ -257,11 +257,11 @@ pub(crate) fn failed(call: &str, result: libc::c_long) -> io::Error {
 /// `wrapped` sets the calling thread's `errno` to 0 immediately before
 /// calling `made`, so a -1 that `made` returns with `errno` unwritten
 /// leaves `errno` at 0.
-pub fn wrapped<R: Into<libc::c_long>>(call: &str, made: impl FnOnce() -> R) -> io::Result<()> {
+pub fn wrapped(call: &str, made: impl FnOnce() -> libc::c_long) -> io::Result<()> {
     // SAFETY: `__errno_location` returns the address of the calling
     // thread's `errno`, which lives as long as the thread.
     unsafe { *libc::__errno_location() = 0 };
-    match made().into() {
+    match made() {
         0 => Ok(()),
         result => Err(failed(call, result)),
     }
@@ -414,7 +414,7 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<libc::c_int> {
     // value and writes `state`, storage for one `siginfo_t`. The kernel
     // returns `EBADF` for an unassigned descriptor number.
     wrapped("waitid", || unsafe {
-        libc::waitid(libc::P_PIDFD, id, &raw mut state, options)
+        libc::c_long::from(libc::waitid(libc::P_PIDFD, id, &raw mut state, options))
     })?;
     Ok(state.si_signo)
 }
@@ -779,7 +779,9 @@ pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
     // SAFETY: `fstatfs` takes `fd` by value and writes `found`, storage
     // for one `statfs`. The kernel returns `EBADF` for an unassigned
     // descriptor number.
-    wrapped("fstatfs", || unsafe { libc::fstatfs(fd, &raw mut found) })?;
+    wrapped("fstatfs", || unsafe {
+        libc::c_long::from(libc::fstatfs(fd, &raw mut found))
+    })?;
     if i128::from(found.f_type) != i128::from(libc::PROC_SUPER_MAGIC) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
