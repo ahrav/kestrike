@@ -3676,9 +3676,9 @@ fn a_quoted_string_with_the_summary_s_words_in_a_wrapped_value_is_no_summary() {
             shown(unquoted)
         )))
     );
-    for count in ["9\"", "9\"9", "x\"\""] {
+    for count in ["9\"", "9\"9", "x\"\"", "\"9\"", "\"9\"x"] {
         let last =
-            format!("{count} states generated, x distinct states found, 0 states left on queue.");
+            format!("{count} states generated, 8 distinct states found, 1 states left on queue.");
         assert_eq!(
             searched(&format!("{COMPLETED}{WHOLE}\n{DEEP}\n{last}\n")).map(|_| ()),
             Err(damaged_summary(&last)),
