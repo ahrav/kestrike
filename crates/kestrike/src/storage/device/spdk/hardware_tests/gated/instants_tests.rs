@@ -1084,7 +1084,7 @@ fn the_lookup_of_an_earlier_start_at_the_last_ordinal_reads_the_open_records_tha
 /// `captured` runs `body` under a deferral of the calling thread's lines and returns it with what the process
 /// wrote to its standard error meanwhile, read before the deferred lines are written. Its caller is a child that
 /// writes the cell's lines to its own descriptors.
-fn captured<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
+pub(super) fn captured<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
     let path = std::env::temp_dir().join(format!("kestrike-hold-{}", std::process::id()));

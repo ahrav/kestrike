@@ -5902,9 +5902,12 @@ fn a_start_record_s_name_that_another_writer_took_takes_no_later_publish() {
 fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
     let arena = shape().arena(TestPlatform::heap(4096));
     type Named = fn(&str, &[u8]) -> bool;
-    let named: [(&str, Named); 5] = [
+    let named: [(&str, Named); 6] = [
         ("each first Publish", names_a_publish),
         ("each open record", |name, _| name.starts_with("cell-open.")),
+        ("the loaded record", |name, _| {
+            name.starts_with("cell-loaded.")
+        }),
         ("each start record", |name, _| {
             name.starts_with("cell-gated.")
         }),
@@ -5939,9 +5942,14 @@ fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
         if which == "each start record" {
             assert_eq!(tenured.reason.as_deref(), Some("start record Other"));
         }
+        if which == "the loaded record" {
+            assert_eq!(tenured.reason.as_deref(), Some("cell-loaded.1: Other"));
+        }
         let expected = match which {
             "each first Publish" => ("Exit::Fault", Recorded::Written, true, 1),
-            "each open record" => ("Exit::Fault", Recorded::Written, false, 1),
+            "each open record" | "the loaded record" => {
+                ("Exit::Fault", Recorded::Written, false, 1)
+            }
             _ => ("record", Recorded::Written, true, 0),
         };
         assert_eq!(

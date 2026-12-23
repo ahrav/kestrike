@@ -2,11 +2,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant as Reading};
 
 use super::super::cell::channel::{Call, Replied};
+use super::super::cell::commands::{Put, put};
 use super::super::cell::exercise::fill;
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Op, Request};
@@ -16,16 +17,21 @@ use super::super::cell::sim::Sim;
 use super::commands_tests::{
     Clocked, Held, KEYS, Raised, SPAN, acts, based, delta_region, header, opening, remote, unhooked,
 };
-use super::instants::{Checkpoint, Given, Instant, Loaded, Record, Want, Watch, ask_for, watching};
+use super::instants::{
+    ASK_PERIOD_US, ASKED, Checkpoint, Given, Instant, Loaded, Record, Want, Watch, ask_for,
+    watching,
+};
+use super::instants_tests::captured;
 use super::ops::{Link, PLANT, Plant};
 use super::owner::{LANE_ENDS, SERVICING, Tenured, WINDOW};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::passes::{IDLE, Pass, Passing, Removal};
 use crate::bind::authority_tests::{Setup, owner_setup};
-use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint};
+use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint, ShardRecord};
 use crate::host::lane::hold::{self, LaneHook, Point, Stage};
 use crate::storage::device::sim::{SimControl, Stage as Device};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::store::Key;
 
 const PASSES: [Instant; 5] = [
     Instant::WalkDone,
@@ -119,15 +125,21 @@ fn hits(remote: &mut Clocked, acts: &Acts) -> Result<Vec<Answer>, String> {
     Ok(hits)
 }
 
+/// What wraps the lane's hook that the watch of a pass instant installed, ahead of the lane's start.
+type Wrap = Box<dyn FnOnce(LaneHook) -> LaneHook>;
+
 /// What a case arms start 1 with: the instant; the wire's wait for one act in the place of its own; an act from
-/// whose taking until the wire takes a get no write of a journal block executes; and whether a tenure of a lane
-/// instant runs the inline lane all the same.
-#[derive(Clone, Copy, Default)]
+/// whose taking until the wire takes a get no write of a journal block executes; whether a tenure of a lane
+/// instant runs the inline lane all the same; the publication of the owner's record, counted from 1 in the
+/// tenure, from which each fails ahead of its rename with nothing written; and a wrap of the lane's hook.
+#[derive(Default)]
 struct Scene {
     instant: Option<Instant>,
     wait_us: Option<u64>,
     stalled: Option<Request>,
     inline: bool,
+    fails_from: Option<u32>,
+    lane: Option<Wrap>,
 }
 
 impl Scene {
@@ -139,19 +151,22 @@ impl Scene {
     }
 }
 
-/// What the client of an armed tenure reads beside the owner's answers: the state directory, and the counts of
-/// the writes and of the reads of checkpoint units that the simulated device was handed, which no record of the
-/// harness states.
+/// What the client of an armed tenure reads beside the owner's answers: the state directory; the counts of the
+/// writes and of the reads of checkpoint units that the simulated device was handed, which no record of the
+/// harness states; and the count of the publications of the owner's record that the tenure tried.
 struct Seen<'s> {
     dir: &'s Path,
     units: &'s Handed,
+    tried: &'s AtomicU32,
 }
 
-/// The writes and the reads of checkpoint units that the simulated device was handed.
+/// The writes and the reads of checkpoint units that the simulated device was handed. While `withheld` stands,
+/// the device executes no read of a checkpoint unit that it is handed from then on.
 #[derive(Default)]
 struct Handed {
     written: AtomicU64,
     read: AtomicU64,
+    withheld: AtomicBool,
 }
 
 impl Seen<'_> {
@@ -174,7 +189,8 @@ struct Ran<T> {
 }
 
 /// `counting` counts into `units` each write and each read of a checkpoint slot's unit that the device of `rig`
-/// is handed, ahead of the device hook that [`Held::hook`] installed, which it keeps.
+/// is handed, ahead of the device hook that [`Held::hook`] installed, which it keeps. A read that the device is
+/// handed while `units.withheld` stands stays unexecuted until the flag is lowered.
 fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<Handed>) {
     let slots = FIRST_SLOT_UNIT..delta_region(acts).start;
     let attached = Rc::new(RefCell::new(None::<SimControl>));
@@ -188,18 +204,31 @@ fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<Handed>) {
     }));
     let mut servicing = SERVICING.take().expect("a device hook");
     let mut counted = HashSet::new();
+    let mut withheld = Vec::new();
     let service = move || {
         if let Some(control) = attached.borrow().as_ref() {
-            for candidate in control.candidates(Device::Execute) {
+            let withholding = units.withheld.load(Ordering::Acquire);
+            if !withholding {
+                for token in withheld.drain(..) {
+                    control.release(token);
+                }
+            }
+            let ready = control.ready(Device::Execute);
+            for (token, candidate) in ready.into_iter().zip(control.candidates(Device::Execute)) {
                 let bytes = candidate.0;
                 let start = u64::from_be_bytes([0, 0, 0, 0, 0, bytes[13], bytes[14], bytes[15]]);
                 let ordinal: [u8; 8] = bytes[2..10].try_into().expect("an ordinal of 8 bytes");
                 if slots.contains(&start) && counted.insert(ordinal) {
-                    let count = match bytes[10] {
-                        1 => &units.written,
-                        _ => &units.read,
+                    let written = bytes[10] == 1;
+                    let count = match written {
+                        true => &units.written,
+                        false => &units.read,
                     };
                     count.fetch_add(1, Ordering::AcqRel);
+                    if withholding && !written {
+                        control.hold(token);
+                        withheld.push(token);
+                    }
                 }
             }
         }
@@ -215,7 +244,8 @@ fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<Handed>) {
 /// # Panics
 ///
 /// `armed` panics with the client's error beside the tenure, and where the lane's start left the lane's hook on
-/// the tenure's thread, which the open reads: an inline job would wait in it on the owner thread.
+/// the tenure's thread, which the open reads: an inline job would wait in it on the owner thread. It panics where
+/// the scene wraps the lane's hook of a watch that installed none.
 fn armed<T: Send>(
     setup: &Setup,
     rig: &mut Sim<'_>,
@@ -223,6 +253,14 @@ fn armed<T: Send>(
     scene: Scene,
     after: impl FnOnce(&mut Clocked, &Seen<'_>) -> Result<T, String> + Send,
 ) -> Ran<T> {
+    let Scene {
+        instant,
+        wait_us,
+        stalled,
+        inline,
+        fails_from,
+        lane,
+    } = scene;
     let acts = acts();
     let device = Held::default();
     device.hook(rig, delta_region(&acts));
@@ -236,7 +274,6 @@ fn armed<T: Send>(
         Rc::clone(&device.killed),
         Rc::clone(&device.removals),
     );
-    let stalled = scene.stalled;
     let link: Link = Box::new(move |(request, ended), _| {
         match request {
             Some(request) if Some(request) == stalled && ended.is_none() => writes.set(true),
@@ -251,14 +288,29 @@ fn armed<T: Send>(
     PLANT.with(|planted| {
         *planted.borrow_mut() = Plant {
             link: Some(link),
-            wait_us: scene.wait_us,
+            wait_us,
             ..Plant::default()
         }
     });
     let dir = setup.state.clone();
     let park = Box::new(|| ());
-    let watch = Watch::of(&dir, &based(&dir), (1, KEYS), scene.instant, park).unwrap();
+    let watch = Watch::of(&dir, &based(&dir), (1, KEYS), instant, park).unwrap();
     let watching = watching(watch);
+    if let Some(wrap) = lane {
+        let hook = hold::LANE.take().expect("the lane's hook of the watch");
+        hold::LANE.set(Some(wrap(hook)));
+    }
+    let tried = AtomicU32::new(0);
+    let refusing = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        if !name.starts_with("cell-instant.") {
+            return put(dir, name, bytes, form);
+        }
+        let attempt = tried.fetch_add(1, Ordering::AcqRel) + 1;
+        match fails_from.is_some_and(|from| attempt >= from) {
+            true => Err(std::io::ErrorKind::StorageFull.into()),
+            false => put(dir, name, bytes, form),
+        }
+    };
     let at_open = Cell::new(None);
     let left = Cell::new(false);
     let opened = |setup: &Setup| {
@@ -274,6 +326,7 @@ fn armed<T: Send>(
             let seen = Seen {
                 dir: &dir,
                 units: &units,
+                tried: &tried,
             };
             after(&mut remote, &seen)
         });
@@ -283,7 +336,8 @@ fn armed<T: Send>(
             stops_at_open: false,
             patience_us: 200_000,
             opened: &opened,
-            threaded: scene.instant.is_some_and(threaded) && !scene.inline,
+            publish: &refusing,
+            threaded: instant.is_some_and(threaded) && !inline,
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, doubled, setup, run);
@@ -423,16 +477,18 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
             Scene::of(instant),
             |remote, seen| {
                 let idle = (answered(seen.dir, Want::Record)?, seen.handed());
-                let held = held(seen.dir, instant)?;
+                let asked = ask_for(seen.dir, &based(seen.dir), 1, Want::Pass)?;
+                let shows = |record: &Record| held_at(record, instant);
+                let held = recorded(seen.dir, shows, "of the hold")?;
                 let (written, read) = seen.handed();
                 let hits = hits(remote, &acts)?;
                 let after = answered(seen.dir, Want::Record)?;
                 let pass = (written - idle.1.0, read - idle.1.1);
-                Ok((idle, held, hits, after, pass, seen.handed()))
+                Ok((idle, (asked, held), hits, after, pass, seen.handed()))
             },
         );
         let first = ran.opened.expect("the tenure's first Publish");
-        let ((idle, at_idle), held, hits, after, (written, read), later) = ran.done;
+        let ((idle, at_idle), (asked, held), hits, after, (written, read), later) = ran.done;
         assert_eq!(
             (pass(&idle).stage.as_str(), pass(&idle).reached, at_idle),
             (
@@ -446,9 +502,10 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
             held.instant, word,
             "{word}: the owner records the hold itself"
         );
-        assert!(
-            held.ask >= idle.ask,
-            "{word}: the hold's record states the last ask the owner answered: {held:?}"
+        assert_eq!(
+            held.ask,
+            Some(asked),
+            "{word}: the hold's record states the number of the ask for its pass, the last the owner answered: {held:?}"
         );
         assert!(
             held_at(&held, instant) && pass(&held).reached,
@@ -536,9 +593,68 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
 }
 
 #[test]
+fn a_unit_whose_read_back_is_pending_holds_no_pass_at_unit_written() {
+    const WAIT: Duration = Duration::from_millis(100);
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let instant = Instant::UnitWritten;
+    let ran = armed(
+        &setup,
+        &mut rig,
+        &mut doubled,
+        Scene::of(instant),
+        |_, seen| {
+            let idle = seen.handed();
+            // From here the device executes no read of a checkpoint unit, so the read-back of unit 0 stays pending.
+            seen.units.withheld.store(true, Ordering::Release);
+            answered(seen.dir, Want::Pass)?;
+            let begun = Reading::now();
+            while seen.handed() != (idle.0 + 1, idle.1 + 1) {
+                if begun.elapsed() > SPAN {
+                    let handed = seen.handed();
+                    return Err(format!(
+                        "the device was not handed the read-back of unit 0: {handed:?} behind {idle:?}"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let pending = answered(seen.dir, Want::Record)?;
+            std::thread::sleep(WAIT);
+            let still = answered(seen.dir, Want::Record)?;
+            let handed = seen.handed();
+            seen.units.withheld.store(false, Ordering::Release);
+            let shows = |record: &Record| held_at(record, instant);
+            let held = recorded(seen.dir, shows, "of the hold")?;
+            Ok((idle, [pending, still], handed, held))
+        },
+    );
+    let (idle, pending, handed, held) = ran.done;
+    for record in &pending {
+        let pass = pass(record);
+        assert_eq!(
+            (pass.stage.as_str(), pass.unit, pass.held, pass.reached),
+            (Instant::WalkDone.word(), None, false, false),
+            "unit 0 is written and its read-back is pending, so the pass stands at no hold: {record:?}"
+        );
+    }
+    assert_eq!(
+        handed,
+        (idle.0 + 1, idle.1 + 1),
+        "the pass staged no unit behind the pending read-back"
+    );
+    assert!(
+        held_at(&held, instant) && pass(&held).reached,
+        "the hold stands once unit 0 read back: {held:?}"
+    );
+    assert_eq!(pass(&held).unit, Some(0), "{held:?}");
+}
+
+#[test]
 fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one() {
     const WAIT: Duration = Duration::from_millis(100);
-    let run = |instant: Option<Instant>, above: Option<u64>| {
+    let run = |instant: Option<Instant>, above: Option<u32>| {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
@@ -547,12 +663,26 @@ fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one
             instant,
             ..Scene::default()
         };
-        let ran = armed(&setup, &mut rig, &mut doubled, scene, |_, seen| {
+        // The control reads the store through a client of its own, opened on this thread, which holds the lock.
+        let mut store = above.map(|above| (above, crate::soak::gated_client(&setup.lock).unwrap()));
+        let ran = armed(&setup, &mut rig, &mut doubled, scene, move |_, seen| {
             let early = answered(seen.dir, Want::Record)?;
-            // The control waits for its next pass to a bound; the fixed wait behind it is the armed leg's watch.
-            let begun = Reading::now();
-            while above.is_some_and(|above| seen.units() <= above) && begun.elapsed() < SPAN {
-                std::thread::sleep(Duration::from_millis(2));
+            // The control waits, to a bound, until the store names a capture above the armed leg's first: its
+            // next pass published. The fixed wait behind it is the armed leg's watch.
+            if let Some((above, (client, (shard, ..)))) = store.as_mut() {
+                let begun = Reading::now();
+                loop {
+                    let read = client.read::<ShardRecord>(Key::Shard(*shard));
+                    let read = read.map_err(|error| format!("the control's read: {error:?}"))?;
+                    let named = read.value().checkpoint;
+                    if named.is_some_and(|named| named.capture > *above) {
+                        break;
+                    }
+                    if begun.elapsed() > SPAN {
+                        return Err(format!("the store names no capture above {above}"));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
             }
             std::thread::sleep(WAIT);
             Ok((early, answered(seen.dir, Want::Record)?, seen.units()))
@@ -578,7 +708,7 @@ fn behind_the_tenure_s_first_publish_no_pass_starts_until_a_command_asks_for_one
         u64::from(first.units),
         "the device was handed the units of the first Publish and of no other pass"
     );
-    let ((unarmed, _, unheld_units), _, unheld_last) = run(None, Some(units));
+    let ((unarmed, _, unheld_units), _, unheld_last) = run(None, Some(first.capture));
     assert_eq!((&unarmed.pass, &unarmed.removal), (&None, &None));
     let later = unheld_last.is_some_and(|last| last.capture > first.capture);
     assert!(
@@ -819,6 +949,163 @@ fn an_inline_lane_drops_the_lane_s_hook_so_a_lane_instant_holds_nothing_there() 
 }
 
 #[test]
+fn a_publish_whose_store_write_is_refused_shows_the_lane_s_hook_no_committed_point_and_holds_nothing()
+ {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let instant = Instant::PublishCommitted;
+    let (mut other, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let showing = Arc::clone(&shown);
+    // The wrap notes each point the lane thread shows. At the second point ahead of a store write, which is the
+    // one of the pass let go, another writer replaces the shard record, so that Publish's exact-version write is
+    // refused.
+    let wrap: Wrap = Box::new(move |mut hook| {
+        Box::new(move |point| {
+            let submitted = {
+                let mut shown = showing.lock().unwrap();
+                shown.push(point);
+                let submitted = |shown: &&Point| **shown == Point::Submitted;
+                shown.iter().filter(submitted).count()
+            };
+            if (point, submitted) == (Point::Submitted, 2) {
+                let read = other.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+                let same = *read.value();
+                other.replace(&read, same).unwrap();
+            }
+            hook(point);
+        })
+    });
+    let scene = Scene {
+        lane: Some(wrap),
+        ..Scene::of(instant)
+    };
+    let ran = armed(&setup, &mut rig, &mut doubled, scene, |_, seen| {
+        answered(seen.dir, Want::Pass)?;
+        // The pass let go ends with its Publish refused, and the idle pass behind it is held again.
+        let begun = Reading::now();
+        loop {
+            let record = answered(seen.dir, Want::Record)?;
+            let pass = pass(&record);
+            if pass.before.is_some() && pass.held && pass.stage == IDLE {
+                return Ok(record);
+            }
+            if begun.elapsed() > SPAN {
+                return Err(format!("the pass let go did not end: {record:?}"));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let first = ran.opened.expect("the tenure's first Publish");
+    let committed = |point: &Point| match point {
+        Point::Submitted => None,
+        Point::Committed(named) => Some(named.map(Checkpoint::from)),
+    };
+    let points: Vec<_> = shown.lock().unwrap().iter().map(committed).collect();
+    assert_eq!(
+        points,
+        [None, Some(Some(first)), None],
+        "the lane's hook is shown the first Publish's two points, and of the refused Publish the point ahead \
+         of its store write alone"
+    );
+    let ended = pass(&ran.done);
+    assert_eq!(
+        (ended.before, ended.committed, ended.reached),
+        (Some(first), None, false),
+        "the record shows no hold at the instant and no committed checkpoint: {:?}",
+        ran.done
+    );
+    assert_eq!(
+        named(&setup),
+        Some(first),
+        "the store names the first Publish"
+    );
+}
+
+#[test]
+fn a_hold_s_record_whose_publication_fails_is_told_once_and_tried_no_further_while_the_owner_serves()
+ {
+    // The child writes the cell's lines to its own descriptors, so its standard error holds what was written.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::passes_tests::a_hold_s_record_whose_publication_fails_is_told_once_and_tried_no_further_while_the_owner_serves",
+        Duration::from_secs(120),
+        || {
+            let setup = owner_setup();
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, _) = rig(&arena);
+            let mut doubled = Doubled::new();
+            let instant = Instant::WalkDone;
+            let acts = acts();
+            // The answer to the ask for a pass is the tenure's first publication of its record, and the record of
+            // the hold its second.
+            let scene = Scene {
+                fails_from: Some(2),
+                ..Scene::of(instant)
+            };
+            let (ran, written) = captured(|| {
+                let serving = |remote: &mut Clocked, seen: &Seen<'_>| {
+                    let (dir, base) = (seen.dir, based(seen.dir));
+                    let asked = answered(dir, Want::Pass)?.ask;
+                    let begun = Reading::now();
+                    while seen.tried.load(Ordering::Acquire) < 2 {
+                        if begun.elapsed() > SPAN {
+                            return Err("the owner tried no record of its hold".to_owned());
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    // The hold stands through twenty of the owner's looks, and an ask above the answered number
+                    // through twenty more.
+                    std::thread::sleep(Duration::from_micros(20 * ASK_PERIOD_US));
+                    let hits = hits(remote, &acts)?;
+                    let later = ask_for(dir, &base, 1, Want::Record)?;
+                    std::thread::sleep(Duration::from_micros(20 * ASK_PERIOD_US));
+                    let left = Record::read(dir, &base, 1)?.ok_or("no record stands")?;
+                    let tried = seen.tried.load(Ordering::Acquire);
+                    Ok((asked, hits, later, left, tried))
+                };
+                armed(&setup, &mut rig, &mut doubled, scene, serving).done
+            });
+            let (asked, hits, later, left, tried) = ran.expect("the tenure returned");
+            assert_eq!(
+                tried, 2,
+                "no publication is tried behind the one that failed, for the hold or for an ask"
+            );
+            assert_eq!(
+                written
+                    .matches("cell: cell-instant.1: StorageFull\n")
+                    .count(),
+                1,
+                "the refusal of the hold's record is written once: {written:?}"
+            );
+            assert!(
+                !written.contains("is not written behind an earlier failed publication"),
+                "no later turn of the hold tells a second refusal: {written:?}"
+            );
+            assert_eq!(
+                (
+                    left.instant.as_str(),
+                    left.ask,
+                    asked.map(|asked| asked + 1)
+                ),
+                (ASKED, asked, Some(later)),
+                "the answer to the ask for the pass stands, and the ask behind the failure gets none: {left:?}"
+            );
+            assert!(!hits.is_empty(), "the pattern keeps a key's first fill");
+            for (key, bytes) in hits {
+                let exact = acts.content(key, acts.issued(key));
+                assert_eq!(
+                    bytes,
+                    Some(exact),
+                    "key {key}: the owner serves on behind the failed publication"
+                );
+            }
+        },
+    );
+}
+
+#[test]
 fn the_five_pass_instants_are_words_the_start_admits_and_none_parks_the_owner_or_sizes_a_stream() {
     let words = [
         "walk-done",
@@ -851,6 +1138,51 @@ fn the_five_pass_instants_are_words_the_start_admits_and_none_parks_the_owner_or
     }
     assert!(Pass::of(None).is_none());
     assert_eq!(Instant::parse(IDLE), None, "the idle pass is no instant");
+}
+
+#[test]
+fn a_record_s_word_pairs_with_its_ask_s_number_as_an_answer_a_hold_or_a_pass_instant_s_hold_states_it()
+ {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    // The record states what a hold at either held instant writes, so a row's word and number alone decide it.
+    let read = |word: &str, ask: Option<u64>| {
+        let record: Record = serde_json::from_value(serde_json::json!({
+            "form": super::super::cell::owner::FORM, "run": base.run, "cycle": base.cycle, "ordinal": 1,
+            "instant": word, "ask": ask, "session": 7,
+            "outstanding": {"payload_writes": 1, "metadata_commands": 1, "table_commands": 0},
+            "journal": {"certified": 0, "persisted": 0, "head": 1},
+            "acked": 0, "owed": 0, "in_flight": null, "ranges": [], "unlisted_rise": 0,
+            "reuse": null, "pass": null, "removal": null,
+        }))
+        .unwrap();
+        let text = super::instants::line(&record);
+        super::super::cell::state::publish(&dir, "cell-instant.1", text.as_bytes()).unwrap();
+        Record::read(&dir, &base, 1).map(|record| record.is_some())
+    };
+    // Each word, and whether the reader admits it beside no number, beside the number 0 and beside the number 1.
+    let rows = [
+        (ASKED, [false, false, true]),
+        ("payload-write-outstanding", [true, false, false]),
+        ("suffix-write-outstanding", [true, false, false]),
+        ("streaming", [false, false, false]),
+        ("walk-done", [true, false, true]),
+        ("unit-written", [true, false, true]),
+        ("units-verified", [true, false, true]),
+        ("publish-submitted", [true, false, true]),
+        ("publish-committed", [true, false, true]),
+        (IDLE, [false, false, false]),
+    ];
+    let unpaired = "cell-instant.1 states a word that its ask's number does not pair with";
+    for (word, admitted) in rows {
+        for (ask, admitted) in [None, Some(0), Some(1)].into_iter().zip(admitted) {
+            let expected = match admitted {
+                true => Ok(true),
+                false => Err(unpaired.to_owned()),
+            };
+            assert_eq!(read(word, ask), expected, "{word} beside {ask:?}");
+        }
+    }
 }
 
 /// `Unhooked` removes the calling thread's hooks when a case of the hooks returns or unwinds.
@@ -1273,6 +1605,7 @@ fn a_panic_in_the_teardown_under_a_held_lane_unwinds_the_tenure_and_joins_no_lan
  {
     // The tenure runs on a thread of its own, so a teardown that joins a lane thread waiting in its hook fails
     // the case at the bound in place of hanging it.
+    const PLANTED: &str = "the hook of the lane's end fails";
     let (told, heard) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let setup = owner_setup();
@@ -1280,21 +1613,26 @@ fn a_panic_in_the_teardown_under_a_held_lane_unwinds_the_tenure_and_joins_no_lan
         let (mut rig, _) = rig(&arena);
         let mut doubled = Doubled::new();
         let instant = Instant::PublishSubmitted;
-        LANE_ENDS.set(Some(Box::new(|| {
-            panic!("the hook of the lane's end fails")
-        })));
+        LANE_ENDS.set(Some(Box::new(|| panic!("{}", PLANTED))));
+        let saw = AtomicBool::new(false);
         let tenure = std::panic::AssertUnwindSafe(|| {
             let scene = Scene::of(instant);
-            let held = |_: &mut Clocked, seen: &Seen<'_>| held(seen.dir, instant).map(drop);
+            let held = |_: &mut Clocked, seen: &Seen<'_>| {
+                held(seen.dir, instant)?;
+                saw.store(true, Ordering::Release);
+                Ok(())
+            };
             armed(&setup, &mut rig, &mut doubled, scene, held).done
         });
-        let unwound = std::panic::catch_unwind(tenure).is_err();
-        let _ = told.send(unwound);
+        let unwound = std::panic::catch_unwind(tenure).err();
+        let payload = unwound.and_then(|payload| payload.downcast::<String>().ok());
+        let _ = told.send((saw.load(Ordering::Acquire), payload.map(|text| *text)));
     });
     let unwound = heard.recv_timeout(SPAN + SPAN);
     assert_eq!(
         unwound,
-        Ok(true),
-        "the unwind dropped the duties while the lane thread waited in its hook"
+        Ok((true, Some(PLANTED.to_owned()))),
+        "the client saw the lane held, and the unwind that dropped the duties while the lane thread waited in \
+         its hook carries the payload planted at the lane's end"
     );
 }
