@@ -20,7 +20,7 @@
 //! over controls of several premises matters: the three ordering controls
 //! share one premise, a GET of the hot key accepted before the key's first
 //! publication and decided after it, and a vector scored on them alone
-//! serves that premise at the cost of the other controls and of the
+//! serves that premise at the cost of the late-stale control and of the
 //! profile's passes.
 //!
 //! The counts are the search's and carry no reason of their own, with one
