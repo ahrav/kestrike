@@ -6,14 +6,15 @@ use std::rc::Rc;
 
 use kestrike_tools::gameday::ends_observation;
 use kestrike_tools::host_stop::{
-    Disk, LockError, Number, Request, Signal, System, check_reviewed, check_stopped, launch_time,
-    lock,
+    Departure, Disk, LockError, Number, Request, Signal, System, check_reviewed, check_stopped,
+    launch_time, lock,
 };
 use kestrike_tools::json::{Text, Value};
 use kestrike_tools::python::repr_float;
 
 use super::after_stop::flip;
 use super::late_reads::at_reading;
+use super::open_stop::open_end;
 use super::plane::{Action, CALLER, CHANGES, RECORD, STATUS, Shape, State, calendar, string};
 use super::restoring::{digest, replace_mark, restore_alone, write_json};
 use super::steps::{Step, TakenLock, errno, links};
@@ -24,7 +25,7 @@ use crate::host_stop_support::{START, TARGET, free_lock, object, value, write};
 const POLL: f64 = 5.0;
 const SKEW: f64 = 5.0;
 
-fn shorten_bounds(case: &mut Case, deadline: i64) {
+pub(crate) fn shorten_bounds(case: &mut Case, deadline: i64) {
     for (key, seconds) in [
         ("effect_timeout_seconds", 5),
         ("observe_seconds", 5),
@@ -556,7 +557,10 @@ fn after_an_abort_restore_needs_the_reviewed_record_of_that_abort() {
         kestrike_tools::gameday::FILE_LIMIT,
     )
     .expect("a review dated at the abort's time");
-    assert_eq!(found, (digest(&path), Number::from(aborted_at)));
+    assert_eq!(
+        found,
+        (digest(&path), Number::from(aborted_at), Departure::Answered)
+    );
     write_json(&path, &review);
     assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
     let reviewed_digest = digest(&path);
@@ -632,10 +636,18 @@ fn the_form_restore_prints_after_an_abort_is_the_record_it_admits_once_filled_in
 }
 
 #[test]
-fn after_an_abort_with_no_stop_shown_an_older_launch_dates_the_restoration_at_the_abort() {
+fn after_an_abort_with_no_stop_shown_an_older_launch_dates_no_restoration_behind_an_answered_request()
+ {
     let mut case = Case::new("restore-older");
     let (path, review) = case.aborted_run();
     write_json(&path, &review);
+    let marks = case.marks();
+    let answered = text_of(&marks["abort"], "detail");
+    assert!(
+        answered.starts_with("the stop request was sent and answered; "),
+        "{answered}"
+    );
+    let requested = time(&marks["stop"]);
     case.plane
         .borrow_mut()
         .instances
@@ -647,14 +659,29 @@ fn after_an_abort_with_no_stop_shown_an_older_launch_dates_the_restoration_at_th
         .shape(RECORD, shapes(200, launch_shape(None)));
     assert_eq!(case.restore(Some(&path)), 1, "{}", case.output());
     assert!(!case.marks().contains_key("restoration"));
+    let unread = format!(
+        ": a read failed: LaunchTime None is no UTC time YYYY-MM-DDTHH:MM:SS[.fraction] ending \
+         in Z or +00:00{}",
+        open_end(requested)
+    );
+    assert!(case.stdout().ends_with(&unread), "{}", case.stdout());
     case.plane.borrow_mut().shape(RECORD, Vec::new());
-    assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
+    let start = case.log().len();
+    assert_eq!(case.restore(Some(&path)), 1, "{}", case.output());
     let marks = case.marks();
     assert!(!marks.contains_key("stopped"));
-    assert_eq!(time(&marks["restoration"]), time(&marks["abort"]));
-    assert_eq!(
-        text_of(&marks["restoration"], "reviewed_sha256"),
-        digest(&path)
+    assert!(!marks.contains_key("restoration"));
+    let reason = format!(
+        ": the target's record dates its last launch at 0.0, more than 5 s before the stop \
+         request at {}, so it shows no start after that request{}",
+        repr_float(requested),
+        open_end(requested)
+    );
+    assert!(case.stdout().ends_with(&reason), "{}", case.stdout());
+    assert!(
+        !case.ops()[start..]
+            .iter()
+            .any(|op| CHANGES.contains(&op.as_str()))
     );
 }
 

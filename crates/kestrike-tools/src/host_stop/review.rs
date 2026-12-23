@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::checked::{number_at, object, object_at, text_at};
 use super::constants::{STEPS_LINE, STEPS_PREFIX, STEPS_TAIL};
-use super::forms::{matches, steps_tail};
+use super::forms::{Departure, matches, steps_tail};
 use super::inputs::{NUL, read_bytes};
 use super::number::Number;
 use super::operator::abspath;
@@ -66,7 +66,8 @@ impl Request {
     }
 }
 
-/// `check_reviewed` is the SHA-256 of the reviewed record at `reviewed` and the abort's time. The
+/// `check_reviewed` returns the SHA-256 digest of the record at `reviewed`, the abort time, and the
+/// [`Departure`] derived from the abort's `detail`. The
 /// record lies outside `evidence`, both paths resolved with their links, and names the bytes of the
 /// abort mark at `abort_path` and the steps whose digest ends that mark's detail, at a time from the
 /// abort's to `now`; the abort is dated no earlier than `stop`, the stop mark it closes. Each file is
@@ -87,7 +88,7 @@ pub fn check_reviewed(
     now: Number,
     stop: &Request,
     limit: u64,
-) -> Result<(String, Number), Refusal> {
+) -> Result<(String, Number, Departure), Refusal> {
     let Some(reviewed) = reviewed else {
         return Err(Refusal::new(unreviewed(
             abort_path, steps, now, stop, limit,
@@ -133,7 +134,8 @@ pub fn check_reviewed(
             now
         )
     })?;
-    Ok((hexdigest(&raw), aborted))
+    let left = Departure::of(text_at(abort, "detail"));
+    Ok((hexdigest(&raw), aborted, left))
 }
 
 fn abort_mark(raw: &[u8]) -> Result<Value, Refusal> {

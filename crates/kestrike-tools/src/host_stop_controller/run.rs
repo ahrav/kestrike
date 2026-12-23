@@ -26,10 +26,10 @@ use super::controller::{Controller, Kind, Preflight, ascii, window};
 use super::fault::{Fault, Halt};
 use crate::gameday::{FleetBounds, TBD, exact, roles_reach, shown};
 use crate::host_stop::{
-    DETAIL_MAX, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS, STEPS_LINE, Seam,
-    USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, in_memory, kept_outside,
-    lock, posix_seconds, probe, read_bytes, read_json, read_operator, read_snapshot, steps_tail,
-    sync_directory,
+    DETAIL_MAX, Departure, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS,
+    STEPS_LINE, Seam, USER_SHUTDOWN, USER_STOP, build_roles, check_run, encoded, gd2_of, in_memory,
+    kept_outside, lock, posix_seconds, probe, read_bytes, read_json, read_operator, read_snapshot,
+    steps_tail, sync_directory,
 };
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
@@ -645,11 +645,11 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     ) -> u8 {
         self.deadline = None;
         let mut text = if !self.sent {
-            Text::from("no stop request was sent")
+            Text::from(Departure::Unsent.opening())
         } else if self.answered {
-            Text::from("the stop request was sent and answered")
+            Text::from(Departure::Answered.opening())
         } else {
-            let mut text = Text::from("a stop request may have left and its outcome is unknown");
+            let mut text = Text::from(Departure::Unknown.opening());
             if let Some(failure) = &self.stop_failure {
                 text.push_str(": ");
                 text.push_text(failure);

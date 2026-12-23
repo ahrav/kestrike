@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use kestrike_tools::gameday::{FILE_LIMIT, Refusal};
 use kestrike_tools::host_stop::{
-    Number, Request, check_reviewed, check_stopped, encoded, read_bytes, steps_tail,
+    Departure, Number, Request, check_reviewed, check_stopped, encoded, read_bytes, steps_tail,
 };
 use kestrike_tools::json::{Object, Text, Value};
 use kestrike_tools::python::hexdigest;
@@ -63,10 +63,10 @@ enum Place {
 /// The outcome of `check_reviewed` with the abort mark changed by `abort` and the record by
 /// `review`, the record kept at `place`, with the record's digest the outcome must name.
 fn reviewed(
-    abort: fn(&mut Value),
+    abort: impl Fn(&mut Value),
     review: fn(&mut Value),
     place: Place,
-) -> (Result<(String, Number), Refusal>, String) {
+) -> (Result<(String, Number, Departure), Refusal>, String) {
     let scratch = scratch("reviewed");
     let injection = scratch.0.join("evidence/injection");
     std::fs::create_dir_all(&injection).expect("the evidence directory is made");
@@ -540,12 +540,78 @@ fn after_an_abort_restore_needs_the_reviewed_record_of_that_abort() {
     ];
     for (name, abort, review, place, time) in admitted {
         let (found, digest) = reviewed(abort, review, place);
-        let (sha256, aborted) = found.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        let (sha256, aborted, _) = found.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
         assert_eq!(
             (sha256, aborted.to_string()),
             (digest, time.to_owned()),
             "{name}"
         );
+    }
+}
+
+/// `check_reviewed` returns `Departure::Unsent` or `Departure::Answered` when the abort detail
+/// starts with the corresponding `Departure::opening()` followed by `; `. It returns
+/// `Departure::Unknown` for every other detail.
+#[test]
+fn an_admitted_record_returns_the_stop_requests_state_the_aborts_detail_opens_with() {
+    let rows = [
+        ("no stop request was sent", Departure::Unsent),
+        (
+            "no stop request was sent; the deadline of 290 s passed",
+            Departure::Unsent,
+        ),
+        (
+            "the stop request was sent and answered",
+            Departure::Answered,
+        ),
+        (
+            "the stop request was sent and answered; Refusal: no stop request was sent; x",
+            Departure::Answered,
+        ),
+        (
+            "a stop request may have left and its outcome is unknown; signal SIGINT",
+            Departure::Unknown,
+        ),
+        (
+            "a stop request may have left and its outcome is unknown: ec2 stop-instances gave no \
+             answer: refused; the stop was not shown within 60 s: the target reads running",
+            Departure::Unknown,
+        ),
+        ("", Departure::Unknown),
+        (
+            "no stop request was sent, by the run's count",
+            Departure::Unknown,
+        ),
+        (
+            "No stop request was sent; the deadline of 290 s passed",
+            Departure::Unknown,
+        ),
+        (
+            " no stop request was sent; the deadline of 290 s passed",
+            Departure::Unknown,
+        ),
+        (
+            "the stop was not shown; no stop request was sent; x",
+            Departure::Unknown,
+        ),
+        (
+            "the stop request was sent and answered: no stop request was sent; x",
+            Departure::Unknown,
+        ),
+    ];
+    for (opening, state) in rows {
+        let whole = format!("{opening}{}", steps_tail(&steps()));
+        let change = |abort: &mut Value| {
+            set(
+                abort,
+                &["detail"],
+                Value::String(Text::from(whole.as_str())),
+            );
+        };
+        let (found, _) = reviewed(change, same, Place::Outside);
+        let (_, _, departure) = found.unwrap_or_else(|refusal| panic!("{opening}: {refusal}"));
+        assert_eq!(departure, state, "{opening}");
+        assert_eq!(departure.left(), state != Departure::Unsent, "{opening}");
     }
 }
 

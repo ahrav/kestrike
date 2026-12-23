@@ -31,6 +31,10 @@ struct Times {
     start: f64,
     floor: Number,
     stopped_at: Option<Number>,
+    /// `open_stop` holds the stop request time while its outcome is unresolved: `stopped_at` is
+    /// `None` and either `aborted` is false or the abort detail indicates that the request may have
+    /// been sent.
+    open_stop: Option<Number>,
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
@@ -111,9 +115,9 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         } else {
             None
         };
-        let (reviewed_sha256, aborted_at) = if aborted {
+        let (reviewed_sha256, aborted_at, left) = if aborted {
             let path = beside(&injection, "abort.json");
-            let (digest, at) = check_reviewed(
+            let (digest, at, departure) = check_reviewed(
                 reviewed,
                 &path,
                 Path::new(evidence),
@@ -124,14 +128,18 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             )?;
             let line = Text::from(format!("{TOOL}reviewed record sha256 {digest}"));
             self.cx.say(Stream::Out, &line);
-            (Value::String(Text::from(digest)), Some(at))
+            (
+                Value::String(Text::from(digest)),
+                Some(at),
+                departure.left(),
+            )
         } else {
             if reviewed.is_some() {
                 return Err(refused(
                     "--reviewed names a review of an abort, and no abort stands",
                 ));
             }
-            (Value::Null, None)
+            (Value::Null, None, true)
         };
         // For ties at the latest time, `floor` keeps the first value in this order: the stop's
         // time, the stopped report's, the abort's.
@@ -145,6 +153,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             start,
             floor,
             stopped_at,
+            open_stop: (left && stopped_at.is_none()).then(|| stop.time()),
         };
         self.injection = Some(injection);
         let mut seen = Text::from("no status read was made");
@@ -174,6 +183,14 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 self.operator.deadline_seconds()
             ));
             line.push_text(&seen);
+            if let Some(requested) = times.open_stop {
+                line.push_str(&format!(
+                    "; the stop request at {requested} left or may have left by the opening of \
+                     injection/abort.json's detail and no stopped.json stands, so until a read \
+                     shows a start after it the stop's outcome is open: see the instance stop and \
+                     start it, or stop and start it by hand, then run restore again"
+                ));
+            }
             self.cx.say(Stream::Out, &line);
             return Ok(1);
         };
@@ -280,7 +297,9 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     }
 
     /// For the ready read at wall reading `at`, `dated` returns `Ok(Err(reason))` when the record
-    /// provides insufficient evidence to establish a restoration time. When the record establishes
+    /// provides insufficient evidence to establish a restoration time. When `launch` precedes
+    /// `times.open_stop` by more than `SKEW_SECONDS`, `dated` returns `Ok(Err(reason))`: the record
+    /// shows no start after a stop request that can still take effect. When the record establishes
     /// a time, `dated` returns `Ok(Ok(time))`, where `time` is the greater of `times.floor` and
     /// the record's `LaunchTime` minus [`SKEW_SECONDS`].
     fn dated(
@@ -303,6 +322,15 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             let shown = format!(
                 "the target's record dates its last launch at {launch}, more than {SKEW_SECONDS} s \
                  before the stopped report at {stopped_at}, so it shows no start after the stop"
+            );
+            return Ok(Err(Text::from(shown)));
+        }
+        if let Some(requested) = times.open_stop
+            && launch.plus(skew) < requested
+        {
+            let shown = format!(
+                "the target's record dates its last launch at {launch}, more than {SKEW_SECONDS} s \
+                 before the stop request at {requested}, so it shows no start after that request"
             );
             return Ok(Err(Text::from(shown)));
         }

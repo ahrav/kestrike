@@ -3106,10 +3106,26 @@ bound, a POSIX second on its wall clock, and, while that clock reads before
 the bound, the whole seconds left to it, rounded up and counted from that
 line, as a wait ahead of the start
 (`wait N s, then start the instance and run restore`). A record that dates no return (unread, of another state, without a
-`LaunchTime` in UTC, or one that shows no start after the stopped report)
+`LaunchTime` in UTC, or one that shows no start after the stopped report or,
+where a stop request is open, after that request)
 ends `restore` with exit 1 and no mark; the judge reads the whole run window
 where no restoration stands, so that evidence is not to be judged as it
-stands. That a start from `stopped` sets `LaunchTime` is read from the AWS
+stands. A stop request is open after an abort that left no `stopped.json`,
+unless the abort mark's `detail` opens with `no stop request was sent` and
+`; `. The abort path opens the `detail` with one of three texts, and
+`restore` reads a request that was sent and answered, one that may have left
+and a `detail` that opens with none of the three alike: as a request that can
+still take effect. There a launch more than `SKEW_SECONDS` before the time
+`stop.json` holds dates no return, and at its bound `restore` ends the line
+of exit 1, behind what its last read showed, by saying that the stop's
+outcome is open until a read shows a start after the request, and what
+the operator does: see the instance stop and start it, or stop and start it
+by hand, then run `restore` again. A read that shows the instance running,
+and a wait, show nothing about a request that left, so `restore` records a
+restoration only where the record shows a start behind the last stop request
+that left, or where none left. Where the `detail` opens with no request sent,
+a launch from before the request is admitted and the mark is dated at the
+abort. That a start from `stopped` sets `LaunchTime` is read from the AWS
 CLI reference ("the time that the instance was last launched"); the cases'
 stand-in pins the field, and no test reads a real control plane.
 `restore` reads and writes the marks by the pathname

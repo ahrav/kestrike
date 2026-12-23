@@ -62,6 +62,40 @@ pub fn steps_tail(steps: &str) -> String {
     format!("{STEPS_PREFIX}{}", hexdigest(steps.as_bytes()))
 }
 
+/// The state of a run's stop request when the run takes its abort path. The abort mark's detail
+/// opens with [`Departure::opening`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Departure {
+    Unsent,
+    Answered,
+    /// The stop request may have left; its outcome is unknown.
+    Unknown,
+}
+
+impl Departure {
+    pub const fn opening(self) -> &'static str {
+        match self {
+            Self::Unsent => "no stop request was sent",
+            Self::Answered => "the stop request was sent and answered",
+            Self::Unknown => "a stop request may have left and its outcome is unknown",
+        }
+    }
+
+    /// `of` returns [`Departure::Unsent`] or [`Departure::Answered`] when `detail` starts with
+    /// that state's opening followed by `; `, and [`Departure::Unknown`] for every other `detail`.
+    pub fn of(detail: &Text) -> Self {
+        [Self::Unsent, Self::Answered]
+            .into_iter()
+            .find(|departure| detail.starts_with(&sentence!(departure.opening(), "; ")))
+            .unwrap_or(Self::Unknown)
+    }
+
+    /// `left` holds for a stop request that left or may have left.
+    pub const fn left(self) -> bool {
+        !matches!(self, Self::Unsent)
+    }
+}
+
 /// Whether `pattern` matches the whole of `text`, which holds no surrogate.
 pub(super) fn matches(pattern: &regex::Regex, text: &Text) -> bool {
     text.to_str().is_some_and(|text| pattern.is_match(text))

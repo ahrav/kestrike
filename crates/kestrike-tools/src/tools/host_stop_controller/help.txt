@@ -195,8 +195,18 @@ null otherwise. A record dates no return when it is unread, reads a state other 
 the form the calls paragraph states, dates the launch more than SKEW_SECONDS before the stopped report (it shows no
 start after the stop) or more than SKEW_SECONDS after the ready read. The poll then goes on, and at its bound `restore`
 exits 1 with no mark and says that the evidence is not to be judged as it stands, since the judge reads the whole run
-window where no restoration stands. Where no `stopped.json` stands, an abort whose stop was never shown, an earlier
-launch is admitted and the time is the abort's. The judge ends its observation at a restoration dated from the run
+window where no restoration stands. Where no `stopped.json` stands, an abort whose stop was never shown, `restore` takes
+from the opening of the abort mark's detail whether a stop request left; the abort path writes one of three texts
+there. Where the detail opens with `no stop request was sent` and `; `, an earlier launch is admitted and the time is
+the abort's. Every other detail reads as a request that left or may have left: one that opens with the text of a
+request sent and answered or of one that may have left, and one that opens with none of the three. That request can
+still take effect, so a launch more than SKEW_SECONDS before the time `stop.json` holds dates no return either, and
+the poll goes on. At its bound that `restore` ends the line of exit 1, behind what its last read showed, by saying that
+the stop's outcome is open until a read shows a start after the request, and what the operator does: see the instance
+stop and start it, or stop and start it by hand, then run `restore` again. A read that shows the instance running, and
+a wait, show nothing about a request that left. So `restore` records a restoration only where the record shows a start
+behind the last stop request that left, or where none left, and it sends no call that changes an instance.
+The judge ends its observation at a restoration dated from the run
 window's start to less than the package's `clock_error_seconds` after its end (its `ends_observation`), and `time` may
 precede the start by 2 * SKEW_SECONDS and the second `LaunchTime` leaves out, so a start less than that plus
 `clock_error_seconds` after the run window's end may end it; `run` prints that bound, a POSIX second on its wall clock,
