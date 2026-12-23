@@ -1,0 +1,12 @@
+first-report	held	Held { recovery: Target { generation: ShardGeneration(3), owner: Host(111), attempts: 5 } }	5	Some(Restart)	Some(Refused)	Some(FirstReport)	None
+first-report	served	Serving	Some(Held)	Some((ShardGeneration(3), ActivatedEpoch(12)))	Some(Lineage)	Some(Completed)	Some(1)
+register	held	Held { recovery: Target { generation: ShardGeneration(3), owner: Host(111), attempts: 6 } }	6	Some(Lineage)	Some(Refused)	Some(RecordedHolder)	None
+register	served	Serving	Some(Held)	Some((ShardGeneration(3), ActivatedEpoch(14)))	Some(Lineage)	Some(Completed)	Some(1)
+transfer	wait	Starting	None	None
+transfer	starting	Starting	Some(Rerun)	false
+transfer	last	Serving	Some(Rerun)	Some((ShardGeneration(3), ActivatedEpoch(12)))	Some(Lineage)	Some(Completed)	Some(1)	Some(0)
+takeover	wait	Starting	None	None
+takeover	wait	Standby	None	Some(Standby)
+takeover	starting	Starting	Some(Rerun)	false
+takeover	last	Serving	Some(Rerun)	Some((ShardGeneration(3), ActivatedEpoch(12)))	Some(Lineage)	Some(Completed)	Some(1)	Some(0)
+differing	0	[]

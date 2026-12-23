@@ -1780,3 +1780,6 @@ fn a_standby_s_stopped_wait_keeps_its_cause_beside_a_connector_whose_drop_unwind
         assert!(commands.is_empty(), "{unwinds:?}: {commands:?}");
     }
 }
+
+#[path = "incarnation_target_tests.rs"]
+mod target;
