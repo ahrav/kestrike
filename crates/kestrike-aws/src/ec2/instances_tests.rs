@@ -8,6 +8,7 @@ use kestrike::failover::zone_loop::sources::InstanceSource;
 
 use super::Instances;
 use crate::credentials::Role;
+use crate::ec2::pages::Refusal;
 use crate::ec2::replay::{
     Answer, Replay, ZONE, adverse, answers, assert_each_fault_unlisted, assert_paged,
     assert_zone_names, client, client_in, edited, fixture, listing, listing_named, listing_of, ok,
@@ -391,6 +392,8 @@ fn a_local_zone_listing_names_its_zone_on_every_page() {
 
 /// A read after an unlisted read starts again from the first page with no
 /// token and lists the healthy view.
+/// The adapter holds the first failure of a read that returned `Unlisted`, here the second page's status and
+/// error code, until its next read starts: none before the first read and none behind a read that listed.
 #[test]
 fn a_read_after_an_unlisted_read_starts_from_the_first_page() {
     let bodies = bodies();
@@ -401,9 +404,17 @@ fn a_read_after_an_unlisted_read_starts_from_the_first_page() {
     let replay = Replay::new(script);
     let mut instances =
         Instances::new(client(replay.clone(), "fake", DEADLINE), listing(3)).unwrap();
+    assert_eq!(instances.refused(), None);
     assert_eq!(instances.instances(ZONE), Err(Unlisted));
     assert_eq!(replay.sent().len(), 2);
+    let second_page = Refusal::Status {
+        action: "DescribeInstanceStatus",
+        status: 500,
+        code: Some("InternalError".to_owned()),
+    };
+    assert_eq!(instances.refused(), Some(&second_page));
     assert_eq!(instances.instances(ZONE), Ok(authored()));
+    assert_eq!(instances.refused(), None);
     assert_paged(
         &replay.sent()[2..],
         "DescribeInstanceStatus",

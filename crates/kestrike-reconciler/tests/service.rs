@@ -118,18 +118,23 @@ fn stderr(output: &Output) -> String {
 /// describe action each listing call stands for.
 type Log = Rc<RefCell<Vec<String>>>;
 
-/// A store table holding `items`; a key in `once` is read once and then reads absent. A write is logged and
-/// returns a transport fault.
+/// A store table holding `items`; a key in `once` is read once and then reads absent. A read of a key that starts
+/// with a prefix in `faults` returns the fault of the first such prefix. A write is logged and returns a transport
+/// fault.
 struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
     once: Vec<String>,
     link: Option<(PathBuf, PathBuf)>,
+    faults: Vec<(&'static str, Fault)>,
 }
 
 impl Exchange for FakeTable {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         self.log.borrow_mut().push(format!("GetItem {key}"));
+        if let Some((_, fault)) = (self.faults.iter()).find(|(prefix, _)| key.starts_with(prefix)) {
+            return Err(fault.clone());
+        }
         if let Some((file, name)) = self.link.take() {
             fs::hard_link(file, name).unwrap();
         }
@@ -150,14 +155,31 @@ impl Exchange for FakeTable {
     }
 }
 
-struct FakeInstances(Log);
+/// The first failure each fake zone listing names where the scenario has it fail.
+const UNLISTED: [&str; 2] = [
+    "DescribeInstanceStatus answered HTTP 403 with the code UnauthorizedOperation",
+    "DescribeVolumeStatus failed at Exchange after 10.000312s: timed out",
+];
+
+/// The zone's instance listing, which fails on every call where its flag is set.
+struct FakeInstances(Log, bool);
 
 impl InstanceSource for FakeInstances {
     fn instances(&mut self, _: Zone) -> Result<Vec<Instance>, Unlisted> {
         self.0
             .borrow_mut()
             .push("DescribeInstanceStatus".to_owned());
-        Ok(Vec::new())
+        if self.1 {
+            Err(Unlisted)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
+impl Refused for FakeInstances {
+    fn refused(&self) -> Option<String> {
+        self.1.then(|| UNLISTED[0].to_owned())
     }
 }
 
@@ -165,12 +187,20 @@ impl InstanceSource for FakeInstances {
 /// `status-<tick>.json` and `sealed-<tick>`. On tick `block` it then makes a directory at the staged name of
 /// `status.json`, so that tick's publish fails. On tick `pause` it writes the `paused` marker, then waits up to 60 s
 /// for the stop flag, so the parent's signal arrives during that tick, and the tick goes on once the flag is set.
+/// Where `unlisted` is set, each call then fails.
 struct FakeVolumes {
     log: Log,
     scratch: PathBuf,
     pause: Option<usize>,
     block: Option<usize>,
     relist: bool,
+    unlisted: bool,
+}
+
+impl Refused for FakeVolumes {
+    fn refused(&self) -> Option<String> {
+        self.unlisted.then(|| UNLISTED[1].to_owned())
+    }
 }
 
 impl VolumeSource for FakeVolumes {
@@ -202,6 +232,9 @@ impl VolumeSource for FakeVolumes {
             let mut directory: Value = serde_json::from_str(fixture::DIRECTORY).unwrap();
             directory["zone_hold"] = json!(true);
             fs::write(self.scratch.join("directory.json"), directory.to_string()).unwrap();
+        }
+        if self.unlisted {
+            return Err(Unlisted);
         }
         Ok(Vec::new())
     }
@@ -572,6 +605,7 @@ mod runs {
             items: BTreeMap::new(),
             once: Vec::new(),
             link: None,
+            faults: Vec::new(),
         };
         let record = Item {
             version: Version::FIRST,
@@ -633,7 +667,16 @@ mod runs {
                 table.link = Some((state.join("watermark"), scratch.join("second-name")));
                 None
             }
-            "unopened" | "stopped" | "relisted" => None,
+            "denied" => {
+                let code = "com.amazonaws.dynamodb.v20120810#AccessDeniedException";
+                table.faults.push(("", Fault::Error(code.to_owned())));
+                None
+            }
+            "unsent-shards" => {
+                table.faults.push(("shard#", Fault::Unsent));
+                None
+            }
+            "unopened" | "stopped" | "relisted" | "unlisted" => None,
             other => panic!("unknown scenario {other}"),
         };
         let volumes = FakeVolumes {
@@ -642,8 +685,9 @@ mod runs {
             pause,
             block,
             relist: scenario == "relisted",
+            unlisted: scenario == "unlisted",
         };
-        let instances = FakeInstances(log.clone());
+        let instances = FakeInstances(log.clone(), scenario == "unlisted");
         let opener = || {
             log.borrow_mut().push("DescribeTable".to_owned());
             match scenario.as_str() {
@@ -682,6 +726,52 @@ mod runs {
         let record = json!({ "exit": format!("{exit:?}"), "calls": *log.borrow() });
         fs::write(scratch.join("calls.json"), record.to_string()).unwrap();
         std::process::exit(i32::from(exit.code()));
+    }
+
+    /// READ-FAULT: each tick names each source whose reads failed in it on one line of standard error, and no other
+    /// source. Under a store that refuses every read with a code the line holds the census key, the first read of
+    /// a tick, and the code behind its namespace; under one whose shard reads end before a request byte it holds
+    /// the first shard's key, the fault and the count of both shards' reads; and under zone listings that fail it
+    /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
+    /// census read, then one record read a shard.
+    #[test]
+    fn a_tick_names_each_source_whose_reads_failed_on_one_line_with_its_first_failure() {
+        let instances = format!("instances: {}", UNLISTED[0]);
+        let volumes = format!("volumes: {}", UNLISTED[1]);
+        let cases: [(&str, &[&str]); 3] = [
+            (
+                "denied",
+                &["store: GetItem of standbys#1 returned AccessDeniedException"],
+            ),
+            (
+                "unsent-shards",
+                &[
+                    "store: GetItem of shard#1 returned Unsent; 2 reads of this source failed in the \
+                     tick",
+                ],
+            ),
+            ("unlisted", &[&instances, &volumes]),
+        ];
+        for (scenario, named) in cases {
+            let scratch = Scratch::new(scenario);
+            let mut child = spawn(&scratch, scenario);
+            await_line(&scratch, 1, |_| true);
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0));
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            let ticks = status_lines(&scratch).len();
+            assert!(ticks >= 2, "{scenario}: {ticks} ticks");
+            let expected: Vec<String> = (1..=ticks)
+                .flat_map(|tick| {
+                    (named.iter())
+                        .map(move |line| format!("kestrike-reconciler: tick {tick}: {line}"))
+                })
+                .collect();
+            let printed: Vec<&str> = (log.lines())
+                .filter(|line| line.starts_with("kestrike-reconciler: tick "))
+                .collect();
+            assert_eq!(printed, expected, "{scenario}");
+        }
     }
 
     /// SURVEY-WRITES-NOTHING over a fixed run: three ticks over a table holding one shard record read the census

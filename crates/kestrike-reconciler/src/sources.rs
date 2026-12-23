@@ -1,17 +1,30 @@
-//! The zone loop's three sources as one value, and the report source the service runs with.
+//! The zone loop's three sources as one value, the report source the service runs with, and the tally of a tick's
+//! failed reads.
 //!
 //! [`NoReports`] answers `Unreachable` for every host, the default the reconciler takes until a report transport
 //! reaches it: each host the directory lists as active or draining reads `Unknown`, which no rule reads as lost, a
 //! retired host reads `Lost` from its retirement alone, and the report source reads complete only when the directory
 //! lists no host in the reconciler's zone.
+//!
+//! READ-FAULT: [`Failures`] holds, for one tick, each source whose reads failed, with its first failed read in words
+//! and the count of them. [`Noted`] counts each failed read of the store exchange with the read's key and the fault
+//! the exchange returned, and [`Sources`] counts each failed zone listing with the failure the listing names
+//! ([`Refused`]). Both return the call's result as they got it, so the loop reads `Unavailable` and `Unlisted` under
+//! the same rules with the tally as without it.
+
+use std::cell::RefCell;
+use std::fmt;
+use std::rc::Rc;
 
 use kestrike::failover::attachments::Unlisted;
-use kestrike::failover::records::{Host, VolumeId};
+use kestrike::failover::records::{Host, Namespace, VolumeId};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::Instance;
 use kestrike::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
+use kestrike::storage::store::dynamo::{Exchange, Fault};
+use kestrike::storage::store::{Item, Version, Write};
 
 /// The report source that answers `Unreachable` for every host.
 #[derive(Debug, Clone, Copy, Default)]
@@ -30,12 +43,130 @@ pub trait Refused {
     fn refused(&self) -> Option<String>;
 }
 
-/// The report, instance and volume sources one zone loop reads; each trait call goes to its own field.
+/// The name the tally counts the store's failed reads under. With `instances` and `volumes` it is a word of the
+/// status line's `complete=`.
+pub const STORE: &str = "store";
+
+/// One source's failed reads of one tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub source: &'static str,
+    /// The source's first failed read of the tick, in words.
+    pub first: String,
+    /// The number of the source's reads that failed in the tick.
+    pub count: usize,
+    /// The fault that every failed read of the source returned in the tick, `None` where two of them differ.
+    pub fault: Option<String>,
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.source, self.first)?;
+        match self.count {
+            1 => Ok(()),
+            count => write!(f, "; {count} reads of this source failed in the tick"),
+        }
+    }
+}
+
+/// The failed reads since the last [`Failures::take`], one [`Failed`] a source in the order of their first
+/// failures. Clones share one tally, so the run takes what the store exchange and the zone listings counted.
+#[derive(Debug, Clone, Default)]
+pub struct Failures(Rc<RefCell<Vec<Failed>>>);
+
+impl Failures {
+    /// Counts one failed read of `source` that returned `fault`, and keeps `first` where the read is the source's
+    /// first since the last [`Failures::take`].
+    fn note(&self, source: &'static str, first: String, fault: &str) {
+        let mut tally = self.0.borrow_mut();
+        match tally.iter_mut().find(|failed| failed.source == source) {
+            Some(failed) => {
+                failed.count = failed.count.saturating_add(1);
+                if failed.fault.as_deref() != Some(fault) {
+                    failed.fault = None;
+                }
+            }
+            None => tally.push(Failed {
+                source,
+                first,
+                count: 1,
+                fault: Some(fault.to_owned()),
+            }),
+        }
+    }
+
+    /// Counts a zone listing of `source` that returned `Unlisted`, with the failure the listing names.
+    fn unlisted(&self, source: &'static str, refused: Option<String>) {
+        let first = refused.unwrap_or_else(|| "the listing failed and names no cause".to_owned());
+        self.note(source, first.clone(), &first);
+    }
+
+    /// Empties the tally and returns what it held.
+    pub fn take(&self) -> Vec<Failed> {
+        std::mem::take(&mut *self.0.borrow_mut())
+    }
+}
+
+/// The store exchange a run reads through. It hands each call to the exchange it holds and returns that
+/// exchange's result, and it counts each failed read into the run's [`Failures`] under [`STORE`].
+pub struct Noted<X> {
+    exchange: X,
+    failures: Failures,
+}
+
+impl<X> Noted<X> {
+    /// `exchange`, with its failed reads counted into `failures`.
+    pub fn new(exchange: X, failures: &Failures) -> Self {
+        Self {
+            exchange,
+            failures: failures.clone(),
+        }
+    }
+}
+
+/// `fault` in one word: the store's error code behind its `#` namespace, `Transport` or `Unsent`. A character of
+/// a code outside visible ASCII prints escaped, so the word stays on one line.
+fn word(fault: &Fault) -> String {
+    match fault {
+        Fault::Error(code) => {
+            let bare = code
+                .rsplit_once('#')
+                .map_or(code.as_str(), |(_, bare)| bare);
+            bare.escape_debug().to_string()
+        }
+        Fault::Transport => "Transport".to_owned(),
+        Fault::Unsent => "Unsent".to_owned(),
+    }
+}
+
+impl<X: Exchange> Exchange for Noted<X> {
+    fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+        let item = self.exchange.get(key);
+        if let Err(fault) = &item {
+            let fault = word(fault);
+            let first = format!("GetItem of {} returned {fault}", key.escape_debug());
+            self.failures.note(STORE, first, &fault);
+        }
+        item
+    }
+
+    fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
+        self.exchange.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.exchange.namespace()
+    }
+}
+
+/// The report, instance and volume sources one zone loop reads; each trait call goes to its own field, and a zone
+/// listing that returns `Unlisted` is counted into `failures`.
 #[derive(Debug)]
 pub struct Sources<R, I, V> {
     pub reports: R,
     pub instances: I,
     pub volumes: V,
+    pub failures: Failures,
 }
 
 impl<R: ReportSource, I, V> ReportSource for Sources<R, I, V> {
@@ -44,15 +175,23 @@ impl<R: ReportSource, I, V> ReportSource for Sources<R, I, V> {
     }
 }
 
-impl<R, I: InstanceSource, V> InstanceSource for Sources<R, I, V> {
+impl<R, I: InstanceSource + Refused, V> InstanceSource for Sources<R, I, V> {
     fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted> {
-        self.instances.instances(zone)
+        let listed = self.instances.instances(zone);
+        if listed.is_err() {
+            (self.failures).unlisted("instances", self.instances.refused());
+        }
+        listed
     }
 }
 
-impl<R, I, V: VolumeSource> VolumeSource for Sources<R, I, V> {
+impl<R, I, V: VolumeSource + Refused> VolumeSource for Sources<R, I, V> {
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
-        self.volumes.volumes(zone)
+        let listed = self.volumes.volumes(zone);
+        if listed.is_err() {
+            self.failures.unlisted("volumes", self.volumes.refused());
+        }
+        listed
     }
 
     fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {

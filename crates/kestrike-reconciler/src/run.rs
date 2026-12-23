@@ -10,6 +10,11 @@
 //! SURVEY-WRITES-NOTHING: each tick calls `ZoneLoop::tick`, whose survey makes store reads and source reads only.
 //! The survey accesses its sources through the three read traits.
 //!
+//! READ-FAULT: behind each tick's reads the loop names on standard error each source whose reads failed in the
+//! tick, one line a source: the store with the key and the fault of its first failed read, a zone listing with
+//! the first failure it names, and the count where more than one read of the source failed
+//! ([`sources::Failures`](crate::sources::Failures)).
+//!
 //! WATERMARK: a tick after which the store client reads withdrawn ends the run with [`Exit::Withdrawn`], after the
 //! tick's status names the client `ClientWithdrawn`; a publish failure on that tick, or a failed read of the
 //! clock for the tick's end, is reported on standard error and the exit stays [`Exit::Withdrawn`].
@@ -36,7 +41,7 @@ use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
 
 use crate::config::Service;
-use crate::sources::{NoReports, Sources};
+use crate::sources::{Failures, NoReports, Noted, Refused, Sources};
 use crate::state::{State, StateError, Watermarks};
 use crate::{cli, directory, signal, status};
 
@@ -138,8 +143,8 @@ pub fn serve<X, I, V>(
 ) -> Exit
 where
     X: Exchange,
-    I: InstanceSource,
-    V: VolumeSource,
+    I: InstanceSource + Refused,
+    V: VolumeSource + Refused,
 {
     if let Err(error) = signal::install().and_then(|()| kestrike::soak::limits_as_errors()) {
         return Exit::Open(format!("signal handlers: {error}"));
@@ -166,10 +171,13 @@ where
         Ok(exchange) => exchange,
         Err(error) => return Exit::Open(error),
     };
+    let failures = Failures::default();
+    let exchange = Noted::new(exchange, &failures);
     let mut sources = Sources {
         reports: NoReports,
         instances,
         volumes,
+        failures,
     };
     run(service, &directory, log, exchange, &mut sources, clock)
 }
@@ -179,7 +187,8 @@ where
 /// `LISTING_GAP_TICKS` tick periods, its duration exceeds one tick period, or the loop refused its directory by
 /// succession. The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
-/// store reads.
+/// store reads. Behind each tick's reads the loop takes `sources.failures` and reports one line for each source
+/// in it (READ-FAULT).
 fn run<X, I, V>(
     service: &Service,
     state: &File,
@@ -190,8 +199,8 @@ fn run<X, I, V>(
 ) -> Exit
 where
     X: Exchange,
-    I: InstanceSource,
-    V: VolumeSource,
+    I: InstanceSource + Refused,
+    V: VolumeSource + Refused,
 {
     let client = match Client::open(Dynamo(exchange), log) {
         Ok(client) => client,
@@ -233,6 +242,9 @@ where
         previous = Some(now_us);
         let wall_us = wall_us();
         let tick = zone_loop.tick(read_directory(&directory_path, zone), sources, now_us);
+        for failed in sources.failures.take() {
+            cli::report(format_args!("tick {}: {failed}", tick.survey.status().tick));
+        }
         let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
         if let Err(error) = &sealed {
             cli::report(format_args!("the tick's status did not seal: {error:?}"));

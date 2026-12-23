@@ -570,6 +570,49 @@ schema, and the step's migration is the evaluator's reader, as the
 paragraph above and the paragraph on the status schema in
 `docs/runbooks/failover/RB-rollback.md` state.
 
+## Failed reads
+
+A tick names on standard error each source whose reads failed in it, one
+line a source, behind the tick's reads and ahead of its status line:
+
+```text
+kestrike-reconciler: tick 4: store: GetItem of shard#7 returned Transport; 5 reads of this source failed in the tick
+kestrike-reconciler: tick 4: instances: DescribeInstanceStatus answered HTTP 403 with the code UnauthorizedOperation
+kestrike-reconciler: tick 4: volumes: DescribeVolumeStatus failed at Exchange after 10.000312s: timed out
+```
+
+The source is `store`, `instances` or `volumes`, the words of the status
+line's `complete=`. The line names the source's first failed read of the
+tick, and a count follows where more than one read of the source failed
+in it. A tick whose reads all answered prints no such line.
+
+- `store`: the key of the record the read asked for (`standbys#<zone>` for
+  the census, `shard#<n>`, `replacement#<n>`, `page#<n>#<page>` or
+  `volume#<id>`) and the fault the store exchange returned. The fault is
+  the error code of a 4xx reply without its `#` namespace, such as
+  `AccessDeniedException` for a role without `dynamodb:GetItem`,
+  `ProvisionedThroughputExceededException` or `ThrottlingException` for a
+  throttle, `ResourceNotFoundException` for a table that is gone and
+  `ExpiredTokenException` for credentials that ran out; or `Unsent`, a
+  call that ended before its first request byte, at the credential read or
+  at the connect; or `Transport`, a call that may have reached the store
+  and ended at its 1 s deadline, in transport, or with a 5xx or another
+  reply the client cannot use. `Unsent` and `Transport` name no further
+  cause. The tick's duration separates two of them: a store that answers
+  nothing holds each failed read for its whole deadline, so the tick lasts
+  at least one second for each read the line counts, and a refusal or a
+  reset returns at once.
+- `instances` and `volumes`: the first failure the zone listing met, in
+  the forms [Verdict output](#verdict-output) lists, with
+  `DescribeInstanceStatus` as the action of the instance listing. A
+  listing that returned its rows and that the loop's read then refused
+  names no cause, and its line reads
+  `the listing failed and names no cause`.
+
+A line holds a key, an action and a fault, and no record value and no
+reply body. The loop's decisions read a failed store read as `Unavailable`
+and a failed listing as `Unlisted`, with or without the line.
+
 ## Verdict output
 
 `verdict` prints its lines on standard output, each value under its variant
