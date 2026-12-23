@@ -24,6 +24,7 @@ use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 
 const LIMIT: usize = 4 << 20;
+const FORMS: [&str; 2] = ["binding.rs", "binding_start.rs"];
 
 fn cell() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -102,7 +103,11 @@ fn walk(directory: &Path, top: &Path, each: &mut Each<'_>) -> Result<(), String>
 fn scanned(directory: &Path) -> Result<Vec<(String, Start)>, String> {
     let mut found = Vec::new();
     walk(directory, directory, &mut |named, text| {
-        let read = scan::starts(text).map_err(|error| format!("{named}:{error}"))?;
+        let read = match FORMS.contains(&named) {
+            true => scan::form_starts(text),
+            false => scan::starts(text),
+        };
+        let read = read.map_err(|error| format!("{named}:{error}"))?;
         found.extend(read.into_iter().map(|start| (named.to_owned(), start)));
         Ok(())
     })?;
@@ -272,7 +277,7 @@ fn the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_no
 #[test]
 fn the_cell_defines_a_head_form_macro_in_its_two_binding_files_alone_at_any_depth() {
     let defined = defining(&cell()).unwrap_or_else(|error| panic!("{error}"));
-    assert_eq!(defined, ["binding.rs", "binding_start.rs"]);
+    assert_eq!(defined, FORMS);
     let top =
         crate::pre_push_checks::push::fresh(crate::scratch_support::scratch_root(), "head-form-");
     let failed =
@@ -685,6 +690,7 @@ pub fn planted_trees() -> Vec<String> {
     failed.extend(verdict_tree(&top.join("verdict")));
     failed.extend(limit_tree(&top.join("limit")));
     failed.extend(reader_tree(&top.join("reader")));
+    failed.extend(form_tree(&top.join("form")));
     if let Err(error) = fs::remove_dir_all(&top) {
         failed.push(format!("{}: {error}", top.display()));
     }
@@ -799,6 +805,52 @@ fn socket_row(case: &Path) -> Result<(), String> {
         true => Ok(()),
         false => Err(format!("the reader of a socket: read {read:?}")),
     }
+}
+
+fn form_tree(case: &Path) -> Vec<String> {
+    let made = DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(case.join("inner"));
+    let write = |name: &str| fs::write(case.join(name), rows::START_FORM);
+    let written = made.and_then(|()| FORMS.into_iter().try_for_each(write));
+    let credited: Vec<String> = FORMS
+        .iter()
+        .flat_map(|form| {
+            [
+                format!("{form} spawned .spawn() quiet"),
+                format!("{form} unshared unshare quiet"),
+            ]
+        })
+        .collect();
+    let credited: Vec<&str> = credited.iter().map(String::as_str).collect();
+    let check = |written: std::io::Result<()>| -> Result<(), String> {
+        written.map_err(|error| error.to_string())?;
+        verdict(&scanned(case)?, &credited)
+    };
+    let forms = check(written);
+    let others = ["inner/binding.rs", "other.rs"];
+    let beside = check(others.into_iter().try_for_each(write));
+    let reported: Vec<String> = others
+        .iter()
+        .flat_map(|other| {
+            [
+                format!("{other}:10: .spawn()"),
+                format!("{other}:14: unshare"),
+            ]
+        })
+        .collect();
+    let reported = format!("starts no guard credits: {reported:?}");
+    let mut failed = Vec::new();
+    if forms.is_err() {
+        failed.push(format!("verdict of the two binding forms: {forms:?}"));
+    }
+    if beside.as_ref() != Err(&reported) {
+        failed.push(format!(
+            "verdict of the forms' text under two other names: {beside:?}"
+        ));
+    }
+    failed
 }
 
 fn verdict_tree(case: &Path) -> Vec<String> {

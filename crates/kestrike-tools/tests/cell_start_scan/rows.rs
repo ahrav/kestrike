@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 132] = [
+pub const KINDS: [(&str, &str); 133] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -895,6 +895,177 @@ pub const KINDS: [(&str, &str); 132] = [
             "m! {\nextern \"C\" (fn tell);\nextern crate {\n    fn tell() {}\n}\n}\n",
         ),
         "",
+    ),
+    (
+        concat!(
+            "fn spawn_quiet() -> Quiet {\n    Quiet {\n        _guard: bind::fixture::spawn_quiet(),\n    }\n}\n",
+            "mod inner {\n    fn spawn_quiet() -> Quiet {\n        Quiet { _guard: bind::fixture::spawn_quiet() }\n    }\n}\n",
+            "mod rooted {\n    fn spawn_quiet() -> Quiet {\n        Quiet { _guard: crate::bind::fixture::spawn_quiet() }\n    }\n}\n",
+            "mod other {\n    fn spawn_quiet() -> Held {\n        Held { _guard: bind::fixture::spawn_quiet() }\n    }\n}\n",
+            "mod based {\n    fn spawn_quiet() -> Quiet {\n        Quiet { _guard: bind::fixture::spawn_quiet(), ..held }\n    }\n}\n",
+            "mod two {\n    fn spawn_quiet() -> Quiet {\n        Quiet { _guard: bind::fixture::spawn_quiet(), count: 1 }\n    }\n}\n",
+            "mod short {\n    fn spawn_quiet() -> Quiet {\n        Quiet { _guard }\n    }\n}\n",
+            "mod tuple {\n    fn spawn_quiet() -> Quiet {\n        Quiet(bind::fixture::spawn_quiet())\n    }\n}\n",
+            "mod pathed {\n    fn spawn_quiet() -> Quiet {\n        binding::Quiet { _guard: bind::fixture::spawn_quiet() }\n    }\n}\n",
+            "mod gated {\n    fn spawn_quiet() -> Quiet {\n        Quiet { #[cfg(test)] _guard: bind::fixture::spawn_quiet() }\n    }\n}\n",
+            "fn lent(quiet: &Quiet, command: &mut Command) {\n    command.spawn();\n}\n",
+        ),
+        "12|spawn_quiet, 17|spawn_quiet, 22|spawn_quiet, 27|spawn_quiet, 32|spawn_quiet, 37|spawn_quiet, 42|spawn_quiet, 47|spawn_quiet, 52|.spawn()",
+    ),
+];
+
+/// [`START_PLANTS`] uses this source as its baseline.
+pub const START_FORM: &str = concat!(
+    "pub(crate) struct Quiet {\n    _guard: MutexGuard<'static, u32>,\n}\n",
+    "pub(crate) fn spawn_quiet() -> Quiet {\n    Quiet {\n        _guard: bind::fixture::spawn_quiet(),\n    }\n}\n",
+    "pub(crate) fn spawned(quiet: &Quiet, command: &mut Command) -> io::Result<Child> {\n    command.spawn()\n}\n",
+    "#[cfg(test)]\npub(crate) fn unshared(quiet: &Quiet, flags: libc::c_int) -> libc::c_int {\n    unsafe { libc::unshare(flags) }\n}\n",
+);
+
+/// `START_READS` holds the starts of [`START_FORM`] in [`KINDS`] row format: first as the scan
+/// reads a binding form, then as it reads any other source.
+pub const START_READS: (&str, &str) = (
+    "10|.spawn()|quiet, 14|unshare|quiet",
+    "10|.spawn(), 14|unshare",
+);
+
+/// Each plant holds the text it replaces in [`START_FORM`], its replacement and the starts of the
+/// planted source read as a binding form.
+pub const START_PLANTS: [(&str, &str, &str); 27] = [
+    (
+        "spawned(quiet: &Quiet,",
+        "spawned(quiet: &Held,",
+        "10|.spawn(), 14|unshare|quiet",
+    ),
+    (
+        "spawned(quiet: &Quiet,",
+        "spawned(quiet: &MutexGuard<'static, u32>,",
+        "10|.spawn(), 14|unshare|quiet",
+    ),
+    (
+        "spawned(quiet: &Quiet,",
+        "spawned(quiet: &binding::Quiet,",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "pub(crate) fn spawned(quiet: &Quiet,",
+        "type Held = Quiet;\npub(crate) fn spawned(quiet: &Held,",
+        "11|.spawn(), 15|unshare",
+    ),
+    (
+        "pub(crate) struct Quiet {\n    _guard: MutexGuard<'static, u32>,\n}\n",
+        "pub(crate) type Quiet = MutexGuard<'static, u32>;\n",
+        "8|.spawn(), 12|unshare",
+    ),
+    (
+        "    _guard: MutexGuard",
+        "    pub(crate) _guard: MutexGuard",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "    _guard: MutexGuard<'static, u32>,\n}",
+        "    _guard: MutexGuard<'static, u32>,\n    count: u32,\n}",
+        "11|.spawn(), 15|unshare",
+    ),
+    (
+        "pub(crate) struct Quiet {\n    _guard: MutexGuard<'static, u32>,\n}\n",
+        "pub(crate) struct Quiet(MutexGuard<'static, u32>);\n",
+        "8|.spawn(), 12|unshare",
+    ),
+    (
+        "pub(crate) struct Quiet {",
+        "#[derive(Default)]\npub(crate) struct Quiet {",
+        "11|.spawn(), 15|unshare",
+    ),
+    (
+        "pub(crate) struct Quiet {",
+        "pub(crate) struct Quiet<T = ()> {",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "pub(crate) struct Quiet {\n    _guard: MutexGuard<'static, u32>,\n}\n",
+        "mod held {\npub(crate) struct Quiet {\n    _guard: MutexGuard<'static, u32>,\n}\n}\n",
+        "12|.spawn(), 16|unshare",
+    ),
+    (
+        "#[cfg(test)]\n",
+        "fn other() -> Quiet {\n    Quiet {\n        _guard: OTHER.lock().unwrap(),\n    }\n}\n#[cfg(test)]\n",
+        "10|.spawn(), 19|unshare",
+    ),
+    (
+        "#[cfg(test)]\n",
+        "impl Default for Quiet {}\n#[cfg(test)]\n",
+        "10|.spawn(), 15|unshare",
+    ),
+    (
+        "#[cfg(test)]\n",
+        "make!(Quiet);\n#[cfg(test)]\n",
+        "10|.spawn(), 15|unshare",
+    ),
+    (
+        "        _guard: bind::fixture::spawn_quiet(),",
+        "        _guard: OTHER.lock().unwrap(),",
+        "4|spawn_quiet, 10|.spawn(), 14|unshare",
+    ),
+    (
+        "pub(crate) fn spawn_quiet() -> Quiet {",
+        "pub(crate) fn quiet() -> Quiet {",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "pub(crate) fn spawn_quiet() -> Quiet {",
+        "pub(crate) async fn spawn_quiet() -> Quiet {",
+        "4|spawn_quiet, 10|.spawn(), 14|unshare",
+    ),
+    (
+        "    command.spawn()\n",
+        "    drop(quiet);\n    command.spawn()\n",
+        "11|.spawn(), 15|unshare|quiet",
+    ),
+    (
+        "    command.spawn()\n",
+        "    (|| command.spawn())()\n",
+        "10|.spawn(), 14|unshare|quiet",
+    ),
+    (
+        "    command.spawn()\n",
+        "    crate::exact_child::run(id, deadline, body);\n    command.spawn()\n",
+        "10|run, 11|.spawn()|quiet, 15|unshare|quiet",
+    ),
+    (
+        "libc::unshare(flags)",
+        "libc::fork()",
+        "10|.spawn()|quiet, 14|fork",
+    ),
+    (
+        "spawned(quiet: &Quiet,",
+        "spawned(quiet: Quiet,",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "spawned(quiet: &Quiet,",
+        "spawned(quiet: &mut Quiet,",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "spawned(quiet: &Quiet,",
+        "spawned(_: &Quiet,",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "pub(crate) fn spawned(",
+        "pub(crate) async fn spawned(",
+        "10|.spawn(), 14|unshare",
+    ),
+    (
+        "pub(crate) fn spawned(quiet: &Quiet, command: &mut Command) -> io::Result<Child> {\n    command.spawn()\n}\n",
+        "impl Starts {\n    fn spawned(quiet: &Quiet, command: &mut Command) -> io::Result<Child> {\n        command.spawn()\n    }\n}\n",
+        "11|.spawn(), 16|unshare",
+    ),
+    (
+        "pub(crate) fn spawned(quiet: &Quiet, command: &mut Command) -> io::Result<Child> {\n    command.spawn()\n}\n",
+        "mod inner {\n    pub(crate) fn spawned(quiet: &Quiet, command: &mut Command) -> io::Result<Child> {\n        command.spawn()\n    }\n}\n",
+        "11|.spawn(), 16|unshare",
     ),
 ];
 
