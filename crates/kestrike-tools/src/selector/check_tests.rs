@@ -3,10 +3,10 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::super::catalog_form::{REWRITE, catalog_form, form_problem};
-use super::{Loaded, load, problems, put_census_problems};
+use super::{Loaded, findings, gaps, load, put_census_problems};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
-use crate::selector::CATALOG;
+use crate::selector::{CATALOG, Day};
 use crate::text::Text;
 
 fn top() -> PathBuf {
@@ -93,10 +93,34 @@ fn shown(found: &[Text]) -> Vec<String> {
     found.iter().map(ToString::to_string).collect()
 }
 
+fn problems(top: &Path) -> Vec<Text> {
+    findings(top, None).0
+}
+
 fn checked(top: &Path, err: &mut dyn std::io::Write) -> (u8, Vec<u8>) {
     let mut out = Vec::new();
     let code = crate::selector::serve(top, &["check".into()], &mut out, err);
     (code, out)
+}
+
+fn git_in(top: &Path, args: &[&str]) {
+    let mut command = std::process::Command::new("git");
+    for (variable, _) in std::env::vars_os() {
+        if variable.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(variable);
+        }
+    }
+    let status = command
+        .arg("-C")
+        .arg(top)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("git starts");
+    assert!(status.success(), "{args:?}");
 }
 
 #[test]
@@ -279,13 +303,227 @@ fn check_writes_each_problem_on_standard_error_and_exits_2() {
     assert_eq!(checked(&scratch.scratch.0, &mut Failing).0, 120);
 }
 
+const STAGED: &str = "staged::a_staged_case_that_flakes";
+const STAGED_TOOL: &str = "staged::a_staged_tool_case_that_flakes";
+const STAGED_CAUSE: &str = "flaky: the staged case fails one run in many";
+
+fn quarantine_row(cfg: &str, target: &str, id: &str, members: &[(&str, &str)]) -> Value {
+    let mut row = Value::Object(json::Object::new());
+    let fixed = [
+        ("cfg", cfg),
+        ("target", target),
+        ("id", id),
+        ("class", "flaky-quarantine"),
+        ("cause", STAGED_CAUSE),
+        ("ticket", "steady-the-staged-case"),
+        ("recipe", "bash scripts/tool.sh reproduce-test"),
+    ];
+    for (member, text) in fixed.iter().chain(members) {
+        set(&mut row, member, text);
+    }
+    row
+}
+
+fn three_rows() -> Vec<Value> {
+    let first = ("first_failure", "the workspace lane's first red run");
+    let (date, expiry) = (("date", "2026-06-10"), ("expiry", "2026-09-01"));
+    vec![
+        quarantine_row("ordinary", "kestrike", STAGED, &[date, expiry, first]),
+        quarantine_row("miri", "kestrike", STAGED, &[date, expiry]),
+        quarantine_row(
+            "ordinary",
+            "kestrike_tools",
+            STAGED_TOOL,
+            &[("date", "2026-03-20"), expiry, first],
+        ),
+    ]
+}
+
+fn appended(scratch: &Top, added: Vec<Value>) {
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry).extend(added);
+    });
+}
+
+/// The private `crates` copy keeps generated test source in the scratch tree.
+fn quarantined(scratch: &Top, added: Vec<Value>) {
+    let mut names: Vec<&str> = added
+        .iter()
+        .map(|row| field(row, "id").rsplit("::").next().expect("a segment"))
+        .collect();
+    names.dedup();
+    let source: String = names
+        .iter()
+        .map(|name| format!("#[test]\n#[ignore = \"{STAGED_CAUSE}\"]\nfn {name}() {{}}\n"))
+        .collect();
+    let crates = scratch.scratch.0.join("crates");
+    fs::remove_file(&crates).expect("the link is removed");
+    copy_tree(&top().join("crates"), &crates);
+    fs::create_dir(crates.join("staged")).expect("the directory is made");
+    fs::write(crates.join("staged/flaky.rs"), source).expect("the source is written");
+    appended(scratch, added);
+    git_in(&scratch.scratch.0, &["init", "-q"]);
+    git_in(&scratch.scratch.0, &["add", "-A"]);
+}
+
+fn gap_line(row: &str, gap: &str) -> String {
+    format!("select-tests: policy gap: {row}: {gap}")
+}
+
+#[test]
+fn check_writes_one_gap_line_for_each_of_three_quarantine_rows_and_exits_0() {
+    let scratch = Top::new();
+    quarantined(&scratch, three_rows());
+    let mut err = Vec::new();
+    let (code, out) = checked(&scratch.scratch.0, &mut err);
+    let err = String::from_utf8(err).expect("UTF-8");
+    assert_eq!(
+        (code, out.as_slice(), err.lines().collect::<Vec<_>>()),
+        (
+            0,
+            &b""[..],
+            vec![
+                gap_line(
+                    "ordinary kestrike",
+                    "staged::a_staged_case_that_flakes expired on 2026-09-01"
+                )
+                .as_str(),
+                gap_line(
+                    "miri kestrike",
+                    "staged::a_staged_case_that_flakes lacks text for first_failure"
+                )
+                .as_str(),
+                gap_line(
+                    "ordinary kestrike_tools",
+                    "staged::a_staged_tool_case_that_flakes expired on 2026-09-01"
+                )
+                .as_str(),
+            ]
+        )
+    );
+    assert_eq!(checked(&scratch.scratch.0, &mut Failing).0, 120);
+}
+
+#[test]
+fn check_writes_a_gap_behind_a_problem_and_exits_2() {
+    let scratch = Top::new();
+    let mut added = three_rows();
+    added.truncate(1);
+    quarantined(&scratch, added);
+    let mut err = Vec::new();
+    let (code, out) = checked(&scratch.scratch.0, &mut err);
+    let err = String::from_utf8(err).expect("UTF-8");
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(
+        (code, out.as_slice(), lines.len()),
+        (2, &b""[..], 2),
+        "{err}"
+    );
+    assert_eq!(
+        lines[0],
+        format!(
+            "select-tests: miri: the source ignore attribute of a_staged_case_that_flakes with cause '{STAGED_CAUSE}' has no registry row"
+        )
+    );
+    assert_eq!(
+        lines[1],
+        gap_line(
+            "ordinary kestrike",
+            "staged::a_staged_case_that_flakes expired on 2026-09-01"
+        )
+    );
+}
+
+fn gaps_on(scratch: &Top, day: Option<&str>) -> (Vec<String>, Vec<String>) {
+    let day = day.map(|day| Day::parse(day).expect("a calendar day"));
+    let mut problems = Vec::new();
+    let gaps = gaps(&scratch.loaded().registry, day, &mut problems);
+    (shown(&problems), shown(&gaps))
+}
+
+#[test]
+fn each_quarantine_row_gives_its_first_gap_on_the_day_under_its_cfg_and_target() {
+    let scratch = Top::new();
+    appended(&scratch, three_rows());
+    let twin = "miri kestrike: staged::a_staged_case_that_flakes lacks text for first_failure";
+    assert_eq!(
+        gaps_on(&scratch, Some("2026-09-01")),
+        (
+            Vec::new(),
+            vec![
+                twin.to_owned(),
+                "ordinary kestrike_tools: staged::a_staged_tool_case_that_flakes expires more than 90 days after 2026-03-20".to_owned(),
+            ]
+        )
+    );
+    assert_eq!(
+        gaps_on(&scratch, Some("2026-09-02")),
+        (
+            Vec::new(),
+            vec![
+                "ordinary kestrike: staged::a_staged_case_that_flakes expired on 2026-09-01"
+                    .to_owned(),
+                twin.to_owned(),
+                "ordinary kestrike_tools: staged::a_staged_tool_case_that_flakes expired on 2026-09-01".to_owned(),
+            ]
+        )
+    );
+    assert_eq!(
+        gaps_on(&scratch, None),
+        (Vec::new(), vec!["the local day is unknown".to_owned()])
+    );
+}
+
+#[test]
+fn a_fault_of_a_row_s_gap_is_a_problem_and_the_rows_behind_it_keep_their_gaps() {
+    let scratch = Top::new();
+    let far = [
+        ("date", "9999-11-01"),
+        ("expiry", "9999-12-15"),
+        ("first_failure", "the workspace lane's first red run"),
+    ];
+    let mut added = vec![quarantine_row(
+        "ordinary",
+        "kestrike_tools",
+        STAGED_TOOL,
+        &far,
+    )];
+    added.extend(three_rows().into_iter().take(1));
+    appended(&scratch, added);
+    assert_eq!(
+        gaps_on(&scratch, Some("9999-12-01")),
+        (
+            vec![
+                "unexpected staged::a_staged_tool_case_that_flakes is dated 9999-11-01, whose limit of 90 days passes 9999-12-31".to_owned()
+            ],
+            vec![
+                "ordinary kestrike: staged::a_staged_case_that_flakes expired on 2026-09-01"
+                    .to_owned()
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_registry_with_no_quarantine_row_has_no_gap_on_any_day_or_on_none() {
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry).retain(|row| field(row, "class") != "flaky-quarantine");
+    });
+    for day in [None, Some("2026-09-02"), Some("9999-12-31")] {
+        assert_eq!(gaps_on(&scratch, day), (Vec::new(), Vec::new()), "{day:?}");
+    }
+}
+
 #[test]
 fn a_registry_the_load_refuses_is_the_one_problem() {
     let scratch = Top::new();
     fs::write(scratch.scratch.0.join("scripts/test-registry.json"), "{").expect("written");
-    let found = shown(&problems(&scratch.scratch.0));
+    let (found, gaps) = findings(&scratch.scratch.0, None);
+    let found = shown(&found);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].starts_with("unreadable registry "), "{found:?}");
+    assert_eq!(shown(&gaps), Vec::<String>::new());
 }
 
 /// A control sequence that the lane's reader removes stands in the bytes `check` parses.
@@ -970,6 +1208,9 @@ fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir(to).expect("the directory is made");
     for entry in fs::read_dir(from).expect("the directory lists") {
         let entry = entry.expect("an entry");
+        if entry.file_name() == "target" {
+            continue;
+        }
         let target = to.join(entry.file_name());
         if entry.file_type().expect("the entry's type").is_dir() {
             copy_tree(&entry.path(), &target);
@@ -1290,25 +1531,7 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
         fs::write(&file, text).expect("the file is written");
     }
     fs::write(scratch.0.join("untracked.md"), &name).expect("the file is written");
-    let git = |args: &[&str]| {
-        let mut command = std::process::Command::new("git");
-        for (variable, _) in std::env::vars_os() {
-            if variable.to_string_lossy().starts_with("GIT_") {
-                command.env_remove(variable);
-            }
-        }
-        let status = command
-            .arg("-C")
-            .arg(&scratch.0)
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("git starts");
-        assert!(status.success(), "{args:?}");
-    };
+    let git = |args: &[&str]| git_in(&scratch.0, args);
     git(&["init", "-q"]);
     let mut add = vec!["add", "-f", "--"];
     add.extend(tracked.iter().map(|(path, _)| path.as_str()));
@@ -1718,25 +1941,7 @@ fn a_socket_at_a_tracked_path_is_read_as_no_file() {
     let scratch = Scratch::new("selector-measure-socket");
     let held = scratch.0.join("held.md");
     fs::write(&held, ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat()).expect("the file is written");
-    let git = |args: &[&str]| {
-        let mut command = std::process::Command::new("git");
-        for (variable, _) in std::env::vars_os() {
-            if variable.to_string_lossy().starts_with("GIT_") {
-                command.env_remove(variable);
-            }
-        }
-        let status = command
-            .arg("-C")
-            .arg(&scratch.0)
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("git starts");
-        assert!(status.success(), "{args:?}");
-    };
+    let git = |args: &[&str]| git_in(&scratch.0, args);
     git(&["init", "-q"]);
     git(&["add", "--", "held.md"]);
     let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();

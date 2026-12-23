@@ -5808,7 +5808,12 @@ pull request that cites a mutation report, follow
   a reviewed registry edit whose pull request cites the
   still-open ticket. The validator reports a row lacking these, or expired, as
   a `policy gap`, and checks of the recipe only that its text is nonempty;
-  report a gap without blocking the pull request. The quarantine lane checks
+  report a gap without blocking the pull request. The gap line has two forms:
+  `select-tests check` writes
+  `select-tests: policy gap: <cfg> <target>: <gap>` for each quarantine row of
+  the registry on the local day, and a lane's `listing` or `run` writes
+  `select-tests: policy gap: <gap>` for the rows its listing selects. Neither
+  changes the exit. The quarantine lane checks
   the recipe's opening words, its target and its id, and a recipe it cannot
   use turns the lane red. The nightly
   quarantine job over that registry is the one repeat path for an ignored
