@@ -1401,3 +1401,121 @@ fn the_mark_s_room_at_the_cap_counts_the_leading_run_under_the_end_s_listing() {
         );
     }
 }
+
+#[test]
+fn a_host_whose_two_events_leave_is_admitted_and_one_whose_mark_stays_alone_reads_own_entry() {
+    use crate::failover::standbys::{Attach, Closed};
+    use EventKind::{Detach, Gone};
+    let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
+    let gone_b = event(Gone, b_host(), Some(instance_of(b_host())));
+    let mark_b = event(Detach, b_host(), None);
+    let rows: [(&str, &[AttachmentEvent], &[AttachmentEvent], Option<Closed>); 2] = [
+        ("both events leave", &[gone_b, mark_b], &[], None),
+        (
+            "the mark stays alone",
+            &[gone_b],
+            &[mark_b],
+            Some(Closed::OwnEntry),
+        ),
+    ];
+    for (row, front, behind, closed) in rows {
+        let store = capped(front, behind, 16, true);
+        let mut steps = steps(&store);
+        let witness = witness(&mut steps, &store).unwrap();
+        let before = volume_now(&store);
+        assert_eq!(Closed::of(&before, b_host(), &bounds), None, "{row}");
+        let shown = rows_of(&[instance_of(c_host())]);
+        let wrote = mark(&mut steps, &witness, [(15, &shown), (20, &shown)], SETTLE);
+        assert_eq!((wrote, marked(&store)), (Ok(()), true), "{row}");
+        let after = volume_now(&store);
+        let left = after.events.iter().filter(|entry| entry.host == b_host());
+        assert_eq!(
+            left.count(),
+            usize::from(closed.is_some()),
+            "{row}: {after:?}"
+        );
+        assert_eq!(Closed::of(&after, b_host(), &bounds), closed, "{row}");
+        let attach = match closed {
+            None => Attach::Open,
+            Some(_) => Attach::Closed,
+        };
+        assert_eq!(Attach::of(&after, b_host(), &bounds), attach, "{row}");
+    }
+}
+
+#[test]
+fn a_removed_gone_entry_s_relisted_instance_takes_no_detach_witness_and_retires_the_owner_s_poll() {
+    use crate::failover::attachments::Mismatch;
+    use crate::failover::evidence_tests::{entry, report};
+    use crate::failover::poll::{Holder, Reads, Verdict, poll};
+    use crate::failover::retire::{Retirement, Role, Trigger};
+    use crate::failover::takeover::tests::c_pair;
+    use EventKind::{Detach, Gone};
+    let b = instance_of(b_host());
+    let front = [
+        event(Gone, b_host(), Some(b)),
+        event(Detach, b_host(), None),
+    ];
+    let store = capped(&front, &[], 16, true);
+    let mut steps = steps(&store);
+    let active = shard_now(&store).active;
+    let relisted = |steps: &mut Steps| {
+        let found = steps.relisted(&shard_now(&store), active, b_host(), &[]);
+        found.map(|witness| witness.instance())
+    };
+    assert_eq!(relisted(&mut steps), Ok(b), "the retained gone entry");
+    let witness = witness(&mut steps, &store).unwrap();
+    let shown = rows_of(&[instance_of(c_host())]);
+    let wrote = mark(&mut steps, &witness, [(15, &shown), (20, &shown)], SETTLE);
+    assert_eq!((wrote, marked(&store)), (Ok(()), true));
+    assert_eq!(relisted(&mut steps), Err(ReconcileError::Conflict));
+    let mut owner = client(&store);
+    let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    (owner.take_over(&read, Target::of(read.value()), c_host())).unwrap();
+    let (tenure, held) = (shard_now(&store), volume_now(&store));
+    let listed = rows_of(&[instance_of(c_host()), b]);
+    let entries = [entry(1, c_pair(), true)];
+    let holder = Holder {
+        volume: active,
+        host: c_host(),
+        instance: instance_of(c_host()),
+    };
+    let reads = Reads {
+        shard: Some(&tenure),
+        volume: Some(&held),
+        listed: Some(&listed),
+        peers: &[],
+    };
+    let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
+    let target = Target::of(&tenure);
+    let polled = poll(
+        &holder,
+        target,
+        c_pair(),
+        held.live(c_host()),
+        Ok(&report(&entries)),
+        &reads,
+        &bounds,
+    );
+    let foreign = Trigger::Attachment(Mismatch::Foreign(b.as_str().to_owned()));
+    let retires = Retirement::new(active, Role::Active, target, foreign).unwrap();
+    assert_eq!(polled, Verdict::Retire(retires));
+    let clean = Reads {
+        listed: Some(&shown),
+        ..reads
+    };
+    let polled = poll(
+        &holder,
+        target,
+        c_pair(),
+        held.live(c_host()),
+        Ok(&report(&entries)),
+        &clean,
+        &bounds,
+    );
+    assert_eq!(
+        polled,
+        Verdict::Continue,
+        "the listing without the instance"
+    );
+}
