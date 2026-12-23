@@ -103,7 +103,17 @@ pub(crate) fn sequence_storage_with_body(body_cap: usize, shape: Shape) -> Stora
 pub(crate) fn sequence_storage_for_puts(
     body_cap: usize,
     shape: Shape,
+    limits: (u32, u32, usize),
+) -> Storage<TestPlatform> {
+    sequence_storage_retiring(body_cap, shape, limits, 2)
+}
+
+/// [`sequence_storage_for_puts`] whose retired allowance `T` is `charges` charges of the largest object.
+pub(crate) fn sequence_storage_retiring(
+    body_cap: usize,
+    shape: Shape,
     (read_ops, puts, fills): (u32, u32, usize),
+    charges: u64,
 ) -> Storage<TestPlatform> {
     let mut config = sequence_config_reading(64, shape, read_ops);
     config.body_cap = body_cap;
@@ -112,7 +122,7 @@ pub(crate) fn sequence_storage_for_puts(
     }
     config.volume.maintenance = None;
     let largest = largest_charge(&config);
-    config.volume.maintenance = Some(floor_marks(&config, puts, largest));
+    config.volume.maintenance = Some(floor_marks(&config, puts, charges * largest));
     sharded(
         &config,
         super::publish_tests::BATCH_MAX,

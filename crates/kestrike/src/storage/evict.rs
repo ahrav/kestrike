@@ -266,6 +266,8 @@ impl<P: Platform> Storage<P> {
     /// applies the pending mark before `admit` runs, so a `false` leaves the
     /// domain with that mark applied and nothing selected. `admit` reads the
     /// tables under the selection hold and pays only after the gate opened.
+    /// The victim's charge must fit the retired allowance `T` with at least
+    /// `spare` units left.
     ///
     /// Precondition: at most one eviction or expiry step runs at a time, and
     /// successive steps are ordered by happens-before: the volume's pending
@@ -276,9 +278,10 @@ impl<P: Platform> Storage<P> {
     /// # Errors
     ///
     /// [`EvictError`]; only the pool-gate attempt is debited on `Gate`.
-    pub(crate) fn evict_step(
+    pub(crate) fn evict_step_sparing(
         &self,
         budget: &mut WorkBudget,
+        spare: u64,
         admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> bool,
     ) -> Result<EvictReport, EvictError> {
         let live = self.live_pool().ok_or(EvictError::TornDown)?;
@@ -300,7 +303,8 @@ impl<P: Platform> Storage<P> {
             // step examines it first.
             chosen.filter(|victim| {
                 report.units = tables.held_units(victim.id.slot().0) as usize;
-                let fits = fits_allowance(tables, live, report.units as u64);
+                let charge = (report.units as u64).saturating_add(spare);
+                let fits = fits_allowance(tables, live, charge);
                 if !fits {
                     report.beyond_allowance = true;
                     let slot = victim.id.slot().0 as u32;
@@ -315,6 +319,20 @@ impl<P: Platform> Storage<P> {
         report.stale_marks = framed.stale_marks;
         report.mark_pending = framed.mark_pending;
         Ok(report)
+    }
+
+    /// The victim's charge may use the full retired allowance `T`.
+    ///
+    /// # Errors
+    ///
+    /// As [`evict_step_sparing`](Self::evict_step_sparing).
+    #[cfg(test)]
+    pub(crate) fn evict_step(
+        &self,
+        budget: &mut WorkBudget,
+        admit: impl FnOnce(&mut Tables<'_>, &mut WorkBudget) -> bool,
+    ) -> Result<EvictReport, EvictError> {
+        self.evict_step_sparing(budget, 0, admit)
     }
 
     /// The frame one removal step shares: the pool-gate try and the
