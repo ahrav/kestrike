@@ -234,7 +234,7 @@ pub use number::{integer, positive};
 pub use parse::parse;
 pub(crate) use qualification::{RECORDS, unreserved};
 pub use qualification::{check, declared_cells, revisions, undeclared};
-pub use read::{Form, read_file, read_open};
+pub use read::{Form, open_file, read_file, read_open};
 pub use refusal::{Kind, Refusal};
 pub use safety::safety_gaps;
 pub use statistics::{

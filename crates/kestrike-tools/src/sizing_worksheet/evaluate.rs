@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use super::{
-    Constants, Context, Derived, Expression, admit, calibration_problem, check, check_values,
-    malformed, malformed_inputs, receipt_problem,
+    Constants, Context, Derived, Expression, Lines, admit, calibration_problem, check,
+    check_values, malformed, malformed_inputs, receipt_problem,
 };
 use crate::decimal::Decimal;
 use crate::hit_gate::Refusal;
@@ -33,6 +33,8 @@ pub const PROVENANCE: &str = "the receipt's judgments and the inputs file's valu
 
 /// Each scenario's `estimate` member.
 pub const ESTIMATE: &str = "each measured input enters at the scenario's quantile and the rows combine them, so the time is no quantile of the recovery time, and a count times a per-unit quantile is no quantile or mean of the aggregate it sizes";
+
+const DAY_S: f64 = 86_400.0;
 
 /// The two judges' SHA-256 digests that the caller of [`evaluate`] holds, each as lowercase
 /// hexadecimal.
@@ -95,6 +97,7 @@ pub struct Judges<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate(
     worksheet: &Value,
+    lines: &Lines,
     records: &Records,
     document: &Value,
     worksheet_sha256: &Text,
@@ -115,7 +118,7 @@ pub fn evaluate(
         _ => return Err(unkeyed()),
     };
     let open = check(worksheet, records, sources, constants, counts)?;
-    let sheet = Sheet::of(worksheet)?;
+    let sheet = Sheet::of(worksheet, lines)?;
     check_values(sheet.inputs, values)?;
     let receipt = receipt_problem(reference, records, judges.frame, manifest_sha256)?;
     let calibration = match &receipt {
@@ -204,10 +207,11 @@ struct Sheet<'w> {
     rows: &'w Object,
     assumptions: &'w Object,
     scenarios: &'w Object,
+    lines: &'w Lines,
 }
 
 impl<'w> Sheet<'w> {
-    fn of(worksheet: &'w Value) -> Result<Self, Refusal> {
+    fn of(worksheet: &'w Value, lines: &'w Lines) -> Result<Self, Refusal> {
         let worksheet = object(worksheet, "the worksheet")?;
         let table = |key: &str| object(member(worksheet, key, "the worksheet")?, key);
         Ok(Self {
@@ -215,6 +219,7 @@ impl<'w> Sheet<'w> {
             rows: table("rows")?,
             assumptions: table("assumptions")?,
             scenarios: table("scenarios")?,
+            lines,
         })
     }
 
@@ -281,9 +286,16 @@ fn evaluate_row<'w>(
     }
     let level = member(row, "level", "a row")?;
     let resource = member(row, "resource", "a row")?;
+    let life = match row.get("life") {
+        Some(life) => Some(text_of(life, "a row's life")?),
+        None => None,
+    };
     if !missing.is_empty() {
         out.insert("status", string("unscored"));
         out.insert("missing", Value::Array(missing));
+        if life.is_some() {
+            out.insert("life_days", Value::Null);
+        }
         return Ok(Row {
             level,
             resource,
@@ -300,6 +312,10 @@ fn evaluate_row<'w>(
         Derived::Unbounded => {
             out.insert("status", string("unbounded"));
             out.insert("conditions", Value::Array(conditions));
+            out.insert("inputs", read(sheet, &env)?);
+            if life.is_some() {
+                out.insert("life_days", Value::Null);
+            }
             return Ok(Row {
                 level,
                 resource,
@@ -326,12 +342,33 @@ fn evaluate_row<'w>(
     out.insert("value", Value::Float(value));
     out.insert("elasticity", Value::Object(written));
     out.insert("conditions", Value::Array(conditions));
+    out.insert("inputs", read(sheet, &env)?);
+    if let Some(life) = life {
+        let over = double(env.get(life).unwrap_or(&Value::Null))?;
+        out.insert("life_days", finite(Some(over / value / DAY_S)));
+    }
     Ok(Row {
         level,
         resource,
         out,
         status: Status::Conditional { value, elasticity },
     })
+}
+
+fn read(sheet: &Sheet<'_>, env: &BTreeMap<Text, Value>) -> Result<Value, Refusal> {
+    let mut read = Object::new();
+    for (name, value) in env {
+        let entry = object(Sheet::entry(sheet.inputs, "input", name)?, "an input")?;
+        let mut shown = Object::new();
+        shown.insert("kind", member(entry, "kind", "an input")?.clone());
+        shown.insert("value", value.clone());
+        shown.insert("unit", member(entry, "unit", "an input")?.clone());
+        if let Some(line) = sheet.lines.get(name) {
+            shown.insert("line", Value::Integer(Integer::from(*line)));
+        }
+        read.insert(name.clone(), Value::Object(shown));
+    }
+    Ok(Value::Object(read))
 }
 
 /// `refuse_unsound` refuses a row whose value is not finite or is below zero, then one whose partial

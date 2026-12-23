@@ -50,9 +50,9 @@ pub(crate) struct BuildScratch {
 
 type Mounted<'m> = &'m dyn Fn(&std::fs::File) -> std::io::Result<bool>;
 
-/// `root` is the directory a walk starts from, and `below` holds each directory entered below it, in order, with its name in the directory before it and the device and inode read at its admission.
+/// `root` holds the fixture-root clone that `BuildScratch::own_root` admitted. `below` records directories in descent order, each with its descriptor, its name in its parent, and its device and inode at admission.
 struct Chain<'w> {
-    root: &'w std::fs::File,
+    root: std::fs::File,
     own: (u64, u64),
     mount: u64,
     device: u64,
@@ -63,7 +63,7 @@ struct Chain<'w> {
 
 impl Chain<'_> {
     fn last(&self) -> &std::fs::File {
-        self.below.last().map_or(self.root, |(_, dir, _)| dir)
+        self.below.last().map_or(&self.root, |(_, dir, _)| dir)
     }
 
     /// If a reader rebinds both `dir` and `held` to the same replacement directory, they still agree. `linked` checks `dir` against `admitted` to detect the replacement.
@@ -82,6 +82,11 @@ impl Chain<'_> {
         if mount != self.mount {
             return Err("the name reaches the directory across a mount".to_owned());
         }
+        let unread =
+            |error: std::io::Error| format!("the descriptor's mount ID is unread: {error}");
+        if super::device::mount_id(dir).map_err(unread)? != self.mount {
+            return Err("the descriptor reaches the directory across a mount".to_owned());
+        }
         Ok(())
     }
 
@@ -95,12 +100,18 @@ impl Chain<'_> {
     }
 
     /// `stands` requires `root` to match `own`. For each `below` entry, the descriptor and parent-relative name must match the admitted device and inode, and the name must resolve on `self.mount`. After all mount-state reads succeed, `stands` rechecks the root and every link. Any error sets `moved`; later successes preserve it.
+    ///
+    /// `linked` checks the mount ID on its descriptor. A change at `held` can make `unbound` open a descriptor on a different mount.
     fn stands(&mut self) -> Result<(), String> {
         let read = |named: bool| {
-            if BuildScratch::identity(self.root)? != self.own {
+            if BuildScratch::identity(&self.root)? != self.own {
                 return Err("the root's descriptor names another directory".to_owned());
             }
-            let mut parent = self.root;
+            if BuildScratch::root_mount(&self.root)? != self.mount {
+                let across = "the root's descriptor reaches its directory across a mount";
+                return Err(across.to_owned());
+            }
+            let mut parent = &self.root;
             for (name, dir, admitted) in &self.below {
                 let held = within(parent).join(name);
                 let link = self
@@ -134,9 +145,13 @@ impl Chain<'_> {
         Ok(())
     }
 
-    fn left(&mut self, held: &Path) -> Result<(), String> {
+    /// `left` removes the last directory from the chain even when `Chain::linked` returns `Err`.
+    fn left(&mut self) -> Result<(), String> {
         match self.below.pop() {
-            Some((_, dir, admitted)) => self.linked(held, &dir, admitted),
+            Some((name, dir, admitted)) => {
+                let held = within(self.last()).join(name);
+                self.linked(&held, &dir, admitted)
+            }
             None => Err("the chain holds its root alone".to_owned()),
         }
     }
@@ -189,17 +204,15 @@ impl BuildScratch {
         }
         let (device, inode) = (meta.dev(), meta.ino());
         let canonical = std::fs::canonicalize(within(&root)).map_err(failed)?;
-        let mut scratch = Self {
+        let scratch = Self {
             path,
             canonical,
             root,
             device,
             inode,
         };
-        let named = |why: String| format!("{}: {why}", scratch.path.display());
-        let candidate = scratch.root.try_clone();
-        let candidate = candidate.map_err(|error| named(error.to_string()))?;
-        scratch.root = scratch.own_root(candidate, mounted).map_err(named)?;
+        let admitted = scratch.own_root(mounted);
+        admitted.map_err(|why| format!("{}: {why}", scratch.path.display()))?;
         Ok(scratch)
     }
 
@@ -212,26 +225,52 @@ impl BuildScratch {
         within(&self.root)
     }
 
-    /// When `made` is true and `path` lies more than `Walk::LEVELS` names below the fixture root, `renewed` keeps the tree at `path` and returns the depth line alone. Otherwise `renewed` removes the tree at `path` and, when `made` is true and the removal returns zero lines, creates a directory at `path` with its missing parents. `renewed` returns one line for each blocked path: the fixture root, a mount point, a device boundary, or a path where removal or creation fails.
+    /// `renewed` returns the depth line alone, before any open or mount read, when `path` lies more than `Walk::LEVELS` names below the fixture root and `made` is true, or more than `Walk::LEVELS + 1` names and `made` is false; a removal therefore enters at most `Walk::LEVELS` parents. Otherwise `renewed` removes the tree at `path` and, when `made` is true and the removal returns zero lines, creates a directory at `path` with its missing parents. `renewed` returns one line for each blocked path: the fixture root, a mount point, a device boundary, or a path where removal or creation fails.
     pub(crate) fn renewed(&self, path: &Path, made: bool) -> Vec<String> {
         self.renewed_under(path, made, &super::owner::mount_root)
     }
 
     fn renewed_under(&self, path: &Path, made: bool, mounted: Mounted<'_>) -> Vec<String> {
-        if made && self.below(path).iter().count() > Walk::LEVELS {
+        self.reset(path, made, mounted, None)
+    }
+
+    /// `renewed_keeping` resets `path` as `renewed` does. When an opened directory matches `kept` by device and inode, the walk reports the match and preserves the directory's entries.
+    pub(crate) fn renewed_keeping(
+        &self,
+        path: &Path,
+        made: bool,
+        kept: &std::fs::File,
+    ) -> Vec<String> {
+        match Self::identity(kept) {
+            Ok(kept) => self.reset(path, made, &super::owner::mount_root, Some(kept)),
+            Err(why) => vec![format!(
+                "{}: the kept directory is unread: {why}",
+                path.display()
+            )],
+        }
+    }
+
+    fn reset(
+        &self,
+        path: &Path,
+        made: bool,
+        mounted: Mounted<'_>,
+        kept: Option<(u64, u64)>,
+    ) -> Vec<String> {
+        let deepest = Walk::LEVELS + usize::from(!made);
+        if self.below(path).iter().count() > deepest {
             let deep = "below the cleanup's greatest depth";
             return vec![format!("{}: {deep}", path.display())];
         }
-        let root = match self.root.try_clone() {
-            Ok(root) => root,
-            Err(error) => return vec![format!("{}: {error}", self.path.display())],
-        };
-        let (mut chain, rest) = match self.descended(&root, path, mounted) {
+        let (mut chain, rest) = match self.descended(path, mounted) {
             Ok(reached) => reached,
             Err(why) => return vec![why],
         };
         let (held, at) = (within(chain.last()).join(&rest), path);
-        let mut walk = Walk::new(self.device, mounted);
+        let mut walk = Walk {
+            kept,
+            ..Walk::new()
+        };
         let removed = match rest.iter().nth(1) {
             Some(_) => Ok(()),
             None => match std::fs::symlink_metadata(&held) {
@@ -254,18 +293,12 @@ impl BuildScratch {
         walk.left
     }
 
-    fn chain<'w>(
-        &self,
-        root: &'w std::fs::File,
-        device: u64,
-        mounted: Mounted<'w>,
-    ) -> Result<Chain<'w>, String> {
-        let root = self.own_root(root, mounted)?;
-        let unread = |error: std::io::Error| format!("the root's mount ID is unread: {error}");
+    fn chain<'w>(&self, device: u64, mounted: Mounted<'w>) -> Result<Chain<'w>, String> {
+        let (root, mount) = self.own_root(mounted)?;
         Ok(Chain {
-            root,
             own: (self.device, self.inode),
-            mount: super::device::mount_id(root).map_err(unread)?,
+            mount,
+            root,
             device,
             mounted,
             below: Vec::new(),
@@ -273,10 +306,9 @@ impl BuildScratch {
         })
     }
 
-    /// `descended` returns the chain of `path`'s existing parents below `root` and the rest of `path`, which starts at the first missing parent or, where every parent exists, at the final name. An error names the path where the descent stops: `path` where `path` is the fixture root, the fixture root where `own_root` refuses `root`, and a parent whose open or `Chain::entered` fails.
+    /// `descended` returns a chain covering the existing parents below the fixture root. The remaining path starts at the first missing parent, or at the final name if every parent exists. Errors name the fixture root when `path` denotes it or `chain` fails; otherwise they name the parent whose open or `Chain::entered` call failed.
     fn descended<'w>(
         &self,
-        root: &'w std::fs::File,
         path: &Path,
         mounted: Mounted<'w>,
     ) -> Result<(Chain<'w>, PathBuf), String> {
@@ -289,7 +321,7 @@ impl BuildScratch {
             ));
         };
         let mut at = self.path.clone();
-        let admitted = self.chain(root, self.device, mounted);
+        let admitted = self.chain(self.device, mounted);
         let mut chain = admitted.map_err(|why| format!("{}: {why}", at.display()))?;
         for (index, name) in names[..parents].iter().enumerate() {
             at.push(name);
@@ -306,14 +338,14 @@ impl BuildScratch {
         Ok((chain, PathBuf::from(names[parents])))
     }
 
-    /// On the first error, `made_anew` leaves all directories it created in place, including the failing component if creation succeeded. Each error identifies the component as `the new directory`; create and open errors retain their original `ErrorKind`.
+    /// On the first error, `made_anew` leaves all directories it created, including the failing component if creation succeeded.
     ///
-    /// Once `chain.moved` is set, the chain's last directory may stand outside the fixture, so `made_anew` returns an error ahead of its next creation.
+    /// Once `chain.moved` is set, a check of the chain has failed and the chain's last directory may stand outside the fixture, so `made_anew` returns an error ahead of its next creation.
     fn made_anew(chain: &mut Chain<'_>, rest: &Path) -> std::io::Result<()> {
         for name in rest {
             let refused = |why: String| format!("the new directory {name:?}: {why}");
             if chain.moved {
-                let moved = "a directory admitted earlier in the walk moved";
+                let moved = "an earlier check of the walk's admitted directories failed";
                 return Err(std::io::Error::other(refused(moved.to_owned())));
             }
             let failed = |error: std::io::Error| {
@@ -328,17 +360,24 @@ impl BuildScratch {
         Ok(())
     }
 
-    /// Callers must pass the descriptor their walk starts from as `dir`. After `mounted` returns `Ok(false)` for `dir`, `own_root` requires `dir`'s device and inode to equal `(self.device, self.inode)`.
-    fn own_root<D: std::borrow::Borrow<std::fs::File>>(
-        &self,
-        dir: D,
-        mounted: Mounted<'_>,
-    ) -> Result<D, String> {
-        Self::unmounted(dir.borrow(), mounted)?;
-        if Self::identity(dir.borrow())? != (self.device, self.inode) {
+    /// `mounted` receives a clone of the held root, so a reader that rebinds its descriptor leaves `self.root` on the held directory. `own_root` returns the clone with its mount ID once `mounted` answers `Ok(false)` for it, its device and inode equal `(self.device, self.inode)`, and its mount ID equals the one read before `mounted` ran.
+    fn own_root(&self, mounted: Mounted<'_>) -> Result<(std::fs::File, u64), String> {
+        let root = self.root.try_clone().map_err(|error| error.to_string())?;
+        let mount = Self::root_mount(&root)?;
+        Self::unmounted(&root, mounted)?;
+        if Self::identity(&root)? != (self.device, self.inode) {
             return Err("the root's descriptor names another directory".to_owned());
         }
-        Ok(dir)
+        if Self::root_mount(&root)? != mount {
+            let across = "the root's descriptor reaches its directory across a mount";
+            return Err(across.to_owned());
+        }
+        Ok((root, mount))
+    }
+
+    fn root_mount(root: &std::fs::File) -> Result<u64, String> {
+        let unread = |error: std::io::Error| format!("the root's mount ID is unread: {error}");
+        super::device::mount_id(root).map_err(unread)
     }
 
     fn identity(dir: &std::fs::File) -> Result<(u64, u64), String> {
@@ -346,6 +385,9 @@ impl BuildScratch {
         Ok((found.dev(), found.ino()))
     }
 
+    /// # Panics
+    ///
+    /// `below` panics if `path` lies outside the fixture or a component below the fixture root is not a plain name.
     fn below<'p>(&self, path: &'p Path) -> &'p Path {
         let below = (path
             .strip_prefix(&self.path)
@@ -403,11 +445,11 @@ impl BuildScratch {
 
     /// `cleared` returns one line for each path where the walk stops, among them a directory deeper than `Walk::LEVELS` and a directory whose listing exceeds the remaining `Walk::ENTRIES` budget. The entry budget applies to the root too. The walk leaves an over-budget listing intact.
     fn cleared(&self) -> Vec<String> {
-        self.walked(Walk::new(self.device, &super::owner::mount_root))
+        self.walked(self.device, &super::owner::mount_root, Walk::new())
     }
 
-    fn walked(&self, mut walk: Walk<'_>) -> Vec<String> {
-        match self.chain(&self.root, walk.device, walk.mounted) {
+    fn walked(&self, device: u64, mounted: Mounted<'_>, mut walk: Walk) -> Vec<String> {
+        match self.chain(device, mounted) {
             Ok(mut chain) => walk.emptied(&mut chain, &self.path, walk.levels),
             Err(why) => walk.left.push(format!("{}: {why}", self.path.display())),
         }
@@ -484,29 +526,27 @@ impl Drop for BuildScratch {
     }
 }
 
-struct Walk<'m> {
-    device: u64,
-    mounted: Mounted<'m>,
+struct Walk {
     entries: usize,
     levels: usize,
     spent: bool,
     left: Vec<String>,
+    kept: Option<(u64, u64)>,
 }
 
-impl<'m> Walk<'m> {
+impl Walk {
     /// `ENTRIES` bounds the total names listed across the walk. The fourfold margin lets cleanup handle test fixtures that exceed `SCAN_ENTRIES`.
     const ENTRIES: usize = 4 * super::exercise::SCAN_ENTRIES;
     /// `LEVELS` bounds the depth of the walk below the root: `removed` returns an error for a directory below that depth and leaves it.
     const LEVELS: usize = 16;
 
-    fn new(device: u64, mounted: Mounted<'m>) -> Self {
+    fn new() -> Self {
         Self {
-            device,
-            mounted,
             entries: Self::ENTRIES,
             levels: Self::LEVELS,
             spent: false,
             left: Vec::new(),
+            kept: None,
         }
     }
 
@@ -551,8 +591,6 @@ impl<'m> Walk<'m> {
         }
     }
 
-    /// `removed` returns `Ok` after it removes the directory at `name`, and also when `emptied` adds a line to `left`, in which case the directory stays in place. The caller records a returned `Err` at `at`.
-    ///
     /// `plain_name` restricts `name` to one normal component, so the open and removal use a direct child path of `within(chain.last())`.
     fn removed(
         &mut self,
@@ -567,14 +605,17 @@ impl<'m> Walk<'m> {
         };
         let held = within(chain.last()).join(name);
         let dir = BuildScratch::directory(&held).map_err(|error| error.to_string())?;
+        if self.kept.is_some() && self.kept == Some(BuildScratch::identity(&dir)?) {
+            return Err("the walk keeps this directory".to_owned());
+        }
         chain.entered(name, dir)?;
         let before = self.left.len();
         self.emptied(chain, at, levels);
-        let standing = chain.left(&held);
         if self.left.len() != before {
+            chain.below.pop();
             return Ok(());
         }
-        standing?;
+        chain.left()?;
         std::fs::remove_dir(&held).map_err(|error| error.to_string())
     }
 }
@@ -655,7 +696,7 @@ fn walked_with_one_descriptor_a_level() {
         super::owner::mount_root(dir)
     };
     let before = open();
-    let left = scratch.walked(Walk::new(scratch.device, &mounted));
+    let left = scratch.walked(scratch.device, &mounted, Walk::new());
     assert!(left.is_empty(), "{left:?}");
     assert!(absent(scratch.path()), "the walk removes the tree");
     assert_eq!(
@@ -666,18 +707,19 @@ fn walked_with_one_descriptor_a_level() {
     let counts = counts.into_inner();
     let visited = 2 * DEPTH + 1;
     let (mut admitted, mut entered) = (std::collections::HashSet::new(), None);
+    let rooted = before + 1;
     for &(inode, depth, count) in &counts {
         if admitted.insert(inode) {
-            let at = "one descriptor a level at an admission";
-            assert_eq!(count, before + depth, "{at}: {counts:?}");
+            let at = "the walk's root and one descriptor a level at an admission";
+            assert_eq!(count, rooted + depth, "{at}: {counts:?}");
             entered = Some(depth);
             continue;
         }
         let entered = entered.expect("an admission ahead of each name's read");
         let named = "a name's read of an ancestor of the entered directory";
         assert!(depth < entered, "{named}: {counts:?}");
-        let held = "one descriptor a level and the name's own";
-        assert_eq!(count, before + entered + 1, "{held}: {counts:?}");
+        let held = "the walk's root, one descriptor a level and the name's own";
+        assert_eq!(count, rooted + entered + 1, "{held}: {counts:?}");
     }
     assert_eq!(
         admitted.len(),
@@ -791,7 +833,7 @@ fn kept_below_under(
 ) -> Result<(), String> {
     plain_below(below)?;
     let inside = substitute.path().join(below);
-    let admitted = substitute.chain(&substitute.root, substitute.device, mounted);
+    let admitted = substitute.chain(substitute.device, mounted);
     let mut chain = admitted.map_err(|why| format!("{}: {why}", substitute.path().display()))?;
     let made = BuildScratch::made_anew(&mut chain, below);
     made.map_err(|error| format!("{}: {error}", inside.display()))?;
@@ -1049,24 +1091,24 @@ fn a_substitute_lists_below_a_directory_that_admits_a_search_and_refuses_a_read(
         let held = panic_line(|| beside_a_substitute(&root, Path::new("state/deeper"), || {}));
         mode(0o700);
         state::installed(&root, &scratch.root).expect("the held directory, back at its name");
-        match unread.map_err(|error| error.kind()) {
-            Err(std::io::ErrorKind::PermissionDenied) => {}
+        let refuses = match unread.map_err(|error| error.kind()) {
+            Err(std::io::ErrorKind::PermissionDenied) => true,
             Ok(()) => {
                 eprintln!(
-                    "not run: the row of {restricted:?}; these credentials list a directory of mode 0300"
+                    "not run: the refusal of {restricted:?}; these credentials list a directory of mode 0300"
                 );
-                continue;
+                false
             }
             Err(kind) => {
                 panic!("the listing of the directory of mode 0300, {restricted:?}: {kind:?}")
             }
-        }
+        };
         let name = root.file_name().unwrap().to_str().unwrap();
         let leaf = root.with_file_name(format!("{name}.aside"));
         let leaf = leaf.join("state/deeper");
         let denied = std::io::Error::from_raw_os_error(libc::EACCES);
-        let listing = match restricted {
-            "state/deeper" => Err(Some(format!("{}: {denied}", leaf.display()))),
+        let listing = match (restricted, refuses) {
+            ("state/deeper", true) => Err(Some(format!("{}: {denied}", leaf.display()))),
             _ => Ok(vec![std::ffi::OsString::from("kept")]),
         };
         assert_eq!(
@@ -1177,7 +1219,7 @@ fn a_build_scratch_whose_name_changes_while_its_walk_stands_in_a_child_directory
             }
             Ok(mounted)
         };
-        let left = scratch.walked(Walk::new(scratch.device, &changing));
+        let left = scratch.walked(scratch.device, &changing, Walk::new());
         let (own, substitute) = ((scratch.device, scratch.inode), (other.device, other.inode));
         let stays = "the name holds another entry, which stays".to_owned();
         let (why, at_name, entries): (_, _, &[&str]) = match change {
@@ -1457,7 +1499,7 @@ fn a_build_scratch_whose_root_reads_as_a_mount_point_leaves_its_tree_and_names_t
     let root = scratch.path().to_owned();
     put(&root.join("made"), b"made").unwrap();
     let mut listed = Opens::with(&[&root], libc::IN_ACCESS);
-    let left = scratch.walked(Walk::new(scratch.device, &|_| Ok(true)));
+    let left = scratch.walked(scratch.device, &|_| Ok(true), Walk::new());
     assert_eq!(listed.taken(), 0, "the refused root, listed");
     let mount = "a file system boundary, a mount point";
     assert_eq!(left, [format!("{}: {mount}", root.display())]);
@@ -1548,7 +1590,7 @@ fn a_build_scratch_leaves_a_directory_on_another_device_and_a_mount_point_whole_
     let device = scratch.device;
     let real: Mounted<'_> = &super::owner::mount_root;
     let mut listed = Opens::with(&[&below, &beyond], libc::IN_ACCESS);
-    let mut left = scratch.walked(Walk::new(device ^ 1, real));
+    let mut left = scratch.walked(device ^ 1, real, Walk::new());
     assert_eq!(listed.taken(), 0, "a directory on another device, listed");
     left.sort();
     let whole = "the file below the boundary";
@@ -1573,7 +1615,7 @@ fn a_build_scratch_leaves_a_directory_on_another_device_and_a_mount_point_whole_
     let mut listed = Opens::with(&[&below], libc::IN_ACCESS);
     for (mounted, why) in rows {
         listed.taken();
-        let left = scratch.walked(Walk::new(device, mounted));
+        let left = scratch.walked(device, mounted, Walk::new());
         assert_eq!(listed.taken(), 0, "the refused directory, listed, {why}");
         assert_eq!(kept().as_deref(), Some("kept"), "{whole}, {why}");
         assert_eq!(left, [format!("{}: {why}", below.display())]);
@@ -1630,9 +1672,9 @@ fn a_build_scratch_s_cleanup_stops_at_its_entry_budget_and_leaves_a_directory_be
     }
     let budget = Walk {
         entries: 5,
-        ..Walk::new(scratch.device, real)
+        ..Walk::new()
     };
-    let left = scratch.walked(budget);
+    let left = scratch.walked(scratch.device, real, budget);
     let (emptied, stopped) = match absent(&root.join("one")) {
         true => ("one", "two"),
         false => ("two", "one"),
@@ -1652,9 +1694,9 @@ fn a_build_scratch_s_cleanup_stops_at_its_entry_budget_and_leaves_a_directory_be
     put(&deeper.join("leaf"), b"made").unwrap();
     let shallow = Walk {
         levels: 2,
-        ..Walk::new(scratch.device, real)
+        ..Walk::new()
     };
-    let left = scratch.walked(shallow);
+    let left = scratch.walked(scratch.device, real, shallow);
     let beside = absent(&stopped.join("first")) && absent(&stopped.join("second"));
     assert!(deeper.join("leaf").is_file() && beside, "{left:?}");
     let depth = "below the cleanup's greatest depth";
@@ -6495,22 +6537,22 @@ fn a_reset_makes_no_directory_at_a_name_that_holds_an_entry() {
     let taken = scratch.path().join("taken");
     std::fs::create_dir(&taken).unwrap();
     let made = |rest: &str| {
-        let admitted = scratch.chain(&scratch.root, device, real);
+        let admitted = scratch.chain(device, real);
         let mut chain = admitted.map_err(std::io::Error::other)?;
         BuildScratch::made_anew(&mut chain, Path::new(rest))?;
-        chain.last().try_clone()
+        state::installed(&scratch.path().join(rest), chain.last())
     };
     let exists = Err(std::io::ErrorKind::AlreadyExists);
     let refused = made("taken").map_err(|error| (error.kind(), error.to_string()));
     let named = std::io::Error::from_raw_os_error(libc::EEXIST);
     let named = format!("the new directory \"taken\": {named}");
     let taken_name = Err((std::io::ErrorKind::AlreadyExists, named));
-    assert_eq!(refused.map(drop), taken_name, "a taken name");
-    let refused = made("taken/below").map(drop);
+    assert_eq!(refused, taken_name, "a taken name");
+    let refused = made("taken/below");
     let refused = refused.map_err(|error| error.kind());
     assert_eq!(refused, exists, "a taken parent");
     let below = scratch.path().join("absent/below");
-    let made = made("absent/below").and_then(|made| state::installed(&below, &made));
+    let made = made("absent/below");
     assert_eq!(made.map_err(|error| error.kind()), Ok(()));
     assert!(below.is_dir(), "a directory made with its absent parent");
 
@@ -6557,6 +6599,22 @@ fn a_reset_makes_no_directory_below_a_new_directory_that_reads_as_a_mount_point(
         let refused = format!("the new directory \"{parent}-last\": {why}");
         assert_eq!(left, [format!("{}: {refused}", last.display())]);
     }
+    let first = scratch.anchored().join("later");
+    let below_first = |dir: &std::fs::File| -> std::io::Result<bool> {
+        let inode = dir.metadata()?.ino();
+        let first = std::fs::metadata(&first).map(|first| first.ino());
+        Ok(inode != scratch.inode && first.ok() != Some(inode))
+    };
+    let third = scratch.path().join("later/second/third");
+    let left = scratch.renewed_under(&third, true, &below_first);
+    let refused = "the new directory \"second\": a file system boundary, a mount point";
+    assert_eq!(left, [format!("{}: {refused}", third.display())]);
+    let second = scratch.path().join("later/second");
+    assert!(second.is_dir(), "the refused second directory");
+    assert!(
+        absent(&third),
+        "the name below the refused second directory"
+    );
     let below = scratch.path().join("admitted/below");
     let none = Vec::<String>::new();
     assert_eq!(scratch.renewed_under(&below, true, &|_| Ok(false)), none);
@@ -6599,6 +6657,52 @@ fn a_reset_makes_a_directory_at_the_cleanup_s_greatest_depth_and_none_below_it()
     );
     assert_eq!(scratch.renewed(&deeper, false), Vec::<String>::new());
     assert!(absent(&deeper), "the removal below the greatest depth");
+    drop(scratch);
+    assert!(absent(&root), "the fixture's name behind the drop");
+}
+
+/// The admitted removal triggers the mount reader and the watch, so their zero counts at the deeper path show a refusal ahead of the first open.
+#[test]
+fn a_removal_only_reset_takes_a_path_one_name_below_the_cleanup_s_greatest_depth_and_refuses_a_deeper_one_ahead_of_its_first_open()
+ {
+    let scratch = BuildScratch::new();
+    let root = scratch.path().to_owned();
+    let parents: PathBuf = (0..Walk::LEVELS).map(|level| level.to_string()).collect();
+    let deepest = root.join(&parents).join("deepest");
+    let deeper = deepest.join("deeper");
+    std::fs::create_dir_all(scratch.held_at(&deeper)).unwrap();
+    put(&scratch.held_at(&deeper).join("kept"), b"kept").unwrap();
+    let reads = Cell::new(0);
+    let counting = |dir: &std::fs::File| {
+        reads.set(reads.get() + 1);
+        super::owner::mount_root(dir)
+    };
+    let mut opened = Opens::with(&[&scratch.anchored()], libc::IN_OPEN);
+    let left = scratch.renewed_under(&deeper, false, &counting);
+    let deep = "below the cleanup's greatest depth";
+    assert_eq!(left, [format!("{}: {deep}", deeper.display())]);
+    assert_eq!(
+        (reads.get(), opened.taken()),
+        (0, 0),
+        "the mount reads and the directory opens of a removal refused for its depth"
+    );
+    let kept = std::fs::read_to_string(scratch.held_at(&deeper).join("kept"));
+    assert_eq!(
+        kept.ok().as_deref(),
+        Some("kept"),
+        "the tree at the refused path"
+    );
+    let left = scratch.renewed_under(&deepest, false, &counting);
+    assert_eq!(
+        left,
+        Vec::<String>::new(),
+        "a removal one name below the greatest depth"
+    );
+    assert!(absent(&deepest), "the removed tree");
+    assert!(
+        reads.get() != 0 && opened.taken() != 0,
+        "premise: the reader and the watch see an admitted removal"
+    );
     drop(scratch);
     assert!(absent(&root), "the fixture's name behind the drop");
 }
@@ -6696,10 +6800,75 @@ fn a_reset_whose_walked_descriptor_names_another_directory_is_refused_and_remove
     let fresh = listed(&scratch.anchored().join("fresh"));
     let nothing = Vec::<std::ffi::OsString>::new();
     assert_eq!(fresh, nothing, "the directory made ahead of its refusal");
+}
 
+#[test]
+fn a_reset_that_keeps_a_directory_refuses_it_at_its_target_s_name_and_below_its_target() {
+    let scratch = BuildScratch::new();
+    let (root, held) = (scratch.path().to_owned(), scratch.anchored());
+    for dir in ["kept", "state"] {
+        std::fs::create_dir(held.join(dir)).unwrap();
+        put(&held.join(dir).join("record"), b"made").unwrap();
+    }
+    let kept = BuildScratch::directory(&held.join("kept")).unwrap();
+    let identity = BuildScratch::identity(&kept).unwrap();
+    let records = || listed(&within(&kept));
+    let calls = Cell::new(0);
+    let swapping_in = |dir: &std::fs::File| {
+        let mounted = super::owner::mount_root(dir)?;
+        if calls.replace(calls.get() + 1) == 0 {
+            state::aside(&held.join("state"), &held.join("aside"))?;
+            state::aside(&held.join("kept"), &held.join("state"))?;
+        }
+        Ok(mounted)
+    };
+    let left = scratch.reset(&root.join("state"), false, &swapping_in, Some(identity));
+    let keeps = "the walk keeps this directory";
+    let line = format!("{}: {keeps}", root.join("state").display());
+    assert_eq!(left, [line], "the kept directory at the target's name");
+    assert_eq!(records(), ["record"], "the kept directory's entries");
+    state::aside(&held.join("state"), &held.join("aside/inner")).unwrap();
+    let real: Mounted<'_> = &super::owner::mount_root;
+    let left = scratch.reset(&root.join("aside"), false, real, Some(identity));
+    let line = format!("{}: {keeps}", root.join("aside/inner").display());
+    assert_eq!(left, [line], "the kept directory below the target");
+    assert_eq!(records(), ["record"], "the kept directory's entries");
+    let left = scratch.reset(&root.join("aside"), false, real, None);
+    let none = Vec::<String>::new();
+    assert_eq!(left, none, "the same reset with no kept directory");
+    let gone = absent(&root.join("aside"));
+    assert!(gone, "premise: the reset reaches the directory");
+}
+
+/// On drop, including during unwinding, `Rebound` attempts to restore `number` from `own`.
+struct Rebound {
+    number: std::os::fd::RawFd,
+    own: std::fs::File,
+}
+
+impl Drop for Rebound {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: `dup3` takes both descriptors and its flags by value, and `own` is open across the call. On success, `number` names `own`'s directory and its holder still owns `number`.
+        let _ = unsafe { libc::dup3(self.own.as_raw_fd(), self.number, libc::O_CLOEXEC) };
+    }
+}
+
+#[test]
+fn a_reset_whose_stored_root_names_another_directory_behind_the_walk_s_clone_resets_the_held_directory()
+ {
     use std::os::fd::AsRawFd;
-    let own = scratch.root.try_clone().unwrap();
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    for held in [&scratch, &other] {
+        std::fs::create_dir(held.path().join("state")).unwrap();
+        put(&held.path().join("state/kept"), b"kept").unwrap();
+    }
+    let whole = entries(other.path());
     let number = scratch.root.as_raw_fd();
+    let restored = Rebound {
+        number,
+        own: scratch.root.try_clone().unwrap(),
+    };
     let calls = Cell::new(0);
     let stored = |dir: &std::fs::File| {
         let mounted = super::owner::mount_root(dir)?;
@@ -6712,22 +6881,30 @@ fn a_reset_whose_walked_descriptor_names_another_directory_is_refused_and_remove
         }
         Ok(mounted)
     };
-    let left = scratch.renewed_under(&root.join("state"), true, &stored);
-    // SAFETY: `dup3` takes both descriptors and its flags by value, and both are open across the call. On success, `number` names the held directory and `scratch.root` still owns `number`.
-    let placed = unsafe { libc::dup3(own.as_raw_fd(), number, libc::O_CLOEXEC) };
-    let refused = std::io::Error::last_os_error();
+    let left = scratch.renewed_under(&scratch.path().join("state"), true, &stored);
+    let during = BuildScratch::identity(&scratch.root);
+    drop(restored);
+    let after = BuildScratch::identity(&scratch.root);
     assert_eq!(
-        placed, number,
-        "the held directory, back at the root's number: {refused}"
+        during,
+        Ok((other.device, other.inode)),
+        "premise: the stored root named the other directory until the reset returned"
+    );
+    assert_eq!(
+        after,
+        Ok((scratch.device, scratch.inode)),
+        "the held directory, back at the root's number"
     );
     let none = Vec::<String>::new();
+    assert_eq!(left, none, "the reset through the walk's clone");
+    assert_eq!(entries(other.path()), whole, "the other directory's tree");
+    let state = scratch.path().join("state");
+    let made = vec![(state, None)];
     assert_eq!(
-        left, none,
-        "a reset whose stored root is rebound behind its clone"
+        entries(scratch.path()),
+        made,
+        "the held directory's state, made anew"
     );
-    assert_eq!(kept(&other), whole, "the other directory's tree");
-    let state = listed(&scratch.anchored().join("state"));
-    assert_eq!(state, nothing, "the held directory's state, made anew");
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -6740,7 +6917,12 @@ enum Walked {
 #[test]
 fn a_walk_whose_directory_moves_below_another_root_behind_its_mount_read_is_refused_and_keeps_both_directories()
  {
-    for walked in [Walked::Removal, Walked::Creation, Walked::Cleanup] {
+    let walks = [Walked::Removal, Walked::Creation, Walked::Cleanup];
+    let rows = walks
+        .into_iter()
+        .flat_map(|walk| [(walk, false), (walk, true)]);
+    for (walked, linked) in rows {
+        let row = format!("{walked:?}, a link to the moved directory at its old name: {linked}");
         let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
         let root = scratch.path().to_owned();
         let name = match walked {
@@ -6758,16 +6940,22 @@ fn a_walk_whose_directory_moves_below_another_root_behind_its_mount_read_is_refu
             let mounted = super::owner::mount_root(dir)?;
             if calls.replace(calls.get() + 1) == 1 {
                 state::aside(&from, &to)?;
-                std::fs::create_dir(&from)?;
+                match linked {
+                    true => std::os::unix::fs::symlink(other.path().join("moved"), &from)?,
+                    false => std::fs::create_dir(&from)?,
+                }
             }
             Ok(mounted)
         };
         let left = match walked {
             Walked::Removal => scratch.renewed_under(&root.join("state"), false, &moving),
             Walked::Creation => scratch.renewed_under(&root.join("fresh/below"), true, &moving),
-            Walked::Cleanup => scratch.walked(Walk::new(scratch.device, &moving)),
+            Walked::Cleanup => scratch.walked(scratch.device, &moving, Walk::new()),
         };
-        let another = "the name holds another entry than the opened directory";
+        let another = match linked {
+            true => std::io::Error::from_raw_os_error(libc::ENOTDIR).to_string(),
+            false => "the name holds another entry than the opened directory".to_owned(),
+        };
         let (line, moved): (_, &[&str]) = match walked {
             Walked::Creation => {
                 let below = root.join("fresh/below");
@@ -6782,17 +6970,26 @@ fn a_walk_whose_directory_moves_below_another_root_behind_its_mount_read_is_refu
                 (format!("{}: {another}", state.display()), &["kept"])
             }
         };
-        assert_eq!(left, [line], "{walked:?}");
-        assert_eq!(listed(&to), moved, "the moved directory, {walked:?}");
+        assert_eq!(left, [line], "{row}");
+        assert_eq!(listed(&to), moved, "the moved directory, {row}");
         let beside = listed(&other.anchored());
-        assert_eq!(beside, ["moved"], "the other root, {walked:?}");
-        let nothing = Vec::<std::ffi::OsString>::new();
+        assert_eq!(beside, ["moved"], "the other root, {row}");
+        let old = std::fs::symlink_metadata(&from).map(|entry| entry.file_type());
+        let old = old.map(|kind| (kind.is_symlink(), kind.is_dir()));
         assert_eq!(
-            listed(&from),
-            nothing,
-            "the directory at the old name, {walked:?}"
+            old.ok(),
+            Some((linked, !linked)),
+            "the entry at the old name, {row}"
         );
-        assert_eq!(calls.get(), 2, "the mount reads, {walked:?}");
+        if !linked {
+            let nothing = Vec::<std::ffi::OsString>::new();
+            assert_eq!(
+                listed(&from),
+                nothing,
+                "the directory at the old name, {row}"
+            );
+        }
+        assert_eq!(calls.get(), 2, "the mount reads, {row}");
     }
 }
 
@@ -6827,69 +7024,133 @@ fn a_reset_whose_directory_leaves_its_name_empty_behind_its_mount_read_reports_t
 #[test]
 fn a_walk_whose_admitted_directory_moves_below_another_root_behind_a_deeper_mount_read_is_refused_and_keeps_both_trees()
  {
-    let rows = [
-        (Walked::Removal, "state/deeper/target"),
-        (Walked::Removal, "state"),
-        (Walked::Creation, "fresh/below/last"),
-        (Walked::Cleanup, ""),
+    let rows: [(Walked, &str, usize, &str, Option<&str>); 8] = [
+        (
+            Walked::Removal,
+            "state/deeper/target",
+            2,
+            "state",
+            Some("state/deeper"),
+        ),
+        (Walked::Removal, "state", 2, "state", None),
+        (
+            Walked::Creation,
+            "fresh/below/last",
+            2,
+            "fresh",
+            Some("fresh/below"),
+        ),
+        (Walked::Cleanup, "", 2, "state", None),
+        (
+            Walked::Removal,
+            "state/deeper/target",
+            3,
+            "state/deeper",
+            Some("state/deeper/target"),
+        ),
+        (
+            Walked::Removal,
+            "state/deeper/target",
+            3,
+            "state",
+            Some("state/deeper/target"),
+        ),
+        (
+            Walked::Creation,
+            "fresh/below/last",
+            3,
+            "fresh/below",
+            Some("fresh/below/last"),
+        ),
+        (
+            Walked::Creation,
+            "fresh/below/last",
+            3,
+            "fresh",
+            Some("fresh/below/last"),
+        ),
     ];
-    for (walked, below) in rows {
-        let row = format!("{walked:?} of {below:?}");
+    let rows = rows.into_iter().flat_map(|row| [(row, false), (row, true)]);
+    for ((walked, below, at, link, read), refused) in rows {
+        let row = format!(
+            "{walked:?} of {below:?}, {link:?} moved at the read of directory {at}, which reads as a mount point: {refused}"
+        );
         let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
         let (root, held) = (scratch.path().to_owned(), scratch.anchored());
-        let name = match walked {
-            Walked::Creation => "fresh",
-            Walked::Removal | Walked::Cleanup => {
-                let dirs = [
-                    "state",
-                    "state/beside",
-                    "state/deeper",
-                    "state/deeper/target",
-                ];
-                for dir in dirs {
-                    std::fs::create_dir(held.join(dir)).unwrap();
-                    put(&held.join(dir).join("kept"), b"kept").unwrap();
-                }
-                "state"
+        if !matches!(walked, Walked::Creation) {
+            let dirs = [
+                "state",
+                "state/beside",
+                "state/deeper",
+                "state/deeper/target",
+            ];
+            for dir in dirs {
+                std::fs::create_dir(held.join(dir)).unwrap();
+                put(&held.join(dir).join("kept"), b"kept").unwrap();
             }
+        }
+        let (from, to) = (held.join(link), other.anchored().join("moved"));
+        let reads: u32 = match (at, link) {
+            (2, _) => 3,
+            (_, "state" | "fresh") => 5,
+            _ => 6,
         };
-        let (from, to) = (held.join(name), other.anchored().join("moved"));
         let calls = Cell::new(0);
-        let stood = std::cell::RefCell::new((Entries::new(), 0));
+        let seen = std::cell::RefCell::new(Vec::new());
+        let stood = std::cell::RefCell::new((Entries::new(), Entries::new()));
         let moving = |dir: &std::fs::File| {
+            calls.set(calls.get() + 1);
             let mounted = super::owner::mount_root(dir)?;
-            if calls.replace(calls.get() + 1) == 2 {
-                *stood.borrow_mut() = (entries(&from), dir.metadata()?.ino());
-                state::aside(&from, &to)?;
-                std::fs::create_dir(&from)?;
+            let inode = dir.metadata()?.ino();
+            let mut seen = seen.borrow_mut();
+            if seen.contains(&inode) {
+                return Ok(mounted);
             }
-            Ok(mounted)
+            seen.push(inode);
+            if seen.len() != at + 1 {
+                return Ok(mounted);
+            }
+            *stood.borrow_mut() = (entries(&from), entries(&held));
+            state::aside(&from, &to)?;
+            std::fs::create_dir(&from)?;
+            Ok(mounted || refused)
         };
         let left = match walked {
             Walked::Removal => scratch.renewed_under(&root.join(below), false, &moving),
             Walked::Creation => scratch.renewed_under(&root.join(below), true, &moving),
-            Walked::Cleanup => scratch.walked(Walk::new(scratch.device, &moving)),
+            Walked::Cleanup => scratch.walked(scratch.device, &moving, Walk::new()),
         };
-        assert_eq!(calls.get(), 3, "the mount reads, {row}");
-        let (stood, read) = stood.into_inner();
-        let read = |entered: &&str| {
-            let entered = std::fs::metadata(to.join(entered));
-            entered.is_ok_and(|entered| entered.ino() == read)
+        let seen = seen.into_inner();
+        let (stood, whole) = stood.into_inner();
+        let at_move = |read: &&str| {
+            let placed = to.join(Path::new(read).strip_prefix(link).unwrap());
+            let found = std::fs::metadata(placed).map(|found| found.ino());
+            found.is_ok_and(|found| seen.get(at) == Some(&found))
         };
-        let entered = ["beside", "deeper", "below"].into_iter().find(read);
-        let entered = entered.unwrap_or_else(|| panic!("the directory of the third read, {row}"));
+        let read = match read {
+            Some(read) => read,
+            None => {
+                let entered = ["state/beside", "state/deeper"].into_iter().find(at_move);
+                entered.unwrap_or_else(|| panic!("the directory read at the move, {row}"))
+            }
+        };
         let another = "the name holds another entry than the opened directory";
-        let moved = format!("the admitted directory {name:?}: {another}");
+        let name = |path: &str| Path::new(path).file_name().unwrap().to_owned();
+        let moved = format!("the admitted directory {:?}: {another}", name(link));
         let line = match walked {
             Walked::Creation => format!(
-                "{}: the new directory {entered:?}: {moved}",
-                root.join(below).display()
+                "{}: the new directory {:?}: {moved}",
+                root.join(below).display(),
+                name(read)
             ),
             Walked::Removal | Walked::Cleanup => {
-                format!("{}: {moved}", root.join(name).join(entered).display())
+                format!("{}: {moved}", root.join(read).display())
             }
         };
         assert_eq!(left, [line], "{row}");
+        assert!(at_move(&read), "the directory read at the move, {row}");
+        assert_eq!(seen.len(), at + 1, "the directories read, {row}");
+        assert_eq!(calls.get(), reads, "the mount reads, {row}");
         let stood = stood.into_iter().map(|(path, bytes)| {
             let path = to.join(path.strip_prefix(&from).unwrap());
             (path, bytes)
@@ -6899,8 +7160,166 @@ fn a_walk_whose_admitted_directory_moves_below_another_root_behind_a_deeper_moun
         assert_eq!(entries(&to), stood, "the moved tree, {row}");
         let beside = listed(&other.anchored());
         assert_eq!(beside, ["moved"], "the other root, {row}");
-        let stands = vec![(from.clone(), None)];
+        let outside =
+            |(path, _): &(PathBuf, Option<Vec<u8>>)| *path == from || !path.starts_with(&from);
+        let stands: Entries = whole.into_iter().filter(outside).collect();
         assert_eq!(entries(&held), stands, "the held tree, {row}");
+    }
+}
+
+/// After rebinding, the same name resolves to the same entered directory under `other.root`, but the root identity check distinguishes `other.root` from the original root.
+#[test]
+fn a_walk_whose_root_descriptor_names_another_root_behind_a_deeper_mount_read_is_refused_and_keeps_the_moved_tree()
+ {
+    use std::os::fd::AsRawFd;
+    for walked in [Walked::Removal, Walked::Creation, Walked::Cleanup] {
+        let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+        let (root, held) = (scratch.path().to_owned(), scratch.anchored());
+        let name = match walked {
+            Walked::Creation => "fresh",
+            Walked::Removal | Walked::Cleanup => {
+                std::fs::create_dir(held.join("state")).unwrap();
+                put(&held.join("state/kept"), b"kept").unwrap();
+                "state"
+            }
+        };
+        let (from, to) = (held.join(name), other.path().join(name));
+        let (calls, rooted) = (Cell::new(0), Cell::new(None));
+        let stood = std::cell::RefCell::new(Entries::new());
+        let rebinding = |dir: &std::fs::File| {
+            let mounted = super::owner::mount_root(dir)?;
+            match calls.replace(calls.get() + 1) {
+                0 => rooted.set(Some(dir.as_raw_fd())),
+                1 => {
+                    let number: std::os::fd::RawFd = rooted.get().unwrap();
+                    let numbered = Path::new("/proc/thread-self/fd").join(number.to_string());
+                    if std::fs::metadata(numbered)?.ino() != scratch.inode {
+                        let premise = "premise: the walk holds the root of its first read";
+                        return Err(std::io::Error::other(premise));
+                    }
+                    *stood.borrow_mut() = entries(&from);
+                    state::aside(&from, &to)?;
+                    // SAFETY: `dup3` takes both descriptors and its flags by value. `other.root` is open across the call, and `number` is the descriptor of the walk's first mount read, which the premise above found open on the fixture's root. On success, `number` names `other`'s root and the walk's `File` still owns `number`.
+                    let placed =
+                        unsafe { libc::dup3(other.root.as_raw_fd(), number, libc::O_CLOEXEC) };
+                    if placed != number {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                _ => {}
+            }
+            Ok(mounted)
+        };
+        let left = match walked {
+            Walked::Removal => scratch.renewed_under(&root.join("state"), false, &rebinding),
+            Walked::Creation => scratch.renewed_under(&root.join("fresh/below"), true, &rebinding),
+            Walked::Cleanup => scratch.walked(scratch.device, &rebinding, Walk::new()),
+        };
+        let another = "the root's descriptor names another directory";
+        let line = match walked {
+            Walked::Creation => format!(
+                "{}: the new directory \"fresh\": {another}",
+                root.join("fresh/below").display()
+            ),
+            Walked::Removal | Walked::Cleanup => {
+                format!("{}: {another}", root.join("state").display())
+            }
+        };
+        assert_eq!(left, [line], "{walked:?}");
+        assert_eq!(calls.get(), 2, "the mount reads, {walked:?}");
+        let stood = stood.into_inner().into_iter().map(|(path, bytes)| {
+            let path = to.join(path.strip_prefix(&from).unwrap());
+            (path, bytes)
+        });
+        let stood: Entries = stood.collect();
+        assert_eq!(entries(&to), stood, "the moved tree, {walked:?}");
+        assert_eq!(listed(other.path()), [name], "the other root, {walked:?}");
+        let nothing = Vec::<std::ffi::OsString>::new();
+        assert_eq!(listed(scratch.path()), nothing, "the held root, {walked:?}");
+    }
+}
+
+#[test]
+fn a_cleanup_whose_admitted_directory_moves_leaves_the_other_directory_of_its_root_whole() {
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    let (root, held) = (scratch.path().to_owned(), scratch.anchored());
+    let tops = ["first", "second"];
+    for top in tops {
+        for dir in ["", "deeper"] {
+            std::fs::create_dir(held.join(top).join(dir)).unwrap();
+            put(&held.join(top).join(dir).join("kept"), b"kept").unwrap();
+        }
+    }
+    let to = other.anchored().join("moved");
+    let seen = std::cell::RefCell::new(Vec::new());
+    let moved = Cell::new(None);
+    let moving = |dir: &std::fs::File| {
+        let mounted = super::owner::mount_root(dir)?;
+        let inode = dir.metadata()?.ino();
+        let mut seen = seen.borrow_mut();
+        if seen.contains(&inode) {
+            return Ok(mounted);
+        }
+        seen.push(inode);
+        if seen.len() == 3 {
+            let entered = |top: &&str| {
+                std::fs::metadata(held.join(top)).is_ok_and(|found| found.ino() == seen[1])
+            };
+            let Some(top) = tops.into_iter().find(entered) else {
+                let premise = "premise: the second directory read stands at the root";
+                return Err(std::io::Error::other(premise));
+            };
+            state::aside(&held.join(top), &to)?;
+            std::fs::create_dir(held.join(top))?;
+            moved.set(Some(top));
+        }
+        Ok(mounted)
+    };
+    let left = scratch.walked(scratch.device, &moving, Walk::new());
+    let top = moved
+        .get()
+        .expect("premise: the reader moved a directory of the root");
+    let another = "the name holds another entry than the opened directory";
+    let line = format!(
+        "{}: the admitted directory {top:?}: {another}",
+        root.join(top).join("deeper").display()
+    );
+    assert_eq!(left, [line]);
+    let sibling = held.join(if top == "first" { "second" } else { "first" });
+    let whole = vec![
+        (sibling.join("deeper"), None),
+        (sibling.join("deeper/kept"), Some(b"kept".to_vec())),
+        (sibling.join("kept"), Some(b"kept".to_vec())),
+    ];
+    let found = sibling.is_dir().then(|| entries(&sibling));
+    assert_eq!(found, Some(whole), "the other directory of the root");
+    assert_eq!(listed(&other.anchored()), ["moved"], "the other root");
+}
+
+#[test]
+fn a_cleanup_goes_on_from_its_root_behind_a_directory_whose_walk_left_a_line() {
+    let real: Mounted<'_> = &super::owner::mount_root;
+    let scratch = BuildScratch::new();
+    let root = scratch.path().to_owned();
+    let tops = ["first", "second"];
+    for top in tops {
+        std::fs::create_dir_all(root.join(top).join("deep")).unwrap();
+        put(&root.join(top).join("made"), b"made").unwrap();
+    }
+    let shallow = Walk {
+        levels: 1,
+        ..Walk::new()
+    };
+    let mut left = scratch.walked(scratch.device, real, shallow);
+    left.sort();
+    let depth = "below the cleanup's greatest depth";
+    let lines = tops.map(|top| format!("{}: {depth}", root.join(top).join("deep").display()));
+    assert_eq!(left, lines, "one line for each directory below the depth");
+    for top in tops {
+        let beside = absent(&root.join(top).join("made"));
+        assert!(beside, "the file beside the refused directory of {top}");
+        let refused = root.join(top).join("deep").is_dir();
+        assert!(refused, "the refused directory of {top}");
     }
 }
 
@@ -6970,7 +7389,7 @@ fn a_walk_whose_admitted_directory_s_name_and_descriptor_take_another_directory_
         let left = match walked {
             Walked::Removal => scratch.renewed_under(&root.join(below), false, &trading),
             Walked::Creation => scratch.renewed_under(&root.join(below), true, &trading),
-            Walked::Cleanup => scratch.walked(Walk::new(scratch.device, &trading)),
+            Walked::Cleanup => scratch.walked(scratch.device, &trading, Walk::new()),
         };
         assert_eq!(calls.get(), 3, "the mount reads, {row}");
         let (stood, read) = stood.into_inner();
@@ -6980,6 +7399,13 @@ fn a_walk_whose_admitted_directory_s_name_and_descriptor_take_another_directory_
         };
         let entered = ["beside", "deeper", "below"].into_iter().find(read);
         let entered = entered.unwrap_or_else(|| panic!("the directory of the third read, {row}"));
+        let named = match (walked, below) {
+            (Walked::Removal, "state/deeper/target") => Some("deeper"),
+            (Walked::Creation, _) => Some("below"),
+            _ => None,
+        };
+        let third = named.is_none_or(|named| named == entered);
+        assert!(third, "the third read is of {entered:?}, {row}");
         let another = "the descriptor names another directory than the one admitted";
         let traded = format!("the admitted directory {name:?}: {another}");
         let line = match walked {
@@ -7078,7 +7504,7 @@ fn a_walk_whose_admitted_directory_s_name_reads_as_a_mount_point_or_moves_behind
         let left = match walked {
             Walked::Removal => scratch.renewed_under(&root.join(below), false, &later),
             Walked::Creation => scratch.renewed_under(&root.join(below), true, &later),
-            Walked::Cleanup => scratch.walked(Walk::new(scratch.device, &later)),
+            Walked::Cleanup => scratch.walked(scratch.device, &later, Walk::new()),
         };
         assert_eq!(calls.get(), 4, "the mount reads, {row}");
         let stands = if bound { &from } else { &to };
@@ -7088,6 +7514,13 @@ fn a_walk_whose_admitted_directory_s_name_reads_as_a_mount_point_or_moves_behind
         };
         let entered = ["beside", "deeper", "below"].into_iter().find(read);
         let entered = entered.unwrap_or_else(|| panic!("the directory of the third read, {row}"));
+        let named = match (walked, below) {
+            (Walked::Removal, "state/deeper/target") => Some("deeper"),
+            (Walked::Creation, _) => Some("below"),
+            _ => None,
+        };
+        let third = named.is_none_or(|named| named == entered);
+        assert!(third, "the third read is of {entered:?}, {row}");
         let why = match bound {
             true => "a file system boundary, a mount point",
             false => "the name holds another entry than the opened directory",
@@ -7137,7 +7570,7 @@ fn a_creation_on_a_chain_whose_admitted_directory_moved_is_refused_ahead_of_its_
         }
         Ok(mounted)
     };
-    let admitted = scratch.chain(&scratch.root, scratch.device, &moving);
+    let admitted = scratch.chain(scratch.device, &moving);
     let mut chain = admitted.unwrap();
     let state = BuildScratch::directory(&from).unwrap();
     let entered = chain.entered(std::ffi::OsStr::new("state"), state);
@@ -7154,9 +7587,18 @@ fn a_creation_on_a_chain_whose_admitted_directory_moved_is_refused_ahead_of_its_
         "premise: the mount reads ahead of the creation"
     );
 
+    let beside = other.anchored();
+    let watched = [
+        to.as_path(),
+        from.as_path(),
+        held.as_path(),
+        beside.as_path(),
+    ];
+    let mut created = Opens::with(&watched, libc::IN_CREATE);
     let made = BuildScratch::made_anew(&mut chain, Path::new("fresh/below"));
+    assert_eq!(created.taken(), 0, "the entries made behind the refusal");
     let made = made.map_err(|error| (error.kind(), error.to_string()));
-    let earlier = "a directory admitted earlier in the walk moved";
+    let earlier = "an earlier check of the walk's admitted directories failed";
     let refused = format!("the new directory \"fresh\": {earlier}");
     assert_eq!(listed(&to), ["deeper"], "the moved directory");
     assert_eq!(listed(&other.anchored()), ["moved"], "the other root");
@@ -7165,6 +7607,12 @@ fn a_creation_on_a_chain_whose_admitted_directory_moved_is_refused_ahead_of_its_
     assert_eq!(listed(&held), ["state"], "the held root");
     assert_eq!(made, Err((std::io::ErrorKind::Other, refused)));
     assert_eq!(calls.get(), 3, "the mount reads behind the refusal");
+    std::fs::create_dir(to.join("fresh")).unwrap();
+    assert_ne!(
+        created.taken(),
+        0,
+        "premise: the watch sees a directory made at the name the creation would take"
+    );
 }
 
 #[test]
@@ -7200,6 +7648,19 @@ fn a_walk_s_removal_and_its_admission_take_one_plain_name_and_refuse_a_path_with
         PathBuf::from("state/"),
     ];
     let one = Err("a walk takes one plain name at a time".to_owned());
+    let beside_root = other.anchored();
+    let around = outer.anchored();
+    let watched = [
+        held.clone(),
+        held.join("state"),
+        held.join("state/deeper"),
+        beside_root.clone(),
+        beside_root.join("state"),
+        beside_root.join("state/deeper"),
+        around,
+    ];
+    let watched: Vec<&Path> = watched.iter().map(PathBuf::as_path).collect();
+    let mut touched = Opens::with(&watched, libc::IN_OPEN | libc::IN_DELETE);
     for name in &names {
         let name = name.as_os_str();
         let calls = Cell::new(0);
@@ -7207,22 +7668,34 @@ fn a_walk_s_removal_and_its_admission_take_one_plain_name_and_refuse_a_path_with
             calls.set(calls.get() + 1);
             real(dir)
         };
-        let admitted = scratch.chain(&scratch.root, scratch.device, &counting);
+        let admitted = scratch.chain(scratch.device, &counting);
         let mut chain = admitted.unwrap();
-        let mut walk = Walk::new(scratch.device, &counting);
+        let mut walk = Walk::new();
+        touched.taken();
         let removed = walk.removed(&mut chain, name, &root.join("named"), Walk::LEVELS);
+        assert_eq!(
+            touched.taken(),
+            0,
+            "the directory opens and the removals of a removal of {name:?}"
+        );
         assert_eq!(removed, one, "a removal of {name:?}");
         let lines = Vec::<String>::new();
         assert_eq!(walk.left, lines, "the lines of a removal of {name:?}");
         let named = BuildScratch::directory(&held.join(name));
         let named = named.or_else(|_| scratch.root.try_clone()).unwrap();
+        touched.taken();
         assert_eq!(chain.entered(name, named), one, "an admission of {name:?}");
+        assert_eq!(
+            touched.taken(),
+            0,
+            "the directory opens of an admission of {name:?}"
+        );
         let stands = (chain.below.len(), chain.moved, calls.get());
         assert_eq!(stands, (0, false, 1), "the chain and its reads, {name:?}");
         assert_eq!(trees(), whole, "both trees behind {name:?}");
     }
 
-    let admitted = scratch.chain(&scratch.root, scratch.device, real);
+    let admitted = scratch.chain(scratch.device, real);
     let mut chain = admitted.unwrap();
     let state = BuildScratch::directory(&held.join("state")).unwrap();
     let plain = std::ffi::OsStr::new("state");
@@ -7233,9 +7706,15 @@ fn a_walk_s_removal_and_its_admission_take_one_plain_name_and_refuse_a_path_with
     );
     let entered: Vec<_> = chain.below.iter().map(|(name, ..)| name.clone()).collect();
     assert_eq!(entered, ["state"], "the chain behind a plain name");
-    let admitted = scratch.chain(&scratch.root, scratch.device, real);
-    let (mut chain, mut walk) = (admitted.unwrap(), Walk::new(scratch.device, real));
+    let admitted = scratch.chain(scratch.device, real);
+    let (mut chain, mut walk) = (admitted.unwrap(), Walk::new());
+    touched.taken();
     let removed = walk.removed(&mut chain, plain, &root.join("state"), Walk::LEVELS);
+    assert_ne!(
+        touched.taken(),
+        0,
+        "premise: the watch sees the directory opens and the removals of a plain name's removal"
+    );
     assert_eq!((removed, walk.left), (Ok(()), Vec::new()), "a plain name");
     let nothing = Vec::<std::ffi::OsString>::new();
     assert_eq!(listed(&held), nothing, "the held root behind a plain name");
@@ -7295,6 +7774,83 @@ fn a_walk_whose_pending_directory_s_name_and_descriptor_take_another_directory_b
 }
 
 #[test]
+fn a_walk_whose_root_or_admitted_descriptor_reaches_its_directory_through_another_mount_is_refused_and_keeps_its_tree()
+ {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::device_tests::",
+        "a_walk_whose_root_or_admitted_descriptor_reaches_its_directory_through_another_mount_is_refused_and_keeps_its_tree",
+    );
+    let what = "a bind view of a walked directory";
+    super::binding_tests::in_namespaces(id, what, viewed_through_another_mount);
+}
+
+fn viewed_through_another_mount() -> Result<(), String> {
+    bind_admitted()?;
+    let rows = [
+        (Entry::Reset, true),
+        (Entry::Cleanup, true),
+        (Entry::Sentinel, true),
+        (Entry::Reset, false),
+        (Entry::Cleanup, false),
+    ];
+    let mut unheld = Vec::new();
+    for (entry, of_root) in rows {
+        let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+        let root = scratch.path().to_owned();
+        std::fs::create_dir(root.join("state")).unwrap();
+        put(&root.join("state/kept"), b"kept").unwrap();
+        let source = match of_root {
+            true => root.clone(),
+            false => root.join("state"),
+        };
+        let view = other.path().join("view");
+        std::fs::create_dir(&view).unwrap();
+        bind(&source, &view).unwrap_or_else(|error| panic!("the view's bind mount: {error}"));
+        let through = BuildScratch::directory(&view).unwrap();
+        let named = BuildScratch::located(&source).unwrap();
+        let mount = |dir: &std::fs::File| super::device::mount_id(dir).ok();
+        let same = BuildScratch::identity(&through) == BuildScratch::identity(&named);
+        let apart = mount(&through) != mount(&scratch.root);
+        let premise = same && apart && mount(&named) == mount(&scratch.root);
+        let at = u32::from(!of_root);
+        let whole = Some(entries(&root));
+        let calls = Cell::new(0);
+        // SAFETY: The case permits subsequent uses of any descriptor rebound by `swapping` to access the view's directory.
+        let swapped = unsafe { swapping(&through, at, &calls) };
+        let left = match entry {
+            Entry::Reset => scratch.renewed_under(&root.join("state"), false, &swapped),
+            Entry::Cleanup => scratch.walked(scratch.device, &swapped, Walk::new()),
+            Entry::Sentinel => {
+                let kept = kept_below_under(&scratch, Path::new("fresh"), &swapped);
+                kept.err().into_iter().collect()
+            }
+        };
+        let line = match of_root {
+            true => format!(
+                "{}: the root's descriptor reaches its directory across a mount",
+                root.display()
+            ),
+            false => format!(
+                "{}: the descriptor reaches the directory across a mount",
+                root.join("state").display()
+            ),
+        };
+        let tree = root.is_dir().then(|| entries(&root));
+        let found = (premise, left, calls.get(), tree);
+        let stood = (true, vec![line], at + 1, whole);
+        unbind(&view).unwrap_or_else(|error| panic!("the view's unmount: {error}"));
+        if found != stood {
+            unheld.push(format!(
+                "{entry:?}, the root's descriptor rebound: {of_root}: the premise, the lines, the mount reads and the tree {found:?} for {stood:?}"
+            ));
+        }
+    }
+    let none = Vec::<String>::new();
+    assert_eq!(unheld, none, "the rows that do not hold");
+    Ok(())
+}
+
+#[test]
 fn a_walk_whose_directory_is_bound_at_its_vacated_name_behind_a_mount_read_is_refused_and_keeps_the_moved_tree()
  {
     let id = concat!(
@@ -7305,27 +7861,29 @@ fn a_walk_whose_directory_is_bound_at_its_vacated_name_behind_a_mount_read_is_re
     super::binding_tests::in_namespaces(id, what, bound_at_the_vacated_name);
 }
 
-fn bound_at_the_vacated_name() -> Result<(), String> {
-    use std::os::fd::AsRawFd;
+fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    let bind = |source: &Path, over: &Path| {
-        let (source, over) = (path(source), path(over));
-        let (kind, data) = (std::ptr::null(), std::ptr::null());
-        // SAFETY: `source` and `over` are NUL-terminated and outlive the call, and a bind mount accepts null type and data pointers.
-        match unsafe { libc::mount(source.as_ptr(), over.as_ptr(), kind, libc::MS_BIND, data) } {
-            0 => Ok(()),
-            _ => Err(std::io::Error::last_os_error()),
-        }
-    };
-    let unbind = |over: &Path| {
-        let over = path(over);
-        // SAFETY: `over` is NUL-terminated and outlives the call.
-        match unsafe { libc::umount2(over.as_ptr(), libc::MNT_DETACH) } {
-            0 => Ok(()),
-            _ => Err(std::io::Error::last_os_error()),
-        }
-    };
+    let (source, over) = (path(source), path(over));
+    let (kind, data) = (std::ptr::null(), std::ptr::null());
+    // SAFETY: `source` and `over` are NUL-terminated and outlive the call, and a bind mount accepts null type and data pointers.
+    match unsafe { libc::mount(source.as_ptr(), over.as_ptr(), kind, libc::MS_BIND, data) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+fn unbind(over: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let over = std::ffi::CString::new(over.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `over` is NUL-terminated and outlives the call.
+    match unsafe { libc::umount2(over.as_ptr(), libc::MNT_DETACH) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+fn bind_admitted() -> Result<(), String> {
     let probe = BuildScratch::new();
     let (source, over) = (
         probe.anchored().join("source"),
@@ -7341,7 +7899,12 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
         }
         Err(error) => panic!("the probe's bind mount failed: {error}"),
     }
-    drop(probe);
+    Ok(())
+}
+
+fn bound_at_the_vacated_name() -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    bind_admitted()?;
 
     let across = "the name reaches the directory across a mount";
     let first = |name: &str| format!("{name}: {across}");
@@ -7451,7 +8014,7 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
         let left = match walked {
             Walked::Removal => scratch.renewed_under(&root.join(below), false, &binding),
             Walked::Creation => scratch.renewed_under(&root.join(below), true, &binding),
-            Walked::Cleanup => scratch.walked(Walk::new(scratch.device, &binding)),
+            Walked::Cleanup => scratch.walked(scratch.device, &binding, Walk::new()),
         };
         assert!(
             bound.get(),
@@ -7492,7 +8055,6 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
 #[test]
 fn a_cleanup_whose_descriptor_names_another_directory_behind_its_mount_read_is_refused_and_empties_neither_tree()
  {
-    use std::os::fd::AsRawFd;
     let rebound = "the descriptor names another directory behind its mount read";
     for at in [0, 1] {
         let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
@@ -7523,19 +8085,10 @@ fn a_cleanup_whose_descriptor_names_another_directory_behind_its_mount_read_is_r
                 format!("{}: {rebound}", root.join("below").display()),
             ),
         };
-        let own = scratch.root.try_clone().unwrap();
         let calls = Cell::new(0);
         // SAFETY: The case permits subsequent uses of any descriptor rebound by `swapping` to access `to`'s directory.
         let swapped = unsafe { swapping(to, at, &calls) };
-        let left = scratch.walked(Walk::new(scratch.device, &swapped));
-        let number = scratch.root.as_raw_fd();
-        // SAFETY: `dup3` takes both descriptors and its flags by value, and both are open across the call. On success, `number` names the held directory and `scratch.root` still owns `number`.
-        let placed = unsafe { libc::dup3(own.as_raw_fd(), number, libc::O_CLOEXEC) };
-        let refused = std::io::Error::last_os_error();
-        assert_eq!(
-            placed, number,
-            "the held directory, back at the root's number: {refused}"
-        );
+        let left = scratch.walked(scratch.device, &swapped, Walk::new());
         assert_eq!(kept(&other), whole, "the other directory's tree, read {at}");
         assert_eq!(
             kept(&scratch),
@@ -7560,6 +8113,55 @@ fn a_cleanup_whose_descriptor_names_another_directory_behind_its_mount_read_is_r
             "the other directory's tree behind the drop, read {at}"
         );
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Entry {
+    Reset,
+    Cleanup,
+    Sentinel,
+}
+
+/// When the reader rebinds its descriptor to `other.root` during the root's mount read, `scratch.root` must still name `scratch`'s original directory.
+#[test]
+fn a_reader_that_rebinds_the_root_it_is_handed_leaves_the_stored_root_of_each_entry_point_on_the_held_directory()
+ {
+    let mut unheld = Vec::new();
+    for entry in [Entry::Reset, Entry::Cleanup, Entry::Sentinel] {
+        let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+        for held in [&scratch, &other] {
+            std::fs::create_dir(held.path().join("state")).unwrap();
+            put(&held.path().join("state/kept"), b"kept").unwrap();
+        }
+        let root = scratch.path().to_owned();
+        let trees = || (entries(scratch.path()), entries(other.path()));
+        let whole = trees();
+        let calls = Cell::new(0);
+        // SAFETY: The case permits subsequent uses of any descriptor rebound by `swapping` to access `other`'s root.
+        let swapped = unsafe { swapping(&other.root, 0, &calls) };
+        let left = match entry {
+            Entry::Reset => scratch.renewed_under(&root.join("state"), false, &swapped),
+            Entry::Cleanup => scratch.walked(scratch.device, &swapped, Walk::new()),
+            Entry::Sentinel => {
+                let kept = kept_below_under(&scratch, Path::new("fresh"), &swapped);
+                kept.err().into_iter().collect()
+            }
+        };
+        let stored = BuildScratch::identity(&scratch.root);
+        let another = format!(
+            "{}: the root's descriptor names another directory",
+            root.display()
+        );
+        let found = (stored, left, calls.get(), trees());
+        let held = (Ok((scratch.device, scratch.inode)), vec![another], 1, whole);
+        if found != held {
+            unheld.push(format!(
+                "{entry:?}: the stored root's directory, the lines, the mount reads and both trees {found:?} for {held:?}"
+            ));
+        }
+    }
+    let none = Vec::<String>::new();
+    assert_eq!(unheld, none, "the entry points that do not hold");
 }
 
 #[test]
