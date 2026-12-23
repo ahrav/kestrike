@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
-use super::super::first::{First, Found};
+use super::super::first::{First, Found, Wanted};
 use super::{ending, line, relay, status};
 
 #[test]
@@ -79,7 +79,7 @@ fn the_relay_copies_each_piece_and_reads_on_behind_a_failed_write_and_an_interru
         kept: Vec::new(),
         left: usize::MAX,
     };
-    let mut first = First::new(b"error", b"error: first");
+    let mut first = First::new(b"error", Wanted::Line(b"error: first"));
     let (unread, unwritten) = relay(stream, &mut copy, &mut first);
     assert!(unread.is_none() && unwritten.is_none());
     assert_eq!(copy.kept, b"Compiling\nerror: first\nerror: second\n");
@@ -90,7 +90,7 @@ fn the_relay_copies_each_piece_and_reads_on_behind_a_failed_write_and_an_interru
         kept: Vec::new(),
         left: 1,
     };
-    let mut first = First::new(b"error", b"error: first");
+    let mut first = First::new(b"error", Wanted::Line(b"error: first"));
     let (unread, unwritten) = relay(stream, &mut copy, &mut first);
     assert!(unread.is_none());
     let unwritten = unwritten.expect("the second write failed");
@@ -114,7 +114,7 @@ fn the_relay_ends_at_a_failed_read_with_what_it_read_ahead_of_it() {
         kept: Vec::new(),
         left: usize::MAX,
     };
-    let mut first = First::new(b"", b"lab");
+    let mut first = First::new(b"", Wanted::Line(b"lab"));
     let (unread, unwritten) = relay(stream, &mut copy, &mut first);
     assert_eq!(
         unread.and_then(|error| error.raw_os_error()),
@@ -152,23 +152,46 @@ fn an_ending_other_than_an_exit_with_the_given_status_is_a_fault() {
 #[test]
 fn a_first_line_other_than_the_given_one_is_a_fault_that_names_the_prefix_and_the_line() {
     let word = OsStr::new;
-    assert_eq!(line(Found::Line, word("error"), word("error: x")), None);
     assert_eq!(
-        line(Found::Other, word("error"), word("error: x")).as_deref(),
+        line(Found::Line, word("error"), Wanted::Line(b"error: x")),
+        None
+    );
+    assert_eq!(
+        line(Found::Other, word("error"), Wanted::Line(b"error: x")).as_deref(),
         Some("the first line of its standard error that starts with 'error' is not 'error: x'")
     );
     assert_eq!(
-        line(Found::Other, word(""), word("lab\tbuild")).as_deref(),
+        line(Found::Other, word(""), Wanted::Line(b"lab\tbuild")).as_deref(),
         Some("the first line of its standard error is not 'lab\\tbuild'")
     );
     assert_eq!(
-        line(Found::None, word("error"), word("error: x")).as_deref(),
+        line(Found::None, word("error"), Wanted::Line(b"error: x")).as_deref(),
         Some(
             "its standard error holds no line that starts with 'error', where the first is 'error: x'"
         )
     );
     assert_eq!(
-        line(Found::None, word(""), word("lab")).as_deref(),
+        line(Found::None, word(""), Wanted::Line(b"lab")).as_deref(),
         Some("its standard error holds no line, where the first is 'lab'")
+    );
+    assert_eq!(
+        line(Found::Line, word(""), Wanted::Pair(b"lab patches=")),
+        None
+    );
+    assert_eq!(
+        line(Found::Other, word(""), Wanted::Pair(b"lab patches=")).as_deref(),
+        Some(
+            "the first line of its standard error is not 'lab patches=' with a pair of digests as the \
+             rest of the line, {\"install\":H,\"commit\":H}, each H 64 lowercase hexadecimal digits in \
+             double quotes or null in the install's place"
+        )
+    );
+    assert_eq!(
+        line(Found::None, word(""), Wanted::Pair(b"lab patches=")).as_deref(),
+        Some(
+            "its standard error holds no line, where the first is 'lab patches=' with a pair of digests \
+             as the rest of the line, {\"install\":H,\"commit\":H}, each H 64 lowercase hexadecimal \
+             digits in double quotes or null in the install's place"
+        )
     );
 }
