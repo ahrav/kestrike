@@ -39,7 +39,10 @@
 //! `paths` and `listed` return the strings of `path` attributes, with CRLF normalized to LF to
 //! match rustc's input. `paths` returns an error for `#![path = ...]`.
 //!
-//! `shadows` and `macro_use` read each text as written, before macro calls and `include!` expand.
+//! `loads` rejects input containing the identifier `mod` or `include` at any nesting depth.
+//!
+//! `shadows`, `macro_use` and `loads` read each text as written, before macro calls and
+//! `include!` expand.
 
 use kestrike_tools::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Tokens};
 
@@ -60,6 +63,14 @@ pub(crate) struct Shadow<'a> {
 }
 
 pub(crate) const IMPORTS: [&str; 2] = ["macro_use", "macro_escape"];
+
+const LOADS: [&str; 2] = ["mod", "include"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attribute {
+    Outer,
+    Inner,
+}
 
 pub(crate) fn lexed(text: &str) -> Result<Tokens, String> {
     rust_tokens::read(text)
@@ -110,23 +121,45 @@ pub(crate) fn top_level(entries: &[Entry]) -> Vec<usize> {
     (0..entries.len()).filter(top).collect()
 }
 
+fn attribute(text: &str, entries: &[Entry], group: usize) -> Option<Attribute> {
+    let square = matches!(
+        entries[group].kind(),
+        Kind::Group { bracket, .. } if *bracket == Bracket::Square
+    );
+    let ahead = |by: usize| {
+        let sibling = group.checked_sub(by).map(|at| &entries[at]);
+        let sibling = sibling.filter(|entry| entry.group() == entries[group].group());
+        sibling.map_or("", |entry| spelled(text, entry))
+    };
+    match (square, ahead(1), ahead(2)) {
+        (true, "#", _) => Some(Attribute::Outer),
+        (true, "!", "#") => Some(Attribute::Inner),
+        _ => None,
+    }
+}
+
 /// `conditional` returns the line of the first inner attribute at the top level of `text` that
 /// holds the identifier `cfg`. `tops` is the `top_level` of `entries`. An inner attribute of a
 /// module's file stands on the module's declaration, where a `cfg` can leave the module inactive.
 pub(crate) fn conditional(text: &str, entries: &[Entry], tops: &[usize]) -> Option<usize> {
-    let word = |place: usize| spelled(text, &entries[tops[place]]);
-    let held = |place: &usize| {
-        let group = tops[*place];
-        let square = matches!(
-            entries[group].kind(),
-            Kind::Group { bracket, .. } if *bracket == Bracket::Square
-        );
-        let cfg = |entry: &Entry| spelled(text, entry) == "cfg";
-        let inner = square && word(place - 1) == "!" && word(place - 2) == "#";
-        inner && inside(entries, group).iter().any(cfg)
+    let cfg = |entry: &Entry| spelled(text, entry) == "cfg";
+    let held = |group: &&usize| {
+        let inner = attribute(text, entries, **group) == Some(Attribute::Inner);
+        inner && inside(entries, **group).iter().any(cfg)
     };
-    let place = (2..tops.len()).find(held)?;
-    Some(entries[tops[place]].line())
+    tops.iter().find(held).map(|group| entries[*group].line())
+}
+
+/// A `use` that `<` follows is the precise-capturing bound `use<..>` of an `impl Trait` type,
+/// specifying which generic parameters the opaque type captures.
+pub(crate) fn declares(text: &str, entries: &[Entry], at: usize) -> bool {
+    let entry = &entries[at];
+    let keyword =
+        matches!(entry.kind(), Kind::Ident { raw: false }) && &text[entry.range()] == "use";
+    let next = entries
+        .get(at + 1)
+        .filter(|next| next.group() == entry.group());
+    keyword && next.is_none_or(|next| spelled(text, next) != "<")
 }
 
 /// `imported` returns the line and the spelling of the first token inside a top-level `use`
@@ -143,11 +176,7 @@ fn imported<'t>(
         tops.get(place)
             .map_or("", |at| spelled(text, &entries[*at]))
     };
-    let declares = |place: &usize| {
-        let entry = &entries[tops[*place]];
-        let keyword = matches!(entry.kind(), Kind::Ident { raw: false });
-        keyword && &text[entry.range()] == "use" && word(place + 1) != "<"
-    };
+    let declares = |place: &usize| declares(text, entries, tops[*place]);
     (0..tops.len()).filter(declares).find_map(|place| {
         let end = (place..tops.len()).find(|end| word(*end) == ";");
         let end = end.map_or(entries.len(), |end| tops[end]);
@@ -158,6 +187,33 @@ fn imported<'t>(
         let entry = entries[tops[place]..end].iter().find(bound)?;
         Some((entry.line(), spelled(text, entry)))
     })
+}
+
+pub(crate) fn begins(
+    text: &str,
+    entries: &[Entry],
+    tops: &[usize],
+    place: usize,
+    named: &str,
+) -> Result<(), String> {
+    for before in (0..place).rev() {
+        let entry = &entries[tops[before]];
+        let (line, token) = (entry.line(), &text[entry.range()]);
+        match entry.kind() {
+            Kind::Group { bracket, .. } if *bracket == Bracket::Square => {
+                if attribute(text, entries, tops[before]) != Some(Attribute::Outer) {
+                    break;
+                }
+                return Err(format!("line {line} holds an attribute on {named}"));
+            }
+            Kind::Group { bracket, .. } if *bracket == Bracket::Brace => break,
+            Kind::Group { .. } | Kind::DocComment => {}
+            _ if token == "pub" => {}
+            _ if token == ";" => break,
+            _ => return Err(format!("line {line} holds {token} ahead of {named}")),
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String> {
@@ -183,7 +239,7 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
         let spellings: Vec<&str> = spellings.collect();
         let calls = spellings.windows(2).filter(|pair| pair[1] == "!");
         let calls: Vec<&str> = calls.map(|pair| pair[0]).collect();
-        let leads = |place: &usize| {
+        let holds = |place: &usize| {
             let found = wanted.iter().enumerate().all(|(by, wanted)| {
                 tops.get(place + by).is_some_and(|at| {
                     run(text, inside(entries, *at), *at).eq(wanted.iter().copied())
@@ -191,35 +247,14 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
             });
             found && !wanted.is_empty()
         };
-        let places: Vec<usize> = (0..tops.len()).filter(leads).collect();
-        let last = places
-            .last()
-            .map(|place| tops[*place])
-            .ok_or_else(|| format!("{path}: the top level holds no {named}"))?;
+        let places: Vec<usize> = (0..tops.len()).filter(holds).collect();
+        let Some(last) = places.last().map(|place| tops[*place]) else {
+            return Err(format!("{path}: the top level holds no {named}"));
+        };
         let word = |index: usize| entries.get(index).map_or("", |entry| spelled(text, entry));
         for place in &places {
-            for before in (0..*place).rev() {
-                let entry = &entries[tops[before]];
-                let (line, token) = (entry.line(), &text[entry.range()]);
-                match entry.kind() {
-                    Kind::Group { bracket, .. } if *bracket == Bracket::Square => {
-                        let mark = before.checked_sub(1).map(|mark| tops[mark]);
-                        if mark.map_or("", word) != "#" {
-                            break;
-                        }
-                        return Err(format!("{path}: line {line} holds an attribute on {named}"));
-                    }
-                    Kind::Group { bracket, .. } if *bracket == Bracket::Brace => break,
-                    Kind::Group { .. } | Kind::DocComment => {}
-                    _ if token == "pub" => {}
-                    _ if token == ";" => break,
-                    _ => {
-                        return Err(format!(
-                            "{path}: line {line} holds {token} ahead of {named}"
-                        ));
-                    }
-                }
-            }
+            begins(text, entries, &tops, *place, &named)
+                .map_err(|refusal| format!("{path}: {refusal}"))?;
         }
         if let Some(line) = conditional(text, entries, &tops) {
             return Err(format!("{path}: line {line} holds an inner cfg attribute"));
@@ -232,10 +267,7 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
             path,
             line: entries[at].line(),
         };
-        let (ahead, behind): (Vec<usize>, Vec<usize>) = (0..entries.len())
-            .filter(defined)
-            .partition(|at| *at < last);
-        found.extend(ahead.into_iter().map(shadow));
+        found.extend((0..last).filter(defined).map(shadow));
         if let Some(shadow) = found.iter().find(|shadow| calls.contains(&shadow.name)) {
             let Shadow {
                 name,
@@ -252,16 +284,18 @@ pub(crate) fn shadows<'a>(above: &[Above<'a>]) -> Result<Vec<Shadow<'a>>, String
             return Err(format!("{path}: line {line} imports {name} beside {named}"));
         }
         if *whole {
-            found.extend(behind.into_iter().map(shadow));
+            found.extend((last..entries.len()).filter(defined).map(shadow));
         }
     }
     Ok(found)
 }
 
-pub(crate) fn macro_use(text: &str) -> Result<(), String> {
+/// `held` rejects `text` when an identifier at any nesting depth is spelled as one of `words`, and
+/// reports the line of the first match.
+fn held(text: &str, words: &[&str]) -> Result<(), String> {
     let tokens = lexed(text)?;
-    let held = |entry: &&Entry| IMPORTS.contains(&spelled(text, entry));
-    match tokens.entries().iter().find(held) {
+    let named = |entry: &&Entry| words.contains(&spelled(text, entry));
+    match tokens.entries().iter().find(named) {
         Some(entry) => Err(format!(
             "line {} holds {}",
             entry.line(),
@@ -271,18 +305,51 @@ pub(crate) fn macro_use(text: &str) -> Result<(), String> {
     }
 }
 
-/// `plain` returns the value of a backslash-free string literal, with CRLF normalized to LF to
-/// match rustc's input.
-fn plain(text: &str, entry: Option<&Entry>) -> Option<String> {
+pub(crate) fn macro_use(text: &str) -> Result<(), String> {
+    held(text, &IMPORTS)
+}
+
+pub(crate) fn loads(text: &str) -> Result<(), String> {
+    held(text, &LOADS)
+}
+
+/// `quoted` returns the text between the quotes of a string literal, with CRLF normalized to LF
+/// to match rustc's input.
+fn quoted(text: &str, entry: Option<&Entry>) -> Option<String> {
     match entry.map(Entry::kind) {
         Some(Kind::Literal {
             kind: LiteralKind::Str,
             content: Some(content),
-        }) if !text[content.clone()].contains('\\') => {
-            Some(text[content.clone()].replace("\r\n", "\n"))
-        }
+        }) => Some(text[content.clone()].replace("\r\n", "\n")),
         _ => None,
     }
+}
+
+fn unescaped(content: &str) -> Option<String> {
+    let mut value = String::new();
+    let mut rest = content;
+    while let Some(at) = rest.find('\\') {
+        value.push_str(&rest[..at]);
+        let escape = rest[at + 1..].chars().next()?;
+        rest = &rest[at + 1 + escape.len_utf8()..];
+        value.push(match escape {
+            '\\' | '"' => escape,
+            '0' => '\0',
+            't' => '\t',
+            'r' => '\r',
+            'n' => '\n',
+            'u' => {
+                let (digits, behind) = rest.strip_prefix('{')?.split_once('}')?;
+                rest = behind;
+                let hexadecimal = digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+                let code = u32::from_str_radix(digits, 16).ok();
+                char::from_u32(code.filter(|_| hexadecimal && digits.len() <= 6)?)?
+            }
+            _ => return None,
+        });
+    }
+    value.push_str(rest);
+    Some(value)
 }
 
 /// `paths` returns the string of each `path = "..."` inside a top-level outer attribute of `text`.
@@ -305,26 +372,16 @@ pub(crate) fn paths(text: &str) -> Result<Vec<String>, String> {
         while let Some(group) = outer.and_then(|group| entries[group].group()) {
             outer = Some(group);
         }
-        let square = outer.is_some_and(|outer| {
-            matches!(
-                entries[outer].kind(),
-                Kind::Group { bracket, .. } if *bracket == Bracket::Square
-            )
-        });
-        let before = |by: usize| {
-            let before = outer
-                .and_then(|outer| outer.checked_sub(by))
-                .filter(|at| entries[*at].group().is_none());
-            before.map_or("", word)
-        };
         let line = entry.line();
-        if square && before(1) == "!" && before(2) == "#" {
-            return Err(format!("line {line} holds an inner path attribute"));
+        match outer.and_then(|outer| attribute(text, entries, outer)) {
+            Some(Attribute::Inner) => {
+                return Err(format!("line {line} holds an inner path attribute"));
+            }
+            Some(Attribute::Outer) => {}
+            None => continue,
         }
-        if !square || before(1) != "#" {
-            continue;
-        }
-        let path = plain(text, entries.get(at + 2))
+        let path = quoted(text, entries.get(at + 2))
+            .filter(|value| !value.contains('\\'))
             .ok_or_else(|| format!("line {line} holds a path attribute with no plain string"))?;
         found.push(path);
     }
@@ -335,9 +392,11 @@ pub(crate) fn paths(text: &str) -> Result<Vec<String>, String> {
 ///
 /// # Errors
 ///
+/// `listed` propagates errors from `lexed`.
+///
 /// Each `mod` in `text` must belong to a top-level declaration `#[path = "..."] pub mod <name>;`
-/// that opens the text or follows a `;`, and the string must be backslash-free. `listed` reports
-/// the line of the first `mod` that violates this rule.
+/// that opens the text or follows a `;`. `unescaped` must decode the `path` literal's content to
+/// `Some`. `listed` reports the line of the first `mod` that violates this rule.
 pub(crate) fn listed(text: &str) -> Result<Vec<String>, String> {
     let tokens = lexed(text)?;
     let entries = tokens.entries();
@@ -356,7 +415,10 @@ pub(crate) fn listed(text: &str) -> Result<Vec<String>, String> {
         let attribute = token(-2).and_then(|(group, _)| {
             let held: Vec<(usize, &str)> = run(text, inside(entries, group), group).collect();
             let form = held.len() == 4 && held[..3] == [(0, "["), (1, "path"), (1, "=")];
-            plain(text, entries.get(group + 3)).filter(|_| form)
+            let written = quoted(text, entries.get(group + 3));
+            written
+                .and_then(|content| unescaped(&content))
+                .filter(|_| form)
         });
         let named = token(1).is_some_and(|(_, entry)| matches!(entry.kind(), Kind::Ident { .. }));
         let opens = place == Some(3) || word(-4) == ";";
