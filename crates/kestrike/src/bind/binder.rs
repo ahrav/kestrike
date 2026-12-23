@@ -31,8 +31,8 @@ use std::time::Duration;
 use super::checkpoint;
 use super::count::recount;
 use super::eni::{
-    ENA_DRIVER, ENA_PCI, Eni, EniError, HostRoutes, IP_SHOW, IpShows, NetState, Sighting, held_as,
-    link_index, parse_mac, replay_order,
+    ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, NetState,
+    Sighting, held_as, link_index, parse_mac, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
@@ -805,17 +805,19 @@ impl<K: Kernel> Binder<K> {
         posture: VfioPosture,
         seen: Option<&Sighting>,
         ip: Option<IpShows<'_>>,
+        read: &Cell<EniClasses>,
     ) -> Result<(Eni, NetState, Sighting), BindError> {
+        read.take();
         let ip = Cell::new(ip);
-        let (found, net, seen) =
-            self.host
-                .resolve_eni_while(&self.kernel, request.metadata, request.id, seen, |netdev| {
-                    match ip.take() {
-                        Some(ip) => self.host.net_state_from(ip, netdev),
-                        None => self.host.net_state(&self.kernel, netdev),
-                    }
-                })
-                .map_err(BindError::Eni)?;
+        let (found, net, seen) = self
+            .host
+            .resolve_eni_while(&self.kernel, request.metadata, request.id, seen, |netdev| {
+                let (state, classes) =
+                    (self.host).net_state_listed(&self.kernel, ip.take(), netdev);
+                read.set(classes);
+                state
+            })
+            .map_err(BindError::Eni)?;
         self.vfio_ready(&found.bdf, posture)?;
         Ok((found, net.map_err(BindError::Eni)?, seen))
     }
@@ -842,9 +844,10 @@ impl<K: Kernel> Binder<K> {
         &self,
         eni: &EniRequest<'_>,
         posture: VfioPosture,
+        read: &Cell<EniClasses>,
     ) -> Result<EniChecked, BindError> {
         let ip = self.start_ip();
-        let (found, net, seen) = self.eni_preflight(eni, posture, None, ip)?;
+        let (found, net, seen) = self.eni_preflight(eni, posture, None, ip, read)?;
         if !net.holds(found.ipv4) {
             return Err(BindError::Eni(EniError::Attribute("local-ipv4s")));
         }
@@ -871,6 +874,7 @@ impl<K: Kernel> Binder<K> {
         eni: &EniRequest<'_>,
         posture: VfioPosture,
         checked: EniChecked,
+        read: &Cell<EniClasses>,
     ) -> Result<(), BindError> {
         // The `ip` programs start here, beside this check's metadata round,
         // so their 30-second run deadlines from spawn exclude the bind's
@@ -883,7 +887,7 @@ impl<K: Kernel> Binder<K> {
             driver: Some(binding.original_driver.clone()),
             driver_override: binding.original_override.clone(),
         };
-        let (again, net, _) = self.eni_preflight(eni, posture, Some(&seen), ip)?;
+        let (again, net, _) = self.eni_preflight(eni, posture, Some(&seen), ip, read)?;
         if again != *found
             || !net.same_configuration(&binding.net)
             || self.original_state(&found.bdf) != Some(original)
@@ -955,16 +959,34 @@ impl<K: Kernel> Binder<K> {
         &self,
         request: &BindRequest<'_>,
     ) -> (Result<Mappings, BindError>, Vec<super::KeptStaging>) {
+        let (bound, kept, _) = self.bind_listed(request);
+        (bound, kept)
+    }
+
+    pub fn bind_listed(
+        &self,
+        request: &BindRequest<'_>,
+    ) -> (
+        Result<Mappings, BindError>,
+        Vec<super::KeptStaging>,
+        EniClasses,
+    ) {
+        let read = Cell::default();
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                (self.bound(request, lock), kept)
+                (self.bound(request, lock, &read), kept, read.take())
             }
-            Err(error) => (Err(BindError::Lock(error)), Vec::new()),
+            Err(error) => (Err(BindError::Lock(error)), Vec::new(), read.take()),
         }
     }
 
-    fn bound(&self, request: &BindRequest<'_>, lock: OwnerLock) -> Result<Mappings, BindError> {
+    fn bound(
+        &self,
+        request: &BindRequest<'_>,
+        lock: OwnerLock,
+        read: &Cell<EniClasses>,
+    ) -> Result<Mappings, BindError> {
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
             match lock.directory().link_metadata(record) {
@@ -1000,7 +1022,7 @@ impl<K: Kernel> Binder<K> {
                     })
                     .transpose()?;
                 let eni = request.eni.map(|eni| {
-                    self.eni_first_check(&eni, request.posture)
+                    self.eni_first_check(&eni, request.posture, read)
                         .map(|checked| (eni, checked))
                 });
                 Ok((controller, eni.transpose()?))
@@ -1095,7 +1117,7 @@ impl<K: Kernel> Binder<K> {
             state: self.state(mappings.first_bdf()),
         })?;
         let mut moved = Vec::new();
-        if let Err(error) = self.move_recorded(request, controller, eni, &mut moved) {
+        if let Err(error) = self.move_recorded(request, controller, eni, &mut moved, read) {
             let error = match self.restore_moved(&mappings, &moved) {
                 Ok(()) => match checkpoint::step("unlink", "", || {
                     Mappings::discard_in(lock.directory(), record)
@@ -1138,6 +1160,7 @@ impl<K: Kernel> Binder<K> {
         controller: Option<(DeviceRequest<'_>, Controller, DeviceState, File)>,
         eni: Option<(EniRequest<'_>, EniChecked)>,
         moved: &mut Vec<String>,
+        read: &Cell<EniClasses>,
     ) -> Result<(), BindError> {
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
@@ -1167,7 +1190,7 @@ impl<K: Kernel> Binder<K> {
         if let Some((eni, checked)) = eni {
             let bdf = checked.binding.eni.bdf.clone();
             checkpoint::step("secondCapture", &bdf, || {
-                self.eni_second_check(&eni, request.posture, checked)
+                self.eni_second_check(&eni, request.posture, checked, read)
             })?;
             self.host
                 .check_wc_loaded(request.wc)

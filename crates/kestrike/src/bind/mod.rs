@@ -244,6 +244,8 @@ mod cut_tests;
 mod derived_flags_tests;
 mod eni;
 #[cfg(test)]
+mod eni_classes_tests;
+#[cfg(test)]
 mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
@@ -409,7 +411,7 @@ pub use binder::{
     private_state_dir,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
-pub use eni::{Eni, EniError, NetState, is_eni_id};
+pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 pub(crate) use held_directory::{HeldDirectory, OPEN_RETRIES, Place};
 #[cfg(test)]
 pub(crate) use held_directory::{INTERRUPTED, UNREPORTED};
