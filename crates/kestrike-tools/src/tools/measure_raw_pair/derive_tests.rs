@@ -2,8 +2,8 @@
 //! from the fixture's own layout, with `low <= value <= high`.
 
 use super::{
-    ROWS, large, latencies, lost_slots, over_bound, quantile, ranked, rate, sized, slower, stands,
-    started,
+    ROWS, large, latencies, lost_slots, occupancy, occupied_slots, over_bound, quantile, ranked,
+    rate, sized, slower, stands, started,
 };
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Verdict};
@@ -1152,6 +1152,62 @@ fn a_throughput_line_is_left_out_where_lost_exchanges_held_more_than_a_twentieth
     };
     assert_eq!(lost_slots(&alone(1), LOST_US), (1_000_000, 1_000_000));
     assert_eq!(lost_slots(&alone(3), LOST_US), (1_000_000, 3_000_000));
+}
+
+/// The slot time that the rows of a wire's rate part occupied is the sum of each row's time in flight inside
+/// the part's window, a row cut at the window's two ends, of the part's depth times the window. Each part
+/// here begins at 5,000,000 and is read over a window of 1,000,000 microseconds, to 6,000,000, its rows
+/// worked by hand:
+///
+/// - A part of depth 2 that holds its depth for the whole window. One slot holds a row from 5,000,000 to
+///   5,400,000 and one from there to 6,000,000, 400,000 and 600,000 microseconds; the other a row from
+///   5,000,000 to 5,500,000 and one from there to 6,000,000, 500,000 each: 2,000,000 of 2 times 1,000,000.
+/// - That part with a gap of 200,000 in its second slot, whose second row starts at 5,700,000 and holds
+///   300,000: 1,800,000, the whole less the gap.
+/// - A part of depth 1 whose rows cross the window's two ends. A row from 4,900,000 to 5,250,000 holds
+///   250,000 inside the window, a row from 5,300,000 to 5,700,000 its 400,000, a lost row from 5,800,000 to
+///   7,000,000 holds 200,000 inside, and a row from 6,000,000 to 6,100,000 none: 850,000 of 1 times
+///   1,000,000. No accepted file holds a row that starts ahead of its part's begin; the sum cuts one as it
+///   cuts a row that ends behind the window.
+///
+/// A sum of whole rows gives the third part 2,050,000, one cut at the window's end alone 950,000, and one
+/// of the rows that ended ok alone 650,000. The fixture's four rate parts each hold their rows at equal gaps
+/// over exactly their second, each row for half its gap, 250 rows of 2,000 microseconds, 500 of 1,000, 250
+/// of 2,000 and 800 of 625: 500,000 each, of the part's depth, 1 or 4, times 1,000,000, in the sentences word
+/// for word and the file's order.
+#[test]
+fn the_rows_of_a_wire_s_rate_part_occupy_their_time_in_flight_inside_its_window() {
+    let row = |start_us: u64, end_us: u64| sample(end_us, end_us - start_us, 0, false, true);
+    let held = |second_us: u64| {
+        let rows = vec![
+            row(5_000_000, 5_400_000),
+            row(5_000_000, 5_500_000),
+            row(5_400_000, 6_000_000),
+            row(second_us, 6_000_000),
+        ];
+        occupied_slots(&part("hit", 2, (5_000_000, 6_000_000), rows), 1_000_000)
+    };
+    assert_eq!(held(5_500_000), (2_000_000, 2_000_000));
+    assert_eq!(held(5_700_000), (1_800_000, 2_000_000));
+    let crossing = vec![
+        row(4_900_000, 5_250_000),
+        row(5_300_000, 5_700_000),
+        sample(7_000_000, 1_200_000, 0, false, false),
+        row(6_000_000, 6_100_000),
+    ];
+    let crossing = part("hit-1", 1, (5_000_000, 7_000_000), crossing);
+    assert_eq!(occupied_slots(&crossing, 1_000_000), (850_000, 1_000_000));
+    let (_, wire) = fixture();
+    let sentence = |name: &str, depth: u64| {
+        format!(
+            "slots: the wire's part {name}: 500000 of {depth} times 1000000 slot-microseconds occupied inside its saturation_s, the time its rows were in flight there, an observation that enters no line and no record"
+        )
+    };
+    assert_eq!(
+        occupancy(&workload(), &wire),
+        [("hit-1", 1), ("hit", 4), ("fill-1", 1), ("fill", 4)]
+            .map(|(name, depth)| sentence(name, depth))
+    );
 }
 
 /// The derivation takes the volume's file first and the wire's second. With the two exchanged it would print

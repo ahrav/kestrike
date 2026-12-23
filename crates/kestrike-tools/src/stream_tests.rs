@@ -615,13 +615,20 @@ fn refused() -> io::Result<()> {
 
 /// Each tool's name, its entry with [`refused`] as the installation step, its diagnostic, and the
 /// status the entry returns where the diagnostic's write fails: 120 for the two tools that report
-/// a failed write of a stream, and for `measure-pair`, which has no status for one, the 2 it
-/// returns for a SIGXFSZ that cannot be caught.
-const ENTRIES: [(&str, Entered, &str, u8); 3] = [
+/// a failed write of a stream, and for `measure-pair` and `measure-raw-pair`, which pass over a
+/// diagnostic that standard error does not take, the 2 each returns for a SIGXFSZ that cannot be
+/// caught.
+const ENTRIES: [(&str, Entered, &str, u8); 4] = [
     (
         "measure-pair",
         |_| crate::tools::measure_pair::entered(&[], refused),
         "measure-pair: SIGXFSZ cannot be caught: Invalid argument (os error 22)\n",
+        2,
+    ),
+    (
+        "measure-raw-pair",
+        |_| crate::tools::measure_raw_pair::entered(&[], refused),
+        "measure-raw-pair: SIGXFSZ cannot be caught: Invalid argument (os error 22)\n",
         2,
     ),
     (
