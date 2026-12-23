@@ -102,25 +102,20 @@ fn removed_if_made(at: &Path, made: (u64, u64)) -> io::Result<()> {
 #[test]
 fn a_tree_leaves_an_entry_that_took_its_directory_s_name_as_it_stands() {
     let (tree, holder) = (Tree::new(), Tree::new());
-    let aside = holder.0.join("aside");
-    std::fs::rename(&tree.0, &aside).expect("the case's directory moves aside");
+    let (at, aside) = (tree.0.clone(), holder.0.join("aside"));
+    std::fs::rename(&at, &aside).expect("the case's directory moves aside");
     DirBuilder::new()
         .mode(0o700)
-        .create(&tree.0)
+        .create(&at)
         .expect("another directory takes the name");
     tree.write("kept", b"kept");
-    let refused = removed_if_made(&tree.0, tree.1).expect_err("the name holds another entry");
-    assert_eq!(
-        refused.to_string(),
-        "another entry stands at the directory's name"
-    );
-    assert_eq!(
-        std::fs::read(tree.0.join("kept")).ok(),
-        Some(b"kept".to_vec())
-    );
-    std::fs::remove_dir_all(&tree.0).expect("the other directory is removed");
-    std::fs::rename(&aside, &tree.0).expect("the case's directory moves back");
-    assert_eq!(removed_if_made(&aside, tree.1).ok(), None);
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(tree)));
+    let refused = dropped.expect_err("the drop refuses the entry that took the name");
+    let refused = refused.downcast_ref::<String>().map(String::as_str);
+    let named = |text: &str| text.contains("another entry stands at the directory's name");
+    assert!(refused.is_some_and(named), "{refused:?}");
+    assert_eq!(std::fs::read(at.join("kept")).ok(), Some(b"kept".to_vec()));
+    std::fs::remove_dir_all(&at).expect("the other directory is removed");
 }
 
 /// `os` is the text the standard library writes for the system error `code`.
