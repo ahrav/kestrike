@@ -454,7 +454,8 @@ fn a_writer_at_its_budget_sets_up_no_further_write() {
     writer.budget = 3;
     writer.start(&mut table, arena, &rig.pace);
     let never = |_: &Writer| false;
-    let spent = write_until(&mut side, &mut writer, (&mut table, arena), never, STEP);
+    let bound = rig.pace.now() + STEP;
+    let spent = write_until(&mut side, &mut writer, (&mut table, arena), never, bound);
     let budget = "the trial's budget of 3 writes is spent".to_owned();
     assert_eq!(spent, Err(budget.clone()));
     drained(&rig, &mut side, &mut table, &mut writer);

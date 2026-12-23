@@ -955,7 +955,7 @@ fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
     let members = format!(
         "\"page_open\":{{\"failed\":\"{unread}\"}},\"page_close\":{{\"failed\":\"{unread}\"}},\"ops\":"
     );
-    let named = ",\"page_lines\":\"first-unit-form\",\"parts\":[";
+    let named = ",\"page_lines\":\"stateless\",\"parts\":[";
     let older = late
         .replace(unheld, &members)
         .replacen(",\"parts\":[", named, 1);

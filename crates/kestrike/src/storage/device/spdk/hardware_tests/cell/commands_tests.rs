@@ -18763,6 +18763,108 @@ fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)>
         rows.push(("another kind of another driver", wrote(driven), true));
         rows.push(("a record of another kind", wrote(other), true));
     }
+    // An ENI record whose next hop names no single station reads whole in the stop's read, which takes a next
+    // hop by its structure alone, so the stop refuses it for its ENI as the start form's reader does. Each
+    // plant edits the text of a record the writer admits: the writer refuses such a next hop. Two plants hold
+    // what still does not read whole: a next hop that is no address and MAC, and a record that lacks its MTU.
+    // No plant writes an identity record, so the stop's one ground for a refusal is its read of the mappings
+    // file, and each plant holds that read itself: the ENI's refusal, or no record.
+    let hopped = |three: bool, hops: &'static str, whole: bool, refused: bool| -> Plant {
+        Box::new(move |state| {
+            let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+            let record = Record::sample().with_eni();
+            match three && head {
+                true => record.write_in_the_other_format(state),
+                false => record.write(state),
+            }
+            let path = super::binding::mappings_path(state);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = lined(&text, "eni.next_hops=", Some(hops));
+            let text = match whole {
+                true => text,
+                false => lined(&text, "eni.mtu=", None),
+            };
+            std::fs::write(&path, text).unwrap();
+            let read = super::binding::stop_serial(state);
+            let expected = match refused {
+                true => Err("the mappings file records an ENI".to_owned()),
+                false => Ok(None),
+            };
+            assert_eq!(read, expected, "the stop's read with {hops}");
+        })
+    };
+    let zero = "10.0.1.9@00:00:00:00:00:00";
+    let group = "10.0.1.9@0b:00:00:00:01:00";
+    let two = "10.0.1.9@0a:00:00:00:01:00;10.0.1.9@0a:00:00:00:01:02";
+    let routed = "10.0.2.7@0a:00:00:00:01:00;10.0.3.8@0a:00:00:00:01:01";
+    let row = |what: &'static str, three: bool, hops: &'static str, whole: bool, refused: bool| {
+        (what, hopped(three, hops, whole, refused), refused)
+    };
+    rows.extend([
+        row(
+            "an ENI record with a next hop under the all-zero MAC",
+            false,
+            zero,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with a next hop under a group MAC",
+            false,
+            group,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with a peer address under two MACs",
+            false,
+            two,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with two peers behind the router under two MACs",
+            false,
+            routed,
+            true,
+            true,
+        ),
+        row(
+            "an ENI record with a next hop under a group MAC and no MTU",
+            false,
+            group,
+            false,
+            false,
+        ),
+        row(
+            "an ENI record with a next hop that holds no MAC",
+            false,
+            "10.0.1.9@zz",
+            true,
+            false,
+        ),
+        row(
+            "a format 3 record with an ENI and a next hop under the all-zero MAC",
+            true,
+            zero,
+            true,
+            true,
+        ),
+        row(
+            "a format 3 record with an ENI and a next hop under a group MAC",
+            true,
+            group,
+            true,
+            true,
+        ),
+        row(
+            "a format 3 record with an ENI and a peer address under two MACs",
+            true,
+            two,
+            true,
+            true,
+        ),
+    ]);
     rows
 }
 

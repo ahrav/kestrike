@@ -219,8 +219,7 @@ impl Run {
 /// under it.
 ///
 /// `dividend` times 1,000 stands in 128 bits: each caller gives the microseconds in flight of
-/// one phase, as [`Run::flown_us`] bounds them, 19 times a concurrency, or a count of a run's
-/// rows.
+/// one phase, as [`Run::flown_us`] bounds them, or 19 times a concurrency.
 pub(super) fn thousandths(dividend: u128, divisor: u128) -> Option<String> {
     (dividend * 1_000).checked_div(divisor).map(decimal)
 }
