@@ -991,6 +991,20 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         Ok(token)
     }
 
+    fn withdraw_on_status(&mut self, status: serving::Deposing) -> Outcome {
+        self.authority.refusal = Some(match status {
+            serving::Deposing::Conflict => AuthorityRefusal::Conflict,
+            serving::Deposing::PreemptAborted => AuthorityRefusal::PreemptAborted,
+        });
+        let outcome = self.authority_apply(Event::Withdraw(Cause::Status(status)));
+        let a = &mut self.authority;
+        if a.machine.flip_open() {
+            let outstanding = a.report.or(a.expired.map(|(report, _)| report));
+            a.rejudge = Some(outstanding.map(|report| report.0));
+        }
+        outcome
+    }
+
     pub(super) fn authority_terminal(&mut self, terminal: &Terminal<'_>) -> bool {
         // ENDED-PREEMPT: the preempt's completion status carries no verdict, a Reservation Conflict for a key that
         // no registrant carries or a deposing status included. The next Report is due at once and judges the
@@ -1011,21 +1025,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             .filter(|s| s.deposes() && self.authority.machine.state() != State::Closed)
             .and_then(|s| s.generic_code())
         {
-            let (refusal, status) = if code == crate::failover::evidence::RESERVATION_CONFLICT {
-                (AuthorityRefusal::Conflict, serving::Deposing::Conflict)
+            let status = if code == crate::failover::evidence::RESERVATION_CONFLICT {
+                serving::Deposing::Conflict
             } else {
-                (
-                    AuthorityRefusal::PreemptAborted,
-                    serving::Deposing::PreemptAborted,
-                )
+                serving::Deposing::PreemptAborted
             };
-            self.authority.refusal = Some(refusal);
-            self.authority_apply(Event::Withdraw(Cause::Status(status)));
-            let a = &mut self.authority;
-            if a.machine.flip_open() {
-                let outstanding = a.report.or(a.expired.map(|(report, _)| report));
-                a.rejudge = Some(outstanding.map(|report| report.0));
-            }
+            self.withdraw_on_status(status);
         }
         let report = match self.authority.report {
             Some(report) if report.0 == terminal.token() => {
@@ -1388,6 +1393,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         match event {
             Event::Refresh { at } if self.authority.machine.renews_on_reads() => {
                 self.authority.machine.refresh_withhold(at)
+            }
+            Event::Withdraw(Cause::Status(status))
+                if self.authority.machine.state() != State::Closed =>
+            {
+                self.withdraw_on_status(status)
             }
             event => self.authority_apply(event),
         }

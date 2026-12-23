@@ -6339,6 +6339,72 @@ fn a_close_no_reading_can_pass_ends_a_running_bootstrap_held_and_a_passable_clos
 }
 
 #[test]
+fn a_dispatched_status_withdrawal_owes_the_rejudge_the_terminal_s_status_owes() {
+    use super::HoldState;
+    use super::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::failover::serving::{Deposing, Outcome, Reason};
+    for closed in [false, true] {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let authority = super::ServingAuthority::fixture();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        ticks(&mut volume, &control, 64);
+        assert!(
+            matches!(volume.authority_state(), State::Recovering | State::Serving),
+            "premise: the gate passed"
+        );
+        if closed {
+            volume.authority_event(Event::Close);
+        }
+        let reports = registry.borrow().reports();
+        let outcome = volume.authority_event(Event::Withdraw(Cause::Status(Deposing::Conflict)));
+        let report = volume.authority_report();
+        if closed {
+            assert_eq!(
+                (outcome, report.state, report.hold, volume.authority.refusal),
+                (
+                    Outcome::Stayed(Reason::Closed),
+                    State::Closed,
+                    HoldState::Clear,
+                    None
+                ),
+                "a closed machine keeps its snapshot behind a dispatched status"
+            );
+            continue;
+        }
+        assert_eq!(
+            (
+                report.state,
+                report.withdrawal,
+                report.flip,
+                report.hold,
+                volume.authority.refusal
+            ),
+            (
+                State::Withdrawn,
+                Some(Cause::Status(Deposing::Conflict)),
+                None,
+                HoldState::Pending,
+                Some(AuthorityRefusal::Conflict)
+            ),
+            "the dispatched status withdraws with no flip request, records its cause and owes a rejudge"
+        );
+        time.set(volume.authority.bounds.report_period());
+        ticks(&mut volume, &control, 8);
+        assert_eq!(
+            (
+                registry.borrow().reports() - reports,
+                volume.authority_report().hold
+            ),
+            (1, HoldState::Clear),
+            "one Report follows the status and its judgment discharges the rejudge"
+        );
+    }
+}
+
+#[test]
 fn a_root_read_stamped_inside_the_window_is_refused_once_the_own_sample_stands_at_its_natural_end()
 {
     use super::gate_fixture::{arena, attach_reserving, ticks};
