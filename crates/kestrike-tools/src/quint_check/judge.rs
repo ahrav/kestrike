@@ -355,17 +355,24 @@ fn blocks<'l>(
 }
 
 fn one_label(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.first() != Some(&b'<') {
+        return false;
+    }
     let mut strings = Strings::new(text);
-    let mut depth = 0_usize;
-    for (at, byte) in text.bytes().enumerate() {
+    let (mut tuples, mut at) = (0_usize, 1);
+    while at < bytes.len() {
         let quoted = strings.hold(at);
-        match byte {
-            _ if quoted => {}
-            b'<' => depth += 1,
-            b'>' if depth <= 1 => return depth == 1 && at + 1 == text.len(),
-            b'>' => depth -= 1,
-            _ if depth == 0 => return false,
-            _ => {}
+        let pair = bytes.get(at + 1) == Some(&bytes[at]);
+        let arrow = bytes[..at].ends_with(b"|-") || bytes[..at].ends_with(b":");
+        match bytes[at] {
+            _ if quoted => at += 1,
+            b'<' if pair => (tuples, at) = (tuples + 1, at + 2),
+            b'<' => return false,
+            b'>' if arrow => at += 1,
+            b'>' if pair && tuples > 0 => (tuples, at) = (tuples - 1, at + 2),
+            b'>' => return tuples == 0 && at + 1 == bytes.len(),
+            _ => at += 1,
         }
     }
     false
