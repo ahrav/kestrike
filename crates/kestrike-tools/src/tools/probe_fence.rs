@@ -24,7 +24,12 @@
 //! within 120 seconds of its start ends the tool, which stops the command it started and no
 //! process below it. A command that ends in time and leaves a process that holds its output open
 //! ends the tool so as well, at 120 seconds, with the line `it ran past 120 seconds`, exit 2 and
-//! no receipt.
+//! no receipt. The tool keeps a command's whole output in memory until the command ends or its
+//! deadline falls, and cuts it then: a large output that ends can exhaust the memory, and the
+//! deadline bounds what the tool accepts and is no ceiling of bytes. The tool takes the shared
+//! capture's reading of a command's end as it is: a command that makes the tool its tracer,
+//! closes both streams and stops reads as ended, so the tool can record a refusal with that child
+//! alive. No row of the ledger starts such a command.
 //!
 //! The tool writes a receipt only for a refused probe, one that exited with another status than 0
 //! and whose output, cut as above, holds the row's `probe.expect`: the receipt's own text is what
