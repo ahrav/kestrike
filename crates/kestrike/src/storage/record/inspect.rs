@@ -140,15 +140,25 @@ pub struct Finding {
 }
 
 /// A scan's totals over its window; each finding goes to the scan's sink.
+///
+/// The crate alone sets the totals, so a report a caller holds keeps `valid <= candidates`:
+///
+/// ```compile_fail,E0616
+/// use kestrike::storage::{Crc32c, Window, inspect};
+/// let image: &[u8] = &[];
+/// let window = Window::new(0, 0, 0).unwrap();
+/// let mut report = inspect(image, window, Crc32c::detect(), |_| Ok(())).unwrap();
+/// report.valid = 1;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Report {
-    pub window: Window,
+    pub(crate) window: Window,
     /// Unit-aligned offsets the scan examined.
-    pub units: u64,
+    pub(crate) units: u64,
     /// Candidates the scan passed to its sink.
-    pub candidates: u64,
+    pub(crate) candidates: u64,
     /// Candidates whose verdict is [`Verdict::Valid`].
-    pub valid: u64,
+    pub(crate) valid: u64,
     /// `Some` when the scan read the root area.
     pub(crate) roots: Option<Roots>,
 }
