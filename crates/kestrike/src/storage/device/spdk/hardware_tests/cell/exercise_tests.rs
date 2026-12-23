@@ -1402,8 +1402,12 @@ fn the_usage_text_says_a_failed_open_write_exits_one() {
 fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(
         USAGE.contains(
-            "The owner runs from the kestrike test build; no shipped binary serves here."
+            "The owner runs from the kestrike test build or the measure binary; no shipped binary serves here."
         )
+    );
+    assert!(
+        USAGE.contains("\n  <binary> <case>\nwhere <binary> is the measure binary, whose subcommands owner, start, fill, stop and check run the cases of\ncell::commands.\n"),
+        "the binary's form of the run"
     );
     let unwrapped = USAGE.replace('\n', " ");
     let budget = super::owner::ENGINE_BUDGET;
@@ -2763,13 +2767,15 @@ fn a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unprove
         (clock, || true, 60),
     );
     let cut = served.err().unwrap();
-    assert_eq!(
-        (cut.what.as_str(), cut.unproven),
-        (
-            "an operation stayed in flight; stop close Draining { outstanding: 4 }",
-            true
-        )
+    let outstanding = Cell::new(4);
+    super::binding::head_form! {
+        outstanding.set(7);
+    }
+    let what = format!(
+        "an operation stayed in flight; stop close Draining {{ outstanding: {} }}",
+        outstanding.get()
     );
+    assert_eq!((cut.what.as_str(), cut.unproven), (what.as_str(), true));
     assert_eq!(readings.get(), 4);
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
 }

@@ -130,21 +130,6 @@ pub(super) struct Verdict {
     pub differences: Vec<&'static str>,
 }
 
-impl Verdict {
-    /// `case` is the script's `check` of a file that holds `data`, which prints the verdict's line and
-    /// exits with its code.
-    pub(super) fn case(&self) -> Case {
-        let record = format!("{DIR}/evidence/peak-rss.txt");
-        let bound = self.bound.to_string();
-        let mut words = vec!["check", &record, &self.pattern, &bound];
-        words.extend(self.what.as_deref());
-        let mut case = Case::new(self.name.clone(), self.source, &words)
-            .file("evidence/peak-rss.txt", &self.data);
-        case.differences.clone_from(&self.differences);
-        case
-    }
-}
-
 const fn stated(
     id: &'static str,
     why: &'static str,

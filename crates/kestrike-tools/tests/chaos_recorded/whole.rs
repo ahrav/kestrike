@@ -41,7 +41,7 @@
 //! run.
 
 use std::collections::BTreeMap;
-use std::ffi::{CString, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::os::fd::AsRawFd as _;
@@ -67,14 +67,15 @@ use super::command::{ENVIRONMENT, TOOLS, displaced, judges_named, launcher, name
 use super::judges::now;
 use super::roots::{CAPTURED, Capture, read};
 use super::support::{
-    Document, Outcome, Part, Snapshot, Tree, array, document, items_of, object, snapshot, string,
-    text_of, with_exit, with_text,
+    Document, Outcome, Part, Snapshot, Tree, array, capped, created, document, items_of, object,
+    regular, snapshot, string, text_of, with_exit, with_text,
 };
 use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::{fresh, signal};
 use crate::process_support::{Stat, marker};
 use crate::restart::{
-    Start as Token, own_proc, started_again, waitable, without_token_under, without_token_with,
+    Start as Token, bounded, own_proc, started_again, waitable, without_token_under,
+    without_token_with,
 };
 use crate::scratch_support::{executable_on, scratch_root};
 
@@ -187,30 +188,10 @@ fn value_at<'a>(gave: &'a str, lead: &str, end: &str) -> Option<&'a str> {
         .find_map(|line| line.strip_prefix(lead)?.strip_suffix(end))
 }
 
-/// `regular` opens `path` once and returns an error if its final component is a symbolic link.
-/// The nonblocking open lets `regular` reject a FIFO even before a writer connects. It reads
-/// regular files of at most [`DIGESTED`] bytes and returns an error for a longer file and for
-/// every other file type.
-fn regular(path: &Path) -> std::io::Result<Vec<u8>> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("the entry is no regular file"));
-    }
-    let mut data = Vec::new();
-    file.take(DIGESTED + 1).read_to_end(&mut data)?;
-    if data.len() as u64 > DIGESTED {
-        return Err(std::io::Error::other("the file holds more than 2^28 bytes"));
-    }
-    Ok(data)
-}
-
 impl Owed<'_> {
     /// `digested` writes the digest of the file at `path` below the tree for each
     /// `<sha256:path>` of `text`.
-    fn digested(&self, text: &str) -> Result<String, String> {
+    fn digested(tree: &Tree, text: &str) -> Result<String, String> {
         const LEAD: &str = "<sha256:";
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
@@ -221,7 +202,7 @@ impl Owed<'_> {
             if !Tree::plain(path) {
                 return Err(format!("{path} names no entry below the tree"));
             }
-            let data = regular(&self.tree.below(path))
+            let data = regular(&tree.below(path), DIGESTED)
                 .map_err(|error| format!("{path} has no digest: {error}"))?;
             out.push_str(before);
             out.push_str(&hexdigest(&data));
@@ -234,7 +215,7 @@ impl Owed<'_> {
     /// `file` gives the text a written file owes for its `recorded` text, with the times and the
     /// count of seconds of `gave`.
     fn file(&self, recorded: &str, gave: &[u8]) -> Result<String, String> {
-        let mut text = self.digested(recorded)?;
+        let mut text = Self::digested(self.tree, recorded)?;
         for (script, tool) in self.rows {
             text = text.replace(script, tool);
         }
@@ -733,7 +714,8 @@ fn words(place: &Path, name: &str) -> Vec<OsString> {
 /// `process` starts this test executable again on [`CASE`] from the tree's top with SIGXFSZ
 /// ignored. It writes the top, the arguments and the variables into the token's directory, where
 /// the started process writes both streams and the exit code of `run_under`. It sends the signals
-/// of `sends` to the started process.
+/// of `sends` to the started process. `process` captures the started process's own two streams
+/// apart from the `run_under` output that [`results`] reads from the token's directory.
 fn process(tree: &Tree, row: &Object, places: &Places, sends: &Sends) -> Ran {
     let kept = beside(tree);
     let ((stdout, out), (stderr, err)) =
@@ -780,26 +762,37 @@ fn process(tree: &Tree, row: &Object, places: &Places, sends: &Sends) -> Ran {
             "start: the row's process ended by {status}: {said}{more}"
         ));
     }
-    let exit = fs::read_to_string(place.join("exit")).unwrap_or_default();
-    let exit = exit.parse::<u8>().unwrap_or_else(|_| {
-        faults.push(format!("start: the row's process left the exit {exit:?}"));
-        u8::MAX
-    });
-    let mut stream = |name: &str| {
-        fs::read(place.join(name)).unwrap_or_else(|error| {
-            faults.push(format!("start: the row's process left no {name}: {error}"));
-            Vec::new()
-        })
-    };
-    let (stdout, stderr) = (stream("stdout"), stream("stderr"));
+    let outcome = results(place, &mut faults);
     Ran {
-        outcome: Outcome {
-            stdout,
-            stderr,
-            exit,
-        },
+        outcome,
         sent,
         faults,
+    }
+}
+
+/// The [`CAPTURED`] read limit applies separately to `exit`, `stdout` and `stderr` in the token's
+/// directory `place`. `results` records read errors by filename in `faults`, and an `exit` that
+/// is invalid as a decimal `u8`. `results` uses `u8::MAX` for an unreadable or malformed `exit`
+/// and an empty byte sequence for each unreadable stream.
+fn results(place: &Path, faults: &mut Vec<String>) -> Outcome {
+    let mut taken = |name: &str| {
+        let fault =
+            |error: &std::io::Error| format!("start: the row's process left no {name}: {error}");
+        let bytes = regular(&place.join(name), CAPTURED);
+        bytes.inspect_err(|error| faults.push(fault(error))).ok()
+    };
+    let (exit, stdout, stderr) = (taken("exit"), taken("stdout"), taken("stderr"));
+    let exit = exit.map_or(u8::MAX, |bytes| {
+        let text = String::from_utf8_lossy(&bytes);
+        text.parse::<u8>().unwrap_or_else(|_| {
+            faults.push(format!("start: the row's process left the exit {text:?}"));
+            u8::MAX
+        })
+    });
+    Outcome {
+        stdout: stdout.unwrap_or_default(),
+        stderr: stderr.unwrap_or_default(),
+        exit,
     }
 }
 
@@ -846,7 +839,7 @@ fn one(place: &Path) {
         &mut out,
         &mut err,
     );
-    fs::write(place.join("exit"), exit.to_string()).expect("the exit code is written");
+    created(&place.join("exit"), exit.to_string().as_bytes()).expect("the exit code is written");
 }
 
 /// For `Arm::Tool`, `left` reports the failure to remove the group, which a child group or a
@@ -1305,9 +1298,8 @@ fn a_marker_that_is_a_fifo_or_names_other_than_two_processes_is_a_difference() {
     let marker = folder.join("sweep");
     let found = || running(row, &folder).unwrap_or_default();
     let absent = found();
-    let named = CString::new(marker.as_os_str().as_bytes()).expect("a path holds no NUL");
-    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    rustix::fs::mkfifoat(rustix::fs::CWD, &marker, mode).expect("the FIFO is made");
     let begun = Instant::now();
     let queue = found();
     let took = begun.elapsed();
@@ -1335,6 +1327,340 @@ fn a_marker_that_is_a_fifo_or_names_other_than_two_processes_is_a_difference() {
             "{other}"
         );
     }
+}
+
+/// [`results`] reports each refused entry by name, even when the `stdout` FIFO has no writer. It
+/// retains each stream of at most [`CAPTURED`] bytes even when it rejects another entry, and it
+/// reports a parse error when `exit` fails to parse as a decimal `u8`. The case fails if the
+/// reader remains blocked when the timeout expires.
+#[test]
+fn a_fifo_a_link_or_a_flood_left_in_the_token_s_directory_is_a_fault_with_no_wait() {
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let place = fresh(&parent, "chaos-recorded-place-");
+    let names = ["first", "second", "third", "fourth"];
+    let [first, second, third, fourth] = names.map(|name| place.join(name));
+    for directory in [&first, &second, &second.join("stdout"), &third, &fourth] {
+        fs::create_dir(directory).expect("a directory of the case is made");
+    }
+    let made = |path: &Path, bytes: &[u8]| {
+        let mut file = File::create_new(path).expect("a file of the case is made");
+        std::io::Write::write_all(&mut file, bytes).expect("a file of the case is written");
+    };
+    let cap = usize::try_from(CAPTURED).expect("the cap fits");
+    let flood = vec![b'0'; cap + 1];
+    made(&first.join("held"), b"err\n");
+    made(&first.join("exit"), &flood);
+    made(&second.join("stderr"), &flood);
+    made(&third.join("exit"), b"256");
+    made(&third.join("stdout"), &flood);
+    made(&third.join("stderr"), &flood[..cap]);
+    made(&fourth.join("exit"), b"7\n");
+    made(&fourth.join("stdout"), b"out");
+    made(&fourth.join("stderr"), b"");
+    made(&place.join("bounded"), b"abc");
+    std::os::unix::fs::symlink("held", first.join("stderr")).expect("the link is made");
+    let fifo = first.join("stdout");
+    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, mode).expect("the FIFO is made");
+    let (told, answer) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let read = |at: &Path| {
+            let mut faults = Vec::new();
+            let outcome = results(at, &mut faults);
+            (outcome.exit, outcome.stdout, outcome.stderr, faults)
+        };
+        let _ = told.send([first, second, third, fourth].map(|at| read(&at)));
+    });
+    let answered = answer.recv_timeout(Duration::from_secs(10));
+    let timeout = std::sync::mpsc::RecvTimeoutError::Timeout;
+    let mut ended = answered.as_ref().err() != Some(&timeout);
+    let begun = Instant::now();
+    while !ended && begun.elapsed() < Duration::from_secs(20) {
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo);
+        let pause = Duration::from_millis(if writer.is_ok() { 100 } else { 1 });
+        drop(writer);
+        ended = answer.recv_timeout(pause).err() != Some(timeout);
+    }
+    if ended {
+        let _ = worker.join();
+    }
+    let bounded = place.join("bounded");
+    let at = regular(&bounded, 3).map_err(|error| error.to_string());
+    let over = regular(&bounded, 2).map_err(|error| error.to_string());
+    fs::remove_dir_all(&place).expect("the scratch directory is removed");
+    let [flooded, emptied, parsed, spaced] =
+        answered.expect("the reads answer with no FIFO writer");
+    let lead = "start: the row's process left no";
+    let looped = std::io::Error::from_raw_os_error(libc::ELOOP);
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let kind = "the entry is no regular file";
+    let long = format!("the file holds more than {CAPTURED} bytes");
+    let refused = |faults: [String; 3]| (u8::MAX, Vec::new(), Vec::new(), faults.to_vec());
+    let in_first = [
+        format!("{lead} exit: {long}"),
+        format!("{lead} stdout: {kind}"),
+        format!("{lead} stderr: {looped}"),
+    ];
+    let in_second = [
+        format!("{lead} exit: {absent}"),
+        format!("{lead} stdout: {kind}"),
+        format!("{lead} stderr: {long}"),
+    ];
+    assert_eq!(flooded, refused(in_first));
+    assert_eq!(emptied, refused(in_second));
+    let in_third = vec![
+        format!("{lead} stdout: {long}"),
+        "start: the row's process left the exit \"256\"".to_owned(),
+    ];
+    let (exit, stdout, stderr, faults) = parsed;
+    assert_eq!((exit, stdout, faults), (u8::MAX, Vec::new(), in_third));
+    assert!(stderr == flood[..cap], "a stream at the cap reads whole");
+    let ended = vec!["start: the row's process left the exit \"7\\n\"".to_owned()];
+    assert_eq!(spaced, (u8::MAX, b"out".to_vec(), Vec::new(), ended));
+    let bound = Err("the file holds more than 2 bytes".to_owned());
+    assert_eq!((at, over), (Ok(b"abc".to_vec()), bound));
+}
+
+/// A longer input leaves [`capped`]'s reader one byte past the bound. At exactly the bound,
+/// [`capped`] returns the entire input.
+#[test]
+fn a_capped_read_stops_one_byte_past_its_bound() {
+    let mut longer = std::io::Cursor::new(vec![b'x'; 16]);
+    let refused = capped(&mut longer, 4).map_err(|error| error.to_string());
+    let mut exact = std::io::Cursor::new(b"abcd".to_vec());
+    let kept = capped(&mut exact, 4).map_err(|error| error.to_string());
+    let long = Err("the file holds more than 4 bytes".to_owned());
+    assert_eq!((refused, longer.position()), (long, 5));
+    assert_eq!((kept, exact.position()), (Ok(b"abcd".to_vec()), 4));
+    let widest = capped(&b"ab"[..], u64::MAX).map_err(|error| error.to_string());
+    assert_eq!(
+        widest,
+        Ok(b"ab".to_vec()),
+        "the widest bound reads the input whole"
+    );
+}
+
+#[test]
+fn a_written_file_longer_than_a_captured_stream_takes_its_digest() {
+    let tree = Tree::empty();
+    let long = vec![b'0'; usize::try_from(CAPTURED).expect("the cap fits") + 1];
+    let mut file = File::create_new(tree.below("long")).expect("the file is made");
+    std::io::Write::write_all(&mut file, &long).expect("the file is written");
+    assert_eq!(Owed::digested(&tree, "<sha256:long>"), Ok(hexdigest(&long)));
+}
+
+#[test]
+fn the_exit_code_goes_into_a_new_file_and_never_through_a_link() {
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let place = fresh(&parent, "chaos-recorded-exit-");
+    let [linked, dangling, plain] = ["linked", "dangling", "plain"].map(|name| place.join(name));
+    for directory in [&linked, &dangling, &plain] {
+        fs::create_dir(directory).expect("a directory of the case is made");
+    }
+    let mut held = File::create_new(linked.join("held")).expect("the target is made");
+    std::io::Write::write_all(&mut held, b"kept").expect("the target is written");
+    drop(held);
+    std::os::unix::fs::symlink("held", linked.join("exit")).expect("the link is made");
+    std::os::unix::fs::symlink("made", dangling.join("exit")).expect("the link is made");
+    let kind = |result: std::io::Result<()>| result.map_err(|error| error.kind());
+    let refused = [
+        kind(created(&linked.join("exit"), b"7")),
+        kind(created(&dangling.join("exit"), b"7")),
+    ];
+    let target = fs::read(linked.join("held")).map_err(|error| error.kind());
+    let made = fs::symlink_metadata(dangling.join("made")).map_err(|error| error.kind());
+    let written = kind(created(&plain.join("exit"), b"7"));
+    let exit = fs::read(plain.join("exit")).map_err(|error| error.kind());
+    fs::remove_dir_all(&place).expect("the scratch directory is removed");
+    let exists = Err(std::io::ErrorKind::AlreadyExists);
+    assert_eq!(refused, [exists, exists]);
+    assert_eq!(target, Ok(b"kept".to_vec()));
+    assert_eq!(made.err(), Some(std::io::ErrorKind::NotFound));
+    assert_eq!((written, exit), (Ok(()), Ok(b"7".to_vec())));
+}
+
+/// An empty `$place` would make `ln -sf` target `/$name`. With a nonempty relative `$place`,
+/// `ln -sf` would resolve `$place/$name` from the working directory.
+fn links() -> String {
+    format!(
+        "#!/bin/sh\n\
+         refused() {{ printf 'links: %s\\n' \"$1\" >&2; exit \"$2\"; }}\n\
+         records=$(tr '\\n\\0' '\\002\\n' < \"/proc/$PPID/environ\") || \
+         refused 'the parent environment does not read' 97\n\
+         place=$(printf '%s\\n' \"$records\" | sed -n 's/^{ROLE}=//p')\n\
+         case \"$place\" in [!/]* | '') \
+         refused 'the parent names no absolute {ROLE}' 125 ;; esac\n\
+         case \"$place\" in *\"$(printf '\\002')\"*) \
+         refused 'the parent names a {ROLE} with a line feed or the byte 2' 125 ;; esac\n\
+         [ ! \"$place\" -ef / ] || refused 'the parent names the root directory as {ROLE}' 125\n\
+         [ -f \"$place/environ\" ] && [ ! -h \"$place/environ\" ] || \
+         refused \"$place holds no environ\" 125\n\
+         if [ ! -h \"$place/exit\" ]; then\n\
+         [ ! -e \"$place/exit\" ] || refused \"$place holds an exit\" 125\n\
+         for name in stdout stderr; do\n\
+         [ -f \"$place/$name\" ] && [ ! -L \"$place/$name\" ] || \
+         refused \"$place holds no regular $name\" 125\n\
+         done\n\
+         # The refusals above stand ahead of this loop: -ef follows a link at stdout.\n\
+         held=\n\
+         for open in /proc/$PPID/fd/*; do [ \"$open\" -ef \"$place/stdout\" ] && held=1; done\n\
+         [ -n \"$held\" ] || refused \"the parent holds no stdout of $place\" 125\n\
+         for name in exit stdout stderr; do ln -sf environ \"$place/$name\" || exit 70; done\n\
+         fi\n"
+    )
+}
+
+#[test]
+fn the_linking_lines_ask_for_links_only_in_the_token_s_directory_their_parent_holds() {
+    own_proc();
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let place = fresh(&parent, "chaos-recorded-links-");
+    let directory = |name: &str, files: &[&str]| {
+        let at = place.join(name);
+        fs::create_dir(&at).expect("a directory of the case is made");
+        for file in files {
+            File::create_new(at.join(file)).expect("a file of the case is made");
+        }
+        at
+    };
+    let held = directory("held dir", &["environ", "stdout", "stderr"]);
+    directory("decoy", &["environ", "stdout", "stderr"]);
+    let unheld = directory("unheld", &["environ", "stdout", "stderr"]);
+    let bare = directory("bare", &["stdout", "stderr"]);
+    let planted = directory("planted", &["environ", "stdout"]);
+    std::os::unix::fs::symlink("environ", planted.join("exit")).expect("the link is made");
+    let stale = directory("stale", &["stdout", "stderr"]);
+    std::os::unix::fs::symlink("stdout", stale.join("exit")).expect("the link is made");
+    let standing = directory("standing", &["environ", "stdout", "stderr"]);
+    fs::create_dir(standing.join("exit")).expect("a directory of the case is made");
+    let into = directory("into", &["environ", "stdout"]);
+    let other = directory("other", &[]);
+    fs::write(other.join("environ"), "kept").expect("the other environ is written");
+    std::os::unix::fs::symlink(&other, into.join("stderr")).expect("the link is made");
+    let null = directory("null", &["environ", "stderr"]);
+    std::os::unix::fs::symlink("/dev/null", null.join("stdout")).expect("the link is made");
+    let fed = directory("a\nb", &["environ", "stdout", "stderr"]);
+    let marked = directory("a\u{2}b", &["environ", "stdout", "stderr"]);
+    // A trailing `exit $?` keeps the outer shell the parent of the lines' shell and passes on its
+    // exit status.
+    let outer = format!(
+        "exec 3< \"$2/standing/stdout\" 4< \"$2/into/stdout\" 5< \"$2/a\u{2}b/stdout\" \
+         6< /dev/null 7< \"$2/bare/stdout\" 8< \"$2/decoy/stdout\" 9< \"$2/held dir/stdout\"\n\
+         {ROLE}=\"$2/decoy\" /bin/sh -c \"$1\"; exit $?"
+    );
+    let asked = |stubs: &str, token: Option<&OsStr>| {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", &outer, "sh"])
+            .arg(format!(
+                "ln() {{ printf '%s\\000' \"$#\" \"$@\"; }}\n{stubs}{}",
+                links()
+            ))
+            .arg(&place)
+            .current_dir(&place)
+            .env_clear()
+            .envs(ENVIRONMENT);
+        if let Some(token) = token {
+            command.env(ROLE, token);
+        }
+        let ran = bounded(command, Duration::from_secs(10));
+        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+        let asked = String::from_utf8(ran.stdout).expect("the requests are UTF-8");
+        ((ran.status.code(), asked), said)
+    };
+    let mut newline = held.clone().into_os_string();
+    newline.push("\nmore");
+    let absolute = format!("the parent names no absolute {ROLE}");
+    let root = format!("the parent names the root directory as {ROLE}");
+    let byte = format!("the parent names a {ROLE} with a line feed or the byte 2");
+    let lacks = |at: &Path, what: &str| format!("{} holds no {what}", at.display());
+    let unopened = format!("the parent holds no stdout of {}", unheld.display());
+    let refused = [
+        (None, absolute.clone()),
+        (Some(OsStr::new("")), absolute.clone()),
+        (Some(OsStr::new("held dir")), absolute.clone()),
+        (Some(OsStr::new("./held dir")), absolute),
+        (Some(OsStr::new("/")), root.clone()),
+        (Some(OsStr::new("//")), root),
+        (Some(unheld.as_os_str()), unopened),
+        (Some(bare.as_os_str()), lacks(&bare, "environ")),
+        (Some(stale.as_os_str()), lacks(&stale, "environ")),
+        (
+            Some(standing.as_os_str()),
+            format!("{} holds an exit", standing.display()),
+        ),
+        (Some(null.as_os_str()), lacks(&null, "regular stdout")),
+        (Some(fed.as_os_str()), byte.clone()),
+        (Some(marked.as_os_str()), byte.clone()),
+        (Some(newline.as_os_str()), byte),
+    ];
+    let refusal = |why: &str| ((Some(125), String::new()), format!("links: {why}\n"));
+    let refusals = refused.map(|(token, why)| (token, asked("", token), refusal(&why)));
+    let failed = asked("tr() { return 1; }\n", Some(held.as_os_str()));
+    let again = asked("", Some(planted.as_os_str()));
+    let through = asked("unset -f ln\n", Some(into.as_os_str()));
+    let beyond = fs::read(other.join("environ")).map_err(|error| error.kind());
+    let made = fs::symlink_metadata(into.join("exit")).map_err(|error| error.kind());
+    let accepted = asked("", Some(held.as_os_str()));
+    fs::remove_dir_all(&place).expect("the scratch directory is removed");
+    let linked = (
+        Some(into.as_os_str()),
+        through,
+        refusal(&lacks(&into, "regular stderr")),
+    );
+    let unrefused: Vec<_> = refusals
+        .iter()
+        .chain([&linked])
+        .filter(|(_, ran, owed)| ran != owed)
+        .collect();
+    assert!(unrefused.is_empty(), "{unrefused:?}");
+    let kept = (Ok(b"kept".to_vec()), Some(std::io::ErrorKind::NotFound));
+    assert_eq!((beyond, made.err()), kept);
+    assert_eq!(failed.0, (Some(97), String::new()), "{}", failed.1);
+    assert_eq!(again.0, (Some(0), String::new()), "{}", again.1);
+    let below = ["exit", "stdout", "stderr"].map(|name| {
+        let to = held.join(name);
+        let to = to.to_str().expect("a scratch path is UTF-8");
+        format!("3\0-sf\0environ\0{to}\0")
+    });
+    assert_eq!(accepted.0, (Some(0), below.concat()), "{}", accepted.1);
+}
+
+/// The stand-in gets the token's directory from [`ROLE`] in the row process's environment and
+/// links `exit`, `stdout` and `stderr` there to `environ`. [`process`] reports each link under
+/// its file's name, and the row's process fails to write `exit`.
+#[test]
+fn a_link_the_run_leaves_at_each_file_of_the_token_s_directory_is_a_fault_of_its_row() {
+    own_proc();
+    let (document, _) = document(FILE);
+    let id = "a-complete-live-run";
+    let row = document.rows().find(|row| text_of(row, "id") == id);
+    let row = row.unwrap_or_else(|| panic!("{FILE} holds the row {id}"));
+    let links = links();
+    let linked = rewritten(row, "edits", "campaign", |text| {
+        text.replacen("#!/bin/sh\n", &links, 1)
+    });
+    let (found, _) = differences(&document, &linked, &Arm::Process, &now());
+    let starts: Vec<&String> = found
+        .iter()
+        .filter(|one| one.starts_with("start: "))
+        .collect();
+    let [ended, read @ ..] = &starts[..] else {
+        panic!(
+            "the run raised no fault of its start; a refused link states its reason on the \
+             stand-in's standard error: {found:?}"
+        );
+    };
+    let lead = "start: the row's process ended by exit status: 101: ";
+    assert!(ended.starts_with(lead), "{ended}");
+    assert!(ended.contains("the exit code is written: "), "{ended}");
+    assert!(ended.contains("AlreadyExists"), "{ended}");
+    let looped = std::io::Error::from_raw_os_error(libc::ELOOP);
+    let left = |name: &str| format!("start: the row's process left no {name}: {looped}");
+    assert_eq!(read, [&left("exit"), &left("stdout"), &left("stderr")]);
 }
 
 #[test]

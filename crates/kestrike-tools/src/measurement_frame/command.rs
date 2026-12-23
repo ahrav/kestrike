@@ -161,7 +161,7 @@ fn usage(help: &str) -> &str {
 /// fails.
 ///
 /// The caller trusts the checkout at `top`: the checks build the lister from it with Cargo and start
-/// the lister, the Python command and Git's listing of the tracked files there, each child under the
+/// the lister and Git's listing of the tracked files there, each child under the
 /// limit of the `Sources`, and [`report`] and [`prior_log`] start Git there with no time limit, for
 /// each record `report` reads at a campaign's commit and for the log at `check`'s `--base`. The caller
 /// trusts each file a campaign's references name: `report` and `ticket` open each such path their
@@ -222,8 +222,8 @@ pub(crate) fn unresolved(top: &Path, error: &io::Error) -> Refusal {
 
 /// `checkout_sources` returns the `Sources` whose root and build directory are `top` resolved by
 /// [`paths::resolve`], with the first variable of each name of `environ` in order and the defaults of
-/// [`Sources::new`]: `cargo`, `python3`, the 600-second limit and the blob limit. Each Cargo, lister
-/// and Python child of a check runs under that limit, and so does the `git ls-files` child of
+/// [`Sources::new`]: `cargo`, the 600-second limit and the blob limit. Each Cargo
+/// and lister child of a check runs under that limit, and so does the `git ls-files` child of
 /// [`tracked`](super::tracked), which takes the limit of its `Sources`. The Git children of
 /// [`prior_log`] and [`git_show`](super::git_show) run with no bound.
 ///

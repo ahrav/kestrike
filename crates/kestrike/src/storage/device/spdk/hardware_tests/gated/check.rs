@@ -309,7 +309,7 @@ impl Read {
 /// `check:reading`. A failure of the completed writes reads `check:held-unit` only where it is the held
 /// unit's alone: the unit does not read as its hold requires, and the comparison passes once each piece of
 /// the unit is taken as that hold requires. Where those facts pass, a landed hold with a piece over a
-/// completed write of another length than that piece reads `check:completed-length`: the check judges
+/// completed write longer than that piece reads `check:completed-length`: the check judges
 /// no such write. The record counts as one that does not
 /// replay where the check does not admit it as the cycle's second start does, or where the report is not of
 /// it: a record whose header states another instant than `instant`, the one the check's words name, or whose

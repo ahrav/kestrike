@@ -15,7 +15,7 @@ use crate::failover::evidence::{
     Census, Holding, NotSole, Pair, Registrant, Report, ReservationType, find_from,
 };
 use crate::failover::poll::{self, Holder, Reads, Verdict};
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::reconcile::{StandbyGate, foreign};
 use crate::failover::records::{Layout, RecordedPair, Registration, VolumeRecord};
 use crate::failover::retire::Target;
 use crate::failover::serving::{self, Cause, Event, Machine, Operation, Outcome, State, Token};
@@ -507,7 +507,6 @@ impl ServingAuthority {
     }
 
     /// The warm source a restart or takeover named, until the attach takes it.
-    #[cfg(test)]
     pub(crate) fn warm(&self) -> Option<&super::warm::WarmSource> {
         self.warm.as_deref()
     }
@@ -903,6 +902,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     }
 
     /// Requires that no Report is pending: the periodic path checks [`authority_report_due`](Self::authority_report_due), and the gate submits its Report only while no gate command is outstanding, before any periodic Report.
+    ///
+    /// Every Report requires a reading above any recorded clock-fault sample. In `PreBoundary`, `Recovering` and `Serving`, a judged Report can open or renew a window, so the reading must also exceed any recorded close. In `Withdrawn`, every judgment keeps the window closed, so only the clock-fault cutoff applies. In `Closed`, [`authority_report_due`](Self::authority_report_due) returns `false`, and the gate exits before its submission step.
+    ///
+    /// # Errors
+    ///
+    /// Clock unavailability, a reading below the last sample and ordinal exhaustion yield `Unsent::Deferred`. A reading at or below the last clock fault's sample also yields `Unsent::Deferred`, as does a reading at or below the recorded close in `PreBoundary`, `Recovering` or `Serving`. `Unsent::Refused` carries the driver's refusal of the submit.
     pub(super) fn submit_report(&mut self) -> Result<CommandToken, Unsent> {
         let a = &mut self.authority;
         debug_assert!(a.report.is_none(), "one Report at a time");
@@ -911,7 +916,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             .now_us()
             .filter(|now| *now >= a.now)
             .ok_or(Unsent::Deferred)?;
-        if (a.machine.expired_at().max(a.faulted_at)).is_some_and(|at| now <= at) {
+        let renews = matches!(
+            a.machine.state(),
+            State::PreBoundary | State::Recovering | State::Serving
+        );
+        let close = a.machine.expired_at().filter(|_| renews);
+        if close.max(a.faulted_at).is_some_and(|at| now <= at) {
             return Err(Unsent::Deferred);
         }
         let token = self.submit_ordered(|ordinal| ReservationCommand::Report {
@@ -937,7 +947,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
         let submitted = self.table.submit_reservation(command(ordinal), ordinal);
         withdrawal.returned();
-        let token = submitted.map_err(Unsent::Refused)?;
+        let token = match submitted {
+            Ok(token) => token,
+            Err(refusal) => {
+                self.queue_full |= super::tick::queue_full(refusal);
+                return Err(Unsent::Refused(refusal));
+            }
+        };
         self.authority.ordinal = ordinal;
         Ok(token)
     }
@@ -1289,38 +1305,45 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// [`Self::authority_renewal`], and an [`Event::Refresh`] here updates its withhold alone.
     ///
     /// WINDOW-IS-AVAILABILITY: a Report-basis window starts at the submission time of a Report this volume submitted and judged, so [`Self::authority_terminal`] applies that Report's [`Event::OwnHolder`] and this dispatcher rejects every [`Event::OwnHolder`] as [`serving::Rejection::Unsupported`].
+    ///
+    /// After the deadline pass and the [`Event::OwnHolder`] check, the dispatcher reads the fencing basis once. The record basis caps an [`Event::Expire`] stamp at the latest deadline sample. On the Report basis, if the stamp exceeds the sample, the dispatcher applies the expiry first at the sample to bound the window end, then at the stamp to keep the recorded close at or above the stamp.
+    ///
+    /// Both expiry steps act in `PreBoundary`, `Recovering` and `Serving`; in `Withdrawn` and `Closed`, each step preserves the window fields and the recorded close. In `Serving`, [`Self::submit_report`] defers a due Report when the reading is at or below the recorded close. After withdrawal, [`Self::submit_report`] can submit a rejudge Report at or below the close recorded before withdrawal.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         let faulted = self.authority_deadlines();
         let own = self.authority.now;
+        if let Event::OwnHolder(_) = event {
+            let state = self.authority.machine.state();
+            return Outcome::Rejected(serving::Rejection::Unsupported { state });
+        }
+        let record = self.record_basis();
         let event = match event {
-            Event::OwnHolder(_) => {
-                let state = self.authority.machine.state();
-                return Outcome::Rejected(serving::Rejection::Unsupported { state });
-            }
-            Event::Metadata { token, now, kind } if faulted || self.record_basis() => {
-                Event::Metadata {
-                    token,
-                    now: now.max(own),
-                    kind,
-                }
-            }
+            Event::Metadata { token, now, kind } if faulted || record => Event::Metadata {
+                token,
+                now: now.max(own),
+                kind,
+            },
             Event::Metadata { token, now, kind } => {
-                let closed = (self.authority.machine.expired_at()).max(self.authority.faulted_at);
                 let live = self.authority.machine.metadata(&token, own, kind);
                 if !matches!(live, Outcome::Admitted(_)) {
                     return live;
                 }
+                let faulted_at = self.authority.faulted_at;
                 Event::Metadata {
                     token,
-                    // A Report-basis `Expire` can record a close ahead of `own`; raising `now` to `closed` refuses a
-                    // stamp from before that close.
-                    now: closed.map_or(now, |at| now.max(at)),
+                    now: faulted_at.map_or(now, |at| now.max(at)),
                     kind,
                 }
             }
-            _ if !self.record_basis() => event,
+            Event::Expire { now } if record => Event::Expire { now: now.min(own) },
+            Event::Expire { now } => {
+                if now > own {
+                    self.authority_apply(Event::Expire { now: own });
+                }
+                event
+            }
+            event if !record => event,
             Event::Refresh { at } => Event::Refresh { at: at.min(own) },
-            Event::Expire { now } => Event::Expire { now: now.min(own) },
             Event::ReadFailed { sent_at } if sent_at > own => {
                 self.authority_apply(Event::ReadFailed { sent_at: own });
                 Event::Expire { now: own }
@@ -1439,6 +1462,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// Report with a conclusive count, submitted after the last Report the lapse judged and every later conclusive
     /// Report that listed a deferred pair, lists none of the pairs still deferred. A `report` submitted at or before
     /// the last clock fault's deadline sample reads as `NotSole::Unreadable`, as [`Self::poll_report`] reads it.
+    ///
+    /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a volume record that names another shard than the serving
+    /// session's is no record of this tenure's volume to the admission refresh. The poll takes none of its pairs
+    /// into the recorded pairs, carries none of them and counts it as no record that admits a deferred pair;
+    /// [`poll::poll`] still judges it, and retires on it beside a shard read.
     pub fn owner_poll(
         &mut self,
         holder: &Holder,
@@ -1478,7 +1506,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             Ok(report) if unverified && !fresh(report) => Err(NotSole::Unreadable),
             report => report,
         };
-        let volume = reads.volume.filter(|record| record.volume == holder.volume);
+        let shard = self.authority.session().shard();
+        let volume = (reads.volume)
+            .filter(|record| record.volume == holder.volume && !foreign(record, shard));
         if let Some(record) = volume {
             let a = &mut self.authority;
             a.pending

@@ -2,7 +2,7 @@
 //! script's self-test made, or one new judgment beside its control, each as steps over the passing
 //! arguments, the stand-in judges' results, the calls the judges received and the outcome the
 //! script's `judge` returned. Every judgment runs over the runbooks' scratch tree, whose root is the
-//! context's root, with the stand-ins for Cargo, the lister and the Python command. A recorded
+//! context's root, with the stand-ins for Cargo and the lister. A recorded
 //! receipt is compared as [`spoken`] words it. A case that builds a judgment of its own beside a row
 //! states that judgment's outcome in its assertions.
 

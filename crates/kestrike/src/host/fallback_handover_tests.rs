@@ -36,7 +36,7 @@ fn planted_verdicts() -> Result<(), String> {
     let registry = own_holds();
     let (store, media, _) = warm_volume_with(true);
     let before = shard_now(&store);
-    let held = incarnation((&store, &registry, &media), |brought, _, _| {
+    let held = incarnation((&store, &registry, &media), |brought, _, _, given| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
@@ -47,7 +47,13 @@ fn planted_verdicts() -> Result<(), String> {
             ..decided
         });
         let at = commits(&store);
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut no_attempt());
+        let fallen = fall_back(
+            &gate,
+            unbrought,
+            &mut client(&store),
+            given,
+            &mut no_attempt(),
+        );
         (fallen, commits(&store) - at)
     });
     let kept = shard_now(&store).checkpoint == before.checkpoint;
@@ -56,7 +62,8 @@ fn planted_verdicts() -> Result<(), String> {
     }
     let (store, media) = warm_volume();
     let world = (&store, &registry, &media);
-    let dropped = incarnation_clocked(world, None, ScriptedClock::untrusted(), |brought, _, _| {
+    let untrusted = ScriptedClock::untrusted();
+    let dropped = incarnation_clocked(world, None, untrusted, |brought, _, _, given| {
         let Err(unbrought) = brought else {
             panic!("the load reached Live under an untrusted clock");
         };
@@ -75,7 +82,13 @@ fn planted_verdicts() -> Result<(), String> {
             verdict: Verdict::Drop,
             ..decided
         });
-        fall_back(&gate, unbrought, &mut client(&store), &mut no_attempt())
+        fall_back(
+            &gate,
+            unbrought,
+            &mut client(&store),
+            given,
+            &mut no_attempt(),
+        )
     });
     match dropped {
         Fallback::Dropped(_) => Ok(()),
@@ -103,7 +116,7 @@ fn reports_beside_the_verdict() -> Result<(), String> {
     use crate::failover::takeover::tests::holder_of;
     let registry = own_holds();
     let (store, media, _) = warm_volume_with(true);
-    incarnation((&store, &registry, &media), |brought, _, _| {
+    incarnation((&store, &registry, &media), |brought, _, _, _| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
@@ -148,11 +161,11 @@ fn the_cold_tenure_behind_a_drop_reports_the_dropped_load_s_refusal_and_cause() 
     let mut status = no_attempt();
     status.start(RecoveryKind::Restart, 0);
     status.complete();
-    let fallen = incarnation(world, |brought, _, _| {
+    let fallen = incarnation(world, |brought, _, _, given| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
-        fall_back(&gate, unbrought, &mut client(&store), &mut status)
+        fall_back(&gate, unbrought, &mut client(&store), given, &mut status)
     });
     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     let dropped = DROPPED;
@@ -187,18 +200,18 @@ fn the_dropped_load_s_record_outlives_a_completed_sequence_whose_bring_up_fails(
     let mut status = no_attempt();
     status.start(RecoveryKind::Restart, 0);
     status.complete();
-    let fallen = incarnation(world, |brought, _, _| {
+    let fallen = incarnation(world, |brought, _, _, given| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
-        fall_back(&gate, unbrought, &mut client(&store), &mut status)
+        fall_back(&gate, unbrought, &mut client(&store), given, &mut status)
     });
     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     assert_eq!(status.fallen_back(), Some(DROPPED));
     status.start(RecoveryKind::Restart, 1_000);
     status.complete();
     let root_a = Some(0);
-    let short = super::tests::incarnation_failing(world, root_a, |brought, _, _| {
+    let short = super::tests::incarnation_failing(world, root_a, |brought, _, _, _| {
         let Err(unbrought) = brought else {
             panic!("the bring-up over an unreadable root slot reached Live");
         };
@@ -291,13 +304,13 @@ fn a_clear_whose_log_write_fails_behind_the_commit_records_the_refusal_and_cause
     status.complete();
     let log = MemLog::default();
     let mut clearing = Client::open(store.clone(), log.clone()).expect("the client opens");
-    let (fallen, written) = incarnation(world, |brought, _, _| {
+    let (fallen, written) = incarnation(world, |brought, _, _, given| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
         let at = commits(&store);
         log.fail.set(true);
-        let fallen = fall_back(&gate, unbrought, &mut clearing, &mut status);
+        let fallen = fall_back(&gate, unbrought, &mut clearing, given, &mut status);
         (fallen, commits(&store) - at)
     });
     assert_eq!(fallen, Fallback::Refused(StoreError::Log));
@@ -349,7 +362,7 @@ fn live_entry(
     status: RecoveryStatus,
 ) -> (crate::failover::report::VolumeEntry, u64) {
     let store = world.0;
-    let entry = incarnation(world, |brought, _, _| {
+    let entry = incarnation(world, |brought, _, _, _| {
         let Ok(owner) = brought else {
             panic!("the incarnation ended short of Live");
         };
@@ -428,11 +441,11 @@ fn the_cold_fallback_record_reaches_only_the_entries_of_a_cold_open_behind_its_d
     let mut status = no_attempt();
     status.start(RecoveryKind::Restart, 0);
     status.complete();
-    let fallen = incarnation(world, |brought, _, _| {
+    let fallen = incarnation(world, |brought, _, _, given| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
-        fall_back(&gate, unbrought, &mut client(&store), &mut status)
+        fall_back(&gate, unbrought, &mut client(&store), given, &mut status)
     });
     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     let dropped = Target::of(&shard_now(&store));
@@ -541,7 +554,7 @@ fn attempt_behind_a_verdict_of_drop(attempt: Attempt) -> Ended {
     let key = crate::storage::store::Key::Shard(shard_now(&store).shard);
     let mut clearing = Client::open(store.clone(), log.clone()).expect("the client opens");
     let world = (&store, &registry, &media);
-    super::tests::incarnation_linked(world, &link, &mut clearing, |brought, clearing| {
+    super::tests::incarnation_linked(world, &link, &mut clearing, |brought, clearing, given| {
         let Err(unbrought) = brought else {
             panic!("{attempt:?}: the load reached Live");
         };
@@ -592,7 +605,7 @@ fn attempt_behind_a_verdict_of_drop(attempt: Attempt) -> Ended {
         let mut status = no_attempt();
         let status = &mut status;
         let sent = store.0.borrow().requests(&key);
-        let mut first = || fall_back(&gate, unbrought, clearing, status);
+        let mut first = || fall_back(&gate, unbrought, clearing, given, status);
         let fallen = match attempt {
             Attempt::LogUnwinds => {
                 let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(first));
@@ -603,7 +616,7 @@ fn attempt_behind_a_verdict_of_drop(attempt: Attempt) -> Ended {
                 log.unwind.set(false);
                 assert_eq!(shard_now(&store).checkpoint, None, "the clear committed");
                 let at = store.0.borrow().requests(&key);
-                let again = fall_back(&gate, unbrought, clearing, status);
+                let again = fall_back(&gate, unbrought, clearing, given, status);
                 assert_eq!(store.0.borrow().requests(&key), at, "no second request");
                 again
             }
@@ -617,7 +630,7 @@ fn attempt_behind_a_verdict_of_drop(attempt: Attempt) -> Ended {
             let unsent = store.0.borrow().requests(&key);
             assert_eq!(unsent, sent, "{attempt:?}: no request");
         }
-        let again = fall_back(&gate, unbrought, clearing, status);
+        let again = fall_back(&gate, unbrought, clearing, given, status);
         assert_eq!(again, Fallback::Kept, "{attempt:?}: a second call");
         let after = (
             store.0.borrow().requests(&key),

@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use super::credit::CheckerAnswers;
 use super::evidence::named;
 use super::fault::Fault;
-use super::register::strict_json;
 use super::rows::repo_relative;
 use super::shared::{Crash, read_json, same_json, spelled};
 use super::starts::{Limit, Starts, Variable};
@@ -145,11 +144,10 @@ fn option(name: &str, value: &OsStr) -> OsString {
     word
 }
 
-/// `pair` reads the output of a judge's `derive` as UTF-8 and as strict JSON: one object whose
-/// only members are `receipt` and `report`, in either order.
-fn pair(printed: &[u8]) -> Result<(Value, Value), String> {
-    let text = str::from_utf8(printed).map_err(|error| error.to_string())?;
-    let Value::Object(members) = strict_json(text)? else {
+/// `pair` reads the document a judge's `derive` printed: one object whose only members are
+/// `receipt` and `report`, in either order.
+fn pair(printed: Value) -> Result<(Value, Value), String> {
+    let Value::Object(members) = printed else {
         return Err("it holds no JSON object".to_owned());
     };
     let (mut receipt, mut report) = (None, None);
@@ -175,9 +173,10 @@ fn pair(printed: &[u8]) -> Result<(Value, Value), String> {
 ///
 /// # Errors
 ///
-/// `derive_checker_receipt` returns the crashes of [`Starts::output`], so a judge that exits
+/// `derive_checker_receipt` returns the crashes of [`Starts::json`], so a judge that exits
 /// with another code than 0, writes to standard error, runs past `limit` or prints more than its
-/// bytes derives no receipt. It returns the crash `<tool> derive printed no report and receipt:
+/// bytes derives no receipt, and neither does an output whose read finds no room. It returns
+/// the crash `<tool> derive printed no report and receipt:
 /// <reason>` for an output that is no UTF-8, no strict JSON, no object, or an object with a
 /// member other than the two or without one of them, and the crash of [`read_json`] for the
 /// lane's `report.json`.
@@ -202,8 +201,8 @@ pub fn derive_checker_receipt(
     words.extend(profile.map(|module| option("--profile", module)));
     let variables = run.filter(|_| checker.job == QUINT).map(Run::variables);
     let environment = variables.as_ref().map_or(&[][..], |set| &set[..]);
-    let printed = starts.output(checker.tool, &words, limit, environment)?;
-    let (receipt, report) = pair(&printed).map_err(|reason| {
+    let printed = starts.json(checker.tool, &words, limit, environment)?;
+    let (receipt, report) = printed.and_then(pair).map_err(|reason| {
         Crash::new(text!(
             *checker.tool,
             " derive printed no report and receipt: ",
@@ -223,7 +222,7 @@ pub fn derive_checker_receipt(
 ///
 /// # Errors
 ///
-/// `listed_paths` returns a `Crash` fault: the crash of [`Starts::output`], or `<tool> <command>
+/// `listed_paths` returns a `Crash` fault: the crash of [`Starts::json`], or `<tool> <command>
 /// printed no list of paths: <reason>` for any other output.
 fn listed_paths(
     starts: &Starts,
@@ -231,13 +230,12 @@ fn listed_paths(
     tool: &str,
     command: &str,
 ) -> Result<Vec<PathBuf>, Fault> {
-    let printed = starts.output(tool, &[OsString::from(command)], limit, &[])?;
+    let printed = starts.json(tool, &[OsString::from(command)], limit, &[])?;
     let refused = |reason: &str| {
         let sentence = text!(*tool, " ", *command, " printed no list of paths: ", *reason);
         Fault::from(Crash::new(sentence))
     };
-    let text = str::from_utf8(&printed).map_err(|error| refused(&error.to_string()))?;
-    let Value::Array(paths) = strict_json(text).map_err(|reason| refused(&reason))? else {
+    let Value::Array(paths) = printed.map_err(|reason| refused(&reason))? else {
         return Err(refused("it holds no JSON array"));
     };
     let joined = |path: &Value| match path {
@@ -386,7 +384,8 @@ fn litmus_tests(litmus: &Path, tests: &Value) -> Result<Vec<PathBuf>, Fault> {
 /// # Errors
 ///
 /// `checker_inputs` returns a `Crash` fault for a judge's list that [`Starts::output`] refuses,
-/// for a list of `verus`, `kani` or `genmc` that is no JSON array of nonempty strings, for a
+/// for a list of `verus`, `kani` or `genmc` whose read finds no room or that is no JSON array
+/// of nonempty strings, for a
 /// list of `quint` that is no lines of distinct repository paths, and for a declaration
 /// [`read_json`] refuses;
 /// an `OSError` fault if listing `tla` fails; a system fault if listing `patches` fails with an
@@ -438,16 +437,15 @@ pub fn checker_inputs(
 ///
 /// # Errors
 ///
-/// `kani_declaration` returns the crash of [`Starts::output`], and the crash `judge-kani
+/// `kani_declaration` returns the crash of [`Starts::json`], and the crash `judge-kani
 /// profiles printed no profiles: <reason>` for an output that is no UTF-8, no strict JSON, or
 /// no object whose members are arrays of strings.
 pub fn kani_declaration(starts: &Starts, limit: Limit) -> Result<Value, Crash> {
     const TOOL: &str = "judge-kani";
-    let printed = starts.output(TOOL, &[OsString::from("profiles")], limit, &[])?;
+    let printed = starts.json(TOOL, &[OsString::from("profiles")], limit, &[])?;
     let refused =
         |reason: &str| Crash::new(text!(*TOOL, " profiles printed no profiles: ", *reason));
-    let text = str::from_utf8(&printed).map_err(|error| refused(&error.to_string()))?;
-    let profiles = strict_json(text).map_err(|reason| refused(&reason))?;
+    let profiles = printed.map_err(|reason| refused(&reason))?;
     let lists = |harnesses: &Value| {
         matches!(harnesses, Value::Array(names)
             if names.iter().all(|name| matches!(name, Value::String(_))))
@@ -523,7 +521,7 @@ impl<'a> CheckerJudges<'a> {
     /// # Errors
     ///
     /// `names` returns a `Crash` fault: `profile <repr> is not declared` with no start for a
-    /// `module` that holds a surrogate no path encodes, the crash of [`Starts::output`], and
+    /// `module` that holds a surrogate no path encodes, the crash of [`Starts::json`], and
     /// `judge-tlc profile-cases printed no array of strings` for any other output.
     fn names(&self, module: &Text) -> Result<Vec<Value>, Fault> {
         let Some(profile) = module.to_os() else {
@@ -534,9 +532,8 @@ impl<'a> CheckerJudges<'a> {
             OsString::from("profile-cases"),
             option("--profile", &profile),
         ];
-        let printed = self.starts.output("judge-tlc", &words, TLC, &[])?;
-        match str::from_utf8(&printed).map(strict_json) {
-            Ok(Ok(Value::Array(names)))
+        match self.starts.json("judge-tlc", &words, TLC, &[])? {
+            Ok(Value::Array(names))
                 if names.iter().all(|name| matches!(name, Value::String(_))) =>
             {
                 Ok(names)

@@ -52,7 +52,7 @@ fn pressure(report: &ServeReport) -> (u64, u64, u64) {
 fn attributed(report: &ServeReport) {
     let (busy, peer, table) = pressure(report);
     assert_eq!(
-        busy + peer + table,
+        busy + peer + table + report.refused_pressure.reads,
         report.refused_of(Status::RequestPressure),
         "{report:?}"
     );

@@ -18,7 +18,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kestrike_tools::environ::{Environ, set};
-use kestrike_tools::ownership::shared_directories;
 use kestrike_tools::plants::{Outcome, prepare};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -210,14 +209,7 @@ fn tree(root: &Path, skip: &Path, found: &mut Vec<PathBuf>) {
 impl Repository {
     /// `new` builds the fixture with both plants committed.
     pub fn new() -> Self {
-        let base = crate::scratch_support::scratch_root();
-        let base = base.canonicalize().expect("the scratch base resolves");
-        let shared = shared_directories(&base).expect("the scratch base's ancestors stat");
-        assert!(
-            shared.is_empty(),
-            "the checks refuse a work directory under {shared:?}, which another user can write; \
-             make those directories private or move CARGO_TARGET_TMPDIR under a private directory"
-        );
+        let base = crate::scratch_support::judged(crate::scratch_support::scratch_root());
         let scratch = claimed(&base, "plants");
         let (top, tmp, bin, home) = (
             scratch.join("checkout"),

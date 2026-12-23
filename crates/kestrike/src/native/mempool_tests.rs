@@ -4,13 +4,14 @@ use std::ffi::c_void;
 
 use super::env::Environment;
 use super::mempool::{
-    Check, MempoolError, OpsState, PacketMempool, Role, Token, check_object, entries, ops_count,
-    prefault,
+    Check, MempoolError, OpsState, PacketMempool, Role, Token, check_object, entries, mbuf_room,
+    ops_count, prefault,
 };
 use super::mock::{self, COUNT, MockPool};
 use super::registration_tests::ready;
 use crate::net::{PacketPool, PacketPoolError};
-use crate::storage::{EngineBudget, PoolKind};
+use crate::storage::device::{PRIVATE, object_overhead};
+use crate::storage::{EngineBudget, PacketLayout, PoolKind};
 
 const RECEIVE: PoolKind = PoolKind::PacketReceive;
 const HEADER: PoolKind = PoolKind::PacketHeader;
@@ -746,5 +747,64 @@ fn a_payload_token_tagged_as_another_kind_is_disarmed_and_returns_no_reference()
         );
         assert_eq!(arena.report(RESPONSE), after, "{case}");
         assert_eq!(arena.report(HEADER), header, "{case}");
+    }
+}
+
+/// The room an mbuf states for a packet buffer, at the predicate the native pool's construction and the hosted configuration both read. The upper bound is the `u16` an mbuf holds its room in: the stride whose data room with the native headroom is that number is taken, and one byte more is refused. The lower bound is a packet layout: the least stride with a byte of data room is taken, and one byte less is refused. Strides of 16, 32 and 64 KiB are taken with the room their layout gives, and 128 KiB is refused.
+#[test]
+fn a_packet_buffer_s_room_is_stated_between_a_layout_and_the_mbuf_s_bound() {
+    let headroom = spdk_sys::RTE_PKTMBUF_HEADROOM as usize;
+    let (header, trailer) = object_overhead();
+    let fixed = header + trailer + size_of::<spdk_sys::rte_mbuf>() + PRIVATE;
+    let largest = fixed + usize::from(u16::MAX);
+    assert_eq!(mbuf_room(largest), Some(u16::MAX));
+    assert_eq!(mbuf_room(largest + 1), None, "one byte past an mbuf's room");
+    let least = fixed + headroom + 1;
+    assert_eq!(mbuf_room(least), Some(headroom as u16 + 1));
+    assert_eq!(mbuf_room(least - 1), None, "no byte of data room");
+    for stride in [16 << 10, 32 << 10, 64 << 10] {
+        let layout = PacketLayout::of(stride).expect("a packet layout");
+        let room = u16::try_from(layout.data_room + headroom).ok();
+        assert!(room.is_some(), "{stride}");
+        assert_eq!(mbuf_room(stride), room, "{stride}");
+    }
+    assert_eq!(mbuf_room(128 << 10), None);
+}
+
+/// The native pool's own conversion, at its construction with the native library's object sizes, over arenas whose packet buffers have strides of 16, 32, 64 and 128 KiB. A budget of nothing stops each construction at its charge, the step behind the conversion and ahead of any native call: the three strides the conversion takes end at the budget's refusal, for the header pool and for the receive pool, and 128 KiB ends at the conversion's own refusal, `Kind`. The predicate the hosted configuration reads agrees at each stride.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_pool_s_construction_takes_strides_of_16_to_64_kib_and_refuses_128_at_its_conversion() {
+    for (kib, taken) in [(16u32, true), (32, true), (64, true), (128, false)] {
+        let stride = kib << 10;
+        assert_eq!(mbuf_room(stride as usize).is_some(), taken, "{kib} KiB");
+        let arena: &'static _ = Box::leak(Box::new(mock::strided_arena([2; 3], [stride; 2])));
+        let env = Environment::detached();
+        let mut registration = ready(&env, arena);
+        let lease = registration.device_attached();
+        let charge = EngineBudget::new(0).charge(PacketMempool::ARENA_CHARGE);
+        let met = if taken {
+            MempoolError::Budget(charge.unwrap_err())
+        } else {
+            MempoolError::Kind
+        };
+        let mut none = EngineBudget::new(0);
+        assert_eq!(
+            PacketMempool::header(arena, &registration, &lease, c"t", &mut none).err(),
+            Some(met),
+            "{kib} KiB: the header pool"
+        );
+        match PacketPool::new(arena, RECEIVE, 1) {
+            Ok(view) => assert_eq!(
+                PacketMempool::receive(&view, &registration, &lease, c"t", &mut none).err(),
+                Some(met),
+                "{kib} KiB: the receive pool"
+            ),
+            Err(refused) => assert!(!taken, "{kib} KiB: no receive view: {refused:?}"),
+        }
+        registration.device_stopped(lease.stopped()).unwrap();
     }
 }

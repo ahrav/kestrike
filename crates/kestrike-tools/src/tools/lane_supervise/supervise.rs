@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use super::end::Line;
 use super::limit::limit;
 use super::members::live;
-use super::poll::{paused, polled, polled_until};
+use super::poll::{paused, polled, polled_on, polled_until};
 use crate::fixtures::close;
 use crate::process::{self, Environment, Held, INTERRUPT, Interrupt, POLL};
 
@@ -84,6 +84,8 @@ pub(super) struct Kernel<'a> {
     pub(super) ended: fn(&File, ExitStatus) -> io::Result<()>,
     /// The writer thread calls `close` after `ended` returns.
     pub(super) close: fn(File) -> io::Result<()>,
+    /// `now` reads the clock of [`within`].
+    pub(super) now: &'a dyn Fn() -> Instant,
     pub(super) say: &'a dyn Fn(String),
 }
 
@@ -101,6 +103,7 @@ impl Kernel<'static> {
         create: |path| File::create_new(path),
         ended: stated,
         close,
+        now: &Instant::now,
         say: &say,
     };
 }
@@ -135,12 +138,17 @@ fn read_of(kind: libc::idtype_t, id: libc::id_t) -> io::Result<Held> {
     ))
 }
 
-/// `say` waits up to [`SAID`] for a worker thread to write `line` to standard error. A pause
-/// that fails ends the wait.
-pub(crate) fn say(line: String) {
-    let written = thread::Builder::new().spawn(move || {
+/// `say` writes `line` to standard error through [`said`].
+fn say(line: String) {
+    said(move || {
         let _ = io::stderr().write_all(format!("{line}\n").as_bytes());
     });
+}
+
+/// `said` waits up to [`SAID`] for a worker thread to run `write`. A pause that fails ends the
+/// wait.
+pub(crate) fn said(write: impl FnOnce() + Send + 'static) {
+    let written = thread::Builder::new().spawn(write);
     if let Ok(writer) = written {
         let _ = polled(SAID, POLL, &|| false, &paused, || {
             Ok(writer.is_finished().then_some(()))
@@ -335,6 +343,7 @@ fn stated(mut file: &File, status: ExitStatus) -> io::Result<()> {
 
 /// A `call` that outlasts `bound` keeps its thread until it returns or the process exits. If
 /// `within` times out before receiving the result, the worker drops the result on its own thread.
+/// `within` takes its deadline and each reading of the time left from `kernel.now`.
 ///
 /// # Errors
 ///
@@ -348,7 +357,9 @@ fn within<T: Send + 'static>(
     thread::Builder::new().spawn(move || {
         let _ = handed.send(call());
     })?;
-    let waited = polled(bound, POLL, &|| false, &unbroken(kernel), || {
+    let cutoff = (kernel.now)().checked_add(bound);
+    let pause = unbroken(kernel);
+    let waited = polled_on(kernel.now, cutoff, POLL, &|| false, &pause, || {
         Ok(returned(&taken))
     });
     waited?.unwrap_or_else(|| {

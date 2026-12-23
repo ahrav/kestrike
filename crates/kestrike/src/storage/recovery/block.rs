@@ -46,6 +46,12 @@ const CRC_AT: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormatId(pub(crate) [u8; 16]);
 
+impl FormatId {
+    pub const fn bytes(self) -> [u8; 16] {
+        self.0
+    }
+}
+
 /// The metadata prefix's recorded layout: blocks of `unit` bytes tiling `metadata_units` units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Layout {
@@ -221,6 +227,14 @@ pub(crate) fn open(
         || block[..VERSION_AT] != MAGIC
     {
         return Err(Undecodable::Invalid);
+    }
+    #[cfg(test)]
+    if planted(Plant::MagicAlone) {
+        return Ok((
+            FormatId(field(block, FORMAT_AT)),
+            u64::from_le_bytes(field(block, GENERATION_AT)),
+            u64::from_le_bytes(field(block, SEQUENCE_AT)),
+        ));
     }
     let version = u16::from_le_bytes(field(block, VERSION_AT));
     if version != VERSION {
@@ -437,6 +451,8 @@ pub(crate) enum Plant {
     /// [`Fold::begin`] admits a recorded unit of at most [`MAX_ROOT_UNIT`] bytes in place of [`WIDER_READ`].
     FoldCapped,
     SkipsIdentity,
+    /// A matching magic suffices for [`open`] and `delta::decode` to admit a block.
+    MagicAlone,
 }
 
 #[cfg(test)]

@@ -11,6 +11,13 @@
 //! expiry leaves the stalled call in place and requests containment once
 //! through the supervisor; the episode then begins no further step and keeps
 //! every buffer the device may hold.
+//!
+//! EPISODE-DEADLINE: a step that returns at or past the episode's deadline
+//! is an expiry. The owner checks the episode's clock under the watchdog's
+//! lock before and after each step ([`RecoveryWatch::due`]) and at the
+//! episode's end ([`RecoveryWatch::disarm`]). If the owner reaches the lock
+//! first, its check latches the expiry and wakes the worker. The worker
+//! requests containment in either case.
 
 use std::fmt;
 use std::sync::Arc;
@@ -106,12 +113,21 @@ impl RecoveryWatch {
         self.watchdog.as_ref().is_some_and(Rearmable::rearm)
     }
 
+    /// `due` checks the running episode's deadline on the watchdog's clock,
+    /// under its lock. If `due` finds the deadline reached before the worker
+    /// does, `due` latches the expiry and wakes the worker, which requests
+    /// containment. `due` returns `true` once the expiry is latched.
+    pub(crate) fn due(&self) -> bool {
+        self.watchdog.as_ref().is_some_and(Rearmable::due)
+    }
+
+    #[cfg(test)]
     pub(crate) fn expired(&self) -> bool {
         self.watchdog.as_ref().is_some_and(Rearmable::expired)
     }
 
-    /// Ends the episode's deadline and returns whether it expired first, in
-    /// which case the supervisor's containment has ended.
+    /// `disarm` ends the episode's deadline and returns whether the episode
+    /// expired.
     pub(crate) fn disarm(&mut self) -> bool {
         self.watchdog.as_mut().is_some_and(Rearmable::disarm)
     }

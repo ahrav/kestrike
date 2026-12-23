@@ -24,7 +24,7 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, Instance, InstanceEvidence, InstanceState, ListedVolumeState, StatusCheck,
-    VolumeCondition, VolumeMemory, VolumeStatus,
+    VolumeCondition, VolumeStatus,
 };
 use crate::failover::zone_loop::observe::{
     Completeness, Observation, ShardRecords, Source, ZoneView, one_form,
@@ -437,6 +437,39 @@ fn a_report_after_an_outage_reads_live() {
     fixture.publish(1, &[]);
     let observation = fixture.observe(START + 410 * S);
     assert_eq!(verdict(&observation, 1), HostEvidence::Live);
+}
+
+#[test]
+fn an_advance_keeps_the_time_of_the_last_answered_read_ahead_of_it() {
+    let mut fixture = Fixture::new(1, 1);
+    let at = |tick: u64| START + tick * 10 * S;
+    let preceded = |observation: &Observation| zone(observation).hosts[0].preceded_us;
+    fixture.publish(1, &[]);
+    let baseline = fixture.observe(at(0));
+    assert_eq!(preceded(&baseline), None);
+    let first = fixture.world.reports[&host(1)].clone();
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(1))), Some(at(0)));
+    assert_eq!(preceded(&fixture.observe(at(2))), Some(at(0)));
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(3))), Some(at(2)));
+    fixture.world.reports.remove(&host(1));
+    fixture.observe(at(4));
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(5))), Some(at(4)));
+    fixture.world.faults.reports.insert(host(1));
+    fixture.observe(at(6));
+    fixture.world.faults.reports.clear();
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(7))), Some(at(5)));
+    fixture.world.reports.insert(host(1), vec![0; 64]);
+    assert_eq!(fixture.observe(at(8)).dropped, 1);
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(9))), Some(at(7)));
+    fixture.world.reports.insert(host(1), first);
+    assert_eq!(fixture.observe(at(10)).dropped, 1);
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(11))), Some(at(9)));
 }
 
 #[test]
@@ -1720,14 +1753,15 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
     }
 }
 
-/// A reader of one listing outside the loop composes the loop's volume completeness from public pieces: a whole
-/// source result that passes [`one_form`], and `VolumeMemory::observe` over its conditions. For a failed listing,
-/// a listing that repeats a row in one form, its attachment entries in the same order or in another, and a
-/// listing that names a volume in two forms by its state, its status, its attachments (one entry more, or
-/// another entry at the same count), its capacity or its layout tag, that composition gives the tick's
-/// `complete.volumes`, and [`one_form`] alone tells the second row's form from the first's.
+/// The tick's volume completeness on nine listings: a failed listing reads incomplete, a listing that repeats a
+/// row in one form, its attachment entries in the same order or in another, reads complete, and a listing that
+/// names a volume in two forms by its state, its status, its attachments (one entry more, or another entry at
+/// the same count), its capacity or its layout tag reads incomplete. `volume_read` is the one function that
+/// feeds a listing to a volume memory, for the tick and for a reader of one listing outside the loop, so each
+/// listing reads the same for both. A listing that names one volume with two conditions is refused by the form test and, behind it, by the
+/// volume memory, so each listing the source returns is held on [`one_form`] itself as well.
 #[test]
-fn one_form_and_the_volume_memory_give_the_ticks_volume_completeness() {
+fn a_tick_reads_its_volumes_complete_only_where_the_listing_names_each_volume_in_one_form() {
     type Change = fn(&mut ListedVolume, &mut ListedVolume);
     let cases: [(&str, bool, Option<Change>); 9] = [
         ("a failed listing", false, None),
@@ -1781,18 +1815,11 @@ fn one_form_and_the_volume_memory_give_the_ticks_volume_completeness() {
             }
             None => fixture.world.faults.volumes = true,
         }
-        let composed = fixture.world.volumes(ZONE).is_ok_and(|listed| {
-            let conditions: Vec<(VolumeId, VolumeCondition)> = listed
-                .iter()
-                .map(|row| (row.volume, row.condition))
-                .collect();
-            let taken = VolumeMemory::new(&bounds()).observe(Ok(&conditions), 1, START);
+        if let Ok(listed) = fixture.world.volumes(ZONE) {
             assert_eq!(one_form(&listed), expected, "one_form: {case}");
-            one_form(&listed) && taken.is_ok()
-        });
-        assert_eq!(composed, expected, "{case}");
+        }
         let observation = fixture.observe(START);
-        assert_eq!(observation.complete.volumes, composed, "{case}");
+        assert_eq!(observation.complete.volumes, expected, "{case}");
     }
 }
 

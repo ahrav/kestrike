@@ -1530,6 +1530,43 @@ fn the_measure_table_of_the_scan_is_the_manifest_s_table_and_a_change_of_it_is_r
     assert_ne!(measure_table(&weakened), table);
 }
 
+#[test]
+fn the_feature_measure_is_the_manifest_s_one_feature_and_no_default_or_dependent_enables_it() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let manifest = std::fs::read_to_string(crates.join("kestrike/Cargo.toml")).unwrap();
+    let head = "\n[features]\n";
+    assert_eq!(manifest.matches(head).count(), 1);
+    let table = manifest.split_once(head).expect("the features table").1;
+    let table = table.split_once("\n\n").map_or(table, |(table, _)| table);
+    assert_eq!(
+        table, "measure = [\"dep:serde\", \"dep:serde_json\"]",
+        "a default feature or a second feature that names measure builds the product binaries with it"
+    );
+    let mut dependents = Vec::new();
+    for entry in std::fs::read_dir(&crates).unwrap() {
+        let path = entry.unwrap().path().join("Cargo.toml");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let named = line.trim_start();
+            if named.starts_with("kestrike =") || named.contains("dependencies.kestrike]") {
+                dependents.push(line.to_owned());
+            }
+        }
+    }
+    assert!(
+        !dependents.is_empty(),
+        "no manifest under crates/ takes the crate"
+    );
+    for line in &dependents {
+        assert_eq!(
+            line, "kestrike = { path = \"../kestrike\" }",
+            "each dependent takes the crate with no feature"
+        );
+    }
+}
+
 /// Reversing the scan needle in `tests/soak_cli.rs` yields the catalog's
 /// mark, and the scan's test holds its code once, from the needle's
 /// reversal through the census of the binaries to the loop that refuses
@@ -1595,7 +1632,7 @@ fn the_scans_search_for_the_mark() {
 
 /// Whether the code tokens of `scan` hold the scan's test once, whole: the
 /// reversals of the needle and the control needle and their checks, the
-/// four binaries, their census against the sources under `src/bin` and
+/// five binaries, their census against the sources under `src/bin` and
 /// the manifest, and the loop that reads each binary whole and refuses it
 /// when it holds the catalog's mark or the control mark.
 fn searches_for_the_mark(scan: &str) -> bool {
@@ -1605,7 +1642,7 @@ fn searches_for_the_mark(scan: &str) -> bool {
                     letcontrol:String=REVERSED_CONTROL_MARK.chars().rev().collect();\
                     assert!(needle.starts_with(\"\")&&needle.ends_with(\"\"),\"\");\
                     assert!(control.starts_with(\"\")&&control.ends_with(\"\"),\"\");";
-    let census = "letscanned=[env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),];\
+    let census = "letscanned=[env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),];\
                   letnames:Vec<String>=scanned.iter().map(|binary|name_of(Path::new(binary))).collect();\
                   letsources=bin_sources(Path::new(concat!(env!(\"\"),\"\"))).unwrap();\
                   letmeasure=sources.iter().filter(|name|*name==\"\").count();\

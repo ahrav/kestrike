@@ -83,7 +83,7 @@ fn top() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
-const LISTING_SHA256: &str = "bc530e0ff7c241ff528e81e9679516ef4062d5df50a4614861ba0127d6011ae9";
+const LISTING_SHA256: &str = "a332e38faec4e5371c26c4331118ee583972b33972255f18525361d67d1e251e";
 
 fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
     use crate::quint_check::case_tests::{object, text};
@@ -92,12 +92,14 @@ fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
 }
 
 /// The frozen listing records each case by its name and the SHA-256 of its JSON text, and each
-/// projected join case by its position, its name and its module.
+/// projected join case by its position, its name and its module. A row whose text has another digest
+/// is a directed reach twin, frozen with a null `trace`, or a reach case of the session family, frozen
+/// with a null `after`.
 #[test]
 fn the_listing_holds_the_frozen_listing_row_by_row() {
     use crate::python::hexdigest;
     use crate::quint_check::case_tests::{array, count, object, text};
-    use crate::quint_check::{recorded_tests, sweep_tests};
+    use crate::quint_check::{names_tests, recorded_tests, sweep_tests};
 
     const RECORD: &str = include_str!("sweep_listing_recorded.json");
     assert_eq!(hexdigest(RECORD.as_bytes()), LISTING_SHA256);
@@ -109,7 +111,12 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     assert_eq!(projections.len(), 25);
     assert_eq!(digests.len(), 2723);
 
-    let listing = recorded_only(listed(top(), RUN_TABLE).unwrap());
+    let whole = recorded_only(listed(top(), RUN_TABLE).unwrap());
+    let listing: Vec<_> = whole
+        .iter()
+        .filter(|case| !names_tests::added(text_of(object(case), "name")))
+        .collect();
+    assert_eq!(whole.len(), listing.len() + names_tests::ADDED.len());
     let names: Vec<_> = listing
         .iter()
         .map(|case| text_of(object(case), "name"))
@@ -124,7 +131,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         })
         .collect();
     assert_eq!(names, recorded);
-    let mut departed = 0;
+    let (mut twins, mut floored) = (0, 0);
     for (case, row) in listing.iter().zip(&digests) {
         let [name, digest] = array(row) else {
             panic!("a digest row has a name and digest");
@@ -133,12 +140,15 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         if digest_of(&json::text(case)) == text(digest) {
             continue;
         }
-        let untraced = recorded_tests::untraced_text(case);
-        let frozen = untraced.as_deref().map(digest_of);
+        let (frozen, departed) = match recorded_tests::untraced_text(case) {
+            Some(untraced) => (Some(untraced), &mut twins),
+            None => (recorded_tests::unfloored_text(case), &mut floored),
+        };
+        let frozen = frozen.as_deref().map(digest_of);
         assert_eq!(frozen.as_deref(), Some(text(digest)), "{}", text(name));
-        departed += 1;
+        *departed += 1;
     }
-    assert_eq!(departed, 176);
+    assert_eq!((twins, floored), (176, 29));
     let modules = listing
         .iter()
         .enumerate()
@@ -208,7 +218,9 @@ fn the_operands_select_the_whole_listing_the_fields_or_named_cases() {
 }
 
 /// A listing of named cases holds those cases alone, in the runner's order whatever the order of
-/// the names, each as the frozen listing records it. The list of fields holds the same case with
+/// the names, each with the fields the whole listing gives it: the frozen listing records such a case
+/// with a null `trace` where it is a directed reach twin and a null `after` where it is a reach case of
+/// the session family. The list of fields holds the same case with
 /// empty inputs and a null module. A name that no case holds ends the listing with the unknown
 /// names, sorted and each once.
 #[test]
@@ -256,7 +268,10 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
     assert_eq!(listed, recorded);
 
     let fields = recorded_only(listed_fields(top()).unwrap());
-    assert_eq!(fields.len(), digests.len());
+    assert_eq!(
+        fields.len(),
+        digests.len() + crate::quint_check::names_tests::ADDED.len()
+    );
     for case in &named {
         let Value::Object(mut emptied) = case.clone() else {
             panic!("a listed case is an object");
@@ -268,6 +283,9 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
         let field = fields
             .iter()
             .find(|field| text_of(object(field), "name") == name);
+        let stated = field.and_then(|field| object(field).get("stepped"));
+        let stated = stated.expect("the fields form holds the member of its own");
+        emptied.insert("stepped", stated.clone());
         assert_eq!(field, Some(&Value::Object(emptied)), "{name}");
     }
 
@@ -276,4 +294,50 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
         gathered(top(), RUN_TABLE, &Listing::Named(unknown.to_vec())),
         Err(Unlisted::Failed("unknown cases: ['absent', 'nope']".into()))
     );
+}
+
+/// A listing whose read of a model is refused a reservation of its buffer ends with a status
+/// of its own, 3, which is neither success nor the runner's refusal at exit 2: the read says
+/// nothing of the model. The model stands padded past the thread's limit, so the buffer, which
+/// doubles from its first chunk, is refused the one reservation past that limit. Two reads
+/// are held to it: a witness model, which the load of the cases reads, and a source of a join
+/// case, which the listing of the named case's inputs reads. A listing that words the refused
+/// reservation as its refusal exits 2 for each.
+///
+/// The control is a model that is absent, which the runner refuses of its own accord by one
+/// line at exit 2. It runs on this thread behind a read outside any listing that found no
+/// room, so a listing that kept an earlier read's kind would end the refusal with status 3.
+#[test]
+fn a_model_read_that_finds_no_room_ends_the_listing_with_a_status_of_its_own() {
+    use crate::heap::{limited, refusals};
+    use crate::paths::tests::Scratch;
+    const ROOM: usize = 1 << 23;
+    let scratch = Scratch::new("listing-no-room");
+    let models = scratch.0.join("quint");
+    std::fs::create_dir(&models).expect("the models' directory is made");
+    let real = |name: &str| std::fs::read_to_string(top().join("quint").join(name));
+    let write = |name: &str, more: &str| {
+        let text = real(name).expect("the model reads") + more;
+        std::fs::write(models.join(name), text).expect("the model is written");
+    };
+    for entry in std::fs::read_dir(top().join("quint")).expect("the models list") {
+        let name = entry.expect("the models list").file_name();
+        write(name.to_str().expect("a model's name is UTF-8"), "");
+    }
+    let named = words(&["--case", "join-prefix-saturation-safety"]);
+    let listed = |padded: &str| {
+        write(padded, &" ".repeat(ROOM));
+        let ended = refusals(|| limited(ROOM, || run(&scratch.0, &named)));
+        write(padded, "");
+        ended
+    };
+    assert_eq!(listed("mint.qnt"), (3, 1));
+    assert_eq!(listed("joins.qnt"), (3, 1));
+
+    write("joins.qnt", &" ".repeat(ROOM));
+    let joins = models.join("joins.qnt");
+    let unread = limited(ROOM, || crate::quint_check::read_model(&joins));
+    assert!(unread.is_err(), "the read finds no room");
+    std::fs::remove_file(joins).expect("the model is removed");
+    assert_eq!(run(&scratch.0, &named), 2);
 }

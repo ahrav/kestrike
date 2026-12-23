@@ -646,7 +646,8 @@ impl<'a, P: Port> Burst<'a, P> {
     /// a deadline still running and waits out a containment in progress, so
     /// no request follows the settling stop.
     pub fn into_port(mut self) -> P {
-        if self.poisoned() && !self.watch.disarm() {
+        let expired = self.watch.disarm();
+        if !expired && self.poisoned() {
             let _unproven = self.settle();
         }
         self.port
@@ -692,6 +693,47 @@ impl<'a, P: Port> Burst<'a, P> {
         }
         self.report.episode = episode;
         self.report.pause_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+    }
+
+    /// The first half of the reclaim: while the link is up, services the
+    /// device once and runs recovery when a reset is pending or a post was
+    /// uncertain. Returns whether the port stands serviced with no recovery
+    /// run, the state in which the reclaim goes on to its cleanup.
+    ///
+    /// The reclaim runs this service ahead of the cleanup. The hosted shell
+    /// runs the two halves apart inside one turn, in the other order: the
+    /// cleanup, [`tx_returns`](Self::tx_returns), inside the driver's poll,
+    /// and this service behind the turn's publication. The cleanup's own
+    /// tests then read the link and the frame set aside as the last service
+    /// left them, so it can reach a port whose pending reset no service has
+    /// read yet, as a send of the same poll does.
+    pub(crate) fn service(&mut self) -> bool {
+        if self.link != Link::Up {
+            return false;
+        }
+        if self.port.service() == Health::Reset || self.poisoned() {
+            self.recover();
+            return false;
+        }
+        true
+    }
+
+    /// The second half of the reclaim, for a caller that runs it apart from
+    /// the service: the transmit cleanup of a port whose link is up and which
+    /// holds no frame set aside, and nothing on any other port.
+    pub(crate) fn tx_returns(&mut self) {
+        if self.link == Link::Up && !self.poisoned() {
+            self.cleanup();
+        }
+    }
+
+    /// While the device holds a transmit segment, a header buffer or a
+    /// payload descriptor, asks it to return finished transmits within one
+    /// turn's budget, whose returns release their tokens through the ops.
+    fn cleanup(&mut self) {
+        if self.header.outstanding() > 0 || self.payload.outstanding() > 0 {
+            let _advisory = self.port.tx_cleanup(CLEANUP_BUDGET);
+        }
     }
 
     pub fn port(&self) -> &P {
@@ -765,13 +807,13 @@ impl<'a, P: Port> Burst<'a, P> {
         stage: RecoveryStage,
         step: impl FnOnce(&mut Self) -> T,
     ) -> Option<T> {
-        if self.watch.expired() {
+        if self.watch.due() {
             episode.expired_at = episode.reached;
             return None;
         }
         episode.reached = Some(stage);
         let outcome = step(self);
-        if self.watch.expired() {
+        if self.watch.due() {
             episode.expired_at = Some(stage);
             return None;
         }
@@ -1293,15 +1335,8 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
     /// it to return finished transmits within one turn's budget, whose returns
     /// release their tokens through the ops.
     fn reclaim(&mut self) {
-        if self.link != Link::Up {
-            return;
-        }
-        if self.port.service() == Health::Reset || self.poisoned() {
-            self.recover();
-            return;
-        }
-        if self.header.outstanding() > 0 || self.payload.outstanding() > 0 {
-            let _advisory = self.port.tx_cleanup(CLEANUP_BUDGET);
+        if self.service() {
+            self.cleanup();
         }
     }
 

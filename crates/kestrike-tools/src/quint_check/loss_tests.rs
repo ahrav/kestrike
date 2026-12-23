@@ -1,6 +1,3 @@
-//! A case row supplies expected `fields` and `argv`. The optional `inputs` field holds recorded
-//! input digests. A refusal row supplies `label`, `change` and `result`.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -8,7 +5,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::super::DISPATCH;
-use super::super::case_tests::{array, fields as recorded_fields, object, text};
+use super::super::case_tests::{array, object, text};
 use super::super::recorded_tests;
 use super::*;
 use crate::json::{self, Value};
@@ -21,50 +18,6 @@ const RECORDING: &str = include_str!("loss_recorded.json");
 fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
 }
-
-struct Recorded {
-    cases: Vec<Value>,
-    refusals: Vec<Value>,
-    model: String,
-}
-
-fn recorded(document: &str) -> Result<Recorded, String> {
-    let family = crate::quint_check::sweep_tests::frozen_blob("quint/loss_check.py");
-    let cases = recorded_tests::rows(document, "cases")?;
-    let refusals = recorded_tests::rows(document, "refusals")?;
-    let doc = json::parse_unique(document).map_err(|e| e.to_string())?;
-    let head = object(
-        object(&doc)
-            .get("recorded")
-            .expect("the reader found the head"),
-    );
-    let field = |key| match head.get(key) {
-        Some(Value::String(found)) => found
-            .to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| format!("recorded.{key} must be text")),
-        _ => Err(format!("recorded.{key} must be text")),
-    };
-    let module = field("module")?;
-    if module != family {
-        return Err(format!("recorded.module is {module}, expected {family}"));
-    }
-    let model = field("model")?;
-    if model.len() != 64
-        || !model
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return Err("recorded.model must be a SHA-256 digest".into());
-    }
-    Ok(Recorded {
-        cases,
-        refusals,
-        model,
-    })
-}
-
-static RECORDED: LazyLock<Recorded> = LazyLock::new(|| recorded(RECORDING).unwrap());
 
 fn cases() -> Vec<Case> {
     generate(&roots(), &checkpoints()).unwrap()
@@ -97,231 +50,78 @@ fn rendered(case: &Case) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn masked(name: &str, digest: String, with_model: bool) -> String {
-    if with_model || name != "loss.qnt" {
-        digest
-    } else {
-        "passed over".into()
-    }
-}
-
-fn digests(texts: &InputTexts, with_model: bool) -> Vec<(String, String)> {
-    texts
-        .iter()
-        .map(|(name, text)| {
-            let digest = python::hexdigest(text.as_bytes());
-            (name.clone(), masked(name, digest, with_model))
-        })
-        .collect()
-}
-
-fn compare(rows: &[Value], cases: &[Case], with_model: bool) -> Result<(), String> {
-    if rows.len() != cases.len() {
-        return Err(format!("{} rows for {} cases", rows.len(), cases.len()));
-    }
-    let source = source();
-    for (row, case) in rows.iter().zip(cases) {
-        let r = object(row);
-        let name = &case.fields().name;
-        let fields = r.get("fields").unwrap();
-        let members = object(fields).iter().count();
-        if members != 16 {
-            return Err(format!(
-                "{name}: the recorded fields hold {members} members, not 16"
-            ));
-        }
-        let wanted = recorded_fields(fields);
-        recorded_tests::departs(case.fields(), &wanted)
-            .map_err(|_| format!("{name}: fields {case:?} differ from {wanted:?}"))?;
-        let argv: Vec<OsString> = array(r.get("argv").unwrap())
-            .iter()
-            .map(|v| text(v).into())
-            .collect();
-        let quint = OsStr::new("quint");
-        let evidence = Path::new("/evidence");
-        let own = super::argv(case, quint, evidence, Some(1), None).map_err(|e| e.to_string())?;
-        let dispatched = DISPATCH
-            .command(case, quint, evidence, Some(1), None)
-            .map_err(|e| e.to_string())?;
-        if own != argv || dispatched != argv {
-            return Err(format!(
-                "{name}: argv {own:?} and {dispatched:?} differ from {argv:?}"
-            ));
-        }
-        let Some(recorded) = r.get("inputs") else {
-            if name != "loss-replay" || case.fields().command != Command::Replay {
-                return Err(format!("{name}: no input row"));
-            }
-            continue;
-        };
-        let recorded: Vec<(String, String)> = array(recorded)
-            .iter()
-            .map(|pair| {
-                let [file, digest] = array(pair) else {
-                    panic!("expected a name and a digest: {pair:?}")
-                };
-                let file = text(file);
-                (file.into(), masked(file, text(digest).into(), with_model))
-            })
-            .collect();
-        let own = inputs(case, &source).map_err(|e| e.to_string())?;
-        let dispatched = DISPATCH.inputs(case, &source).map_err(|e| e.to_string())?;
-        if digests(&own, with_model) != recorded || digests(&dispatched, with_model) != recorded {
-            return Err(format!("{name}: input digests differ from {recorded:?}"));
-        }
-    }
-    Ok(())
-}
-
-fn model_is_recorded() -> bool {
-    let model = std::fs::read(source().join("loss.qnt")).unwrap();
-    let digest = python::hexdigest(&model);
-    let same = digest == RECORDED.model;
-    if !same {
-        println!(
-            "loss: quint/loss.qnt has SHA-256 {digest}, the recording {}; the model copies' digests are passed over",
-            RECORDED.model
-        );
-    }
-    same
-}
+static REFUSALS: LazyLock<Vec<Value>> =
+    LazyLock::new(|| recorded_tests::rows(RECORDING, "refusals").unwrap());
 
 #[test]
-fn the_cases_argv_and_instances_equal_the_recorded_rows_and_the_model_copies_while_the_model_is_recorded()
- {
+fn the_recording_holds_each_case_s_fields_argv_and_input_texts_and_each_control_fails() {
     let generated = cases();
     assert_eq!(generated.len(), 159);
-    compare(&RECORDED.cases, &generated, model_is_recorded()).unwrap();
+    recorded_tests::control(RECORDING, "loss", 159);
     let typecheck = forms::typecheck("loss").unwrap();
     assert_eq!(DISPATCH.family_cases(&typecheck, None).unwrap(), generated);
     assert_eq!(
         (LOSS.module.cases)(Some("any witness text")).unwrap(),
         generated
     );
-    let listed: Vec<Case> = DISPATCH
-        .cases(&source())
-        .unwrap()
-        .into_iter()
-        .filter(|case| case.fields().family == "loss")
-        .collect();
-    assert_eq!(listed, generated);
 }
 
 #[test]
-fn a_changed_row_or_a_recording_of_another_family_module_fails_the_comparison() {
-    let generated = cases();
-    compare(&RECORDED.cases, &generated, false).unwrap();
-    let changed = |at: usize, member: &str, with_model: bool, edit: &dyn Fn(&mut Value)| {
-        let mut rows = RECORDED.cases.clone();
-        let Value::Object(row) = &mut rows[at] else {
-            panic!("a row is an object")
+fn a_changed_text_list_a_dropped_row_or_the_bound_replay_without_its_traces_fails_the_family() {
+    let row = RECORDING
+        .lines()
+        .find(|line| line.starts_with(r#"{"name": "loss-safety-issued", "argv""#))
+        .unwrap();
+    let parsed = json::parse_unique(row.trim_end_matches(',')).unwrap();
+    let pair = |at: usize| {
+        let [file, digest] = array(&array(object(&parsed).get("texts").unwrap())[at]) else {
+            panic!("a text row is a name and a digest")
         };
-        edit(row.get_mut(member).unwrap());
-        compare(&rows, &generated, with_model).unwrap_err()
+        format!(r#"["{}", "{}"]"#, text(file), text(digest))
     };
-    let error = changed(2, "fields", false, &|fields| {
-        let Value::Object(fields) = fields else {
-            panic!()
-        };
-        fields.insert("extra", Value::String("".into()));
-    });
-    assert!(error.starts_with("loss-safety-init: fields"), "{error}");
-    let error = changed(0, "fields", false, &|fields| {
-        let Value::Object(fields) = fields else {
-            panic!()
-        };
-        let mut kept = json::Object::new();
-        for (key, value) in fields.iter() {
-            if key.to_str() != Some("deadline") {
-                kept.insert(key.clone(), value.clone());
-            }
-        }
-        *fields = kept;
-    });
-    assert_eq!(
-        error,
-        "loss-typecheck: the recorded fields hold 15 members, not 16"
-    );
-    let error = changed(3, "argv", false, &|argv| {
-        let Value::Array(argv) = argv else { panic!() };
-        argv.pop();
-    });
-    assert!(error.starts_with("loss-safety-opened: argv"), "{error}");
-    let arms: &[usize] = if model_is_recorded() { &[0, 1] } else { &[1] };
-    for &file in arms {
-        let error = changed(4, "inputs", file == 0, &|inputs| {
-            let Value::Array(inputs) = inputs else {
-                panic!()
-            };
-            let Value::Array(pair) = &mut inputs[file] else {
-                panic!()
-            };
-            pair[1] = Value::String("0".repeat(64).as_str().into());
-        });
-        assert!(
-            error.starts_with("loss-safety-issued: input digests"),
-            "{error}"
-        );
+    let (model, instance) = (pair(0), pair(1));
+    let listed = |list: &[&str]| format!(r#""texts": [{}]"#, list.join(", "));
+    let whole = listed(&[&model, &instance]);
+    assert!(row.contains(&whole), "{row}");
+    let (alone, swapped) = (listed(&[&instance]), listed(&[&instance, &model]));
+    let doubled = listed(&[&model, &instance, &model]);
+    let names = ": the input texts differ in name";
+    let differ = "the cases differ from the recorded rows";
+    let first = |prefix: &str| {
+        let line = RECORDING.lines().find(|line| line.starts_with(prefix));
+        format!("{}\n", line.unwrap())
+    };
+    let case_row = first(r#"{"name": "loss-typecheck", "command""#);
+    let input_row = first(r#"{"name": "loss-typecheck", "argv""#);
+    let lose = r#"all { turn == 0, lose(1) }"#;
+    let planted = [
+        [whole.as_str(), &alone, names],
+        [&whole, &swapped, names],
+        [&whole, &doubled, names],
+        [lose, r#"all { turn == 0, lose(2) }"#, differ],
+        [&case_row, "", differ],
+        [&input_row, "", "the recording holds one input row a case"],
+    ];
+    recorded_tests::held(RECORDING, "loss", 159, &planted);
+    let bare = Scratch::new("loss-bare-top");
+    let quint = bare.0.join("quint");
+    std::fs::create_dir(&quint).unwrap();
+    let witnessed = DISPATCH
+        .0
+        .iter()
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
+    let mut models: Vec<&str> = witnessed.chain(["loss.qnt"]).collect();
+    models.sort_unstable();
+    models.dedup();
+    for file in models {
+        std::fs::copy(source().join(file), quint.join(file)).unwrap();
     }
-    let names = |edit: &dyn Fn(&mut Vec<Value>)| {
-        changed(4, "inputs", false, &|inputs| {
-            let Value::Array(inputs) = inputs else {
-                panic!()
-            };
-            edit(inputs);
-        })
-    };
-    for error in [
-        names(&|inputs| {
-            inputs.remove(0);
-        }),
-        names(&|inputs| inputs.swap(0, 1)),
-        names(&|inputs| inputs.push(inputs[0].clone())),
-    ] {
-        assert!(
-            error.starts_with("loss-safety-issued: input digests"),
-            "{error}"
-        );
-    }
-    let mut rows = RECORDED.cases.clone();
-    let Value::Object(row) = &mut rows[4] else {
-        panic!()
-    };
-    let Some(Value::Array(inputs)) = row.get_mut("inputs") else {
-        panic!()
-    };
-    let Value::Array(pair) = &mut inputs[0] else {
-        panic!()
-    };
-    pair[1] = Value::String("0".repeat(64).as_str().into());
-    compare(&rows, &generated, false).unwrap();
-    let mut rows = RECORDED.cases.clone();
-    rows.pop();
-    assert_eq!(
-        compare(&rows, &generated, false).unwrap_err(),
-        "158 rows for 159 cases"
-    );
-    let head = r#""module": ""#;
-    let at = RECORDING.find(head).unwrap() + head.len();
-    let other = format!(
-        "{}{}{}",
-        &RECORDING[..at],
-        "0".repeat(40),
-        &RECORDING[at + 40..]
-    );
+    let error = recorded_tests::compare(RECORDING, "loss", &bare.0).unwrap_err();
     assert!(
-        recorded(&other)
-            .err()
-            .unwrap()
-            .starts_with("recorded.module is 0000")
+        error.starts_with("loss-replay: the dispatch refuses the bound replay: ")
+            && error.ends_with(": fixture names differ from the declaration"),
+        "{error}"
     );
-    let head = r#""blob": ""#;
-    let at = RECORDING.find(head).unwrap() + head.len();
-    let blob = &RECORDING[at..at + 40];
-    let flipped = if blob.starts_with('0') { '1' } else { '0' };
-    let other = format!("{flipped}{}", &blob[1..]);
-    let runner = format!("{}{other}{}", &RECORDING[..at], &RECORDING[at + 40..]);
-    assert!(recorded(&runner).is_ok());
 }
 
 fn count(v: &Value) -> i64 {
@@ -334,8 +134,8 @@ fn count(v: &Value) -> i64 {
 #[test]
 fn a_free_count_below_one_and_a_checkpoint_outside_its_run_or_recipe_refuse_with_the_recorded_sentence()
  {
-    assert_eq!(RECORDED.refusals.len(), 8);
-    for row in &RECORDED.refusals {
+    assert_eq!(REFUSALS.len(), 8);
+    for row in REFUSALS.iter() {
         let r = object(row);
         let change = object(r.get("change").unwrap());
         let result = match text(r.get("label").unwrap()) {
@@ -555,6 +355,20 @@ fn the_dispatch_refuses_a_setting_that_names_no_constant_and_any_setting_on_a_ty
             .entries(),
         [("BOUND".to_owned(), "13".to_owned())]
     );
+}
+
+#[test]
+fn a_loss_source_behind_a_link_and_a_parent_step_reads_the_model_the_kernel_resolves() {
+    let top = Scratch::new("loss-linked");
+    for directory in ["quint", "deep", "deep/quint", "deep/inner"] {
+        std::fs::create_dir(top.0.join(directory)).unwrap();
+    }
+    std::os::unix::fs::symlink(top.0.join("deep/inner"), top.0.join("link")).unwrap();
+    std::fs::write(top.0.join("quint/loss.qnt"), "module lexical {}\n").unwrap();
+    std::fs::write(top.0.join("deep/quint/loss.qnt"), "module physical {}\n").unwrap();
+    let case = forms::typecheck("loss").unwrap();
+    let texts = inputs(&case, &top.0.join("link/../quint")).unwrap();
+    assert_eq!(texts[0], ("loss.qnt".into(), "module physical {}\n".into()));
 }
 
 #[test]

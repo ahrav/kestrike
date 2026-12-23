@@ -149,7 +149,7 @@ reach each one.
 | `typecheck` | `quint typecheck` passes. |
 | `connect-replay` | Quint Connect replays 60 generated traces of `replay.qnt`, 50 of `step` and 10 of the reopen recipe, against `Sessions` with every projected state matching and every model action reached. |
 | `simulation` | 400 seeded simulator traces of 40 steps keep `safety`; trace counts and lengths and each witness's trace count are recorded. |
-| `reach-<witness>` | TLC finds a trace to each witness, checked as the inverted invariant `not(<witness>)`. |
+| `reach-<witness>` | TLC finds a trace to each witness, checked as the inverted invariant `not(<witness>)`, of no fewer states than the witness's shortest trace. |
 | `safety` | Exhaustive TLC check of `safety` at three faults. |
 | `progress` | TLC temporal check of `progress` for the corrected rule. |
 | `broken-progress` | `progress` fails for `REPEATS = -1` with a lasso in which one peer's pending handshake was displaced and whose loop repeats that peer's CONFIRM, which the owner refuses while its pending handshake names another client nonce. |
@@ -161,6 +161,41 @@ reach each one.
 | `mutant-confirm-shifts-epoch` | An owner that activates a CONFIRM under the next epoch fails `activationBinds`. |
 | `mutant-ready-skips-pending` | A client that activates its pending handshake on any READY, at three faults, fails `activationBinds`. |
 | `mutant-step-drops-reboot` | A `step` that never reboots a client completes the exhaustive check of `not(witnessReboot)` without a violation, the outcome that `reach-witnessReboot` refuses. |
+
+A reach case holds the states of its witness's shortest trace, the initial
+state among them, as a floor: the judge refuses a violation's trace of fewer
+states and passes a longer one. `LEAST` of
+`crates/kestrike-tools/src/quint_check/session_cases.rs` holds the 29 counts,
+from 2 states for `witnessReboot` and `witnessRekey` to 12. A witness
+declaration is a line `  val witness<word> =` of the model, the one spelling
+the runner reads, and the family lists no case where a declared witness has
+no count there, a count names no declared witness or a witness is declared
+twice. Each count is the trace of TLC's first violation in a search with one
+worker, which is breadth-first and takes states in the order of their
+distance from the initial state. TLC keeps the states it has seen by
+fingerprint, so a count is a shortest trace up to a fingerprint collision of
+its run:
+
+```sh
+bash scripts/tool.sh quint-check --quint BIN --workers 1 --case reach-<witness> --output DIR
+```
+
+`DIR/results.json` holds the count as the case's `trace` where the run
+passes. A witness new to the model first takes the count 2 in `LEAST`, the
+least the table admits, and a run that the judge refuses under a count that
+stands too high states its own in the refusal, as `holds K states`.
+`crates/kestrike-tools/src/quint_check/session_least_recorded.json` records
+the counts with the model's blob and the constants of their runs, and a case
+of the tools crate fails where either differs from the checkout's: an edit of
+the model or of the family's constants owes the 29 runs again in the same
+change. The lane searches with the registry's eight workers, whose first
+violation need not be a shortest one, so a case holds its count as a floor
+and no exact length, and a lane run passes on any trace of that count or
+more. The judge counts the states of a trace and does not read them: a log of
+enough ordered states that reaches no step of the witness passes it, and a
+log of two states passes the cases of `witnessReboot` and `witnessRekey`. A
+reach case's credit therefore rests on the log being the checker's own for
+the case's inputs, which the judge holds by their digests.
 
 The runner stops a case at 1100 seconds. `safety` alone declares its own
 deadline, 5400 seconds: its search generates 193,695,322 states, 25,309,954
@@ -185,10 +220,21 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,756 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,758 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
-alone. A run records each completed case in
+alone. The `--fields` form alone adds the member `stepped` to each case: for
+a case that the loss family's generator writes under its `rooted` wrapper, a
+case of the tenure family's reclaim wrapper, a search for which the command
+the detect and route families share passes a step and whose case brings no
+definition of its own and no recipe, or a case of a join projection it states
+the step the runner passes to the checker (`step`), the turns that step
+scripts (`turns`, `count`), the action behind them (`action`), whether the
+search starts at the model's own `init` (`model_init`), whether the runner
+rewrites a definition of a source that the case's mutations do not name, as a
+join row's reduction does (`reduced`), and whether the case declares its
+depth as its own bound plus one (`pinned`); for every other case it is
+`null`. A run records each completed case in
 `results.json` and retains the inputs and log under that case's directory.
 `bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
 runner through the same command. See [the tools guide](../docs/agents/tools.md)
@@ -338,7 +384,9 @@ GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT bash scripts/tool.sh verify-receipt
 
 The judge reads a GitHub run and attempt from those two variables alone. It
 refuses a directory with no `shards/`, which it judges as a single run, and
-shards judged with no run identity or with another run's. With a nonempty path
+shards judged with no run identity or with another run's. A single run or a
+shard of `rust-lane.sh quint` ends at an `EVIDENCE` that holds `shards` and
+writes its refusal into `failure.txt` there. With a nonempty path
 from `prepare`, a shard's `Raw shard evidence` step and a join's `Evidence`
 step each ask for 14 days if `job.status` is `success` at that upload, or
 90 days otherwise. A join whose workflow uploads its `shards` directory includes
@@ -5103,7 +5151,11 @@ the recovery stages and the buffers a stall saw held, are outside the model.
 The finite instance has one worker, a deadline of 2 ticks and clock advances
 of 0 to 3 ticks. `rearm` is the owner's arm: an expired worker refuses it,
 and otherwise it stamps the clock's reading and wakes the worker. `disarm`
-clears the stamp and reports whether the worker expired; it wakes nothing.
+reads the clock in its own step, as `Rearmable::disarm` does under the lock
+it clears the stamp with: a running deadline that passed on the clock
+expires there, the worker asks to contain before the disarm returns, and the
+disarm reports the expiry. A disarm inside the deadline clears the stamp,
+reports the worker running and wakes nothing.
 `pass` advances the clock in silence. `wake` advances the clock and wakes the
 worker, which then waits without bound while idle, waits for the rest of a
 running deadline, or, once the deadline has passed on the clock, marks the
@@ -5119,12 +5171,18 @@ Abstractions:
   deadline, which `wake` covers.
 - `rearm` is enabled only while no deadline runs or the worker expired, the
   order the recovery watch keeps and a debug build asserts.
-- The drop of the watchdog, a worker thread that cannot start, a containment
-  that unwinds and the join of an expired worker are omitted.
+- The drop of the watchdog, a worker thread that cannot start and a
+  containment that unwinds are omitted. The join of an expired worker is the
+  containment a latching `disarm` counts in its own step.
+- `Rearmable::due`, the owner's reading of the clock under the lock between
+  two stages, has no action. At or past the deadline it latches the expiry
+  as the model's `disarm` does and leaves the stamp in place, and the
+  production worker then contains on the latched flag. The replay's second
+  driver runs `due` ahead of every `disarm` and requires the model's states.
 - `waits` and `wait` are the count of waits the worker entered and the
   timeout of the last, which the scripted timer records. `armedAt`, `arms`,
-  `idleContained`, `early` and `rearmedExpired` are history the invariants
-  and witnesses read; production keeps none of them.
+  `idleContained`, `early`, `rearmedExpired` and `latched` are history the
+  invariants and witnesses read; production keeps none of them.
 
 | Property | Guarantee |
 |---|---|
@@ -5143,13 +5201,16 @@ reachability witnesses, each checked as the inverted invariant
 refused arm, a disarm before and after the expiry, a silent advance, a wake
 that leaves the worker idle, waiting, contained or already ended) and four
 further states: a wait shorter than the deadline, a second honored arm, a
-disarm that arrives with the clock past the deadline and still finds the
-worker running, and an idle wake with the clock past the deadline. Two
+disarm that reaches the lock ahead of the worker with the clock past the
+deadline and reports the expiry by its own reading, and an idle wake with
+the clock past the deadline. Two
 directed runs are checked with `BOUND` set to the recipe's length, each with
 its reachability case: `watchdog-run-idle-then-full-deadline` (an idle wake
 past the deadline, an arm, a partial wait, the expiry, the disarm that
-reports it and the refused arm) and `watchdog-run-disarm-then-rearm` (two
-episodes that disarm in time, the second with the clock past its deadline).
+reports it and the refused arm) and `watchdog-run-disarm-then-rearm` (an
+episode that disarms in time, then a second whose disarm arrives with the
+clock past its deadline, latches the expiry with one containment and leaves
+the worker ended at the next wake).
 Five mutations each break the property that names the case: a worker that
 keeps running after its expiry (`ContainsAtMostOnce`), an idle worker that
 times the clock (`IdleNeverContains`), an arm that stamps reading zero
@@ -5182,7 +5243,10 @@ expiry flag, the containment count, the count of waits the worker entered
 and the timeout of the last with the model's state, so a trace with a
 changed `dt` on a `pass` or `wake`, or a changed clock reading in any state,
 fails at the changed state. Together the traces reach `init`, every choice
-of `step` and every outcome of every action.
+of `step` and every outcome of every action. A second driver replays every
+trace with `Rearmable::due` ahead of each `disarm` and requires the same
+states, so a deadline that `due` latches ends as the model's `disarm` ends
+it.
 
 The replay reads no production stamp: it checks `armed` through the
 timeouts and the expiry the stamp leads to. A wake of an ended worker is
@@ -5459,6 +5523,9 @@ incarnation `i` is production incarnation `base + i`. Each trace replays at
 `base = u64::MAX - 3`, which puts the model's last incarnation on
 `u64::MAX`, and every committed trace but `retire`, the one trace that
 retires a buffer, also replays at `base = 0` with the same outcomes. The
+test reads whether a trace retires a buffer from its states, a buffer of
+the class `Retired` in one of them: a trace that retires none and holds the word in its metadata alone,
+or in a further member of a buffer's record beside the buffer's class, reads as not retiring. The
 model's `lent` and `raw` counts stand for the replay's own holds and raw
 references, which the device reference count shows as their sum, and its
 `issued` and `reissued` history stays inside the model. Together the traces
@@ -5667,10 +5734,35 @@ one. `bash scripts/tool.sh grace_fixtures` writes the traces
 with `quint run --mbt`: seven directed recipes and six traces of sixteen
 steps of the model's own `step` under pinned seeds, which together reach
 `init` and every choice of `step` with each outcome; the test asserts that
-set. Each trace names the model's sha256. Controls: a driver that releases
+set, and it requires the model's text to hold the `step` line that list is
+written for, through a function of that text: the examples with one more
+choice are refused. Comments count in both checks: some line must match
+exactly, and the text without whitespace must contain `actionstep` exactly
+once. Each trace names the model's sha256. The replay
+refuses, before any state replays, a trace that holds no state or whose
+state count differs from its recorded steps plus one; recorded steps of
+-1, of null or of no member are refused there, with or without a state. It
+fails a trace whose first state is another action than `init`, and a state
+whose pin rows name other readers than 0 and then 1: a missing row, a
+prepended reader-0 row, two rows of one reader, the two reader IDs in the
+other order, a further row behind the two and the committed eras under IDs
+0 and 2 fail at their state. It fails as well a state whose pass records a
+negative smallest pin, in a pass or outside one: -9223372036854775806,
+whose production era is `u64::MAX`, does not read as the value that the
+cursor reports while its pass has seen no pin, for which the model records
+1000. It fails as well a release whose state records a negative stamp: the
+production era of -9223372036854775808 lies above every certified era, so
+the release would answer the recorded `Held`, which the model records for
+no stamp below the certified era.
+Controls: a driver that releases
 at a stamp equal to the certified era, one that skips the second visit and
 one that skips the unpin each fail at the step they change, and a trace
-with a raised certified era fails at its state. A state's label is its
+with a raised certified era fails at its state. A trace altered in one
+member of one recorded event (a pin's outcome, a retirement's value or its
+closing flag) fails at that step, through the comparison of the call's
+mapped return with the event, and a state altered in its era, in a pin,
+in the pass's flag or in an active pass's recorded start, low or next
+field fails at that state. A state's label is its
 event's action or the wrapper `step` gives that action, compared
 case-sensitively: a state relabelled `RETIRE`, `someRetire` or `somePIN`
 fails at that state. The replay is evidence for
@@ -5949,11 +6041,36 @@ whole calls, with the orderings inside a call left to the loom kernel
 `bash scripts/tool.sh reclaim_fixtures` writes the traces with
 `quint run --mbt`: five directed recipes and six traces of eighteen steps
 of the model's own `step` under pinned seeds, which together reach `init`
-and every choice of `step` with each outcome; the test asserts that set.
-Each trace names the model's sha256. Controls: a driver that keeps a guard
+and every choice of `step` with each outcome; the test asserts that set,
+and it requires the model's text to hold the `step` line that list is
+written for, through a function of that text: the examples with one more
+choice are refused. Comments count in both checks: some line must match
+exactly, and the text without whitespace must contain `actionstep` exactly
+once. Each trace names the model's sha256. The replay
+refuses, before any state replays, a trace that holds no state or whose
+state count differs from its recorded steps plus one; recorded steps of
+-1, of null or of no member are refused there, with or without a state. It
+fails a trace whose first state is another action than `init`, a state
+whose pin rows name other readers than 0 and then 1 (a missing row, a
+prepended reader-0 row, two rows of one reader, the two reader IDs in the
+other order, a further row behind the two and the committed eras under IDs
+0 and 2 fail at their state), and a state
+whose recorded incarnation lies outside `u32`: neither 2^32 + 1 nor
+1 - 2^32 reads as incarnation 1. It fails as well a state whose pass
+records a negative smallest pin, in a pass or outside one: -1 does not
+read as the `u64::MAX` that
+the cursor reports while its pass has seen no pin, for which the model
+records 1000. Controls: a driver that keeps a guard
 past its exit, one that keeps a dropped lease and one that skips the
 certification call that completes a pass each fail at the step they
 change, and a trace with a raised certified era fails at its state. A
+trace altered in one member of one recorded event (a certification's
+outcome or its value, a service's released or returned flag) fails at that
+step, through the comparison of the call's mapped return with the event,
+and a state altered in one member the replay compares (the era, either
+reader's pin, the slot's incarnation, its count, its stamp while retired,
+the pass's flag, an active pass's recorded start, low or next field, the
+leases outstanding) fails at that state. A
 state's label is its event's action or the wrapper `step` gives that
 action, compared case-sensitively: a state relabelled `RETIRE`,
 `someRetire` or `someENTER` fails at that state. The
@@ -5995,11 +6112,13 @@ Abstractions:
   length of a run of 2^24 - 1 units or more, a run reservation with its
   count and tail, `publish`, `retire` and the restoring constructors are
   omitted.
-- `held` holds the extents reserved and not returned. The caller returns
-  only an extent it holds or one the allocator refuses; a return that names
-  taken units of another extent is outside the model, as it is outside the
-  allocator's held check. `misplaced` is history the fit invariant reads.
-  The allocator keeps neither.
+- `held` holds the extents reserved and not returned. `held` names no
+  owner. A return of a range that equals a held extent is accepted, whoever
+  returns it; a return of a range that covers a free unit or passes the
+  volume's end runs and is refused `NotHeld`; and a return of any other
+  range, one inside the volume whose units are all taken and that equals no
+  held extent, is not enabled, so it is outside the model. `misplaced` is
+  history the fit invariant reads. The allocator keeps neither.
 
 | Property | Guarantee | Record clause |
 |---|---|---|
@@ -7004,7 +7123,7 @@ outcome by construction.
 [The Rust trace declaration](../crates/kestrike-tools/src/quint_check/loss.rs) declares the 118 traces committed under
 `crates/kestrike/src/failover/loss_replay_fixtures`: the recipe of each of
 the nine directed runs of [the loss family](../crates/kestrike-tools/src/quint_check/loss.rs), 49 recipes of its
-own (`REPLAY_RECIPES`), and 60 seeded traces, four for each of the fifteen
+own (`recipes` of [`loss_replay_recipes.rs`](../crates/kestrike-tools/src/quint_check/loss_replay_recipes.rs)), and 60 seeded traces, four for each of the fifteen
 roots of the loss model, each the root's prefix followed by 20 free steps of
 the model's `step` under its seed. From the `issued`, `released` and `failed`
 roots the seed 0x7903 draws the trace of the seed 0x7901, state for state,
@@ -8847,7 +8966,7 @@ It declares 97 traces, committed under
 `crates/kestrike/src/failover/standbys_replay_fixtures`:
 the recipe of every run and recipe case of [the standbys family](../crates/kestrike-tools/src/quint_check/standbys/family.rs)
 in that case's instance but `renewedEntryKeptWhileRecording` (47), eighteen
-recipes of its own (`REPLAY_RECIPES`) that reach the designation's `stale`,
+recipes of its own (the static `REPLAY` of that declaration) that reach the designation's `stale`,
 `asis` and `unenrolled` results, a designation stale by the attempt alone
 and one stale by the generation alone, the candidate filter's exclusion by a
 process that holds a slot, unknown outcomes of the attach record's, the
@@ -9864,7 +9983,7 @@ label is "exhaustive within the instance".
 
 ### The cases
 
-[The mint family](../crates/kestrike-tools/src/quint_check/mint.rs) declares forty-one cases. `mint-typecheck`
+[The mint family](../crates/kestrike-tools/src/quint_check/mint.rs) declares forty-two cases. `mint-typecheck`
 runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
 
 - `mint-safety` checks `safety`, the conjunction of the two properties
@@ -9905,7 +10024,7 @@ Nine witnesses are each checked as the inverted invariant `not(witness)`:
 | `witnessStaleRefused` | the losing race: a stale-version bump refused with no mint |
 | `witnessLostCommit` | a lost bump, its reply undelivered, that commits behind a restart's read and mints nothing; the place of the sender's stop is left open, and the two three-run cases fix it |
 
-Eighteen mutations each change one line of the model's copy, and each
+Nineteen mutations each change one line of the model's copy, and each
 case must end in the violation of its one invariant. The last column
 names the other invariants the mutant violates, each run once on the
 case's scheduler and recipe; every other invariant held on a completed
@@ -9932,6 +10051,7 @@ states nothing for 28.
 | `mint-mutant-commit-keeps-the-first-binding` | the first commit binds its slot and later commits keep it, which an oracle accepting any committed slot passes | `InDomain` | none |
 | `mint-mutant-commit-keeps-the-value` | a commit moves the version and keeps `E` and the binding | `InDomain` | `NoEpochReuse` |
 | `mint-mutant-write-skips-a-version` | the outside write moves the version by two | `InDomain` | none |
+| `mint-mutant-write-skips-a-version-at-the-write` | the same change, in a directed run of that one action from `E = 1`, which ends at the write; with `InDomain`'s version equation weakened to the range 0 to 4 the free row above still ends in a violation and this row holds, so this row holds the equation against a version above the count at the write | `InDomain`: the version at the write | none |
 | `mint-mutant-write-moves-the-binding` | the outside write binds slot 1, in a directed run of that one action from `E = 1` | `InDomain`: the binding at the initial `E`, an earlier holder | none |
 | `mint-mutant-write-moves-the-fresh-binding` | the same change, in a directed run of that one action from `E = 0` | `InDomain`: the binding at the initial `E`, no incarnation | none |
 | `mint-mutant-epoch-off-the-rule` | mints under `2n + 3` | `InDomain` | `MintAfterBump` |

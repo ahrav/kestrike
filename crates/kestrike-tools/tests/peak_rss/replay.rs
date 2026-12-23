@@ -30,7 +30,7 @@ use crate::weaken_orderings::top;
 
 pub(super) const SCRIPT: &str = "scripts/peak-rss.py";
 pub(super) const BLOB: &str = "2996a86f52d5a633f18d922d0fe9296f51184f4c";
-/// The commit from whose blob of [`SCRIPT`] the recorder wrote the four documents.
+/// The commit whose blob of [`SCRIPT`] the four documents were recorded from.
 pub(super) const BASE: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
 const LIMIT: Duration = Duration::from_secs(60);
 const WORKERS: usize = 8;
@@ -186,11 +186,6 @@ pub(super) fn refusal(exit: &str, stdout: &[u8], stderr: &[u8]) -> Value {
         .map_or(Value::Null, |line| bytes(&line))
 }
 
-pub(super) enum Arm<'a> {
-    Script(&'a Path),
-    Tool,
-}
-
 fn made(path: &Path, mode: u32, data: &[u8]) -> File {
     let mut file = OpenOptions::new()
         .write(true)
@@ -269,10 +264,10 @@ fn waited(mut child: std::process::Child, shown: &str) -> std::process::ExitStat
     }
 }
 
-/// `outcome` runs `case` in a directory of its own and returns its standard streams, its end, its
-/// refusal and the entries of that directory, with the directory's path as `{dir}`, the script's
-/// directory as `{script}` and each measured peak of a `peaks` file as `{peak}`.
-pub(super) fn outcome(case: &Case, arm: &Arm) -> Object {
+/// `outcome` runs `case` through the launcher in a directory of its own and returns its standard
+/// streams, its end, its refusal and the entries of that directory, with the directory's path as
+/// `{dir}` and each measured peak of a `peaks` file as `{peak}`.
+pub(super) fn outcome(case: &Case) -> Object {
     let scratch = scratch("replay");
     let (dir, io) = (scratch.0.join("case"), scratch.0.join("io"));
     for directory in [&dir, &io] {
@@ -299,37 +294,16 @@ pub(super) fn outcome(case: &Case, arm: &Arm) -> Object {
         made(&io.join("stdout"), 0o600, b""),
         made(&io.join("stderr"), 0o600, b""),
     );
-    let (mut command, script) = match arm {
-        Arm::Tool => {
-            let mut command = Command::new("bash");
-            command
-                .arg(top().join("scripts/tool.sh"))
-                .arg(kestrike_tools::tools::peak_rss::NAME);
-            (command, None)
-        }
-        Arm::Script(path) => {
-            let mut command = Command::new("python3");
-            command.arg("-B").arg(path);
-            (command, path.parent())
-        }
-    };
+    let mut command = Command::new("bash");
     command
+        .arg(top().join("scripts/tool.sh"))
+        .arg(kestrike_tools::tools::peak_rss::NAME)
         .args(case.words.iter().map(|word| at(word)))
         .current_dir(&dir)
         .env_clear();
-    // The launcher's build takes the entries of `launcher::kept`; the script starts no launcher
-    // and takes the test process's `PATH` alone.
-    match arm {
-        Arm::Tool => {
-            command.envs(launcher::kept(&["PATH"], std::env::vars_os()));
-        }
-        Arm::Script(_) => {
-            if let Some(path) = std::env::var_os("PATH") {
-                command.env("PATH", path);
-            }
-        }
-    }
+    // The launcher's build takes the entries of `launcher::kept`.
     command
+        .envs(launcher::kept(&["PATH"], std::env::vars_os()))
         .envs(homes())
         .env("RUSTUP_AUTO_INSTALL", "0")
         .env("PYTHONDONTWRITEBYTECODE", "1");
@@ -350,11 +324,7 @@ pub(super) fn outcome(case: &Case, arm: &Arm) -> Object {
     let marked = |data: &[u8]| -> Vec<u8> {
         let data = replaced(data, shown.as_bytes(), corpus::DIR.as_bytes());
         let probe = regex::bytes::Regex::new(r"(peak-rss(?:\.py)?\.holds\.)[0-9a-f]{32}").unwrap();
-        let data = probe.replace_all(&data, &b"${1}{random}"[..]).into_owned();
-        match script {
-            Some(place) => replaced(&data, place.as_os_str().as_bytes(), b"{script}"),
-            None => data,
-        }
+        probe.replace_all(&data, &b"${1}{random}"[..]).into_owned()
     };
     let (out, err) = (
         marked(&fs::read(io.join("stdout")).unwrap()),
@@ -371,7 +341,7 @@ pub(super) fn outcome(case: &Case, arm: &Arm) -> Object {
     held
 }
 
-pub(super) fn outcomes(cases: &[Case], arm: &Arm) -> Vec<Object> {
+pub(super) fn outcomes(cases: &[Case]) -> Vec<Object> {
     let next = AtomicUsize::new(0);
     let mut slots: Vec<Option<Object>> = vec![None; cases.len()];
     thread::scope(|scope| {
@@ -384,7 +354,7 @@ pub(super) fn outcomes(cases: &[Case], arm: &Arm) -> Vec<Object> {
                         let Some(case) = cases.get(at) else {
                             break done;
                         };
-                        done.push((at, outcome(case, arm)));
+                        done.push((at, outcome(case)));
                     }
                 })
             })
@@ -624,7 +594,7 @@ pub(super) fn command_mismatches(
         );
     }
     let started: Vec<Case> = run.iter().map(|(_, case)| (*case).clone()).collect();
-    let got = outcomes(&started, &Arm::Tool);
+    let got = outcomes(&started);
     let stated = differences();
     let mut failed = Vec::new();
     for ((row, _), held) in run.iter().zip(&got) {

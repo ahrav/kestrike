@@ -18,12 +18,17 @@ const SETTLE: Duration = Duration::from_millis(300);
 const BOUND: Duration = Duration::from_secs(20);
 
 /// A clock the test sets and an untimed wait the test wakes; every wait
-/// records the timeout the worker asked for.
+/// records the timeout the worker asked for. While the hold from
+/// [`Script::cross`] is active, the wait returns only once an expiry is
+/// latched or the watchdog dropped.
 #[derive(Default)]
 struct Script {
     now: Mutex<Duration>,
     waits: Mutex<Vec<Duration>>,
     waited: Condvar,
+    /// The worker counts each return from `wake.wait` while holding the watchdog's lock.
+    wakes: Mutex<u32>,
+    crossed: Mutex<bool>,
 }
 
 impl Timer for Arc<Script> {
@@ -33,13 +38,19 @@ impl Timer for Arc<Script> {
 
     fn wait<'a>(
         &self,
-        state: MutexGuard<'a, State>,
+        mut state: MutexGuard<'a, State>,
         wake: &Condvar,
         timeout: Duration,
     ) -> MutexGuard<'a, State> {
         self.waits.lock().unwrap().push(timeout);
         self.waited.notify_all();
-        wake.wait(state).unwrap_or_else(PoisonError::into_inner)
+        loop {
+            state = wake.wait(state).unwrap_or_else(PoisonError::into_inner);
+            *self.wakes.lock().unwrap() += 1;
+            if state.decided() || !*self.crossed.lock().unwrap() {
+                return state;
+            }
+        }
     }
 }
 
@@ -56,12 +67,39 @@ impl Script {
     }
 
     /// Sets the clock to `now` and wakes the worker under the watchdog's
-    /// lock, so the worker sees the new time on this wake.
+    /// lock, so the worker sees the new time on this wake. It clears the
+    /// hold that [`cross`](Self::cross) set.
     fn advance_and_wake(&self, shared: &Shared, now: Duration) {
         let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *self.crossed.lock().unwrap() = false;
         *self.now.lock().unwrap() = now;
         shared.1.notify_all();
         drop(guard);
+    }
+
+    /// `cross` sets the clock to `now` and the hold under the watchdog's
+    /// lock, wakes the worker and waits until the worker counted that wake.
+    /// While the hold is active, the worker stays in `Timer::wait` until an
+    /// expiry latches or the watchdog drops.
+    fn cross(&self, shared: &Shared, now: Duration) {
+        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *self.crossed.lock().unwrap() = true;
+        *self.now.lock().unwrap() = now;
+        let before = *self.wakes.lock().unwrap();
+        shared.1.notify_all();
+        drop(guard);
+        let notified = Instant::now();
+        while *self.wakes.lock().unwrap() == before {
+            assert!(
+                notified.elapsed() < BOUND,
+                "the worker returned from its wait"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            !watchdog::expired(shared),
+            "the woken worker published no expiry while the hold is active"
+        );
     }
 
     /// Sets the clock without waking the worker.
@@ -234,11 +272,12 @@ impl Scripted {
         watchdog::expired(&self.shared)
     }
 
-    /// Sets the scripted clock to the deadline once the worker has recorded a timed wait, and wakes nothing: the
-    /// next reader of the clock finds the deadline reached.
+    /// After the worker records its requested timeout, `cross` sets the scripted clock to the deadline.
+    /// While the hold from [`Script::cross`] is active, the worker stays in `Timer::wait` until an expiry
+    /// latches or the watchdog drops.
     pub(crate) fn cross(&self) {
         self.script.until_timing();
-        self.script.advance(self.deadline);
+        self.script.cross(&self.shared, self.deadline);
     }
 
     /// Sets the scripted clock to `now` and wakes the worker, then waits up to `BOUND` in real time until the worker
@@ -590,6 +629,36 @@ fn a_disarm_before_the_deadline_returns_the_worker_to_idle_for_the_next_rearm() 
     assert_eq!(script.until_waiting(4)[3], DEADLINE);
     drop(watchdog);
     assert_eq!(observer.entries(), 0);
+}
+
+#[test]
+fn a_disarm_reads_a_deadline_reached_since_the_last_due_check_and_contains_once() {
+    let short = DEADLINE - Duration::from_nanos(1);
+    for (reading, expired) in [(short, false), (DEADLINE, true)] {
+        let (mut watchdog, script, observer) = idle();
+        script.until_waiting(1);
+        assert!(watchdog.rearm(), "{reading:?}");
+        assert_eq!(script.until_waiting(2)[1], DEADLINE, "{reading:?}");
+        assert!(!watchdog.due(), "{reading:?}: the check finds time left");
+        script.cross(&watchdog.shared(), reading);
+        assert!(!watchdog.expired(), "{reading:?}: the expiry flag is clear");
+        assert_eq!(watchdog.disarm(), expired, "{reading:?}");
+        assert_eq!(watchdog.expired(), expired, "{reading:?}");
+        assert_eq!(observer.entries(), usize::from(expired), "{reading:?}");
+        assert_eq!(
+            *observer.expired_at_entry.lock().unwrap(),
+            vec![true; usize::from(expired)],
+            "{reading:?}: the expiry is published at containment entry"
+        );
+        assert_eq!(watchdog.rearm(), !expired, "{reading:?}: the next arm");
+        drop(watchdog);
+        assert_eq!(observer.entries(), usize::from(expired), "{reading:?}");
+        assert_eq!(
+            *script.waits.lock().unwrap(),
+            [Duration::MAX, DEADLINE],
+            "{reading:?}: the worker timed the one deadline and read no later clock"
+        );
+    }
 }
 
 /// The production timer: a short deadline expires and contains within the

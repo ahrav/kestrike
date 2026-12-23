@@ -990,6 +990,12 @@ pub struct PacketMempool<'a> {
 #[repr(C, align(64))]
 struct Line([u8; 64]);
 
+/// The room one packet buffer of `stride` bytes has as an mbuf states it to the device: the data room of the stride's packet layout with the native headroom. `None` for a stride with no packet layout, and for one whose room passes the `u16` an mbuf holds its room in. A packet mempool's construction refuses a kind by this predicate, and the hosted configuration reads it ahead of any native step, so the two never differ.
+pub(crate) fn mbuf_room(stride: usize) -> Option<u16> {
+    let layout = PacketLayout::of(stride)?;
+    u16::try_from(layout.data_room + sys::RTE_PKTMBUF_HEADROOM as usize).ok()
+}
+
 impl<'a> PacketMempool<'a> {
     /// The receive pool of `device` over the buffers of `view`, the endpoint's receive view, each object at its buffer's mbuf offset with its registered IOVA, charging its retained state to `budget`.
     ///
@@ -1103,8 +1109,7 @@ impl<'a> PacketMempool<'a> {
         if device.registration() != registration.id() {
             return Err(MempoolError::Device);
         }
-        let room = u16::try_from(layout.data_room + sys::RTE_PKTMBUF_HEADROOM as usize)
-            .map_err(|_| MempoolError::Kind)?;
+        let room = mbuf_room(spec.buffer_len as usize).ok_or(MempoolError::Kind)?;
         if spec.count == 0 {
             return Err(MempoolError::Kind);
         }
