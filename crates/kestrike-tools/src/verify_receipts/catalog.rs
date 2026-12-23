@@ -10,11 +10,12 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::checker::{Checker, PROFILED, TAG_COMPARE, checker_declaration};
+use super::checker::{Checker, PROFILED, QUINT, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
 use super::lane::{Arch, Build, Mode};
 use super::placement::{LIBRARY_CRATE, Place, Required, Resolved};
 use super::quint_cases::Runner;
+use super::quint_declaration::QuintDeclaration;
 use super::records::{keyed, malformed, records_of};
 use super::report::Refusal;
 use super::rooting::{Kind, Rooting, rooting_and_harness};
@@ -231,9 +232,12 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
 /// cases, each control's text and each place's manifest once, and its reader keeps the `fn` it
 /// selects for each control's test, since the checkout's sources stay unchanged for the call.
+/// The Quint declaration is the one parse its command lends it, which the admission's check of
+/// the `blocked` mapping reads too.
 pub(super) struct Catalog<'a> {
     top: &'a Path,
     quint: &'a Runner,
+    declaration: &'a QuintDeclaration<'a>,
     inventory: &'a Value,
     fuzz: &'a [Text],
     qualified: &'a [Text],
@@ -254,11 +258,13 @@ pub(super) struct Catalog<'a> {
 
 impl<'a> Catalog<'a> {
     /// `new` constructs a `Catalog` for the declared `inventory`; `quint` lists the Quint
-    /// runner's cases, `fuzz` names the lanes whose records may name no test, and `qualified`
-    /// the qualified test lanes.
+    /// runner's cases, `declaration` is the command's parse of the Quint declaration, `fuzz`
+    /// names the lanes whose records may name no test, and `qualified` the qualified test
+    /// lanes.
     pub(super) fn new(
         top: &'a Path,
         quint: &'a Runner,
+        declaration: &'a QuintDeclaration<'a>,
         inventory: &'a Value,
         fuzz: &'a [Text],
         qualified: &'a [Text],
@@ -266,6 +272,7 @@ impl<'a> Catalog<'a> {
         Self {
             top,
             quint,
+            declaration,
             inventory,
             fuzz,
             qualified,
@@ -291,7 +298,8 @@ impl<'a> Catalog<'a> {
     }
 
     /// `checker_declaration` returns the declaration for `job`. For Kani, the judge expands the
-    /// returned object's `profiles`.
+    /// returned object's `profiles`. For Quint it is the parse of [`QuintDeclaration`] that the
+    /// command lends.
     ///
     /// # Errors
     ///
@@ -301,6 +309,9 @@ impl<'a> Catalog<'a> {
         let checker =
             Checker::of(job).ok_or_else(|| Fault::new("KeyError", Text::from(job).repr()))?;
         let name = checker.job();
+        if name == QUINT {
+            return self.declaration.value();
+        }
         if !self.declarations.contains_key(name) {
             let declared = checker_declaration(&Starts::own(self.top), REJUDGE, checker)?;
             self.declarations.insert(name, declared);

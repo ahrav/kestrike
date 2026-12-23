@@ -2317,7 +2317,7 @@ fn reopening_confirm(committed: bool) -> (bool, Open, bool, u64, Option<SuffixDu
             handoff: true,
             publication: true,
         });
-        duties.settle(Ok((read, false)), Open::Opening, 0);
+        duties.settle((Ok((read, false)), false), Open::Opening, 0);
         let capture = duties.capture.as_ref().unwrap();
         let (due, published) = (capture.publish_due, capture.published);
         let settled = duties.unsettled.is_none();

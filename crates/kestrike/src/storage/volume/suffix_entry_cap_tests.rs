@@ -827,6 +827,7 @@ fn first_tenure_on(
         (storage, &[]),
         BOUNDS,
     )
+    .0
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
     drop(held);
@@ -1226,6 +1227,7 @@ fn warm_tenure_on(
         (storage, &ends),
         bounds,
     )
+    .0
     .expect("premise: the successor's suffix is recorded");
     assert!(opened, "premise: the successor's suffix log opens");
     let mut dev = Device { volume, control };
@@ -1254,6 +1256,7 @@ fn warm_tenure_on(
             let again = (committed, own);
             let (_, opened) =
                 open_suffix(&mut host, &mut possible, again, (storage, &ends), bounds)
+                    .0
                     .expect("premise: the opening over the record of the tenure's own Publish");
             assert!(
                 !opened,
@@ -1313,6 +1316,7 @@ fn warm_tenure_on(
             let again = (forged, own);
             let (_, opened) =
                 open_suffix(&mut host, &mut possible, again, (storage, &ends), bounds)
+                    .0
                     .expect("premise: the opening over the forged record");
             assert!(
                 !opened,
@@ -1667,6 +1671,7 @@ fn a_replacement_pass_refuses_fills_until_the_suffix_opens_and_publishes() {
         (&storage, &[]),
         BOUNDS,
     )
+    .0
     .expect("premise: the tenure's suffix is recorded");
     let after = attempted(&storage, &mut dev, 4);
     landed(&storage, &mut dev);
@@ -2023,6 +2028,7 @@ fn wide_first_tenure(keys: &Keys, tail: Tail) -> (Shared, Media, usize) {
         (&storage, &[]),
         BOUNDS,
     )
+    .0
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
     if tail == Tail::Suffix {
@@ -2230,6 +2236,7 @@ fn two_extent_tenure() -> Rows {
         (&storage, &[]),
         BOUNDS,
     )
+    .0
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
     let before = membership(&storage);
@@ -2448,6 +2455,7 @@ fn placement_behind_a_close(plant: bool) -> Placement {
         (&storage, &[]),
         BOUNDS,
     )
+    .0
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
     let at_open = writes(&dev.control);

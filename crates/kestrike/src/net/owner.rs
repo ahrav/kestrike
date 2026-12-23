@@ -365,7 +365,8 @@ pub struct OwnerReport {
     /// Session-admitted frames whose wire generation names another operation's
     /// live record or retained row, including an expired row.
     pub wrong_operation: u64,
-    /// Lookups whose object's header named another key: fingerprint false positives, answered `Missing`.
+    /// Lookups whose object's first header named another key, answered `Missing`: a fingerprint's collision, or
+    /// another key's record at the object's first extent, or the device answered the read from another extent.
     pub false_positives: u64,
     /// Read refusals a correct owner never sees, answered `OwnerUnavailable`.
     pub defects: u64,
@@ -575,6 +576,9 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// Whether `page_entries` are the entries of a page write in flight, from [`Owner::cover_begin`] until
     /// [`Owner::cover_end`] ends its step.
     covering: bool,
+    /// [`Owner::refuse_mutations`] sets this latch for the rest of the tenure. Each INVALIDATE then refuses `History`
+    /// before any removal or coverage hold.
+    mutations_refused: bool,
     /// Poll-gap observations use the last turn's start time, the source counters at that start, and the last
     /// ended turn's activity.
     last_poll_us: Option<u64>,
@@ -1620,6 +1624,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             invalidations: Vec::with_capacity(INVALIDATIONS),
             page_entries: Vec::with_capacity(INVALIDATIONS),
             covering: false,
+            mutations_refused: false,
             last_poll_us: None,
             turn_start: TurnSources::default(),
             last_turn: TurnSources::default(),
@@ -2052,7 +2057,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.armed = true;
         self.observe_gap(now_us);
         self.turn_start = self.turn_sources();
-        self.put.begin_turn();
+        self.put.begin_turn(self.volume.waiting_runs());
+        // The volume counts the turn's payload commands against the same allowance, so its flushes submit at most that many runs and the rest wait for the next turn.
+        self.volume
+            .begin_write_turn(u32::try_from(self.config.put.commands).unwrap_or(u32::MAX));
         // Device returns arrive through the transport even while the owner is closed, so draining requests release; taking them first lets this turn's ACKs and reap drop the chunks they free.
         self.transport.reclaim();
         #[cfg(test)]
@@ -2301,12 +2309,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// the retention account of the attach's recovery report, the recovery I/O share's peak window, the live
     /// attaches of the last own-volume read, the coverage page census, the suffix backlog on the platform clock,
     /// the held INVALIDATEs, and the attach's read counts: its complete reads, and its reads that failed their
-    /// identity or checksum check other than a first extent's key mismatch, which the read answers `Missing`. The
-    /// retention account is present once the warm load commits, or ends `Unloadable`, `Collided` or
-    /// `MetadataFailed` after its stage recorded the decoded load's account, and then fixed for the attach.
+    /// identity or checksum check. A first extent's key mismatch, which the read answers `Missing`, counts among
+    /// the failed reads, and a fingerprint's collision counts as one. The retention account is present once the
+    /// warm load commits, or ends `Unloadable`, `Collided` or `MetadataFailed` after its stage recorded the
+    /// decoded load's account, and then fixed for the attach.
     /// `observed` gives the enumeration, the store alarm and counts, the recovery status, the capture counts, the
-    /// quarantine gauge, the owed publication as `publication_due`, and the roll flags, which the entry copies and
-    /// derives from no other source; a quarantine gauge whose count exceeds its limit reads unavailable.
+    /// quarantine gauge, the owed publication as `publication_due`, the roll flags, and the `spent` flag, which the
+    /// entry copies directly; a quarantine gauge whose count exceeds its limit reads unavailable.
     /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal and the warm
     /// report's cause. An attach that opened cold reports the refusal and cause of the recovery status's
     /// cold-fallback record when the record's drop stands at a lower `E` of the attach's generation and owner
@@ -2365,6 +2374,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             // No attach ends quarantined, so bit 1 of the entry's flags byte stays zero in the report's wire layout.
             quarantine: false,
             flip: authority.flip.is_some(),
+            spent: observed.spent,
             withdrawal: authority.withdrawal.map(Withdrawal::from),
             refusal: authority.refusal.map(Refusal::from),
             enumeration: observed.enumeration,
@@ -3906,8 +3916,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         read.done = true;
                     }
                     // `info` is present once the first extent's header
-                    // verified, so a key mismatch without it is the lookup's
-                    // false positive and one with it a later extent's.
+                    // verified, so a key mismatch without it is the first
+                    // extent's, a fingerprint's collision or another key's
+                    // record there or the device answered the read from
+                    // another extent, and one with it a later extent's.
                     let verified = info.is_some();
                     report.false_positives += u64::from(
                         status == ReadStatus::HeaderMismatch(HeaderMismatch::Key) && !verified,
@@ -4233,7 +4245,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// `receive_fill` returns `ReceiveError::Revoked` before consuming input when the installed fencing's `Fencing::admits` returns `false` for `fill`; otherwise, it follows [`WritableFill::receive`].
+    /// `receive_fill` returns `ReceiveError::Revoked` before consuming input when the installed fencing's `Fencing::admits` returns `false` for `fill`. At a nonzero `write_join` it returns `ReceiveError::TableFull` before consuming input while a remote PUT below its peer's share found no write command in the last turn: each run a local fill opens reserves a command of the next turn's allowance, so the waiting PUT takes that turn's command first. Otherwise, it follows [`WritableFill::receive`].
     pub fn receive_fill(
         &mut self,
         fill: &mut WritableFill<'s, 'a, P>,
@@ -4244,6 +4256,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .is_some_and(|fencing| !fencing.admits(fill.key(), fill.version()))
         {
             return Err(ReceiveError::Revoked);
+        }
+        if self.volume.joins_writes() && self.put.waits_for_command() {
+            return Err(ReceiveError::TableFull);
         }
         fill.receive(&mut self.volume, input, budget)
     }
@@ -4290,7 +4305,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// After [`Owner::close`] or during [`DrainStage::Mutations`], `invalidate` returns `Closed` and preserves the mapping: an acknowledged close cuts off later invalidations. Otherwise, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
+    /// After [`Owner::close`] or during [`DrainStage::Mutations`], `invalidate` returns `Closed` and preserves the mapping: an acknowledged close cuts off later invalidations. After [`Owner::refuse_mutations`] it returns `History`. Otherwise, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
+    /// With `mutations_refused` set, `invalidate` returns `Closed` if admission is `Closed`, `draining()` is `Some(DrainStage::Mutations)`, or storage is closed. Otherwise, `invalidate` returns `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases.
     pub fn invalidate(
         &mut self,
         key: &[u8; 32],
@@ -4300,9 +4316,32 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.admission == Admission::Closed || self.draining() == Some(DrainStage::Mutations) {
             return Err(InvalidateError::Closed);
         }
+        if self.mutations_refused {
+            use crate::failover::serving::State;
+            if self.volume.storage().is_closed() {
+                return Err(InvalidateError::Closed);
+            }
+            if matches!(
+                self.volume.authority_state(),
+                State::Withdrawn | State::Closed
+            ) {
+                return Err(InvalidateError::Withdrawn);
+            }
+            return Err(InvalidateError::History);
+        }
         let invalidation = self.volume.storage().invalidate(key, tries, budget)?;
         self.maintain_rest_until_us = None;
         Ok(invalidation)
+    }
+
+    /// `refuse_mutations` sets `mutations_refused` for the rest of the tenure. [`Owner::invalidate`],
+    /// [`Owner::invalidate_interval`] and a wire INVALIDATE then return `History` before any key removal or coverage
+    /// hold. [`Owner::invalidate`] returns `Closed` when admission is closed or the owner is draining mutations.
+    pub(crate) fn refuse_mutations(&mut self) {
+        if !self.mutations_refused {
+            self.drop_held();
+        }
+        self.mutations_refused = true;
     }
 
     /// The installed fencing governs FILL admission and INVALIDATE writes for the tenure's coverage pages. Installation requires `PutReport::published` to be zero and `published_locally` to be false, placing it before the owner's first published wire PUT or local fill. Under a warm bootstrap the fencing's coverage must stay as the restart or takeover returned it, with no `hold`, `cover_begin` or `cover_page` before the warm load's `LoadComplete`: the warm source checks restored entries against the coverage as it stood then, and the owner keeps it so by refusing every coverage hold while the readiness reads `Detached` or `Loading`.
@@ -4443,7 +4482,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// `invalidate_interval` returns `Closed` when `mutation_open` fails after unwind observation, `Withdrawn` for absent or withdrawn fencing and for a serving authority in `Withdrawn` or `Closed`, and `Contended` when `INVALIDATIONS` pairs are queued and the pair is new, or while readiness reads `Detached` or `Loading` and the attach restores bindings through a warm bootstrap, which can still install and publish a restored binding of the key after the removal. It propagates removal errors. Errors preserve coverage and queued pairs. If the entry already has a queued pair, the method returns `Ok(None)` and preserves the earlier removal.
+    /// `invalidate_interval` returns `Closed` when `mutation_open` fails after unwind observation, `Withdrawn` for absent or withdrawn fencing and for a serving authority in `Withdrawn` or `Closed`, and `Contended` when `INVALIDATIONS` pairs are queued and the pair is new, or while readiness reads `Detached` or `Loading` and the attach restores bindings through a warm bootstrap, which can still install and publish a restored binding of the key after the removal. It returns `History` after [`Owner::refuse_mutations`], and it propagates removal errors. Errors preserve coverage and queued pairs. If the entry already has a queued pair, the method returns `Ok(None)` and preserves the earlier removal.
     pub fn invalidate_interval(
         &mut self,
         key: &[u8; 32],
@@ -4480,6 +4519,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if self.readiness().initializing() && self.volume.warms() {
             return Err(InvalidateError::Contended);
+        }
+        if self.mutations_refused {
+            return Err(InvalidateError::History);
         }
         let session = |asker: Option<Asker>| asker.map(|asker| (asker.peer, asker.epoch));
         let joins = |held: &Held| {
@@ -4557,11 +4599,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         !self.invalidations.is_empty() || self.covering
     }
 
-    /// Whether coverage page writes may go on: after unwind observation, `mutation_open` succeeds and authority is `Serving`. While it is `PreBoundary` or `Recovering` the held entries stay held; when `mutation_open` fails or authority is `Withdrawn` or `Closed`, every held entry is discarded unacknowledged. Either `false` ends the page write in flight, if any, with nothing acknowledged, so a caller holding a follow-up request of that write drops it.
+    /// After unwind observation, coverage page writes can proceed when `mutation_open` succeeds, `mutations_refused` is clear, and authority is `Serving`. A failed `mutation_open`, a set `mutations_refused` latch, or `Withdrawn` or `Closed` authority discards all held entries unacknowledged. Otherwise, `PreBoundary` and `Recovering` retain held entries. A `false` result ends any in-flight page write without acknowledgement; the caller drops any follow-up request for that write.
     pub fn cover_open(&mut self) -> bool {
         use crate::failover::serving::State;
         self.observe_unwind();
-        let open = self.mutation_open().is_ok();
+        let open = self.mutation_open().is_ok() && !self.mutations_refused;
         match self.volume.authority_state() {
             State::Serving if open => return true,
             State::PreBoundary | State::Recovering if open => {}
@@ -5494,7 +5536,7 @@ pub(super) fn refusal_status(refusal: ReadRefusal) -> (Status, bool) {
     (status, false)
 }
 
-/// The wire status of a read that ended other than complete, where `verified` says an earlier extent's header verified: a first extent's header naming another key answers the lookup's fingerprint false positive `Missing`, and a later extent's, reached through the object's block, an integrity failure.
+/// The wire status of a read that ended other than complete, where `verified` says an earlier extent's header verified: a first extent's header naming another key, the lookup's fingerprint false positive or another key's record at that extent or the device answered the read from another extent, answers `Missing`, and a later extent's, reached through the object's block, an integrity failure.
 pub(super) fn read_status(status: ReadStatus, verified: bool) -> Status {
     match status {
         ReadStatus::DeviceError => Status::DeviceError,

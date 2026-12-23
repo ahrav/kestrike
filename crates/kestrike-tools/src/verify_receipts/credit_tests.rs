@@ -30,6 +30,8 @@ const CATALOG: &str = r#"{"records": [
      "controls": []},
     {"id": "open", "job": "quint", "tests": ["q1"], "controls": []},
     {"id": "withheld", "job": "quint", "tests": ["q2"], "controls": []},
+    {"id": "by-control", "job": "quint", "tests": ["q1"],
+     "controls": [{"test": "q2", "violation": "x"}]},
     {"id": "built", "job": "workspace", "tests": ["w::one"], "controls": []},
     {"id": "interpreted", "job": "miri", "tests": ["m::one"], "controls": []},
     {"id": "unkeyed", "job": "loom", "tests": ["l::one"], "controls": []}
@@ -719,6 +721,29 @@ fn a_quint_lane_leaves_out_the_records_an_external_gate_withholds() {
             "- b: x withheld at g1; no credit",
             "- b: y withheld at g2; no credit",
         ]
+    );
+}
+
+/// A Quint lane holds the declaration's `blocked` mapping to the declaration's rule: a mapping
+/// that names a case the declaration's `tests` do not hold is the lane's refusal of the
+/// declaration, and `credit` returns it as its fault and judges no record. The mapping here
+/// names `q3` beside the tests `q1` and `q2`, and no record of the catalog cites `q3`, so a
+/// rule that read the mapping and did not validate it would withhold nothing and judge all
+/// three Quint records.
+#[test]
+fn a_quint_lane_is_a_fault_where_the_blocked_mapping_names_an_undeclared_case() {
+    let world = World::new("credit-quint-undeclared");
+    fs::write(
+        world.top.0.join("verification/quint/expected.json"),
+        r#"{"tests": ["q1", "q2"], "blocked": {"q3": "gate 15"}}"#,
+    )
+    .unwrap();
+    let receipt = honest("quint", "null", "null");
+    let fault = judge(&world, ("quint", None), &receipt, None, &Cell::new(0))
+        .expect_err("the lane refuses the mapping");
+    assert_eq!(
+        fault.to_string(),
+        "Crash: the blocked mapping names an undeclared case or empty gate"
     );
 }
 
