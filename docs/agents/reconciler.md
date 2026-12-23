@@ -749,10 +749,11 @@ waits at most 500 ms. The service signs with the credentials it holds for as
 long as the host's wall clock reads them unexpired: once less than 10
 minutes of their lifetime remain (`REFRESH_MARGIN` in
 `crates/kestrike-aws/src/credentials.rs`), a read first attempts one refresh
-under its deadline, unless the client's last refresh began less than 5 s
-before (`REFRESH_SPACING`): the reads of those 5 s sign with the held
-credentials and send the metadata service nothing, so a tick of many store
-reads waits for at most one refresh of each client. Where that refresh fails, it signs with the held
+under its deadline, unless the last refresh began less than 5 s before
+(`REFRESH_SPACING`): the reads of those 5 s sign with the held credentials
+and send the metadata service nothing. The service's three clients sign
+with one role, so a tick of many store reads waits for at most one refresh
+in 5 s. Where that refresh fails, it signs with the held
 credentials still if a reading taken behind the refresh finds them
 unexpired, and sends no request if it finds them expired. A run and a tick
 of the service can therefore differ with no change at the provider between
@@ -760,15 +761,18 @@ them.
 
 ## Credential read
 
-A call reads the instance role's credentials when its client holds none,
-or when the ones it holds have under 10 minutes left and the client's last
-read of them began 5 s ago or more. The read is three requests to the
+A call reads the instance role's credentials when the service holds none,
+or when the ones it holds have under 10 minutes left and its last read of
+them began 5 s ago or more. The store table's client and the two zone
+listings' clients of one command share one role, so a read by one serves
+all three. The read is three requests to the
 instance metadata service at 169.254.169.254, port 80: one IMDSv2 session
 of 60 s (`PUT /latest/api/token`), the role listing
 (`/latest/meta-data/iam/security-credentials/`) and the listed role's
 document. With no credentials held the three share 500 ms; with unexpired
 ones held they share at most half the time the call has left, and a read
-that fails leaves the held ones in use. A read that fails with none held
+that fails leaves the held ones in use and prints no line. A read that
+fails with none held
 ends its call at stage `Credentials` with the read's kind, and the call
 sends nothing. At a start that call is the table's open, so the run exits 1
 with

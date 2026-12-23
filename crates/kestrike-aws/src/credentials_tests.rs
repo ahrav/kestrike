@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{REFRESH_SPACING, Role, is_role_name};
 use crate::client::{Client, Stage};
+use crate::config::Config;
 use crate::loopback::{
     Answer, Counting, Credentials, DOCUMENT_PATH, LISTING_PATH, Manual, Server, TOKEN_PATH,
     accept_one, call, client, document, header, imds, metadata, origin, refused, reply, serve,
@@ -111,7 +112,7 @@ fn a_session_opened_after_the_cutoff_requests_no_listing() {
 #[test]
 fn the_instance_role_reads_the_instance_metadata_address() {
     assert_eq!(
-        Role::instance().endpoint,
+        Role::instance().shared().endpoint,
         "169.254.169.254:80".parse().unwrap()
     );
 }
@@ -280,6 +281,40 @@ fn a_role_inside_the_margin_refreshes_once_per_spacing() {
     rig.client.send(&call()).unwrap();
     assert_eq!(rig.metadata.served.requests(), 9);
     assert_eq!(rig.service.served.requests(), 6);
+}
+
+/// Clones of one role share its credentials and its refresh spacing. With five minutes of the credentials left,
+/// the first client's call reads the metadata service; the second client's call at the same clock reading signs
+/// with the key the first fetched and sends the metadata service nothing; and a client over a role of its own
+/// reads the service itself.
+#[test]
+fn the_clients_of_one_role_share_its_credentials_and_its_refresh_spacing() {
+    let expiry = origin() + 5 * MINUTE;
+    let key = "AKIDSHARED";
+    let metadata = metadata(Arc::new(Mutex::new(Credentials::Serve { key, expiry })));
+    let service = serve(|_| Answer::Reply(reply("200 OK", b"{}")));
+    let over = |role: Role| {
+        let config = Config::new(
+            crate::loopback::service(Duration::from_secs(1)),
+            "us-east-1",
+        );
+        let config = config.unwrap().at(service.host());
+        Client::new(config, Https::plain(), role, Manual::at(origin()))
+    };
+    let role = Role::at(metadata.address);
+    let (mut first, mut second) = (over(role.clone()), over(role));
+    first.send(&call()).unwrap();
+    assert_eq!(metadata.served.requests(), 3);
+    second.send(&call()).unwrap();
+    assert_eq!(metadata.served.requests(), 3);
+    for head in service.served.heads() {
+        let signed = header(&head, "authorization").unwrap().to_owned();
+        assert!(signed.contains("Credential=AKIDSHARED/"), "{signed}");
+    }
+    let mut own = over(Role::at(metadata.address));
+    own.send(&call()).unwrap();
+    assert_eq!(metadata.served.requests(), 6);
+    assert_eq!(service.served.requests(), 3);
 }
 
 #[test]
@@ -1100,7 +1135,7 @@ fn a_refresh_that_finds_both_helpers_busy_is_refused() {
         (0..super::REFRESHERS)
             .map(|_| {
                 let (release, holds) = std::sync::mpsc::channel::<()>();
-                role.helpers
+                (role.shared().helpers)
                     .run(move || {
                         let _ = holds.recv_timeout(Duration::from_secs(10));
                     })

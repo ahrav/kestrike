@@ -178,7 +178,14 @@ impl<W: Wire, C: Clock> Client<W, C> {
             region: &self.config.region,
             service: self.config.service.name,
         };
-        let headers = sign(keys, scope, now, &self.config.host, call.headers, call.body);
+        let headers = sign(
+            &keys,
+            scope,
+            now,
+            &self.config.host,
+            call.headers,
+            call.body,
+        );
         let request = Request {
             host: &self.config.host,
             headers: &headers,
