@@ -471,10 +471,16 @@ fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
 }
 
+/// The end of the delta region of `layout` for `suffix`: its start plus the region's `J` blocks. A replay reads the
+/// suffix's blocks below it, and a suffix that ends above it is overlong.
+pub fn region_end(suffix: &Suffix, layout: &Layout) -> u64 {
+    suffix.start.saturating_add(blocks(layout))
+}
+
 /// The LSNs of `suffix` a replay from `cut` reads over the delta region of `layout`: from the later of its start and
-/// the cut to the earlier of its end and the region's end, `start + J`.
+/// the cut to the earlier of its end and [`region_end`].
 pub fn lsns(suffix: &Suffix, cut: u64, layout: &Layout) -> std::ops::Range<u64> {
-    suffix.start.max(cut)..suffix.end.min(suffix.start.saturating_add(blocks(layout)))
+    suffix.start.max(cut)..suffix.end.min(region_end(suffix, layout))
 }
 
 /// Replays `ancestry` over `entries`, the named checkpoint's, from `cut`, as [`records`] reads it; the batch form of
@@ -606,7 +612,7 @@ fn records<F: Into<Fetch>>(
         let (mut assembler, mut first) = (Assembler::default(), None::<FirstHole>);
         let (followed, mut apart) = (at + 1 < ancestry.len(), Vec::new());
         let (mut began, mut range) = (None::<u64>, None::<(u64, u64)>);
-        let (session, region) = (suffix.session, suffix.start.saturating_add(blocks(layout)));
+        let (session, region) = (suffix.session, region_end(suffix, layout));
         load.unread.extend((suffix.end > region).then_some(region));
         load.overlong += u64::from(suffix.end > region);
         for lsn in lsns(suffix, cut, layout) {

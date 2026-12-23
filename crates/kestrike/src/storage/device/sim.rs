@@ -2114,6 +2114,22 @@ impl SimControl {
         }
     }
 
+    pub(crate) fn delivered_status(&self, token: CommandToken) -> Option<DeviceStatus> {
+        let core = self.0.borrow();
+        assert!(
+            !core.capture.overflow,
+            "the capture holds every device event"
+        );
+        core.capture
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match *event {
+                Captured::Delivered { token: of, status } if of == token => Some(status),
+                _ => None,
+            })
+    }
+
     /// `lost_at` returns the captured event count at the device's first loss latch since the capture was last emptied.
     pub(crate) fn lost_at(&self) -> Option<usize> {
         self.0.borrow().lost_at

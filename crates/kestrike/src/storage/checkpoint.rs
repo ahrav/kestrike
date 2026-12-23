@@ -73,7 +73,7 @@ pub use super::recovery::checkpoint::{
 };
 use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
-use super::recovery::delta_replay::{bytes as replay_bytes, lsns};
+use super::recovery::delta_replay::{bytes as replay_bytes, lsns, region_end};
 pub use super::recovery::suffix::SuffixLimits;
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
@@ -718,8 +718,10 @@ pub enum WriteRefused {
     /// The read record bases no suffix of the tenure: its checkpoint's slot or unit count does not fit the set's
     /// layout, so no warm load reads it, its last suffix is the tenure's own and longer than the layout's delta
     /// region, which a warm load refuses, or a log that never opened would open at an own suffix that starts below
-    /// the lowest LSN a replay of the record reads. A retry of the opening reads the same record, so its caller
-    /// stops in place of retrying.
+    /// the lowest LSN a replay of the record reads. The first two are refused before any store request. The third
+    /// is refused behind the certifications the opening committed, which keep the record's checkpoint, its cut and
+    /// each suffix's start and end. A retry of the opening therefore reads a record the same rule refuses, so its
+    /// caller stops in place of retrying.
     Manifest,
     /// [`open_suffix`] returns `Spent` when [`suffix_start`] equals `LSN_LIMIT + 1`, the tenure's session has an
     /// empty suffix and each certification write of the call committed. A certification write that failed returns
@@ -1054,10 +1056,9 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     // A replay reads a suffix through the `J` blocks of the delta region from its start and counts a longer one
     // overlong, which a warm load refuses, so the tenure's recorded suffix is reused only where its reserved end
     // lies within those blocks.
-    let region = delta_blocks(possible.layout());
     let own_last = read.value().ancestry.as_slice().last();
     let own_last = own_last.filter(|last| last.session == session);
-    if own_last.is_some_and(|own| own.end > own.start.saturating_add(region)) {
+    if own_last.is_some_and(|own| own.end > region_end(own, possible.layout())) {
         return (Err(WriteRefused::Manifest), false);
     }
     // A new suffix starts at `suffix_start`, and the journal's LSNs end at `LSN_LIMIT`, so past it the open refuses
