@@ -114,6 +114,10 @@ pub struct HostView {
     pub answered: bool,
     /// The last report this loop holds for the host under the instance the directory names for it.
     pub report: Option<Arc<HostReport>>,
+    /// The loop time at which `report` stamped the host's last advance, `None` while the host has stamped none.
+    pub advanced_us: Option<u64>,
+    /// The loop time of the host's last answered report read before the advance recorded in `advanced_us`.
+    pub preceded_us: Option<u64>,
     /// This tick's evidence apart from the directory state shows that the host answers no new probe
     /// (`evidence::answers_no_probe`): its instance is down, or its checks are impaired past their dwell under a
     /// report silent past the silence window with no unanswered report read inside that window. QUORUM-PREMISE in
@@ -627,7 +631,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let standing = self.refused.remove(&host);
             let bytes = match sources.latest(host) {
                 Ok(Some(bytes)) => bytes,
-                Ok(None) => continue,
+                Ok(None) => {
+                    self.reports.answered(host, now_us);
+                    continue;
+                }
                 Err(Unreachable) => {
                     unanswered.insert(host);
                     continue;
@@ -645,6 +652,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 Err(ReportError::Duplicate) if self.tags.get(&host).copied() == tag => {
                     self.telemetry.forget(host);
+                    self.reports.answered(host, now_us);
                 }
                 Err(ReportError::Duplicate) => {
                     dropped += 1;
@@ -685,6 +693,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 verdict: tick_evidence(&rule, entry.state, silence, answered_us, instance),
                 answered: !unanswered.contains(&host),
                 report: self.reports.latest(host).cloned(),
+                advanced_us: (silence.advanced).then(|| now_us.saturating_sub(silence.silent_us)),
+                preceded_us: self.reports.preceded_us(host),
                 down: answers_no_probe(&rule, silence, answered_us, instance),
             }
         };
