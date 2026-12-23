@@ -4697,6 +4697,18 @@ fn ruled(retired_units: u64, concurrency: u32) -> u64 {
     low
 }
 
+const OUTSIDE: [&str; 4] = ["load", "steady", "saturation", "refill"];
+const MUTATIONS: [&str; 3] = ["fill", "replace", "invalidate"];
+
+fn outcome(phased: &super::phases::Phased, op: &str, outcome: &str) -> u64 {
+    use super::ops::{Op, Outcome};
+    let op = Op::ALL.iter().position(|known| known.word() == op);
+    let outcome = Outcome::ALL
+        .iter()
+        .position(|known| known.word() == outcome);
+    phased.outcomes[op.expect("an operation")][outcome.expect("an outcome")]
+}
+
 fn issued(phased: &super::phases::Phased, op: super::ops::Op) -> u64 {
     phased.tally.issued[op as usize]
 }
@@ -4705,6 +4717,107 @@ fn phased<'r>(ran: &'r Ran, phase: &str) -> &'r super::phases::Phased {
     let composed = ran.composition.as_ref().expect("a composition");
     let found = composed.phases.iter().find(|(name, _)| *name == phase);
     &found.unwrap_or_else(|| panic!("{phase} ran")).1
+}
+
+fn largest_units(shape: &Shape) -> u64 {
+    let (_, config, _) = shape.plan(false).unwrap();
+    config.largest_geometry().total_units()
+}
+
+#[test]
+fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidation_outside_the_warm_tenure()
+ {
+    assert_eq!(super::ops::SHARDS, 1);
+    let slots = 8;
+    let bare = Shape {
+        composition: None,
+        ..full_plan(1, 59, slots).shape
+    };
+    let retired_units = (u64::from(slots) + 1) * largest_units(&bare);
+    assert_eq!(retired_units, 531);
+    let population = ruled(retired_units, slots);
+    let (_, config, _) = full_plan(population, retired_units, slots)
+        .shape
+        .plan(false)
+        .unwrap();
+    let offered = config.geometry().payload_units() - config.volume().reserve_units;
+    assert!(population * 17 <= offered && (population + 1) * 17 > offered);
+    let (plan, ran) = full_run(population, retired_units, slots);
+    assert_eq!(ran.cut, None);
+    assert!(plan.shape.keys > population);
+    for phase in OUTSIDE {
+        let phased = phased(&ran, phase);
+        let allowed = |cause: &String| ["begin InProgress", "revoked"].contains(&cause.as_str());
+        assert!(
+            phased.tally.refused.keys().all(allowed),
+            "{phase} {phased:?}"
+        );
+        let refused: u64 = phased.tally.refused.values().sum();
+        let unacked: u64 = MUTATIONS
+            .map(|op| outcome(phased, op, "refused"))
+            .iter()
+            .sum();
+        assert_eq!(unacked, refused, "{phase} {phased:?}");
+        assert_eq!(MUTATIONS.map(|op| outcome(phased, op, "error")), [0; 3]);
+        assert_eq!((phased.tally.history, phased.tally.absent), (0, 0));
+        assert!(outcome(phased, "fill", "acked") > 0, "{phase} {phased:?}");
+        assert!(phased.tally.evicted > 0, "{phase} {phased:?}");
+    }
+    let steady = phased(&ran, "steady");
+    let acked = ["replace", "invalidate"].map(|op| outcome(steady, op, "acked"));
+    assert!(acked.iter().all(|&count| count > 0), "{steady:?}");
+    assert_eq!(outcome(phased(&ran, "load"), "fill", "acked"), population);
+    assert_eq!(outcome(phased(&ran, "refill"), "fill", "acked"), population);
+
+    let restart = phased(&ran, "restart");
+    assert_eq!(ran.opens[restart.open].open, Opened::Warm);
+    assert!(restart.tally.refused.is_empty(), "{restart:?}");
+    let unacked: u64 = MUTATIONS
+        .map(|op| outcome(restart, op, "refused"))
+        .iter()
+        .sum();
+    assert!(
+        restart.tally.history > 0 && restart.tally.history == unacked,
+        "{restart:?}"
+    );
+    assert_eq!(
+        MUTATIONS.map(|op| outcome(restart, op, "acked")),
+        [0, 0, restart.tally.absent]
+    );
+    assert!(restart.tally.absent > 0, "{restart:?}");
+    assert_eq!(restart.tally.evicted, 0);
+}
+
+#[test]
+fn a_load_of_8_fills_that_overfills_the_volume_counts_each_refusal_by_its_cause_and_acks_each_key()
+{
+    use super::ops::Op;
+    let population = 3000;
+    let (_, ran) = full_run(population, 531, 8);
+    assert_eq!(ran.cut, None);
+    let (load, refill) = (phased(&ran, "load"), phased(&ran, "refill"));
+    for phased in [load, refill] {
+        let refused: u64 = phased.tally.refused.values().sum();
+        let ended = ["acked", "refused", "error"].map(|word| outcome(phased, "fill", word));
+        assert_eq!(ended, [issued(phased, Op::Fill) - refused, refused, 0]);
+        let room = |cause: &String| cause.starts_with("reserve ");
+        assert!(phased.tally.refused.keys().all(room), "{phased:?}");
+        assert!(phased.tally.evicted > 0, "{phased:?}");
+    }
+    assert!(load.tally.evicted > population / 2, "{load:?}");
+    assert_eq!(outcome(load, "fill", "acked"), population);
+    assert_eq!(issued(refill, Op::Fill), population);
+
+    let (_, single) = full_run(population, 118, 1);
+    assert_eq!(single.cut, None);
+    for phase in OUTSIDE {
+        let phased = phased(&single, phase);
+        assert!(phased.tally.refused.is_empty(), "{phase} {phased:?}");
+    }
+    assert_eq!(
+        outcome(phased(&single, "load"), "fill", "acked"),
+        population
+    );
 }
 
 #[test]
