@@ -41,8 +41,10 @@ its children stop. Until a stop is requested it starts an upload of its
 health record to hosts/<instance-id>/health.json at least every half
 stint length and every 300 seconds while its poll runs, and at a stop it
 stores a record in phase stopped last; the host's role needs write
-access to its own hosts/<instance-id>/. It exits
-2 when it cannot start: another runner holds the state directory, the
+access to its own hosts/<instance-id>/. Its --state is an absolute path.
+It exits
+2 when it cannot start: another runner holds the state directory or
+serves the instance, or the
 instance id, the state, the cgroup layout or the signal handlers fail. It
 exits 1 when a stint ends with an error, such as a failed write of its
 state; a new root that cannot be recorded pauses the runner in phase
@@ -273,12 +275,21 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
     };
     match kind {
-        Kind::Run => Ok(Command::Run(Run {
-            state: path("--state")?,
-            disk_reserve: number("--disk-reserve", DEFAULT_DISK_RESERVE)?,
-            system_memory: number("--system-memory", DEFAULT_SYSTEM_MEMORY)?,
-            host: host()?,
-        })),
+        Kind::Run => {
+            let state = path("--state")?;
+            if !state.is_absolute() {
+                return Err(format!(
+                    "--state {} must be an absolute path",
+                    state.display()
+                ));
+            }
+            Ok(Command::Run(Run {
+                state,
+                disk_reserve: number("--disk-reserve", DEFAULT_DISK_RESERVE)?,
+                system_memory: number("--system-memory", DEFAULT_SYSTEM_MEMORY)?,
+                host: host()?,
+            }))
+        }
         Kind::Check => Ok(Command::Check(Check {
             host: host()?,
             system_memory: number("--system-memory", DEFAULT_SYSTEM_MEMORY)?,
@@ -429,6 +440,8 @@ mod tests {
             "status --bucket sims",
             "status",
             "run --state /s",
+            "run --state s --bucket sims",
+            "run --state ./s --bucket sims",
             "run --state /s --bucket Sims",
             "run --state /s --bucket sims --confirm-slots 0",
             "check --bucket sims --confirm-slots 0",

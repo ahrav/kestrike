@@ -99,6 +99,11 @@ and `report` for root objects a listing shows absent or empty. A bucket
 encrypted with SSE-KMS also needs `kms:Decrypt` for every read and
 `kms:GenerateDataKey` for every write on its key.
 
+One runner writes each `hosts/<instance-id>/`: a second `sim-host run` of
+an instance exits before its first store call, as [a stint](#a-stint)
+describes. The [profile probe](#the-profile-probe) reads the host's own
+`builds/` and makes no store call.
+
 ## Prepare a host
 
 Run these steps once per host, as root unless a step says otherwise.
@@ -670,10 +675,30 @@ stored record is the last one stored while the runner ran, and the report
 judges its age from its `written`. An error
 inside a stint, such as a failed write of `state.json`, halts the store
 calls and stops both children first, and the runner exits 1. A runner that
-cannot start exits 2: another runner holds the state directory, or the
-instance id, `state.json`, the cgroup layout or the signal handlers fail.
-After taking the lock, a runner that cannot start writes a health record
-with phase `blocked` and the reason.
+cannot start exits 2: another runner holds the state directory or serves
+the instance, or the instance id, `state.json`, the cgroup layout or the
+signal handlers fail. After taking the lock, a runner that cannot start
+writes a health record with phase `blocked` and the reason.
+
+One runner serves an instance. `run` takes an absolute `--state`; a
+relative one is a usage error, exit 64. It locks `runner.lock` in the
+state directory first, so a second runner of the same `--state` exits 2
+with `another runner holds <state>`. It then reads the instance id and
+binds the abstract Unix socket `sim-host-run.<instance-id>`, which it
+holds until it exits. A second runner of the instance under another
+`--state` finds the name taken: it prints
+`another runner serves instance <instance-id>`, writes that reason to
+the `blocked` record of its own state directory and exits 2 before it
+loads `state.json` or makes a store call, so
+`hosts/<instance-id>/health.json` stays the first runner's. A metadata
+read that fails refuses the start under the state directory's lock
+alone. The unit names no network namespace, so every runner of a host
+shares the socket's name; a runner in another network namespace does
+not. The socket is close-on-exec, and the kernel frees the name when the
+runner exits, a kill included, so the lock has no file to clean up and no
+clock. Where `SIM_HOST_METADATA` is set, the name is
+`sim-host-run.<instance-id>.<address>`, so the lock belongs to the id that
+address gave.
 
 ## Confirmation
 

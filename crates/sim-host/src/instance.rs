@@ -8,6 +8,8 @@
 
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::os::linux::net::SocketAddrExt as _;
+use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::time::{Duration, Instant};
 
 /// The environment variable that names the metadata service address in
@@ -24,6 +26,37 @@ pub fn address() -> String {
 
 pub fn instance_id() -> Result<String, String> {
     instance_id_at(&address())
+}
+
+/// Where [`METADATA`] is set, the name carries that address, so two
+/// metadata services that give one id name two locks.
+fn lock_name(instance: &str) -> String {
+    match std::env::var(METADATA) {
+        Ok(address) => format!("sim-host-run.{instance}.{address}"),
+        Err(_) => format!("sim-host-run.{instance}"),
+    }
+}
+
+/// The kernel keeps the abstract name taken, in this network namespace,
+/// until the last reference to the socket closes. The socket is
+/// close-on-exec.
+///
+/// # Errors
+///
+/// `another runner serves instance <instance>` when the name is taken, and
+/// `the instance lock {name:?}: {error}` for address-construction errors
+/// and all other bind errors.
+pub fn lock(instance: &str) -> Result<UnixDatagram, String> {
+    let name = lock_name(instance);
+    let failed = |error: io::Error| format!("the instance lock {name:?}: {error}");
+    let address = SocketAddr::from_abstract_name(&name).map_err(failed)?;
+    UnixDatagram::bind_addr(&address).map_err(|error| {
+        if error.kind() == io::ErrorKind::AddrInUse {
+            format!("another runner serves instance {instance}")
+        } else {
+            failed(error)
+        }
+    })
 }
 
 fn instance_id_at(address: &str) -> Result<String, String> {

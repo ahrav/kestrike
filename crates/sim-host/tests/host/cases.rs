@@ -31,6 +31,14 @@ pub const CASES: &[(&str, fn())] = &[
         a_second_runner_on_one_state_exits_at_once,
     ),
     (
+        "a_second_runner_of_one_instance_exits_and_names_the_instance",
+        a_second_runner_of_one_instance_exits_and_names_the_instance,
+    ),
+    (
+        "run_refuses_a_relative_state_as_a_usage_error",
+        run_refuses_a_relative_state_as_a_usage_error,
+    ),
+    (
         "a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal",
         a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal,
     ),
@@ -1356,6 +1364,71 @@ fn a_second_runner_on_one_state_exits_at_once() {
             .iter()
             .filter(|entry| entry["event"] == "start")
             .all(|entry| entry["parent"] == first_pid)
+    );
+}
+
+fn a_second_runner_of_one_instance_exits_and_names_the_instance() {
+    const REFUSAL: &str = "another runner serves instance i-0000000a";
+    let case = Case::new("second-instance");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 30);
+    let first = case.start();
+    case.wait_for("the first stint in state.json", |case| {
+        case.current()["stints"] == 1
+            && stored_record(case, RECORD).is_some_and(|record| record["phase"] == "sweeping")
+    });
+    let first_pid = u64::from(first.id());
+    let other = case.dir.join("state-b");
+    let cgroup = case.dir.join("cgroup-b");
+    make_cgroup(&cgroup);
+    let second = case.start_at(&other, &cgroup, &case.metadata);
+    let (output, _) = exited(second);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("sim-host run: {REFUSAL}\n")
+    );
+    let local = read_json(&other.join("health.json"));
+    assert_eq!(local["phase"], "blocked", "{local:#}");
+    assert_eq!(local["reason"], REFUSAL, "{local:#}");
+    assert!(
+        !other.join("state.json").exists(),
+        "the refused runner records no state"
+    );
+    let stored = stored_record(&case, RECORD).expect("the first runner's record");
+    assert_eq!(
+        stored["phase"], "sweeping",
+        "the stored record stays the first runner's: {stored:#}"
+    );
+    assert!(
+        case.log()
+            .iter()
+            .filter(|entry| entry["event"] == "start")
+            .all(|entry| entry["parent"] == first_pid),
+        "the refused runner starts no child"
+    );
+    first.kill();
+    let mut second = case.start_at(&other, &cgroup, &case.metadata);
+    case.wait_on(&mut second, "a runner of the freed instance", |_| {
+        read_lenient(&other.join("health.json"))["instance"] == "i-0000000a"
+    });
+}
+
+fn run_refuses_a_relative_state_as_a_usage_error() {
+    let case = Case::new("relative-state");
+    let mut command = case.command(&["run", "--state", "state", "--bucket", "sims"]);
+    command.current_dir(&case.dir);
+    let runner = Running(Some(command.spawn().expect("sim-host starts")));
+    let (output, _) = exited(runner);
+    assert_eq!(output.status.code(), Some(64), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.starts_with("sim-host: --state state must be an absolute path\nusage: sim-host run"),
+        "{error}"
+    );
+    assert!(
+        !case.dir.join("state").exists(),
+        "the refusal precedes the state directory"
     );
 }
 

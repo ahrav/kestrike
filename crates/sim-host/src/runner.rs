@@ -302,7 +302,7 @@ pub fn run(options: Run) -> u8 {
     };
     let state_dir = options.state.clone();
     match start(options) {
-        Ok(mut runner) => runner.serve(),
+        Ok((mut runner, _serving)) => runner.serve(),
         Err(error) => {
             eprintln!("sim-host run: {error}");
             let health = Health {
@@ -320,7 +320,9 @@ pub fn run(options: Run) -> u8 {
     }
 }
 
-fn start(options: Run) -> Result<Runner, String> {
+/// Returns the runner with the instance lock, which the caller holds while
+/// the runner serves.
+fn start(options: Run) -> Result<(Runner, std::os::unix::net::UnixDatagram), String> {
     for dir in [
         state::roots(&options.state),
         logs(&options.state),
@@ -332,6 +334,7 @@ fn start(options: Run) -> Result<Runner, String> {
     }
     let instance = instance::instance_id()
         .map_err(|error| format!("{error}; the runner needs the EC2 instance id"))?;
+    let serving = instance::lock(&instance)?;
     let state = state::load(&options.state)?;
     let unit = options
         .host
@@ -343,7 +346,7 @@ fn start(options: Run) -> Result<Runner, String> {
     let layout = cgroup::delegate(&unit)
         .map_err(|error| format!("the cgroup layout under {}: {error}", unit.display()))?;
     signal::install().map_err(|error| format!("signal handlers: {error}"))?;
-    Ok(Runner {
+    let runner = Runner {
         bucket: Bucket::new(&options.host.bucket),
         options,
         instance,
@@ -383,7 +386,8 @@ fn start(options: Run) -> Result<Runner, String> {
         record_started: None,
         record_stored: None,
         record_error: None,
-    })
+    };
+    Ok((runner, serving))
 }
 
 impl Runner {
