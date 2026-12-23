@@ -7,9 +7,10 @@
 //! stream and no judge and prints no closing line, so it is no run of the suite.
 //!
 //! A start whose one word is `-h` or `--help` asks for the usage. It prints the usage on standard output
-//! and ends 0, or 1 behind a line on standard error where that write fails, and it is no run of the suite
-//! either: it starts no Cargo call, makes no work directory and prints no closing line. Beside another
-//! word, `-h` and `--help` are the caller's words for Cargo, as every other word ahead of `--` is.
+//! and ends 0, or 1 behind a line on standard error where that write fails, a write past the caller's
+//! file size limit among them, and it is no run of the suite either: it starts no Cargo call, reads no
+//! `TMPDIR`, makes no work directory and prints no closing line. Beside another word, `-h` and `--help`
+//! are the caller's words for Cargo, as every other word ahead of `--` is.
 //!
 //! A caller runs this tool where it would run `cargo test --workspace --no-fail-fast`, from the checkout's
 //! root, with the environment it would give that command: the tool changes no variable, so the target
@@ -1596,8 +1597,9 @@ closing line and the exit status.
     /// one line; it reads the result of neither, and where one did not take, the write of that line
     /// can end the entry by the signal, with no status.
     ///
-    /// Where the one word of `args` is `-h` or `--help`, `run` is `usage`: it reads no `top`, installs
-    /// no handler, starts no command and makes no directory. Every other
+    /// Where the one word of `args` is `-h` or `--help`, `run` is `usage`: it reads no `top` and no
+    /// `TMPDIR`, catches SIGXFSZ, installs none of the stop signals' handlers, starts no command and
+    /// makes no directory. Every other
     /// `args` is a run of the suite, and the rest of this comment is about that run.
     ///
     /// It installs handlers of SIGXFSZ, SIGTERM,
@@ -1626,11 +1628,18 @@ closing line and the exit status.
     }
 
     /// Writes [`USAGE`] to standard output and returns 0, or writes a line that names the failed write
-    /// to standard error and returns 1. The write sets no disposition of SIGPIPE: the calling process is
-    /// to ignore that signal, as [`run`] states, so that a standard output with no reader is the failed
-    /// write. A standard output that is closed is no failed write: the standard library reports none
-    /// for it, and the status is 0.
+    /// to standard error and returns 1. It catches SIGXFSZ first, as a run does, so a write past the
+    /// caller's file size limit is a failed write and ends no process by the signal; where the signal
+    /// cannot be caught it writes a line that says so and returns 1 with no usage written. It sets no
+    /// disposition of SIGPIPE: the calling process is to ignore that signal, as [`run`] states, so that
+    /// a standard output with no reader is a failed write. A standard output whose descriptor is
+    /// closed at the process's start is no failed write: the Rust runtime opens such a descriptor on
+    /// the null device, and the status is 0.
     fn usage() -> u8 {
+        if let Err(error) = catch_file_size_signal() {
+            say(&format!("{NAME}: cannot catch SIGXFSZ: {error}\n"));
+            return 1;
+        }
         let mut out = io::stdout();
         match out.write_all(USAGE.as_bytes()).and_then(|()| out.flush()) {
             Ok(()) => 0,
