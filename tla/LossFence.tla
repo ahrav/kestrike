@@ -289,9 +289,9 @@ Unkept(l) == IF kept[l] = Pending \/ (Pends = 1 /\ ~held[l]) THEN Pending ELSE N
 \* bound, the owed barrier and the memory of a detach. In the code they are
 \* the fields of one `Fencing`, which `ZoneLoop::forget` removes whole at the
 \* loop's first survey that reads another active volume or another attempt
-\* (failover/zone_loop/actuate.rs line 1676, `Fencing::stands`,
-\* failover/zone_loop/reclaim.rs line 186), and a restarted loop starts with
-\* no fence (failover/zone_loop/mod.rs line 189). Another loop in the middle
+\* (failover/zone_loop/actuate.rs, by `Fencing::stands` of
+\* failover/zone_loop/reclaim.rs), and a restarted loop starts with
+\* no fence (`ZoneLoop::new`, failover/zone_loop/mod.rs). Another loop in the middle
 \* of its fence step keeps the entries it read for that step.
 Dropped(l, S) ==
     LET ended(f, none) == [m \in Loops |-> IF m \in S THEN none ELSE f[m]]
@@ -386,7 +386,7 @@ Refused(l) == rheld /\ ~(held[l] /\ ~Again(l))
 \* or takes (`fenced`) stores the written versions, and the entries of a
 \* witness read again. A witness read for the barrier alone is dropped:
 \* `ZoneLoop::fence_barred` stores a barrier's versions in a standing fence
-\* and starts none (failover/zone_loop/reclaim.rs line 1201).
+\* and starts none (failover/zone_loop/reclaim.rs).
 Sight(l, fenced) ==
     LET w == IF fenced THEN l ELSE None
     IN /\ Written(w)
@@ -698,7 +698,8 @@ BRead ==
 
 \* Its exact-version write of the displaced record adds the standby's bound
 \* entry; a refused one ends the step with no attach request. The write spends
-\* the read it is conditioned on (failover/reconcile.rs line 1454), and the
+\* the read it is conditioned on (`Reconciler::record_standby`,
+\* failover/reconcile.rs), and the
 \* step's end spends its read of the shard record.
 BWrite ==
     /\ bph = "read"
@@ -754,10 +755,11 @@ End ==
 \* A hold's first write (`Reconciler::latch`): the receipt written held by an
 \* exact-version write. The model releases no hold, so no flip is sent behind
 \* this write: each later step ends at the held receipt
-\* (failover/zone_loop/replace.rs line 487), and the fence's witness refuses
-\* it (failover/reconcile.rs line 1856). Only a flip's decision reads the
-\* settle clock, a fence's origin and first listing (`ZoneLoop::fence`,
-\* failover/zone_loop/reclaim.rs lines 1059 to 1064), so the clock and the
+\* (the return of `ZoneLoop::replace` over a held receipt,
+\* failover/zone_loop/replace.rs), and the fence's witness refuses
+\* it (`Reconciler::witness`, failover/reconcile.rs). Only a flip's decision
+\* reads the settle clock, a fence's origin and first listing (`ZoneLoop::fence`,
+\* failover/zone_loop/reclaim.rs), so the clock and the
 \* ghost of the last detach are dropped here, and with them all that a loop
 \* between two surveys keeps for its fence, since its next survey reads the
 \* receipt held.
