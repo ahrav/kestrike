@@ -77,11 +77,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             unlisted && silence.advanced && silence.silent_us <= fresh_us
         };
         let runs = &mut self.survey.named;
-        let listed = |shard: &Shard| view.shards.iter().any(|held| held.shard == *shard);
+        let listed = |shard: &Shard| {
+            (view.shards)
+                .binary_search_by_key(shard, |held| held.shard)
+                .is_ok()
+        };
         runs.retain(|shard, _| listed(shard));
         let verdict = |host: Host| {
-            let seen = view.hosts.iter().find(|seen| seen.entry.host == host);
-            seen.map(|seen| seen.verdict)
+            let at = (view.hosts)
+                .binary_search_by_key(&host, |seen| seen.entry.host)
+                .ok()?;
+            Some(view.hosts[at].verdict)
         };
         for held in &view.shards {
             let Ok(records) = &held.records else {

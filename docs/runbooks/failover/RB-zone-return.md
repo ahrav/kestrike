@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -128,7 +128,12 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   refusal route first, with either displayed value. On a fresh admitted tick apply any stop the reads already
   show. Where the hold then reads false, end this pass and run step 1 again. Read each shard record
   of the zone strongly consistent ([reading a store record](README.md#reading-a-store-record)), decode it with
-  `kestrike-record 'shard#<shard>'` and compare its `owner:`, `active:` and `generation:` lines with the baseline. For the
+  `kestrike-record 'shard#<shard>'` and compare its `owner:`, `active:` and `generation:` lines with the baseline. For
+  each row whose `blocker` reads `StandbySilent`, read also the last report of the host that record names owner
+  ([reading a host report](README.md#reading-a-host-report)): the row carries that blocker in place of the
+  owner's hold, and a held restart shows in that report as an entry of the shard and its active volume that
+  reads `entries.phase` held and `entries.ended` `held` with `entries.recovery.store` `unknown`, check `bump`
+  and next `hold`. For the
   checkpoint, read that the record names one: a serving owner publishes a new checkpoint with each capture, so a
   checkpoint later than the baseline's is the expected reading and no difference. Then read the volume record of
   each record's active volume (`volume#<volume id>`, strongly consistent, decoded by
@@ -266,10 +271,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     then run step 2 again on a tick that read the shard.
   - `Initial`: the record reads `E = 0`, or the store holds no record of the shard and the census no slot for
     it; escalate to `{escalation_owner}` with the row.
-  - One of the seven states with the blocker `RestartHeld`: a restart of the shard holds on an ownership write of
-    unknown outcome, which may still commit. The planner shows the held restart as that blocker on a `Protected`
-    row, and on a row of the enrolling states that carries no blocker of its own (`assess` in
-    `failover/zone_loop/plan.rs`), so the state alone does not show it. Open
+  - One of the seven states with the blocker `RestartHeld`, or a row with the blocker `StandbySilent` whose
+    owner's report holds the held restart's entry the Action reads: a restart of the shard holds on an
+    ownership write of unknown outcome, which may still commit. The planner shows the held restart as the
+    blocker `RestartHeld` on a `Protected` row, and on a row of the enrolling states that carries no blocker of
+    its own (`assess` in `failover/zone_loop/plan.rs`), so the state alone does not show it. Open
     [RB-unknown-write](RB-unknown-write.md), and run step 2 again when it ends.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
