@@ -10,8 +10,8 @@ use serde_json::Value;
 use crate::failover::loss::Health;
 use crate::failover::records::Host;
 use crate::failover::report::status::{
-    self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, RECEIPTS, REFUSED,
-    ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
+    self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS,
+    REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
@@ -436,6 +436,10 @@ pub(crate) fn shard_blocked() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+pub(crate) fn shard_recovering() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// One silent shard, and none.
 pub(crate) fn shard_silent() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -764,7 +768,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 73] = [
+    let rows: [(&'static str, Build); 74] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -992,6 +996,22 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let blocked = shard_blocked().pick(f);
             zones(span(row), |_, z| {
                 z.classes[slot(CLASSES, Class::Blocked)] = blocked
+            })
+        }),
+        ("shard_recovering", |row, f| {
+            // Alternating shard IDs distinguish a run of positive zone counts from a run of `Class::Recovering` for
+            // one shard.
+            let recovering = shard_recovering().pick(f);
+            zones(span(row), |at, z| {
+                z.classes[slot(CLASSES, Class::Recovering)] = recovering;
+                if recovering > 0 {
+                    z.rows = vec![ExceptionRow {
+                        shard: Shard::new(1 + at as u32 % 2).unwrap(),
+                        class: Class::Recovering,
+                        standby: Standby::Named,
+                        age_us: 0,
+                    }];
+                }
             })
         }),
         ("shard_silent", |row, f| {

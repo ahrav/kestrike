@@ -409,6 +409,7 @@ labels! {
         Regression,
         /// The log failed to record a raised watermark.
         Log,
+        /// A shard record triggered [`Regression::Checkpoint`](crate::storage::store::Regression::Checkpoint).
         Checkpoint,
         /// A record named another store instance than the store's.
         Namespace,
