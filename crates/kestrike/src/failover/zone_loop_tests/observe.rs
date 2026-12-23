@@ -440,6 +440,39 @@ fn a_report_after_an_outage_reads_live() {
 }
 
 #[test]
+fn an_advance_keeps_the_time_of_the_last_answered_read_ahead_of_it() {
+    let mut fixture = Fixture::new(1, 1);
+    let at = |tick: u64| START + tick * 10 * S;
+    let preceded = |observation: &Observation| zone(observation).hosts[0].preceded_us;
+    fixture.publish(1, &[]);
+    let baseline = fixture.observe(at(0));
+    assert_eq!(preceded(&baseline), None);
+    let first = fixture.world.reports[&host(1)].clone();
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(1))), Some(at(0)));
+    assert_eq!(preceded(&fixture.observe(at(2))), Some(at(0)));
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(3))), Some(at(2)));
+    fixture.world.reports.remove(&host(1));
+    fixture.observe(at(4));
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(5))), Some(at(4)));
+    fixture.world.faults.reports.insert(host(1));
+    fixture.observe(at(6));
+    fixture.world.faults.reports.clear();
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(7))), Some(at(5)));
+    fixture.world.reports.insert(host(1), vec![0; 64]);
+    assert_eq!(fixture.observe(at(8)).dropped, 1);
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(9))), Some(at(7)));
+    fixture.world.reports.insert(host(1), first);
+    assert_eq!(fixture.observe(at(10)).dropped, 1);
+    fixture.publish(1, &[]);
+    assert_eq!(preceded(&fixture.observe(at(11))), Some(at(9)));
+}
+
+#[test]
 fn a_tick_that_ends_at_the_directory_counts_as_an_unanswered_read() {
     let mut fixture = Fixture::new(1, 1);
     fixture.world.instances[0].state = InstanceState::Terminated;

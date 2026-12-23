@@ -267,6 +267,14 @@ pub const CASES: &[(&str, fn())] = &[
         a_skipped_head_is_tried_again_when_main_returns_to_it,
     ),
     (
+        "a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome",
+        a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome,
+    ),
+    (
+        "a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on",
+        a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on,
+    ),
+    (
         "a_published_build_is_fetched_and_swept",
         a_published_build_is_fetched_and_swept,
     ),
@@ -485,6 +493,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "each_report_flag_sets_its_exit_code_and_a_missing_field_never_prints_zero",
         each_report_flag_sets_its_exit_code_and_a_missing_field_never_prints_zero,
+    ),
+    (
+        "a_service_record_the_store_cannot_give_ends_the_report_and_an_empty_or_long_one_is_missing",
+        a_service_record_the_store_cannot_give_ends_the_report_and_an_empty_or_long_one_is_missing,
     ),
     (
         "an_unreadable_bucket_exits_3_and_an_unreadable_object_flags_its_root",
@@ -1186,6 +1198,16 @@ fn args_of(entry: &Value, flag: &str) -> Vec<String> {
 
 fn time(entry: &Value) -> u64 {
     entry["t"].as_u64().expect("a time")
+}
+
+/// `status` formats the expected reason as `{name}: {text}`.
+fn caused(report: &Value, name: &str, field: &str) -> Value {
+    let text = report[field].as_str().expect("the record's text");
+    assert!(
+        !text.is_empty() && text.len() <= sim_host::status::CAUSE_MAX,
+        "{field}: {text:?}"
+    );
+    json!(format!("{name}: {text}"))
 }
 
 fn codes(entries: &[Value]) -> Vec<u64> {
@@ -2394,7 +2416,11 @@ fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
         report["reasons"]
             .as_array()
             .expect("reasons")
-            .contains(&json!("confirmation backlog")),
+            .contains(&caused(
+                &report,
+                "confirmation backlog",
+                "confirmation_reason"
+            )),
         "{report:#}"
     );
     case.wait_for("a confirm after the backlog", |case| {
@@ -2463,8 +2489,14 @@ fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
         let (code, report) = case.status();
         assert_eq!(code, Some(2), "{name}: {report:#}");
         let reasons = report["reasons"].as_array().expect("reasons");
-        assert!(reasons.contains(&json!("phase held")), "{report:#}");
-        assert!(reasons.contains(&json!("confirmation held")), "{report:#}");
+        assert!(
+            reasons.contains(&caused(&report, "phase held", "reason")),
+            "{report:#}"
+        );
+        assert!(
+            reasons.contains(&caused(&report, "confirmation held", "confirmation_reason")),
+            "{report:#}"
+        );
         case.wait_for("a second stint", |case| {
             case.events("sweep", "start").len() >= 2
         });
@@ -3267,6 +3299,13 @@ fn published(case: &Case, head: &str) -> bool {
         .is_some_and(|current| Some(current) == case.object(&format!("commits/{head}.json")))
 }
 
+fn publisher_records(case: &Case) -> Vec<(u64, Value)> {
+    case.events("aws", "stored")
+        .iter()
+        .map(|stored| (time(stored), stored["body"].clone()))
+        .collect()
+}
+
 fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     let case = Case::new("publish-once");
     let head = "a".repeat(40);
@@ -3451,22 +3490,36 @@ fn a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head() {
         release.join("campaign"),
     )
     .expect("an earlier campaign binary");
+    let skips_of = |case: &Case, head: &str| {
+        publisher_records(case)
+            .iter()
+            .filter(|(_, record)| record["outcome"] == "skipped" && record["head"] == head)
+            .count()
+    };
     let publisher = publish(&case);
-    std::thread::sleep(Duration::from_millis(2_500));
+    case.wait_for("a pass that skips the dirty head", |case| {
+        skips_of(case, &heads[0]) >= 1
+    });
     assert!(case.object("current.json").is_none());
     assert!(
         calls(&case, "cargo").is_empty(),
         "a dirty checkout is not built"
     );
+    let before = skips_of(&case, &heads[0]);
     fs::write(case.dir.join("git.dirty"), "").expect("a clean checkout");
-    std::thread::sleep(Duration::from_millis(2_500));
+    case.wait_for(
+        "two more skips, the second by a pass that began with the checkout clean",
+        |case| skips_of(case, &heads[0]) >= before + 2,
+    );
     assert!(
         calls(&case, "cargo").is_empty(),
         "a skipped head is not tried again"
     );
     fs::write(case.dir.join("git.head"), &heads[1]).expect("the next head");
     case.wait_for("the failed build", |case| !calls(case, "cargo").is_empty());
-    std::thread::sleep(Duration::from_millis(2_500));
+    case.wait_for("two passes that skip the head whose build failed", |case| {
+        skips_of(case, &heads[1]) >= 2
+    });
     assert!(case.object("current.json").is_none());
     assert_eq!(
         calls(&case, "cargo").len(),
@@ -3479,6 +3532,11 @@ fn a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head() {
     );
     fs::write(case.dir.join("git.head"), &heads[2]).expect("the third head");
     case.wait_for("current.json", |case| case.object("current.json").is_some());
+    case.wait_for("the record of the publication", |case| {
+        publisher_records(case)
+            .iter()
+            .any(|(_, record)| record["outcome"] == "published")
+    });
     stop(publisher);
     let record: Value = serde_json::from_slice(&case.object("current.json").expect("current.json"))
         .expect("a record");
@@ -3494,6 +3552,59 @@ fn a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head() {
         puts.iter()
             .all(|put| !put["key"].as_str().expect("a key").contains(&heads[0][..8])),
         "{puts:#?}"
+    );
+    let ended: Vec<Value> = publisher_records(&case)
+        .into_iter()
+        .map(|(_, record)| record)
+        .filter(|record| record["outcome"] != "running")
+        .collect();
+    let dirty = "the checkout is dirty:  M crates/a.rs";
+    assert_eq!(
+        (&ended[0]["outcome"], &ended[0]["head"], &ended[0]["reason"]),
+        (&json!("refused"), &json!(heads[0]), &json!(dirty)),
+        "{ended:#?}"
+    );
+    let mut refusal = &ended[0];
+    for record in &ended[1..] {
+        match record["outcome"].as_str() {
+            Some("refused") => refusal = record,
+            Some("skipped") => {
+                assert_eq!(
+                    (&record["head"], &record["reason"]),
+                    (&refusal["head"], &refusal["reason"]),
+                    "a skipped pass keeps the reason of its head's refusal: {ended:#?}"
+                );
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(refusal["head"], heads[1].as_str(), "{ended:#?}");
+    assert!(
+        refusal["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("cargo build") && reason.contains("exited 1")),
+        "{refusal:#}"
+    );
+    let last = ended.last().expect("an outcome");
+    assert!(
+        ["published", "current"].contains(&last["outcome"].as_str().expect("an outcome")),
+        "{last:#}"
+    );
+    assert_eq!(
+        (&last["head"], &last["reason"]),
+        (&json!(heads[2]), &Value::Null)
+    );
+    let (code, _, output, stderr) = report(&case, &[]);
+    assert_eq!(code, Some(0), "{stderr}{output:#}");
+    case.put(sim_host::publish::RECORD, ended[0].to_string().as_bytes());
+    let (code, _, output, stderr) = report(&case, &[]);
+    assert_eq!(code, Some(2), "{stderr}{output:#}");
+    assert_eq!(
+        output["flags"],
+        json!([{"root": null, "flag": "publisher", "detail": {
+            "head": heads[0], "outcome": "refused", "reason": dirty, "stale": false,
+            "written": ended[0]["written"],
+        }}])
     );
 }
 
@@ -3595,8 +3706,24 @@ fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
     assert!(
         calls(&case, "aws")
             .iter()
-            .all(|call| call["op"] != "put-object"),
-        "a failed fetch stores nothing"
+            .all(|call| call["op"] != "put-object" || call["key"] == sim_host::publish::RECORD),
+        "a failed fetch stores nothing but the publisher's record"
+    );
+    let failed = publisher_records(&case)
+        .into_iter()
+        .find(|(_, record)| record["outcome"] != "running")
+        .expect("the record of a failed pass")
+        .1;
+    assert_eq!(
+        (&failed["outcome"], &failed["head"]),
+        (&json!("failed"), &Value::Null),
+        "{failed:#}"
+    );
+    assert!(
+        failed["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("unable to access the remote")),
+        "{failed:#}"
     );
     fs::remove_file(case.dir.join("git.fetch.fail")).expect("a working fetch");
     case.wait_for("the remote head", |case| published(case, &remote));
@@ -3654,6 +3781,153 @@ fn a_skipped_head_is_tried_again_when_main_returns_to_it() {
     fs::write(case.dir.join("git.head"), &heads[0]).expect("the first head again");
     case.wait_for("the first head", |case| published(case, &heads[0]));
     stop(publisher);
+}
+
+fn a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome() {
+    const INTERVAL_MS: u64 = 1_000;
+    let case = Case::new("publish-beat");
+    let head = "b".repeat(40);
+    fs::write(case.dir.join("git.head"), &head).expect("the head");
+    case.script("cargo.ms", "4500");
+    let publisher = publish(&case);
+    let of_step = |records: &[(u64, Value)], step: &str| {
+        records
+            .iter()
+            .filter(|(_, record)| record["reason"] == step)
+            .count()
+    };
+    case.wait_for("a second record of the running build", |case| {
+        of_step(&publisher_records(case), "build") >= 2
+    });
+    let (code, _, output, stderr) = report(&case, &[]);
+    assert_eq!(code, Some(0), "{stderr}{output:#}");
+    assert_eq!(output["flags"], json!([]));
+    let row = &output["publisher"];
+    assert_eq!(
+        (&row["outcome"], &row["reason"], &row["stale"], &row["head"]),
+        (
+            &json!("running"),
+            &json!("build"),
+            &json!(false),
+            &json!(head)
+        ),
+        "{output:#}"
+    );
+    case.wait_for("the outcome of the next pass", |case| {
+        publisher_records(case)
+            .iter()
+            .any(|(_, record)| record["outcome"] == "current")
+    });
+    stop(publisher);
+    let records = publisher_records(&case);
+    let end = records
+        .iter()
+        .position(|(_, record)| record["outcome"] != "running")
+        .expect("the first pass's outcome");
+    let (pass, later) = records.split_at(end + 1);
+    assert_eq!(
+        pass[end].1,
+        json!({"format": 1, "written": pass[end].1["written"], "interval": 1, "head": head,
+               "outcome": "published", "reason": null}),
+        "{records:#?}"
+    );
+    assert_eq!(
+        (
+            &pass[0].1["outcome"],
+            &pass[0].1["reason"],
+            &pass[0].1["head"]
+        ),
+        (&json!("running"), &json!("fetch"), &Value::Null),
+        "the first record is stored at the pass's start: {records:#?}"
+    );
+    assert!(
+        of_step(pass, "build") >= 3,
+        "a build of four and a half intervals is recorded at three of them or more: {records:#?}"
+    );
+    let order = ["fetch", "build", "archive", "upload"];
+    let steps: Vec<usize> = pass[..end]
+        .iter()
+        .map(|(_, record)| {
+            let step = record["reason"].as_str().expect("a step");
+            order
+                .iter()
+                .position(|name| *name == step)
+                .expect("a step of a pass")
+        })
+        .collect();
+    assert!(steps.is_sorted(), "{records:#?}");
+    for pair in pass.windows(2) {
+        let gap = pair[1].0 - pair[0].0;
+        if pair[1].1["outcome"] == "running" {
+            assert!(
+                gap >= INTERVAL_MS,
+                "the helper waits the interval after each put: {gap} ms in {records:#?}"
+            );
+        }
+    }
+    let (at, next) = &later[0];
+    assert_eq!(
+        (&next["outcome"], &next["reason"]),
+        (&json!("running"), &json!("fetch")),
+        "the outcome is the last record of its pass: {records:#?}"
+    );
+    assert!(
+        at - pass[end].0 >= INTERVAL_MS,
+        "the next pass starts one interval after the outcome: {records:#?}"
+    );
+    assert!(
+        later
+            .iter()
+            .all(|(_, record)| record["outcome"] != "running" || record["reason"] == "fetch"),
+        "no record of the build follows its pass's outcome: {records:#?}"
+    );
+}
+
+fn a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on() {
+    let case = Case::new("publish-record-fails");
+    let record = sim_host::publish::RECORD;
+    let head = "c".repeat(40);
+    fs::write(case.dir.join("git.head"), &head).expect("the head");
+    let failing = case.dir.join(format!("aws.fail.put-object.{record}"));
+    fs::write(&failing, "").expect("failing puts of the record");
+    case.script("cargo.ms", "3500");
+    let publisher = publish(&case);
+    case.wait_for("the head's publication beside failing puts", |case| {
+        published(case, &head)
+    });
+    let built = time(&calls(&case, "cargo")[0]);
+    let attempts = put_times(&case, record)
+        .into_iter()
+        .filter(|at| (built..built + 3_500).contains(at))
+        .count();
+    assert!(
+        attempts >= 2,
+        "the helper puts again behind a put that failed: {attempts} attempts in one build"
+    );
+    let fetches = |case: &Case| {
+        calls(case, "git")
+            .iter()
+            .filter(|call| call["args"][0] == "fetch")
+            .count()
+    };
+    case.wait_for("a pass behind the failed put of an outcome", |case| {
+        fetches(case) >= 2
+    });
+    assert!(
+        case.object(record).is_none(),
+        "no put of the record succeeded"
+    );
+    fs::remove_file(&failing).expect("the puts succeed");
+    case.wait_for("a stored record", |case| case.object(record).is_some());
+    let output = stop(publisher);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let printed = stderr
+        .matches(&format!("sim-host publish: {record}: "))
+        .count();
+    assert!(
+        printed >= 3,
+        "each failed put is printed, the helper's and the outcome's: {stderr}"
+    );
 }
 
 fn a_published_build_is_fetched_and_swept() {
@@ -4007,9 +4281,27 @@ fn every_stint_sweeps_through_a_store_outage_and_the_stored_objects_match_after(
     assert_eq!(status["sweep_status"]["runs"], runs);
     assert!(status["sweep_status"]["runs"].as_u64().is_some());
     assert_eq!(status["stint_seconds"], 1, "the assigned stint length");
+    let counted: u64 = fs::read_to_string(dir.join("confirm/confirmed"))
+        .expect("the root's confirmed count")
+        .trim()
+        .parse()
+        .expect("a count");
+    let stored_lines = list[..complete]
+        .iter()
+        .filter(|byte| **byte == b'\n')
+        .count() as u64;
+    assert_eq!(status["confirmed"], counted, "the count the last pass read");
+    assert_eq!(
+        status["commit"],
+        commit(&build)["commit"],
+        "the commit of the build's record"
+    );
     let (_, _, output, stderr) = report(&case, &[]);
     let row = &output["roots"][&root];
     assert_eq!(row["build"], build.as_str(), "{stderr}{output:#}");
+    assert_eq!(row["confirmed"], counted);
+    assert_eq!(row["unconfirmed"], stored_lines - counted, "{row:#}");
+    assert_eq!(output["builds"][&build]["commit"], commit(&build)["commit"]);
     assert_eq!(row["stint_seconds"], 1);
     assert_eq!(row["host"], "i-0000000a");
     assert!(row["stint"].is_u64(), "{row:#}");
@@ -5560,6 +5852,8 @@ fn the_report_is_byte_equal_under_any_listing_order_and_builds_never_share_a_sum
     );
     first["cpu_usec"] = json!(300);
     first["capacity_usec"] = json!(1_000);
+    first["confirmed"] = json!(0);
+    first["commit"] = json!("c".repeat(40));
     stored_root(
         &case,
         &first,
@@ -5575,6 +5869,7 @@ fn the_report_is_byte_equal_under_any_listing_order_and_builds_never_share_a_sum
     );
     second["cpu_usec"] = json!(600);
     second["capacity_usec"] = json!(3_000);
+    second["confirmed"] = json!(0);
     second["sweep_status"]["elapsed_s"] = json!(300.0);
     let finding = json!({"findings": [{"id": "f1", "resolved": false,
         "dispositions": [{"decision": "harness"}, {"decision": "product"}]}], "release_blockers": []});
@@ -5590,6 +5885,12 @@ fn the_report_is_byte_equal_under_any_listing_order_and_builds_never_share_a_sum
     other["sweep_status"]["alarm"] = json!("1 control runs were missed");
     stored_root(&case, &other, &[], &no_findings());
     stored_host(&case, "i-0000000c", &host_record("i-0000000c"));
+    let publishing = json!({"format": 1, "written": now, "interval": 60, "head": "c".repeat(40),
+                            "outcome": "published", "reason": null});
+    case.put(sim_host::publish::RECORD, publishing.to_string().as_bytes());
+    let watching = json!({"document": {"flags": []}, "interval": 300, "previous_seconds": null,
+                          "seconds": 2.5, "written": now});
+    case.put("reports/latest.json", watching.to_string().as_bytes());
     let (code, forward, output, _) = report(&case, &[]);
     assert_eq!(
         code,
@@ -5620,11 +5921,52 @@ fn the_report_is_byte_equal_under_any_listing_order_and_builds_never_share_a_sum
             1 << 30
         } else if key.starts_with("hosts/") {
             sim_host::health::BOUND
+        } else if *key == sim_host::publish::RECORD {
+            sim_host::publish::RECORD_BOUND
+        } else if *key == "reports/latest.json" {
+            1 << 30
         } else {
             256 << 20
         };
         assert_eq!(**range, json!(format!("bytes=0-{bound}")), "{key}");
     }
+    let served: Vec<(&str, &str)> = calls
+        .iter()
+        .filter_map(|call| Some((call["op"].as_str()?, call["key"].as_str()?)))
+        .filter(|(_, key)| [sim_host::publish::RECORD, "reports/latest.json"].contains(key))
+        .collect();
+    assert_eq!(
+        served,
+        [
+            ("head-object", sim_host::publish::RECORD),
+            ("get-object", sim_host::publish::RECORD),
+            ("head-object", "reports/latest.json"),
+            ("get-object", "reports/latest.json"),
+        ],
+        "each of the two records is asked its length and read once"
+    );
+    assert_eq!(
+        calls[calls.len() - 4..]
+            .iter()
+            .filter_map(|call| call["key"].as_str())
+            .collect::<Vec<_>>(),
+        [
+            sim_host::publish::RECORD,
+            sim_host::publish::RECORD,
+            "reports/latest.json",
+            "reports/latest.json"
+        ],
+        "the two records are the report's last calls, after the roots and the hosts"
+    );
+    assert_eq!(
+        output["publisher"],
+        json!({"error": null, "head": "c".repeat(40), "interval": 60, "outcome": "published",
+               "reason": null, "stale": false, "written": now})
+    );
+    assert_eq!(
+        output["watch"],
+        json!({"error": null, "interval": 300, "seconds": 2.5, "stale": false, "written": now})
+    );
     assert!(gets.iter().any(|(key, _)| key.ends_with("suspects.jsonl")));
     assert!(
         calls
@@ -5685,18 +6027,38 @@ fn the_report_is_byte_equal_under_any_listing_order_and_builds_never_share_a_sum
     assert_eq!(totals["runs_per_s"], 0.375, "150 runs over 400 seconds");
     assert_eq!(totals["findings"][0]["disposition"], "product");
     assert_eq!(
+        (&totals["unconfirmed"], &totals["commit"]),
+        (&json!(1), &json!("c".repeat(40))),
+        "the one root that stores a count and a commit holds one line past its count"
+    );
+    let row = &output["roots"]["sim.i-0000000a.aa"];
+    assert_eq!(
+        (&row["confirmed"], &row["unconfirmed"]),
+        (&json!(0), &json!(1))
+    );
+    let row = &output["roots"]["sim.i-0000000b.bb"];
+    assert_eq!(
+        (&row["confirmed"], &row["unconfirmed"]),
+        (&json!(0), &json!(0)),
+        "a count of 0 beside an empty list"
+    );
+    assert_eq!(
         output["builds"][&two],
         json!({
             "roots": 1, "hosts": 1, "runs": 7, "uncredited": 3, "suspects": 5, "replays": 2,
             "missed_controls": 0, "missed_histories": 0, "elapsed_s": 100.0, "pass": 0,
             "unproven": 7, "runs_per_s": 0.07, "cpu_usec": 1, "capacity_usec": 4,
             "cpu_share": 0.25, "failures": [], "unkeyed": [], "findings": [],
+            "unconfirmed": "unknown", "commit": "unknown",
         })
     );
     let before = case.events("aws", "call").len();
     let (code, _, filtered, _) = report(&case, &["--build", &one]);
-    assert_eq!(code, Some(0), "{filtered:#}");
-    assert_eq!(filtered["flags"], json!([]));
+    assert_eq!(code, Some(1), "{filtered:#}");
+    assert_eq!(
+        filtered["flags"],
+        json!([{"root": "sim.i-0000000b.bb", "flag": "unresolved", "detail": ["f1"]}])
+    );
     assert_eq!(filtered["builds"].as_object().expect("builds").len(), 1);
     assert_eq!(filtered["builds"][&one], output["builds"][&one]);
     let gets: Vec<String> = case.events("aws", "call")[before..]
@@ -5790,18 +6152,71 @@ fn each_report_flag_sets_its_exit_code_and_a_missing_field_never_prints_zero() {
         .collect();
     let mut silent = host_record("i-0000000a");
     silent["written"] = json!(now - 1_201);
-    for (name, status, lines, code, flag) in [
-        ("report-good", &good, &[][..], 0, None),
-        ("report-silent", &good, &[][..], 2, Some("silent")),
-        ("report-alarm", &alarmed, &[][..], 2, Some("alarm")),
-        ("report-other", &overflow, &lines[..], 1, Some("other")),
-        ("report-missing", &missing, &[][..], 1, Some("missing")),
+    let blocked = json!({"findings": [], "release_blockers": ["corpus"]});
+    let unresolved = json!({"findings": [{"id": "f1", "resolved": false, "dispositions": []}],
+                            "release_blockers": []});
+    let clear = no_findings();
+    let stopped = json!({"format": 1, "written": now - 243, "interval": 60, "head": null,
+                         "outcome": "published", "reason": null});
+    let unwatched = json!({"document": {}, "interval": 300, "previous_seconds": null,
+                           "seconds": 1.5, "written": now - 603});
+    for (name, status, lines, findings, code, flag) in [
+        ("report-good", &good, &[][..], &clear, 0, None),
+        ("report-watch", &good, &[][..], &clear, 2, Some("watch")),
+        ("report-silent", &good, &[][..], &clear, 2, Some("silent")),
+        (
+            "report-publisher",
+            &good,
+            &[][..],
+            &clear,
+            2,
+            Some("publisher"),
+        ),
+        ("report-alarm", &alarmed, &[][..], &clear, 2, Some("alarm")),
+        (
+            "report-other",
+            &overflow,
+            &lines[..],
+            &clear,
+            1,
+            Some("other"),
+        ),
+        (
+            "report-missing",
+            &missing,
+            &[][..],
+            &clear,
+            1,
+            Some("missing"),
+        ),
+        (
+            "report-blocker",
+            &good,
+            &[][..],
+            &blocked,
+            2,
+            Some("blocker"),
+        ),
+        (
+            "report-unresolved",
+            &good,
+            &[][..],
+            &unresolved,
+            1,
+            Some("unresolved"),
+        ),
     ] {
         let case = Case::new(name);
         if name == "report-silent" {
             stored_host(&case, "i-0000000a", &silent);
         }
-        stored_root(&case, status, lines, &no_findings());
+        if name == "report-publisher" {
+            case.put(sim_host::publish::RECORD, stopped.to_string().as_bytes());
+        }
+        if name == "report-watch" {
+            case.put("reports/latest.json", unwatched.to_string().as_bytes());
+        }
+        stored_root(&case, status, lines, findings);
         let (exit, _, output, _) = report(&case, &[]);
         assert_eq!(exit, Some(code), "{name}: {output:#}");
         let flags = output["flags"].as_array().expect("flags");
@@ -5809,7 +6224,7 @@ fn each_report_flag_sets_its_exit_code_and_a_missing_field_never_prints_zero() {
             None => assert!(flags.is_empty(), "{name}: {flags:#?}"),
             Some(flag) => {
                 assert_eq!(flags.len(), 1, "{name}: {flags:#?}");
-                let flagged = if flag == "silent" {
+                let flagged = if ["silent", "publisher", "watch"].contains(&flag) {
                     json!(null)
                 } else {
                     json!(root)
@@ -5838,6 +6253,70 @@ fn each_report_flag_sets_its_exit_code_and_a_missing_field_never_prints_zero() {
                 assert_eq!(totals["pass"], 9);
             }
             _ => assert_eq!(totals["runs"], 10),
+        }
+    }
+}
+
+fn a_service_record_the_store_cannot_give_ends_the_report_and_an_empty_or_long_one_is_missing() {
+    let now = sim_host::host::now_s();
+    let publishing = json!({"format": 1, "written": now, "interval": 60, "head": null,
+                            "outcome": "current", "reason": null});
+    let watching = json!({"document": {}, "interval": 300, "previous_seconds": null,
+                          "seconds": 1.5, "written": now});
+    for (name, key, record) in [
+        ("publisher", sim_host::publish::RECORD, &publishing),
+        ("watch", "reports/latest.json", &watching),
+    ] {
+        let case = Case::new(&format!("report-service-{name}"));
+        case.put(key, record.to_string().as_bytes());
+        let (code, _, output, stderr) = report(&case, &[]);
+        assert_eq!(code, Some(0), "{name}: {stderr}{output:#}");
+        assert_eq!(output[name]["error"], Value::Null, "{name}: {output:#}");
+        for op in ["head-object", "get-object"] {
+            let failing = case
+                .dir
+                .join(format!("aws.fail.{op}.{}", key.replace('/', "_")));
+            fs::write(&failing, "").expect("a failing call");
+            let (code, stdout, _, stderr) = report(&case, &[]);
+            assert_eq!(code, Some(3), "{name} {op}: {stderr}");
+            assert!(stdout.is_empty(), "{name} {op}: no document");
+            assert!(stderr.contains(key), "{name} {op}: {stderr}");
+            fs::remove_file(&failing).expect("the call answers again");
+        }
+        let mut sizes = vec![(0, "does not parse".to_owned())];
+        if name == "publisher" {
+            let bound = sim_host::publish::RECORD_BOUND;
+            sizes.push((
+                bound + 1,
+                format!("holds {} bytes, more than {bound}", bound + 1),
+            ));
+        }
+        for (size, reason) in sizes {
+            case.put(key, &vec![b' '; usize::try_from(size).expect("a length")]);
+            let before = case.events("aws", "call").len();
+            let (code, _, output, stderr) = report(&case, &[]);
+            assert_eq!(code, Some(1), "{name} of {size} bytes: {stderr}{output:#}");
+            let flags = output["flags"].as_array().expect("flags");
+            assert_eq!(flags.len(), 1, "{name} of {size} bytes: {flags:#?}");
+            assert_eq!(
+                (
+                    &flags[0]["flag"],
+                    &flags[0]["root"],
+                    &flags[0]["detail"]["object"]
+                ),
+                (&json!("missing"), &Value::Null, &json!(key))
+            );
+            let error = output[name]["error"].as_str().expect("the row's error");
+            assert!(
+                error.starts_with(&reason),
+                "{name} of {size} bytes: {error}"
+            );
+            assert!(
+                case.events("aws", "call")[before..]
+                    .iter()
+                    .all(|call| call["op"] != "get-object" || call["key"] != key),
+                "{name} of {size} bytes costs no download"
+            );
         }
     }
 }
@@ -6095,11 +6574,11 @@ fn the_report_reads_again_an_object_its_listing_shows_empty_or_absent() {
         case.events("aws", "call")[from..]
             .iter()
             .filter(|call| {
-                call["prefix"] != "hosts/"
-                    && !call["key"]
+                call["prefix"] == "roots/"
+                    || call["key"]
                         .as_str()
                         .unwrap_or_default()
-                        .starts_with("hosts/")
+                        .starts_with("roots/")
             })
             .map(|call| {
                 let text = |field: &str| call[field].as_str().unwrap_or_default().to_owned();
@@ -6837,7 +7316,11 @@ fn a_host_record_listed_empty_or_cut_at_the_bound_is_read_again() {
     );
     let calls: Vec<(String, String)> = calls(&case, "aws")
         .iter()
-        .filter(|call| call["op"] != "list-objects-v2")
+        .filter(|call| {
+            call["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("hosts/"))
+        })
         .map(|call| {
             let text = |field: &str| call[field].as_str().unwrap_or_default().to_owned();
             (text("op"), text("key"))
@@ -7232,6 +7715,30 @@ fn latest(case: &Case) -> Value {
         .expect("the stored report parses")
 }
 
+fn folded_report(case: &Case) -> Value {
+    let (code, _, mut full, stderr) = report(case, &[]);
+    let rows = full
+        .as_object_mut()
+        .map(|document| ["publisher", "watch"].map(|member| document.remove(member).is_some()));
+    assert_eq!(
+        rows,
+        Some([true, true]),
+        "the report prints the publisher's row and the watch's, which no watch cycle's document holds: {stderr}{full:#}"
+    );
+    let flags = full["flags"].as_array_mut().expect("the report's flags");
+    let raised = flags.len();
+    flags.retain(|flag| flag["flag"] != "watch");
+    if flags.len() < raised {
+        assert_eq!(
+            (code, &full["exit"]),
+            (Some(2), &json!(2)),
+            "a stored report older than its bound raises the report's own critical flag"
+        );
+        full["exit"] = latest(case)["document"]["exit"].clone();
+    }
+    full
+}
+
 /// The keys of the root objects the calls from index `from` on read or
 /// asked the length of.
 fn root_reads(case: &Case, from: usize) -> Vec<String> {
@@ -7338,9 +7845,17 @@ fn the_watch_reads_only_changed_roots_and_its_document_equals_a_full_read() {
         third["calls"].as_u64() < first["calls"].as_u64(),
         "{first} {third}"
     );
-    let (_, _, full, _) = report(&case, &[]);
+    let full = folded_report(&case);
     let stored = latest(&case);
     assert_eq!(stored["document"], full);
+    assert_eq!(stored["interval"], 1, "the watch's own --interval");
+    let (_, _, reported, _) = report(&case, &[]);
+    let row = &reported["watch"];
+    assert_eq!(
+        (&row["interval"], &row["error"], row["seconds"].is_number()),
+        (&json!(1), &Value::Null, true),
+        "the report reads the record this watch stored: {row:#}"
+    );
     let seconds = stored["seconds"].as_f64().expect("the stored seconds");
     assert!(
         (0.0..60.0).contains(&seconds),
@@ -7391,7 +7906,7 @@ fn the_watch_reads_only_changed_roots_and_its_document_equals_a_full_read() {
             .all(|key| key.starts_with(&format!("roots/{a}/"))),
         "{reads:?}"
     );
-    let (_, _, full, _) = report(&case, &[]);
+    let full = folded_report(&case);
     assert_eq!(latest(&case)["document"], full);
     assert_eq!(full["roots"][&a]["runs"], 20);
     let rerun = |document: &Value| {
@@ -7423,7 +7938,7 @@ fn the_watch_reads_only_changed_roots_and_its_document_equals_a_full_read() {
         Some(json!(3)),
         "the stored document folds the new list"
     );
-    let (_, _, full, _) = report(&case, &[]);
+    let full = folded_report(&case);
     assert_eq!(document, full);
     for name in ["status.json", "suspects.jsonl", "findings.json"] {
         fs::remove_file(case.bucket().join(format!("roots/{c}/{name}"))).expect("the root leaves");
@@ -7443,7 +7958,7 @@ fn the_watch_reads_only_changed_roots_and_its_document_equals_a_full_read() {
     fs::remove_dir_all(state.join("cache")).expect("the cache is deleted");
     let rebuilt = watching.since(&case, before);
     assert_eq!(summed(&rebuilt, "read"), 2, "{rebuilt:?}");
-    let (_, _, full, _) = report(&case, &[]);
+    let full = folded_report(&case);
     assert_eq!(latest(&case)["document"], full);
     stop(watching.running);
     assert!(
@@ -7497,8 +8012,9 @@ fn an_old_status_only_entry_refreshes_the_root_payload() {
         let second = watching.cycles(&case, 2);
         assert_eq!(second["cached"], 1, "format {format}");
         let document = latest(&case)["document"].clone();
+        let full = folded_report(&case);
         stop(watching.running);
-        assert_eq!(document, report(&case, &[]).2);
+        assert_eq!(document, full);
         assert_eq!(
             document["builds"][&build]["findings"][0]["disposition"], "product",
             "format {format}"
@@ -7588,14 +8104,14 @@ fn a_root_replaced_after_its_listing_enters_no_cache_entry() {
         !cache_entry(&state, &a).exists(),
         "a replaced object leaves no entry"
     );
-    let (_, _, full, _) = report(&case, &[]);
+    let full = folded_report(&case);
     assert_eq!(
         latest(&case)["document"],
         full,
         "the unconditioned read folds as a full read under the same listing"
     );
     fs::remove_file(case.dir.join("aws.listing.roots_")).expect("the listing answers again");
-    let (_, _, current, _) = report(&case, &[]);
+    let current = folded_report(&case);
     assert_eq!(full, current);
     watching.next_two(&case);
     assert!(
@@ -7666,7 +8182,7 @@ fn a_root_enters_the_cache_only_when_its_listing_agrees_with_the_bucket() {
                 "{what}: a folded entry costs no root-object call"
             );
         }
-        let (_, _, full, _) = report(&case, &[]);
+        let full = folded_report(&case);
         assert_eq!(latest(&case)["document"], full, "{what}");
     };
     fs::remove_file(case.bucket().join(&findings)).expect("the findings leave");
@@ -7781,7 +8297,7 @@ fn a_watch_short_of_its_cache_reserve_keeps_no_entry_and_reads_every_root() {
         errors.matches(&refusal).count() >= 4,
         "each cycle refuses the entry of each root: {errors}"
     );
-    let (_, _, full, _) = report(&case, &[]);
+    let full = folded_report(&case);
     assert_eq!(latest(&case)["document"], full);
 }
 
@@ -7853,6 +8369,10 @@ fn a_root_is_judged_at_the_reading_after_its_status_download() {
     let watching = watch_every(&case, &case.dir.join("watch"), 4);
     let first = watching.cycles(&case, 1);
     let stored = latest(&case);
+    assert_eq!(
+        stored["interval"], 4,
+        "the stored report holds the interval this watch was started with"
+    );
     assert!(
         !written_ahead(&stored["document"], campaign),
         "the watch judges the root after its status download: {stored:#}"
@@ -8094,8 +8614,8 @@ fn a_host_alert_opens_once_per_condition_and_survives_a_failed_cycle() {
         1,
         "one event across three cycles: {events:#?}"
     );
-    let opened =
-        json!([{"flag": "unhealthy", "instance": "i-0000000a", "reasons": ["phase blocked"]}]);
+    let opened = json!([{"flag": "unhealthy", "instance": "i-0000000a",
+                         "reasons": ["phase blocked: builds/x is missing"]}]);
     assert_eq!(events[0]["alerts"], opened);
     let key = &event_names(&case, "hosts-")[0];
     assert_eq!(events[0]["format"], 1);

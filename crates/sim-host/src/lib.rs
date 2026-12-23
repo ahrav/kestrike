@@ -19,6 +19,7 @@ pub(crate) mod probe;
 pub mod publish;
 pub mod report;
 pub mod runner;
+pub(crate) mod services;
 pub mod signal;
 pub mod snapshot;
 pub mod state;
