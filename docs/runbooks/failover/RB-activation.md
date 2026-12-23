@@ -672,7 +672,7 @@ the deployment runs on AArch64.
   fake through the real tick.
 - **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling`,
   `Duties::requesting` and `Duties::linked` (`host/duties_status.rs`), and ends the tenure before it serves when
-  `Duties::capturing` refuses the policy (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes
+  `Duties::capturing` refuses the policy (`Uncaptured`, `host/duties_capture.rs`). Confirm the capture configuration each such place passes: `Duties::capturing` refuses a policy whose side list holds fewer than `min(n_max, slot_bound)` entries (`CaptureRefusal::SideList`), which `CapturePolicy::new` does not check, since its own floor is `min(2 * reserve, n_max)`; so read the `q_cap`, `n_max` and `slot_bound` the place passes and hold `q_cap` at or above the lower of the two bounds. That floor is one condition of an admitted policy: `CapturePolicy::new`, the sequence-arena check and the capture budget each still refuse on their own. Every deployed owner publishes
   checkpoints, and a tenure bound starts one cooperative same-host restart where the record names a standby (R1
   and D22 of failover-completion). No code enforces the builders that make this hold: `Duties::new` builds serving duties with
   none of the four, each builder is optional, and duties without one serve. What duties built without one of them
@@ -781,14 +781,14 @@ the deployment runs on AArch64.
   (`Volume::deadline` in `storage/volume/metadata.rs`). The three bootstrap cases read the test platform's scripted
   clock samples, the driver's case reads no clock, and the four show no figure of the bound; until the real-device
   measurement stands, no gate rests on the bound over the SPDK driver.
-- **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders,
+- **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders, under a capture policy whose side list holds at least `min(n_max, slot_bound)` entries,
   a composition that drops meets the first four conditions, and every `Unbrought` that a `bring_up` returns
   reaches `fall_back`. A change that opens a production gate of a sealed kind carries the bootstrap deadline's
   measured figure for each kind it gates and, for a kind served over the SPDK driver, stands on the case of a sealed
   warm open over the native fake through the real tick.
 - **Timeout:** none.
 - **Deviation:** a place builds serving duties without one of the four builders, or lets a tenure serve after
-  `Duties::capturing` refused its policy: the gate stays closed. A place calls the cold fallback with one of the
+  `Duties::capturing` refused its policy: the gate stays closed. A place passes a capture configuration whose side list holds fewer than `min(n_max, slot_bound)` entries, or whose `q_cap`, `n_max` and `slot_bound` are not read: the gate stays closed. A place calls the cold fallback with one of the
   first four conditions unmet, or a place calls `bring_up` and leaves an `Unbrought` it returns without the call
   of `fall_back`: the gate stays closed. A change opens a production gate of a sealed kind with no measured figure
   of the bootstrap deadline for a kind it gates: the gate stays closed. A change opens a production gate of a
@@ -797,7 +797,7 @@ the deployment runs on AArch64.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** each place that builds serving duties, with its four builder calls and what it does with
-  `Uncaptured`; each place that calls the cold fallback, with the evidence of each of the first four conditions;
+  `Uncaptured`, and the `q_cap`, `n_max` and `slot_bound` of the capture configuration it passes; each place that calls the cold fallback, with the evidence of each of the first four conditions;
   each place that calls `bring_up`, with its call of `fall_back` on each `Unbrought` returned; for a change that
   opens a production gate of a sealed kind, the measured figure for each kind it gates and the margin the bound is
   adopted with, and for a kind served over the SPDK driver the case of a sealed warm open over the native fake

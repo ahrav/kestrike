@@ -491,6 +491,10 @@ fn the_storage_reads_the_side_list_mark_of_the_pass_its_caller_names() {
     finish(&s, counter).unwrap();
     assert_eq!(s.capture_side_overflowed(counter), Err(CaptureError::Idle));
     let counter = s.start_capture(4, true, 1).unwrap();
+    assert_eq!(
+        s.capture_side_overflowed(counter - 1),
+        Err(CaptureError::Superseded)
+    );
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         s.submit_capture_unit(counter, || panic!("submission cut"))
             .unwrap();
@@ -505,6 +509,30 @@ fn the_storage_reads_the_side_list_mark_of_the_pass_its_caller_names() {
     );
     finish(&s, counter).unwrap();
     super::super::test_platform::finalize(&mut s).unwrap();
+}
+#[test]
+fn the_side_list_mark_reads_unavailable_under_a_held_mutex_and_poisoned_behind_a_panicking_holder()
+{
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
+    let counter = s.start_capture(4, true, 4).unwrap();
+    {
+        let _held = s.pool().capture_lock().unwrap();
+        assert_eq!(
+            s.capture_side_overflowed(counter),
+            Err(CaptureError::Unavailable)
+        );
+    }
+    assert_eq!(s.capture_side_overflowed(counter), Ok(false));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = s.pool().capture_lock().unwrap();
+        panic!("capture lock cut");
+    }));
+    assert!(result.is_err());
+    assert_eq!(
+        s.capture_side_overflowed(counter),
+        Err(CaptureError::Poisoned)
+    );
 }
 /// A saved removal whose extent words would exceed `extent_words` abandons the pass while the entry count is still under `q_cap`.
 #[test]
@@ -541,6 +569,7 @@ fn a_removal_past_the_side_list_word_capacity_abandons_the_pass() {
         s.capture_saved(started.counter),
         Err(CaptureError::Abandoned)
     );
+    assert_eq!(s.capture_side_overflowed(started.counter), Ok(true));
 }
 #[test]
 fn checkpoint_counter_refuses_at_limit() {

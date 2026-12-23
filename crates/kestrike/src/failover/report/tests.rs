@@ -3235,7 +3235,7 @@ fn a_sealed_schema_3_report_refuses_by_schema() {
     let bytes = unhex(refusal["bytes"].as_str().unwrap());
     assert_eq!(
         (&bytes[..6], bytes.len()),
-        (&b"HRPT\0\x03"[..], report_len(1))
+        (&b"HRPT\0\x03"[..], 48 + 226 + 509 + 32)
     );
     let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
     assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
@@ -3266,7 +3266,7 @@ fn a_sealed_schema_4_report_refuses_by_schema() {
     let bytes = unhex(refusal["bytes"].as_str().unwrap());
     assert_eq!(
         (&bytes[..6], bytes.len()),
-        (&b"HRPT\0\x04"[..], report_len(1))
+        (&b"HRPT\0\x04"[..], 48 + 226 + 509 + 32)
     );
     let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
     assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
