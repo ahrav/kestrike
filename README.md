@@ -75,8 +75,15 @@ cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
-so none of the commands above builds it. Run with no subcommand, it names its
-subcommands.
+so none of the commands above builds it; the command below does. Run with no
+subcommand, it names its subcommands.
+
+```sh
+cargo build --locked --release -p kestrike --features measure --bin kestrike-measure  # target/release/kestrike-measure
+```
+
+This command leaves the five programs of the second command as that command
+built them.
 
 ## A first result without a device
 
