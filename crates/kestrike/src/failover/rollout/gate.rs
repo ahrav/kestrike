@@ -1988,14 +1988,14 @@ impl Gate {
         self.grade_all(observation);
         let taken = self.changes(observation);
         let mut raised = self.latch(observation, &taken);
-        self.note(&taken);
+        self.note(observation, &taken);
         let commanded = !commands.is_empty();
         let (decisions, details) = (commands.into_iter())
             .map(|command| self.command(command, observation, &mut admitted))
             .unzip();
         if commanded && self.halt.is_none() {
             raised = self.latch(observation, &taken);
-            self.note(&taken);
+            self.note(observation, &taken);
         }
         self.follow(observation);
         let (state, reason) = self.advance(observation, &mut admitted);
@@ -2502,12 +2502,17 @@ impl Gate {
     /// while a halt stands and stops at the halt it latches, and [`Gate::remember`] records the listed owner. A
     /// kept baseline stands until a latch compares it, and a `Takeover` halt already states that owners changed,
     /// so neither is noted.
-    fn note(&mut self, taken: &BTreeSet<Shard>) {
+    fn note(&mut self, observation: &Observation<'_>, taken: &BTreeSet<Shard>) {
         if self.changed {
             return;
         }
         let under = (self.halt).is_some_and(|reason| reason != Reason::Takeover) && self.engaged();
-        self.changed = under && taken.iter().any(|shard| !self.kept.contains(shard));
+        let graded = |admitted: &Admitted| {
+            let read = grade(&admitted.action, observation, &self.bounds);
+            matches!(read, Grade::Unhealthy(Reason::Takeover))
+        };
+        let moved = taken.iter().any(|shard| !self.kept.contains(shard));
+        self.changed = under && (moved || self.watched(observation).any(graded));
     }
 
     fn changes(&self, observation: &Observation<'_>) -> BTreeSet<Shard> {

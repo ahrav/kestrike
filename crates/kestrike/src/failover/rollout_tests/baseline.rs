@@ -2636,3 +2636,39 @@ fn an_install_on_the_tick_that_reads_an_owner_change_leaves_its_note_behind_anot
         "the tick of the install noted shard 2's owner change behind its second latch"
     );
 }
+
+#[test]
+fn a_takeover_that_a_watched_row_grades_under_another_halt_is_noted_for_the_resume() {
+    let mut world = solo();
+    let mut gate = gate();
+    let canary = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted;
+    assert_eq!(pairs(&canary), [(1, 1)]);
+    world.later(20);
+    world.complete(&canary[0]);
+    world.records.get_mut(&shard(1)).unwrap().checkpoint = None;
+    let basic = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&basic), (State::Verifying, Some(Reason::Canary)));
+    world.later(1);
+    world.inputs.store_alarm = true;
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.halt(), Some(Reason::StoreRegression));
+    world.inputs.store_alarm = false;
+    world.later(1);
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.attempts += 2;
+    let record = *record;
+    let mut entry = serving_entry(&record);
+    entry.recovery.kind = Some(RecoveryKind::Takeover);
+    world.entries.insert(shard(1), entry);
+    world.renew(host(1));
+    let under = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&under), (State::Halted, Some(Reason::StoreRegression)));
+    world.later(20);
+    world.complete(&canary[0]);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (read(&resumed), resumed.decisions, resumed.admitted.len()),
+        (TAKEOVER, vec![Decision::Accepted], 0),
+        "the tick under the store halt graded host 1's entry a takeover, and the resume's tick latches it"
+    );
+}
