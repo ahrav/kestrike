@@ -138,8 +138,7 @@
 //! # Bindings-only build
 //!
 //! `SPDK_SYS_BINDINGS_ONLY` names an install record of the target, as
-//! `x86_64-unknown-linux-gnu-native`. The build then reads no install,
-//! compiles no shim and checks no digest: it emits the record's generated
+//! `x86_64-unknown-linux-gnu-native`. The build then emits the record's generated
 //! output, so `cargo check` and `cargo clippy` read the crate and its
 //! dependents for a target the build host has no install of. The record of
 //! an ASan install compiles with `cfg(spdk_sys_asan)`, as its own build

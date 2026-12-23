@@ -63,7 +63,7 @@ test)
   elif flag no-package; then
     printf '{"reason":"build-script-executed","env":[["SPDK_SYS_INSTALL","%s/install/native"]],"out_dir":"%s/out"}\n' "$PWD" "$PWD"
   elif flag nameless-install; then
-    printf '{"reason":"build-script-executed","package_id":"native-owner","env":[["SPDK_SYS_INSTALL","/"]],"out_dir":"%s/out"}\n' "$PWD"
+    printf '{"reason":"build-script-executed","package_id":"native-owner","env":[["SPDK_SYS_INSTALL","/"],'"$read"'],"out_dir":"%s/out"}\n' "$PWD"
   elif flag no-out-dir; then
     printf '{"reason":"build-script-executed","package_id":"path+file://%s/native-owner#0.1.0","env":[["SPDK_SYS_INSTALL","%s/install/native"]]}\n' "$PWD" "$PWD"
   elif flag two-installs; then
