@@ -6168,6 +6168,21 @@ fn the_build_refuses_a_copy_whose_digest_is_not_the_name_of_its_output() {
         "a link to a file of the output's own bytes: {again:?} {stderr}"
     );
     assert_eq!(files_of(&handed), chosen);
+    std::fs::remove_file(&layout).unwrap();
+    let long = std::fs::File::create_new(&layout).unwrap();
+    long.set_len((64 << 20) + 1).unwrap();
+    drop(long);
+    let (passed, stderr, again) = build.run();
+    let line = std::format!(
+        "copying {}: the file holds more than {} bytes",
+        layout.display(),
+        64 << 20
+    );
+    assert!(
+        !passed && again.is_none() && stderr.contains(&line),
+        "a file of one byte more than 64 MiB: {again:?} {stderr}"
+    );
+    assert_eq!(files_of(&handed), chosen);
 }
 
 #[test]

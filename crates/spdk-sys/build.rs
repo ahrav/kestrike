@@ -128,6 +128,8 @@ const STAGED: &str = "archives.staged";
 const CAPTURED: &str = "generated";
 const CAPTURING: &str = "generated.staged";
 const OUTPUT_FILES: [&str; 3] = ["bindings.rs", "layout.inc", "layout_table.rs"];
+/// [`captured`] reads one extra byte to distinguish a 64 MiB output file from a larger one.
+const OUTPUT_BYTES_MAX: usize = 64 << 20;
 /// The directory under `OUT_DIR` that holds, for each library the link takes by a bare name whose
 /// archive does not stand in the library directory, a link to that archive's place: [`watch`].
 const CANDIDATES: &str = "candidates";
@@ -844,7 +846,12 @@ fn captured(root: &Path, install: &select::Install, out: &Path) -> PathBuf {
             let mut from =
                 opened.ok_or_else(|| io::Error::other("the entry is no regular file"))?;
             let modified = from.metadata()?.modified()?;
-            from.read_to_end(&mut bytes)?;
+            let mut bounded = (&mut from).take(OUTPUT_BYTES_MAX as u64 + 1);
+            bounded.read_to_end(&mut bytes)?;
+            if bytes.len() > OUTPUT_BYTES_MAX {
+                let reason = format!("the file holds more than {OUTPUT_BYTES_MAX} bytes");
+                return Err(io::Error::other(reason));
+            }
             let mut made = fs::File::create_new(staged.join(name))?;
             io::Write::write_all(&mut made, &bytes)?;
             // Cargo reruns the build script when a path listed by `rerun-if-changed` has a
