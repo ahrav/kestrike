@@ -437,6 +437,9 @@ pub(crate) enum Plant {
     /// Every insert, a REPLACE's new entry included, leaves the replay before it applies: it supersedes nothing and
     /// enters no level.
     DropInserts,
+    /// `OpenTail` reads the entire predecessor suffix when another session's suffix follows it, including records
+    /// above its certified end.
+    OpenTail,
 }
 
 #[cfg(test)]
@@ -584,6 +587,8 @@ fn records(
         // CLOSED-TAIL: a later suffix of another session closes this suffix at its certified end.
         let later = &ancestry[level + 1..];
         let closed = later.iter().any(|later| later.session != session);
+        #[cfg(test)]
+        let closed = closed && !planted(Plant::OpenTail);
         for lsn in lsns(suffix, cut, layout) {
             if closed && lsn >= suffix.certified {
                 let cause = BlockHole::Closed;

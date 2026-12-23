@@ -2264,14 +2264,34 @@ fn closed_tail(
     (load, asked, [p, y, x, z])
 }
 
-#[test]
-fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end() {
-    let older = SESSION - 2;
-    let (load, asked, [p, y, _, z]) = closed_tail((older, SESSION), Vec::from, |_| true);
+fn open_tail(case: impl FnOnce()) -> String {
+    let ended = crate::sim::unwind::caught(|| {
+        PLANT.with(|cell| cell.set(Some(Plant::OpenTail)));
+        case();
+    });
+    PLANT.with(|cell| cell.set(None));
+    ended.expect_err("the case passes under a replay that reads a followed suffix over its range")
+}
+
+fn stopped_at_the_certified_end() -> (SuffixLoad, Vec<u64>) {
+    let (load, asked, [p, y, _, z]) = closed_tail((SESSION - 2, SESSION), Vec::from, |_| true);
     assert_eq!(
         load.entries,
         vec![p, y, z],
-        "the INSERT of X and the REMOVE of P above A's certified end apply no record"
+        "the INSERT of X and the REMOVE of P above A's certified end apply no record (Plant::OpenTail fails \
+         here)"
+    );
+    (load, asked)
+}
+
+#[test]
+fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end() {
+    let older = SESSION - 2;
+    let (load, asked) = stopped_at_the_certified_end();
+    let failed = open_tail(|| _ = stopped_at_the_certified_end());
+    assert!(
+        failed.contains("certified end apply no record (Plant::OpenTail fails here)"),
+        "{failed}"
     );
     assert_eq!(
         asked,
