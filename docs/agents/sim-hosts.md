@@ -604,7 +604,9 @@ the old `builds/<build>/` before its rename, so a failed rename leaves no
 build there, and a failed sync after the rename removes the new
 `builds/<build>/`; either way the next fetch publishes it again; the
 host keeps sweeping the build it has, and the fetch is tried again after
-one stint length. A fetched build is [probed](#the-profile-probe) when
+one stint length. The wait holds for the commit whose fetch failed: a
+commit that `current.json` names in its place by then is fetched with no
+wait. A fetched build is [probed](#the-profile-probe) when
 its fetch returns and adopted at the next stint that starts after the
 probe admits it. It stays the runner's choice while `current.json` names
 a build that is not on disk; a newer build that is on disk, or whose

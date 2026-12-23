@@ -837,8 +837,14 @@ impl Runner {
             }
             Err(error) if signal::stopping() => drop(error),
             Err(error) => {
+                let named = self
+                    .latest
+                    .as_ref()
+                    .is_some_and(|(_, commit)| *commit == fetching.commit);
                 self.fetch_error = Some(error);
-                self.fetch_after = Some(deadline(self.read_stint()));
+                if named {
+                    self.fetch_after = Some(deadline(self.read_stint()));
+                }
             }
         }
         self.write_health();
@@ -2886,6 +2892,49 @@ mod tests {
         assert!(
             runner.probe.is_none() && !runner.probed.contains_key(&pair),
             "a probe that ran across the fetch is dropped"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_failed_fetch_delays_the_next_fetch_of_its_own_commit_alone() {
+        let dir = crate::file::scratch("fetch-left");
+        let mut runner = runner(&dir);
+        let named = Commit {
+            format: 1,
+            commit: "a".repeat(40),
+            build: crate::file::sha256(b"named"),
+            campaign: crate::file::sha256(b"c"),
+        };
+        let left = Commit {
+            build: crate::file::sha256(b"left"),
+            ..named.clone()
+        };
+        runner.latest = Some((document(vec!["a".into()]), named.clone()));
+
+        runner.fetch = Some(super::Fetching {
+            commit: left,
+            handle: finished(Err("the fetch failed".to_owned())),
+        });
+        runner.poll_fetch().expect("the fetch is joined");
+        assert_eq!(runner.fetch_error.as_deref(), Some("the fetch failed"));
+        assert!(
+            runner.fetch_after.is_none(),
+            "a fetch the documents left sets no wait for the commit they name"
+        );
+
+        let before = Instant::now();
+        runner.fetch = Some(super::Fetching {
+            commit: named,
+            handle: finished(Err("the fetch failed".to_owned())),
+        });
+        runner.poll_fetch().expect("the fetch is joined");
+        let after = runner
+            .fetch_after
+            .expect("a failed fetch of the named commit waits");
+        assert!(
+            after >= before + Duration::from_secs(600),
+            "the wait is the latest document's stint"
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
