@@ -251,7 +251,7 @@ impl PolledReport {
 /// Why a reservation command was not submitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unsent {
-    /// The clock gave no sample at or past the last one, the sample is at or before the machine's last window expiry or the last clock fault's sample, or the ordinals are exhausted.
+    /// The clock is unavailable, the reading falls below the last sample or at or below the last clock-fault sample, or the ordinals are exhausted.
     Deferred,
     /// The table refused the submit.
     Refused(Refusal),
@@ -935,25 +935,26 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     /// Requires that no Report is pending: the periodic path checks [`authority_report_due`](Self::authority_report_due), and the gate submits its Report only while no gate command is outstanding, before any periodic Report.
     ///
-    /// Every Report requires a reading above any recorded clock-fault sample. In `PreBoundary`, `Recovering` and `Serving`, a judged Report can open or renew a window, so the reading must also exceed any recorded close. In `Withdrawn`, every judgment keeps the window closed, so only the clock-fault cutoff applies. In `Closed`, [`authority_report_due`](Self::authority_report_due) returns `false`, and the gate exits before its submission step.
+    /// Every Report requires a reading above any recorded clock-fault sample. [`Machine::renew_after_close`] requires the Report's submission reading to exceed the recorded close for renewal. In `Closed`, [`authority_report_due`](Self::authority_report_due) returns `false`, so the gate exits before submission.
     ///
     /// # Errors
     ///
-    /// Clock unavailability, a reading below the last sample and ordinal exhaustion yield `Unsent::Deferred`. A reading at or below the last clock fault's sample also yields `Unsent::Deferred`, as does a reading at or below the recorded close in `PreBoundary`, `Recovering` or `Serving`. `Unsent::Refused` carries the driver's refusal of the submit.
+    /// Clock unavailability, ordinal exhaustion, a reading below the last sample or a reading at or below the last clock-fault sample yields `Unsent::Deferred`. `Unsent::Refused` carries the `Refusal` that `submit_reservation` returned: the table's own or the driver's `Refusal::Device`.
     pub(super) fn submit_report(&mut self) -> Result<CommandToken, Unsent> {
         let a = &mut self.authority;
         debug_assert!(a.report.is_none(), "one Report at a time");
-        let now = a
-            .clock
-            .now_us()
-            .filter(|now| *now >= a.now)
-            .ok_or(Unsent::Deferred)?;
-        let renews = matches!(
-            a.machine.state(),
-            State::PreBoundary | State::Recovering | State::Serving
-        );
-        let close = a.machine.expired_at().filter(|_| renews);
-        if close.max(a.faulted_at).is_some_and(|at| now <= at) {
+        let now = a.reading().ok_or(Unsent::Deferred)?;
+        let renews = match a.machine.state() {
+            State::PreBoundary | State::Recovering | State::Serving => true,
+            State::Withdrawn | State::Closed => false,
+        };
+        let period = a.bounds.report_period();
+        let near = a
+            .machine
+            .expired_at()
+            .filter(|_| renews)
+            .is_some_and(|close| close.checked_sub(now).is_some_and(|ahead| ahead < period));
+        if near || a.faulted_at.is_some_and(|at| now <= at) {
             return Err(Unsent::Deferred);
         }
         let token = self.submit_ordered(|ordinal| ReservationCommand::Report {
@@ -1342,7 +1343,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     ///
     /// After the deadline pass and the [`Event::OwnHolder`] check, the dispatcher reads the fencing basis once. The record basis caps an [`Event::Expire`] stamp at the latest deadline sample. On the Report basis, if the stamp exceeds the sample, the dispatcher applies the expiry first at the sample to bound the window end, then at the stamp to keep the recorded close at or above the stamp.
     ///
-    /// Both expiry steps act in `PreBoundary`, `Recovering` and `Serving`; in `Withdrawn` and `Closed`, each step preserves the window fields and the recorded close. In `Serving`, [`Self::submit_report`] defers a due Report when the reading is at or below the recorded close. After withdrawal, [`Self::submit_report`] can submit a rejudge Report at or below the close recorded before withdrawal.
+    /// In `PreBoundary`, `Recovering` and `Serving`, a judged Report can open or renew a window. [`Machine::renew_after_close`] requires the Report's submission reading to exceed the recorded close for renewal. In `Withdrawn`, every judgment keeps the window closed.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         let faulted = self.authority_deadlines();
         let own = self.authority.now;

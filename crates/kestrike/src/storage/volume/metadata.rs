@@ -594,6 +594,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         if !self.metadata_staging_admitted() {
+            if self.metadata.running() && !self.authority.machine.can_renew() {
+                self.hold_bootstrap();
+            }
             return 0;
         }
         if let Phase::Rooted = self.metadata.phase

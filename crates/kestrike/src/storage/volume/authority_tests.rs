@@ -6000,7 +6000,7 @@ fn a_clock_fault_behind_a_report_basis_expiry_stamped_ahead_records_the_last_sam
     }
 }
 
-/// A recorded close holds back each Report that could open a window, and no other. A Report-basis `Event::Expire` stamped ahead of the own sample, at the reading the next Report is due or at `u64::MAX`, stays the machine's recorded close across a withdrawal. In `Serving`, where a judged Report renews the window, the due Report waits at a reading at or below the stamp. Behind a deposing status on a pending command the tenure stands `Withdrawn`, where no Report renews a window, and the Report due at the same reading is submitted and judged: an unrecorded holder requests the flip once, a recorded holder holds with no request, and the window stays closed behind either judgment.
+/// A Report-basis `Event::Expire` at 200 or `u64::MAX`, ahead of the own sample, remains the recorded close across withdrawal. `Machine::renew_after_close` can reopen the window only when the Report's submission reading exceeds the recorded close. When a deposing status arrives on a pending command, tenure becomes `Withdrawn`. In `Withdrawn`, the machine evaluates the Report at 200 and keeps the window closed for all three holders. It requests one flip only for the unrecorded holder.
 #[test]
 fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_tenure_s_rejudge() {
     use super::HoldState;
@@ -6010,10 +6010,19 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
     use crate::failover::serving::{Denial, Deposing, MetadataKind, Readiness, ReportTrigger};
     use crate::storage::device::sim::Fault;
     use crate::storage::device::{DeviceStatus, Operation};
-    // The reading at which the Report behind the recorded close is due.
     const DUE: u64 = 200;
-    // `None` keeps the tenure serving; `Some(recorded)` deposes it by a status, with the later holder inside the recorded pairs or outside them.
-    let tenures = [None, Some(true), Some(false)];
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Holder {
+        Own,
+        Recorded,
+        Unrecorded,
+    }
+    let tenures = [
+        None,
+        Some(Holder::Own),
+        Some(Holder::Recorded),
+        Some(Holder::Unrecorded),
+    ];
     for (stamp, deposed) in [u64::MAX, DUE]
         .map(|stamp| tenures.map(|deposed| (stamp, deposed)))
         .as_flattened()
@@ -6023,7 +6032,7 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
         let arena = arena();
         let storage = super::gate_fixture::storage();
         let mut authority = super::ServingAuthority::fixture();
-        authority.recorded = Some(if deposed == Some(true) {
+        authority.recorded = Some(if deposed == Some(Holder::Recorded) {
             Box::new([foreign()]) as Box<[_]>
         } else {
             Box::new([])
@@ -6105,18 +6114,18 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
         ticks(&mut volume, &control, 2);
         let status = Some(Cause::Status(Deposing::PreemptAborted));
         let withdrawn = (None, None, Some(stamp));
-        if deposed.is_some() {
-            // The preempt's effect on the reservation: another pair holds it.
-            let mut registry = registry.borrow_mut();
-            for entry in &mut registry.entries {
-                entry.holder = false;
+        if let Some(later) = deposed {
+            if later != Holder::Own {
+                let mut registry = registry.borrow_mut();
+                for entry in &mut registry.entries {
+                    entry.holder = false;
+                }
+                registry.entries.push(Registrant {
+                    cntlid: 20,
+                    holder: true,
+                    pair: foreign(),
+                });
             }
-            registry.entries.push(Registrant {
-                cntlid: 20,
-                holder: true,
-                pair: foreign(),
-            });
-            drop(registry);
             let report = volume.authority_report();
             assert_eq!(
                 (
@@ -6147,44 +6156,53 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
             "{arm}: premise: a Report is due at the sample {DUE}, at or below the close's stamp"
         );
         ticks(&mut volume, &control, 4);
-        let Some(recorded) = deposed else {
+        let Some(later) = deposed else {
+            let sent = usize::from(stamp - DUE >= volume.authority.bounds.report_period());
             assert_eq!(
                 (
                     registry.borrow().reports() - reports,
+                    volume.authority.report,
                     volume.serving_window(),
                     volume.authority_state()
                 ),
-                (0, closed, State::Serving),
-                "{arm}: a serving tenure's due Report waits at the reading {DUE}, at or below the close's stamp"
+                (sent, None, closed, State::Serving),
+                "{arm}: at the reading {DUE} a serving tenure's Report waits behind a stamp less than one Report \
+                 period ahead, and behind a stamp further ahead it is submitted, judged and renews no window"
             );
             assert_eq!(
                 gates(&volume),
                 ([Err(Denial::WindowExpired); 4], (false, false)),
                 "{arm}: the window stays closed at the reading {DUE}"
             );
-            if let Some(above) = stamp.checked_add(1) {
-                time.set(above);
-                ticks(&mut volume, &control, 4);
-                let (renewed, _, last) = volume.serving_window();
-                assert!(
-                    registry.borrow().reports() == reports + 1
-                        && renewed == Some(above)
-                        && last == Some(stamp),
-                    "{arm}: the Report the close held back goes out at the first reading above the stamp and \
-                     renews the window from it: {:?}",
+            let above = stamp
+                .checked_add(1)
+                .unwrap_or(DUE + volume.authority.bounds.report_period());
+            time.set(above);
+            ticks(&mut volume, &control, 4);
+            let renewed = if stamp < above {
+                (Some(above), Some(u64::MAX), Some(stamp))
+            } else {
+                closed
+            };
+            assert_eq!(
+                (
+                    registry.borrow().reports() - reports,
                     volume.serving_window()
-                );
-            }
+                ),
+                (sent + 1, renewed),
+                "{arm}: the next Report, submitted at the reading {above}, renews the window only above the close's \
+                 stamp"
+            );
             continue;
         };
-        let expected = if recorded {
-            (status, None, HoldState::Held)
-        } else {
-            (
+        let expected = match later {
+            Holder::Own => (status, None, HoldState::Clear),
+            Holder::Recorded => (status, None, HoldState::Held),
+            Holder::Unrecorded => (
                 ReportTrigger::new(NotSole::ForeignHolder).map(Cause::Report),
                 Some(target),
                 HoldState::Clear,
-            )
+            ),
         };
         let report = volume.authority_report();
         assert_eq!(
@@ -6202,8 +6220,8 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
         assert_eq!(
             (report.state, report.withdrawal, report.flip, report.hold),
             (State::Withdrawn, expected.0, expected.1, expected.2),
-            "{arm}: the Report rejudged the status: a recorded holder holds with no request, and an unrecorded \
-             holder requests the flip once"
+            "{arm}: the Report rejudged the status: the own holder and a recorded holder request no flip, and an \
+             unrecorded holder requests it once"
         );
         assert_eq!(
             (volume.serving_window(), gates(&volume)),
@@ -6228,6 +6246,95 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
             (1, withdrawn),
             "{arm}: no Report follows the judgment and no window opens"
         );
+    }
+}
+
+/// If a running bootstrap is waiting for its first medium command, a recorded close of `u64::MAX - 1` or higher ends the bootstrap whether the close precedes or follows the crossing's first tick. A close of `u64::MAX - 2` or 1,000 keeps the bootstrap waiting; a Report submitted above that close opens the window.
+#[test]
+fn a_close_no_reading_can_pass_ends_a_running_bootstrap_held_and_a_passable_close_stays_a_retry() {
+    use super::super::readiness::State as Readiness;
+    use super::gate_fixture::{arena, attach_reserving, medium, own, pending_for, ticks};
+    use crate::failover::evidence::Registrant;
+    let arms = [
+        (u64::MAX, None),
+        (u64::MAX - 1, None),
+        (u64::MAX - 2, Some(u64::MAX - 1)),
+        (1_000, Some(1_200)),
+    ];
+    for (close, above) in arms {
+        for after_crossing in [false, true] {
+            let arm = format!("close {close}, after the crossing {after_crossing}");
+            let arena = arena();
+            let storage = super::gate_fixture::storage();
+            let (mut volume, control, registry) =
+                attach_reserving(&storage, &arena, pending_for(own()));
+            {
+                let mut registry = registry.borrow_mut();
+                registry.rtype = 2;
+                registry.entries.push(Registrant {
+                    cntlid: 10,
+                    holder: true,
+                    pair: own(),
+                });
+            }
+            let time = Rc::new(Cell::new(0));
+            volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+            if after_crossing {
+                ticks(&mut volume, &control, 1);
+            }
+            assert!(
+                volume.metadata.running() && medium(&control) == 0,
+                "{arm}: premise: a running bootstrap with no medium command"
+            );
+            volume.authority_event(Event::Expire { now: close });
+            for reading in [1, 1_000] {
+                time.set(reading);
+                ticks(&mut volume, &control, 16);
+            }
+            let waits = (
+                volume.authority_state(),
+                volume.readiness(),
+                volume.metadata.running(),
+                medium(&control),
+            );
+            let Some(above) = above else {
+                let held = (State::Recovering, Readiness::Withheld, false, 0);
+                assert_eq!(
+                    waits, held,
+                    "{arm}: no later reading opens a window, so the bootstrap ends held with no medium command"
+                );
+                time.set(u64::MAX);
+                ticks(&mut volume, &control, 16);
+                assert_eq!(
+                    (
+                        volume.authority_state(),
+                        volume.readiness(),
+                        volume.metadata.running(),
+                        medium(&control),
+                    ),
+                    held,
+                    "{arm}: the held bootstrap stays held at the last reading"
+                );
+                continue;
+            };
+            assert_eq!(
+                waits,
+                (State::Recovering, Readiness::Loading, true, 0),
+                "{arm}: a close a later reading passes keeps the bootstrap waiting at a reading at or below it"
+            );
+            time.set(above);
+            ticks(&mut volume, &control, 16);
+            assert!(
+                volume.serving_window().0 == Some(above)
+                    && medium(&control) > 0
+                    && volume.readiness() != Readiness::Withheld,
+                "{arm}: the Report submitted at {above}, above the close, opens the window and the bootstrap \
+                 goes on: window {:?}, readiness {:?}, {} medium commands",
+                volume.serving_window(),
+                volume.readiness(),
+                medium(&control)
+            );
+        }
     }
 }
 
