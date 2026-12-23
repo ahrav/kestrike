@@ -48,8 +48,11 @@
  * signals bind every write of the library to the error stream but the
  * notices written through the hold, whose thread first blocks both: the
  * notice of a start that holds, and the notice of a containment, which the
- * hosted client writes where a stop of the client's dataplane stays unproven
- * or passes its deadline. The polling thread writes
+ * hosted client writes where the port's stop stays unproven, where the
+ * teardown passes its deadline, and where a recovery of the port in place
+ * passes its own. The containment's one line speaks of a stop in each of
+ * the three, and it can come while the runtime serves: it shows no start
+ * and no stop under way. The polling thread writes
  * under the C library's lock of the stream, and a stop waits for that
  * thread: a host holds no lock of its error stream across a call of the
  * library, and keeps that stream drained. The guide
@@ -249,11 +252,16 @@ extern "C" {
 #define KESTRIKE_OUTCOME_OWNER_UNAVAILABLE 9
 /* The deadline came first; a put or an invalidate may have applied. */
 #define KESTRIKE_OUTCOME_EXPIRED 10
-/* A get or an invalidate the caller cancelled. */
+/*
+ * A get or an invalidate the caller cancelled. No completion that a take
+ * or a wait writes carries it: a cancel gives up its ticket's answer, and a
+ * later take or wait reads KESTRIKE_TAKEN_GONE.
+ */
 #define KESTRIKE_OUTCOME_CANCELLED 11
 /*
- * A request that had no terminal when its runtime stopped; a put may be
- * published and an invalidate may have applied.
+ * A request that had no terminal when its runtime stopped, but for a put
+ * that still waited in its entry, which ends KESTRIKE_OUTCOME_NOT_STARTED;
+ * a put may be published and an invalidate may have applied.
  */
 #define KESTRIKE_OUTCOME_STOPPED 12
 /* A request a containment ended. No call of this header writes it. */
@@ -261,7 +269,11 @@ extern "C" {
 
 /*
  * Why a get, an invalidate, a put or a lend was refused: a cause, one byte.
- * A refused call started no request and wrote no ticket or loan.
+ * A refused call started no request and issued no ticket or loan. Its
+ * record is written whole all the same, with the all-zero ticket or loan's
+ * token, which names nothing, beside the cause: a caller that keeps a live
+ * ticket or token in a record copies it out ahead of using the record
+ * again.
  */
 /* The handle's table holds no free entry. */
 #define KESTRIKE_CAUSE_BUSY 1
@@ -271,7 +283,11 @@ extern "C" {
  * on its loan, a zero time to live, or a deadline not after the call.
  */
 #define KESTRIKE_CAUSE_INVALID 2
-/* The runtime's stop began. */
+/*
+ * Admission is closed: the runtime's stop began, or its polling thread
+ * unwound with no stop called. The cause says that this call was not
+ * admitted, and nothing of the port's stop.
+ */
 #define KESTRIKE_CAUSE_STOPPED 3
 /* The runtime is contained. No call of this header writes it. */
 #define KESTRIKE_CAUSE_CONTAINED 4
@@ -302,7 +318,12 @@ extern "C" {
  */
 #define KESTRIKE_CANCEL_ENDED 2
 
-/* The bytes of an object's key. */
+/*
+ * The bytes of an object's key. A request's key leaves the host in the
+ * frames the request sends, and the library tells no key from the
+ * principal's credential, which has the same length: the credential is
+ * never passed as a key.
+ */
 #define KESTRIKE_OBJECT_KEY_LEN 32
 
 /* The stages of a release, in the order the one release path runs them. */
@@ -354,8 +375,11 @@ typedef struct kestrike_pool {
  * port, a number in the host's byte order as the record's `port`, the
  * client's own base port, is: 9000 is written 9000, with no htons, and a
  * program that copies from a sockaddr_in passes ntohs(sin_port). A start
- * refuses a port only where the eight ports from it pass 65535, so it takes
- * a port that went through htons in all but six cases, and the client then
+ * takes a base port of 0 through 65528 and refuses one only where the
+ * eight ports from it pass 65535. So a start does not catch a port that
+ * went through htons: on a host whose byte order is little-endian the swap
+ * turns all but six of the ports a start takes into a port it takes as
+ * well, and but for a port whose two bytes are equal the client then
  * speaks on another port than the caller meant.
  */
 typedef struct kestrike_peer {
@@ -366,8 +390,9 @@ typedef struct kestrike_peer {
 /*
  * The fetch ladder of a client: a request with no answer is sent again
  * behind `fetch_retry_us`, a wait that doubles up to three times, and ends
- * behind `fetch_attempts` resends in a row with no answer. The four numbers
- * below are the engine's own, stated here for a caller's record.
+ * behind the wait that follows `fetch_attempts` resends in a row with no
+ * answer. The four numbers below are the engine's own, stated here for a
+ * caller's record.
  */
 /* The least `fetch_retry_us` a start takes, in microseconds. */
 #define KESTRIKE_FETCH_RETRY_US_MIN 1000
@@ -603,8 +628,9 @@ uint32_t kestrike_version(void);
  *                               count of entries the client's checks
  *                               refuse, and a count the process could not
  *                               reserve the library's places for. A caller
- *                               cannot tell the two apart, and the
- *                               process's start is unspent in both
+ *                               cannot tell the two apart, and this call
+ *                               did not spend the process's start under
+ *                               either
  *     KESTRIKE_START_STAGE_*    may end: where a refused stage's release
  *                               keeps the process alive, the call does not
  *                               return
@@ -727,7 +753,13 @@ int32_t kestrike_counters(kestrike_handle_token handle, uint32_t size,
  * issues is all zero, and the all-zero ticket names no request. A ticket is
  * used with the handle that issued it alone and inside the run that issued
  * it: the library tells no issuer, and a ticket carried from another run
- * or another process can match a request of this one.
+ * or another process can match a request of this one. A request keeps its
+ * entry until a take or a wait reads its completion and
+ * kestrike_completion_release names its ticket, or until a cancel gives it
+ * up: a ticket a program lets go keeps its entry behind the request's
+ * deadline and behind the runtime's stop too, and a program that lets its
+ * tickets go reads KESTRIKE_CAUSE_BUSY, while admission is open, once they
+ * fill the handle's entries.
  */
 typedef struct kestrike_ticket {
 	uint32_t entry;
@@ -761,9 +793,9 @@ typedef struct kestrike_loan_token {
  * of that clock for the submitting call, which for a get and an invalidate
  * is the read `attempted_us` reports and for a put is a later one, at the
  * put: so, while admission is open, a put made at or after its deadline is
- * refused as invalid though its stamp stands ahead of the deadline. Behind
- * a stop a put is refused as stopped, whatever its deadline. Its stamp is
- * its lend's in either case.
+ * refused as invalid, also where its stamp stands ahead of the deadline.
+ * Behind a stop a put is refused as stopped, whatever its deadline. Its
+ * stamp is its lend's in either case.
  */
 typedef struct kestrike_submit_result {
 	kestrike_ticket ticket;
@@ -777,8 +809,8 @@ typedef struct kestrike_submit_result {
  * KESTRIKE_PRESENT. Where it reads KESTRIKE_ABSENT the lend was refused for
  * `cause`, a KESTRIKE_CAUSE_* value, at `attempted_us`, the handle's read
  * of the runtime's clock for the lend, which stands behind the library's
- * check of `result` and its lookup of the token, as a submit's does; both
- * read zero beside a loan.
+ * check of `result` and its lookup of the token, as a submit's does, and
+ * `loan` names nothing; `cause` and `attempted_us` read zero beside a loan.
  */
 typedef struct kestrike_lend_result {
 	kestrike_loan_token loan;
@@ -791,8 +823,10 @@ typedef struct kestrike_lend_result {
  * What a put states beside its loan. `key` points to
  * KESTRIKE_OBJECT_KEY_LEN bytes. `metadata_len` and `body_len` sum to
  * exactly the bytes written on the loan, metadata first: the put publishes
- * all of them and no others. The check holds the sum alone, so the two
- * lengths passed in each other's place are not refused. `ttl_ms` is the
+ * all of them and no others. That check holds the sum alone and does not
+ * see the two lengths passed in each other's place: such a put is refused
+ * as invalid where a length then passes its own cap, and where both fit no
+ * check of the put sees the swap. `ttl_ms` is the
  * time to live in milliseconds and is not zero. `intended_us` is the
  * caller's own instant, carried to the completion unread, and `deadline_us`
  * an instant on the runtime's clock behind the call.
@@ -827,15 +861,19 @@ typedef struct kestrike_put {
  * KESTRIKE_OUTCOME_FAILED and of a put that ended KESTRIKE_OUTCOME_FAILED,
  * whose status is the owner's. `endpoint` is the index of the peer whose
  * reply decided the request; endpoint 0 is a peer. `allocation` is the
- * manifest's allocation of a complete get. `admitted_us` is the time of the
- * turn in which the client's engine admitted the request.
+ * manifest's allocation of a complete get; a complete get of an object with
+ * no byte has no observed allocation, so the member is absent there, which
+ * does not say that the owner allocated nothing. `admitted_us` is the time
+ * of the turn in which the client's engine admitted the request.
  *
  * The instants are microseconds on the runtime's clock, but `intended_us`,
  * the caller's own as the submit gave it: `attempted_us` the handle's read
  * of its clock for the submitting call, behind that call's checks and its
  * lookup of the token, for a put its lend's; `decided_us` the deciding turn, or
- * the take, the wait or the stop that wrote the terminal, never the
- * deadline; `end_us` the clock read behind it.
+ * the clock read of the take, the wait, the stop or the start of a turn
+ * that wrote the terminal, never a copy of the deadline; `end_us` the clock
+ * read behind the deciding turn, and the same read as `decided_us` where
+ * one of those four wrote the terminal.
  */
 typedef struct kestrike_completion {
 	const uint8_t *bytes;
@@ -870,12 +908,26 @@ typedef struct kestrike_taken {
 /*
  * The request calls. Each takes the handle's token and returns
  * KESTRIKE_REFUSED, with nothing written and nothing changed, for a token
- * that names no handle and for a null or misplaced out-parameter. What the
- * hosted client itself refuses reads as a cause in the call's result, with
- * KESTRIKE_OK returned. A call waits for a lock alone, whose sections are
- * bounded; kestrike_wait alone blocks, and no longer than to its request's
- * deadline. A deadline is an instant on the runtime's clock, formed from
- * kestrike_now_us, never a duration.
+ * that names no handle and for an out-parameter that is null or off its
+ * type's alignment. What the hosted client itself refuses reads as a cause
+ * in the call's result, with KESTRIKE_OK returned. A call waits for a lock
+ * alone, whose sections are bounded; kestrike_wait alone blocks: it sleeps
+ * no longer than to its request's deadline, where it writes the request's
+ * terminal itself, and returns once its thread runs behind that. A deadline
+ * is an instant on the runtime's clock, formed from kestrike_now_us, never
+ * a duration.
+ *
+ * What a call reads through a pointer, the KESTRIKE_OBJECT_KEY_LEN bytes of
+ * a key, a kestrike_put with its key and the `len` bytes of a write, is
+ * initialized and readable over its whole extent in one allocation, stands
+ * apart from the storage the call writes, and is written by nothing while
+ * the call runs. The library may read all of it also where it refuses the
+ * call: a put's record whole, every member, ahead of its check of the
+ * record's key, and a write's whole `len` whatever its tokens name. A null
+ * key, a `put` that is null or off its record's alignment, and a null
+ * `bytes` beside a `len` above zero are refused as each call states, and a
+ * `len` of zero reads nothing, whatever `bytes` is. An out-parameter's
+ * storage need not be initialized: the library only writes it.
  */
 
 /*
@@ -909,14 +961,18 @@ int32_t kestrike_lend(kestrike_handle_token handle,
  * Copies the `len` bytes at `bytes` into the loan's buffer behind what the
  * loan already holds, metadata first and then the body, and writes into
  * `written` the bytes the loan then holds, counted from zero at the lend:
- * the count its put's two lengths sum to. This is the one copy of a put,
- * and it runs outside the library's locks. Returns KESTRIKE_REFUSED, with
+ * the count its put's two lengths sum to. This is the one copy a caller's
+ * calls make of a put's bytes, and it runs outside the library's locks;
+ * the polling thread then copies each fragment it sends from the entry's
+ * buffer into a slot the device reads. Returns KESTRIKE_REFUSED, with
  * nothing copied, for bytes that pass the room left of the metadata cap
  * plus the body cap, for a null `bytes` beside a `len` above zero, for a
  * loan's token that names nothing, and for a loan another call is writing.
  * A refused write spends nothing: the loan stands as it stood and still
- * owes its put or its release. The library reads the bytes inside
- * the call and keeps no pointer to them.
+ * owes its put or its release. The `len` bytes at `bytes` are readable
+ * whole also where the write is refused for its size or for a token that
+ * names nothing, and a `len` of zero reads nothing. The library reads the
+ * bytes inside the call and keeps no pointer to them.
  */
 int32_t kestrike_lent_write(kestrike_handle_token handle,
 			    kestrike_loan_token loan, const uint8_t *bytes,
@@ -928,9 +984,9 @@ int32_t kestrike_lent_write(kestrike_handle_token handle,
  * a cause in `result`, has spent the loan too and returned its entry, and
  * the bytes written into it are gone. A loan lent ahead of the runtime's
  * stop stays valid, and its put is refused KESTRIKE_CAUSE_STOPPED. Returns
- * KESTRIKE_REFUSED, with the loan as it stood, for a null or misplaced
- * `put`, a null key, a loan's token that names nothing and a loan another
- * call is writing.
+ * KESTRIKE_REFUSED, with the loan as it stood, for a `put` that is null or
+ * off its record's alignment, a null key, a loan's token that names nothing
+ * and a loan another call is writing.
  */
 int32_t kestrike_lent_put(kestrike_handle_token handle,
 			  kestrike_loan_token loan, const kestrike_put *put,
@@ -961,8 +1017,10 @@ int32_t kestrike_take(kestrike_handle_token handle, kestrike_ticket ticket,
 /*
  * Blocks until `ticket`'s request has its terminal or reaches its deadline,
  * then answers as kestrike_take does; it never writes
- * KESTRIKE_TAKEN_PENDING. The runtime's stop and a cancel of the request
- * wake it. A caller held to the product's latency polls kestrike_take.
+ * KESTRIKE_TAKEN_PENDING. A stop that gave its outcome and a cancel of the
+ * request wake it; behind a stop whose report holds no outcome, and while a
+ * stop does not return, a pending wait lasts to its request's deadline. A
+ * caller held to the product's latency polls kestrike_take.
  */
 int32_t kestrike_wait(kestrike_handle_token handle, kestrike_ticket ticket,
 		      kestrike_taken *taken);
@@ -979,15 +1037,18 @@ int32_t kestrike_cancel(kestrike_handle_token handle, kestrike_ticket ticket,
 			uint32_t *ended);
 
 /*
- * Releases the completion that a take or a wait kept under `ticket`: its
- * entry returns to the handle, and the completion's `bytes` are dead from
- * this call on. Returns KESTRIKE_REFUSED for a ticket that keeps no
- * completion, a released one among them: a completion is released once. A
- * completion never released keeps its entry until the process exits. The
- * calls that name one ticket are the caller's to order: a release beside a
- * take or a wait of the same ticket can end the bytes that call's record
- * names, and KESTRIKE_TAKEN_GONE from a take says nothing of whether a
- * release would answer at that moment.
+ * Releases the completion that a take or a wait kept under `ticket`: the
+ * caller's hold of its entry ends, and the completion's `bytes` are dead
+ * from this call on. The entry takes a request again once the polling
+ * thread owes it nothing more and its buffer is back, which for a request
+ * the polling thread still held at a stop is never: the count of entries in
+ * use need not fall with a release. Returns KESTRIKE_REFUSED for a ticket
+ * that keeps no completion, a released one among them: a completion is
+ * released once. A completion never released keeps its entry until the
+ * process exits. The calls that name one ticket are the caller's to order:
+ * a release beside a take or a wait of the same ticket can end the bytes
+ * that call's record names, and KESTRIKE_TAKEN_GONE from a take says
+ * nothing of whether a release would answer at that moment.
  */
 int32_t kestrike_completion_release(kestrike_handle_token handle,
 				    kestrike_ticket ticket);

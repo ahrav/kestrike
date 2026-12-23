@@ -166,7 +166,7 @@ pub unsafe extern "C" fn kestrike_lend(
     boundary::guarded(|| unsafe { boundary::lend(handle, result) })
 }
 
-/// Copies a caller's bytes into a loan: the one copy of a put.
+/// Copies a caller's bytes into a loan: the one copy a caller's calls make of a put's bytes.
 ///
 /// # Safety
 ///

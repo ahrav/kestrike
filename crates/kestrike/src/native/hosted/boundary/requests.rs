@@ -339,7 +339,7 @@ pub unsafe fn cancel(handle: abi::HandleToken, ticket: abi::Ticket, ended: *mut 
     unsafe { answer(ended, cancel) }
 }
 
-/// Releases the completion a take or a wait kept under `ticket`: its entry returns to the handle's table, and the pointer to its bytes is dead from this call on. The caller orders it behind the take or the wait that wrote the record and behind its last read of the bytes: a release beside that take or wait can end the bytes its record names.
+/// Releases the completion a take or a wait kept under `ticket`: the caller's hold of its entry ends, and the pointer to its bytes is dead from this call on. The entry takes a request again once the polling side owes it nothing more and its buffer is back, so the handle's count of entries in use need not fall with a release. The caller orders it behind the take or the wait that wrote the record and behind its last read of the bytes: a release beside that take or wait can end the bytes its record names.
 ///
 /// Returns [`OK`], or [`REFUSED`] for a ticket that keeps no completion, a released one among them, and a token that names no handle.
 pub fn completion_release(handle: abi::HandleToken, ticket: abi::Ticket) -> i32 {

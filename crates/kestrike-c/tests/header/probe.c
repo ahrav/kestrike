@@ -6,8 +6,11 @@
  * any native step (no record, a record at another size, one at another
  * version, one whose only defect is its null credential, one the hosted
  * client refuses for its empty list of nodes), and each call of a token
- * that names nothing. It reads back that the refused calls left the
- * out-parameters it stood a number in as they were.
+ * that names nothing. Behind the refused calls it reads back the start's
+ * result whole, one member of the submit's record and one of the lend's,
+ * and the two scalars a write and a cancel take: each as it stood. It reads
+ * nothing of the take's record and no other member of those two; the
+ * boundary's own cases hold every out-parameter of every refused call.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
