@@ -2417,3 +2417,56 @@ fn a_host_move_behind_the_resume_of_one_tick_is_refused_for_the_noted_takeover()
         "the gate takes no move ahead of the takeover that the resume's tick latches"
     );
 }
+
+#[test]
+fn a_change_noted_ahead_of_a_reopen_halts_once_as_a_takeover_behind_the_resume() {
+    let (replaced, mut world, _) = changed_under_a_store_halt(Where::Live, &[2]);
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    let log = unreleased_rows(&replaced);
+    assert_eq!(gate.rebuild(log, [], [], None, world.now_us), Ok(()));
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (read(&resumed), resumed.decisions, resumed.admitted.len()),
+        (TAKEOVER, vec![Decision::Accepted], 0),
+        "the reopened gate keeps the note that the replaced gate took"
+    );
+    world.later(1);
+    let again = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (again.decisions, gate.halt()),
+        (vec![Decision::Accepted], None),
+        "one more resume ends the takeover halt"
+    );
+}
+
+#[test]
+fn a_refused_rollback_leaves_the_noted_change_for_the_resume() {
+    let (mut gate, mut world, _) = changed_under_a_store_halt(Where::Live, &[2]);
+    let later_color = Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: B,
+            },
+            target: NEW,
+            until_us: u64::MAX,
+        },
+        release: release(1, NEW),
+    };
+    let refused = tick(&mut gate, &mut world, vec![later_color]);
+    assert_eq!(
+        (refused.decisions, gate.halt()),
+        (
+            vec![Decision::Refused(Reason::Order)],
+            Some(Reason::StoreRegression)
+        ),
+        "color A is unsettled, so the rollback of color B installs nothing"
+    );
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (read(&resumed), resumed.admitted.len()),
+        (TAKEOVER, 0),
+        "the refused rollback left the note, and the resume's tick latches the takeover"
+    );
+}
