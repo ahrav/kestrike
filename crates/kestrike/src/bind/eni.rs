@@ -105,6 +105,10 @@
 //! that counts the capture inside its deadline answers `"deadline"` ahead
 //! of the capture's refusal where a program runs past that deadline.
 //!
+//! Beside its verdict a capture reads [`EniClasses`] from the output of its two `ip` programs, once both have
+//! finished: the device's main-table default routes, its routes that list a table, and the rules that name it.
+//! The capture preserves refusal outcomes and precedence when it reads [`EniClasses`].
+//!
 //! Release replays `NetState` alone: the MTU, the link state, each recorded
 //! address through `addr replace` and each recorded main-table route,
 //! through `route replace` unless a route that is not the device's holds
