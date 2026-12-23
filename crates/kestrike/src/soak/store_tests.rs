@@ -3191,10 +3191,12 @@ const STORE_ON_THE_PATHS_MOUNT: i32 = 28;
 const SPLIT_VIEW_ADMITTED: i32 = 29;
 const STORE_STANDS: i32 = 30;
 const NOT_THE_STORE_ON_ANOTHER_MOUNT: i32 = 31;
+const UNMOUNTED_AT_THE_CREATE: i32 = 32;
+const NO_RECORD_ON_THE_MOUNT: i32 = 33;
+const MOUNT_AT_THE_CREATE_ADMITTED: i32 = 34;
 
 const MOUNT_DEADLINE: Duration = Duration::from_secs(60);
-/// Both forked copies of the mount case share one cutoff: `MOUNT_DEADLINE - MOUNT_STOP` from the start of the
-/// child's body.
+/// The mount case's forked copies share one cutoff, `MOUNT_DEADLINE - MOUNT_STOP` after the child's body starts.
 const MOUNT_STOP: Duration = Duration::from_secs(10);
 
 /// The forked process uses `root` as its filesystem root.
@@ -3263,6 +3265,27 @@ fn stores_behind_a_bind_of_the_state_directory_over_itself(root: &Path) -> Resul
     refused_on_another_mount(&lock, SPLIT_VIEW_ADMITTED)
 }
 
+/// Between store creation and open, the hook mounts tmpfs at the store path and writes `shard-1`.
+/// The opened directory fails the mount comparison even though it contains `shard-1`.
+fn a_store_mounted_with_a_record_behind_its_create(root: &Path) -> Result<(), i32> {
+    use crate::bind::configfs_pin_tests::mount_code;
+    let lock = locked_under(root)?;
+    let store = Path::new("/state").join(STORE_DIR);
+    let mounted = std::rc::Rc::new(std::cell::Cell::new(None));
+    let into = mounted.clone();
+    let mount: Box<dyn FnOnce()> = Box::new(move || {
+        let recorded = mount_code(Path::new("none"), &store, c"tmpfs", 0).and_then(|()| {
+            fs::write(store.join("shard-1"), b"a shard record").map_err(|_| NO_RECORD_ON_THE_MOUNT)
+        });
+        into.set(Some(recorded));
+    });
+    BEHIND.set(Some((Admission::Made, mount)));
+    let judged = refused_on_another_mount(&lock, MOUNT_AT_THE_CREATE_ADMITTED);
+    drop(BEHIND.take());
+    mounted.take().ok_or(UNMOUNTED_AT_THE_CREATE)??;
+    judged
+}
+
 fn skipped(copy: &str, code: i32) -> bool {
     use crate::bind::configfs_pin_tests::{MOUNT_FAILED, NO_MOUNT};
     let failed = match code {
@@ -3296,6 +3319,13 @@ fn skipped(copy: &str, code: i32) -> bool {
         NOT_THE_STORE_ON_ANOTHER_MOUNT => {
             "premise: behind a bind of the store directory over itself, the state path leads to the held store \
              directory on another mount than the state path's"
+        }
+        UNMOUNTED_AT_THE_CREATE => {
+            "premise: the call creates the store directory and runs the mount behind the create"
+        }
+        NO_RECORD_ON_THE_MOUNT => "premise: the tmpfs mounted at the store's name takes a record",
+        MOUNT_AT_THE_CREATE_ADMITTED => {
+            "a tmpfs mounted at the store's name behind the store directory's create is admitted"
         }
         _ => panic!("{copy} exited {code}"),
     };
@@ -3344,9 +3374,18 @@ fn a_store_directory_on_another_mount_than_the_state_directory_is_refused() {
                 ))
             });
             remove_mount_root(&split);
+            let created = mount_root("mount-at-create");
+            let listed = in_a_copy_by(until, || {
+                code(a_store_mounted_with_a_record_behind_its_create(&created))
+            });
+            remove_mount_root(&created);
             let skips = [
                 skipped("the copy with mounts at the store's path", other),
                 skipped("the copy behind a bind of the state directory", behind),
+                skipped(
+                    "the copy with a mount at the store's path behind its create",
+                    listed,
+                ),
             ];
             if other == 0 {
                 assert_eq!(
@@ -3446,6 +3485,102 @@ fn a_directory_with_a_record_that_takes_the_created_store_s_name_ahead_of_its_op
     assert_eq!(refused, Err(expected));
     assert_eq!(kept, b"a shard record", "the record keeps its bytes");
     assert_eq!(made, 0, "the directory the call made holds no entry");
+}
+
+/// `MADE` opens the directory the call created; every other row replaces it between the create and the open.
+/// `held_dir` checks the opened directory's mount ID, link count, owner, and mode before listing it.
+/// The listing precedes the state directory's sync, which the script records as `RecordStep::DirectorySync`.
+/// Root can list the mode-`0o300` directory, so `REMOVED` passes as root whether `held_dir` checks the link
+/// count before or after listing.
+#[test]
+fn a_created_store_directory_is_listed_behind_its_mount_link_count_owner_and_mode_checks_and_ahead_of_the_sync()
+ {
+    use crate::bind::record_step::{SCRIPT, Script};
+    const MADE: &str = "the directory the call made";
+    const SHARED: &str = "a directory open to its group that holds a record";
+    const UNREAD: &str =
+        "a private directory that holds a record, where no answer behind its open holds a mount ID";
+    const REMOVED: &str = "a private directory the user cannot list, removed behind its open";
+    const HOLDS: &str = "a private directory that holds a record";
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for row in [MADE, SHARED, UNREAD, REMOVED, HOLDS] {
+        let state = state("hold-made-order");
+        let lock = lock(&state);
+        let store = state.join(STORE_DIR);
+        let named = store.clone();
+        let replace = move || {
+            let mode = match row {
+                SHARED => 0o750,
+                REMOVED => 0o300,
+                _ => 0o700,
+            };
+            drop(set_aside(&named, mode));
+            match row {
+                REMOVED => {
+                    let remove: Box<dyn FnOnce()> =
+                        Box::new(move || fs::remove_dir(&named).unwrap());
+                    BEHIND.set(Some((Admission::Opened, remove)));
+                }
+                _ => fs::write(named.join("shard-1"), b"a shard record").unwrap(),
+            }
+            if row == UNREAD {
+                crate::bind::UNREPORTED.set(libc::STATX_MNT_ID);
+            }
+        };
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        if row != MADE {
+            BEHIND.set(Some((Admission::Made, Box::new(replace))));
+        }
+        let judged = store_dir(&lock).map(drop);
+        let unrun = BEHIND.take().is_some();
+        crate::bind::UNREPORTED.set(0);
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        let kept = fs::read(store.join("shard-1")).map_err(|error| error.kind());
+        let path = lock.state_dir().join(STORE_DIR);
+        drop(lock);
+        if row != MADE {
+            fs::remove_dir(aside(&store)).unwrap();
+        }
+        remove(&state);
+        seen.push((row, unrun, judged, reached, kept));
+        let path = path.display();
+        let refusal = match row {
+            MADE => None,
+            SHARED => Some(format!(
+                "soak store: {path} is not a private directory of this user"
+            )),
+            UNREAD => Some("soak store: unsupported".to_owned()),
+            REMOVED => Some(format!(
+                "soak store: the directory this run holds at {path} was removed"
+            )),
+            _ => Some(format!(
+                "soak store: {path} holds an entry at the open behind its create"
+            )),
+        };
+        let steps = match row {
+            MADE => vec![
+                (RecordStep::DirectoryOpen, None),
+                (RecordStep::DirectorySync, None),
+            ],
+            _ => Vec::new(),
+        };
+        let record = match row {
+            MADE | REMOVED => Err(std::io::ErrorKind::NotFound),
+            _ => Ok(b"a shard record".to_vec()),
+        };
+        expected.push((row, false, refusal.map_or(Ok(()), Err), steps, record));
+    }
+    assert_eq!(
+        seen, expected,
+        "(what stands at the store's name at the open behind its create; premise: a hook was left unrun; the \
+         refusal; the directory steps the call reached, the state directory's open and sync for the directory \
+         it made and none ahead of a refusal; the bytes of the record under the store's name)"
+    );
 }
 
 #[test]

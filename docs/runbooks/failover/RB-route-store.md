@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -210,8 +210,9 @@ To find the record: take the shard number from the `status.json` row, then read 
 `shard#<shard>`, `volume#<volume id>` of each volume the shard record names, `replacement#<shard>`, and
 `volume#<volume id>` of the volume that a later-generation receipt records as created
 ([reading a store record](README.md#reading-a-store-record)); the census key is `standbys#<zone number>`. The
-volume ids come from the decoded shard record and receipt, and the command that decodes a record reads
-`TBD - BLOCKS EXECUTION` (the same README section): until it exists, read `shard#<shard>` and
-`replacement#<shard>`, which need no decoded id, and record each raw item with its `ver`. When the shard record
-itself does not decode, no other record of the store names the shard's volume ids. The loop leaves the record as
+volume ids come from the decoded shard record and receipt: `kestrike-record 'shard#<shard>'` prints the active
+volume in its `active:` line and the spare in its `spare:` line, and `kestrike-record 'replacement#<shard>'`
+prints a created volume in its `phase:` line (the same README section). Record each read with the lines it
+printed: its `ver:` line and the decode, or the `ver:` and `val:` lines with the decoder's exit status and message
+where the decoder refuses the value. When the shard record itself does not decode, no other record of the store names the shard's volume ids. The loop leaves the record as
 it is, and the record's repair command is `TBD - BLOCKS EXECUTION`. Escalate to `{escalation_store}`.
