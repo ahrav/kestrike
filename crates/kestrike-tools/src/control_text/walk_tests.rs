@@ -11,9 +11,10 @@ use crate::paths::tests::Scratch;
 
 use super::recorded_tests::padded;
 use super::walk::{
-    Declared, Input, STATE_LIMIT, constant_gate, listing_walk, scopes_from, walk, walk_with,
+    Declared, Input, STATE_LIMIT, constant_gate, gated_listing_walk, listing_walk, scopes_from,
+    walk, walk_with,
 };
-use super::{Reader, Start, module_scopes};
+use super::{Gate, Reader, Start, module_scopes};
 
 /// The walk applies the byte limit to source text below its root.
 const TOTAL_WORDS: &str =
@@ -1102,6 +1103,66 @@ fn a_walk_whose_nested_inline_modules_pass_the_source_limit_together_is_a_fault(
         assert_eq!(lengths(rooted("")).unwrap(), [innermost]);
         over_limit(lengths(rooted(" ")), &source);
     }
+}
+
+#[test]
+fn a_listing_walk_counts_an_inline_module_once_its_gate_selects_the_module() {
+    let limit: usize = 8 << 20;
+    let scratch = Scratch::new("walk-listed-left-out");
+    let source = scratch.0.join("lib.rs");
+    let body = format!("#![cfg(any())]\n{}\n", "/".repeat(limit));
+    let out = format!("mod a {{{body}}}\n");
+    let kept = "fn kept() {}";
+    let lengths = |text: String, gate: &mut Gate<'_>| {
+        let first = Input::Body(text, scratch.0.clone(), source.clone());
+        gated_listing_walk(first, &["a"], &mut Declared::default(), gate)
+            .map(|found| found.iter().map(String::len).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        lengths(out.clone(), &mut constant_gate).unwrap(),
+        [body.len()]
+    );
+    let beside = format!("{out}mod a {{{kept}}}\n{out}");
+    assert_eq!(lengths(beside, &mut constant_gate).unwrap(), [kept.len()]);
+    over_limit(lengths(out, &mut |_| Some(true)), &source);
+}
+
+#[test]
+fn a_placed_walk_counts_an_inline_module_once_its_gate_selects_the_module() {
+    let limit: usize = 8 << 20;
+    let off = format!(
+        "mod cases {{#![cfg(any())]\n{}\n}}\n",
+        "/".repeat(5 * limit / 8)
+    );
+    let held = "\n    #[test]\n    fn t() {}\n";
+    let platform = format!("{off}mod cases {{{held}}}\n");
+    let top = planted(
+        "walk-placed-left-out",
+        &[
+            ("crates/k/src/lib.rs", "mod platform;\n"),
+            ("crates/k/src/platform.rs", &platform),
+        ],
+    );
+    let lengths = |gate: &mut Gate<'_>| {
+        let (declared, k) = (&mut Declared::default(), OsStr::new("k"));
+        scopes_from(
+            &top.0,
+            "platform::cases::t",
+            k,
+            Start::Library,
+            declared,
+            gate,
+        )
+        .map(|found| {
+            found
+                .iter()
+                .map(|scope| scope.text.len())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(lengths(&mut constant_gate).unwrap(), [held.len()]);
+    let file = top.0.join("crates/k/src/platform.rs");
+    over_limit(lengths(&mut |_| Some(true)), &file);
 }
 
 #[test]

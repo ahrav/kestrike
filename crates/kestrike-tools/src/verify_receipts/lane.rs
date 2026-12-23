@@ -631,7 +631,8 @@ impl<'a> LaneRoot<'a> {
     /// with [`attributes_hold`], ahead of opening the declaration's file, and follows the
     /// declarations that build compiles alone: a file that only the other architecture's
     /// build reads is not opened, and two declarations of one name that the two builds divide
-    /// lead to one scope each.
+    /// lead to one scope each. The walker evaluates each scope's inner attributes before
+    /// splicing sibling includes.
     ///
     /// # Errors
     ///

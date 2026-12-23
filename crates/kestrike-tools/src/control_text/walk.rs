@@ -550,8 +550,9 @@ pub(super) fn listing_walk(
 
 /// The scope texts the module path `names` reaches from `first` by [`Walk::Listing`] in one
 /// build: the walk hands `gate` the run of attributes each
-/// declaration's header owns, ahead of opening the declaration's file, and follows the
-/// declarations that build compiles alone. The scopes it reaches are that build's.
+/// declaration's header owns, ahead of opening the declaration's file, and the inner
+/// attributes at each scope's head, ahead of the scope's splice and of an inline module's
+/// count, and follows only the scopes the build compiles.
 ///
 /// # Errors
 ///
@@ -562,7 +563,7 @@ pub(super) fn listing_walk(
 /// states, it returns `InvalidData` with the scope's file path, and with the file of the
 /// declaring scope for a declaration whose attributes `gate` has no meaning for. A fault
 /// checking or reading a module file reports its path. The count of [`counted`] covers this
-/// walk's module files and its splices into inline modules.
+/// walk's module files, its inline modules and its splices into inline modules.
 pub(crate) fn gated_listing_walk(
     first: Input,
     names: &[&str],
@@ -611,14 +612,17 @@ fn marked(
 /// [`Scope::opens_file`]. With a `gate`, the walk reads for one build: it hands
 /// the gate the run of attributes each declaration's header owns and follows the declaration
 /// only where the gate answers that the build compiles it, ahead of opening the declaration's
-/// file, so one build selects each edge of the route. A placed walk hands the gate the inner
-/// attributes at each scope's head as well. An answer of `None` refuses the walk. Below a
+/// file, so one build selects each edge of the route. A strict walk hands the gate the inner
+/// attributes at each scope's head as well, ahead of the scope's splice and of an inline
+/// module's count, and follows and returns the scopes the gate selects. If a listing walk
+/// selects no scope, it returns the first gate-rejected scope at the requested path, if any.
+/// An answer of `None` refuses the walk. Below a
 /// [`Input::Root`], the walk splices the sibling includes of an inline module of the root's
 /// own text once those gates have selected the module, and no sooner: the sibling of a
 /// module the build leaves out, or that the id's way does not enter, is not opened.
 ///
-/// The module files the walk reads and the bytes its splices add stay within [`LIMIT`] in
-/// all ([`counted`]).
+/// Module file bytes, selected inline module bytes, and splice growth share one [`LIMIT`] byte
+/// budget ([`counted`]).
 fn walked(
     first: Input,
     names: &[&str],
@@ -638,6 +642,7 @@ fn walked(
     // inline module's text: a parsed text is kept once, and a route to it is read once a state.
     let mut charged = 1_usize;
     let mut found = Vec::new();
+    let mut left_out = None;
     let mut beyond = 0;
     while let Some((input, names, own, opens_file)) = pending.pop() {
         let mut inserted = Vec::new();
@@ -696,12 +701,9 @@ fn walked(
                 ),
             ));
         }
-        let weighed = match walk {
-            Walk::Placed => true,
-            Walk::Listing => !names.is_empty(),
-            Walk::Roots => false,
-        };
-        if weighed && let Some(gate) = &mut gate {
+        if walk.strict()
+            && let Some(gate) = &mut gate
+        {
             let inner = declared.inner(&body);
             match if inner.is_empty() {
                 Some(true)
@@ -709,9 +711,18 @@ fn walked(
                 gate(&inner)
             } {
                 Some(true) => {}
-                Some(false) => continue,
+                Some(false) => {
+                    if walk == Walk::Listing && names.is_empty() {
+                        left_out.get_or_insert((body, opens_file));
+                    }
+                    continue;
+                }
                 None => return Err(unweighed(&source, &inner)),
             }
+        }
+        // The walk weighs a module's gates before it counts a selected inline module's text.
+        if !opens_file {
+            counted(&mut beyond, body.len(), &source)?;
         }
         // The module is selected: its gates are weighed, so its sibling includes are read.
         if own
@@ -758,7 +769,6 @@ fn walked(
                         |p| child_path(&attr_dir, p),
                     );
                     inline = true;
-                    counted(&mut beyond, text.len(), file)?;
                     Input::Body(text.clone(), dir, file.to_owned())
                 }
                 Child::File(Some(p)) => Input::Override(child_path(&attr_dir, p)),
@@ -776,6 +786,9 @@ fn walked(
                 !matches!(decl, Child::Inline(..)),
             ));
         }
+    }
+    if found.is_empty() {
+        found.extend(left_out);
     }
     Ok(found)
 }
