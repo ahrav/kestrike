@@ -435,7 +435,7 @@ struct Hop {
 
 /// Whether `mac` names one station: neither all zeros nor a group address,
 /// which covers broadcast.
-fn unicast(mac: [u8; 6]) -> bool {
+pub(super) fn unicast(mac: [u8; 6]) -> bool {
     mac != [0; 6] && mac[0] & 1 == 0
 }
 
