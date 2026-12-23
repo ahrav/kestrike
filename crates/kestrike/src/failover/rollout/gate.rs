@@ -1360,6 +1360,7 @@ type Baseline = ((Host, ShardGeneration, u32), bool);
 struct Began {
     engaged: bool,
     watched: Vec<ExitOperation>,
+    taken: Option<BTreeSet<Shard>>,
 }
 
 /// A `Move` represents a standing move outside the gate.
@@ -1989,13 +1990,16 @@ impl Gate {
         let taken = self.changes(observation);
         let mut raised = self.latch(observation, &taken);
         self.note(observation, &taken);
+        self.began.taken = Some(taken);
         let commanded = !commands.is_empty();
         let (decisions, details) = (commands.into_iter())
             .map(|command| self.command(command, observation, &mut admitted))
             .unzip();
         if commanded && self.halt.is_none() {
+            let taken = self.began.taken.take().unwrap_or_default();
             raised = self.latch(observation, &taken);
             self.note(observation, &taken);
+            self.began.taken = Some(taken);
         }
         self.follow(observation);
         let (state, reason) = self.advance(observation, &mut admitted);
@@ -2004,6 +2008,7 @@ impl Gate {
             self.consume(shard);
         }
         self.remember(observation);
+        self.began.taken = None;
         let hold_alarm = self.alarm(state, observation.now_us);
         TickOutcome {
             decisions,
@@ -2552,7 +2557,11 @@ impl Gate {
         let watched = (self.watched(observation))
             .map(|admitted| admitted.action.id)
             .collect();
-        self.began = Began { engaged, watched };
+        self.began = Began {
+            engaged,
+            watched,
+            taken: None,
+        };
     }
 
     /// Whether the tick watches a row on `shard`, before its grading or after it.
@@ -3098,7 +3107,7 @@ impl Gate {
 
     fn standing_halt(&self, observation: &Observation<'_>) -> Option<Reason> {
         self.action_halt(observation)
-            .or_else(|| self.halt_input(observation, None).1)
+            .or_else(|| self.halt_input(observation, self.began.taken.as_ref()).1)
     }
 
     /// The part of a `Start` or `Rollback` decision that changes no state, shared by [`Gate::start`] and

@@ -2725,3 +2725,28 @@ fn a_noted_takeover_grade_outlasts_the_row_that_showed_it() {
         );
     }
 }
+
+#[test]
+fn a_handoff_behind_an_abandon_of_one_tick_is_decided_on_the_tick_s_one_reading_of_the_owners() {
+    let mut world = World::new();
+    let mut sending = gate();
+    let command = handoff(&world, 1, 7);
+    let moved = sending.tick(&world.observation(), vec![command]).admitted;
+    assert_eq!(pairs(&moved), [(1, 1)]);
+    world.later(1);
+    tick(&mut sending, &mut world, Vec::new());
+    world.later(1);
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts += 1;
+    record.standby = None;
+    let abandon = Command::Abandon { id: moved[0].id };
+    let next = handoff(&world, 2, 8);
+    let decided = tick(&mut sending, &mut world, vec![abandon, next]);
+    assert_eq!(
+        (pairs(&decided.admitted), sending.halt()),
+        (vec![(2, 2)], None),
+        "{:?}: the handoff of shard 2 is admitted on a tick that latches no halt",
+        decided.decisions
+    );
+}
