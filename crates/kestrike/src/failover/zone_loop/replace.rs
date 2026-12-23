@@ -214,7 +214,7 @@
 //!   step conflict alarm on every tick. The operator settles it: `Reconciler::create_replacement` repeats the stored
 //!   token and records the volume it made, and `Reconciler::retire` retires that volume.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
@@ -585,12 +585,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let Some(attacher) = event.map(|event| event.host).or(host) else {
             let verdict = Verdict::Wait(Reason::NoCandidate);
-            return (self.stage_bound(tick, (shard, records), verdict), None);
+            return (verdict, None);
         };
         if held.state == VolumeState::Provisioning && held.events.is_empty() {
             let (verdict, replaced) =
                 self.record_replacement(tick, (&record, volume, attacher), budget);
-            return (self.stage_bound(tick, (shard, records), verdict), replaced);
+            return (verdict, replaced);
         }
         let Some(era) = event
             .map(|event| event.era)
@@ -659,14 +659,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // PLANNED-HOST
         if host != Some(attacher) {
             let verdict = Verdict::Wait(Reason::Moved);
-            return (self.stage_bound(tick, (shard, records), verdict), None);
+            return (verdict, None);
         }
         match checked {
             Ok(()) => {}
             Err(_) if named => return (Verdict::Alarm(Reason::Foreign), None),
             Err(_) if landed => {
                 let verdict = Verdict::Wait(Reason::Moved);
-                return (self.stage_bound(tick, (shard, records), verdict), None);
+                return (verdict, None);
             }
             Err(_) => {
                 let (verdict, replaced) = self.attach_replacement(
@@ -675,13 +675,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     budget,
                     effects,
                 );
-                return (self.stage_bound(tick, (shard, records), verdict), replaced);
+                return (verdict, replaced);
             }
         }
         if !named {
             tick.named.insert(shard);
             let (verdict, replaced) = self.name((shard, target), (volume, attacher, era), budget);
-            return (self.stage_bound(tick, (shard, records), verdict), replaced);
+            return (verdict, replaced);
         }
         self.promote(
             gate,
@@ -735,30 +735,85 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     pub(super) fn stage_past(&self, tick: &Tick<'_>, shard: Shard, records: &ShardRecords) -> bool {
+        self.stage_past_at((tick.started_us, tick.surveyed_us), shard, records)
+    }
+
+    pub(super) fn stalled(
+        &self,
+        view: Option<&ZoneView>,
+        started_us: u64,
+        now_us: u64,
+    ) -> BTreeSet<Shard> {
+        let stalled = |shard: &Shard| {
+            let held = view.and_then(|view| records(view, *shard));
+            held.is_some_and(|held| {
+                let fenced = self.fence_witness(*shard, Some(held)).is_some();
+                !fenced && self.stage_past_at((started_us, now_us), *shard, held)
+            })
+        };
+        self.stages.keys().copied().filter(stalled).collect()
+    }
+
+    fn stage_past_at(
+        &self,
+        (started_us, surveyed_us): (u64, u64),
+        shard: Shard,
+        records: &ShardRecords,
+    ) -> bool {
         let Some(read) = staged(records) else {
             return false;
         };
-        let floor = tick.started_us.saturating_add(self.bounds.config().tick_us);
+        let floor = started_us.saturating_add(self.bounds.config().tick_us);
         let stage =
             (self.stages.get(&shard)).filter(|stage| (stage.request, stage.attempt) == read);
         stage.is_some_and(|stage| {
             let from = stage.from_us.max(floor);
-            tick.surveyed_us.saturating_sub(from) >= self.bounds.fence_us()
+            surveyed_us.saturating_sub(from) >= self.bounds.fence_us()
         })
     }
 
-    fn stage_bound(
-        &self,
+    pub(super) fn stage_bound(
+        &mut self,
         tick: &Tick<'_>,
-        (shard, records): (Shard, &ShardRecords),
+        shard: Shard,
         verdict: Verdict,
     ) -> Verdict {
-        match verdict {
-            Verdict::Wait(_) if self.stage_past(tick, shard, records) => {
-                Verdict::Alarm(Reason::Fence)
-            }
-            verdict => verdict,
+        let Verdict::Wait(reason) = verdict else {
+            return verdict;
+        };
+        let past = records(tick.view, shard).filter(|held| self.stage_past(tick, shard, held));
+        match (past, reason) {
+            (None, _) | (_, Reason::Held) => verdict,
+            (_, Reason::Settling) if tick.settling.contains(&shard) => verdict,
+            (Some(held), Reason::Moved) if self.stage_ended(shard, held) => verdict,
+            _ => Verdict::Alarm(Reason::Fence),
         }
+    }
+
+    fn stage_ended(&mut self, shard: Shard, held: &ShardRecords) -> bool {
+        let Some((request, attempt)) = staged(held) else {
+            return true;
+        };
+        let receipt = self.reconciler.read::<Receipt>(Key::Replacement(shard));
+        let record = self.reconciler.read::<ShardRecord>(Key::Shard(shard));
+        let moved = match receipt {
+            Ok(read) => {
+                let read = read.value();
+                read.held || (read.request, read.attempt) != (request, attempt)
+            }
+            Err(error) => {
+                self.failed(error.into());
+                false
+            }
+        };
+        let flipped = match record {
+            Ok(read) => read.value().generation > held.record.generation,
+            Err(error) => {
+                self.failed(error.into());
+                false
+            }
+        };
+        moved || flipped
     }
 
     /// A wait of the step ahead of its fence, for the spare's own state or its host's: the standing fence past its
@@ -774,9 +829,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Verdict {
         let verdict = self.barred(gate, tick, (shard, records), verdict);
         let detached = self.fence_detached(shard, records);
-        let staged = self.stage_past(tick, shard, records);
         match verdict {
-            Verdict::Wait(_) if detached || staged || self.fence_lingers(tick, shard, records) => {
+            Verdict::Wait(_) if detached || self.fence_lingers(tick, shard, records) => {
                 Verdict::Alarm(Reason::Fence)
             }
             verdict => verdict,
@@ -795,8 +849,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Verdict {
         self.fence_restaged(gate, tick, (shard, target), records);
         let detached = self.fence_detached(shard, records);
-        let staged = !self.fence_stands(shard, records) && self.stage_past(tick, shard, records);
-        let verdict = match detached || staged || self.fence_overdue(tick, shard, records) {
+        let verdict = match detached || self.fence_overdue(tick, shard, records) {
             true => Verdict::Alarm(Reason::Fence),
             false => Verdict::Wait(Reason::Unconfirmed),
         };

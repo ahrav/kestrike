@@ -452,6 +452,7 @@ pub struct Plan {
     /// Each `End` in `Plan::capped` yields an `Alarm(EntryCap)` verdict.
     pub capped: Vec<Step>,
     pub relisted: Vec<Step>,
+    pub deferred: Vec<Step>,
     pub shards: Vec<ShardPlan>,
     pub holds: Holds,
     pub inflight: usize,
@@ -497,6 +498,7 @@ pub struct Context<'a> {
     /// ONE-FENCE: the shards whose loss fence is overdue and still awaits its first detach (`ZoneLoop::lapsed`).
     pub lapsed: &'a BTreeSet<Shard>,
     pub kept: &'a BTreeSet<Shard>,
+    pub stalled: &'a BTreeSet<Shard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -876,6 +878,7 @@ struct Zone<'a> {
     moving: &'a Moves,
     lapsed: &'a BTreeSet<Shard>,
     kept: &'a BTreeSet<Shard>,
+    stalled: &'a BTreeSet<Shard>,
     /// END-BINDS: an `End` of each stuck entry `Zone::ends` has left out so far because its end has no instance
     /// to bind, in the order it met them: by rising shard number and by attach in entry order, since `plan`
     /// calls `Zone::ends` once for each shard it read, ascending by shard. `Zone::ends_stuck` is the one place
@@ -885,6 +888,7 @@ struct Zone<'a> {
     refused: Vec<Step>,
     capped: Vec<Step>,
     relisted: Vec<Step>,
+    deferred: Vec<Step>,
 }
 
 impl<'a> Zone<'a> {
@@ -950,9 +954,11 @@ impl<'a> Zone<'a> {
             moving: context.moving,
             lapsed: context.lapsed,
             kept: context.kept,
+            stalled: context.stalled,
             refused: Vec::new(),
             capped: Vec::new(),
             relisted: Vec::new(),
+            deferred: Vec::new(),
         }
     }
 
@@ -1872,7 +1878,12 @@ impl<'a> Zone<'a> {
         let lapsed = self.lapsed.contains(&shard) && marked(records).is_none();
         let awaits = flip_awaits(records) && !lapsed;
         match event.kind {
-            EventKind::Attach if awaits => None,
+            EventKind::Attach if awaits => {
+                if deposes && self.stalled.contains(&shard) {
+                    self.deferred.push(Step::End { shard, host: owner });
+                }
+                None
+            }
             EventKind::Attach if deposes && shared() => {
                 self.refused.push(Step::End { shard, host: owner });
                 None
@@ -1895,7 +1906,12 @@ impl<'a> Zone<'a> {
                 let host = owner;
                 match self.shows(records, event.instance?)? {
                     true => Some(Step::Detach { shard, host }),
-                    false if awaits => None,
+                    false if awaits => {
+                        if self.stalled.contains(&shard) {
+                            self.deferred.push(Step::ReleaseAttach { shard, host });
+                        }
+                        None
+                    }
                     false => Some(Step::ReleaseAttach { shard, host }),
                 }
             }
@@ -2832,6 +2848,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         refused: Vec::new(),
         capped: Vec::new(),
         relisted: Vec::new(),
+        deferred: Vec::new(),
         shards,
         holds,
         inflight,
@@ -3109,6 +3126,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         },
         capped: std::mem::take(&mut zone.capped),
         relisted: std::mem::take(&mut zone.relisted),
+        deferred: std::mem::take(&mut zone.deferred),
         shards,
         holds,
         inflight,
@@ -3325,6 +3343,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let moving = self.moving();
         let lapsed = self.lapsed(observation.zone.as_ref().ok(), started_us, now_us);
         let kept = self.losses_kept(observation.zone.as_ref().ok());
+        let stalled = self.stalled(observation.zone.as_ref().ok(), started_us, now_us);
         let config = self.bounds.config();
         let memory = &mut self.survey;
         memory.tick += 1;
@@ -3381,6 +3400,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             moving: &moving,
             lapsed: &lapsed,
             kept: &kept,
+            stalled: &stalled,
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);

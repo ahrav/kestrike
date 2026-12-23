@@ -1092,6 +1092,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if fencing.pending {
             return Fenced::Stop(settling);
         }
+        if !overdue {
+            tick.settling.insert(shard);
+        }
         fencing.origin = fencing.origin.max(requested);
         let requested = fencing.origin;
         if at.saturating_sub(requested) < settle_us {
@@ -1332,10 +1335,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let surveyed = listing(tick.view, volume).is_none_or(|ids| !ids.is_empty());
         let sighted = tick.fresh.get(&volume).is_some_and(|ids| !ids.is_empty());
         (surveyed || sighted) && self.fence_overdue(tick, shard, held)
-    }
-
-    pub(super) fn fence_stands(&self, shard: Shard, held: &ShardRecords) -> bool {
-        (self.fences.get(&shard)).is_some_and(|fencing| fencing.stands(held))
     }
 
     pub(super) fn fence_overdue(&self, tick: &Tick<'_>, shard: Shard, held: &ShardRecords) -> bool {

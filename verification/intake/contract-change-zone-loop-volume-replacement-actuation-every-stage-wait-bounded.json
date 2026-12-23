@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-every-stage-wait-bounded",
+  "kind": "contract-change",
+  "changed": "Every wait of the Replace step behind the created spare raises Alarm(Fence) past the loss stage's bound, the listed, unlisted and budget waits of a standing fence and the wait of a stopped step among them, where the bound had held the waits ahead of the fence and the waits ahead of any barrier write alone. Wait(Settling) of a standing fence inside its own bound stays a wait, so a recovery behind a restarted loop pages no operator while its fence settles. A wait for a hold keeps its verdict, and so does a Moved wait behind a hold, a committed flip or a later attempt. The stage starts at the spare's creation, ahead of the fence, so a standing fence that lists a bound instance, or reads its listing unread, alarms a few ticks ahead of its own bound.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in \"through the one exit of its outcome\". The three new cases of failover::zone_loop::tests::replace::stage hold a standing fence's waits, a stopped step's wait and the reads that keep their verdict, failover::zone_loop::tests::replace::fence::a_fence_made_again_for_its_attempt_keeps_the_clock_it_started_with_and_ends_in_fence holds the clock across a moved version, a peer's barrier and a relisting, with and without a request, and failover::zone_loop::tests::replace::fence::a_fence_that_stands_across_a_hold_keeps_its_own_bound_ahead_of_the_stage_the_release_starts holds the fence's own bound where a hold restarts the stage."
+  }
+}

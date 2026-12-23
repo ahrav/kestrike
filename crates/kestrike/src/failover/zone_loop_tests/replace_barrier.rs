@@ -68,6 +68,11 @@ fn flipped_once(cell: &Cell, lost: &Lost) {
     assert_eq!(record_of(cell, lost.active).state, VolumeState::Retired);
 }
 
+fn stage_limit(zone: &super::super::actuate::Loop) -> u64 {
+    let from = zone.stage_from(shard(1));
+    from.expect("the loop counts shard 1's loss stage") + 3 * SETTLE_US
+}
+
 fn flip_tick() -> (Cell, Lost) {
     let (mut cell, lost) = lost_zone();
     named(&mut cell);
@@ -915,7 +920,9 @@ fn a_flip_over_a_full_displaced_record_with_no_gone_entry_refuses_with_no_write(
         .zone
         .fence_from(shard(1))
         .expect("the fence holds its start");
+    let staged = stage_limit(&cell.zone);
     let deadline = from + 3 * SETTLE_US;
+    assert!(staged < deadline);
     let mut alarmed = None;
     for _ in 0..400 {
         filled(&cell, lost.active, &mut third);
@@ -937,9 +944,9 @@ fn a_flip_over_a_full_displaced_record_with_no_gone_entry_refuses_with_no_write(
             held.at
         );
     }
-    let alarmed = alarmed.expect("the held flip raises Fence past the fence's bound");
+    let alarmed = alarmed.expect("the held flip raises Fence past its bound");
     assert!(
-        (deadline..deadline + 10 * S).contains(&alarmed),
+        (staged..deadline + 10 * S).contains(&alarmed),
         "Fence at {alarmed}, the bound at {deadline}"
     );
 }
@@ -950,7 +957,9 @@ fn moved_each_settle_period(cell: &mut Cell, lost: &Lost, keys: &[Key]) -> (u64,
     let from = (cell.zone)
         .fence_from(shard(1))
         .expect("the fence holds its start");
+    let staged = stage_limit(&cell.zone);
     let deadline = from + 3 * SETTLE_US;
+    assert!(staged < deadline);
     let mut moves = keys.iter().cycle();
     for _ in 0..FLIP_TICKS {
         let kept = cell.zone.fence_kept(shard(1));
@@ -971,7 +980,12 @@ fn moved_each_settle_period(cell: &mut Cell, lost: &Lost, keys: &[Key]) -> (u64,
             held.at
         );
         if verdict(&held) == Some(Verdict::Alarm(Reason::Fence)) {
-            return (from, held.at);
+            assert!(
+                (staged..deadline + TICK_US).contains(&held.at),
+                "{}",
+                held.at
+            );
+            return (deadline, held.at);
         }
         assert_eq!(
             verdict(&held),
@@ -993,15 +1007,10 @@ fn version_moves_in_each_settle_period_raise_fence_at_the_bound_and_the_flip_fol
  {
     let (mut cell, lost) = flip_tick();
     let keys = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
-    let (from, alarmed) = moved_each_settle_period(&mut cell, &lost, &keys);
-    let deadline = from + 3 * SETTLE_US;
-    assert!(
-        (deadline..deadline + 10 * S).contains(&alarmed),
-        "Fence at {alarmed}, the bound at {deadline}"
-    );
+    let (deadline, alarmed) = moved_each_settle_period(&mut cell, &lost, &keys);
     let turns = turns_to_flip(&mut cell, &lost);
     let (flip, waits) = turns.split_last().unwrap();
-    for waited in waits {
+    for waited in waits.iter().filter(|waited| waited.at >= deadline) {
         assert_eq!(
             verdict(waited),
             Some(Verdict::Alarm(Reason::Fence)),
@@ -1018,13 +1027,12 @@ fn a_version_moved_alone_in_each_settle_period_keeps_the_fence_s_start_and_raise
  {
     for key in [Key::Shard(shard(1)), Key::Replacement(shard(1))] {
         let (mut cell, lost) = flip_tick();
-        let (from, alarmed) = moved_each_settle_period(&mut cell, &lost, &[key]);
-        let deadline = from + 3 * SETTLE_US;
-        assert!(
-            (deadline..deadline + 10 * S).contains(&alarmed),
-            "{key:?}: Fence at {alarmed}, the first bound at {deadline}"
-        );
-        turns_to_flip(&mut cell, &lost);
+        let (deadline, _) = moved_each_settle_period(&mut cell, &lost, &[key]);
+        let turns = turns_to_flip(&mut cell, &lost);
+        for waited in turns.split_last().unwrap().1 {
+            let quiet = verdict(waited) == Some(Verdict::Wait(Reason::Settling));
+            assert!(!quiet || waited.at < deadline, "{key:?}: {}", waited.at);
+        }
         flipped_once(&cell, &lost);
     }
 }
@@ -2505,13 +2513,16 @@ fn a_takeover_between_a_parked_flip_commit_and_the_retirement_refuses_stale() {
 /// of `cell`'s loop. On each tick after the detach, only the second loop sees the listing selected by `ahead`: the
 /// displaced volume in use, the spare in `warning`, or a spare whose attachment listing fails. `cell`'s loop lists
 /// the displaced volume in `error` and the spare in its condition from the start of the tick.
-fn flip_behind_a_peer_s_detach(ahead: Option<Ahead>) -> (u64, u64, Vec<Verdict>) {
+fn flip_behind_a_peer_s_detach(ahead: Option<Ahead>) -> (u64, u64, Vec<(bool, Verdict)>) {
     flip_behind_a_peer_s_detach_by(ahead, false)
 }
 
 const SKEW_US: u64 = 40 * S;
 
-fn flip_behind_a_peer_s_detach_by(ahead: Option<Ahead>, skew: bool) -> (u64, u64, Vec<Verdict>) {
+fn flip_behind_a_peer_s_detach_by(
+    ahead: Option<Ahead>,
+    skew: bool,
+) -> (u64, u64, Vec<(bool, Verdict)>) {
     use super::super::actuate::{After, Faults, Hook};
     use super::super::observe::error;
     let (mut cell, lost) = lost_zone();
@@ -2557,7 +2568,9 @@ fn flip_behind_a_peer_s_detach_by(ahead: Option<Ahead>, skew: bool) -> (u64, u64
             world.faults.unlisted.remove(&spare);
         }
         if detached.is_some() {
-            behind.extend(replace_of(&outcomes, 1).map(|step| step.verdict));
+            let own = second.fence_from(shard(1)).map(|from| from + 3 * SETTLE_US);
+            let past = clock >= own.unwrap_or_else(|| stage_limit(&second));
+            behind.extend(replace_of(&outcomes, 1).map(|step| (past, step.verdict)));
         }
         let sent = world.events()[from..].contains(&Event::Detach(lost.active, owner));
         if relisted && sent && detached.is_none() {
@@ -2586,9 +2599,17 @@ fn a_second_loop_that_waits_ahead_of_its_fence_behind_its_detach_holds_the_flip_
         let (detached, flip_at, behind) = flip_behind_a_peer_s_detach(Some(ahead));
         let fence = Verdict::Alarm(Reason::Fence);
         assert!(!behind.is_empty(), "{ahead:?}");
-        let alarmed = |verdict: &Verdict| *verdict == fence;
+        let alarmed = |(_, verdict): &(bool, Verdict)| *verdict == fence;
         match ahead {
-            Ahead::Unconfirmed => assert!(!behind.iter().any(alarmed), "{behind:?}"),
+            Ahead::Unconfirmed => {
+                assert!(behind.iter().any(|(past, _)| !past), "{behind:?}");
+                let own = |(past, verdict): &(bool, Verdict)| match verdict {
+                    Verdict::Wait(_) => !past,
+                    Verdict::Alarm(_) => *verdict == fence,
+                    Verdict::Advance => true,
+                };
+                assert!(behind.iter().all(own), "{behind:?}");
+            }
             _ => assert!(behind.iter().all(alarmed), "{ahead:?}: {behind:?}"),
         }
         assert!(
@@ -2772,7 +2793,7 @@ fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evi
     let (detached, flip_at, behind) =
         flip_behind_a_peer_s_detach_by(Some(Ahead::Unconfirmed), true);
     let fence = Verdict::Alarm(Reason::Fence);
-    assert!(!behind.is_empty());
-    assert!(!behind.contains(&fence), "{behind:?}");
+    assert!(behind.iter().any(|(past, _)| !past), "{behind:?}");
+    assert!(!behind.contains(&(false, fence)), "{behind:?}");
     assert!(flip_at >= detached + TICK_US + 2 * SETTLE_US);
 }

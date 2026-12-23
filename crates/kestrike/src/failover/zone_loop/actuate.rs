@@ -853,6 +853,7 @@ pub(super) struct Tick<'a> {
     pub(super) ended: BTreeSet<(Shard, Host)>,
     pub(super) fresh: BTreeMap<VolumeId, Vec<String>>,
     pub(super) named: BTreeSet<Shard>,
+    pub(super) settling: BTreeSet<Shard>,
 }
 
 impl Tick<'_> {
@@ -879,7 +880,8 @@ impl Plan {
         });
         let capped = (self.capped.iter()).map(|&step| (step, Some(Reason::EntryCap)));
         let relisted = (self.relisted.iter()).map(|&step| (step, Some(Reason::Fence)));
-        refused.chain(capped).chain(relisted)
+        let deferred = (self.deferred.iter()).map(|&step| (step, Some(Reason::Fence)));
+        refused.chain(capped).chain(relisted).chain(deferred)
     }
 }
 
@@ -920,6 +922,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ended: BTreeSet::new(),
             fresh: BTreeMap::new(),
             named: BTreeSet::new(),
+            settling: BTreeSet::new(),
         };
         let config = self.bounds.config();
         let mut budget = Budget {
@@ -981,8 +984,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     let overdue = (records(view, shard)).is_some_and(|held| {
                         self.fence_overdue(&tick, shard, held)
                             || self.fence_sighted(&tick, shard, held).is_some()
-                            || (self.stage_past(&tick, shard, held)
-                                && !self.fence_stands(shard, held))
+                            || self.stage_past(&tick, shard, held)
                     });
                     exhausted && !self.free(view, shard) && !overdue
                 }
@@ -1014,6 +1016,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let (verdict, reply, reclaim) =
                     self.step(gate, &mut tick, step, &mut budget, effects);
                 (verdict, reply, reclaim, None)
+            };
+            let verdict = match step {
+                Step::Replace { .. } => self.stage_bound(&tick, shard, verdict),
+                _ => verdict,
             };
             self.count(step, verdict, reply, reclaim);
             if matches!(step, Step::Replace { .. }) && budget.calls < calls {
