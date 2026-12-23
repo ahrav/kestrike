@@ -9898,7 +9898,7 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
         &mut quiet,
         mkfifo
             .arg(&path)
-            .stdin(pipe())
+            .stdin(std::process::Stdio::null())
             .stderr(pipe())
             .stdout(pipe()),
     );

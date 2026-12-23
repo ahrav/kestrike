@@ -169,7 +169,7 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
         &mut quiet,
         mkfifo
             .arg(&path)
-            .stdin(pipe())
+            .stdin(std::process::Stdio::null())
             .stderr(pipe())
             .stdout(pipe()),
     );
