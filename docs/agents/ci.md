@@ -5738,13 +5738,28 @@ pull request that cites a mutation report, follow
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
 - A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
-  before the next merge that touches the same Cargo package. Cite the run's
-  `artifact.json` path and result line in the PR. The result line is the
+  before the next merge that touches the same Cargo package. Start the tool
+  from the checkout's top: its working directory is the tree it records, and
+  its record goes under `target/reproduce` of that directory. In the PR, cite
+  the run's result line and, from its `artifact.json`,
+  the `revision` with the `dirty` and `untracked` marks,
+  the `release:` line of `toolchain.rustc`,
+  the recorded `environment`, `attempts_requested`, `lane` and the executable's `sha256`.
+  Cite neither the record's path nor the host's name and paths that the
+  record holds (`host.uname`, `executable.path` and `package_root`). The result line is the
   tool's verdict: `not reproduced in N attempts` means that N attempts
   passed, `reproduced: reproduced on attempt K` means that the case failed on
   attempt K, and each other verdict names a run that reached neither.
   `not reproduced` covers
-  single-test isolation only. Rebuild with the failing lane's compiler and
+  single-test isolation only. `--lane` names the run and sets nothing, so the
+  caller puts the lane's variables listed below into the run's environment,
+  and a run with the plain profile reads `not reproduced` for a case that
+  fails under the lane's variables alone. `--target` takes `lib` or an
+  integration test. A case of a binary's own unit tests, which the inventory
+  lists under a target such as `campaign`, `source_anchors` or
+  `kestrike_bind`, reads `build failure: the build exited 101` there; run it
+  by `cargo test -p NAME --bin BIN -- --exact CASE`, with BIN Cargo's name of
+  the binary, as `source-anchors` or `kestrike-bind`. Rebuild with the failing lane's compiler and
   environment: `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
   to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults
