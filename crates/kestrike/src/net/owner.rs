@@ -3318,11 +3318,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             );
                             self.parked.count_answer(answer);
                         }
+                        #[cfg(test)]
+                        if outcome == GetOutcome::Duplicate {
+                            self.answer_held(session, &header, now_us, true);
+                        }
                     }
                     Kind::Ack => {
                         self.serve
                             .ack(&mut self.requests, *session, &header, now_us);
                         self.regrant = true;
+                        #[cfg(test)]
+                        if super::held::take_repeated() {
+                            self.answer_held(session, &header, now_us, false);
+                        }
                     }
                     _ => self
                         .serve
@@ -3418,6 +3426,36 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.parked.holds(id)
                 && (self.requests.serve(id)).is_some_and(|serve| now_us < serve.deadline_us())
         })
+    }
+
+    /// Tests can trigger a PARKED answer with a duplicate GET or an ACK for which `held::take_repeated()` returns true.
+    #[cfg(test)]
+    fn answer_held(&mut self, session: &Admitted, header: &Header, now_us: u64, get: bool) {
+        if !super::held::answers() {
+            return;
+        }
+        let wire = RequestId::from_wire(header.request);
+        let Route::Same {
+            active: Some(id), ..
+        } = self.requests.lookup(session.peer, wire, Operation::Get)
+        else {
+            return;
+        };
+        let bound = self.bound[usize::from(id.slot())].is_some_and(|read| read.request == id);
+        let waits = (self.requests.serve(id))
+            .filter(|serve| serve.waits_on_read() && now_us < serve.deadline_us())
+            .map(|serve| serve.progress_us());
+        if let Some(progress_us) = waits
+            && bound
+            && super::held::admits(header.request, now_us, progress_us)
+        {
+            let answer =
+                (self.serve).queue_parked(session.peer, session.epoch, header.request, header.key);
+            if answer == super::serve::Answer::Dropped {
+                super::held::reopen(header.request);
+            }
+            super::held::answered(get, answer);
+        }
     }
 
     /// Answers `question`, an authenticated WHO HOLDS or PROBE: queues the HOLDER, or for a PROBE the WRONG OWNER, for its peer, or returns the reason of the first check the question failed.

@@ -24,18 +24,19 @@ use super::requests::{RequestId, RequestTable};
 use super::rules::{Capture, Chain, Effect, MANIFEST, Rule, Selector};
 
 #[derive(Debug, Clone, Copy)]
-struct Setup {
-    read_ahead: u8,
-    window: u32,
+pub(super) struct Setup {
+    pub(super) read_ahead: u8,
+    pub(super) window: u32,
     /// The disk completes up to `tick` commands per turn; a value of 1,000 or more ticks the disk once in
     /// `tick / 1_000` turns.
-    tick: u32,
-    strict: bool,
-    every: u32,
+    pub(super) tick: u32,
+    pub(super) strict: bool,
+    pub(super) every: u32,
     /// The length of each read-response buffer in bytes.
-    buffer: u32,
+    pub(super) buffer: u32,
     /// The retry time of the client's fetch ladder and of the owner's serve core, in microseconds.
-    retries: (u64, u64),
+    pub(super) retries: (u64, u64),
+    pub(super) replies: u32,
 }
 
 thread_local! {
@@ -54,7 +55,7 @@ fn note(from: u64, carried: [u64; 3]) {
     });
 }
 
-struct Timed<'a>(LinkEnd<'a>);
+pub(super) struct Timed<'a>(LinkEnd<'a>);
 
 impl<'a> Datagrams<'a> for Timed<'a> {
     fn receive<'p>(
@@ -98,33 +99,33 @@ impl<'a> Datagrams<'a> for Timed<'a> {
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-struct Flight {
+pub(super) struct Flight {
     /// Turns from the GETs' issue to the turn that decided the last outcome.
-    turns: u64,
+    pub(super) turns: u64,
     /// Turns from the GETs' issue to the last turn that took a fragment.
-    took_by: u64,
-    bytes: usize,
+    pub(super) took_by: u64,
+    pub(super) bytes: usize,
     /// Counter ticks of client turns that carried a datagram or took a fragment, less `INSIDE`.
-    client_busy: u64,
-    client_idle: u64,
-    received: u64,
-    sent: u64,
-    acks: u64,
+    pub(super) client_busy: u64,
+    pub(super) client_idle: u64,
+    pub(super) received: u64,
+    pub(super) sent: u64,
+    pub(super) acks: u64,
 }
 
-type StampedOwner<'s, 'm> = Owner<'s, 'm, 'm, TestPlatform, SimDisk, Stamped<'m>>;
+pub(super) type StampedOwner<'s, 'm> = Owner<'s, 'm, 'm, TestPlatform, SimDisk, Stamped<'m>>;
 
-struct Scene<'s, 'm> {
-    owner: StampedOwner<'s, 'm>,
-    control: SimControl,
-    client: Client<'m, Timed<'m>>,
-    net: Rc<RefCell<Net<'m>>>,
-    turn: u64,
-    tick: u32,
+pub(super) struct Scene<'s, 'm> {
+    pub(super) owner: StampedOwner<'s, 'm>,
+    pub(super) control: SimControl,
+    pub(super) client: Client<'m, Timed<'m>>,
+    pub(super) net: Rc<RefCell<Net<'m>>>,
+    pub(super) turn: u64,
+    pub(super) tick: u32,
 }
 
 impl Scene<'_, '_> {
-    fn turn(&mut self, ids: &[RequestId], flight: &mut Flight) {
+    pub(super) fn turn(&mut self, ids: &[RequestId], flight: &mut Flight) {
         let now = self.turn * 100;
         self.net.borrow_mut().advance(self.turn);
         let inside = INSIDE.with(Cell::get);
@@ -160,7 +161,7 @@ impl Scene<'_, '_> {
         }
     }
 
-    fn gets(&mut self, key: [u8; 32], count: usize) -> Flight {
+    pub(super) fn gets(&mut self, key: [u8; 32], count: usize) -> Flight {
         let now = self.turn * 100;
         let ids: Vec<RequestId> = (0..count)
             .map(|_| self.client.get(key, 64, 1 << 20, now, 30_000_000).unwrap())
@@ -213,12 +214,13 @@ fn stack(
     (storage, buffers)
 }
 
-fn owner_config(slots: u32, window: u32, retry_us: u64) -> OwnerConfig {
+fn owner_config(slots: u32, window: u32, retry_us: u64, replies: u32) -> OwnerConfig {
     OwnerConfig {
         caps: super::session::Caps { slots, window },
         serve: super::serve::ServeConfig {
             slots,
             retry_us,
+            replies,
             ..OWNER.serve
         },
         request_slots: slots,
@@ -228,7 +230,11 @@ fn owner_config(slots: u32, window: u32, retry_us: u64) -> OwnerConfig {
 }
 
 /// Runs `run` on a scene of `count` request slots under `setup`, with each class's object published.
-fn with_scene(setup: Setup, count: usize, run: impl FnOnce(&mut Scene<'_, '_>, &[Vec<u8>])) {
+pub(super) fn with_scene(
+    setup: Setup,
+    count: usize,
+    run: impl FnOnce(&mut Scene<'_, '_>, &[Vec<u8>]),
+) {
     cadence::set(setup.strict, setup.every);
     let slots = count.max(4) as u32;
     let (storage, buffers) = stack(count as u32, setup.read_ahead, setup.buffer);
@@ -262,7 +268,7 @@ fn with_scene(setup: Setup, count: usize, run: impl FnOnce(&mut Scene<'_, '_>, &
         volume,
     };
     let owner = Owner::start(
-        owner_config(slots, setup.window, setup.retries.1),
+        owner_config(slots, setup.window, setup.retries.1, setup.replies),
         bundle,
         keys,
         Stamped(Mux::new(vec![owner_end])),
@@ -408,7 +414,7 @@ fn counted(scene: &mut Scene<'_, '_>, class: usize, count: usize, loss: Loss) ->
     }
 }
 
-const MAIN: Setup = Setup {
+pub(super) const MAIN: Setup = Setup {
     read_ahead: 0,
     window: 4,
     tick: 64,
@@ -416,6 +422,7 @@ const MAIN: Setup = Setup {
     every: 1,
     buffer: 16_384,
     retries: (3_000, 2_000),
+    replies: 8,
 };
 
 /// The setups `text` names, each as `name:read_ahead:window:tick:strict:every`, separated by commas.
@@ -434,6 +441,7 @@ fn setups(text: &str) -> Vec<(String, Setup)> {
                 fields.get(7).map_or(3_000, |text| text.parse().unwrap()),
                 fields.get(8).map_or(2_000, |text| text.parse().unwrap()),
             ),
+            replies: 8,
         };
         (fields[0].to_owned(), setup)
     });

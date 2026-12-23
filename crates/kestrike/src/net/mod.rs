@@ -75,6 +75,8 @@ mod host_pair_tests;
 #[cfg(test)]
 mod outside_ack_cadence_tests;
 #[cfg(test)]
+mod outside_held_read_tests;
+#[cfg(test)]
 mod outside_hit_path_tests;
 #[cfg(test)]
 mod q1_replay_tests;
@@ -217,6 +219,8 @@ mod geometry_tests;
 mod get_bound_tests;
 #[cfg(test)]
 mod get_retry_wait_tests;
+#[cfg(test)]
+pub(crate) mod held;
 #[cfg(test)]
 mod held_get_retry_tests;
 #[cfg(test)]

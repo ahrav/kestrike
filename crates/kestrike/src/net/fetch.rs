@@ -1166,9 +1166,15 @@ impl<'p> FetchCore<'p> {
         let Some((_, fetch)) = named(requests, session, header) else {
             return;
         };
-        if fetch.outcome.is_none() && fetch.manifest.is_none() {
+        let started = fetch.manifest.is_some();
+        let restarts = fetch.outcome.is_none() && (!started || started_counts());
+        if restarts {
             fetch.silent = 0;
             self.report.parked_answers += 1;
+        }
+        #[cfg(test)]
+        if fetch.outcome.is_none() {
+            super::held::took(started, restarts);
         }
     }
 
@@ -1739,6 +1745,18 @@ fn named<'t>(
     let id = requests.route(session.peer, header.request, Operation::Get)?;
     let fetch = requests.fetch_mut(id)?;
     fetch.names(session, header).then_some((id, fetch))
+}
+
+/// Whether a PARKED frame restarts the count of a request that bound its manifest.
+#[cfg(test)]
+fn started_counts() -> bool {
+    super::held::reader()
+}
+
+/// Whether a PARKED frame restarts the count of a request that bound its manifest.
+#[cfg(not(test))]
+const fn started_counts() -> bool {
+    false
 }
 
 /// The planted reader's rule: a PARKED frame restarts the count of every undecided request of `session` with no manifest bound, whichever request it names.

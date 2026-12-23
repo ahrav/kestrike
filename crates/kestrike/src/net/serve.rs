@@ -434,6 +434,16 @@ impl<C> Serve<C> {
         self.progress_us
             .saturating_add(retry_wait(retry_us, self.attempts))
     }
+
+    #[cfg(test)]
+    pub(super) fn progress_us(&self) -> u64 {
+        self.progress_us
+    }
+
+    #[cfg(test)]
+    pub(super) fn waits_on_read(&self) -> bool {
+        !self.ended && !self.read_complete && self.retry_at(1).is_none()
+    }
 }
 
 /// Counters over the core's life.
@@ -1559,6 +1569,8 @@ impl ServeCore {
         super::cadence::taken(header.index > serve.base, header.grant > serve.granted);
         let progressed =
             header.index > serve.base || !serve.start_acked || header.grant > serve.granted;
+        #[cfg(test)]
+        super::held::repeated(!progressed);
         // Progress at a time earlier than the last, or after retries that lengthened the wait, moves the retry earlier, possibly before the current due time, so the due time is lowered to it.
         let earlier = progressed && (now_us < serve.progress_us || serve.attempts > 0);
         serve.start_acked = true;
