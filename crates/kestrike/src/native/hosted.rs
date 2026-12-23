@@ -244,10 +244,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use super::bringup::{self, DataplaneConfig, Held, Native, ReleaseReport, Stages};
+use super::dataplane::DataplaneError;
 use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
-use crate::bind::{HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
+use crate::bind::{
+    HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, Trusted,
+};
 use crate::net::serving::Serving;
 use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
@@ -1520,6 +1523,36 @@ fn failed_at(refused: &StartError) -> String {
     }
 }
 
+/// The `--mappings` diagnostic places the file path immediately before the text `unread` returns.
+fn unread(error: &MappingsError) -> String {
+    match error {
+        MappingsError::Io(error) => format!("the file cannot be read: {error}"),
+        MappingsError::Format(field) => {
+            format!("the file's `{field}` is missing, repeated, unknown or malformed")
+        }
+        MappingsError::Version => {
+            "the file holds no line of the format this build reads and writes".to_owned()
+        }
+        MappingsError::Instance => "the file was written on another instance".to_owned(),
+        MappingsError::Boot => "the file was written during another boot".to_owned(),
+    }
+}
+
+fn other_instance(words: &Start, refused: &StartError) -> Option<String> {
+    let StartError::Config(ConfigError::Mappings(said)) = refused else {
+        return None;
+    };
+    let file = &words.mappings;
+    let instance = DataplaneError::Inventory("instance");
+    let directory = file.parent()?;
+    let written = unread(&MappingsError::Instance);
+    (*said == format!("{file:?}: {instance:?}")).then(|| {
+        format!(
+            "the mappings: {file:?}: {written}, so {directory:?} is a state directory of another instance's bind; `kestrike-bind` writes this file when it binds this host's network device: "
+        )
+    })
+}
+
 /// One start of a hosted client over the stages `bench` builds on the
 /// start's polling thread: COUNTS around the start and its stop, then the
 /// end record. The client is the program's own, [`Start::hosted`], and its
@@ -1661,7 +1694,10 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
                 refusal.stage
             )),
         },
-        Some(error) => unsaid.push(format!("the start failed: {error:?}")),
+        Some(error) => {
+            let stale = other_instance(words, error).unwrap_or_default();
+            unsaid.push(format!("the start failed: {stale}{error:?}"));
+        }
         None => {}
     }
     if let Err(held) = &release {
@@ -1961,22 +1997,24 @@ pub(crate) fn admitted_on(
             .map_err(|error| format!("the {name} record: {error}"))?;
     }
     // RECORDS: the mappings file chooses the devices, so it is held to the directories' rule of owner and mode, on the descriptor whose bytes are decoded: the rule judges the file the read opened, whatever file the entry names before or behind that open.
-    let mut ruled = true;
+    let mut ruled = None;
     let mappings = lock.mappings_where(|entry| {
         #[cfg(test)]
         JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
-        ruled = owned(entry, trusted);
-        ruled
+        let admits = owned(entry, trusted);
+        ruled = (!admits).then(|| held_by(entry));
+        admits
     });
-    if !ruled {
-        return Err(
-            "the mappings file is to be a regular file that root or this user owns and no other user can write"
-                .to_owned(),
-        );
+    let named = &words.mappings;
+    if let Some(held_by) = ruled {
+        return Err(format!(
+            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
+        ));
     }
-    let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    let mappings =
+        mappings.map_err(|error| format!("the mappings: {named:?}: {}", unread(&error)))?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
-    client_inventory(&mappings).map_err(|refused| format!("the mappings: {refused}"))?;
+    client_inventory(&mappings).map_err(|refused| format!("the mappings: {named:?}: {refused}"))?;
     let run = std::fs::read_to_string(RUN);
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;
     if run.trim().is_empty() {

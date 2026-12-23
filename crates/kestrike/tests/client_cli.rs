@@ -1030,12 +1030,21 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         assert_eq!(entries(&bound), ["bind.lock"], "{step}");
         // A mappings file another user can write is refused by its mode, ahead of its read; the same file with that bit clear is read, and here refused as no record.
         let record = bound.join("mappings");
+        let absent_file =
+            format!("kestrike-client: the mappings: {record:?}: the file cannot be read: ");
+        refused(step, &state, &record, &absent_file);
         written(&record, "no record\n");
         mode(&record, 0o606);
-        let rule = "the mappings file is to be a regular file";
-        refused(step, &state, &record, rule);
+        let rule = format!(
+            "kestrike-client: the mappings file {record:?} is to be a regular file that root or this user owns and no other user can write: it is user {}'s, with mode 0606\n",
+            user()
+        );
+        refused(step, &state, &record, &rule);
         mode(&record, 0o644);
-        refused(step, &state, &record, "the mappings: ");
+        let unversioned = format!(
+            "kestrike-client: the mappings: {record:?}: the file holds no line of the format this build reads and writes\n"
+        );
+        refused(step, &state, &record, &unversioned);
         fs::remove_file(&record).unwrap();
         let stood = plant();
         let left = |what: &str| assert_eq!(files(&state), stood, "{step}: {what}");

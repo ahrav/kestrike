@@ -1060,6 +1060,19 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
         let held = held(&state);
         let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
         assert!(!shown.ok && !shown.reported, "{step}");
+        let typed = match step {
+            "serve" => "Inventory(\\\"instance\\\")",
+            _ => "Inventory(\\\"boot\\\")",
+        };
+        let file = "/var/lib/kestrike/client/mappings";
+        let typed = format!("Config(Mappings(\"\\\"{file}\\\": {typed}\"))");
+        let failed = match step {
+            "serve" => format!(
+                "the start failed: the mappings: \"{file}\": the file was written on another instance, so \"/var/lib/kestrike/client\" is a state directory of another instance's bind; `kestrike-bind` writes this file when it binds this host's network device: {typed}"
+            ),
+            _ => format!("the start failed: {typed}"),
+        };
+        assert_eq!(shown.said.first(), Some(&failed), "{step}");
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
         assert!(!state.join("ready").exists(), "{step}");
         let end = record(&state, "end");
@@ -2629,12 +2642,12 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
         (
             "a controller beside the interface",
             mappings(true),
-            format!("the mappings: {controller}"),
+            format!("the mappings: {entry:?}: {controller}"),
         ),
         (
             "a controller alone",
             alone,
-            format!("the mappings: {controller}; {interface}"),
+            format!("the mappings: {entry:?}: {controller}; {interface}"),
         ),
     ];
     for (what, inventory, line) in rows {
@@ -2646,7 +2659,9 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
     let kept = text.lines().filter(|line| !line.starts_with("eni."));
     let neither: String = kept.map(|line| format!("{line}\n")).collect();
     std::fs::write(&entry, neither).unwrap();
-    let read = "the mappings: Format(\"device\")".to_owned();
+    let read = format!(
+        "the mappings: {entry:?}: the file's `device` is missing, repeated, unknown or malformed"
+    );
     assert_eq!(admit().map(drop), Err(read), "neither device");
     mappings(false).write(&entry).unwrap();
     let (_locks, given, _) = admit().expect("the client's inventory, behind the refused starts");
