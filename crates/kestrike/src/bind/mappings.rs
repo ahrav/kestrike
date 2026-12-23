@@ -1400,7 +1400,7 @@ impl Mappings {
     /// # Errors
     ///
     /// The open or sync error.
-    #[cfg(any(test, kestrike_lab))]
+    #[cfg(any(test, feature = "measure", kestrike_lab))]
     pub(crate) fn sync_directory_of(path: &Path) -> io::Result<()> {
         // `Path::parent` of a bare file name is the empty path; the current
         // directory holds the file then.
