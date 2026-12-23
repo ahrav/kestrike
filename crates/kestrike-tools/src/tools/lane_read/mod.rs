@@ -6,6 +6,7 @@
 
 pub const NAME: &str = "lane-read";
 
+mod artifact;
 pub mod built;
 mod command;
 pub mod declared;
