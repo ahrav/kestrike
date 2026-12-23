@@ -41,10 +41,13 @@
 //! - In a successor of fewer slots, behind a block its load misread: tenures of 64, 41 and 64 slots. The first
 //!   tenure publishes a checkpoint of 40 fills in slots below 40, opens its suffix and acknowledges the fill of one
 //!   more key, which takes a slot past 40 and lands in the first block of the suffix. The second tenure, of 41
-//!   slots, misreads that block, restores 40 entries and attempts the fill of one new key into its one free slot,
-//!   in a unit the misread fill never held. That history is a known defect and expects its assertion to fail:
-//!   the second tenure bounds the replayed set by its own slot count and acknowledges the fill, and the third
-//!   tenure's load counts 42 entries and refuses `Entries`, which its control pins.
+//!   slots, misreads that block, restores 40 entries and fills one new key into its one free slot. The second
+//!   tenure acknowledges the new fill in a different unit from the fill recorded in the misread block. The third
+//!   tenure's load stops the first tenure's suffix at its certified end and serves every judged key.
+//! - With tenures of 64, 41 and 41 slots, the second tenure misreads the same block and leaves the first tenure's
+//!   publication in place. The third tenure's load reads that block and refuses `StaleWrite`. That history is a
+//!   known defect: its test expects the retention assertion to fail when the third tenure's load returns
+//!   `StaleWrite`.
 //! - A successor of fewer slots over a wider writer's history, with no fault: a writer of 64 slots under an entry cap
 //!   of 82 records a key in a slot past 40, in its checkpoint or through its suffix, and a successor of 41 slots
 //!   refuses the load, `Slot` for the checkpoint and `StaleWrite` for the suffix.
@@ -52,16 +55,16 @@
 //! The last two histories are known defects of pools of different slot counts on one volume. Each breaks
 //! ONE-SLOT-COUNT of `storage::recovery::suffix`, the deployment's obligation, and its test pins the outcome.
 //!
-//! Two more histories register a known defect of the unit capacity, a pool's payload units less its reserve: 65
+//! Two more histories run at the unit capacity, a pool's payload units less its reserve: 65
 //! units under a reserve of one here, so 64. They run a storage whose body cap admits one extent of 16 units, under
 //! an entry cap of 82, which covers the pool's 64 slots, so the entry cap refuses none of their fills. In each, the
 //! second tenure's load leaves out one entry of one unit that the stored record names, an entry its conversion
 //! omitted for the tenure's coverage or one in a suffix block the load misread, and the tenure acknowledges a fill
-//! of 16 units beside its 48 restored entries of one unit each. The next load counts the left-out entry's unit
-//! again, 65 units in all, and refuses `Units` for a limit, and the fallback of a restarting host, whose load meets
-//! no fault, drops the checkpoint. Each test pins that end. Beside each, a history with one checkpointed fill
-//! fewer ends at the capacity itself: the next load counts 64 units, ends `Open` and serves the fill of 16 units
-//! with every judged key.
+//! of 16 units beside its 48 restored entries of one unit each. After the conversion omits the entry, the next load
+//! counts its unit again. The resulting 65-unit count exceeds the 64-unit capacity and triggers a `Units` refusal.
+//! The test expects the `Units` refusal caused by the double count. A history with one fewer checkpointed fill
+//! ends at capacity. Behind the misread block, the next load stops the first tenure's suffix at its
+//! certified end, counts 64 units, ends `Open` and serves the fill of 16 units with every judged key.
 //!
 //! Those histories read a tenure's stored record from the media as a replay reads it: the rows of the checkpoint
 //! the record names, and the records of the tenure's suffix over the range a replay reads, from the record's cut
@@ -1668,7 +1671,7 @@ struct Narrowed {
 /// holds that fill, so its load restores `narrow - 1` entries and reports no damage, and it attempts the fill of the
 /// new key into its one free slot. That fill shares neither the slot nor the unit of the misread one, so a replay
 /// of the record keeps both once the second tenure acknowledges it. The third tenure's load meets no fault.
-fn narrowed_successor(narrow: usize) -> Narrowed {
+fn narrowed_successor(narrow: usize, fills: bool) -> Narrowed {
     let keys = keys(narrow);
     let (records, medium, slot) = wide_first_tenure(&keys, Tail::Suffix);
     assert!(
@@ -1681,7 +1684,7 @@ fn narrowed_successor(narrow: usize) -> Narrowed {
     let plan = Warm {
         slots: Some((narrow, routed(&storage(1), &held))),
         misread: 1,
-        alone: Some(keys.new),
+        alone: fills.then_some(keys.new),
         ..Warm::default()
     };
     let second = warm_tenure(&records, &medium, (4, &[]), &judged, plan);
@@ -1693,7 +1696,15 @@ fn narrowed_successor(narrow: usize) -> Narrowed {
     if second.published {
         judged.push(keys.new);
     }
-    let third = warm_tenure(&records, &medium, (5, &[]), &judged, Warm::default());
+    let plan = match fills {
+        true => Warm::default(),
+        false => Warm {
+            slots: Some((narrow, routed(&storage(1), &judged))),
+            damaged: 1,
+            ..Warm::default()
+        },
+    };
+    let third = warm_tenure(&records, &medium, (5, &[]), &judged, plan);
     Narrowed {
         keys,
         slot,
@@ -1704,14 +1715,8 @@ fn narrowed_successor(narrow: usize) -> Narrowed {
 }
 
 /// Tenures of 64, 41 and 64 slots under an entry cap of 41, where the second tenure misread the first tenure's
-/// suffix block: every judged key should be served by the third tenure.
-///
-/// Known defect, pinned: pools of different slot counts on one volume. An inheriting tenure bounds the set a replay
-/// rebuilds by its own slot count, 41 here, so the second tenure acknowledges its fill and the third tenure's load
-/// refuses `Entries`. The test expects its own assertion, the retention property's, to fail on this history, which
-/// breaks ONE-SLOT-COUNT of `storage::recovery::suffix`.
+/// suffix block: the second tenure restores 40 checkpoint entries and acknowledges its fill.
 #[test]
-#[should_panic(expected = "a retained entry outside every damage set was lost on host loss")]
 fn every_fill_a_successor_of_fewer_slots_acknowledges_behind_a_misread_suffix_block_is_served_after_host_loss()
  {
     let cap = layout().entries as usize;
@@ -1721,7 +1726,8 @@ fn every_fill_a_successor_of_fewer_slots_acknowledges_behind_a_misread_suffix_bl
         published,
         judged,
         third: Tenure { outcome, lost, .. },
-    } = narrowed_successor(cap);
+    } = narrowed_successor(cap, true);
+    assert!(published, "the slot-count bound acknowledges the fill");
     assert!(
         outcome == MetadataOutcome::Open && lost.is_empty(),
         "a retained entry outside every damage set was lost on host loss: under an entry cap of {cap} the first \
@@ -1735,19 +1741,42 @@ fn every_fill_a_successor_of_fewer_slots_acknowledges_behind_a_misread_suffix_bl
     );
 }
 
-/// The control of the history over pools of 64, 41 and 64 slots, which pins the defect's path (pools of different
-/// slot counts on one volume): the second tenure's bound is its slot count of 41, so it acknowledges its fill at a
-/// membership of 41, and the third tenure's load counts 42 entries and refuses `Entries`.
+/// The three tenures use 64, 41, and 41 slots under an entry cap of 41. The second tenure misreads the first
+/// tenure's suffix block and serves 40 checkpoint entries. The third tenure should serve every judged key.
+///
+/// Using different slot counts on one volume violates ONE-SLOT-COUNT of `storage::recovery::suffix`. The third
+/// tenure's load reads the block, whose insert names a slot past its pool of 41, and refuses `StaleWrite`, so the
+/// test expects its retention assertion to fail.
 #[test]
-fn a_successor_bounded_by_its_own_slot_count_acknowledges_a_fill_the_next_load_refuses() {
-    let narrowed = narrowed_successor(layout().entries as usize);
+#[should_panic(expected = "a retained entry outside every damage set was lost on host loss")]
+fn every_key_a_successor_of_fewer_slots_serves_behind_a_misread_suffix_block_is_served_after_host_loss()
+ {
+    let cap = layout().entries as usize;
+    let Narrowed {
+        keys,
+        slot,
+        judged,
+        third: Tenure { outcome, lost, .. },
+        ..
+    } = narrowed_successor(cap, false);
     assert!(
-        narrowed.published,
-        "the slot-count bound acknowledges the fill"
+        outcome == MetadataOutcome::Open && lost.is_empty(),
+        "a retained entry outside every damage set was lost on host loss: under an entry cap of {cap} the first \
+         tenure of 64 slots recorded key {} in slot {slot}, the second tenure of {cap} slots misread that block, \
+         reported no damage, served the {} judged keys and published nothing; the third tenure of {cap} slots, \
+         with no fault, ended {outcome:?} and keys {lost:?} do not serve their bytes",
+        keys.tail,
+        judged.len()
     );
+}
+
+#[test]
+fn a_successor_of_fewer_slots_refuses_the_wider_writers_block_that_its_predecessor_misread() {
+    let narrowed = narrowed_successor(layout().entries as usize, false);
+    assert!(!narrowed.published, "the second tenure publishes nothing");
     assert_eq!(
         narrowed.third.outcome,
-        MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Entries)
+        MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::StaleWrite)
     );
 }
 
@@ -2802,20 +2831,8 @@ fn negative_control_a_changed_row_of_the_named_checkpoint_fails_its_premise_ahea
     judge_served(&seen, (48, 1));
 }
 
-/// Known defect, registered: the property this history breaks refuses its fill `History` ahead of the fill's
-/// acknowledgement, so that the last successor loads warm and serves every judged key. A tenure whose load took a
-/// suffix block it misread for the unflushed tail acknowledges the fill instead, which takes the next load of its
-/// record past the unit capacity, and the host's fallback then drops the checkpoint.
-///
-/// The first tenure holds the lowest unit reserved, publishes a checkpoint of 48 fills of one unit each above it,
-/// opens its suffix, returns the reserved unit and acknowledges the fill of key 49 into that one-unit hole; the
-/// fill's record lands in the first block of the suffix, at its certified end. The second tenure's read of that
-/// block gets `Fault::CorruptSuccess`: its load reads the block as the suffix's tail, reports no damage, omits
-/// nothing and installs 48 entries, and the tenure acknowledges a wide fill of 16 units. A later load, with no
-/// fault, reads the block and counts 48 + 1 + 16 units against the capacity of 64.
 #[test]
-fn a_successor_that_misread_a_suffix_block_acknowledges_a_fill_the_next_load_refuses_for_its_units()
-{
+fn a_fill_behind_a_misread_suffix_block_whose_unit_would_pass_the_capacity_is_served() {
     let first = First {
         hole: true,
         after: 1,
@@ -2833,25 +2850,6 @@ fn a_successor_that_misread_a_suffix_block_acknowledges_a_fill_the_next_load_ref
         (1, 0, 0, 0),
         "the second tenure's load reads the misread block as the one suffix's tail, reports no damage and omits \
          no entry"
-    );
-    judge_registered(&seen);
-}
-
-/// The same history with one checkpointed fill fewer ends at the unit capacity and within it: the second tenure
-/// restores 47 entries behind the misread block and acknowledges the wide fill, and a later load reads the block
-/// and counts 47 + 1 + 16 units, the capacity of 64 itself: it installs all 49 entries. Key 48, whose record the
-/// misread block held, is not judged.
-#[test]
-fn a_fill_behind_a_misread_suffix_block_that_brings_the_next_load_to_the_unit_capacity_is_served() {
-    let first = First {
-        hole: true,
-        after: 1,
-        ..First::default()
-    };
-    let seen = capacity_history((47, first), (&[], 1), 48, None);
-    assert_eq!(
-        seen.second.report.omitted, 0,
-        "the second tenure's conversion omits no entry"
     );
     judge_served(&seen, (49, 0));
 }
