@@ -2892,6 +2892,62 @@ fn a_slot_whose_end_the_plan_refuses_holds_no_unit_and_takes_no_attach_until_the
 }
 
 #[test]
+fn a_slot_whose_end_waits_for_an_unread_listing_holds_no_unit() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    config.enroll_inflight_max = 1;
+    let stuck_us = config.attach_stuck_us;
+    let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+    cell.run_until(100, |cell| hosts_of(&cell.volume(1)).len() == 2);
+    let candidate = hosts_of(&cell.volume(1))[1];
+    rebind(&cell, candidate, None);
+    assert_eq!(cell.shard(2).standby, None);
+    let mut rows = cell.fixture.world.volumes.iter_mut();
+    let row = rows.find(|row| row.volume == volume(1)).unwrap();
+    row.attachments.push(String::new());
+    let started = cell.now_us;
+    let before = cell.volume(1);
+    let end = Step::End {
+        shard: shard(1),
+        host: candidate,
+    };
+    let unit = |survey: &Survey| {
+        let mut rows = survey.plan().shards.iter();
+        rows.find(|row| row.shard == shard(1)).unwrap().unit
+    };
+    let mut waits = 0;
+    while cell.now_us - started < stuck_us + 300 * S {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        let view = survey.observation().zone.as_ref().unwrap();
+        assert!(view.listing(volume(1)).is_none(), "{at}");
+        let plan = survey.plan();
+        assert!(plan.inflight <= 1, "{at}: {:?}", plan.shards);
+        if plan.steps.contains(&end) {
+            let ran = outcomes.iter().find(|outcome| outcome.step == end);
+            let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
+            assert_eq!(ran, Some((Verdict::Wait(Reason::Unlisted), None)), "{at}");
+            assert_eq!(unit(&survey), Unit::Absent, "{at}: {:?}", plan.shards);
+            waits += 1;
+        }
+    }
+    assert!(waits > 20, "{waits}");
+    assert!(cell.shard(2).standby.is_some());
+    assert_eq!(cell.volume(1), before);
+    assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(candidate));
+
+    let mut rows = cell.fixture.world.volumes.iter_mut();
+    let row = rows.find(|row| row.volume == volume(1)).unwrap();
+    row.attachments.retain(|id| !id.is_empty());
+    let (survey, outcomes) = cell.tick();
+    assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
+    assert_ne!(unit(&survey), Unit::Absent, "{:?}", survey.plan().shards);
+    let ran = outcomes.iter().find(|outcome| outcome.step == end);
+    let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
+    assert_eq!(ran, Some((Verdict::Advance, Some(Reclaim::Ended))));
+}
+
+#[test]
 fn an_ended_entry_turns_gone_beside_an_end_that_the_listing_refuses() {
     release_beside(Refused::Contradicted);
 }

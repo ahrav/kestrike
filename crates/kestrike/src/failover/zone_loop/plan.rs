@@ -1045,6 +1045,10 @@ impl<'a> Zone<'a> {
         listing.is_some_and(|listing| end_refused(volume, &rows(), listing, host))
     }
 
+    fn end_waits(&self, volume: &VolumeRecord, host: Host) -> bool {
+        end_ready(volume, host).is_none() && self.view.listing(volume.volume).is_none()
+    }
+
     fn shows(&self, records: &ShardRecords, instance: InstanceId) -> Option<bool> {
         let ids = self.view.listing(records.record.active)?;
         Some(ids.iter().any(|id| id == instance.as_str()))
@@ -2750,6 +2754,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 let barred = |host| {
                     let shard = records.record.shard;
                     zone.refused.contains(&Step::End { shard, host })
+                        || (ends.contains(&host) && zone.end_waits(&records.active, host))
                 };
                 let claim = zone.holds_slot(records);
                 let claim = claim.filter(|(slot, _)| !barred(slot.host));
