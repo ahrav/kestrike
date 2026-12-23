@@ -406,7 +406,7 @@ impl EniClasses {
             }
         }
         let (mut whole, mut complete) = (true, false);
-        let mut place = |listed: &[&str], complete: &mut bool, derived: bool| {
+        let mut place = |listed: &[&str], complete: &mut bool, inet6: bool| {
             let route = RouteWords::read(listed, false).filter(|route| !route.annotated);
             let Some(route) = route else {
                 return false;
@@ -416,8 +416,14 @@ impl EniClasses {
                 return !route.hops.contains(&netdev)
                     && (route.device.is_some() || !route.hops.is_empty());
             }
+            let derived = || {
+                RouteWords::read(listed, true)
+                    .is_some_and(|strict| derived_entry(&assigned, &strict.words))
+            };
             match (route.table, route.destination) {
-                (Some(_), _) if !derived => classes.tables.listed.push(listed.join(" ")),
+                (Some(_), _) if inet6 || !derived() => {
+                    classes.tables.listed.push(listed.join(" "));
+                }
                 (None, "default") => classes.defaults.listed.push(listed.join(" ")),
                 _ => {}
             }
@@ -431,9 +437,7 @@ impl EniClasses {
             if (!plain && spaced(line)) || line.starts_with(char::is_whitespace) {
                 whole = false;
             } else if !DEVICE_LESS.contains(&listed[0]) {
-                let derived = RouteWords::read(&listed, true)
-                    .is_some_and(|strict| derived_entry(&assigned, &strict.words));
-                whole &= place(&listed, &mut complete, derived);
+                whole &= place(&listed, &mut complete, false);
             }
         }
         let (mut names, mut rules6, mut shown) = (vec![netdev], Vec::new(), output6.is_some());
@@ -456,7 +460,7 @@ impl EniClasses {
             } else if !plain6 && spaced(line) {
                 whole = false;
             } else if complete || !derived_entry6(&listed, link_local) {
-                whole &= place(&listed, &mut complete, false);
+                whole &= place(&listed, &mut complete, true);
             }
         }
         match link {
