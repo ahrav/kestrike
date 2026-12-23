@@ -5799,6 +5799,29 @@ fn an_append_past_the_list_s_bound_and_a_listing_past_the_scan_s_are_held() {
 }
 
 #[test]
+fn an_uncounted_repeat_syncs_the_failures_directory_that_holds_the_directory_it_read() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    recorded_at(&plan.root, "a claim");
+    let files = [("first-failure.claim", "a claim\n")];
+    let artifacts = left(&session, "w0", &files);
+    let (failures, away, mut swap) = (plan.root.join("failures"), case.root.join("away"), true);
+    let observe = move |step| {
+        if step == Step::Check && std::mem::take(&mut swap) {
+            std::fs::rename(&failures, &away).unwrap();
+            std::fs::create_dir(&failures).unwrap();
+        }
+    };
+    let held = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("the repeat read")),
+        "{held:?}"
+    );
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert_eq!(names(&artifacts), ["first-failure.claim"]);
+}
+
+#[test]
 fn a_repeat_keeps_its_files_where_the_stored_input_of_a_rerun_is_gone() {
     session!(case, plan, worker, session);
     let stored = recorded_at(&plan.root, "a claim");

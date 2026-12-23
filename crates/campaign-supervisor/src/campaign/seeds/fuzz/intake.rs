@@ -1456,7 +1456,7 @@ impl Session<'_> {
             found.standing(&failure.artifacts)?;
             failure.standing()?;
         }
-        if let Some(stored) = stored.filter(|_| key != OTHER) {
+        if let Some(stored) = stored.as_ref().filter(|_| key != OTHER) {
             stored.kept()?;
         }
         let rerun = if repeat {
@@ -1504,8 +1504,17 @@ impl Session<'_> {
             let keys = &mut filing.record.keys;
             // For a repeat missing from `keys`, syncing `failures/` makes
             // the directory entry durable.
-            if repeat && !keys.contains_key(&key) {
+            if let Some(stored) = stored.filter(|_| !keys.contains_key(&key)) {
                 let failures = entered(base.dir, OsStr::new("failures"))?;
+                let name = id(&key);
+                if !failures
+                    .holds(OsStr::new(&name), &stored.dir)
+                    .map_err(held)?
+                {
+                    return Err(Error::Held(format!(
+                        "failures/{name} gives another entry than the directory the repeat read"
+                    )));
+                }
                 failures.sync().map_err(held)?;
             }
             let count = keys.entry(key.clone()).or_insert(u64::from(repeat));
