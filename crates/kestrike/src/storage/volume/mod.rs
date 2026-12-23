@@ -34,6 +34,8 @@ pub(crate) mod activation;
 mod activation_tests;
 #[cfg(test)]
 mod ahead_tests;
+#[cfg(test)]
+mod arm_tests;
 mod attach;
 #[cfg(test)]
 mod attach_claim_order_tests;
