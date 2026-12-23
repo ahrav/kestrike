@@ -125,7 +125,8 @@ a shape those checks refuse (a table_depth below 8, or above the 192 commands th
 I/O queue of 256 entries holds (Table), a write_join that is no multiple of 4096 or above the bytes one write
 command carries (WriteJoin), or a zero in a member other than read_ahead and write_join), read_ops below
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
-charge above the 2^28 bytes of a tenure's attach budget (Envelope). A shape has a warm guard where the bitmaps a
+charge above a tenure's attach budget (Envelope): 2^28 bytes, or composition.attach_budget_bytes where the
+workload file holds a composition. A shape has a warm guard where the bitmaps a
 warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64
 of the payload's 4096-byte units, the payload being KESTRIKE_CELL_BYTES less its metadata prefix, each count rounded up
 to a multiple of 64; a tenure of such a shape can open warm. The dry charge is what the build's attach
@@ -134,8 +135,8 @@ where the shape has no warm guard.
 The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
 if the other early checks pass, it builds the heap arena before calling the product's attach checks.
 Where the shape has a warm guard the input check charges the warm attach at a checkpoint of one unit; the
-checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of
-2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
+checkpoint's further units are charged at the clean stop ahead of the restart, against that attach budget,
+before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
 with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256
 of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop: a later

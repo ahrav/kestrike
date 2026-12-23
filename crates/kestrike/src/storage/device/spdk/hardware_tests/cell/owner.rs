@@ -152,6 +152,24 @@ pub(crate) struct Composition {
     pub(crate) attach_budget: usize,
 }
 
+/// On success, the array is `[placeable_ceiling, structural_floor]`, and the validated config uses the floor for `low_units`.
+pub(super) fn watermarked(
+    mut config: StorageConfig,
+    retired_units: u64,
+    puts: u32,
+) -> Result<([u64; 2], crate::storage::ValidatedConfig), crate::storage::ConfigError> {
+    let ceiling = config.validate()?.placeable_ceiling();
+    let marks = |low_units| crate::storage::VolumeWatermarks {
+        low_units,
+        min_free_slots: 1,
+        retired_units,
+    };
+    config.volume.maintenance = Some(marks(ceiling));
+    let floor = config.validate()?.structural_floor(puts)?;
+    config.volume.maintenance = Some(marks(floor));
+    Ok(([ceiling, floor], config.validate()?))
+}
+
 /// `cpus_of` builds the pair: `owner` is the reading thread's CPU, and `recovery` holds its other permitted CPUs, at least one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Cpus {
@@ -421,9 +439,13 @@ impl Shape {
             reader_limit: 2,
             volume,
         };
-        let validated = config
-            .validate()
-            .map_err(|error| format!("storage config: {error:?}"))?;
+        let validated = match self.composition {
+            None => config.validate(),
+            Some(Composition { retired_units, .. }) => {
+                watermarked(config, retired_units, self.concurrency).map(|(_, config)| config)
+            }
+        };
+        let validated = validated.map_err(|error| format!("storage config: {error:?}"))?;
         let limits = [slots; SHARDS];
         let fills = [self.concurrency.max(1) as usize; SHARDS];
         let index = IndexConfig {

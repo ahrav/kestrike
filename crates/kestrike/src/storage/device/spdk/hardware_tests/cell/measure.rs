@@ -1624,6 +1624,7 @@ fn driven<T>(
         cycle: of.scope.1,
         bytes: of.shape.bytes,
         depth: of.shape.values().table_depth,
+        budget: of.shape.attach_budget(),
         unstopped: false,
         io: None,
         started: Vec::new(),

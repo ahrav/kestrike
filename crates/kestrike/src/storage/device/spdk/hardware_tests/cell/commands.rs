@@ -1695,6 +1695,7 @@ fn tenure(
         cycle: base.cycle,
         bytes: shape.bytes,
         depth: shape.values().table_depth,
+        budget: shape.attach_budget(),
         unstopped: false,
         io: None,
         started: Vec::new(),

@@ -1375,6 +1375,7 @@ fn device<'a, 'l>(
         cycle: 1,
         bytes: shape().bytes,
         depth: 8,
+        budget: super::super::cell::owner::ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
