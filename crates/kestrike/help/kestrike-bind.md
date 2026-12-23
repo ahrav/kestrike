@@ -571,8 +571,9 @@ an entry on the way to it,
 that another user owns or can write, whose owner reads as the overflow user
 ID, that stands on a file system type outside the tool's list or cannot be
 opened, whose path does not resolve, or that is no directory; a manifest
-that is absent, a symbolic link, a directory, below an entry that is no
-directory, denied permission at its open, `fstat` or read, not
+that is absent, a symbolic link or behind more links than the kernel
+follows, a directory, below an entry that is no directory or named with a
+trailing separator, denied permission at its open, `fstat` or read, not
 UTF-8, owned by another user than root or writable by others, or whose line
 the parser refuses, while another error of its open, `fstat` or read
 prints `Manifest("file")` alone; a module file that is absent or unreadable, owned by
@@ -639,19 +640,24 @@ Behind a bind or a release that took the state directory's lock, the tool
 prints `owner lock: <report>` on standard error, once for each staging
 entry the lock kept, as
 `kept the staging entry "<name>" in <state-dir>: <cause>; see RB-bind-volume step 3`,
-and for a failure of its sweep. The lines stand ahead of a refusal's line
-and also beside a `bound` or `released` line, the exit status is the
-bind's or the release's with them or without, and RB-bind-volume step 3
-routes them.
+and once for a failure of its sweep, as
+`the staging sweep listed no entry: <error>`. The lines stand ahead of a
+refusal's line and also beside a `bound` or `released` line, and the exit
+status is the bind's or the release's with them or without.
+RB-bind-volume step 3 routes the line of a kept entry, which names the
+step; the line of a failed sweep names no entry and no step.
 
 The first line of a bind or a release that refused or failed names one of
 these codes:
 
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
   taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
-  that holds it. Any other error names the check or the read that failed
-  in its own text, as a lock file or a lock directory that fails its
-  owner or mode check does.
+  that holds it. Any other error stands for a check or a read of a lock
+  file or a lock directory that failed. An error that carries a text
+  names the check in it, as a lock directory of another owner does. A
+  bare kind or operating system error names none:
+  `Lock(Kind(PermissionDenied))` stands, among others, for a device lock
+  directory that its group or other users can reach.
 - `OtherOwner { bdf: .., state_dir: .. }`: the mappings file of that
   `--other-state-dir` records the device at that address.
 - `RecordChanged { state_dir: .. }`: a lookup of that
@@ -669,8 +675,8 @@ these codes:
   stated above. `duplicate`: more than one controller reports the serial
   looked up. `namespaces count=<n>`: the controller holds no namespace
   or more than one. `attribute name=<name>`: the controller's `device`,
-  `namespace`, `nsid`, `queue/logical_block_size`, `serial` or `size` is
-  missing or malformed.
+  `namespace`, `nsid`, `queue/logical_block_size`, `serial` or `size`, or
+  its PCI function's `driver_override`, is missing or malformed.
   `in-use device=<name>`: the namespace or a partition of it is mounted,
   swapped on, held or open. `unverifiable what=<label>`: a check of the
   volume's identity or use had no answer, and `<label>` names the
@@ -686,9 +692,13 @@ these codes:
   `Metadata("<path>")`: the instance metadata service
   gave no answer for that path. `Duplicate`: more than one interface of
   the metadata, or more than one network device, matches the ENI.
-  `Attribute("<name>")`: the metadata's `mac`, or the device's
-  `addr_assign_type`, `device` or `driver_override`, is
-  missing or malformed, or the device's MAC is not its permanent one.
+  `Attribute("<name>")`: the metadata's `mac`, `device-number`,
+  `network-card`, `local-ipv4s` or `subnet-ipv4-cidr-block`, or the
+  device's `addr_assign_type`, `device` or `driver_override`, is missing
+  or malformed. `local-ipv4s` also stands for a metadata address that is
+  not the interface's one address inside its subnet or that the device
+  does not carry, and `addr_assign_type` for a MAC that is not the
+  device's permanent one.
   `NotEna`: the device is off the `ena` driver, or its PCI ID is none the
   driver supports. `Unverifiable("<what>")`: the ENI's network state
   could not be read or lies outside what a release restores; `<what>`
