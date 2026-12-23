@@ -488,8 +488,8 @@ and a key check that ends with status 0 or 2 each print `key refused`: 2 is
 the decoder's status for a key it refuses, and its setup ends with 2 as well
 where it fails, so behind that status the word can name a fault of the host
 and none of the key. A decoder that does not run, or whose key
-check ends with any other status, or with status 1 and another message than
-its refusal of the one byte it is given, prints `no decoder`, each ahead of
+check ends with a status other than 0, 1 and 2, or with status 1 and another
+message than its refusal of the one byte it is given, prints `no decoder`, each ahead of
 the read; a read that
 fails prints `read failed`; a reply that is not the one line of a
 version, a value and a 16-byte write ID the store writes prints
