@@ -4472,7 +4472,8 @@ require:
   its hold of the lock once both removals have returned, or at once for a
   worktree it keeps: it probes the groups and then unlocks or closes the
   lock's descriptor. Every line it writes at the end of a tip's checks
-  follows that: the line of a removal that Git refuses or cannot start for,
+  follows that: the end line of the tip's last row where that row compares
+  nothing, the line of a removal that Git refuses or cannot start for,
   the `pre-push-checks: ` line of a
   failed step of the tip's checks, as a check or an add that could not start
   or be waited on, the line of an add that Git refused and of a
@@ -4840,7 +4841,9 @@ require:
   preserve their source blob identifiers. The cases replay made inputs; the live
   declaration and the lane judge the current models and cases.
 
-  The runner and judge libraries, their tool roots, their test paths, the restart helper and the
+  The runner and judge libraries, their tool roots, their test paths, the restart helper under
+  `crates/kestrike-tools/tests/restart/`, its shared token code under
+  `crates/kestrike/src/restart/` and the
   stand-in writer under `crates/kestrike-tools/tests/stand_in/` select the
   row at any tip. At a tip that holds the runner module, the four base
   configurations select it because the generated-configuration case checks the
@@ -4986,10 +4989,16 @@ report: its header's count equals the outcome lines of its block, each under
 a name of its own, and its one summary's counts match them. A notice that a
 case still runs is read past where that case's outcome follows; a case start
 without a verdict, and a case start behind the block, make the report
-incomplete. A finding that the base's output lacks refuses the push. A case
+incomplete. A finding that the base's output lacks refuses the push. A
+finding that both outputs hold passes the comparison, and `main` can hold
+one: behind the line of the two counts, `pre-push: LABEL: findings: tip N,
+base M`, the hook prints `pre-push: LABEL: on the base as well: FINDING` for
+each, where LABEL is the command, the ref and the base. A writer who runs
+the check by hand compares its output with the same command's at the base. A case
 that fails at the tip refuses the push as new only where the base's report
 holds the same case as passed, and passes the comparison where the base's
-report holds it as failed. The absence of a base failure is not a base pass:
+report holds it as failed, which the hook prints in the same marked form
+behind `failing cases: tip N, base M`. The absence of a base failure is not a base pass:
 a failing case that the base ignored, or that the base's report lacks, makes
 the comparison incomplete. A missing base, failed checkout or build,
 incomplete comparison, or unreadable, ambiguous or incomplete result also
@@ -5020,6 +5029,22 @@ listing runs the row at the base. Both judges' Cargo commands also start with
 one outcome line for each case whatever the pusher's Cargo configuration and
 environment hold.
 
+The hook compares each ref with its base, so a tip that merged `main` since
+the ref's last push also runs each row that the files `main` changed in
+between select. A change at or under `crates/kestrike-tools/src/` is an
+input of the validator's build: it selects the contract check at a tip that
+holds the ledger and the judges' cases at a tip that holds their library,
+and each runs at the tip and at each selecting ref's base. At the tip the
+contract check builds in its worktree's own `target/tools` and the judges'
+cases in the checkout's shared `target/tools`; at the base each builds in
+the base checkout's own target, so such a push pays four builds of the tools
+crate. On an aarch64 worker of 32 processors, with a test run of the tools
+crate beside it, one push of a new branch whose changes stood under that
+directory printed 73 s for the contract check at the tip and 75 s at the
+base, 254 s for the judges' cases at the tip and 255 s at the base, and
+231 s for the links cases, which built the `tools` test executable first:
+896 s in all. The figures are that host's under that load, from one run.
+
 The test selection's check, the receipt
 admission, receipt replay, links check and Verus reconciliation start
 as the hook's own image, as `/proc/self/exe <worktree> select-tests check`,
@@ -5029,10 +5054,22 @@ as the hook's own image, as `/proc/self/exe <worktree> select-tests check`,
 `/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges start as
 that running image with `.` and the ledger row's judge words. Checks run in the
 worktree with the push's environment and the build settings described above.
-The hook captures standard output for the two comparisons; other checks inherit
+The hook captures standard output for the two comparisons and for the six
+rows that start `cargo` alone (the links cases, the game-day judge's, the
+host stop controller's, the suite tool's, the TLC runner's and judge's and
+the cell start scan's), each in an unlinked file that it makes as
+`.pre-push-output` in the row's worktree; a tip whose tree holds an entry of
+that name ends the push with exit 1 and a `pre-push-checks: ` line before
+the row starts. The other checks inherit
 all three standard streams.
-For a comparison row that adds a failure, the hook writes the tip's captured
-output to its own standard output.
+For each of the six rows the hook writes the captured output to its own
+standard output once the row's `cargo` has exited, whatever its status, and
+on a recorded signal what the row had printed by then, so libtest's lines
+of a row show when the row ends.
+For the judges' row that adds a failure, and for a contract row that adds a
+failure while its output is no complete report, the hook writes the tip's captured
+output to its own standard output. A refused contract row whose report is
+complete prints each finding once, in its failure line or in its marked line.
 
 Before the worktree checks, the tool guards the chaos records: the receipts
 (each `.json` path under `chaos/receipts/` or `chaos/tests/receipts/`) and the
@@ -5382,7 +5419,42 @@ add objects to the clone's store, and it writes nothing else. No deadline
 stands over a scan: a push costs one scan for each commit it sends, at most
 200.
 
-The tool prints each failure as `pre-push: failed: FAILURE` at the end. Exit 0
+The tool prints each failure as `pre-push: failed: FAILURE` at the end. The
+failure of one of the six rows that start `cargo` alone reads
+`COMMAND: selected by PATH [and N more]; failed: CASE, ... [and N more]`,
+with `: ` and the row's advice behind it where the row has one. PATH is the
+first changed path, in the order of `git diff` over each comparison base of
+the tip, that selects the row where the hook's table reads that path alone,
+and N counts the others. The tool reads the paths again for a refused row,
+with the diff the plan ran; a read that fails puts `its selecting path was
+not read: ERROR` in the clause's place and changes no verdict. A row that no
+such path selects, as at a tip pushed with no comparison base, reads
+`selected with no comparison base`. The cases are the failed names of each
+libtest summary in the row's captured output, three at most, and N counts
+the others; `cargo test` stops at the first test executable that fails, so
+they are that executable's. In their place a text with no summary line reads
+`its output holds no test summary`, one whose summaries name no failed case
+`its output names no failed case`, one the summary reader refuses `its
+output is no libtest report: REASON`, and output over 256 MiB or that is no
+UTF-8 `its output was not read: REASON`, which the hook does not replay.
+Each refusal of a comparison of the judges' row reads
+`LABEL: selected by PATH [and N more]: REASON`, the paths read against the
+comparison's own base. Where the tip has a comparison base and no such path
+selects the row, the clause reads `selected by an input of the chaos
+contract or a remote commit this clone lacks`: the second read asks for no
+frozen path of the tip's project, and the plan adds the row where this clone
+lacks the remote's commit.
+
+Each row that starts prints `pre-push: TIP: COMMAND: N s` once its leader
+has exited, N the whole seconds since the write of its start line on the
+monotonic clock, so a row under one second prints `0 s`. A base arm prints
+`pre-push: LABEL: N s` once its leader has exited, counted from the label's
+line, the base's checkout and build included. A row refused before it
+starts, a base arm the hook skips and a row a signal ends print no such
+line, and the wait for the lock stands ahead of the first row's start line,
+in no row's count. A comparison row's line follows its leader's exit at
+once. Any other row's line is written ahead of the next row's start line,
+and the line of a tip's last row once the hold of the lock has ended. Exit 0
 passes; 1 is a failed check or a failed step of the tool's own (reading the
 scratch directory's status, where the working directory of a relative
 `TMPDIR` cannot be read or the `stat` fails for another reason than an absent
