@@ -136,7 +136,9 @@
   an `Admitted` handoff with no such mark is an admission of the deciding tick. The lookup runs
   ahead of the receipts' bound, so at `MAX_HOSTS` rows a copy under a held id still answers so. On a rebuilt gate
   a copy under the id of a row the rebuild restored answers from that row, whose time is the one the
-  controller's log holds for the admission, or the rebuild's clock where the clock reads earlier. No refusal shows that the record still stands
+  controller's log holds for the admission, or the rebuild's clock where the clock reads earlier. A copy under
+  the id of a handoff whose retry the gate holds with no row of the handoff itself answers from the retry's row
+  (`Gate::row`). No refusal shows that the record still stands
   at step 1's `(g, E)`: `receipts`, `rebuilding`, `halted` and a zone hold return before the gate reads the shard
   record, and `moved` says the record names another tenure (`Gate::handoff` in the same file). An owner's roll or a
   takeover can write one between step 1's read and the command. So read the shard record again after every refusal
