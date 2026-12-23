@@ -8,9 +8,11 @@ sentences were added to the second behind it.
 
 Each Action field of RB-wave, RB-rollback and RB-emergency-stop was cut out by a script and split into
 sentences (a sentence ends at ". " ahead of an upper-case letter or a code span): 673 sentences, 29,464 words.
-For RB-wave the other fields of each step were split the same way: 229 sentences, 7,309 words. Each Action
-sentence has one primary class, and each reader's sentence one ground. `runbook-sentence-classes.tsv` holds
-every row. Step 3 of RB-wave keeps the classes of the earlier walk of that step.
+The other fields of each step were split the same way: 229 sentences and 7,309 words in RB-wave, 102 and
+3,552 in RB-rollback, 62 and 1,415 in RB-emergency-stop. Each Action sentence has one primary class, and each
+reader's sentence one ground. In the other fields each reader's sentence is listed with its ground and the
+rest stand unclassed. `runbook-sentence-classes.tsv` holds every row. Step 3 of RB-wave keeps the classes of
+the earlier walk of that step.
 
 - `P` an act of the runbook's reader. `R` a rule for the controller. `G` what the gate, the loop, a host or a
   shipped program does. `X` a reference or a convention of the text.
@@ -31,9 +33,13 @@ every row. Step 3 of RB-wave keeps the classes of the earlier walk of that step.
 | RB-rollback | 0 | 149 | 134 | 289 | 572 in 19 sentences | 0 | 1,245 | 2,091 |
 | RB-emergency-stop | 42 | 0 | 0 | 68 | 110 in 5 sentences | 477 | 119 | 366 |
 
-RB-wave's other fields hold 101 more `P` sentences outside Evidence, 2,847 words (`s` 276, `k` 40, `o` 162,
-`h` 112, `q` 17, `b` 154, `c` 2,086), and 31 Evidence sentences, 1,665 words. Over RB-wave's steps whole the
-reader's sentences are 243 of 646 and 9,467 of 25,572 words, of which 2,504 rest on what ships today.
+With the other fields, the reader's sentences over each runbook's steps whole:
+
+| Steps of | Sentences, words | `P` outside Evidence | today: `s` `k` `o` `h` | `q` | `b` | `c` | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| RB-wave | 646, 25,572 | 243, 9,467 | 2,504 | 262 | 1,920 | 4,781 | 31, 1,665 |
+| RB-rollback | 317, 13,116 | 130, 5,432 | 828 | 0 | 1,593 | 3,011 | 12, 748 |
+| RB-emergency-stop | 103, 3,052 | 56, 1,845 | 353 | 625 | 145 | 722 | 4, 121 |
 
 A ground says what the act itself reads or uses. It does not say that the act's situation can arise: the
 tree ships no controller, so no wave is installed today.

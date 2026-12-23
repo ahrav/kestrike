@@ -804,3 +804,93 @@ W8-tp-007	P	-	k	removed	read 3: two checks for each host the directory reads ret
 W8-tp-008	P	-	s	removed	the report check on the retired host's last held report
 W8-tp-009	P	-	o	removed	the instance check: the retired host's instance reads terminated, or the listing shows no volume of the shard attached
 W8-tp-011	P	g	o	removed	the instance check is the operator's for every retired host
+R1-pre-001	P	-	b	rb	what must be in hand: the rollback release, its comparison record, the reported digests and the two lists
+R1-tp-001	P	-	s	rb	the artifact digest and the zone and color
+R1-inv-001	P	-	b	rb	each build reads every version the other writes, and the earlier artifact reads each retained format
+R1-dev-005	P	g	b	rb	wait for the host's fresh report and compare its set before the controller moves a host of the color
+R1-dev-006	P	-	b	rb	stop without moving the host if the comparison record lacks a verified set for that digest
+R1-dev-008	P	-	c	rb	move it only behind step 3's read of both lists and of the shard records
+R1-dev-009	P	-	b	rb	a family fails in either direction: the procedure ends here
+R1-dev-012	P	-	c	rb	a wave in flight goes on past that end: stop it by RB-emergency-stop where it must not go on
+R1-dev-015	P	B	b	rb	record each nvme or hdd device a build of the second list attached
+R1-dev-021	P	g	s	rb	where a shard's row reads Replacing with phase Issued, record the row
+R1-dev-024	P	g	h	rb	such a create goes on only under an artifact of this revision or later: roll forward
+R1-ev-001	P	-	h	ev	keep the two lists, the listing, each record's format, the comparison, the recorded rows and devices
+R1-ev-002	P	-	h	ev	keep the format comparison record or why it did not pass
+R1-ev-003	P	-	h	ev	keep a fresh digest that has no verified set
+R1-rf-001	P	-	h	rb	roll forward to a newer compatible artifact instead
+R2-dev-002	P	-	c	rb	the rehearsal's first artifact accepted: do not go on to step 3, the drill ends by the abort of its restoration
+R2-dev-003	P	E	c	rb	a command whose decision stays unread stops that order: dispatch stays stopped and the operator escalates
+R2-dev-006	P	-	s	rb	Accepted with Held or Halted: go on to step 3 and read the state by RB-wave step 4 or 5
+R2-dev-007	P	E	h	rb	Held with no-standby on a single-reach shard's host: the rollback ends in part; escalate
+R2-dev-008	P	g	s	rb	a hold on a zone input clears by itself: watch an accepted rollback from this tick on
+R2-dev-010	P	g	h	rb	do not send it again to move the state
+R2-dev-011	P	-	c	rb	Refused with digest or incompatible: the procedure ends
+R2-dev-012	P	-	h	rb	the rollback restarts no host; do not restart hosts by hand
+R2-dev-014	P	-	c	rb	stop the wave in flight by RB-emergency-stop where it must not go on, otherwise follow it by RB-wave
+R2-dev-016	P	g	c	rb	busy: release the other action on its evidence or by an approved Abandon, then send the rollback again
+R2-dev-018	P	BE	c	rb	for a live host that none of step 7's proofs covers do not abandon, and escalate
+R2-dev-021	P	-	c	rb	authorization, rebuilding, store or order: correct the named input and send again
+R2-dev-022	P	-	c	rb	authorization for a release id bound to another target: send the changed release under a new release id, for the first color
+R2-dev-023	P	g	c	rb	order: send the release for the earlier color first
+R2-dev-024	P	E	h	rb	where that color stands Held with no-standby on a single-reach shard's host do not send, and escalate
+R2-dev-027	P	-	c	rb	read a latched halt by RB-wave step 5 and clear it by step 6 behind step 3's checks
+R2-ev-001	P	-	h	ev	keep the documents, the lists and the shard record read ahead of each send
+R2-ev-002	P	-	h	ev	keep the format comparison record or why it did not pass
+R2-ev-003	P	-	h	ev	keep the proof of the current deployment or why it could not be shown
+R2-ev-004	P	-	h	ev	for an installed wave under the step's end keep the stop, the escalation, the readback and the reading
+R2-pre-001	P	g	c	rb	step 1 and the pre-send checks, the approver agrees, the controller's authorization, every other unreleased action verified or abandoned
+R2-pre-003	P	-	c	rb	a Rollback of another release id behind an abandoned canary is governed by this precondition alone
+R2-retry-001	P	B	c	rb	a lost reply: send the rollback again only once the decision's readback shows it neither applied nor queued
+R2-retry-002	P	-	c	rb	repeat the pre-send checks for the rollback sent again
+R2-to-001	P	-	s	rb	two ticks
+R2-to-002	P	-	c	rb	the block's bound: the remaining life of the authorization the gate holds plus one tick
+R2-to-003	P	-	c	rb	where the reading is not had by then the block stands and the escalation stays open
+R2-tp-001	P	-	b	rb	the release names the earlier artifact's digest and holds one set for it and for each fresh reported digest
+R2-tp-002	P	g	c	rb	the release id is bound to no other target or descriptor
+R2-tp-003	P	g	c	rb	a new release id carries no evidence of the old one: send it for the first color of its color order
+R2-tp-005	P	g	c	rb	the authorization names the zone, the target and a color of the order, and its end lies ahead of the gate's clock
+R2-tp-008	P	-	c	rb	an end that only passes the newest observed_us proves nothing: it needs every tick the command can wait and one more
+R3-ev-001	P	-	c	ev	keep as RB-wave, and both lists and the shard record read ahead of each Resume and each move
+R3-ev-002	P	-	c	ev	for each Resume and each move keep the comparison record and the deployment proof
+R3-ev-003	P	-	c	ev	for a wave that the read takes to that end keep the stop it met and each restarted host
+R3-ev-004	P	-	c	ev	for a wave that a restarted owner on another build takes to that end keep the owner and its build
+R3-ev-005	P	-	c	ev	for each wave taken to step 2's end keep what step 2's Evidence field names
+R3-pre-001	P	-	c	rb	step 2's command reads Accepted, whatever state the gate reads
+R3-rf-001	P	-	h	rb	roll forward
+R3-tp-001	P	-	s	rb	as RB-wave step 3: the zone's gate
+E1-dev-001	P	E	h	es	the operator file names no stop command, or the controller keeps dispatching: escalate
+E1-ev-001	P	-	c	ev	keep the time, the until_us read at the stop, the alarm id or the approver, and the controller's own abandons
+E1-pre-001	P	-	h	es	the entry conditions; the page recorded with its alarm id, or the approver agrees
+E1-rf-001	P	-	c	es	resume the controller's dispatch only after step 4's accounts for every abandoned action
+E1-rf-002	P	BE	c	es	while that read is blocked keep the dispatch stopped and escalate
+E1-to-001	P	-	s	es	one tick
+E1-tp-001	P	-	c	es	the controller's dispatch for the zone, every color, with the installed wave and its authorization's until_us
+E1-tp-002	P	-	c	es	a wave Held with inventory that step 4's escalation stops is such a wave too
+E1-tp-003	P	-	s	es	for that wave also the entries step 4's read found and recorded
+E2-dev-001	P	E	c	es	an action is admitted after the authorization's end: escalate, whatever the action
+E2-dev-006	P	g	h	es	the escalation owner closes the escalation where the admitted action is the retry
+E2-dev-009	P	E	b	es	where the proof of the deploy phase cannot be had, escalate
+E2-dev-012	P	-	c	es	abandon each action admitted after the end with the list's rest; the abandon does not replace the escalation
+E2-ev-001	P	-	c	ev	keep the documents, the abandoned ids, and the alarm id or the approver
+E2-pre-001	P	-	h	es	step 1; the page recorded with its alarm id, or the approver checked the action ids
+E2-pre-002	P	g	c	es	every command the controller sent before its stop has its decision read
+E2-retry-001	P	-	c	es	repeat the Abandon for an action still listed
+E2-retry-002	P	-	c	es	after the abandons read the list again
+E2-rf-002	P	g	c	es	a Start or Rollback of another release id goes forward after step 4
+E2-to-001	P	-	q	es	the remaining life of the authorization the gate holds plus one tick, then one tick for the abandons
+E2-tp-001	P	-	c	es	the zone's gate and the ids of its unreleased actions
+E2-tp-003	P	-	h	es	do not abandon an action whose id and target you cannot verify
+E3-dev-001	P	-	h	es	the close is decided and cannot run: this branch ends here
+E3-dev-002	P	E	h	es	escalate
+E3-ev-001	P	-	h	ev	keep the decision record, to close or not, with its reason
+E3-pre-001	P	-	h	es	step 2, and the decision on closing, recorded either way
+E3-pre-002	P	-	h	es	the step runs on a decision to close
+E3-pre-003	P	-	h	es	a decision not to close is recorded with its reason and the step is skipped
+E3-tp-001	P	-	s	es	the zone and the color
+E4-dev-001	P	-	q	es	an abandoned action shows none of the three proofs, or a transfer shows proof 3 with no read of its write
+E4-dev-002	P	Eg	h	es	keep the dispatch stopped and escalate
+E4-ev-001	P	-	q	ev	keep each abandoned operation id with its proof and the time of its read
+E4-pre-001	P	-	c	es	steps 1 and 2; the controller's dispatch is still stopped for the whole zone
+E4-retry-001	P	-	q	es	read again; each proof is a read
+E4-tp-001	P	-	q	es	for each abandoned action its operation id, owner host, shard and tenure, and the hosts in flight
