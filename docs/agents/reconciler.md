@@ -231,8 +231,11 @@ Two readings wait on a tick that leaves a shard unread:
   volume whose last judgement read lost stays counted through a tick whose
   volume listing failed, and through the first complete listing behind it
   where the volume still shows state `error` and reads impaired or has no
-  health, so `volume-lost` keeps one firing across failed listings for a
-  volume that stays in state `error`. A volume that left state `error`
+  health, so `volume-lost` keeps one firing across a run of failed
+  listings and the one complete listing behind it for a volume that stays
+  in state `error`. A failed listing right behind that complete listing
+  finds no kept volume and counts none lost, so the row can fire again
+  for the same volume. A volume that left state `error`
   counts by that listing's judgement at once, and a loss that begins while
   another volume counts as lost raises no page of its own, since the row
   reads the zone's count (LOST-CARRIED in

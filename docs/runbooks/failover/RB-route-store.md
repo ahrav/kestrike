@@ -181,7 +181,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 status names the record or tells a decode failure from a failed read. The row tickets on the sixth consecutive
 status that counts such a shard. Its firing ends at a status that counts none, and it fires again only once 30
 consecutive statuses have counted none (`again` of the row in `failover/report/alarms.json`): a count that
-returns sooner resumes the ended firing and raises no second ticket. `status.json` does: each such shard row
+returns sooner resumes the ended firing and raises no second ticket, and another shard that becomes unread inside
+those 30 statuses raises no ticket of its own, since the row reads the zone's count. `status.json` names the
+record: each such shard row
 reads `state` `Unobserved`, `source` `Store` and an `error` that names the store error, `Codec(...)` for bytes that
 do not decode, `Unavailable` for a read that failed and `Absent` for a census slot with no shard record or for a
 shard whose active, spare or later-generation replacement volume has no record.

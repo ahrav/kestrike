@@ -110,8 +110,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   fires the row whatever `complete.store` reads. The count carries a volume whose last judgement read lost through a
   tick whose `complete.volumes` reads false, and through the first complete listing behind it where the volume
   still shows state `error` and reads impaired or has no health (LOST-CARRIED in
-  `failover/report/status/build.rs`), so a volume that stays in state `error` keeps one firing across failed
-  listings. A volume that left state `error` counts by that listing's judgement at once. The row reads the
+  `failover/report/status/build.rs`), so a volume that stays in state `error` keeps one firing across a run of
+  failed listings and the one complete listing behind it. A failed listing right behind that complete listing
+  finds no kept volume, counts none lost, and the row can fire again for the same volume. A volume that left state `error` counts by that listing's judgement at once. The row reads the
   zone's count: a loss that begins while another volume counts as lost raises no page of its own. A firing of the row stops at a status that counts no lost
   volume, and the row fires again at the next status that counts one (`again` of the row, one clear report). The plan reads a retirement request and a receipt's state first,
   then `LossUnconfirmed` for a lost volume until the loss is decided, whatever the reach. Behind the decision a

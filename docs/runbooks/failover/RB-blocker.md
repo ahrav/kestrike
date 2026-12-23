@@ -583,7 +583,8 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
 - **Timeout:** `{recovery_wait}`; `shard-blocked` tickets after three reports of class `blocked`. A firing of
   the row ends at a status that counts no blocked shard, and it fires again only once 30 consecutive statuses
   have counted none (`again` of the row in `failover/report/alarms.json`): a count that returns sooner
-  resumes the ended firing and raises no second ticket.
+  resumes the ended firing and raises no second ticket. The row reads the zone's count, so another shard that
+  becomes blocked inside those 30 statuses raises no ticket of its own: read the `shards` rows of the status.
 - **Deviation:** no takeover and no fresh attach follows while the hold recurs: the fresh-host attach is a
   reconciler step behind `StandbyGate` (`TBD - BLOCKS EXECUTION` on this tree; see [RB-activation](RB-activation.md)).
   Escalate to `{escalation_owner}`. For the withdrawn tenure: `entries.flip` turns true or `retirement-requested`
