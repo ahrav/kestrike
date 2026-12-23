@@ -3826,7 +3826,12 @@ The ends:
 
 A caller that names no end file cannot tell the tool's 124, 125, 126 and 127 from a command's own exit
 of the same number, and the launcher's own 126 and 127 read as the command's. An end file holds
-`exit <that number>` for a command's own exit of it, and no line where the tool started no command.
+`exit <that number>` for a command's own exit of it, and no line where the tool started no command, so
+it tells the tool's 126 and 127 from a command's own. It does not tell the tool's 124 or 125 from a
+command's own. Behind a stop at the limit, which counts on the monotonic clock from the return of the
+command's start and gives 124, and behind a drain that did not complete or a close of the file that
+failed, which give 125, the file holds the status the reap read, and that status can itself be
+`exit 124` or `exit 125`.
 
 Each state reading is `waitid` with `WNOHANG | WNOWAIT` on the child's ID (`answered` of
 `crates/kestrike-tools/src/process.rs`), called again while a signal interrupts it, up to 32 calls;
