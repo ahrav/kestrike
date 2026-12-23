@@ -40,10 +40,12 @@ pub const PART_HEADER: usize = 16;
 /// The payload bytes before the first part.
 const PARTS_AT: usize = 10;
 
+pub(crate) const KEY_PREFIXES: [[u8; 8]; 2] = [*b"IMGCKDL1", *b"IMGCKDS1"];
+
 /// The delta key of `shard`: `"IMGCKDL1"`, the shard big-endian, then zeros; no content hash of an object equals it.
 pub fn key(shard: Shard) -> [u8; 32] {
     let mut key = [0; 32];
-    key[..8].copy_from_slice(b"IMGCKDL1");
+    key[..8].copy_from_slice(&KEY_PREFIXES[0]);
     key[8..12].copy_from_slice(&shard.get().to_be_bytes());
     key
 }
@@ -51,7 +53,7 @@ pub fn key(shard: Shard) -> [u8; 32] {
 /// For the same `shard`, [`sectored_key`] and [`key`] differ only in their eight-byte prefix.
 pub fn sectored_key(shard: Shard) -> [u8; 32] {
     let mut key = key(shard);
-    key[..8].copy_from_slice(b"IMGCKDS1");
+    key[..8].copy_from_slice(&KEY_PREFIXES[1]);
     key
 }
 

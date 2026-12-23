@@ -325,6 +325,8 @@ impl LiteralScan<'_> {
                         if computed != stored {
                             finding.verdict = Verdict::Chunk {
                                 index,
+                                start: offset + at,
+                                end: offset + to,
                                 stored,
                                 computed,
                             };

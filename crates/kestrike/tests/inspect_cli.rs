@@ -18,6 +18,13 @@ use std::time::{Duration, Instant};
 const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
+const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
+  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
+  a window that starts at 0 and holds the first 32768 bytes has its two root slots read
+  exit 0: a record found, every record valid and, where the root slots are read, one whole
+  exit 1: a record failed, no record found, or the root slots read and none whole
+  exit 2: a usage, open, size, read or write error
+";
 
 #[path = "../src/scratch.rs"]
 mod scratch;
@@ -242,7 +249,7 @@ mod volume {
 
     use kestrike::storage::Crc32c;
 
-    use super::{BODY, UNIT, inspect, scan, scratch, status};
+    use super::{BODY, SCAN_USAGE, UNIT, golden, inspect, scan, scratch, status};
 
     const ROOT_A: &[u8] = include_bytes!("../src/sim/fixtures/root-empty-range-v8004.block");
     const ROOT_B: &[u8] = include_bytes!("../src/sim/fixtures/root-one-block-range-v8004.block");
@@ -253,16 +260,16 @@ mod volume {
 
     /// `ROOTS` measures the root area's length in bytes.
     const ROOTS: usize = 32_768;
-    /// Each record's offset and the chunk length its header states at bytes 80 to 84.
-    const RECORDS: [(usize, u32); 8] = [
-        (ROOTS, 4096),
-        (ROOTS + UNIT, 4096),
-        (ROOTS + 2 * UNIT, 4096),
-        (ROOTS + 3 * UNIT, 4096),
-        (ROOTS + 4 * UNIT, 4096),
-        (ROOTS + 5 * UNIT, 8192),
-        (ROOTS + 6 * UNIT, 4096),
-        (ROOTS + 8 * UNIT, 4096),
+    /// Each tuple lists the record offset, chunk length, and record kind, in that order.
+    const RECORDS: [(usize, u32, &str); 8] = [
+        (ROOTS, 4096, "checkpoint-unit"),
+        (ROOTS + UNIT, 4096, "checkpoint-unit"),
+        (ROOTS + 2 * UNIT, 4096, "checkpoint-unit"),
+        (ROOTS + 3 * UNIT, 4096, "delta-block"),
+        (ROOTS + 4 * UNIT, 4096, "delta-block"),
+        (ROOTS + 5 * UNIT, 8192, "object"),
+        (ROOTS + 6 * UNIT, 4096, "object"),
+        (ROOTS + 8 * UNIT, 4096, "object"),
     ];
 
     fn body_at_8192() -> Vec<u8> {
@@ -349,6 +356,71 @@ mod volume {
             .map(|line| line.split(' ').next().unwrap())
             .collect();
         assert_eq!(labels, ["unseen:", "authority:", "mapper:"], "{stdout}");
+    }
+
+    #[test]
+    fn a_usage_error_prints_what_the_scan_reads_and_what_each_exit_shows() {
+        let refused = inspect(&[]);
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            format!("kestrike-inspect: --image is required; {SCAN_USAGE}")
+        );
+        assert_eq!(refused.stdout, b"");
+        assert_eq!(status(&refused), Some(2));
+    }
+
+    #[test]
+    fn each_exit_the_usage_states_is_the_status_of_a_scan_it_describes() {
+        let refused = inspect(&[]);
+        let usage = String::from_utf8_lossy(&refused.stderr);
+        let stated: Vec<&str> = usage
+            .lines()
+            .filter(|line| line.starts_with("  exit "))
+            .collect();
+        assert_eq!(
+            stated,
+            [
+                "  exit 0: a record found, every record valid and, where the root slots are read, one whole",
+                "  exit 1: a record failed, no record found, or the root slots read and none whole",
+                "  exit 2: a usage, open, size, read or write error",
+            ]
+        );
+
+        let whole = image_v();
+        let mut failed = image_v();
+        failed[ROOTS + 9 * UNIT] ^= 0xff;
+        let mut rootless = image_v();
+        rootless[..ROOTS].fill(0);
+        let cases: [(&str, &[u8], Option<i32>); 5] = [
+            (
+                "a record found, every record valid, one root slot whole",
+                &whole,
+                Some(0),
+            ),
+            (
+                "a record found and valid, the root slots not read",
+                &golden(),
+                Some(0),
+            ),
+            ("a record failed", &failed, Some(1)),
+            ("no record found", &vec![0; ROOTS + UNIT], Some(1)),
+            ("the root slots read and none whole", &rootless, Some(1)),
+        ];
+        for (name, image, expected) in cases {
+            let (status, stdout) = scanned("stated-exit", image, None);
+            assert_eq!(status, expected, "{name}: {stdout}");
+        }
+
+        assert_eq!(status(&refused), Some(2), "a usage error");
+        let dir = scratch("volume-stated-exit-2");
+        for path in [dir.join("absent.img"), dir.clone()] {
+            assert_eq!(
+                status(&scan(&path)),
+                Some(2),
+                "an open or size error: {path:?}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -465,6 +537,48 @@ mod volume {
     }
 
     #[test]
+    fn a_record_half_written_over_fails_at_its_chunk_and_the_report_adds_the_failed_line() {
+        const BOUNDARY_AT: usize = ROOTS + 8 * UNIT;
+        let mut image = image_v();
+        image[BOUNDARY_AT + UNIT..].copy_from_slice(&MIXED[120..120 + UNIT]);
+        let (status, stdout) = scanned("half-written", &image, None);
+        let half = records(&stdout)[7];
+        assert!(
+            half.starts_with(&format!("record at {BOUNDARY_AT} "))
+                && half.ends_with(
+                    " chunk-crcs [c97ed40e e2060004] \
+                     failed chunk 1 bytes [69632, 73728) stored-crc e2060004 computed-crc 4078a52a"
+                ),
+            "the record fails at its second chunk, in labeled words: {half}"
+        );
+        let closing = closing(&stdout);
+        assert_eq!(
+            closing[..2],
+            [
+                "scanned [0, 73728) read-only: 17 units, 8 records found, 7 valid, 1 failed",
+                WHOLE_ROOTS
+            ],
+            "{stdout}"
+        );
+        let labels: Vec<&str> = closing[2..]
+            .iter()
+            .map(|line| line.split(' ').next().unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            ["unseen:", "failed:", "authority:", "mapper:"],
+            "{stdout}"
+        );
+        assert!(
+            closing[3].contains("a record the cache freed keeps its bytes")
+                && closing[3].contains("cannot tell it from a damaged record in service"),
+            "{}",
+            closing[3]
+        );
+        assert_eq!(status, Some(1), "{stdout}");
+    }
+
+    #[test]
     fn a_whole_older_record_at_a_record_s_place_reads_valid_and_the_scan_exits_0() {
         let mut image = image_v();
         image[MIXED_AT..MIXED_AT + 2 * UNIT].copy_from_slice(BOUNDARY);
@@ -505,19 +619,20 @@ mod volume {
             "{stdout}{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let seen: Vec<(usize, u32, bool)> = records(&stdout)
+        let seen: Vec<(usize, u32, &str, bool)> = records(&stdout)
             .iter()
             .map(|line| {
                 (
                     word(line, "at").parse().unwrap(),
                     word(line, "chunk-len").parse().unwrap(),
+                    word(line, "kind"),
                     line.ends_with(" valid"),
                 )
             })
             .collect();
         assert_eq!(
             seen,
-            RECORDS.map(|(at, chunk_len)| (at, chunk_len, true)),
+            RECORDS.map(|(at, chunk_len, kind)| (at, chunk_len, kind, true)),
             "{stdout}"
         );
 
@@ -530,7 +645,7 @@ mod volume {
         assert_eq!(status(&refused), Some(2));
         assert_eq!(
             String::from_utf8_lossy(&refused.stderr),
-            "kestrike-inspect: unknown argument --chunk-len; give --image <path> [--range <start>:<end>]\n"
+            format!("kestrike-inspect: unknown argument --chunk-len; {SCAN_USAGE}")
         );
         assert_eq!(refused.stdout, b"");
         assert_eq!(
@@ -563,7 +678,7 @@ mod clock_probe {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
-    use super::{inspect, scratch, status};
+    use super::{SCAN_USAGE, inspect, scratch, status};
 
     const MARKER: u64 = 0xD15C;
 
@@ -1545,9 +1660,7 @@ mod clock_probe {
             assert_eq!(status(&output), Some(2), "{args:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
-                format!(
-                    "kestrike-inspect: unknown argument {named}; give --image <path> [--range <start>:<end>]\n"
-                ),
+                format!("kestrike-inspect: unknown argument {named}; {SCAN_USAGE}"),
                 "{args:?}"
             );
             assert_eq!(output.stdout, b"", "{args:?}");

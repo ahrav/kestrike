@@ -93,11 +93,20 @@ fn an_object_record_a_checkpoint_unit_and_a_delta_block_verify_in_one_scan() {
         "premise: the units carry the checkpoint key and the blocks the delta key: {prefixes:?}"
     );
     let line = |at: usize| findings[at].to_string();
-    assert!(line(0).contains(" chunk-len 4096 "), "{}", line(0));
     assert!(
-        line(metadata.len()).contains(" chunk-len 8192 "),
+        line(0).contains(" chunk-len 4096 ") && line(0).contains(" kind checkpoint-unit "),
         "{}",
-        line(metadata.len())
+        line(0)
+    );
+    assert!(
+        line(units.len()).contains(" kind delta-block "),
+        "{}",
+        line(units.len())
+    );
+    let object_line = line(metadata.len());
+    assert!(
+        object_line.contains(" chunk-len 8192 ") && object_line.contains(" kind object "),
+        "{object_line}"
     );
 }
 

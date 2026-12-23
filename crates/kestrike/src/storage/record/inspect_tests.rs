@@ -161,7 +161,7 @@ fn the_scan_reports_each_golden_record_with_its_pinned_facts_and_preserves_the_i
     assert!(scan.report.verified());
     assert_eq!(
         scan.findings[0].to_string(),
-        "record at 0 metadata 0 body 0 chunk-len 4096 len 112 key \
+        "record at 0 metadata 0 body 0 chunk-len 4096 len 112 kind object key \
          090000000000000000000000000000000000000000000000000000000000003f slot 4 incarnation 1 \
          session 4294991446 version 7 header-crc 8b968813 chunk-crcs [] valid"
     );
@@ -867,4 +867,225 @@ fn a_replaced_record_left_on_the_device_is_reported_as_valid_bytes_with_its_old_
         !findings.contains("live") && !findings.contains("recover"),
         "{text}"
     );
+}
+
+fn named(key: [u8; 32], verdict: Verdict) -> Finding {
+    Finding {
+        offset: 4096,
+        verdict,
+        identity: Some(RecordIdentity {
+            key,
+            allocation: 0,
+            session: 0,
+            version: 0,
+        }),
+        lengths: None,
+        chunk_len: None,
+        record_len: None,
+        header_crc: None,
+        chunk_crcs: Vec::new(),
+    }
+}
+
+fn keyed(prefix: &[u8]) -> [u8; 32] {
+    let mut key = [0; 32];
+    key[..prefix.len()].copy_from_slice(prefix);
+    key
+}
+
+#[test]
+fn a_line_names_its_record_s_kind_by_the_first_eight_bytes_of_the_key() {
+    for (prefix, words) in [
+        (
+            &b"IMGCKCK1"[..],
+            " kind checkpoint-unit key 494d47434b434b31",
+        ),
+        (b"IMGCKCS1", " kind checkpoint-unit key 494d47434b435331"),
+        (b"IMGCKDL1", " kind delta-block key 494d47434b444c31"),
+        (b"IMGCKDS1", " kind delta-block key 494d47434b445331"),
+        (b"IMGCKCK2", " kind object key 494d47434b434b32"),
+        (b"\0IMGCKCK1", " kind object key 00494d47434b434b31"),
+        (b"", " kind object key 0000000000000000"),
+    ] {
+        let line = named(keyed(prefix), Verdict::Valid).to_string();
+        assert!(line.contains(words), "{line}");
+    }
+    let unnamed = Finding {
+        identity: None,
+        ..named(keyed(b"IMGCKCK1"), Verdict::Valid)
+    };
+    assert_eq!(
+        unnamed.to_string(),
+        "record at 4096 chunk-crcs [] valid",
+        "a line whose header named no identity names no kind"
+    );
+}
+
+#[test]
+fn a_verdict_prints_labeled_words_with_its_checksums_in_hex() {
+    use HeaderMismatch as H;
+    let chunk = Verdict::Chunk {
+        index: 2,
+        start: 8192,
+        end: 12_288,
+        stored: 0xDC43_050F,
+        computed: 0x0000_BEEF,
+    };
+    let headers = [
+        (
+            H::Truncated {
+                len: 100,
+                needed: 108,
+            },
+            "truncated len 100 needed 108",
+        ),
+        (
+            H::Magic {
+                found: 0x3143_4552_4347_4D58,
+            },
+            "magic found 3143455243474d58",
+        ),
+        (H::Version { found: 2 }, "version found 2"),
+        (
+            H::Lengths {
+                metadata_len: 64,
+                body_len: 6000,
+            },
+            "lengths metadata-len 64 body-len 6000",
+        ),
+        (
+            H::ExtentLength {
+                expected: 6064,
+                found: 6063,
+            },
+            "extent-length expected 6064 found 6063",
+        ),
+        (
+            H::ChunkParameters {
+                chunk_len: 4096,
+                chunk_count: 1,
+            },
+            "chunk-parameters chunk-len 4096 chunk-count 1",
+        ),
+        (
+            H::HeaderCrc {
+                stored: 0x6903_BF00,
+                computed: 0x6903_BF0D,
+            },
+            "header-crc stored-crc 6903bf00 computed-crc 6903bf0d",
+        ),
+        (H::Key, "key"),
+        (
+            H::Allocation {
+                expected: 17,
+                found: 18,
+            },
+            "allocation expected 17 found 18",
+        ),
+        (
+            H::Session {
+                expected: 19,
+                found: 20,
+            },
+            "session expected 19 found 20",
+        ),
+        (
+            H::CacheVersion {
+                expected: 21,
+                found: 22,
+            },
+            "cache-version expected 21 found 22",
+        ),
+        (
+            H::ForeignSession {
+                found: 23,
+                reader: 24,
+            },
+            "foreign-session found 23 reader 24",
+        ),
+        (
+            H::ExtentIndex {
+                expected: 25,
+                found: 26,
+            },
+            "extent-index expected 25 found 26",
+        ),
+        (
+            H::Offset {
+                expected: 27,
+                found: 28,
+            },
+            "offset expected 27 found 28",
+        ),
+        (
+            H::ContextCrc {
+                stored: 0x0000_0A0B,
+                computed: 0xF000_0000,
+            },
+            "context-crc stored-crc 00000a0b computed-crc f0000000",
+        ),
+    ];
+    let mut cases = vec![
+        (Verdict::Valid, "valid".to_owned()),
+        (
+            Verdict::Truncated { end: 12_288 },
+            "failed truncated record-end 12288".to_owned(),
+        ),
+        (
+            chunk,
+            "failed chunk 2 bytes [8192, 12288) stored-crc dc43050f computed-crc 0000beef"
+                .to_owned(),
+        ),
+    ];
+    cases
+        .extend(headers.map(|(mismatch, words)| {
+            (Verdict::Header(mismatch), format!("failed header {words}"))
+        }));
+    for (verdict, words) in cases {
+        assert_eq!(verdict.to_string(), words);
+        let line = named(keyed(b""), verdict).to_string();
+        assert!(line.ends_with(&format!("chunk-crcs [] {words}")), "{line}");
+    }
+}
+
+#[test]
+fn the_report_closes_with_its_labeled_lines_and_adds_failed_behind_a_failed_record() {
+    let labels = |scan: &Scan| -> Vec<String> {
+        scan.report
+            .to_string()
+            .lines()
+            .map(|line| line.split(' ').next().unwrap().to_owned())
+            .collect()
+    };
+    let (clean, offsets) = image();
+    let whole = scan(&clean, 0, clean.len() as u64);
+    assert_eq!(
+        labels(&whole),
+        ["scanned", "roots:", "unseen:", "authority:", "mapper:"]
+    );
+
+    let mut damaged = clean.clone();
+    damaged[offsets[3] as usize + UNIT + 100] ^= 0xff;
+    let failed = scan(&damaged, 0, damaged.len() as u64);
+    assert_eq!(
+        labels(&failed),
+        [
+            "scanned",
+            "roots:",
+            "unseen:",
+            "failed:",
+            "authority:",
+            "mapper:"
+        ]
+    );
+    let line = failed.report.to_string();
+    let line = line.lines().nth(3).unwrap();
+    for words in [
+        "a record the cache freed keeps its bytes until its units are written again",
+        "a fill that ended early",
+        "cannot tell it from a damaged record in service",
+        "a volume read checks every record it serves",
+    ] {
+        assert!(line.contains(words), "failed: lacks {words:?}: {line}");
+    }
 }

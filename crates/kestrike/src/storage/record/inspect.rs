@@ -31,7 +31,7 @@ use std::io;
 use std::os::unix::fs::FileExt;
 
 use super::super::layout::IO_UNIT;
-use super::super::recovery::{ROOT_AREA, Roots, roots};
+use super::super::recovery::{ROOT_AREA, Roots, checkpoint, delta, roots};
 use super::crc32c::Crc32c;
 use super::header::CHUNK_LEN;
 use super::header::{
@@ -112,6 +112,8 @@ pub enum Verdict {
     /// Chunk `index` holds bytes whose crc32c differs from the header's table.
     Chunk {
         index: u32,
+        start: u64,
+        end: u64,
         stored: u32,
         computed: u32,
     },
@@ -298,6 +300,8 @@ fn candidate<I: Image + ?Sized>(
         if stored != computed {
             finding.verdict = Verdict::Chunk {
                 index,
+                start: payload + range.start,
+                end: payload + range.end,
                 stored,
                 computed,
             };
@@ -316,6 +320,93 @@ index: a record whose first unit lost its header is not found; a write that land
 at its place, or a whole older record that reads valid; a valid record can be one the cache replaced or \
 freed; hold this report against an earlier one of the volume at rest";
 
+pub(super) const FAILED: &str = "a record the cache freed keeps its bytes until its units are written \
+again, so it can fail behind a fill that ended early; the scan cannot tell it from a damaged record in \
+service; a volume read checks every record it serves";
+
+fn kind(key: &[u8; 32]) -> &'static str {
+    let named = |prefixes: &[[u8; 8]; 2]| prefixes.iter().any(|prefix| key.starts_with(prefix));
+    if named(&checkpoint::KEY_PREFIXES) {
+        "checkpoint-unit"
+    } else if named(&delta::KEY_PREFIXES) {
+        "delta-block"
+    } else {
+        "object"
+    }
+}
+
+impl std::fmt::Display for Verdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use HeaderMismatch as H;
+        let mismatch = match *self {
+            Self::Valid => return f.write_str("valid"),
+            Self::Truncated { end } => return write!(f, "failed truncated record-end {end}"),
+            Self::Chunk {
+                index,
+                start,
+                end,
+                stored,
+                computed,
+            } => {
+                return write!(
+                    f,
+                    "failed chunk {index} bytes [{start}, {end}) stored-crc {stored:08x} computed-crc {computed:08x}"
+                );
+            }
+            Self::Header(mismatch) => mismatch,
+        };
+        f.write_str("failed header ")?;
+        match mismatch {
+            H::Truncated { len, needed } => write!(f, "truncated len {len} needed {needed}"),
+            H::Magic { found } => write!(f, "magic found {found:016x}"),
+            H::Version { found } => write!(f, "version found {found}"),
+            H::Lengths {
+                metadata_len,
+                body_len,
+            } => write!(f, "lengths metadata-len {metadata_len} body-len {body_len}"),
+            H::ExtentLength { expected, found } => {
+                write!(f, "extent-length expected {expected} found {found}")
+            }
+            H::ChunkParameters {
+                chunk_len,
+                chunk_count,
+            } => write!(
+                f,
+                "chunk-parameters chunk-len {chunk_len} chunk-count {chunk_count}"
+            ),
+            H::HeaderCrc { stored, computed } => {
+                write!(
+                    f,
+                    "header-crc stored-crc {stored:08x} computed-crc {computed:08x}"
+                )
+            }
+            H::Key => f.write_str("key"),
+            H::Allocation { expected, found } => {
+                write!(f, "allocation expected {expected} found {found}")
+            }
+            H::Session { expected, found } => {
+                write!(f, "session expected {expected} found {found}")
+            }
+            H::CacheVersion { expected, found } => {
+                write!(f, "cache-version expected {expected} found {found}")
+            }
+            H::ForeignSession { found, reader } => {
+                write!(f, "foreign-session found {found} reader {reader}")
+            }
+            H::ExtentIndex { expected, found } => {
+                write!(f, "extent-index expected {expected} found {found}")
+            }
+            H::Offset { expected, found } => write!(f, "offset expected {expected} found {found}"),
+            H::ContextCrc { stored, computed } => {
+                write!(
+                    f,
+                    "context-crc stored-crc {stored:08x} computed-crc {computed:08x}"
+                )
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for Finding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "record at {}", self.offset)?;
@@ -329,7 +420,7 @@ impl std::fmt::Display for Finding {
             write!(f, " len {len}")?;
         }
         if let Some(identity) = self.identity {
-            f.write_str(" key ")?;
+            write!(f, " kind {} key ", kind(&identity.key))?;
             for byte in identity.key {
                 write!(f, "{byte:02x}")?;
             }
@@ -351,10 +442,7 @@ impl std::fmt::Display for Finding {
             write!(f, "{gap}{crc:08x}")?;
         }
         f.write_str("]")?;
-        match self.verdict {
-            Verdict::Valid => f.write_str(" valid"),
-            verdict => write!(f, " failed {verdict:?}"),
-        }
+        write!(f, " {}", self.verdict)
     }
 }
 
@@ -378,6 +466,9 @@ impl std::fmt::Display for Report {
             )?,
         }
         writeln!(f, "unseen: {UNSEEN}")?;
+        if self.valid < self.candidates {
+            writeln!(f, "failed: {FAILED}")?;
+        }
         writeln!(f, "authority: {AUTHORITY}")?;
         write!(f, "mapper: {RELEASE_SCOPE}")
     }

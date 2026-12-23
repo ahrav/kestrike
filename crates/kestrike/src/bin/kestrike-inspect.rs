@@ -627,8 +627,15 @@ mod clock_probe {
     }
 }
 
+const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
+  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
+  a window that starts at 0 and holds the first 32768 bytes has its two root slots read
+  exit 0: a record found, every record valid and, where the root slots are read, one whole
+  exit 1: a record failed, no record found, or the root slots read and none whole
+  exit 2: a usage, open, size, read or write error";
+
 fn usage(message: &str) -> ExitCode {
-    eprintln!("kestrike-inspect: {message}; give --image <path> [--range <start>:<end>]");
+    eprintln!("kestrike-inspect: {message}; {SCAN_USAGE}");
     ExitCode::from(2)
 }
 
