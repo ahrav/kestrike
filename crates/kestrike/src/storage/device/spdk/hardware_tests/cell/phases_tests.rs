@@ -3990,13 +3990,14 @@ fn the_ready_capture_and_the_starter_s_line_read_stop_at_their_byte_and_time_bou
 pub(crate) enum Release {
     Now,
     Stepped,
-    Held(Duration),
+    /// `starter` snapshots `readings` after `act` returns and releases the word when it observes a change in that clock-reading count.
+    Read,
     Closed,
 }
 
 fn starter(
     (mut release, word): (PipeWriter, PipeReader),
-    steps: &AtomicUsize,
+    (steps, readings): (&AtomicUsize, &AtomicUsize),
     act: impl Fn(&str) -> Release,
 ) -> Vec<String> {
     let (mut word, mut heard) = (word, Vec::new());
@@ -4009,17 +4010,21 @@ fn starter(
         }
         heard.push(line.clone());
         let act = act(line.trim_end());
-        let (before, until) = (steps.load(Relaxed), Instant::now() + WALL);
-        while matches!(act, Release::Stepped) && steps.load(Relaxed) == before {
+        let before = (steps.load(Relaxed), readings.load(Relaxed));
+        let until = Instant::now() + WALL;
+        let held = || match act {
+            Release::Stepped => steps.load(Relaxed) == before.0,
+            Release::Read => readings.load(Relaxed) == before.1,
+            Release::Now | Release::Closed => false,
+        };
+        while held() {
             if Instant::now() > until {
                 return heard;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
         match act {
-            Release::Now | Release::Stepped => release.write_all(line.as_bytes()).unwrap(),
-            Release::Held(held) => {
-                std::thread::sleep(held);
+            Release::Now | Release::Stepped | Release::Read => {
                 release.write_all(line.as_bytes()).unwrap();
             }
             Release::Closed => break,
@@ -4046,15 +4051,22 @@ fn gated_run(plan: &Plan, act: impl Fn(&str) -> Release + Send) -> (Ran, Stepped
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
     let steps = rig.steps.clone();
+    let readings = AtomicUsize::new(0);
     let (ends, mut step) = gate();
     std::thread::scope(|scope| {
-        let heard = scope.spawn(|| starter(ends, &steps, act));
+        let heard = scope.spawn(|| starter(ends, (&steps, &readings), act));
+        let mut clock = walled(&now);
+        let counted = || {
+            let read = clock();
+            readings.fetch_add(1, Relaxed);
+            read
+        };
         let ran = gated(
             &mut rig,
             scratch.path(),
             plan,
             &tape,
-            walled(&now),
+            counted,
             Some(&mut step),
         );
         drop(step);
@@ -4162,7 +4174,7 @@ fn a_gated_run_records_the_restart_gate_s_wait_apart_from_the_clean_stop() {
     let two = Some(2 * STEP_US);
     assert_eq!((&ahead.cut, ahead.restart_wait_us), (&None, two));
     let hold = |word: &str| match word {
-        "restart" => Release::Held(Duration::from_millis(40)),
+        "restart" => Release::Read,
         _ => Release::Now,
     };
     let (held, _, heard) = gated_run(&plan, hold);
