@@ -68,6 +68,7 @@ struct Restarted {
     starting: Option<Status>,
     last: Option<Status>,
     part: Part,
+    requests: Vec<Request>,
 }
 
 fn restarts(
@@ -92,6 +93,7 @@ fn restarts(
         starting: starting.borrow_mut().take(),
         last: link.status.take(),
         part: ran.status.recovery(0),
+        requests: ran.before_stop,
     }
 }
 
@@ -153,25 +155,32 @@ fn a_target_serves_with_one_entry_after_a_transfer_and_after_its_own_unfinished_
     assert_eq!(differs, Vec::<String>::new());
 }
 
+fn handed_to_c(world: &World, link: &'static Link) -> Exit {
+    let mut transfer = || rewrite(&world.store, |record| taken(&record, c_host()));
+    let drive = Drive {
+        holder: c_holder(),
+        park: &mut transfer,
+        ..Drive::plain()
+    };
+    let ran = incarnation(world, link, drive);
+    let waited = ran.ending.expect("the wait ends").exit;
+    assert_eq!(waited, Exit::Rerun(Rerun::RoleChanged));
+    let _ = link.status.take();
+    waited
+}
+
 #[test]
-fn a_target_held_at_report_one_serves_at_its_first_bump_and_one_held_at_its_register_serves_one_above()
- {
-    let rows = [("first-report", 0, 5, 12), ("register", 1, 6, 14)];
-    for (name, budget, held_at, epoch) in rows {
+fn a_target_held_ahead_of_its_bump_serves_at_that_bump_and_one_held_behind_it_serves_one_above() {
+    use RecoveryKind::{Lineage, Restart};
+    let rows = [
+        ("first-command", 0, 5, 12, Lineage),
+        ("second-command", 1, 6, 14, Lineage),
+        ("third-command", 2, 6, 14, Restart),
+    ];
+    for (name, budget, held_at, epoch, kind) in rows {
         let world = World::standby();
         let link: &'static Link = Box::leak(Box::default());
-        let mut transfer = || rewrite(&world.store, |record| taken(&record, c_host()));
-        let drive = Drive {
-            holder: c_holder(),
-            park: &mut transfer,
-            ..Drive::plain()
-        };
-        let waited = incarnation(&world, link, drive)
-            .ending
-            .expect("the wait ends")
-            .exit;
-        assert_eq!(waited, Exit::Rerun(Rerun::RoleChanged), "{name}");
-        let _ = link.status.take();
+        let waited = handed_to_c(&world, link);
         world.registry.borrow_mut().budget = Some(budget);
         let held = restarts(&world, link, (7, &waited), false);
         world.registry.borrow_mut().budget = None;
@@ -180,8 +189,13 @@ fn a_target_held_at_report_one_serves_at_its_first_bump_and_one_held_at_its_regi
             .last
             .map(|status| (status.phase, status.entry.is_some()));
         println!(
-            "{name}\theld\t{:?}\t{}\t{:?}\t{:?}\t{:?}\t{handed:?}",
-            held.exit, record.attempts, held.part.kind, held.part.outcome, held.part.check
+            "{name}\theld\t{:?}\t{}\t{:?}\t{:?}\t{:?}\t{handed:?}\t{:?}",
+            held.exit,
+            record.attempts,
+            held.part.kind,
+            held.part.outcome,
+            held.part.check,
+            commands(&world.registry)
         );
         assert!(matches!(held.exit, Exit::Held { .. }), "{name}");
         assert_eq!(record.attempts, held_at, "{name}");
@@ -203,11 +217,54 @@ fn a_target_held_at_report_one_serves_at_its_first_bump_and_one_held_at_its_regi
         assert_eq!(entry.tenure.map(|(_, at)| at.get()), Some(epoch), "{name}");
         assert_eq!(
             (recovery.kind, recovery.outcome),
-            (
-                Some(RecoveryKind::Lineage),
-                Some(RecoveryOutcome::Completed)
-            ),
+            (Some(kind), Some(RecoveryOutcome::Completed)),
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_target_held_on_a_lost_bump_reply_hands_over_the_held_entry_at_the_tenure_it_read() {
+    let dry = World::standby();
+    let dry_link: &'static Link = Box::leak(Box::default());
+    let waited = handed_to_c(&dry, dry_link);
+    let requests = restarts(&dry, dry_link, (7, &waited), true).requests;
+    let ahead = requests
+        .iter()
+        .take_while(|request| !matches!(request, Request::Write(..)));
+    let reads = ahead
+        .filter(|request| matches!(request, Request::Read(_)))
+        .count();
+    let world = World::standby();
+    let link: &'static Link = Box::leak(Box::default());
+    let waited = handed_to_c(&world, link);
+    for _ in 0..reads {
+        world.store.schedule(Arm::Pass);
+    }
+    world.store.schedule(Arm::Timeout { commit: false });
+    let held = restarts(&world, link, (7, &waited), false);
+    let record = shard_now(&world.store);
+    println!(
+        "bump\theld\t{:?}\t{}\t{:?}\t{:?}\t{:?}\t{:?}\t{reads}",
+        held.exit,
+        record.attempts,
+        held.part.kind,
+        held.part.outcome,
+        held.part.check,
+        held.part.store
+    );
+    let last = held.last.expect("the held restart's final status");
+    let entry = last.entry.expect("the final status's entry");
+    println!(
+        "bump\thanded\t{:?}\t{:?}\t{:?}\t{}",
+        last.phase,
+        last.ended,
+        entry.tenure,
+        entry.held_restart()
+    );
+    assert!(matches!(held.exit, Exit::Held { .. }));
+    assert_eq!(record.attempts, 5);
+    assert!(entry.held_restart());
+    assert_eq!(entry.tenure.map(|(_, at)| at.get()), Some(10));
+    assert_eq!((last.phase, last.ended), (Phase::Held, Some(Label::Held)));
 }

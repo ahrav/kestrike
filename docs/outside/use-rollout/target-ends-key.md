@@ -18,15 +18,17 @@ status. A row has five answers of the code:
 
 ## How each answer is grounded
 
-- **Answers 1 to 4 are read from the arm, but for seven rows that two cases of mine run.** The cases under
+- **Answers 1 to 4 are read from the arm, but for eight rows that three cases of mine run.** The cases under
   `host::incarnation::tests::standby::target::` run the named standby through the tree's incarnation driver:
   its wait, then its next incarnations over the record that names it owner.
   `a_target_serves_with_one_entry_after_a_transfer_and_after_its_own_unfinished_takeover` reaches W2, T3, R9,
   B1 and S1, and its readings stand under "The lead's question".
-  `a_target_held_at_report_one_serves_at_its_first_bump_and_one_held_at_its_register_serves_one_above` reaches
-  one refusal of R3 and one of R5, and its readings stand under "Two holds of the target's restart". Every
-  other row is read. Where a case of the tree runs the end, the row names it. I ran eight of those cases at
-  the base and they pass: the list is under "The tree's own runs".
+  `a_target_held_ahead_of_its_bump_serves_at_that_bump_and_one_held_behind_it_serves_one_above` reaches one
+  refusal of R3 and two of R5, and
+  `a_target_held_on_a_lost_bump_reply_hands_over_the_held_entry_at_the_tenure_it_read` one of R4. Their
+  readings stand under "Four holds of the target's restart". Every other row is read. Where a case of the
+  tree runs the end, the row or the list under "The tree's own runs" names it. I ran 22 of those cases at the
+  base and they pass.
 - **Answer 5 is by a case over an entry the case builds.** The gate, its grade (`graded`) and its tick are the
   shipped ones. The entry and the record of each row are built as answers 2 and 3 state them. The two held
   entries and the cold fallback's entry are checked against the shipped predicates of their shapes
@@ -154,8 +156,9 @@ A rerun whose own pair already holds takes the plain arm. Its three steps behind
 
 ## The tree's own runs
 
-Eight cases of the tree run a target through its restart. I ran them at the base at 06:13Z and all pass. None is
-read here for what its target's report entry holds: that is part 2.
+Twenty-two cases of the tree run a target or a waiting standby through these ends. I ran them at the base, the
+first eight at 06:13Z and the others at 06:39Z, and all pass. None is read here for what its target's report
+entry holds: that is part 2.
 
 | Case, under `host::duties::transfer_tests::` | Rows it runs |
 | --- | --- |
@@ -167,6 +170,24 @@ read here for what its target's report entry holds: that is part 2.
 | `a_target_lost_after_the_committed_transfer_is_succeeded_warm_by_a_designated_third_host` | who ends a lost target |
 | `target_tests::a_handoff_to_a_target_of_one_pool_slot_fewer_clears_the_record_and_leaves_the_target_cold` | B3 |
 | `target_tests::a_handoff_to_a_target_of_equal_slots_and_a_larger_reserve_clears_the_record_and_leaves_the_target_cold` | B3 |
+
+| Case, under `host::incarnation::tests::standby::` | Rows it runs |
+| --- | --- |
+| `a_role_change_while_a_standby_waits_ends_its_begin_with_no_sequence_of_the_new_role` | W2 |
+| `a_role_change_while_a_standby_waits_through_the_driver_ends_with_its_transport_and_no_stop` | W2 |
+| `a_standby_s_begin_waits_out_its_view_periods_and_takes_over_at_a_nomination_of_its_target` | W1, W3, T1 |
+| `a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop` | T1 |
+| `a_nomination_of_another_target_is_refused_and_the_standby_s_wait_goes_on_to_its_stop` | a nomination that starts no takeover, beside T2 |
+| `a_takeover_refused_behind_its_write_hands_its_driver_to_the_caller_s_stop` | T3 |
+| `a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released` | T3, in two forms |
+| `a_standby_s_takeover_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back` | B2 or B3 behind a takeover |
+| `a_named_standby_attached_with_no_pair_enrolls_through_the_branch_and_waits_on` | W6 |
+| `a_named_standby_attached_with_no_pair_enrolls_through_the_driver_by_the_caller_s_persist_step` | W6 |
+| `a_stop_while_a_standby_waits_ends_its_begin_stopped_with_no_device` | W9 |
+| `a_standby_through_the_driver_waits_in_the_caller_s_park_and_ends_stopped_with_its_transport` | W9 |
+| `control_a_fencer_started_ahead_of_the_arm_ends_a_standby_s_begin_before_any_view_period` | W10 |
+
+One more passed in the same run, `host::standby_tests::a_named_standby_attached_with_no_pair_enrolls_before_it_reads_a_witness`, for W6.
 
 ## The lead's question: a good handoff against a takeover of the target that ended behind its write
 
@@ -199,27 +220,35 @@ Limits of this run: one fixture and one history of each kind. The takeover ends 
 takeover's write whose reply is unknown did not run. The drive stops at the first turn whose owner holds an
 entry, so served reads 0. No report was sealed and no gate read these entries.
 
-## Two holds of the target's restart
+## Four holds of the target's restart
 
-The second case of the host's side runs the same wait and transfer, then one restart with the device's command
-budget cut, then one more with the budget back. Both values were worked by hand ahead of the run.
+Two more cases of the host's side run the same wait and transfer, then one restart under a fault, then, for
+the first three columns, one more restart with the fault taken back. In this fixture C's pair is registered
+already, so the arm issues three device commands: Report #1, the preempt and Report #2.
 
-| | Held at Report #1 (R3) | Held at the arm's Register, behind the bump (R5) |
-| --- | --- | --- |
-| The held restart's exit | `Held` at `(3, C, 5)`, which is `E + 1` | `Held` at `(3, C, 6)`, which is `E + 2` |
-| The record behind it | `E = 5`: no `E` consumed | `E = 6`: one consumed |
-| Its recovery part | kind `restart`, `refused`, check `first-report` | kind `lineage`, `refused`, check `recorded-holder` |
-| What its link's cell held at its end | nothing | nothing |
-| The next restart's serving entry | tenure `(3, 12)`, which is `E + 2`: `lineage` `completed`, attempts 1, label `held` | tenure `(3, 14)`, which is `E + 3`: `lineage` `completed`, attempts 1, label `held` |
-| The gate's reading of that entry, by its own case | condition 6 can be read | "a lineage recovery first read one above the own bump": the slot is kept until an `Abandon` |
+| | Report #1 fails (R3) | The preempt fails (R5) | Report #2 fails (R5) | The bump's reply is lost (R4) |
+| --- | --- | --- | --- | --- |
+| The held restart's exit | `Held` at `(3, C, 5)`, which is `E + 1` | `Held` at `(3, C, 6)`, which is `E + 2` | `Held` at `(3, C, 6)` | `Held` at `(3, C, 5)` |
+| The record behind it | `E = 5`: none consumed | `E = 6`: one consumed | `E = 6`: one consumed | `E = 5`: the bump did not commit |
+| Its recovery part | `restart`, `refused`, check `first-report` | `lineage`, `refused`, check `recorded-holder` | `lineage`, `refused`, check `recorded-holder` | `restart`, `refused`, check `bump`, store `unknown` |
+| What its link's cell held at its end | nothing | nothing | nothing | the final status: phase `Held`, label `held`, an entry at `(3, 10)` that `held_restart` accepts |
+| The next restart's serving entry | `(3, 12)`, which is `E + 2`: `lineage` `completed`, label `held` | `(3, 14)`, which is `E + 3`: `lineage` `completed` | `(3, 14)`: `restart` `completed`, since its own pair holds | not run |
+| The gate's reading | condition 6 can be read | the gate's own case "a lineage recovery first read one above the own bump": the slot is kept until an `Abandon` | `restart/first-read-above-the-bump`: the same | `bump/unknown-reply`: halted `restart-refused` |
 
 So one device command of the arm that fails behind the bump leaves a target that serves and an action that
-never verifies. Step 4 of `RB-handoff.md` says so for the arm's hold. The held restart hands its agent no
-entry in either column, so no report shows which of the two a held target is in.
+never verifies. Step 4 of `RB-handoff.md` says so for the arm's hold. In the first three columns the held
+restart hands its agent no entry, so no report shows which of them a held target is in.
+
+**One hand value was wrong.** I expected the rerun behind the second failed command to read `restart`, and it
+reads `lineage`. I had taken the arm to issue a Register in this fixture, which would make the preempt its
+third command. The case prints the commands, and the table above is by that print. The other hand values of
+the host's cases held on their first run: the two exits of the wait, the equal records, the held tenures and
+the three bump counts. The count of store reads ahead of the bump, 6, is taken from a run with no fault.
 
 ## Rows that carry risk, by the four kinds of the start note
 
-1. **The target serves and the action never releases.** S2 and S3. T5. A success at `E + 3` behind R5, R6, R7,
+1. **The target serves and the action never releases.** S2 and S3. T5. A success at `E + 3` behind R5, which two
+   runs reach, R6, R7,
    B4 or B5: the first completed recovery then stands above `E + 2`, or the rerun's own pair holds and its kind
    reads `restart`. B3 serves cold with the gate halted `load-damage`.
 2. **No host serves and the gate reads nothing that halts.** W2, in every handoff that goes well: from the
@@ -240,8 +269,8 @@ releases as a handoff an action whose transfer write did not commit. The gate's 
 
 ## What the key does not hold
 
-- 30 of the 37 rows are read from their arm and reached by no run of mine. R3 and R5 are each reached at one
-  of their refusals.
+- 29 of the 37 rows are read from their arm and reached by no run of mine. R3 and R4 are each reached at one
+  of their refusals, and R5 at two.
 - W5, W6, W9 and W10 have no row in the gate's case.
 - At which Report `Unobserved` and `RecordedHolder` refuse for a target.
 - A target on another reach than `Shared`, and the fresh role.
@@ -251,6 +280,6 @@ releases as a handoff an action whose transfer write did not commit. The gate's 
 
 ## The rows as the cases printed them
 
-`target-ends-gate-rows.tsv` holds the 21 rows of the gate's case, and `target-ends-host-rows.tsv` the 11 lines
-of the two cases of the host's side with the count of differing fields, each from the run at 06:36Z behind the
-formatting and the clippy pass.
+`target-ends-gate-rows.tsv` holds the 21 rows of the gate's case, and `target-ends-host-rows.tsv` the 16 lines
+of the three cases of the host's side, the count of differing fields among them. Both are from the run at
+06:46Z, behind the formatting and the second clippy pass.
