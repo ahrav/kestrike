@@ -3478,6 +3478,9 @@ fn a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_
             drop(probe);
             let seen: Vec<_> = (free..free + 16)
                 .map(|limit| {
+                    until("an output thread kept its descriptor", || {
+                        super::output::WRITERS.unfinished() == 0
+                    });
                     under_soft_limit(libc::RLIMIT_NOFILE, limit, || {
                         super::bound::owner_lock(&state.join("mappings")).map(drop)
                     })
