@@ -2047,10 +2047,12 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
 /// declares itself unhealthy. H0, s3's named standby, publishes `Standby` from its own wait, with the target that
 /// wait's role read returned, and its agent addresses the witness to that status; the stall test checks that H0's
 /// takeover then moves s3 once and serves it warm after the stall. Under plant `WaitUnpublished` (code 55) H0's wait
-/// publishes no `Standby` status for s3, so no witness reaches H0, the shard never moves, and the credit reads its
-/// stalled-takeover witness missing.
+/// leaves its `Standby` status for s3 unpublished, so H0 receives zero witnesses and s3 stays on H3. H3 stays
+/// unhealthy, the loop reserves a successor for each of H3's two standby roles, and the credit fails by the
+/// fixpoint rule.
 #[test]
 fn a_standby_whose_wait_publishes_no_status_takes_no_held_shard_over() {
+    use crate::failover::zone_loop::plan::Step;
     let unpublished = run(&Config::stall(1).hostile(Plant::WaitUnpublished, FAULTED as u32));
     let unpublished = unpublished.expect("a run inside the limits");
     assert!(unpublished.planted);
@@ -2060,11 +2062,16 @@ fn a_standby_whose_wait_publishes_no_status_takes_no_held_shard_over() {
     assert_eq!(moves(&unpublished, S3), 0);
     assert!(unpublished.hosts.takeovers.is_empty());
     assert_eq!(unpublished.hosts.exempt, BTreeSet::from([S3]));
-    let missing = "witness takeovers-of-stalled-shard missing";
-    assert_eq!(missing, hosts::STALLED_TAKEOVER);
+    let reserved: Vec<u32> = (unpublished.recon.outcomes.iter())
+        .filter(|stepped| matches!(stepped.step, Step::Reserve { .. }))
+        .map(|stepped| stepped.step.shard().get())
+        .collect();
+    assert_eq!(reserved, [1, 2], "the shards H3 stands by for");
+    let fixpoint = "a settled zone's loop made a store write or a mutating call";
+    assert_eq!(fixpoint, hosts::FIXPOINT);
     assert_eq!(
         unpublished.credit(),
-        Verdict::Unrun(missing),
+        Verdict::Fail(fixpoint, "2 writes, 0 calls".to_owned()),
         "{}",
         unpublished.summary()
     );

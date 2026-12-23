@@ -492,8 +492,7 @@ pub struct Context<'a> {
     /// The live, unenrolled entries of named standbys whose first attach request is `attach_stuck_us` old
     /// (`ZoneLoop::overdue`).
     pub overdue: &'a BTreeSet<(VolumeId, u32)>,
-    /// The shards whose named standby no accepted report shows waiting inside the bound (SILENT-STANDBY,
-    /// `ZoneLoop::silent`).
+    /// `ZoneLoop::silent` supplies the survey's silent shards.
     pub silent: &'a BTreeSet<Shard>,
     /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
     /// that survey counted and those the loop reserved behind it (UNITS). Empty for a loop that has read no

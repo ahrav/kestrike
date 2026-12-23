@@ -225,10 +225,8 @@ pub enum Blocker {
     /// record's tenure or one attempt below it (HELD-RESTART-MATCH in `observe`), so the shard is unserved until the
     /// owner's next incarnation restarts and serves, a standby takes it over or an operator acts.
     RestartHeld,
-    /// The named standby's host reads live, and no report of it that the loop accepted inside the bound holds the
-    /// standby's wait entry for the shard and its active volume (SILENT-STANDBY in `zone_loop::silent`), so no
-    /// process on that host waits to take a nomination for the shard. The row carries it through the enrollment
-    /// of a successor, until the record names another standby.
+    /// `ZoneLoop::silent` returned the shard for the survey. The row carries it through the enrollment of a
+    /// successor, until the record names another standby.
     StandbySilent,
 }
 
