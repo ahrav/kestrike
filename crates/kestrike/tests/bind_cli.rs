@@ -315,9 +315,18 @@ fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_r
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
     let built = |at: &std::path::Path| {
-        let _ = fs::remove_file(&given);
-        let output = tool("sh", &["-c", command], at);
-        (output.status.code(), fs::read_to_string(&given).ok())
+        let [plain, errexit] = ["-c", "-ec"].map(|mode| {
+            let _ = fs::remove_file(&given);
+            let output = tool("sh", &[mode, command], at);
+            (output.status.code(), fs::read_to_string(&given).ok())
+        });
+        assert_eq!(
+            plain,
+            errexit,
+            "{}: `sh -c` and `sh -ec` end alike",
+            at.display()
+        );
+        plain
     };
     let with = |revision: &str| (Some(0), Some(revision.to_owned()));
     let (repo, linked) = (dir.join("repo"), dir.join("linked"));
