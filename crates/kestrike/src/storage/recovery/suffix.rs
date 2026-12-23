@@ -232,10 +232,12 @@ impl SuffixLog {
         self.identity.map(|(_, shard)| (shard, self.session))
     }
 
+    /// Returns `true` if the log's pair differs from `pair`, or if the log opened and is pairless. An unopened log
+    /// returns `false` for every `pair`. A log takes a record only once it opened.
     pub(crate) fn of_another(&self, pair: (Shard, u64)) -> bool {
         match self.tenure() {
             Some(own) => own != pair,
-            None => self.session != 0 || !self.idle(),
+            None => self.session != 0,
         }
     }
 
