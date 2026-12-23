@@ -75,7 +75,8 @@ hold.
   inherited hold, whatever this run recorded earlier.
   A run that reads the hold as inherited and goes on under it relies on the hold, and records that in its
   Evidence under this step before it releases the lock, also where it writes no flag: beside the three things,
-  it gives its execution a name unique among the runs that relied on this hold and records the `zone` and
+  it gives its execution a name unique among the runs that relied on any hold of this zone and records the
+  `zone` and
   `version` it read and that it relies on the hold from that
   read on. Before releasing the lock, the run uses the same search in `{evidence_store}` as for a clear, by
   `zone` starting at the directory `version` it read (inclusive). Several claims can have that `zone` and
