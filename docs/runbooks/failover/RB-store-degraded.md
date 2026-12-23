@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -54,7 +54,20 @@
 - **Target proof:** the store table `{store_table}` in `{region}`.
 - **Action:** read the unit's state, `systemctl status kestrike-reconciler`, and `status.json`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)): `complete.store`, the shard rows
-  with `state` `Unobserved` and `source` `Store` and their `error`, and `client`. The unit does not restart after
+  with `state` `Unobserved` and `source` `Store` and their `error`, and `client`. A running unit names a tick's
+  failed store reads in its journal, one line a tick:
+  `kestrike-reconciler: tick <n>: store: GetItem of <key> returned <fault>`, the key and the fault of the tick's
+  first failed read, with the count where more than one read failed
+  ([the reconciler guide](../../agents/reconciler.md#failed-reads)); a row's `error` reads
+  `Unavailable(<fault>)` where every failed read of its tick returned that fault. Tell the faults apart by
+  the line. A code, such as `AccessDeniedException`, `ThrottlingException`,
+  `ProvisionedThroughputExceededException`, `ResourceNotFoundException` or `ExpiredTokenException`, is the
+  store's own answer. `Unsent` is a call that ended before its first request byte, at the read of the
+  instance role's credentials or at the connect. `Transport` is a call that may have reached the store, and
+  the tick's duration is the separating read under it,
+  `jq '(.ended_us - .observed_us) / 1000000'` on the document: a store that answers nothing holds each failed
+  read for its 1 s deadline, so the tick lasts at least one second for each read the line counts, while a
+  reset, a cut reply or a 5xx returns at once. The unit does not restart after
   exit 3, and a unit that stopped on exit 3 withdrew its store client whatever `client` reads: a withdrawing tick
   whose publish failed leaves the document of the tick before it. Read the hosts' `entries.store.unknown`,
   `entries.store.unavailable`, `entries.store.refused`, `entries.invalidations`, `entries.withheld` and
@@ -67,6 +80,16 @@
 - **Expected invariant:** the unit runs and `client` reads `Admitted`: an outage withdraws no client.
 - **Timeout:** none.
 - **Deviation:** by the client that withdrew, or by the unit's state where none did:
+  - No client withdrew, the unit runs, and its journal line names a code. `AccessDeniedException`: the role
+    the service signs as lacks `dynamodb:GetItem`, and a role that holds `dynamodb:DescribeTable` alone starts
+    and then fails every read; it goes to the role's owner: escalate to `{escalation_owner}` with the line, as
+    [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+    sends an EC2 denial. `ResourceNotFoundException`: the name holds no table; go to
+    [the restore section](#store-restore). A throttling code or `ExpiredTokenException`: escalate to
+    `{escalation_store}` with the line and its count, and go on to step 2. `Unsent`: read the tick's
+    `instances:` and `volumes:` lines, whose `failed at Credentials` names the credential read
+    ([the reconciler guide](../../agents/reconciler.md#credential-read)); with or without one, go on to
+    step 2.
   - The reconciler's: `client` reads `ClientWithdrawn`, or the unit stopped on exit 3. Read its alarm in the last
     line `ClientWithdrawn: the store client's alarm reads ...` of that run
     (`journalctl -u kestrike-reconciler -n 50`), since `status.json` can hold an earlier tick. `Regression`,
@@ -81,10 +104,16 @@
     reconciler's journal does not carry it: a `ClientWithdrawn` line there names the reconciler's own alarm.
     `regression`, `checkpoint` or `namespace`: go to [the restore section](#store-restore). `log`: follow
     [a host owner's failed watermark log](#a-host-owners-failed-watermark-log).
-  - No client withdrew and the unit does not run: it reads inactive or failed after exit 2 or 4 or after a
-    stop, or it starts again every 30 s after exit 1, another exit status or a signal (`Restart=always`,
+  - No client withdrew and the unit does not run: it reads `failed` after exit 2 or 4, `inactive` after a
+    stop, or `activating (auto-restart)` between two runs, since it starts again every 30 s after exit 1,
+    another exit status or a signal (`Restart=always`,
     `RestartSec=30`, `RestartPreventExitStatus=2 3 4`). `status.json` is then the last run's document and shows
-    nothing of this outage: read the outage from the hosts' entries and the provider's check. By the last
+    nothing of this outage: read the outage from the hosts' entries and the provider's check. The unit's exit
+    status and `InvocationID` stand in `systemctl status` and `systemctl show` only on an enabled unit or on
+    one that ended `failed`; for a unit that is not enabled and reads `inactive (dead)` with no status, read
+    the journal's `Main process exited, code=exited, status=<n>/<NAME>` line of its last run, whose
+    `INVALIDARGUMENT`, `NOTIMPLEMENTED` and `NOPERMISSION` are the service manager's names for exits 2, 3 and
+    4 and carry no cause. By the last
     run's exit status and journal line (`journalctl -u kestrike-reconciler -n 50`):
     - A unit that step R1 of this runbook recorded and still holds stays stopped, whatever its exit status
       reads: a unit that step stopped, one it stopped between two runs, and one it found stopped and left as it
@@ -109,7 +138,10 @@
       2, and read `status.json` once a run publishes again. Where the provider's check of this step passes and
       the runs still end so, the store is not the cause: take the last branch.
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
-      service answered with an error code, or with a table that fails the open checks. Escalate to
+      service answered with an error code, or with a table that fails the open checks. A code that ends in
+      `AccessDeniedException` is a denial for the role the service signs as and goes to the role's owner:
+      escalate to `{escalation_owner}` with the line, as RB-control-plane step 2 sends an EC2 denial. For
+      every other code escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
       hosts.
     - Every other stopped state has a cause of its own, exit 1 with `stage: Credentials` in a

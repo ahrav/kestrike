@@ -202,6 +202,19 @@ under the unit the streams go to the journal.
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `must belong to this process's user with mode 0600`, `is longer than a watermark file can be, or its read ended short of its length`, or `does not decode as a watermark`; one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 
+Under the unit the service manager names an ended run's exit in the
+journal, as
+`kestrike-reconciler.service: Main process exited, code=exited, status=2/INVALIDARGUMENT`.
+`INVALIDARGUMENT`, `NOTIMPLEMENTED` and `NOPERMISSION` are its names for
+the numbers 2, 3 and 4, and `FAILURE` for 1. The words carry no cause of
+their own: the cause is the program's line ahead of that one, and the
+table above gives each number's meaning. `systemctl status` and
+`systemctl show` hold an ended run's exit status and `InvocationID` only on
+an enabled unit or on one that ended `failed`, as exit 2, 3 or 4 leaves
+it; a unit that is installed, not enabled and stopped reads
+`inactive (dead)` with neither, and that journal line is the one read of
+its last run's end.
+
 ## Configuration file
 
 One JSON object, `"format": 1`. An unknown field is refused by name, and
