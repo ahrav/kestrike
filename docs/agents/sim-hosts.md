@@ -92,16 +92,23 @@ stay as the last successful upload left them.
 | publisher | `builds/`, `commits/`, `current.json` | `builds/`, `commits/`, `current.json`, `publisher.json` |
 | sweeping host | `builds/`, `commits/`, `current.json`, `assignment.json`, and its own `roots/<name>.<instance-id>.*` | its own `roots/<name>.<instance-id>.*` and its own `hosts/<instance-id>/` |
 | watch | lists the bucket; `roots/`, `hosts/`, and `events/` to read back a host event it finds present | `reports/`, `events/` |
-| operator | everything | `assignment.json`; deletes `hosts/<instance-id>/health.json` to retire a host |
+| operator | everything | `assignment.json`; deletes `hosts/<instance-id>/health.json` to retire a host and `publisher.json` to retire a publisher |
 
 A role that runs `report` lists the bucket and reads `roots/`, `hosts/`,
-`publisher.json` and `reports/latest.json`.
+`publisher.json` and `reports/latest.json`. Grant the publisher's role
+`s3:PutObject` on `publisher.json`, and each role that runs `report`
+`s3:GetObject` on `publisher.json` and `reports/latest.json`, before the
+binary that stores or reads the records starts. A denied read of either
+record ends `report` with exit 3 and no document. A denied put of the
+publisher's record is printed by the publisher and leaves the bucket
+without a record, which `report` prints as `unknown`.
 
 Reads need `s3:GetObject`; the runner's check of its stored objects is a
 `head-object` with checksum mode, which needs `s3:GetObject` on its own
 roots. Writes need `s3:PutObject`; nothing in `sim-host` deletes an
 object. The operator's retirement of a host needs `s3:DeleteObject` on
-`hosts/<instance-id>/health.json`, granted to the operator alone. Grant
+`hosts/<instance-id>/health.json`, and of a publisher on
+`publisher.json`, granted to the operator alone. Grant
 `s3:ListBucket` on the bucket ARN with no `s3:prefix` condition, so a
 missing object answers `NoSuchKey` instead of `AccessDenied`: the
 publisher depends on that answer for `commits/<sha>.json` and
@@ -213,23 +220,45 @@ such a head alone, with the reason of its refusal, and `failed` for a
 pass that a failed step ended, with the error. The other outcomes hold a
 `reason` of `null`. While a pass runs, a helper thread puts the record
 with the `outcome` `running` and the pass's step as its `reason`,
-`fetch`, `build`, `archive` or `upload`: once at the pass's start, and
-again `--interval` seconds after each of its puts returns. The pass ends
-the helper and waits for it before its own put, so a pass's outcome is
-its last record. A put that fails is printed and the loop goes on; after
-a stop request no further put starts, so a stopped publisher's last
-record ages. `report` flags a record that is older than twice its
-`interval` plus 120 seconds, the store's wait for one put. A stored
-record is replaced when the next put succeeds, and that put starts at
-most one `--interval` after the record's own put returned, so a running
-publisher whose puts succeed passes that bound only where two puts in a
-row together take more than its `--interval` plus 120 seconds. The waits count on the monotonic
-clock and `written` is the wall clock's second. The record is one key of
-the bucket: two publishers on one bucket replace each other's record. A
-copy of the last record the publisher wrote stands at `publisher.json`
-in its state directory. A publisher of an earlier binary stores no
-record, and `report` then prints the publisher as `unknown` with no
-flag.
+`fetch`, `build`, `archive` or `upload`. Its first put holds the step
+`fetch` and a `head` of `null`, the pass as it starts. Each later put
+follows `--interval` seconds after the put before it returned and holds
+the step and the head of that moment. The pass ends the helper and joins
+it before its own put. Each put is one attempt: a put that fails is
+printed and the loop goes on, so the bucket keeps the record of the last
+put that succeeded, and a pass whose own put failed reads `running` until
+a later put succeeds. A pass whose helper thread cannot start stores no
+`running` record. The publisher checks for a stop request before each
+put and starts none once it has seen one, so a stopped publisher's last
+record ages.
+
+`report` reads the record the bucket holds. It flags one that is older
+than twice its `interval` plus 120 seconds, the store's wait for one put.
+The age runs from the second a record was built to the return of the next
+put that succeeds: the local write of each of the two records, their two
+puts and one `--interval` between them. A running publisher whose puts
+succeed passes the bound where those writes and puts together take more
+than its `--interval` plus 120 seconds. The publisher's waits count on
+its monotonic clock, `written` is its wall clock's second, and the age is
+taken against the wall clock of the host that runs `report`. A publisher
+whose clock trails the reporter's reads older by that much and can be
+flagged while it runs, and one whose clock leads reads younger, up to the
+300 seconds past which its record reads `missing`. The publisher's unit
+starts after `time-sync.target`, as the watch's does, which orders the
+start alone. A put that the store's wait or a stop request ends is killed
+on the publisher's host and can still reach the bucket behind the record
+of a later put, so the order of a pass's records holds for the puts whose
+result the publisher saw.
+
+The record is one key of the bucket: two publishers on one bucket replace
+each other's record. A copy of the last record the publisher wrote stands
+at `publisher.json` in its state directory. A bucket that holds no record,
+as under a publisher of an earlier binary, prints the publisher as
+`unknown` with no flag. A record stays in the bucket when its publisher
+stops, is retired or is replaced by an earlier binary, and `report` keeps
+flagging it: a `refused`, `skipped` or `failed` one at once, any other
+once it passes its bound. To retire a publisher or return it to an earlier
+binary, stop it and then delete `publisher.json` from the bucket.
 
 The publisher removes `target/release/campaign` as one file before it
 builds; a directory at that path stays and fails the interval. A dirty
@@ -884,7 +913,8 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   `cpu_usec` and `capacity_usec`; `pass`, the passes of unalarmed roots,
   and `unproven`, the passes of alarmed roots; `runs_per_s`, summed runs
   over summed `elapsed_s`; `cpu_share`, summed `cpu_usec` over summed
-  `capacity_usec`; `unconfirmed`, the sum of its roots' `unconfirmed`;
+  `capacity_usec`; `unconfirmed`, the sum of its roots' `unconfirmed`,
+  which prints `unknown` unless every root of the build supplies one;
   and `commit`, the commit id its roots' envelopes name. `commit` prints
   `unknown` with no flag when no root names one, and `unknown` with
   `missing` when its roots name different commits or one names a value
@@ -976,58 +1006,71 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   older binary starts.
 - `publisher` holds the publisher's record as the report read it, after
   the hosts: `head`, `interval`, `outcome`, `reason` and `written` from
-  the record, `stale`, and `error`, `null` for a judged record. The
-  record takes the first rule that matches:
-  1. A bucket with no `publisher.json` prints `unknown` for every member
-     and raises no flag: a publisher of an earlier binary stores none.
-  2. A record past 1 MiB, one that is no JSON object or does not parse,
-     one whose `format` is not 1, whose `written` is absent or more than
-     300 seconds ahead of the report's clock as read right after its
-     download, whose `outcome` is none of `running`, `published`,
-     `current`, `skipped`, `refused` and `failed`, or whose `interval` is
-     absent or no whole number raises `missing`, exit 1, with a `root` of
-     `null`. Its row prints `unknown` for every member and names the
-     cause under `error`.
-  3. Every other record prints its members. `stale` is true once the
-     report's clock passes `written` by more than twice the `interval`
+  the record, `stale`, and `error`. The record takes the first rule that
+  matches:
+  1. A bucket with no `publisher.json` prints `error` as `null` and every
+     other member as `unknown`, and raises no flag: a publisher of an
+     earlier binary stores none.
+  2. A record past 1 MiB, one that is no JSON object, does not parse or
+     holds bytes that are no UTF-8, one whose `format` is not 1, whose
+     `written` is absent or more than 300 seconds ahead of the report's
+     clock as read right after its download, whose `outcome` is none of
+     `running`, `published`, `current`, `skipped`, `refused` and `failed`,
+     or whose `interval` is absent, `null` or no whole number raises
+     `missing`, exit 1, with a `root` of `null`. Its row names the cause
+     under `error` and prints every other member as `unknown`.
+  3. Every other record prints its members, with `error` as `null`.
+     `stale` is true once the report's clock, read once before the
+     `roots/` listing, passes `written` by more than twice the `interval`
      plus 120 seconds; a `written` up to 300 seconds ahead is age 0, and
      an `interval` outside 1 to 4294967295 prints `stale` as `unknown`.
      The record raises `publisher`, exit 2, when its `outcome` is
-     `refused`, `skipped` or `failed` or when `stale` is true. While a
-     pass runs the record reads `running`, so a refused, skipped or
-     failed pass raises the flag from its end until the next pass starts,
-     one `--interval` later. A pass that fails behind a long wait, such
-     as a fetch that waits its 600 seconds, reads `running` for that
-     wait.
+     `refused`, `skipped` or `failed`, at any age and any interval, or
+     when `stale` is true. The flag follows the record the bucket holds:
+     a refused, skipped or failed pass raises it from the put of that
+     outcome until a later put succeeds, which the next pass's first
+     `running` record is, about one `--interval` later. A pass that fails
+     behind a long wait, such as a fetch that waits its 600 seconds, reads
+     `running` for that wait once its first record is stored.
 
   A watch cycle reads no publisher's record: the document it stores
   holds no `publisher` member and no `publisher` flag.
 - `watch` holds the watch's stored report, `reports/latest.json`, as the
   report read it after the publisher's record: `interval`, `seconds` and
-  `written` from beside its document, `stale`, and `error`, `null` for a
-  judged record. The report downloads the object whole, up to 1 GiB, and
-  takes the first rule that matches:
+  `written` from beside its document, `stale`, and `error`. The report
+  downloads the object whole, up to 1 GiB, and takes the first rule that
+  matches:
   1. A bucket with no `reports/latest.json`, one no watch has reported
-     to, prints `unknown` for every member and raises no flag.
-  2. An object past 1 GiB, one that is no JSON object or does not parse,
-     one whose `written` is absent or more than 300 seconds ahead of the
-     report's clock as read right after its download, whose `seconds` is
-     no number of 0 or more, or whose `interval` is of another type than
-     a whole number raises `missing`, exit 1, with a `root` of `null`.
-     Its row prints `unknown` for every member and names the cause under
-     `error`.
-  3. A stored report without `interval`, which a watch of an earlier
-     binary stores, and one whose `interval` is outside 1 to 4294967295
-     print `stale` as `unknown` and raise no flag.
+     to, prints `error` as `null` and every other member as `unknown`,
+     and raises no flag.
+  2. An object past 1 GiB, one that is no JSON object, does not parse or
+     holds bytes that are no UTF-8, one whose `written` is absent or more
+     than 300 seconds ahead of the report's clock as read right after its
+     download, whose `seconds` is no number from 0 to 4294967295, or whose
+     `interval` is `null` or of another type than a whole number raises
+     `missing`, exit 1, with a `root` of `null`. Its row names the cause
+     under `error` and prints every other member as `unknown`.
+  3. A stored report that holds no `interval` member, which a watch of an
+     earlier binary stores, prints `interval` and `stale` as `unknown`,
+     and one whose `interval` is outside 1 to 4294967295 prints that
+     number and `stale` as `unknown`. Neither raises a flag.
   4. Every other stored report prints `stale`, true once the report's
-     clock passes `written` by more than twice the `interval` plus the
-     whole seconds of `seconds`, the stored cycle's length; a `written`
-     up to 300 seconds ahead is age 0. A stale one raises `watch`, exit
-     2.
+     clock, read once before the `roots/` listing, passes `written` by
+     more than twice the `interval` plus the whole seconds of `seconds`,
+     the stored cycle's length; a `written` up to 300 seconds ahead is
+     age 0. A stale one raises `watch`, exit 2.
 
-  The document a watch cycle stores holds no `watch` member and no
-  `watch` flag: the watch stores `interval`, `seconds` and `written`
-  beside that document.
+  The flag says that the watch's last stored report is late. The watch
+  stores one report a cycle, before its event writes, so a stored report
+  shows that a cycle reached its report put and says nothing of the steps
+  behind it. A running watch passes the bound where a cycle fails ahead
+  of its report put, or where the time from one report put to the next,
+  the stored cycle's later steps, one `--interval` and the next cycle up
+  to its put, takes more than two intervals and the stored cycle's
+  length. The age compares the watch's wall clock with the reporter's, as
+  the publisher's does. The document a watch cycle stores holds no
+  `watch` member and no `watch` flag: the watch stores `interval`,
+  `seconds` and `written` beside that document.
 - `roots` holds a row per root of a listed build: `build`, `host`, `stint`,
   `written`, `stint_seconds`, each summed value, `pass`, `alarmed`,
   `confirmed` and `unconfirmed`. `confirmed` is the envelope's count, and
@@ -1035,7 +1078,11 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   list past that count, lines the report cannot parse included. The
   runner stores the list before the status, so the list a report reads
   can be newer than the count: `unconfirmed` can overstate by the lines
-  of an upload that followed the status, and never understates. It prints `unknown` for an
+  of an upload that followed the status. It does not understate the list
+  as the report read it; an empty list that the report takes from the
+  listing alone, for a root whose status counts no suspect key, can
+  trail the status by the lines stored after the listing, which the next
+  report counts. It prints `unknown` for an
   envelope without `confirmed`, for a list that cannot be read, and for
   a count above the lines read, which a listing older than the status
   gives. `unconfirmed` is a count: it raises no flag and sets no exit
@@ -1086,7 +1133,8 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     `campaign findings` lists there each finding that blocks a release
     and each held row, so a held row raises `held` and `blocker`. An
     entry that is no text prints `unknown` and raises `missing` beside
-    the flag.
+    the flag. The flag names the first 65,536 ids, and a longer array
+    raises `missing` beside it.
   - `unresolved` for a root whose `findings.json` holds at least one row
     with `resolved` false, with those rows' ids as its `detail`. A root
     that no `confirm` has read stores no finding and no release blocker
@@ -1126,7 +1174,7 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     a whole number, one flag each with the number of keys under `keys` and
     the lowest under `first`; for a `findings.json` without an array of at
     most 65,536 findings, which lists none of its rows; for a
-    `findings.json` without an array of at most 65,536 release blockers,
+    `findings.json` without an array of release blockers,
     a listing the runner's deletion rule reads as unresolved; for a
     `findings.json` row that is not an object, which the list omits; for a
     row without a text `id`, `resolved`, `dispositions` or a latest
@@ -1355,7 +1403,8 @@ that lists such a key under a profile gets one record. A key that
 build the same way. A record is
 `events/failure-<id>.json`, where `<id>` is the SHA-256 of the
 profile, a zero byte and the key, followed for a key that ends in `: ` by
-a zero byte and the build's id; this derivation is part of the stored
+a zero byte, the build's id and `: `, so that the hashed bytes of such a
+key end in `: ` and those of every other key end otherwise; this derivation is part of the stored
 contract, and a change to it announces every known identity again. A
 watch of an earlier binary derived the id of a key that ends in `: `
 from the profile and the key alone. The records it stored stay in the
