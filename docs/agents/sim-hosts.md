@@ -76,8 +76,8 @@ the snapshot read it, 0 for a root no `confirm` has counted), `commit`
 output of `campaign sweep-status`. A runner of an earlier binary stored
 an envelope without `confirmed` and `commit`; `report` prints `unknown`
 for both and raises no flag for it. The snapshot's digest covers
-`confirmed`, so a runner that stores the count uploads each of its
-roots' three objects once more at its first pass. A
+`confirmed` and `commit`, so a runner that stores them uploads each of
+its roots' three objects once more at its first pass. A
 root that no `confirm` has read stores
 `{"findings":[],"release_blockers":[]}` as its findings. When
 `sweep-status` or `findings` fails, or a root's count, list or binary
@@ -92,7 +92,7 @@ stay as the last successful upload left them.
 | publisher | `builds/`, `commits/`, `current.json` | `builds/`, `commits/`, `current.json`, `publisher.json` |
 | sweeping host | `builds/`, `commits/`, `current.json`, `assignment.json`, and its own `roots/<name>.<instance-id>.*` | its own `roots/<name>.<instance-id>.*` and its own `hosts/<instance-id>/` |
 | watch | lists the bucket; `roots/`, `hosts/`, and `events/` to read back a host event it finds present | `reports/`, `events/` |
-| operator | everything | `assignment.json`; deletes `hosts/<instance-id>/health.json` to retire a host and `publisher.json` to retire a publisher |
+| operator | everything | `assignment.json`; deletes `hosts/<instance-id>/health.json` to retire a host, `publisher.json` to retire a publisher and `reports/latest.json` to retire a watch |
 
 A role that runs `report` lists the bucket and reads `roots/`, `hosts/`,
 `publisher.json` and `reports/latest.json`. Grant the publisher's role
@@ -107,8 +107,9 @@ Reads need `s3:GetObject`; the runner's check of its stored objects is a
 `head-object` with checksum mode, which needs `s3:GetObject` on its own
 roots. Writes need `s3:PutObject`; nothing in `sim-host` deletes an
 object. The operator's retirement of a host needs `s3:DeleteObject` on
-`hosts/<instance-id>/health.json`, and of a publisher on
-`publisher.json`, granted to the operator alone. Grant
+`hosts/<instance-id>/health.json`, of a publisher on
+`publisher.json` and of a watch on `reports/latest.json`, granted to
+the operator alone. Grant
 `s3:ListBucket` on the bucket ARN with no `s3:prefix` condition, so a
 missing object answers `NoSuchKey` instead of `AccessDenied`: the
 publisher depends on that answer for `commits/<sha>.json` and
@@ -229,7 +230,8 @@ with the `outcome` `running` and the pass's step as its `reason`,
 `fetch` and a `head` of `null`, the pass as it starts. Each later put
 follows `--interval` seconds after the put before it returned and holds
 the step and the head of that moment. The pass ends the helper and joins
-it before its own put. Each put is one attempt: a put that fails is
+it before its own put. Each put is one `aws` call, which can retry
+inside the store's 120-second wait for a put: a put that fails is
 printed and the loop goes on, so the bucket keeps the record of the last
 put that succeeded, and a pass whose own put failed reads `running` until
 a later put succeeds. A pass whose helper thread cannot start stores no
@@ -347,6 +349,11 @@ systemctl start sim-host.service
 
 Replace the publisher's binary the same way with
 `sim-host-publish.service`, and the watch's with `sim-host-watch.service`.
+Before you start a publisher's binary that stores `publisher.json`, or
+run a `report` that reads it and `reports/latest.json`, make the grants
+[Access](#access) names for them: `s3:PutObject` on `publisher.json`
+for the publisher's role, and `s3:GetObject` on both keys for each role
+that runs `report`.
 The watch keeps its state directory across the replacement. A cache entry
 written under other read rules carries another format and reads as a
 miss, so the new watch reads each such root from the bucket once. On a
@@ -1145,7 +1152,8 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   and `unproven`, the passes of alarmed roots; `runs_per_s`, summed runs
   over summed `elapsed_s`; `cpu_share`, summed `cpu_usec` over summed
   `capacity_usec`; `unconfirmed`, the sum of its roots' `unconfirmed`,
-  which prints `unknown` unless every root of the build supplies one;
+  which prints `unknown` unless every root of the build supplies one,
+  where each other sum adds the roots that supply a value;
   and `commit`, the commit id its roots' envelopes name. `commit` prints
   `unknown` with no flag when no root names one, and `unknown` with
   `missing` when its roots name different commits or one names a value
@@ -1301,7 +1309,10 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   length. The age compares the watch's wall clock with the reporter's, as
   the publisher's does. The document a watch cycle stores holds no
   `watch` member and no `watch` flag: the watch stores `interval`,
-  `seconds` and `written` beside that document.
+  `seconds` and `written` beside that document. A stored report stays
+  in the bucket when its watch stops or is retired, and `report` keeps
+  flagging it under any `--build` once it passes its bound. To retire a
+  watch, stop it and then delete `reports/latest.json` from the bucket.
 - `roots` holds a row per root of a listed build: `build`, `host`, `stint`,
   `written`, `stint_seconds`, each summed value, `pass`, `alarmed`,
   `confirmed` and `unconfirmed`. `confirmed` is the envelope's count, and
@@ -1415,7 +1426,9 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
 
 A sum with values from some of its roots prints their sum, a sum with no
 value from any root prints `unknown`, and `pass` or `unproven` of a build
-with no root in that class prints 0. A ratio prints `unknown` unless
+with no root in that class prints 0. A build's `unconfirmed` prints no
+partial sum: one root of the earlier envelope, which holds no
+`confirmed`, leaves it `unknown` until that root leaves the bucket. A ratio prints `unknown` unless
 every root of the build supplies both of its values.
 
 The report's judgment differs from `status` in these rules: a snapshot
@@ -1776,9 +1789,9 @@ that succeeds after a failure is followed by another at the next poll,
 which stores a record that no longer names the failure. At a stop the
 record with phase `stopped` is the last one stored, after the final
 snapshot upload. A stop whose local write of the `stopped` record fails
-makes no final put, so the last stored record stays. A `stopped` record
-can carry the `reason` of an earlier pause, because the runner clears
-`reason` only when a sweep starts.
+makes no final put, so the last stored record stays. The `stopped`
+record of a planned stop holds a `reason` of `null`, and that of a
+runner that ends on an error holds the error.
 
 `sweep_overdue` is true while the running sweep has lasted longer than
 the assignment's `stint` plus its `wall` plus 300 seconds on the runner's
