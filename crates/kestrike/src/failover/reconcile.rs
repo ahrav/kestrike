@@ -648,17 +648,18 @@ pub struct Fence<'a> {
     pub timing: Settle,
 }
 
-/// `entries` represents events for `target.owner`.
+/// `entries` represents events for `host`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deposition {
     shard: Shard,
     target: Target,
     standby: Host,
     volume: VolumeId,
+    host: Host,
     entries: Vec<DeposedEntry>,
 }
 
-/// A `DeposedEntry` represents an event for the deposed owner.
+/// A `DeposedEntry` represents an event for the witness's host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeposedEntry {
     pub seq: u32,
@@ -678,6 +679,10 @@ impl Deposition {
 
     pub fn owner(&self) -> Host {
         self.target.owner
+    }
+
+    pub fn host(&self) -> Host {
+        self.host
     }
 
     pub fn standby(&self) -> Host {
@@ -1600,13 +1605,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         listing: &[String],
     ) -> Result<(), ReconcileError> {
         let seq = witness.latest().ok_or(ReconcileError::Conflict)?.seq;
-        let (shard, volume, owner) = (witness.shard, witness.volume, witness.owner());
+        let (shard, volume, host) = (witness.shard, witness.volume, witness.host);
         let fenced = FencedEnd {
             witness,
             peers,
             listing,
         };
-        (self.end(shard, volume, owner, seq, lookup, Some(fenced))).map(drop)
+        (self.end(shard, volume, host, seq, lookup, Some(fenced))).map(drop)
     }
 
     /// The end step of [`Reconciler::end_attach`] and [`Reconciler::end_attach_bound`].
@@ -1640,8 +1645,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .ok_or(ReconcileError::Conflict)?;
         match event.kind {
             EventKind::Attach => {
-                if names(tenure, host) && fenced.is_none_or(|fenced| host != fenced.witness.owner())
-                {
+                if names(tenure, host) && fenced.is_none_or(|fenced| host != fenced.witness.host) {
                     return Err(ReconcileError::Conflict);
                 }
                 // END-BINDS: the entry ends as it stands where it binds an instance, and with `lookup` bound in
@@ -1662,7 +1666,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     }
                     // A fenced write requires room in `held` for the fence's mark.
                     if unrecorded(held, fenced.peers, fenced.listing.iter())
-                        || !mark_room(held, host, own, fenced.peers, fenced.listing)
+                        || !mark_room(held, (standby, host), own, fenced.peers, fenced.listing)
                     {
                         return Err(ReconcileError::Conflict);
                     }
@@ -2032,6 +2036,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         target: Target,
         standby: Host,
+        host: Host,
         peers: &[Peer],
     ) -> Result<Deposition, ReconcileError> {
         let record = *self.client.read::<ShardRecord>(Key::Shard(shard))?.value();
@@ -2039,7 +2044,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if Target::of(&record) != target {
             return Err(ReconcileError::Stale);
         }
-        if record.attempts == 0 || record.standby != Some(standby) {
+        if record.attempts == 0 || record.standby != Some(standby) || host == standby {
             return Err(ReconcileError::Conflict);
         }
         let volume = record.active;
@@ -2050,22 +2055,22 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if enrolled.is_none() || held.state >= VolumeState::Retired {
             return Err(ReconcileError::Conflict);
         }
-        let owner = target.owner;
-        if owner_shares_instance(held, owner, peers) {
+        if owner_shares_instance(held, host, peers) {
             return Err(ReconcileError::Conflict);
         }
         let entry = |event: &AttachmentEvent| DeposedEntry {
             seq: event.seq,
             kind: event.kind,
             instance: event.instance,
-            pair: held.pinned(owner, event.seq),
+            pair: held.pinned(host, event.seq),
         };
-        let own = held.events.iter().filter(|event| event.host == owner);
+        let own = held.events.iter().filter(|event| event.host == host);
         Ok(Deposition {
             shard,
             target,
             standby,
             volume,
+            host,
             entries: own.map(entry).collect(),
         })
     }
@@ -2102,7 +2107,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Stale);
         }
         let ended = witness.ended().ok_or(ReconcileError::Conflict)?;
-        let (seq, instance, owner) = (ended.seq, ended.instance, witness.owner());
+        let (seq, instance, owner) = (ended.seq, ended.instance, witness.host);
         let read = self
             .client
             .read::<VolumeRecord>(Key::Volume(witness.volume))?;
@@ -4158,19 +4163,39 @@ pub(crate) fn mark_sheds<'a>(
 /// instance that [`admits`] rejects given `held` and `peers`. `listing` is the caller's listing or [`UNREAD`].
 pub(crate) fn mark_room(
     held: &VolumeRecord,
-    owner: Host,
+    (standby, owner): (Host, Host),
     own: Option<InstanceId>,
     peers: &[Peer],
     listing: &[String],
 ) -> bool {
-    let free = |at: usize| {
-        (held.events[at].instance)
-            .is_some_and(|gone| Some(gone) == own || !admits(held, peers, gone))
+    let owed: Vec<Option<InstanceId>> = marks_owed(held, standby).collect();
+    let displaced = |gone: InstanceId| Some(gone) == own || owed.contains(&Some(gone));
+    let free = |at: &usize| {
+        (held.events[*at].instance).is_some_and(|gone| {
+            displaced(gone) || (omits(listing, Some(gone)) && !admits(held, peers, gone))
+        })
     };
-    let numbered = held.next < u32::MAX;
-    let listings = [listing];
-    numbered
-        && (held.events.len() < MAX_EVENTS || mark_sheds(held, owner, own, &listings).any(free))
+    let marks = owed.len().max(1);
+    let sheds = held.removable_gone(owner).filter(free).count();
+    let room = MAX_EVENTS.saturating_sub(held.events.len()) + sheds;
+    usize::try_from(u32::MAX - held.next).is_ok_and(|numbers| numbers >= marks) && room >= marks
+}
+
+/// `marks_owed` yields one takeover-fence entry (`Some(id)` or `None`) per host other than `standby` whose latest
+/// event in `held` is a live attach, or an ended entry that a recorded pair pins. `mark_room` requires a slot and a
+/// sequence number for each such host, with a minimum of one of each.
+pub(crate) fn marks_owed(
+    held: &VolumeRecord,
+    standby: Host,
+) -> impl Iterator<Item = Option<InstanceId>> + '_ {
+    let owed = move |event: &&AttachmentEvent| {
+        let latest = held.latest(event.host).map(|(seq, _)| seq) == Some(event.seq);
+        let pinned = || held.pinned(event.host, event.seq).is_some();
+        let marked =
+            event.kind == EventKind::Attach || (event.kind == EventKind::Ended && pinned());
+        event.host != standby && latest && marked
+    };
+    held.events.iter().filter(owed).map(|event| event.instance)
 }
 
 pub(crate) fn standby_listed(

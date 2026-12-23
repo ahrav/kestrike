@@ -1873,7 +1873,7 @@ impl<'a> Zone<'a> {
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
         let own = event.instance.or_else(|| listed().map(|row| row.instance));
         let listing = view.listing(record.active).unwrap_or(reconcile::UNREAD);
-        let full = || !reconcile::mark_room(volume, owner, own, peers, listing);
+        let full = || !reconcile::mark_room(volume, (standby, owner), own, peers, listing);
         let attached = || reconcile::standby_listed(volume, standby, own, peers, listing);
         let lapsed = self.lapsed.contains(&shard) && marked(records).is_none();
         let awaits = flip_awaits(records) && !lapsed;

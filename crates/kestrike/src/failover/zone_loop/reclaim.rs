@@ -882,7 +882,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Err(Verdict::Wait(Reason::Moved));
         };
         let target = Target::of(record);
-        let read = (self.reconciler).deposition(gate, record.shard, target, standby, peers);
+        let read =
+            (self.reconciler).deposition(gate, record.shard, target, standby, record.owner, peers);
         read.map_err(|error| self.failed(error))
     }
 

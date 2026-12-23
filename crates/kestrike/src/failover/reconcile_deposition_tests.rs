@@ -62,6 +62,7 @@ fn witness(steps: &mut Steps, store: &Shared) -> Result<Deposition, ReconcileErr
         shard(),
         Target::of(&record),
         standby,
+        record.owner,
         &[],
     )
 }
@@ -385,7 +386,9 @@ fn refused_deposition(
     let (target, standby) = asked(Target::of(&shard_now(&store)));
     let mut steps = steps(&store);
     let gate = StandbyGate::qualified();
-    steps.deposition(&gate, shard(), target, standby, &[]).err()
+    steps
+        .deposition(&gate, shard(), target, standby, target.owner, &[])
+        .err()
 }
 
 #[test]
@@ -395,7 +398,7 @@ fn a_deposition_reads_for_the_records_standby_alone() {
     let target = Target::of(&shard_now(&store));
     let gate = StandbyGate::qualified();
     let refused = steps
-        .deposition(&gate, shard(), target, b_host(), &[])
+        .deposition(&gate, shard(), target, b_host(), target.owner, &[])
         .err();
     assert_eq!(refused, Some(ReconcileError::Conflict));
 }
@@ -464,13 +467,13 @@ fn depositions_under(
     let mut steps = steps(&store);
     let gate = StandbyGate::qualified();
     let target = Target::of(&shard_now(&store));
-    let live = steps.deposition(&gate, shard(), target, c_host(), peers);
+    let live = steps.deposition(&gate, shard(), target, c_host(), target.owner, peers);
     rewrite_volume(&store, |volume| {
         let own = volume.events.iter_mut().find(|event| event.host == owner);
         own.unwrap().kind = EventKind::Ended;
     });
     assert!(volume_now(&store).pinned(owner, 0).is_some());
-    let ended = steps.deposition(&gate, shard(), target, c_host(), peers);
+    let ended = steps.deposition(&gate, shard(), target, c_host(), target.owner, peers);
     [live.err(), ended.err()]
 }
 
@@ -666,7 +669,7 @@ fn a_deposition_refuses_a_record_of_single_reach_as_single_reach() {
     let target = Target::of(&shard_now(&store));
     let gate = StandbyGate::qualified();
     let refused = steps
-        .deposition(&gate, shard(), target, c_host(), &[])
+        .deposition(&gate, shard(), target, c_host(), target.owner, &[])
         .err();
     assert_eq!(refused, Some(ReconcileError::SingleReach));
 }
@@ -684,7 +687,14 @@ fn a_deposition_refuses_a_record_of_no_attempt() {
     let mut steps = steps(&store);
     let record = shard_now(&store);
     let gate = StandbyGate::qualified();
-    let read = steps.deposition(&gate, shard(), Target::of(&record), c_host(), &[]);
+    let read = steps.deposition(
+        &gate,
+        shard(),
+        Target::of(&record),
+        c_host(),
+        record.owner,
+        &[],
+    );
     assert_eq!(
         (record.attempts, read.err()),
         (0, Some(ReconcileError::Conflict))
@@ -731,7 +741,7 @@ fn an_end_whose_shard_record_moved_behind_its_write_returns_conflict() {
     let target = Target::of(&shard_now(&store));
     let gate = StandbyGate::qualified();
     let read = steps
-        .deposition(&gate, shard(), target, c_host(), &[])
+        .deposition(&gate, shard(), target, c_host(), target.owner, &[])
         .unwrap();
     let owner = read.owner();
     let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
@@ -890,7 +900,7 @@ fn the_mark_s_room_reads_the_owner_s_own_gone_entry_the_sequence_limit_and_the_c
     ];
     for (row, held, room) in rows {
         assert!(held.events.len() < MAX_EVENTS || held == &own_gone, "{row}");
-        let found = mark_room(held, owner, Some(own), &[], &shows);
+        let found = mark_room(held, (c_host(), owner), Some(own), &[], &shows);
         assert_eq!(found, room, "{row}");
     }
 }
@@ -1101,4 +1111,165 @@ fn a_fence_step_over_a_volume_record_that_names_another_shard_refuses_foreign_vo
 /// A volume the shard record's fixture does not name.
 fn other_volume() -> VolumeId {
     VolumeId::new("vol-0d").unwrap()
+}
+
+fn world_with_b() -> Shared {
+    let mut volume = with_c_and_b();
+    for event in &mut volume.events {
+        if event.host != shard_record().owner {
+            event.instance = Some(instance_of(event.host));
+        }
+    }
+    restart_tests::store(shard_record(), volume)
+}
+
+fn witness_of(steps: &mut Steps, store: &Shared, host: Host) -> Result<Deposition, ReconcileError> {
+    let record = shard_now(store);
+    let gate = StandbyGate::qualified();
+    steps.deposition(&gate, shard(), Target::of(&record), c_host(), host, &[])
+}
+
+fn commits(store: &Shared, key: Key) -> usize {
+    store.0.borrow().commit_count(&key)
+}
+
+#[test]
+fn a_second_displaced_host_ends_with_one_shard_write_back_and_its_retried_mark_writes_nothing() {
+    let store = world_with_b();
+    let mut steps = steps(&store);
+    let gate = StandbyGate::qualified();
+    let (owner, volume) = (
+        shard_now(&store).owner,
+        Key::Volume(shard_now(&store).active),
+    );
+    let live = witness_of(&mut steps, &store, b_host()).unwrap();
+    assert_eq!((live.host(), live.owner()), (b_host(), owner));
+    let written = commits(&store, Key::Shard(shard()));
+    let ended = steps.end_deposed(&gate, &live, None, &[], &shown());
+    assert_eq!(ended, Ok(()));
+    assert_eq!(commits(&store, Key::Shard(shard())), written + 1);
+    let held = volume_now(&store);
+    assert!(held.live(b_host()).is_none() && held.records_pair_of(b_host()));
+    assert!(held.live(owner).is_some(), "the owner's entry stays live");
+    let behind = witness_of(&mut steps, &store, b_host()).unwrap();
+    let other = shown();
+    let rows = [(15, &other[..]), (20, &other[..])];
+    assert_eq!(mark(&mut steps, &behind, rows, SETTLE), Ok(()));
+    let held = volume_now(&store);
+    assert!(held.fenced(b_host()) && held.deposed(b_host()).is_some());
+    assert_eq!(
+        held.fenced_beside(c_host()),
+        Err(crate::failover::records::Unmarked::Host(owner))
+    );
+    let written = commits(&store, volume);
+    assert_eq!(mark(&mut steps, &behind, rows, SETTLE), Ok(()));
+    assert_eq!(
+        commits(&store, volume),
+        written,
+        "the retried mark writes nothing"
+    );
+    assert_eq!(volume_now(&store), held);
+}
+
+#[test]
+fn a_moved_tenure_or_standby_refuses_a_second_host_s_end_and_mark_stale() {
+    let gate = StandbyGate::qualified();
+    let moves: [(&str, fn(ShardRecord) -> ShardRecord); 2] = [
+        ("E", |record| ShardRecord {
+            attempts: record.attempts + 1,
+            ..record
+        }),
+        ("the standby", |record| ShardRecord {
+            standby: Some(d_host()),
+            ..record
+        }),
+    ];
+    for (moved, change) in moves {
+        let store = world_with_b();
+        let mut steps = steps(&store);
+        let live = witness_of(&mut steps, &store, b_host()).unwrap();
+        rewrite(&store, change);
+        let before = volume_now(&store);
+        let ended = steps.end_deposed(&gate, &live, None, &[], &shown());
+        assert_eq!(ended, Err(ReconcileError::Stale), "{moved}: the end");
+        assert_eq!(volume_now(&store), before, "{moved}: the end");
+
+        let store = world_with_b();
+        let mut steps = self::steps(&store);
+        let live = witness_of(&mut steps, &store, b_host()).unwrap();
+        steps
+            .end_deposed(&gate, &live, None, &[], &shown())
+            .unwrap();
+        let behind = witness_of(&mut steps, &store, b_host()).unwrap();
+        rewrite(&store, change);
+        let before = volume_now(&store);
+        let other = shown();
+        let wrote = mark(&mut steps, &behind, [(15, &other), (20, &other)], SETTLE);
+        assert_eq!(wrote, Err(ReconcileError::Stale), "{moved}: the mark");
+        assert_eq!(volume_now(&store), before, "{moved}: the mark");
+    }
+}
+
+#[test]
+fn the_room_for_the_marks_counts_every_displaced_host_ahead_of_the_first_end() {
+    use crate::failover::reconcile::mark_room;
+    use crate::failover::records::MAX_EVENTS;
+    let (owner, b, c) = (shard_record().owner, b_host(), c_host());
+    let base = volume_now(&world_with_b());
+    let bound = |held: &mut VolumeRecord, seq: u32, kind: EventKind, host: Host| {
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        let entry = entry.unwrap();
+        (entry.kind, entry.instance) = (kind, Some(instance_of(host)));
+    };
+    let again = {
+        let mut held = base.clone();
+        let earlier = held.live(b).unwrap();
+        bound(&mut held, earlier, EventKind::Gone, b);
+        let seq = held.push(EventKind::Attach, b, ERA).unwrap();
+        bound(&mut held, seq, EventKind::Attach, b);
+        let pair = held.pairs.iter_mut().find(|pair| pair.host == b);
+        pair.unwrap().attach = seq;
+        held
+    };
+    let listed = {
+        let mut held = base.clone();
+        let seq = held.push(EventKind::Attach, d_host(), ERA).unwrap();
+        bound(&mut held, seq, EventKind::Gone, c);
+        held
+    };
+    let filled = |mut held: VolumeRecord, free: usize| {
+        while held.events.len() < MAX_EVENTS - free {
+            held.push(EventKind::Detach, d_host(), ERA).unwrap();
+        }
+        held
+    };
+    let rows = [
+        ("two free rows", filled(base.clone(), 2), true),
+        ("one free row", filled(base.clone(), 1), false),
+        (
+            "one free row and a gone entry on B's instance",
+            filled(again, 1),
+            true,
+        ),
+        (
+            "one free row and a gone entry on C's listed instance",
+            filled(listed, 1),
+            false,
+        ),
+    ];
+    let gate = StandbyGate::qualified();
+    for (row, held, room) in rows {
+        for (host, own) in [(owner, None), (b, Some(instance_of(b)))] {
+            let found = mark_room(&held, (c, host), own, &[], &shown());
+            assert_eq!(found, room, "{row}: {host:?}");
+            let store = restart_tests::store(shard_record(), held.clone());
+            let mut steps = steps(&store);
+            let live = witness_of(&mut steps, &store, host).unwrap();
+            let lookup = (host == owner).then(|| instance_of(owner));
+            let ended = steps.end_deposed(&gate, &live, lookup, &[], &shown());
+            let refused = (!room).then_some(ReconcileError::Conflict);
+            assert_eq!(ended.err(), refused, "{row}: {host:?}");
+            assert_eq!(volume_now(&store) == held, !room, "{row}: {host:?}");
+        }
+    }
 }
