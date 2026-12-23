@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
+use crate::host_stop_controller::listing_top;
 use crate::paths::tests::Scratch;
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
@@ -130,15 +131,7 @@ fn text(bytes: &[u8]) -> String {
 
 /// `receipts` is the names of the entries of the fences' receipt directory under `top`.
 fn receipts(top: &Path) -> Vec<String> {
-    let listed = fs::read_dir(top.join("chaos/receipts/fences")).expect("the directory lists");
-    let mut names: Vec<String> = listed
-        .map(|entry| {
-            let name = entry.expect("an entry reads").file_name().into_string();
-            name.expect("an entry's name reads as UTF-8")
-        })
-        .collect();
-    names.sort_unstable();
-    names
+    listing_top(&top.join("chaos/receipts/fences"))
 }
 
 /// `earlier` puts a receipt of an earlier attempt at the fence's place.
