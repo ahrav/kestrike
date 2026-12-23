@@ -288,7 +288,10 @@ FILE's directory must stand on a file system that takes a file with no name
 (an open with O_TMPFILE), and the host must mount /proc, under whose thread-self/fd the command
 names the held directory and the open file by the calling thread's descriptors; where either
 is missing the record is not written, with the system's text, and the
-command takes no other road to FILE. The sync covers the record's bytes and not the directory
+command takes no other road to FILE. The command does not hold /proc to the system's process
+file system: a stand-in for it, another tree at that path, is not detected, and the command
+then opens and links what the names under that tree give.
+The sync covers the record's bytes and not the directory
 entry that the link makes, so a host crash behind the command's end can leave no entry at FILE.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, for a record not
 written and for one whose writing is unknown, with standard output empty. Exit 2 for a usage
@@ -714,7 +717,8 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 /// flag, so it would link the link of `/proc` and not the open file, and a link by the
 /// descriptor alone, `AT_EMPTY_PATH`, asks a capability of the caller on older kernels. So the
 /// directory of `path` stands on a file system that takes a file with no name, and the host
-/// mounts `/proc`. The constants and the two calls are `libc`'s, named by their paths here
+/// mounts `/proc`, which nothing here holds to a process file system: a stand-in at that
+/// path is not detected. The constants and the two calls are `libc`'s, named by their paths here
 /// and in [`linked`] and nowhere else in the tool: they place the record's bytes and compute
 /// none of them.
 ///
