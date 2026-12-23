@@ -3453,6 +3453,20 @@ fn a_lasso_s_event_is_the_session_s_own_variable_and_each_mark_is_a_whole_field(
     }
     let wrapped = "pendingForeign |-> TRUE\n  ]\n";
     assert_eq!(lasso(&log.replace(foreign, wrapped)), looped);
+    for other in [
+        "frame |-> [ Some |-> [ kind |-> \"confirm\" ] = FALSE ], verdict",
+        "frame |-> [ Some |-> [ kind |-> \"confirm\" ] = [ kind |-> \"data\" ] ], verdict",
+        "frame |-> [ Some |-> [ kind |-> \"confirm\" ] ] = FALSE, verdict",
+        "frame |-> [ Some |-> [ kind |-> \"confirm\" ], verdict",
+    ] {
+        assert_eq!(lasso(&log.replace(frame, other)), unshown, "{other}");
+    }
+    for longer in [
+        "pendingForeign |-> TRUE ] = FALSE\n",
+        "pendingForeign |-> TRUE ] @@ [ pendingForeign |-> FALSE ]\n",
+    ] {
+        assert_eq!(lasso(&log.replace(foreign, longer)), unshown, "{longer}");
+    }
 }
 
 #[test]

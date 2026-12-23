@@ -506,7 +506,10 @@ fn events<'l>(
     while let Some(at) = number.filter(&within) {
         let block = states.get(&at);
         let block = block.ok_or_else(|| Refused::Key(format!("the trace holds no state {at}")))?;
-        found.push(LAST.captures(block).map_or("", |last| record(first(last))));
+        let event = LAST.captures(block).map_or("", |last| first(last));
+        let whole = record(event);
+        let alone = event[whole.len()..].trim().is_empty();
+        found.push(if alone { whole } else { "" });
         number = Integer::sum([&at, &Integer::from(1u64)]);
     }
     Ok(found)
@@ -593,12 +596,24 @@ fn ends(event: &str, at: usize) -> bool {
     event[at..].trim_start().starts_with([',', ']'])
 }
 
-/// `frame` returns the `Some` record of the top-level `frame` field of `event`, or an empty string when `event` has no such field.
-fn frame(event: &str) -> &str {
+/// `frame` returns the `Some` record of the top-level `frame` field of `event`, or `Ok(None)` when `event` has no such field.
+///
+/// # Errors
+///
+/// `frame` requires the matched `Some` value to contain a record followed by `]` and the field boundary. A malformed value returns `Err` from `frame`.
+fn frame(event: &str) -> Result<Option<&str>, ()> {
     let mut strings = Strings::new(event);
     let mut members = FRAME.find_iter(event);
-    let member = members.find(|found| strings.field(found.start()) == Some(1));
-    member.map_or("", |found| record(&event[found.end()..]))
+    let Some(member) = members.find(|found| strings.field(found.start()) == Some(1)) else {
+        return Ok(None);
+    };
+    let some = record(&event[member.end()..]);
+    let behind = event[member.end() + some.len()..].trim_start();
+    let closed = behind.strip_prefix(']').filter(|_| !some.is_empty());
+    match closed {
+        Some(field) if ends(field, 0) => Ok(Some(some)),
+        _ => Err(()),
+    }
 }
 
 fn peers<'e>(events: &[&'e str], own: &[&str], framed: &[&str]) -> BTreeSet<&'e str> {
@@ -609,8 +624,11 @@ fn peers<'e>(events: &[&'e str], own: &[&str], framed: &[&str]) -> BTreeSet<&'e 
             .any(|(at, found)| strings.field(at) == Some(1) && ends(event, at + found.len()))
     };
     let marked = |event: &&&str| {
+        let Ok(frame) = frame(event) else {
+            return false;
+        };
         let own = own.iter().all(|mark| stands(event, mark));
-        let stood = |mark: &&str| stands(event, mark) || stands(frame(event), mark);
+        let stood = |mark: &&str| stands(event, mark) || stands(frame.unwrap_or(""), mark);
         own && framed.iter().all(stood)
     };
     let peer = |event: &&'e str| {
