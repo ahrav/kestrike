@@ -108,7 +108,7 @@ use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Store, StoreError,
-    Unavailable, Version, Watermark, WatermarkLog, Write,
+    Unavailable, Version, Watermark, WatermarkLog, Write, unshared,
 };
 use crate::storage::{OpenReason, Session};
 
@@ -464,7 +464,7 @@ impl LocalStore {
         };
         let (at, item) = current(&file)?;
         if kept != Some((at, item.version)) {
-            if !standing(&self.held, &name, &file)? {
+            if !self.unshared(&name, &file)? {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             #[cfg(not(test))]
@@ -481,6 +481,20 @@ impl LocalStore {
         #[cfg(test)]
         let item = tests::failed_sync::returned(item);
         Ok(Some(item))
+    }
+
+    fn unshared(&self, name: &OsStr, file: &File) -> io::Result<bool> {
+        #[cfg(test)]
+        if let Some(errno) = UNREAD.take() {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
+        match unshared(&self.held, name, file) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound || Linked::of(&error) => {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// For a key in `unnamed`, `named` syncs the store directory before a read settles the key or an exact-version
@@ -599,32 +613,9 @@ impl std::fmt::Display for Taken {
 
 impl std::error::Error for Taken {}
 
-/// `standing` returns `true` only when the final directory entry at `path` identifies the open `file`, by device
-/// and inode, and both metadata reads report one hard link.
-///
-/// # Errors
-///
-/// An entry lookup yielding `NotFound` returns `Ok(false)`. `standing` propagates all remaining entry lookup
-/// errors and every `file.metadata()` error.
-fn standing(dir: &crate::bind::HeldDirectory, name: &OsStr, file: &File) -> io::Result<bool> {
-    #[cfg(test)]
-    if let Some(errno) = UNREAD.take() {
-        return Err(io::Error::from_raw_os_error(errno));
-    }
-    let named = match dir.link_metadata(name) {
-        Ok(named) => named,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    let held = file.metadata()?;
-    Ok(named.nlink() == 1
-        && held.nlink() == 1
-        && (named.dev(), named.ino()) == (held.dev(), held.ino()))
-}
-
 #[cfg(test)]
 thread_local! {
-    /// The next call of `standing` on this thread takes the errno and returns it as its error.
+    /// The next call of [`LocalStore::unshared`] on this thread takes the errno and returns it as its error.
     static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// While this is set, each open of a standing record file for reading and writing fails with the errno
     /// on this thread, as an open of a file that reads and unlinks and takes no open for writing does.
@@ -837,7 +828,7 @@ impl Store for LocalStore {
                 if let Some(change) = LOADED.take() {
                     change();
                 }
-                match standing(&self.held, &name, file) {
+                match self.unshared(&name, file) {
                     Ok(true) => {}
                     Ok(false) => return Outcome::NotCommitted(Refusal::Denied),
                     Err(_) => return Outcome::NotCommitted(Refusal::Unsent),

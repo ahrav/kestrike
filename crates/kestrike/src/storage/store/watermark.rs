@@ -1329,7 +1329,7 @@ fn owner() -> io::Result<u32> {
 
 /// An in-place write changes the bytes under every hard link of the file, so a reload and an in-place raise check
 /// the link count through the open `file` before they write.
-fn unshared(
+pub(crate) fn unshared(
     dir: &crate::bind::HeldDirectory,
     name: &std::ffi::OsStr,
     file: &File,

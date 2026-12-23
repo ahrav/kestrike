@@ -31,8 +31,8 @@ pub use contract::{ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, Unavailable, 
 pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;
 #[cfg(test)]
 pub(crate) use watermark::LOAD_LIMIT;
-pub(crate) use watermark::Linked;
 pub(crate) use watermark::READS as WATERMARK_READS;
 #[cfg(test)]
 pub(crate) use watermark::{DECODED, OWNER_ERRNO, READ_ERRNO};
 pub use watermark::{FileLog, Regression, Watermark, WatermarkLog};
+pub(crate) use watermark::{Linked, unshared};
