@@ -630,7 +630,8 @@ pub fn soak_bound<W: Write>(
         begun: false,
     };
     let inputs = (reservations, serving);
-    let outcome = bound_run(&lock, config, &bound, opened, inputs, (&line, &mut receipt));
+    let lines = (&*line, reach, &mut receipt);
+    let outcome = bound_run(&lock, config, &bound, opened, inputs, lines);
     concluded(receipt, outcome, config.patience)
         .map(|failure| failure.map(|failure| (failure, reach)))
 }
@@ -641,7 +642,7 @@ fn bound_run<W: Write>(
     bound: &BoundConfig,
     (nvme, reach, opened, claim): StoreOpened,
     (reservations, serving): (Option<ReservationLimits>, Bounds),
-    receipt: (&str, W),
+    receipt: (&str, Reach, W),
 ) -> Outcome {
     let claim = claimed(&Host::system(), &nvme, claim)?;
     let Opened {
@@ -1189,7 +1190,7 @@ pub(super) fn drive<N: Native, P: Platform, W: Write>(
         config,
         under,
         bound,
-        (DRIVEN, receipt),
+        (DRIVEN, Reach::Shared, receipt),
     )
 }
 
@@ -1217,7 +1218,7 @@ fn drive_under<N: Native, P: Platform, W: Write>(
     config: SoakConfig,
     (serving, session, records): (Bounds, Session, Option<&mut Renewal<'_>>),
     bound: &BoundConfig,
-    receipt: (&str, W),
+    receipt: (&str, Reach, W),
 ) -> Result<(Outcome, Watchdog), String> {
     let clock = Box::new(crate::storage::BootClock::default());
     let authority = tenure(serving, session, disk.own(), clock, records.as_deref());
@@ -1329,7 +1330,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     config: SoakConfig,
     (authority, mut records): (ServingAuthority, Option<&mut Renewal<'_>>),
     run: Duration,
-    (first, receipt): (&str, W),
+    (first, reach, receipt): (&str, Reach, W),
 ) -> (Outcome, SpdkDisk<'l, N>) {
     if let Err(refused) = shape_admitted(storage, arena, &disk) {
         return (Err(refused), disk);
@@ -1356,16 +1357,26 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     soak.begin(first, records.as_deref_mut());
     let ended = soaked(soak, run, records);
     let Closed::Drained(volume) = ended.closed else {
-        hold("the volume's stop stayed unproven")
+        parked(ended.failure, reach, "the volume's stop stayed unproven")
     };
     let disk = match volume.release_driver() {
         Ok((_proof, disk)) => disk,
         Err(kept) => {
             let _kept = kept;
-            hold("the quiesced volume kept its driver")
+            parked(ended.failure, reach, "the quiesced volume kept its driver")
         }
     };
     (Ok(ended.failure), disk)
+}
+
+const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of this park";
+
+fn parked(failure: Option<SoakFailure>, reach: Reach, why: &str) -> ! {
+    match failure {
+        Some(failure) => complain(failure_lines(&failure, reach)),
+        None => complain(NO_FAILURE),
+    }
+    hold(why)
 }
 
 /// Each step takes `records` when the handle holds the tenure's shard record.

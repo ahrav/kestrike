@@ -2456,18 +2456,14 @@ fn a_quiesced_read_behind_a_renewed_closure_is_the_pause_s_only_while_no_withdra
             let op = a_read_behind_a_renewed_closure(scene, withdraw);
             scene.soak.done(op, ReadStatus::Quiesced);
             let failure = scene.soak.failure();
+            let withdrawn = withdraw.then_some(SoakFailure::Withdrawn {
+                cause: Cause::Flipped,
+            });
             assert_eq!(
-                matches!(
-                    failure,
-                    Some(SoakFailure::Read {
-                        status: ReadStatus::Quiesced,
-                        ..
-                    })
-                ),
-                withdraw,
-                "withdrawn {withdraw}: {failure:?}"
+                failure, withdrawn,
+                "withdraw={withdraw}: a read that ends Quiesced behind the planted withdrawal fails the run \
+                 with its cause, and one behind a renewed closure alone is the pause's"
             );
-            assert!(withdraw || failure.is_none(), "{failure:?}");
         })
         .unwrap();
         drop(run);
@@ -4201,28 +4197,84 @@ fn a_record_basis_turn_behind_a_refused_write_records_the_standing_withdrawal_as
     assert!(names_failure(&run.line, withdrawn), "{run:?}");
 }
 
-/// `advance` ends the fill whose write the withdrawal refused, and records `Fill`.
+/// `advance` ends the fill whose write the withdrawal refused, and the turn records `Withdrawn` with the cause
+/// the withdrawal holds.
 #[test]
-fn a_report_basis_turn_behind_a_refused_write_records_the_fill_through_advance() {
+fn a_report_basis_turn_behind_a_refused_write_records_the_withdrawal_through_advance() {
     super::ABORTED.set(None);
-    let (key, turned, failure, line) = report_basis(|mut soak, _| {
-        let (key, _) = refused_write(&mut soak, None, AbortSite::Entry);
+    let (turned, failure, line) = report_basis(|mut soak, _| {
+        let _ = refused_write(&mut soak, None, AbortSite::Entry);
         step_at_zero_age(&mut soak, None);
         let turned = (soak.failure(), soak.filling.is_some(), super::ABORTED.get());
         let ended = soak.close();
-        (key, turned, ended.failure, lifecycle(&ended.receipt))
+        (turned, ended.failure, lifecycle(&ended.receipt))
     });
-    let fill = Some(SoakFailure::Fill {
-        key,
-        cause: FillCause::Write,
+    let withdrawn = Some(SoakFailure::Withdrawn {
+        cause: Cause::Planned,
     });
     assert_eq!(
         turned,
-        (fill, false, None),
+        (withdrawn, false, None),
         "(the turn's failure, the fill still open, the abort): {line}"
     );
-    assert_eq!(failure, fill, "the close keeps it: {line}");
-    assert!(names_failure(&line, fill), "{line}");
+    assert_eq!(failure, withdrawn, "the close keeps it: {line}");
+    assert!(names_failure(&line, withdrawn), "{line}");
+}
+
+#[test]
+fn a_failure_that_stands_on_its_own_keeps_its_name_behind_a_withdrawal_and_stays_the_run_s_first() {
+    let (first, second) = report_basis(|mut soak, _| {
+        let (key, _) = refused_write(&mut soak, None, AbortSite::Entry);
+        assert!(soak.witnesses().served, "premise: the volume served");
+        let bytes = SoakFailure::Bytes { key, generation: 0 };
+        soak.fail(bytes);
+        let first = (soak.failure(), Some(bytes));
+        soak.fail(SoakFailure::Read {
+            key,
+            status: crate::storage::ReadStatus::Quiesced,
+        });
+        (first, (soak.failure(), Some(bytes)))
+    });
+    assert_eq!(
+        first.0, first.1,
+        "bytes that differ stand on their own behind a withdrawal"
+    );
+    assert_eq!(second.0, second.1, "the first failure stands");
+}
+
+#[test]
+fn a_run_that_never_served_keeps_a_refused_operation_s_name_behind_a_withdrawal_and_ends_never_serving()
+ {
+    use crate::storage::gate_fixture::{arena_with, attach_reserving};
+    let (storage, _) = fixture();
+    let arena = arena_with(16, 8);
+    let standby = crate::storage::ServingAuthority::fixture_standby();
+    let (volume, control, _registry) = attach_reserving(&storage, &arena, standby);
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    soak.device = Some(control);
+    for _ in 0..16 {
+        let _ = soak.step();
+    }
+    assert_eq!(
+        (soak.witnesses().served, soak.failure()),
+        (false, None),
+        "premise: the authority never served"
+    );
+    let event = crate::failover::serving::Event::Withdraw(Cause::Planned);
+    let _ = soak.volume.authority_event(event);
+    assert_eq!(
+        soak.volume.authority_withdrawal(),
+        Some(Cause::Planned),
+        "premise: the authority holds a withdrawal"
+    );
+    let refused = SoakFailure::Read {
+        key: 2,
+        status: crate::storage::ReadStatus::Quiesced,
+    };
+    soak.fail(refused);
+    assert_eq!(soak.failure(), Some(refused));
+    assert_eq!(soak.close().failure, Some(SoakFailure::NeverServing));
 }
 
 /// `AGE_FILL` supplies the open fill's age for the turn. `advance` records `SoakFailure::Fill` when the fill's age

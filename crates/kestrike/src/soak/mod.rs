@@ -585,6 +585,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     fn fail(&mut self, failure: SoakFailure) {
+        let failure = match self.volume.authority_withdrawal() {
+            Some(cause) if self.witnesses.served && failure.follows_from_not_serving() => {
+                SoakFailure::Withdrawn { cause }
+            }
+            _ => failure,
+        };
         self.failure.get_or_insert(failure);
     }
 
