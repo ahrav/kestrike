@@ -997,10 +997,11 @@ The code tells a volume of another format from a damaged one by the root pair:
   bring-up ends the process as `Exit::Fault` with no `entries.ended`, and the entry is escalated as the `Foreign`
   item above states.
 - The sealed items below state what the bootstrap does on a device the driver admitted. On a device of kind `nvme`
-  or `hdd` no host sequence reaches the bootstrap outside the crate's test build: these kinds have no S4 mechanism
-  there, so the build attaches neither (`attaches_kind`), the single-reach
+  or `hdd` no host sequence reaches the bootstrap outside the crate's test build: outside that build and the
+  crate's `measure` build these kinds have no S4 mechanism, so the build attaches neither (`attaches_kind`), the single-reach
   fencer refuses `SingleReachCheck::Unsupplied` before its connect (`Fencer::single_reach`),
-  and each single-reach attach entry refuses before the device lock (`single_entry` of the SPDK driver). The host forms no device acceptance record on that path, and no root read,
+  and each single-reach attach entry refuses before the device lock (`single_entry` of the SPDK driver); the
+  `measure` build, whose `kinds-*` subcommands select such a kind through `assume_label`, runs no host sequence. The host forms no device acceptance record on that path, and no root read,
   RESET or format runs. No host path publishes a report entry for the fencer's refusal: the constructor returns
   `SingleReachCheck::Unsupplied` to its caller before any sequence runs, and no build outside tests constructs
   that fencer. The report holds no `driver` entry for it, and no step of this runbook waits for one. Under the test build's assumed supplies the attach connects and forms
@@ -1343,7 +1344,7 @@ While the remedy is open, the operator does not:
   [the rules every runbook follows](README.md#rules-every-runbook-follows)). This build's format set declares
   reads of the root versions `0x8004` and `0x8005` and writes of `0x8004` alone (the read and write ranges of
   `Family::RecoveryBlock` in `failover/rollout/formats.rs`): its sealed encoder writes `0x8005` on an area admitted
-  as sealed blocks, and outside the crate's test build no attach of an `nvme` or `hdd` device reaches a root read.
+  as sealed blocks, and outside the crate's test build and its `measure` build no attach of an `nvme` or `hdd` device reaches a root read.
   A mapped kind this build attaches no device of refuses where the build of the single-reach fencer reaches its
   check of that kind (`SingleReachCheck::Unsupplied`), the driver's single-reach attaches that reach their check of the mapped kind
   refuse it there as `AdmissionError::Binding`, ahead
