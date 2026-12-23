@@ -98,6 +98,11 @@ const HELD: i32 = 77;
 /// `SIGPIPE` or of `SIGXFSZ` is not ignore.
 const UNGUARDED: i32 = 78;
 
+/// The words of a shell that sets the action of `SIGPIPE` and of `SIGXFSZ`
+/// to ignore and then replaces itself with the program named behind them,
+/// which so begins with both actions at ignore.
+const IGNORING: &str = "trap '' PIPE XFSZ; exec \"$0\"";
+
 /// One script of the stand-in: the words its calls read from the
 /// environment, and what the first program then does, its exit status and
 /// the name that opens each line it prints.
@@ -234,7 +239,11 @@ fn copied(library: &Path, compiler: &str, language: &[&str], text: &str) -> Stri
 /// `header/scripted.c`, is built as C under [`STRICT`] with the library's
 /// file name in a directory of this call's own, and the program is built
 /// the same way from a copy of `first` there and linked against it. Each
-/// run's environment holds its script's words and nothing else.
+/// run starts as a shell under [`IGNORING`], from an environment of its
+/// script's words alone, so the program begins with both actions at
+/// ignore. The stand-in sets both to the default at its load, so its start
+/// reads what the program set, and no run's status rests on the actions
+/// this process was started with.
 fn scripted(first: &str) -> Vec<(Option<i32>, Vec<String>)> {
     let own = shipped::own_dir("header");
     let (compiler, language) = LANGUAGES[0];
@@ -257,7 +266,8 @@ fn scripted(first: &str) -> Vec<(Option<i32>, Vec<String>)> {
     program.args(["-Xlinker", "-rpath", "-Xlinker"]).arg(&own);
     shipped::output(program.arg("-lkestrike_c"));
     let run = |(script, ..): &Script| {
-        let mut run = Command::new(&binary);
+        let mut run = Command::new("/bin/sh");
+        run.args(["-c", IGNORING]).arg(&binary);
         let run = run.env_clear().envs(script.iter().copied()).output();
         let run = run.expect("the first program starts");
         let printed = String::from_utf8(run.stdout).expect("the first program prints UTF-8");
@@ -560,9 +570,11 @@ mod interface {
     /// compiler reads it, is refused by both compilers under the ladder's
     /// checks, with the constant's name. The first program with one of its
     /// decisions taken out ends with another status than the header's table
-    /// asks under the script that decision answers, and the copy with no
-    /// budget of a first program whose mappings' path counts its NUL prints
-    /// two numbers that differ.
+    /// asks under the script that decision answers, the two that set no
+    /// action of `SIGPIPE` or of `SIGXFSZ` among them, each of which begins
+    /// with its signal ignored as every run does. The copy with no budget
+    /// of a first program whose mappings' path counts its NUL prints two
+    /// numbers that differ.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -715,6 +727,7 @@ mod interface {
                 6,
                 0,
             ),
+            ("signal(SIGPIPE, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
             ("signal(SIGXFSZ, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
             (
                 "\t\tprintf(\"get-cause %u\\n\", (unsigned)submitted.cause);\n\t\treturn 0;\n",
