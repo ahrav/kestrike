@@ -1271,6 +1271,37 @@ The model abstracts these things, and each bounds what a pass shows:
     detaches the displaced volume from the owner's instance with the
     volume's bytes as they were. It writes nothing a later open of the
     device reads, and it supersedes no device.
+- A request late behind its barrier. The barrier is a write of the store and
+  the detach request a call of the provider, and no write of the store orders a
+  later call of the provider. The cases let a step outlast its tick up to its
+  barrier alone. Where it can outlast it between the barrier and the request as
+  well, `FlipBehindDetaches` fails in 22 states under the stalled settings: one
+  loop writes its barrier and pauses, the other reads that barrier's version,
+  settles and flips, and the paused request goes out inside that settle or
+  behind the flip's commit. The other five invariants of `Safety` hold there
+  (8,167,099 classes of states). The code bounds what follows, and leaves the
+  pause without a bound:
+  - The settle covers a request sent within a tick of its barrier. The other
+    loop's origin stands a tick behind its first survey past its read of the
+    barrier's version (`ZoneLoop::fence`, `Fencing::stamp`), so its first
+    listing stands a tick and a settle period or more behind the barrier, and
+    its flip a further settle period: 310 and 610 seconds at the defaults
+    (`TICK_US`, `DETACH_SETTLE_US`). A longer pause cuts the settle by what it
+    passes the tick.
+  - The pause lasts as long as the loop's thread stands still.
+    `ZoneLoop::actuate` reads its clock once, at entry, and the request's one
+    deadline starts just before its send
+    (`crates/kestrike-aws/src/ec2/actions.rs` line 293).
+  - `Reconciler::barred_stands` rereads the receipt and the shard record at the
+    barrier's end and ahead of each later request, and stops the batch where
+    either moved. A loop can settle over clean listings with no write of
+    either, so the reread passes until that loop's flip commits. At most one
+    request of the paused batch goes out behind the commit, the one whose
+    reread stood ahead of it.
+  - The request names the displaced volume and an instance the witness binds,
+    so behind the flip it reaches no volume the shard record names. A takeover
+    on the displaced volume behind the last reread is the third limit of
+    `docs/durability-guarantees.md`.
 - The relisting limit. A relisting stays open to a flip commit from the
   provider's relisting to the barrier behind a loop's next listing of it: a
   commit applied between the relisting and any loop's next listing
@@ -1478,7 +1509,9 @@ The model abstracts these things, and each bounds what a pass shows:
   whose origin no moved shard read raised, the abandon and the binder's
   write-back ahead of them; a flip behind a detach sent at tick 1 or later,
   or behind a raised origin, falls past the clock. A renewal with no moved
-  shard read keeps its origin and can still flip at tick 3.
+  shard read keeps its origin and can still flip at tick 3. `loss-fence-late`,
+  to tick 4, reaches a flip behind the flipping loop's own detach of tick 1,
+  and none behind a detach of tick 2 or later.
 - A pending origin stands in `loss-fence-late` alone. A fence made fresh, or
   made again over a moved version, takes no first listing until its loop's
   next survey raises the origin to that survey's time plus a tick (`Unkept`,
