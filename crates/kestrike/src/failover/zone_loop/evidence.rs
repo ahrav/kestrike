@@ -388,6 +388,10 @@ struct Seen {
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
     gap_us: Option<u64>,
+    // The loop time of the last answered read of the host's report source.
+    read_us: Option<u64>,
+    // The value of `read_us` ahead of the last stamped advance.
+    preceded_us: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -415,6 +419,8 @@ impl ReportMemory {
                 advanced_us: None,
                 unanswered_us: None,
                 gap_us: None,
+                read_us: None,
+                preceded_us: None,
             };
             (entry.host, kept.unwrap_or_else(untracked))
         };
@@ -431,6 +437,7 @@ impl ReportMemory {
         if Self::advance(seen, &report, admission, now_us) {
             seen.latest = Some(Arc::new(report));
         }
+        seen.read_us = Some(now_us);
     }
 
     /// The report of `host` that took its baseline or stamped its last advance, so the held report and the stamp
@@ -447,6 +454,16 @@ impl ReportMemory {
             seen.unanswered_us = Some(now_us);
             seen.gap_us = None;
         }
+    }
+
+    pub fn answered(&mut self, host: Host, now_us: u64) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.read_us = Some(now_us);
+        }
+    }
+
+    pub(crate) fn preceded_us(&self, host: Host) -> Option<u64> {
+        self.hosts.get(&host)?.preceded_us
     }
 
     pub fn forget(&mut self, host: Host) {
@@ -526,6 +543,7 @@ impl ReportMemory {
             let blind = unanswered || matches!(admission, BootAdmission::New { .. });
             seen.gap_us = (!blind).then(|| now_us.checked_sub(since)).flatten();
             seen.advanced_us = Some(now_us);
+            seen.preceded_us = seen.read_us;
         } else {
             seen.boots[slot] = Some(Boot {
                 rose: true,

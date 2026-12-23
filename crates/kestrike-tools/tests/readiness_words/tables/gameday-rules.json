@@ -166,7 +166,7 @@
    "words": "the read of a principal's denied calls, which RB-blocker step S1 uses for a refused write: "},
   {"case": "a_committed_package_whose_runbooks_use_a_blocked_read_names_the_read_tools",
    "hand": "blocked",
-   "words": ["reading-the-reconciler-status", "reading-a-host-report", "reading-a-store-record"]},
+   "words": ["reading-the-reconciler-status", "reading-a-host-report"]},
   {"case": "a_committed_package_whose_runbooks_use_a_blocked_read_names_the_read_tools",
    "hand": "read tools",
    "words": "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader)"},

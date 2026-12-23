@@ -37,7 +37,7 @@
   {"case": "a_committed_rollback_checks_the_format_record_for_each_release",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"row": "Required access"}],
-   "in": ["The read of a stored shard record's format, which step 1's stop on retained shard format 4 needs, and its access: `TBD - BLOCKS EXECUTION`. The format comparison record and the deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`.",
+   "in": ["The read of a stored shard record's format, which step 1's stop on retained shard format 4 needs, and its access: the item's read under `{store_read_role}` through `{store_read_profile}` and its decode by `kestrike-record 'shard#<shard>'`, whose `format:` line is the record's format ([reading a store record](README.md#reading-a-store-record)). The format comparison record and the deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`.",
           "The command that prints a build's declared format set, which step 1 compares, and its access: `TBD - BLOCKS EXECUTION`."]},
   {"case": "a_committed_rollback_checks_the_format_record_for_each_release",
    "document": "docs/runbooks/failover/RB-rollback.md",
