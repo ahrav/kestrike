@@ -660,8 +660,13 @@ check program as the base's text with the outcome that
 them as well: `quint/session.qnt` as the commit that holds the rows holds it, and the runner, the
 deleted script quint/check.py, as the base's text with the mutation that
 `crates/kestrike-tools/src/quint_check/session_cases.rs` declares for
-`mutant-ready-skips-pending` entered by hand; the header's `runner` names the base's blob of the
-runner. The case
+`mutant-ready-skips-pending` and the least trace that file declares for each reach witness
+entered by hand; the header's `runner` names the base's blob of the
+runner. The header's `entered` holds, for each of the three files entered by hand, the blob of
+the base's text, the blob entered and the lines of their difference. The case
+`each_entered_difference_applies_to_its_base_and_gives_the_blob_the_command_names` of
+`tests/judge_quint_replay.rs` applies each difference to its base's text with `git apply` and
+holds the result to the blob the command names. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
 `tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
 path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK`, `LOSS_TRACES`, `WATCHDOG_MODEL`,
