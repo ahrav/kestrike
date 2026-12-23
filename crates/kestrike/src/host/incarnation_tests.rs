@@ -83,6 +83,9 @@ mod standby;
 #[path = "incarnation_early_end_tests.rs"]
 mod early_end;
 
+#[path = "incarnation_unheld_park_tests.rs"]
+mod unheld_park;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -2773,9 +2776,11 @@ fn a_refused_restart_is_a_refused_open_whose_first_word_is_the_restart_s_check()
         (&["told", "stop", "park", "park"][..], Some(Exit::Stopped)),
         "the stop takes the fencer's driver ahead of the park, which ends at the stop flag"
     );
-    // No tenure was served, so the park published nothing: the cell still holds the `Starting` status.
-    let last = link.status.take().expect("the Starting status");
-    assert_eq!((last.phase, last.ended), (Phase::Starting, None));
+    let last = link.status.take().expect("the parked status");
+    assert_eq!(
+        (last.phase, last.ended),
+        (Phase::Parked, Some(Label::Refused))
+    );
 }
 
 /// A restart that ends with a request to retire ahead of its tenure served no tenure, and its park publishes
@@ -3019,6 +3024,19 @@ fn unheld() -> World {
     let mut world = World::warm(false);
     let registrants = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
     world.registry = shared_table(registrants);
+    world
+}
+
+fn ended_attach() -> World {
+    let world = World::warm(false);
+    let holder = *inputs().holder();
+    let key = Key::Volume(holder.volume);
+    crate::host::duties::tests::rewrite::<VolumeRecord>(&world.store, key, |mut held| {
+        let seq = held.live(holder.host).expect("the owner's live attach");
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.expect("the live attach's entry").kind = crate::failover::records::EventKind::Ended;
+        held
+    });
     world
 }
 
@@ -6066,7 +6084,7 @@ fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
 /// as the park lasts.
 #[test]
 fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace() {
-    let world = unheld();
+    let world = ended_attach();
     let link: &'static Link = Box::leak(Box::default());
     rewrite(&world.store, |record| ShardRecord {
         standby: Some(c_host()),
@@ -6100,7 +6118,7 @@ fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace
     };
     let ran = incarnation(&world, link, drive);
     let ending = ran.ending.expect("a restart role runs its sequence");
-    let check = restart::Check::Unheld;
+    let check = restart::Check::Local(restart::Local::Ended);
     assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
     assert_eq!(ending.left, Some(Exit::Stopped));
     let read = read.take();

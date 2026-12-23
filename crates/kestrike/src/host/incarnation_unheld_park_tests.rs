@@ -1,0 +1,456 @@
+use super::*;
+use crate::failover::detect::host::Revalidated;
+use crate::failover::report::{
+    RecordedRole, Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome, VolumeEntry,
+};
+use crate::host::Inbound;
+
+struct Turned {
+    at: u64,
+    took: Vec<Status>,
+    report: Vec<u8>,
+    healthy: bool,
+}
+
+type Turns = Rc<RefCell<Vec<Turned>>>;
+
+/// Each callback invocation advances the clock by `STATUS_US` and runs `own`'s agent with `link.status.take()`
+/// and the latest shard record from `store`.
+fn watched(own: Host, store: &Shared, link: &'static Link) -> (impl FnMut() + use<>, Turns) {
+    let peer = if own == c_host() {
+        inputs().holder().host
+    } else {
+        c_host()
+    };
+    let (mut agent, placement) = agent_on(own, peer);
+    let store = store.clone();
+    let turns = Turns::default();
+    let (kept, mut now) = (Rc::clone(&turns), 0);
+    let turn = move || {
+        now += STATUS_US;
+        let took: Vec<Status> = link.status.take().into_iter().collect();
+        let synced = Synced {
+            records: &[shard_now(&store)],
+            placement: &placement,
+        };
+        let inputs = Turn {
+            statuses: &took,
+            sync: Some(synced),
+            clock: clock(now),
+            ..Turn::NONE
+        };
+        let out = agent.turn(now, inputs);
+        assert!(
+            out.refused.is_empty(),
+            "the agent refused {:?}",
+            out.refused
+        );
+        let report = out.report.expect("a report each status period");
+        kept.borrow_mut().push(Turned {
+            at: now,
+            took,
+            report,
+            healthy: agent.healthy(now),
+        });
+    };
+    (turn, turns)
+}
+
+fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
+    let shard = inputs().shard();
+    let mut reader = Reader::default();
+    (turns.borrow().iter())
+        .map(|turn| {
+            let report = reader.accept(&turn.report, reader_key).expect("a report");
+            let own = report.entries.iter().filter(|entry| entry.shard == shard);
+            own.copied().collect()
+        })
+        .collect()
+}
+
+/// `fired` maps each firing catalog row to its severity and first firing turn (numbered from 1).
+fn fired(turns: &Turns) -> BTreeMap<String, (&'static str, u64)> {
+    use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate};
+    let mut reader = Reader::default();
+    let records: Vec<Input> = (turns.borrow().iter())
+        .map(|turn| {
+            let report = reader.accept(&turn.report, reader_key).expect("a report");
+            Input::Record {
+                at_us: turn.at,
+                source: "report",
+                view: crate::failover::report::tests::view(&report),
+            }
+        })
+        .collect();
+    let catalog = catalog();
+    let rows = catalog["rows"].as_array().expect("the catalog's rows");
+    let mut fired = BTreeMap::new();
+    for alarm in (rows.iter()).flat_map(|row| evaluate(row, &records, Deltas::ResetAware)) {
+        let first = fired.entry(alarm.row).or_insert((alarm.severity, u64::MAX));
+        first.1 = first.1.min(alarm.at_us / STATUS_US);
+    }
+    fired
+}
+
+/// `unheld_parked` defines the expected status independently of the builder under test.
+fn unheld_parked(holder: &Holder, run: Run) -> Status {
+    let shard = inputs().shard();
+    let recovery = Part {
+        kind: Some(RecoveryKind::Restart),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Unheld),
+        next: Some(RecoveryNext::Hold),
+        store: None,
+        attempts: Some(1),
+        age_us: Some(0),
+    };
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        recovery,
+        ..VolumeEntry::unobserved(holder.volume, shard)
+    };
+    Status {
+        entry: Some(entry),
+        ended: Some(Label::Refused),
+        ..Status::idle(shard, holder.volume, run, Phase::Parked)
+    }
+}
+
+#[test]
+fn a_restart_parked_for_want_of_a_holder_publishes_its_refusal_each_status_period() {
+    const TURNS: usize = 90;
+    assert!(TURNS as u64 * STATUS_US > RESTART_GRACE_US.max(STALE_US));
+    for standby in [true, false] {
+        let world = unheld();
+        let link: &'static Link = Box::leak(Box::default());
+        rewrite(&world.store, |record| ShardRecord {
+            standby: standby.then(c_host),
+            ..record
+        });
+        let holder = *inputs().holder();
+        let (mut turn, turns) = watched(holder.host, &world.store, link);
+        let issued = Rc::new(RefCell::new(None));
+        let (at_stop, registry) = (Rc::clone(&issued), Rc::clone(&world.registry));
+        let drive = Drive {
+            stopping: Box::new(move || *at_stop.borrow_mut() = Some(commands(&registry))),
+            park: &mut turn,
+            park_calls: 45,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let check = restart::Check::Unheld;
+        assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
+        assert_eq!(ending.left, Some(Exit::Stopped));
+        assert!(ending.unpublished.is_none(), "the cell took the status");
+        assert_eq!(ran.custody, Some(Handed::Driver));
+        assert_eq!(ran.events[..3], ["told", "stop", "park"]);
+        assert_eq!(issued.take(), Some(vec!["report"]), "standby {standby}");
+        assert_eq!(commands(&world.registry), ["report"], "standby {standby}");
+        assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
+        let parked = unheld_parked(&holder, run(2));
+        assert_eq!((parked.tenure, parked.target), (None, None));
+        let entry = parked.entry.expect("the status's entry");
+        assert!(!entry.flip && entry.tenure.is_none() && entry.serving.is_none());
+        {
+            let turns = turns.borrow();
+            assert_eq!(turns.len(), TURNS, "standby {standby}");
+            for (at, turn) in turns.iter().enumerate() {
+                assert_eq!(turn.took, [parked], "standby {standby}: turn {at}");
+                assert!(turn.healthy, "standby {standby}: turn {at}");
+            }
+        }
+        let sealed_entry = VolumeEntry {
+            phase: Some(Phase::Parked),
+            ended: Some(Label::Refused),
+            ..entry
+        };
+        for (at, entries) in sealed(&turns).iter().enumerate() {
+            assert_eq!(entries, &[sealed_entry], "standby {standby}: report {at}");
+        }
+        let page = BTreeMap::from([("hold-no-holder".to_owned(), ("page", 1))]);
+        assert_eq!(fired(&turns), page, "standby {standby}");
+    }
+}
+
+struct Landing(Box<dyn FnMut()>);
+
+impl ServingClock for Landing {
+    fn now_us(&self) -> Option<u64> {
+        Some(0)
+    }
+}
+
+impl Drop for Landing {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Publishes {
+    StartingAlone,
+    EntrylessParked(Label),
+    UnheldParked,
+}
+
+fn names_another_shard(store: &Shared) {
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let key = Key::Volume(holder.volume);
+    crate::host::duties::tests::rewrite::<VolumeRecord>(store, key, |held| VolumeRecord {
+        shard: Some(another),
+        ..held
+    });
+}
+
+fn suffix_only() -> World {
+    use crate::failover::records::{Ancestry, Suffix};
+    let world = World::warm(false);
+    rewrite(&world.store, |record| {
+        let suffix = Suffix {
+            session: crate::net::ownership::session_of(record.generation.get() as u32, 4),
+            start: 0,
+            certified: 3,
+            end: 3,
+        };
+        ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::new(&[suffix]).unwrap(),
+            ..record
+        }
+    });
+    world
+}
+
+fn single_reach() -> World {
+    let world = World::warm(false);
+    use crate::failover::single_reach::tests::{instance, single};
+    rewrite(&world.store, |record| single(record, instance()));
+    world
+}
+
+fn unrecorded_registrant() -> World {
+    let mut world = World::warm(false);
+    let unrecorded = vec![registrant(own(), 1, true), registrant(foreign(), 2, false)];
+    world.registry = shared_table(unrecorded);
+    world
+}
+
+fn named_at_the_role_read() -> World {
+    let another = crate::net::ownership::Shard::new(inputs().shard().get() + 1).unwrap();
+    let stamped = VolumeRecord {
+        shard: Some(another),
+        ..fresh_tests::volume_record()
+    };
+    World {
+        store: fresh_tests::store(fresh_tests::shard_record(0), stamped),
+        ..World::fresh()
+    }
+}
+
+#[test]
+fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_its_refusal() {
+    use Publishes::{EntrylessParked, StartingAlone, UnheldParked};
+    type Customize = fn(&World, Drive<'static>) -> Drive<'static>;
+    let plain: Customize = |_, drive| drive;
+    let refused_connect: Customize = |_, drive| Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..drive
+    };
+    let named_in_the_vet: Customize = |world, drive| {
+        let store = world.store.clone();
+        let vet: Vet = Box::new(move |_, _, _, _| {
+            names_another_shard(&store);
+            Ok(())
+        });
+        Drive { vet, ..drive }
+    };
+    let named_behind_the_report: Customize = |world, drive| {
+        let store = world.store.clone();
+        let clock = Landing(Box::new(move || names_another_shard(&store)));
+        Drive {
+            clock: Box::new(clock),
+            ..drive
+        }
+    };
+    let rows: [(&str, fn() -> World, Customize, &str, Publishes); 10] = [
+        ("nobody holding", unheld, plain, "Unheld", UnheldParked),
+        (
+            "nobody holding, and another shard's name behind the Report",
+            unheld,
+            named_behind_the_report,
+            "Unheld",
+            EntrylessParked(Label::Refused),
+        ),
+        (
+            "an ended attach",
+            ended_attach,
+            plain,
+            "Local(Ended)",
+            StartingAlone,
+        ),
+        (
+            "a suffix-only record",
+            suffix_only,
+            plain,
+            "SuffixOnly",
+            StartingAlone,
+        ),
+        (
+            "a record of another reach",
+            single_reach,
+            plain,
+            "SingleReach(Reach(",
+            StartingAlone,
+        ),
+        (
+            "an unrecorded registrant",
+            unrecorded_registrant,
+            plain,
+            "Retire",
+            StartingAlone,
+        ),
+        (
+            "a retired volume",
+            World::retired,
+            plain,
+            "Retired",
+            StartingAlone,
+        ),
+        (
+            "another shard's name at the role read",
+            named_at_the_role_read,
+            plain,
+            "Retired",
+            EntrylessParked(Label::Retired),
+        ),
+        (
+            "another shard's name behind the role read",
+            || World::warm(false),
+            named_in_the_vet,
+            "Retire",
+            EntrylessParked(Label::Retire),
+        ),
+        (
+            "a fresh acquisition whose connect refuses",
+            World::fresh,
+            refused_connect,
+            "Retire",
+            EntrylessParked(Label::Retire),
+        ),
+    ];
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    for (name, world, customize, exit, publishes) in rows {
+        let world = world();
+        let link: &'static Link = Box::leak(Box::default());
+        let (turn, turns) = watched(holder.host, &world.store, link);
+        let drive = Drive {
+            park: Box::leak(Box::new(turn)),
+            park_calls: 2,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, customize(&world, drive));
+        let ending = ran.ending.expect("each row's role ends its incarnation");
+        assert!(ending.exit.parks(), "{name}: {:?}", ending.exit);
+        let ended = format!("{:?}", ending.exit);
+        assert!(ended.contains(exit), "{name}: {ended}");
+        assert_eq!(ending.left, Some(Exit::Stopped), "{name}");
+        let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+        let entryless = |label| Status {
+            ended: Some(label),
+            ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+        };
+        let expected = match publishes {
+            StartingAlone => vec![vec![starting], vec![], vec![], vec![]],
+            EntrylessParked(label) => vec![vec![entryless(label)]; 4],
+            UnheldParked => vec![vec![unheld_parked(&holder, run(2))]; 4],
+        };
+        let took: Vec<Vec<Status>> = (turns.borrow().iter())
+            .map(|turn| turn.took.clone())
+            .collect();
+        assert_eq!(took, expected, "{name}: what the agent took of the park");
+        let checked = sealed(&turns).concat();
+        let unheld = |entry: &VolumeEntry| entry.recovery.check == Some(RecoveryCheck::Unheld);
+        let pages = fired(&turns).contains_key("hold-no-holder");
+        let carries = publishes == UnheldParked;
+        assert_eq!(checked.iter().any(unheld), carries, "{name}");
+        assert_eq!(pages, carries, "{name}: the page fires for this park alone");
+        let asks = |status: &Status| {
+            status.target.is_some() || status.entry.is_some_and(|entry| entry.flip)
+        };
+        assert!(
+            !took.concat().iter().any(asks),
+            "{name}: a flip or a target"
+        );
+    }
+}
+
+#[test]
+fn the_successor_of_a_takeover_that_found_nobody_holding_parks_on_its_refusal_and_pages() {
+    const TURNS: usize = 90;
+    let holder = Holder {
+        host: c_host(),
+        instance: instance_of(c_host()),
+        ..*inputs().holder()
+    };
+    for table in [vec![], vec![registrant(c_pair(), 2, false)]] {
+        let rows = table.len();
+        let mut world = World::fenced();
+        world.registry = shared_table(table);
+        let link: &'static Link = Box::leak(Box::default());
+        let witness = Revalidated {
+            shard: shard(),
+            target: Target::of(&shard_now(&world.store)),
+            until_us: 1_000,
+        };
+        let mut deliver = || {
+            let _ = link.inbox.deliver(Inbound::Nominate(witness));
+        };
+        let took = incarnation(&world, link, standby::nominated(&mut deliver));
+        let ending = took
+            .ending
+            .expect("the refused takeover ends the incarnation");
+        assert_eq!(
+            (ending.exit, ending.left),
+            (Exit::Rerun(Rerun::Takeover), None),
+            "{rows} rows"
+        );
+        let record = shard_now(&world.store);
+        assert_eq!(
+            (record.owner, record.attempts),
+            (c_host(), 5),
+            "{rows} rows"
+        );
+        let waited = link.status.take().expect("the wait's last status");
+        assert_eq!(waited.phase, Phase::Standby, "{rows} rows");
+        let (mut turn, turns) = watched(c_host(), &world.store, link);
+        let drive = Drive {
+            holder,
+            run: run(3),
+            park: &mut turn,
+            park_calls: 45,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let check = restart::Check::Unheld;
+        assert_eq!(
+            (ending.exit, ending.left),
+            (Exit::Refused(Refusal::Restart(check)), Some(Exit::Stopped)),
+            "{rows} rows"
+        );
+        assert_eq!(commands(&world.registry), ["report", "report"]);
+        assert_eq!(shard_now(&world.store), record, "{rows} rows: no bump");
+        let parked = unheld_parked(&holder, run(3));
+        let turns_taken = turns.borrow().len();
+        assert_eq!(turns_taken, TURNS, "{rows} rows");
+        for (at, turn) in turns.borrow().iter().enumerate() {
+            assert_eq!(turn.took, [parked], "{rows} rows: turn {at}");
+            assert!(turn.healthy, "{rows} rows: turn {at}");
+        }
+        let page = BTreeMap::from([("hold-no-holder".to_owned(), ("page", 1))]);
+        assert_eq!(fired(&turns), page, "{rows} rows");
+    }
+}
