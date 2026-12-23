@@ -224,7 +224,8 @@ fn archive(case: &Path, args: &[String]) -> u64 {
     log(
         case,
         &json!({"event": "archive", "command": "campaign", "t": now_ms(), "head": head,
-                "opt_level": std::env::var("CARGO_PROFILE_DEV_OPT_LEVEL").ok()}),
+                "opt_level": std::env::var("CARGO_PROFILE_DEV_OPT_LEVEL").ok(),
+                "debug": std::env::var("CARGO_PROFILE_DEV_DEBUG").ok()}),
     );
     fs::create_dir_all(&output).expect("the archive directory");
     fs::write(output.join("build"), build_record(case, &head)).expect("the build record");

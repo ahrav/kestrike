@@ -183,8 +183,10 @@ directory.
 `sim-host publish` fetches `main` every `--interval` seconds. For a head
 with no `commits/<sha>.json` it checks the head out detached, builds
 `campaign` with `cargo build --locked --release -p campaign-supervisor`, runs
-`campaign sim archive` with `CARGO_PROFILE_DEV_OPT_LEVEL=3` (optimized,
-debug assertions on), stores the archive and the binary, writes the
+`campaign sim archive` with `CARGO_PROFILE_DEV_OPT_LEVEL=3` and
+`CARGO_PROFILE_DEV_DEBUG=0` (optimized, debug assertions on, no debug
+info in the worker's file, which every use of the archive reads whole to
+digest it), stores the archive and the binary, writes the
 commit record and then replaces `current.json`. A write that finds its
 object present keeps the stored object, and the commit record names the
 stored binary's SHA-256 from its header. A stored commit record whose

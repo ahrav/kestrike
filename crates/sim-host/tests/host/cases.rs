@@ -3035,6 +3035,10 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
         archived[0]["opt_level"], "3",
         "optimized with debug assertions"
     );
+    assert_eq!(
+        archived[0]["debug"], "0",
+        "the worker's file holds no debug info"
+    );
     let checkout = case.dir.join("checkout");
     assert!(
         calls(&case, "git")

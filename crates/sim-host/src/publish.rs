@@ -260,7 +260,12 @@ fn once(paths: &Paths, bucket: &Bucket, skipped: &mut Option<String>) -> Result<
         &program,
         checkout,
         &["sim", "archive", "--output", &archive.to_string_lossy()],
-        &[("CARGO_PROFILE_DEV_OPT_LEVEL", "3")],
+        // Debug assertions stay on and the worker carries no debug info:
+        // each use of an archive reads the whole worker to digest it.
+        &[
+            ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+            ("CARGO_PROFILE_DEV_DEBUG", "0"),
+        ],
         BUILD_WAIT,
     );
     match archived {
