@@ -2282,8 +2282,9 @@ status holds an exception row (`zones.rows`) with
 the shard counted it in another class and the shard then returns; a tick that could not read the shard keeps the
 class and its time, so the age resumes when a later tick reads the shard in the class
 (`first_observed` in `failover/report/status/build.rs`). The sealed status keeps its 32 oldest rows
-and counts the rest in `zones.omitted`, and its read is `TBD - BLOCKS EXECUTION`, so a listed shard can have no
-row and an age can stay unread: record the age where it was read and as unread otherwise, and go on. For each
+and counts the rest in `zones.omitted`, and `status.json` prints the two as `part.rows` and `part.omitted` from
+`format` 5 on ([reading the reconciler status](README.md#reading-the-reconciler-status)), so a listed shard can
+have no row and an age can stay unread: record the age where it was read and as unread otherwise, and go on. For each
 listed shard read the shard record ([reading a store record](README.md#reading-a-store-record)) and the owner's
 entry for the shard on its host report: `entries.serving`, `entries.phase` and `entries.refusal`. Where the
 read finds no entry of the owner for the shard, go to [step 2](#step-2-read-the-owners-recovery-fields) with
