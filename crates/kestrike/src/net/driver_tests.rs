@@ -3753,7 +3753,8 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
         scene.open(1);
         hold_log(&scene, true);
         let asked = Request::Invalidate { low: 0, high: 9 };
-        let deadline_us = scene.now() + 20_000;
+        let submitted_us = scene.now();
+        let deadline_us = submitted_us + 20_000;
         let first = scene.submit(key(1), asked, &[], 20_000);
         let behind = scene.submit(key(1), asked, &[], 60_000);
         let mut seen = Vec::new();
@@ -3779,6 +3780,11 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
             (ended.outcome, ended.endpoint, ended.decided_us),
             (Outcome::Expired, None, deadline_us),
             "only the deadline ends an invalidate the owner declined"
+        );
+        assert_eq!(
+            ended.admitted_us,
+            Some(submitted_us),
+            "the transport took the first INVALIDATE in the turn of its submit"
         );
         let answers = (seen.iter())
             .filter(|frame| frame.kind == Kind::Invalidated)
