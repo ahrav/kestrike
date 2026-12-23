@@ -431,6 +431,16 @@ pub(super) fn entry(name: &str) -> Name {
 pub(super) struct Ran {
     pub(super) code: i32,
     pub(super) stdout: String,
+    pub(super) said: Option<String>,
+}
+
+const SAID: usize = 256;
+
+fn first_line(stderr: &[u8]) -> Option<String> {
+    let line = stderr.split(|byte| *byte == b'\n').next()?;
+    let line = std::str::from_utf8(line).ok()?.trim();
+    let line = &line[..line.floor_char_boundary(SAID)];
+    (!line.is_empty()).then(|| line.to_owned())
 }
 
 /// One command's store, signals, watchdog and the evidence its artifact
@@ -894,7 +904,8 @@ impl Command {
         checked_input?;
         let stdout = String::from_utf8(launched.stdout)
             .map_err(|_| incomplete(format!("{name} printed bytes that are no UTF-8 text")))?;
-        Ok(Ran { code, stdout })
+        let said = first_line(&launched.stderr);
+        Ok(Ran { code, stdout, said })
     }
 }
 

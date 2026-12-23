@@ -202,6 +202,10 @@ const CASES: &[(&str, fn())] = &[
         unreducible_inputs_and_passing_reruns_have_distinct_statuses,
     ),
     (
+        "an_unreducible_reason_carries_the_workers_first_standard_error_line",
+        an_unreducible_reason_carries_the_workers_first_standard_error_line,
+    ),
+    (
         "a_disappearing_replay_input_is_incomplete",
         a_disappearing_replay_input_is_incomplete,
     ),

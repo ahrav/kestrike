@@ -2694,6 +2694,53 @@ pub(crate) fn unreducible_inputs_and_passing_reruns_have_distinct_statuses() {
         }
     }
 }
+pub(crate) fn an_unreducible_reason_carries_the_workers_first_standard_error_line() {
+    let failure = "the worker could not reduce the reproduced failure";
+    let long = format!("{}\u{e9}b", "a".repeat(255));
+    for (name, stream, reason) in [
+        (
+            "says-why",
+            &b"reduce: the scenario holds one record\nsecond line\n"[..],
+            format!("{failure}: reduce: the scenario holds one record"),
+        ),
+        ("says-nothing", b"", failure.to_owned()),
+        ("says-no-text", b"\xff\xfe\n", failure.to_owned()),
+        (
+            "says-much",
+            long.as_bytes(),
+            format!("{failure}: {}", "a".repeat(255)),
+        ),
+    ] {
+        let (case, source) = triage_case(name, true);
+        case.plan("reduce.exit", "1")
+            .plan("reduce.nobundle", "")
+            .plan("reduce.out", "");
+        fs::write(case.dir.join("reduce.err"), stream).expect("the plan is written");
+        let ended = case.ended(self::output(triage_command(&case, &source, "reduce")));
+        let artifact = ended.class(1, "complete");
+        let comparison = artifact.comparison.as_ref().expect("comparison");
+        assert_eq!(comparison.status.as_str(), "unreducible", "{name}");
+        assert_eq!(ended.reason(), reason, "{name}");
+    }
+
+    let (case, source) = triage_case("panic-says-why", false);
+    case.plan("inspect-original.out", &truncated_summary())
+        .plan(
+            "panic-original.out",
+            "run: the run panicked at src/x.rs:1:1: boom\n",
+        )
+        .plan("panic-original.exit", "3")
+        .plan("reduce.exit", "1")
+        .plan("reduce.out", "")
+        .plan("reduce.nobundle", "")
+        .plan("reduce.err", "reduce: no shorter history panics\n");
+    let ended = case.ended(self::output(triage_command(&case, &source, "reduce")));
+    ended.class(1, "complete");
+    assert_eq!(
+        ended.reason(),
+        "the worker could not reduce the reproduced panic: reduce: no shorter history panics"
+    );
+}
 pub(crate) fn a_disappearing_replay_input_is_incomplete() {
     let (case, source) = triage_case("unreadable-replay", true);
     case.plan("replay.action", "remove")
