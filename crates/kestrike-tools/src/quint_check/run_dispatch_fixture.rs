@@ -55,7 +55,7 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
             panic!("input recipe")
         };
         let original = if *raw == Value::Bool(true) {
-            crate::text::newlines(fs::read_to_string(source.join(name)).unwrap())
+            crate::text::newlines(crate::quint_check::sweep_tests::source_text(source, name))
         } else {
             String::new()
         };

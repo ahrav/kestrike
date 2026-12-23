@@ -355,10 +355,18 @@ fn released(path: &Path, worker: &std::thread::JoinHandle<()>) -> bool {
 /// for the worker's result. On timeout, `restaged_within` attempts to unblock a FIFO open of
 /// `source` with [`released`] and fails the case, naming `state`.
 fn restaged_within(from: &Path, into: &Path, source: &Path, state: &str) -> Result<(), String> {
-    let (sent, received) = mpsc::channel();
     let (from, into) = (from.to_owned(), into.to_owned());
+    answered_within(source, state, move || restaged(&from, "model.qnt", &into))
+}
+
+pub(super) fn answered_within<T: Send + 'static>(
+    source: &Path,
+    state: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (sent, received) = mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let _ = sent.send(restaged(&from, "model.qnt", &into));
+        let _ = sent.send(work());
     });
     match received.recv_timeout(FIFO_READS) {
         Ok(result) => {
@@ -367,12 +375,12 @@ fn restaged_within(from: &Path, into: &Path, source: &Path, state: &str) -> Resu
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
             Err(payload) => std::panic::resume_unwind(payload),
-            Ok(()) => panic!("{state}: the restage gave no result"),
+            Ok(()) => panic!("{state}: the worker gave no result"),
         },
         Err(mpsc::RecvTimeoutError::Timeout) => {
             let released = released(source, &worker);
             panic!(
-                "{state}: the restage gave no result within {FIFO_READS:?}; the worker ended \
+                "{state}: the worker gave no result within {FIFO_READS:?}; the worker ended \
                  within {FIFO_RELEASE:?} of the release: {released}"
             );
         }

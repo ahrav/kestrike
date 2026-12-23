@@ -159,22 +159,11 @@ fn a_drifted_committed_trace_refuses_the_replay() {
         let copy = made_dirs(&top.0, directory);
         let quint = made_dirs(&top.0, "quint");
         let committed = source().join("..").join(directory);
-        let mut models = Vec::new();
+        staged_traces(&committed, &copy, declared.traces().iter().map(Trace::name)).unwrap();
         for trace in declared.traces() {
-            let file = format!("{}.itf.json", trace.name());
-            put(
-                &copy.join(&file),
-                &crate::quint_check::sweep_tests::read_bytes(&committed, &file).unwrap(),
-            );
-            if !models.contains(&trace.model()) {
-                models.push(trace.model());
+            if !quint.join(trace.model()).exists() {
+                crate::quint_check::sweep_tests::staged(&source(), trace.model(), &quint).unwrap();
             }
-        }
-        for model in models {
-            put(
-                &quint.join(model),
-                &crate::quint_check::sweep_tests::read_bytes(&source(), model).unwrap(),
-            );
         }
         assert!(DISPATCH.inputs(&replay, &quint).is_ok(), "{name}");
         let target = declared.traces().iter().find(|t| t.name() == edited);
@@ -470,14 +459,10 @@ fn the_witness_replay_refuses_inputs_where_a_witness_trace_is_missing() {
     let quint = made_dirs(&top.0, "quint");
     let committed = source().join("..").join(declared.directory());
     let (kept, dropped) = declared.traces().split_at(declared.traces().len() - 1);
-    for trace in kept {
-        let file = format!("{}.itf.json", trace.name());
-        put(&copy.join(&file), &fs::read(committed.join(&file)).unwrap());
-    }
+    staged_traces(&committed, &copy, kept.iter().map(Trace::name)).unwrap();
     for trace in declared.traces() {
-        let model = quint.join(trace.model());
-        if !model.exists() {
-            put(&model, &fs::read(source().join(trace.model())).unwrap());
+        if !quint.join(trace.model()).exists() {
+            crate::quint_check::sweep_tests::staged(&source(), trace.model(), &quint).unwrap();
         }
     }
     let refusal = DISPATCH.inputs(&witnessed, &quint).unwrap_err().to_string();
@@ -490,9 +475,45 @@ fn the_witness_replay_refuses_inputs_where_a_witness_trace_is_missing() {
         "{} is missing",
         dropped[0].name()
     );
-    let file = format!("{}.itf.json", dropped[0].name());
-    put(&copy.join(&file), &fs::read(committed.join(&file)).unwrap());
+    staged_traces(&committed, &copy, dropped.iter().map(Trace::name)).unwrap();
     assert!(DISPATCH.inputs(&witnessed, &quint).is_ok());
+}
+
+fn staged_traces<'n>(
+    committed: &Path,
+    copy: &Path,
+    names: impl Iterator<Item = &'n str>,
+) -> Result<(), String> {
+    for name in names {
+        let file = format!("{name}.itf.json");
+        crate::quint_check::sweep_tests::staged(committed, &file, copy)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fifo_at_a_committed_witness_trace_is_refused_before_its_copy() {
+    let top = Scratch::new("detect-witness-fifo");
+    let committed = made_dirs(&top.0, "committed");
+    let copy = made_dirs(&top.0, "copy");
+    put(&committed.join("first.itf.json"), b"{}\n");
+    let fifo = committed.join("second.itf.json");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.expect("mkfifo starts").success(), "the fifo is made");
+    let (from, into) = (committed.clone(), copy.clone());
+    let state = "a FIFO at a committed witness trace";
+    let refusal = crate::quint_check::sweep_tests::answered_within(&fifo, state, move || {
+        staged_traces(&from, &into, ["first", "second"].into_iter())
+    });
+    assert_eq!(
+        refusal,
+        Err("second.itf.json: not a regular file".to_owned())
+    );
+    let copied: Vec<_> = fs::read_dir(&copy)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(copied, ["first.itf.json"]);
 }
 
 #[test]

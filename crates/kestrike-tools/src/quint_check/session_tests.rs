@@ -317,7 +317,10 @@ fn the_replay_instance_binds_the_runner_constants() {
 #[test]
 fn each_mutation_names_one_unique_text_of_the_model() {
     let src = source();
-    let model = newlines(fs::read_to_string(src.join("session.qnt")).unwrap());
+    let model = newlines(crate::quint_check::sweep_tests::source_text(
+        &src,
+        "session.qnt",
+    ));
     let cases = DISPATCH.cases(&src).unwrap();
     let mut n = 0;
     for case in cases
