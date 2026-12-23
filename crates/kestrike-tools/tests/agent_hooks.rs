@@ -388,6 +388,29 @@ fn retired_local_artifacts_remain_ignored() {
 }
 
 #[test]
+fn a_directory_named_target_is_ignored_at_every_depth_by_the_one_line() {
+    let repo = Repo::new("target");
+    fs::copy(top().join(".gitignore"), repo.path.join(".gitignore")).expect("the rules are copied");
+    let reported = |name: &str| run(repo.command("git").args(["check-ignore", "-v", "--", name]));
+    for name in [
+        "crates/kestrike/target/reproduce",
+        "crates/kestrike/fuzz/target/debug/deps",
+        "target/reproduce",
+    ] {
+        let done = reported(name);
+        let (source, rest) = done.stdout.split_once(':').unwrap_or_default();
+        let pattern = rest.split_once(':').map_or("", |(_, pattern)| pattern);
+        assert_eq!(
+            (done.code, source, pattern),
+            (Some(0), ".gitignore", format!("target/\t{name}\n").as_str()),
+            "{name}: {done}"
+        );
+    }
+    let done = reported("crates/kestrike/src/target.rs");
+    assert_eq!(done.code, Some(1), "{done}");
+}
+
+#[test]
 fn full_scan_includes_parent_directories() {
     let repo = Repo::new("nested");
     repo.stage("a.rs", &format!("// {MARKER}\n"));
