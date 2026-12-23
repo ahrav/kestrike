@@ -1202,6 +1202,34 @@ fn a_target_republishes_after_its_owner_recovers_or_reboots() {
 }
 
 #[test]
+fn a_window_that_admits_a_silent_suspects_healthy_heartbeat_publishes_no_nomination() {
+    let mut w = suspect();
+    answer(&mut w, 30, SILENT);
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 35).unwrap();
+    tick(&mut w, 40);
+    assert!(
+        w.published().is_empty(),
+        "the window that closed at 40 admitted the suspect's healthy heartbeat: {:?}",
+        w.published()
+    );
+}
+
+#[test]
+fn a_silent_suspects_healthy_heartbeat_ends_revalidation_of_its_nomination() {
+    let mut w = suspect();
+    answer(&mut w, 30, SILENT);
+    tick(&mut w, 40);
+    let first = w.published().to_vec();
+    assert_eq!(first.len(), 1);
+    assert!(valid(&w, &first[0], 41));
+    w.heartbeat(&beat(11, 7, 1, &[]), key, 42).unwrap();
+    assert!(
+        !valid(&w, &first[0], 43),
+        "the suspect's healthy heartbeat arrived at 42"
+    );
+}
+
+#[test]
 fn record_read_age_admitted_and_exported() {
     let records = [record(1, 11, 2), record(2, 12, 2)];
     let mut w = watch(&records);
