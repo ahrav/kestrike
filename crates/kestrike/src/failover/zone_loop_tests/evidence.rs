@@ -1794,6 +1794,49 @@ fn a_wait_stamp_leaves_by_its_age_behind_the_host_s_last_report_alone() {
     assert_eq!(waited(&reports, 1), Some(START + bound + 1));
 }
 
+#[test]
+fn the_unhealthy_count_runs_over_promoted_reports_of_one_boot_and_ends_at_one_that_reads_otherwise()
+{
+    use crate::failover::report::Health;
+    let mut reports = ReportMemory::default();
+    reports.track(&directory(1, 1), START);
+    let sealed = |sequence: u64, health: Option<Health>| {
+        let mut report = report(1, sequence);
+        report.host.health = health;
+        report
+    };
+    let unhealthy = Some(Health::Unhealthy);
+    let kept = BootAdmission::Kept { slot: 0 };
+    let count = |reports: &ReportMemory| reports.unhealthy(host(1));
+    reports.accepted(sealed(1, unhealthy), BootAdmission::New { slot: 0 }, START);
+    reports.accepted(sealed(2, unhealthy), kept, START + S);
+    assert_eq!(count(&reports), 2);
+    reports.accepted(sealed(2, unhealthy), kept, START + 2 * S);
+    assert_eq!(count(&reports), 2, "a repeated sequence");
+    let mut risen = sealed(1, Some(Health::Healthy));
+    risen.writer.boot = [0x5c; 16];
+    reports.accepted(risen, BootAdmission::Kept { slot: 1 }, START + 3 * S);
+    assert_eq!(reports.latest(host(1)).map(|held| held.sequence), Some(2));
+    assert_eq!(count(&reports), 2, "a report that promotes no boot");
+    reports.unanswered(host(1), START + 4 * S);
+    assert_eq!(count(&reports), 2, "a failed read");
+    reports.accepted(sealed(3, unhealthy), kept, START + 5 * S);
+    assert_eq!(count(&reports), 3);
+    reports.accepted(sealed(4, Some(Health::Healthy)), kept, START + 6 * S);
+    assert_eq!(count(&reports), 0, "a healthy report");
+    reports.accepted(sealed(5, unhealthy), kept, START + 7 * S);
+    reports.accepted(sealed(6, None), kept, START + 8 * S);
+    assert_eq!(count(&reports), 0, "a report with no health bit");
+    reports.accepted(sealed(7, unhealthy), kept, START + 9 * S);
+    reports.accepted(sealed(8, unhealthy), kept, START + 10 * S);
+    assert_eq!(count(&reports), 2);
+    let mut rebooted = sealed(1, unhealthy);
+    rebooted.writer.boot = [0x6d; 16];
+    reports.accepted(rebooted, BootAdmission::New { slot: 2 }, START + 11 * S);
+    assert_eq!(count(&reports), 1, "a new boot");
+    assert_eq!(reports.unhealthy(host(2)), 0, "an untracked host");
+}
+
 /// A report that takes no baseline and stamps no advance leaves the held report as it was, so the held report and
 /// the stamp the silence reads stay those of one accepted report. Three direct calls stamp nothing: a slot at or
 /// above [`BOOTS`], the sequence the slot already holds for the boot, and a kept admission of another boot on the

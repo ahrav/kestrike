@@ -118,6 +118,9 @@ pub struct HostView {
     pub advanced_us: Option<u64>,
     /// The loop time of the host's last answered report read before the advance recorded in `advanced_us`.
     pub preceded_us: Option<u64>,
+    /// The count of the host's consecutive promoted reports, ending at `report`, whose `health` reads unhealthy
+    /// (`ReportMemory::unhealthy`).
+    pub unhealthy: u32,
     /// This tick's evidence apart from the directory state shows that the host answers no new probe
     /// (`evidence::answers_no_probe`): its instance is down, or its checks are impaired past their dwell under a
     /// report silent past the silence window with no unanswered report read inside that window. QUORUM-PREMISE in
@@ -695,6 +698,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 report: self.reports.latest(host).cloned(),
                 advanced_us: (silence.advanced).then(|| now_us.saturating_sub(silence.silent_us)),
                 preceded_us: self.reports.preceded_us(host),
+                unhealthy: self.reports.unhealthy(host),
                 down: answers_no_probe(&rule, silence, answered_us, instance),
             }
         };

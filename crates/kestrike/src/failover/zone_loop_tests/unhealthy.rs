@@ -1,0 +1,208 @@
+use std::collections::BTreeMap;
+
+use crate::failover::records::Host;
+use crate::failover::report::Health;
+use crate::failover::sim::host;
+use crate::failover::zone_loop::plan::{Step, Survey};
+use crate::failover::zone_loop::status::{Blocker, ShardState};
+
+use super::actuate::{Cell, take_over};
+use super::survey::state_of;
+
+type Row = (ShardState, Option<Blocker>);
+
+const PROTECTED: Row = (ShardState::Protected, None);
+const NAMES_SILENT: Option<Blocker> = Some(Blocker::StandbySilent);
+const UNHEALTHY: Row = (ShardState::StandbyUnhealthy, NAMES_SILENT);
+
+fn standbys(cell: &Cell) -> Vec<Option<u64>> {
+    let shards = 1..=cell.fixture.shards;
+    let named = shards.map(|number| cell.shard(number).standby.map(Host::get));
+    named.collect()
+}
+
+fn owners(cell: &Cell) -> Vec<u64> {
+    let shards = 1..=cell.fixture.shards;
+    shards
+        .map(|number| cell.shard(number).owner.get())
+        .collect()
+}
+
+fn steps(survey: &Survey) -> Vec<u32> {
+    let steps = survey.plan().steps.iter();
+    steps.map(|step: &Step| step.shard().get()).collect()
+}
+
+fn rows(survey: &Survey, shards: u32) -> Vec<Row> {
+    (1..=shards)
+        .map(|number| state_of(survey.plan(), number))
+        .collect()
+}
+
+fn declare(cell: &mut Cell, hosts: &[u64], health: Health) {
+    let sealed = hosts.iter().map(|&number| (number, health));
+    cell.fixture.health.extend(sealed);
+}
+
+/// H2 and H3 serve as standbys for each other's shards.
+fn ring(shards: u32) -> Cell {
+    let mut cell = Cell::new(6, shards);
+    cell.fixture.waiting = true;
+    cell.silent.extend([1, 5]);
+    cell.run_until(120, Cell::designated);
+    cell.silent.clear();
+    for _ in 0..4 {
+        cell.tick();
+    }
+    let named = standbys(&cell);
+    assert_eq!(named[..2], [Some(3), Some(2)]);
+    assert_eq!(named.get(2).copied().flatten(), (shards == 3).then_some(3));
+    assert_eq!(owners(&cell)[..2], [2, 3]);
+    cell
+}
+
+#[test]
+fn two_hosts_that_stand_for_each_other_and_read_unhealthy_yield_their_roles_and_both_shards_move() {
+    let mut cell = ring(2);
+    declare(&mut cell, &[2, 3], Health::Unhealthy);
+    for at in 0..2 {
+        let (survey, _) = cell.tick();
+        assert_eq!(rows(&survey, 2), [PROTECTED; 2], "report {at}");
+        assert_eq!(steps(&survey), [0u32; 0]);
+    }
+    let (survey, _) = cell.tick();
+    for number in [1, 2] {
+        let (state, blocker) = state_of(survey.plan(), number);
+        assert!(matches!(state, ShardState::Enrolling { .. }), "{state:?}");
+        assert_eq!(blocker, NAMES_SILENT, "shard {number}");
+    }
+    cell.run_until(20, |cell| standbys(cell) == [Some(1), Some(4)]);
+    assert_eq!(take_over(&cell, 1), host(1));
+    assert_eq!(take_over(&cell, 2), host(4));
+    declare(&mut cell, &[2, 3], Health::Healthy);
+    cell.run_until(40, Cell::designated);
+    assert_eq!(owners(&cell), [1, 4]);
+}
+
+#[test]
+fn a_shard_whose_standby_is_one_of_the_two_gets_another_standby_that_takes_it_over_when_its_owner_ends()
+ {
+    let mut cell = ring(3);
+    declare(&mut cell, &[2, 3], Health::Unhealthy);
+    cell.run_until(20, |cell| standbys(cell) == [Some(1), Some(4), Some(5)]);
+    assert_eq!(owners(&cell), [2, 3, 4]);
+    cell.lose(4);
+    for _ in 0..3 {
+        cell.tick();
+    }
+    assert_eq!(take_over(&cell, 3), host(5));
+    let mut twin = ring(3);
+    twin.lose(4);
+    for _ in 0..3 {
+        twin.tick();
+    }
+    assert_eq!(take_over(&twin, 3), host(3));
+}
+
+#[test]
+fn one_quiet_process_moves_its_shard_and_no_standby_role_of_its_host() {
+    let mut cell = ring(2);
+    declare(&mut cell, &[2], Health::Unhealthy);
+    for at in 0..2 {
+        let (survey, _) = cell.tick();
+        assert_eq!(rows(&survey, 2), [PROTECTED; 2], "report {at}");
+        assert_eq!(steps(&survey), [0u32; 0]);
+    }
+    assert_eq!(take_over(&cell, 1), host(3));
+    declare(&mut cell, &[2], Health::Healthy);
+    for at in 0..20 {
+        let (survey, _) = cell.tick();
+        assert_eq!(state_of(survey.plan(), 2), PROTECTED, "tick {at}");
+        assert!(steps(&survey).iter().all(|&shard| shard == 1));
+        assert_eq!(standbys(&cell)[1], Some(2), "tick {at}");
+    }
+    assert!(cell.designated());
+}
+
+#[test]
+fn two_unhealthy_reports_a_healthy_one_and_two_unhealthy_reports_move_no_role() {
+    let mut cell = ring(2);
+    let unhealthy = [true, true, false, true, true, false, false];
+    for (at, unhealthy) in unhealthy.into_iter().enumerate() {
+        let health = match unhealthy {
+            true => Health::Unhealthy,
+            false => Health::Healthy,
+        };
+        declare(&mut cell, &[2, 3], health);
+        let (survey, _) = cell.tick();
+        assert_eq!(rows(&survey, 2), [PROTECTED; 2], "report {at}");
+        assert_eq!(steps(&survey), [0u32; 0]);
+        assert_eq!(standbys(&cell), [Some(3), Some(2)]);
+    }
+}
+
+#[test]
+fn an_owner_lost_beside_a_standby_that_reads_unhealthy_yields_nothing() {
+    let mut cell = ring(2);
+    cell.lose(2);
+    declare(&mut cell, &[3], Health::Unhealthy);
+    for at in 0..15 {
+        let (survey, _) = cell.tick();
+        assert_eq!(state_of(survey.plan(), 1), PROTECTED, "tick {at}");
+        assert!(steps(&survey).iter().all(|&shard| shard != 1));
+        assert_eq!(standbys(&cell)[0], Some(3), "tick {at}");
+    }
+    cell.fixture.suspects.insert(3, 5_000_000);
+    let (survey, _) = cell.tick();
+    let suspecting = (ShardState::Protected, Some(Blocker::SelfSuspect));
+    assert_eq!(state_of(survey.plan(), 1), suspecting);
+}
+
+#[test]
+fn a_zone_whose_every_host_reads_unhealthy_names_the_reason_and_moves_no_role() {
+    let mut cell = ring(2);
+    declare(&mut cell, &[1, 2, 3, 4, 5, 6], Health::Unhealthy);
+    for at in 0..30 {
+        let (survey, _) = cell.tick();
+        let expected = match at < 2 {
+            true => PROTECTED,
+            false => UNHEALTHY,
+        };
+        assert_eq!(rows(&survey, 2), [expected; 2], "report {at}");
+        assert_eq!(steps(&survey), [0u32; 0]);
+        assert_eq!(standbys(&cell), [Some(3), Some(2)]);
+    }
+}
+
+#[test]
+fn a_census_entry_s_host_that_reads_unhealthy_takes_no_step_until_a_report_reads_healthy() {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let slot = |cell: &Cell| {
+        let census = super::actuate::census_of(cell.store()).unwrap();
+        census.slot(super::actuate::shard(1)).map(|slot| slot.host)
+    };
+    let first = cell.shard(1).standby.unwrap();
+    cell.lose(first.get());
+    cell.run_until(40, |cell| slot(cell).is_some_and(|host| host != first));
+    let entry = slot(&cell).unwrap();
+    cell.unenrolled.push(entry.get());
+    declare(&mut cell, &[entry.get()], Health::Unhealthy);
+    for _ in 0..6 {
+        cell.tick();
+    }
+    assert!(cell.volume(1).live(entry).is_some());
+    cell.unenrolled.clear();
+    let mut taken = BTreeMap::new();
+    for at in 0..8 {
+        let (survey, _) = cell.tick();
+        taken.insert(at, steps(&survey));
+        assert_eq!(cell.shard(1).standby, Some(first), "tick {at}");
+        assert_eq!(slot(&cell), Some(entry), "tick {at}");
+    }
+    assert!(cell.volume(1).enrolled(entry).is_some());
+    assert!(taken.values().all(Vec::is_empty), "{taken:?}");
+    declare(&mut cell, &[entry.get()], Health::Healthy);
+    cell.run_until(10, |cell| cell.shard(1).standby == Some(entry));
+}

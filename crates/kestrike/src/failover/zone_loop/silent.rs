@@ -36,6 +36,8 @@ use crate::storage::store::{Store, WatermarkLog};
 /// Per shard, the current run of surveys on which the evidence of SILENT-STANDBY stands.
 pub(crate) type Named = BTreeMap<Shard, Run>;
 
+pub(crate) const UNHEALTHY_REPORTS: u32 = 3;
+
 /// One shard's run: its standby and active volume, and the loop times of its first survey and of its latest.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Run {
@@ -132,7 +134,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             runs.insert(held.shard, stood);
             let waited = self.reports.waited(standby, held.shard, volume);
             let taken_us = self.reports.taken_us(standby).unwrap_or(0);
-            if taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us {
+            let unhealthy = self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS;
+            if unhealthy || taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us {
                 silent.insert(held.shard);
             }
         }

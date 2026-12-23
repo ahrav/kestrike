@@ -327,7 +327,7 @@ use crate::failover::zone_loop::observe::{
     debtor,
 };
 use crate::failover::zone_loop::replace::Unissued;
-use crate::failover::zone_loop::silent::Named;
+use crate::failover::zone_loop::silent::{Named, UNHEALTHY_REPORTS};
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
 };
@@ -1101,6 +1101,17 @@ impl<'a> Zone<'a> {
             || report.is_some_and(|report| report.entries.iter().any(wait))
     }
 
+    fn unhealthy(&self, host: Host) -> bool {
+        (self.hosts.get(&host)).is_some_and(|view| view.unhealthy >= UNHEALTHY_REPORTS)
+    }
+
+    fn name_silent(&self, plan: &mut ShardPlan, standby: Host) {
+        plan.name_silent();
+        if plan.state == ShardState::StandbySilent && self.unhealthy(standby) {
+            plan.state = ShardState::StandbyUnhealthy;
+        }
+    }
+
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
     /// the active volume, the entry names another host than that standby and the owner, and the entry's target holds
     /// the record's generation and owner at the record's attempt or an earlier one, which an owner bump leaves.
@@ -1412,13 +1423,13 @@ impl<'a> Zone<'a> {
         if need == Need::Standby && self.verdict(record.owner) != HostEvidence::Live {
             return done(ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady));
         }
-        let silent = self.silent(records).is_some();
+        let silent = self.silent(records);
         if need == Need::Standby && self.device_guard(records, owner) {
-            let (state, blocker) = match silent {
-                true => (ShardState::StandbySilent, Blocker::StandbySilent),
-                false => (ShardState::NoCandidate, Blocker::DeviceFailureHold),
-            };
-            return done(state, Some(blocker));
+            let mut held = done(ShardState::NoCandidate, Some(Blocker::DeviceFailureHold));
+            if let Some(standby) = silent {
+                self.name_silent(&mut held.0, standby);
+            }
+            return held;
         }
         let (state, blocker, work, closed) = match self.enroll(records, need, ends) {
             (state, blocker, Work::InFlight(..) | Work::Start(_), closed)
@@ -1438,8 +1449,8 @@ impl<'a> Zone<'a> {
             closed,
             unit: Unit::Absent,
         };
-        if silent {
-            plan.name_silent();
+        if let Some(standby) = silent {
+            self.name_silent(&mut plan, standby);
         }
         (plan, work)
     }
@@ -1571,7 +1582,8 @@ impl<'a> Zone<'a> {
                     .then_some(Blocker::NoEligibleHost))
                 .or((self.hosts.get(&host))
                     .is_some_and(|view| self.undated(view, records))
-                    .then_some(Blocker::NoEligibleHost));
+                    .then_some(Blocker::NoEligibleHost))
+                .or((self.unhealthy(host)).then_some(Blocker::NoEligibleHost));
             let unopened = blocker == Some(Blocker::NoEligibleHost);
             let blocker = blocker
                 .filter(|_| !unopened)
@@ -1628,6 +1640,7 @@ impl<'a> Zone<'a> {
             .filter(|view| !self.undated(view, records))
             .filter(|view| self.silent(records) != Some(view.entry.host))
             .filter(|view| self.waits(records, view.entry.host))
+            .filter(|view| view.unhealthy < UNHEALTHY_REPORTS)
             .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
             .filter(|view| !self.moving.holds(view.entry.host))
             .filter(|view| !self.stuck(records, view.entry.host));
@@ -2998,8 +3011,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     }
     // SILENT-STANDBY: a start that the admission or a pass above left with no host reads its silent standby.
     for &(at, start) in &queue {
-        if zone.silent(start.records).is_some() {
-            shards[at].name_silent();
+        if let Some(standby) = zone.silent(start.records) {
+            zone.name_silent(&mut shards[at], standby);
         }
     }
     steps.extend(releases);

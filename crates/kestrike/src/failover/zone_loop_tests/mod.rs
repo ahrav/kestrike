@@ -24,6 +24,7 @@ mod successor;
 mod survey;
 mod tick;
 mod turns;
+mod unhealthy;
 mod units;
 mod unnamed_spare;
 mod unserved;

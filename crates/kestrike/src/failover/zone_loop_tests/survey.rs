@@ -250,6 +250,7 @@ impl Scene {
                 advanced_us: (self.advanced.get(&entry.host.get()).copied())
                     .unwrap_or(Some(u64::MAX)),
                 preceded_us: Some(u64::MAX),
+                unhealthy: 0,
                 // A scene's lost host stands for one whose instance ended.
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
             })
@@ -5054,6 +5055,26 @@ fn the_state_precedence_takes_the_first_state_that_holds() {
         [0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0],
         "a replace step for the lost volume with no receipt and for the open receipt alone"
     );
+}
+
+#[test]
+fn a_lone_candidate_whose_last_three_reports_read_unhealthy_takes_no_reservation() {
+    let planned = |count: u32| {
+        let mut scene = only(12);
+        let mut sealed = plenty(12);
+        sealed.host.health = Some(crate::failover::report::Health::Unhealthy);
+        scene.reports.insert(12, sealed);
+        let mut observation = scene.observation();
+        let hosts = &mut observation.zone.as_mut().unwrap().hosts;
+        let twelve = hosts.iter_mut().find(|view| view.entry.host == host(12));
+        twelve.unwrap().unhealthy = count;
+        plan_with(&observation, &bounds_with(|_| {}))
+    };
+    assert_eq!(reserves(&planned(2)), [(1, 12)]);
+    let held = planned(3);
+    assert_eq!(reserves(&held), []);
+    let none = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
+    assert_eq!(state_of(&held, 1), none);
 }
 
 #[test]

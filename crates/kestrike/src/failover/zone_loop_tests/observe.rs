@@ -123,6 +123,8 @@ pub(crate) struct Fixture {
     pub(crate) digests: BTreeMap<u64, [u8; 32]>,
     /// The self-suspicion dwell each host's report names, per host; a host absent from the map names none.
     pub(crate) suspects: BTreeMap<u64, u64>,
+    /// Each entry supplies the keyed host's report health; a missing entry yields `None`.
+    pub(crate) health: BTreeMap<u64, crate::failover::report::Health>,
     /// Whether each report the fixture seals holds its host's wait entries ([`Fixture::waits`]), as the report of a
     /// host whose standby processes run does. A fixture built with [`Fixture::new`] seals none.
     pub(crate) waiting: bool,
@@ -191,6 +193,7 @@ impl Fixture {
             headroom: unavailable_headroom(),
             digests: BTreeMap::new(),
             suspects: BTreeMap::new(),
+            health: BTreeMap::new(),
             waiting: false,
             stopped: std::collections::BTreeSet::new(),
             writers,
@@ -211,6 +214,7 @@ impl Fixture {
         };
         state.build.digest = self.digests.get(&number).copied();
         state.detector.self_suspect_us = self.suspects.get(&number).copied();
+        state.health = self.health.get(&number).copied();
         self.elapsed += REPORT_PERIOD_US;
         // A host seals one entry a volume: an entry of `entries` stands in place of the wait's for its shard and
         // volume.

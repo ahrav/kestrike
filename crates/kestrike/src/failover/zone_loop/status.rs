@@ -130,6 +130,7 @@ pub enum ShardState {
     /// entry for the shard and the active volume (SILENT-STANDBY in `zone_loop::silent`). No host holds or takes
     /// the shard's census slot in its place, and the standby stays named.
     StandbySilent,
+    StandbyUnhealthy,
     /// The owner's host reads unknown or in conflict while the shard needs a standby.
     OwnerUnknown,
     VolumeImpaired,
@@ -172,6 +173,7 @@ impl ShardState {
             | Self::Closed
             | Self::StandbyUnknown
             | Self::StandbySilent
+            | Self::StandbyUnhealthy
             | Self::OwnerUnknown => None,
         }
     }
