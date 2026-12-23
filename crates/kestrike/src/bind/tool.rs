@@ -1217,9 +1217,10 @@ fn exited(
         // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call, and
         // `waitid` writes only to it. A descriptor in `id` is one the caller
         // owns across the call.
-        let waited = unsafe { libc::waitid(kind, id, info.as_mut_ptr(), options) };
-        if waited < 0 {
-            let error = io::Error::last_os_error();
+        let waited = kept_threads::descriptor::wrapped("waitid", || unsafe {
+            libc::waitid(kind, id, info.as_mut_ptr(), options)
+        });
+        if let Err(error) = waited {
             if block && error.raw_os_error() == Some(libc::EINTR) {
                 continue;
             }

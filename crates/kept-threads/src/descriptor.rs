@@ -250,7 +250,7 @@ pub(crate) fn failed(call: &str, result: libc::c_long) -> io::Error {
 /// `wrapped` sets the calling thread's `errno` to 0 immediately before
 /// calling `made`, so a -1 that `made` returns with `errno` unwritten
 /// leaves `errno` at 0.
-fn wrapped(call: &str, made: impl FnOnce() -> libc::c_int) -> io::Result<()> {
+pub fn wrapped(call: &str, made: impl FnOnce() -> libc::c_int) -> io::Result<()> {
     // SAFETY: `__errno_location` returns the address of the calling
     // thread's `errno`, which lives as long as the thread.
     unsafe { *libc::__errno_location() = 0 };

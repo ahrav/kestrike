@@ -3,6 +3,7 @@
 //! filter runs in a fresh process so its settings cannot affect other
 //! cases.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::ops::Range;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -10,9 +11,11 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use super::fixture::answered;
 use super::host::{Kernel, SysfsKernel};
 use super::lock_directory_tests::body;
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
@@ -2428,6 +2431,194 @@ fn a_refused_descriptor_wait_ends_the_run_and_the_stop_with_its_error_and_no_wai
             );
             await_state(pid, None, 'Z');
             assert!(is_child(pid), "a wait by PID reaped {pid}");
+        },
+    );
+}
+
+/// The C library's `waitid` returns an `int`: it narrows `NARROWED` to -1
+/// and preserves the previous value of `errno`.
+const NARROWED: i64 = 0xFFFF_FFFF;
+
+/// `Answers` holds what a listener answers in the kernel's place: `open`
+/// for each `pidfd_open`, and the front of `waits` for each `waitid`. For
+/// `None`, the kernel runs the call.
+#[derive(Default)]
+struct Answers {
+    open: Option<Result<i64, libc::c_int>>,
+    waits: VecDeque<Result<i64, libc::c_int>>,
+    /// `waited` includes calls the listener passes to the kernel.
+    waited: usize,
+}
+
+impl Answers {
+    fn set(held: &Mutex<Self>, open: Option<libc::c_int>, waits: &[Result<i64, libc::c_int>]) {
+        *held.lock().unwrap_or_else(PoisonError::into_inner) = Self {
+            open: open.map(Err),
+            waits: waits.iter().copied().collect(),
+            waited: 0,
+        };
+    }
+
+    fn waited(held: &Mutex<Self>) -> usize {
+        held.lock().unwrap_or_else(PoisonError::into_inner).waited
+    }
+}
+
+fn under_answers<T: Send>(answers: &Mutex<Answers>, body: impl FnOnce() -> T + Send) -> T {
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let reported = |call: libc::c_long, jt: u8| libc::sock_filter {
+        jt,
+        ..statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            u32::try_from(call).expect("a system call number"),
+        )
+    };
+    // The system call's number is the first word of `seccomp_data`.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        reported(libc::SYS_pidfd_open, 2),
+        reported(libc::SYS_waitid, 1),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+    ];
+    answered(&filter, body, |call| {
+        let mut answers = answers.lock().unwrap_or_else(PoisonError::into_inner);
+        if libc::c_long::from(call.nr) == libc::SYS_waitid {
+            answers.waited += 1;
+            answers.waits.pop_front()
+        } else {
+            answers.open
+        }
+    })
+}
+
+#[test]
+fn a_tool_settles_as_released_only_on_an_echild_of_its_own_wait() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_settles_as_released_only_on_an_echild_of_its_own_wait",
+        CHILD_DEADLINE,
+        || {
+            const EINTR: Found = Found::Failed(Some(libc::EINTR));
+            let forged = spawn_sh("read line; echo 123456789; exec sleep 20");
+            let interrupted = spawn_sh("read line");
+            let reaped = spawn_sh("exit 0");
+            // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call,
+            // and `waitid` writes only to `info`.
+            let waited = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                libc::waitid(libc::P_PID, reaped.id(), &raw mut info, libc::WEXITED)
+            };
+            assert_eq!(waited, 0, "premise: the case reaps one tool itself");
+            let answers = Mutex::new(Answers::default());
+            under_answers(&answers, || {
+                let pid = forged.id();
+                Answers::set(&answers, Some(libc::ECHILD), &[Ok(NARROWED)]);
+                let mut running = Running::new(forged).within(8);
+                let confirmed = tool::acts();
+                Answers::set(&answers, None, &[]);
+                running.feed("go\n");
+                let error = running.run().expect_err("the run past its bound");
+                assert_eq!(
+                    (
+                        confirmed,
+                        stop_record(&error),
+                        error.kind(),
+                        error.to_string()
+                    ),
+                    (
+                        vec![UNOPENED, polled(By::Pid, Found::Failed(None))],
+                        None,
+                        ErrorKind::InvalidData,
+                        format!(
+                            "tool {pid} passed its standard-output bound: `waitid` returned -1 \
+                             beside no error number of the kernel's; its host effect is unknown"
+                        ),
+                    ),
+                    "a running tool whose confirming wait was answered with {NARROWED} beside a \
+                     stale `ECHILD`"
+                );
+                await_state(pid, Some("sleep"), 'S');
+                drop(running);
+                assert_eq!(
+                    tool::acts(),
+                    [],
+                    "the stop or the drop acted on an unwaited tool"
+                );
+
+                let mut running = Running::new(reaped);
+                assert_eq!(
+                    tool::acts(),
+                    [UNOPENED, polled(By::Pid, ECHILD)],
+                    "new of a tool another wait reaped"
+                );
+                let error = running.run().expect_err("the run of a released tool");
+                assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
+                drop(running);
+                assert_eq!(
+                    tool::acts(),
+                    [],
+                    "the run or the drop acted on a released tool"
+                );
+
+                Answers::set(&answers, None, &[Err(libc::EINTR)]);
+                let mut running = Running::new(interrupted);
+                assert_eq!(tool::acts(), [OPENED, polled(By::Pid, EINTR)], "new");
+                running.feed("go\n");
+                let error = running.run().expect_err("the run of an unwaited tool");
+                assert_eq!(error.raw_os_error(), Some(libc::EINTR), "{error}");
+                drop(running);
+                assert_eq!(
+                    tool::acts(),
+                    [],
+                    "the run or the drop acted on an unwaited tool"
+                );
+            });
+        },
+    );
+}
+
+#[test]
+fn a_blocking_wait_repeats_only_behind_an_eintr_of_its_own() {
+    exact_child::run(
+        "bind::tool_tests::a_blocking_wait_repeats_only_behind_an_eintr_of_its_own",
+        CHILD_DEADLINE,
+        || {
+            let rows = [
+                (Ok(NARROWED), Found::Failed(None), 1, true),
+                (Err(libc::EINTR), Found::Exited, 2, false),
+            ];
+            let tools = rows.map(|row| (spawn_sh("exec sleep 60"), row));
+            let answers = Mutex::new(Answers::default());
+            under_answers(&answers, || {
+                for (tool, (answer, found, waits, unreaped)) in tools {
+                    let pid = tool.id();
+                    let running = Running::new(tool);
+                    assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+                    Answers::set(&answers, None, &[answer]);
+                    // SAFETY: `__errno_location` returns the address of the
+                    // calling thread's `errno`, which lives as long as the
+                    // thread.
+                    unsafe { *libc::__errno_location() = libc::EINTR };
+                    drop(running);
+                    assert_eq!(
+                        (tool::acts(), Answers::waited(&answers)),
+                        (vec![BY_DESCRIPTOR, blocked(By::Descriptor, found)], waits),
+                        "the drop's signal and wait, and its `waitid` calls, where the first \
+                         was answered {answer:?}"
+                    );
+                    Answers::set(&answers, None, &[]);
+                    assert_eq!(
+                        is_child(pid),
+                        unreaped,
+                        "the drop's wait answered {answer:?}"
+                    );
+                }
+            });
         },
     );
 }
