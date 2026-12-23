@@ -8,7 +8,9 @@
 //! library [`shipped::library`] builds and holds each line the two programs
 //! print to the number the header states beside it, and does the same with
 //! `header/first.c`, a caller's first program, whose one line is the answer
-//! of a start from a whole record. The scripted case links that program
+//! of a start from a whole record, and with a copy of that program whose
+//! one defect is a budget of zero, whose answer shows that the record
+//! passed every check a start makes ahead of its last. The scripted case links that program
 //! against `header/scripted.c`, a stand-in for the library whose calls
 //! answer what the case scripts, and holds what the program does behind
 //! each answer of the start, of the get and of the stop to the header's
@@ -177,13 +179,52 @@ fn compiled(compiler: &str, language: &[&str], source: &Path) -> Result<(), Stri
     }
 }
 
-/// What `header/<name>.c` prints, compiled with `compiler` under
+/// What the program at `source` prints, compiled with `compiler` under
 /// `language`'s words and [`STRICT`] and linked against `library`.
-fn probe(library: &Path, compiler: &str, language: &[&str], name: &str) -> String {
+fn probe(library: &Path, compiler: &str, language: &[&str], source: &Path) -> String {
     let mut compile = Command::new(compiler);
     compile.args(language).args(STRICT).arg("-I").arg(include());
-    compile.arg(shipped::crate_dir().join(format!("tests/header/{name}.c")));
-    shipped::program(library, "header", name, &mut compile, &["-lkestrike_c"])
+    let name = source.file_stem().and_then(|name| name.to_str());
+    let name = name.expect("the program's source has a name");
+    shipped::program(
+        library,
+        "header",
+        name,
+        compile.arg(source),
+        &["-lkestrike_c"],
+    )
+}
+
+/// The source of `header/<name>.c` in the checkout under test.
+fn program(name: &str) -> PathBuf {
+    shipped::crate_dir().join(format!("tests/header/{name}.c"))
+}
+
+/// `first`, the text of the first program, with its engine's budget at zero
+/// and the budget's start error as the number it prints beside its start's
+/// answer. The budget's debit of the entries is the last check a start
+/// makes ahead of a native step, behind the path's form and every other
+/// check of the record, so the copy's start answers the budget's number
+/// only where the record passed each of those.
+fn unbudgeted(first: &str) -> String {
+    let budget = "config.engine_bytes = 64 * 1024 * 1024;";
+    let expected = "answer, KESTRIKE_START_CONFIG_MAPPINGS);";
+    let stands = first.contains(budget) && first.contains(expected);
+    assert!(stands, "the first program states its budget and its number");
+    let unbudgeted = first.replacen(budget, "config.engine_bytes = 0;", 1);
+    let named = "answer, KESTRIKE_START_CONFIG_DATAPLANE_ENGINE_BYTES);";
+    unbudgeted.replacen(expected, named, 1)
+}
+
+/// What `text`, a copy of the first program's source, prints: [`probe`] of
+/// the copy, written into a directory of this call's own.
+fn copied(library: &Path, compiler: &str, language: &[&str], text: &str) -> String {
+    let own = shipped::own_dir("header");
+    let source = own.join("first.c");
+    std::fs::write(&source, text).expect("the copy's source is written");
+    let printed = probe(library, compiler, language, &source);
+    std::fs::remove_dir_all(&own).expect("the copy's directory is removed");
+    printed
 }
 
 /// What `first`, the text of the first program, does against the stand-in
@@ -206,7 +247,12 @@ fn scripted(first: &str) -> Vec<(Option<i32>, Vec<String>)> {
     let binary = own.join("first");
     let mut program = Command::new(compiler);
     program.args(language).args(STRICT).arg("-I").arg(include());
-    program.arg(&source).arg("-o").arg(&binary).arg("-L").arg(&own);
+    program
+        .arg(&source)
+        .arg("-o")
+        .arg(&binary)
+        .arg("-L")
+        .arg(&own);
     program.args(["-Xlinker", "-rpath", "-Xlinker"]).arg(&own);
     shipped::output(program.arg("-lkestrike_c"));
     let run = |(script, ..): &Script| {
@@ -351,8 +397,8 @@ mod interface {
     use std::fs;
 
     use super::{
-        FIRST, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, declared, exported,
-        include, probe, scripted, shipped, stated,
+        FIRST, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied, declared,
+        exported, include, probe, program, scripted, shipped, stated, unbudgeted,
     };
 
     /// The crate's root, as the checkout under test holds it: read where the
@@ -389,25 +435,36 @@ mod interface {
     /// start wrote its result. A caller's
     /// first program, built the same two ways, starts from a whole record
     /// that names a mappings' file that does not stand, and its start
-    /// answers the header's number of a refused `mappings`: every check of
-    /// the record ahead of that read took the record.
+    /// answers the header's number of a refused `mappings`. That number is
+    /// also the answer to a path of another form, ahead of the record's
+    /// later checks, so the program runs a second time from a copy whose
+    /// one defect is a budget of zero: its start answers the header's number
+    /// of a refused `engine_bytes`, the last check a start makes ahead of a
+    /// native step, which says that the record, its path's form among the
+    /// rest, passed every check ahead of that one.
     #[test]
     fn a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back() {
         let library = shipped::library();
         for (compiler, language) in LANGUAGES {
-            let printed = probe(library, compiler, &language, "probe");
+            let printed = probe(library, compiler, &language, &program("probe"));
             assert_eq!(
                 agreed(&printed, &LINES),
                 Ok(()),
                 "{compiler} printed {printed:?}"
             );
-            let first = probe(library, compiler, &language, "first");
+            let first = probe(library, compiler, &language, &program("first"));
             assert_eq!(
                 agreed(&first, &FIRST),
                 Ok(()),
                 "{compiler}: the first program printed {first:?}; its start answers the thread's stage, \
                  and not the mappings' number, on a host that allows its polling thread no CPU below \
                  the native environment's limit on a core's number, and this case needs such a CPU"
+            );
+            let unbudgeted = copied(library, compiler, &language, &unbudgeted(&self::first()));
+            assert_eq!(
+                agreed(&unbudgeted, &FIRST),
+                Ok(()),
+                "{compiler}: the first program with no budget printed {unbudgeted:?}"
             );
         }
     }
@@ -595,12 +652,7 @@ mod interface {
                 6,
                 0,
             ),
-            (
-                "signal(SIGXFSZ, SIG_IGN) == SIG_ERR",
-                "0",
-                2,
-                UNGUARDED,
-            ),
+            ("signal(SIGXFSZ, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
             (
                 "\t\tprintf(\"get-cause %u\\n\", (unsigned)submitted.cause);\n\t\treturn 0;\n",
                 "\t\treturn 1;\n",
@@ -609,10 +661,32 @@ mod interface {
             ),
         ];
         for (decision, without, script, status) in plants {
-            assert!(first.contains(decision), "the first program holds `{decision}`");
-            assert_ne!(SCRIPTS[script].1, status, "`{decision}` decides script {script}");
+            assert!(
+                first.contains(decision),
+                "the first program holds `{decision}`"
+            );
+            assert_ne!(
+                SCRIPTS[script].1, status,
+                "`{decision}` decides script {script}"
+            );
             let planted = scripted(&first.replacen(decision, without, 1));
             assert_eq!(planted[script].0, Some(status), "without `{decision}`");
         }
+
+        // The first program whose mappings' path counts its terminating NUL: the path's form is refused under the number of `mappings` ahead of the budget's check, so the copy with no budget prints two numbers that differ.
+        let length = "(uint32_t)(sizeof mappings - 1)";
+        assert!(
+            first.contains(length),
+            "the first program states `{length}`"
+        );
+        let counted = first.replacen(length, "(uint32_t)(sizeof mappings)", 1);
+        let (compiler, language) = LANGUAGES[0];
+        let printed = copied(
+            shipped::library(),
+            compiler,
+            &language,
+            &unbudgeted(&counted),
+        );
+        assert!(agreed(&printed, &FIRST).is_err(), "{printed:?}");
     }
 }
