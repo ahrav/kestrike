@@ -5,8 +5,8 @@
 #![cfg(target_os = "linux")]
 
 use std::ffi::OsString;
-use std::fs;
-use std::os::unix::fs::symlink;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -37,6 +37,9 @@ const FAILED: &str = "/bin/sh  failed.sh";
 const SILENT: &str = "/bin/sh  silent.sh";
 /// A program that no tree holds.
 const ABSENT: &str = "./absent-program";
+/// A file its owner may execute and the kernel refuses as no executable: a shell's text with no
+/// interpreter line, which a shell would run to an identity's text and status 0.
+const UNFORMATTED: &str = "./unformatted";
 /// The file [`IDENTITY`] makes in the top level as it starts.
 const ASKED: &str = "identity.started";
 /// The file [`REFUSED`] makes in the top level as it starts.
@@ -100,10 +103,13 @@ fn tree(identity: &str, command: &str, expect: &str) -> Scratch {
             "echo 'unix user stand-in'\nexit 4\n".to_owned(),
         ),
         ("silent.sh", "echo '  '\n".to_owned()),
+        ("unformatted", "echo 'unix user stand-in'\n".to_owned()),
     ];
     for (name, text) in files {
         fs::write(top.join(name), text).expect("a file of the tree is written");
     }
+    fs::set_permissions(top.join("unformatted"), Permissions::from_mode(0o755))
+        .expect("the file is made executable");
     scratch
 }
 
@@ -287,11 +293,17 @@ fn an_unknown_fence_and_a_probe_that_exits_0_each_end_with_one_line_and_no_recei
 /// no text, each end the tool with status 2, one line of cause and no receipt. A missing program
 /// stands as the identity's string and as the probe's, in a row that expects the system's words
 /// for it, which a start through a shell would give beside a status other than 0 and so record
-/// as a refusal. Behind a failed or a silent identity stands the probe that is refused, which a
-/// tool that started it would record with an identity the validator does not take. Each row
+/// as a refusal. Behind a failed or a silent identity stands the probe that is refused. A tool
+/// that started it would record it: behind the silent identity with an identity the validator
+/// does not take, and behind the failed one with a text the validator takes, since the
+/// validator reads an identity's text and no status of it. Each row
 /// starts over a receipt of an earlier attempt, which is gone behind it: these endings stand
 /// behind the tool's removal. No row starts the probe that is refused: the file it makes as it
 /// starts is absent, where a tool that judged the identity behind both commands would leave it.
+/// A file the kernel refuses as no executable stands as each string too: a start that hands such
+/// a file to a shell, as the C library's search does behind a failed `execve`, runs its text,
+/// which as the identity lets the refused probe through to a receipt and as the probe ends the
+/// tool with status 1.
 #[test]
 fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_receipt() {
     let missing = "No such file or directory";
@@ -313,6 +325,18 @@ fn a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_recei
             "an identity that prints blanks alone",
             SILENT,
             REFUSED,
+            EXPECT,
+        ),
+        (
+            "the identity's string names a file the kernel refuses",
+            UNFORMATTED,
+            REFUSED,
+            EXPECT,
+        ),
+        (
+            "the probe's string names a file the kernel refuses",
+            IDENTITY,
+            UNFORMATTED,
             EXPECT,
         ),
     ];

@@ -8,12 +8,15 @@
 //! `chaos/receipts/fences/<fence-id>.json` under the checkout's top. Ahead of the removal, and
 //! again ahead of the write, it holds the receipt's directory to its place: under
 //! `chaos/receipts/` of the top, with no link on the way down to it. The removal and the write
-//! take the receipt by its name. Behind the removal the tool starts the row's
-//! `probe.identity` and its `probe.command`, in that order: each string is split into words as a
-//! POSIX shell splits a line and started with no shell, in the checkout's top, with the tool's own
-//! environment and standard input. A command's output is its standard output with its standard
-//! error behind it, read as UTF-8 with U+FFFD in the place of each malformed sequence and cut to
-//! its first 4,000 code points.
+//! take the receipt by its name.
+//!
+//! Behind the removal the tool starts the row's `probe.identity` and its `probe.command`, in
+//! that order. Each string is split into words by `split` of the crate's module `shell`, whose
+//! text states its rules for blanks, quotations and backslashes, with nothing in a word
+//! expanded. Its words are started by `execve` alone, with no shell, in the checkout's top, with
+//! the tool's own environment and standard input. A command's output is its standard output with
+//! its standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed
+//! sequence and cut to its first 4,000 code points.
 //!
 //! The tool writes a receipt only for a refused probe, one that exited with another status than 0
 //! and whose output, cut as above, holds the row's `probe.expect`: the receipt's own text is what
@@ -63,7 +66,9 @@ mod recorder {
     use crate::chaos_judges::core::receipt::stamp_now;
     use crate::chaos_judges::core::{LEDGER_BYTES, receipt_directory};
     use crate::json::{self, Integer, Object, Text, Value};
-    use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld};
+    use crate::process::{
+        Environment, Interrupt, captured_within, exec_last, refuse_ignored_sigchld,
+    };
     use crate::python::returncode;
     use crate::shell;
     use crate::tools::json_field::document::{Stop, finish};
@@ -95,13 +100,17 @@ mod recorder {
         let Some([program, arguments @ ..]) = words.as_deref() else {
             return Err(cannot("its words name no program".to_owned()));
         };
-        let child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(arguments)
             .current_dir(top)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        // The hook starts the program by `execve` alone, so a file the kernel refuses as no
+        // executable is an error of the start under every C library, and no shell runs it.
+        exec_last(&mut command, Environment::Inherited)
             .map_err(|error| cannot(error.to_string()))?;
+        let child = command.spawn().map_err(|error| cannot(error.to_string()))?;
         let output = captured_within(child, LIMIT, &Interrupt::new())
             .map_err(|stop| cannot(format!("signal {} ended its run", stop.0)))?
             .map_err(|error| cannot(error.to_string()))?
