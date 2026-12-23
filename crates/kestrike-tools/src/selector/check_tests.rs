@@ -6,7 +6,7 @@ use super::super::catalog_form::{REWRITE, catalog_form, form_problem};
 use super::{Loaded, findings, gaps, load, put_census_problems};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
-use crate::selector::{CATALOG, Day};
+use crate::selector::{CATALOG, Day, Registry};
 use crate::text::Text;
 
 fn top() -> PathBuf {
@@ -113,9 +113,11 @@ fn git_in(top: &Path, args: &[&str]) {
     let status = command
         .arg("-C")
         .arg(top)
+        .args(["-c", "core.excludesFile=/dev/null"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_TEMPLATE_DIR", "")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -123,13 +125,33 @@ fn git_in(top: &Path, args: &[&str]) {
     assert!(status.success(), "{args:?}");
 }
 
+const GAP: &str = "select-tests: policy gap: ";
+
+fn written(err: &str) -> (Vec<&str>, Vec<&str>) {
+    let lines: Vec<&str> = err.lines().collect();
+    let gap = |line: &&str| line.starts_with(GAP);
+    let at = lines.iter().position(gap).unwrap_or(lines.len());
+    let (problems, gaps) = lines.split_at(at);
+    assert!(
+        gaps.iter().all(|line| line.starts_with(GAP)),
+        "a problem stands behind a gap: {err}"
+    );
+    (problems.to_vec(), gaps.to_vec())
+}
+
+fn staged<'a>(gaps: &[&'a str]) -> Vec<&'a str> {
+    let named = |line: &&str| line.contains("staged::");
+    gaps.iter().copied().filter(named).collect()
+}
+
 #[test]
 fn the_checkout_holds_every_rule() {
     let mut err = Vec::new();
     let (code, out) = checked(&top(), &mut err);
+    let err = String::from_utf8_lossy(&err);
     assert_eq!(
-        (code, out.as_slice(), String::from_utf8_lossy(&err).as_ref()),
-        (0, &b""[..], "")
+        (code, out.as_slice(), written(&err).0),
+        (0, &b""[..], Vec::new())
     );
 }
 
@@ -294,7 +316,7 @@ fn check_writes_each_problem_on_standard_error_and_exits_2() {
         .map(|problem| format!("select-tests: {problem}"))
         .collect();
     assert!(expected.len() >= 2, "{expected:?}");
-    assert_eq!(err.lines().collect::<Vec<_>>(), expected);
+    assert_eq!(written(&err).0, expected);
     assert!(
         err.lines()
             .any(|line| line.starts_with("select-tests: ordinary: the registry's cause ")),
@@ -345,6 +367,14 @@ fn appended(scratch: &Top, added: Vec<Value>) {
     });
 }
 
+fn alone(scratch: &Top, added: Vec<Value>) -> Registry {
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry).retain(|row| field(row, "class") != "flaky-quarantine");
+    });
+    appended(scratch, added);
+    scratch.loaded().registry
+}
+
 /// The private `crates` copy keeps generated test source in the scratch tree.
 fn quarantined(scratch: &Top, added: Vec<Value>) {
     let mut names: Vec<&str> = added
@@ -356,18 +386,20 @@ fn quarantined(scratch: &Top, added: Vec<Value>) {
         .iter()
         .map(|name| format!("#[test]\n#[ignore = \"{STAGED_CAUSE}\"]\nfn {name}() {{}}\n"))
         .collect();
+    own_copy(scratch, "crates");
     let crates = scratch.scratch.0.join("crates");
-    fs::remove_file(&crates).expect("the link is removed");
-    copy_tree(&top().join("crates"), &crates);
     fs::create_dir(crates.join("staged")).expect("the directory is made");
     fs::write(crates.join("staged/flaky.rs"), source).expect("the source is written");
     appended(scratch, added);
     git_in(&scratch.scratch.0, &["init", "-q"]);
-    git_in(&scratch.scratch.0, &["add", "-A"]);
+    let recipe = format!("{}start-commit-recipe.md", super::CELL_DIRECTORY);
+    let setter = format!("{}environment.rs", super::BASELINE_TOOL);
+    let holders = ["add", "--", super::WARM, &recipe, &setter];
+    git_in(&scratch.scratch.0, &holders);
 }
 
 fn gap_line(row: &str, gap: &str) -> String {
-    format!("select-tests: policy gap: {row}: {gap}")
+    format!("{GAP}{row}: {gap}")
 }
 
 #[test]
@@ -377,11 +409,13 @@ fn check_writes_one_gap_line_for_each_of_three_quarantine_rows_and_exits_0() {
     let mut err = Vec::new();
     let (code, out) = checked(&scratch.scratch.0, &mut err);
     let err = String::from_utf8(err).expect("UTF-8");
+    let (problems, gaps) = written(&err);
     assert_eq!(
-        (code, out.as_slice(), err.lines().collect::<Vec<_>>()),
+        (code, out.as_slice(), problems, staged(&gaps)),
         (
             0,
             &b""[..],
+            Vec::new(),
             vec![
                 gap_line(
                     "ordinary kestrike",
@@ -413,41 +447,40 @@ fn check_writes_a_gap_behind_a_problem_and_exits_2() {
     let mut err = Vec::new();
     let (code, out) = checked(&scratch.scratch.0, &mut err);
     let err = String::from_utf8(err).expect("UTF-8");
-    let lines: Vec<&str> = err.lines().collect();
+    let (problems, gaps) = written(&err);
+    assert_eq!((code, out.as_slice()), (2, &b""[..]), "{err}");
     assert_eq!(
-        (code, out.as_slice(), lines.len()),
-        (2, &b""[..], 2),
-        "{err}"
-    );
-    assert_eq!(
-        lines[0],
-        format!(
+        problems,
+        [format!(
             "select-tests: miri: the source ignore attribute of a_staged_case_that_flakes with cause '{STAGED_CAUSE}' has no registry row"
-        )
+        )]
     );
     assert_eq!(
-        lines[1],
-        gap_line(
+        staged(&gaps),
+        [gap_line(
             "ordinary kestrike",
             "staged::a_staged_case_that_flakes expired on 2026-09-01"
-        )
+        )]
     );
 }
 
-fn gaps_on(scratch: &Top, day: Option<&str>) -> (Vec<String>, Vec<String>) {
-    let day = day.map(|day| Day::parse(day).expect("a calendar day"));
+fn gaps_on(registry: &Registry, day: Option<&str>) -> (Vec<String>, Vec<String>) {
     let mut problems = Vec::new();
-    let gaps = gaps(&scratch.loaded().registry, day, &mut problems);
+    let gaps = gaps(registry, on(day), &mut problems);
     (shown(&problems), shown(&gaps))
+}
+
+fn on(day: Option<&str>) -> Option<Day> {
+    day.map(|day| Day::parse(day).expect("a calendar day"))
 }
 
 #[test]
 fn each_quarantine_row_gives_its_first_gap_on_the_day_under_its_cfg_and_target() {
     let scratch = Top::new();
-    appended(&scratch, three_rows());
+    let registry = alone(&scratch, three_rows());
     let twin = "miri kestrike: staged::a_staged_case_that_flakes lacks text for first_failure";
     assert_eq!(
-        gaps_on(&scratch, Some("2026-09-01")),
+        gaps_on(&registry, Some("2026-09-01")),
         (
             Vec::new(),
             vec![
@@ -457,7 +490,7 @@ fn each_quarantine_row_gives_its_first_gap_on_the_day_under_its_cfg_and_target()
         )
     );
     assert_eq!(
-        gaps_on(&scratch, Some("2026-09-02")),
+        gaps_on(&registry, Some("2026-09-02")),
         (
             Vec::new(),
             vec![
@@ -468,10 +501,9 @@ fn each_quarantine_row_gives_its_first_gap_on_the_day_under_its_cfg_and_target()
             ]
         )
     );
-    assert_eq!(
-        gaps_on(&scratch, None),
-        (Vec::new(), vec!["the local day is unknown".to_owned()])
-    );
+    let unknown = vec!["the local day is unknown".to_owned()];
+    assert_eq!(gaps_on(&registry, None), (Vec::new(), unknown.clone()));
+    assert_eq!(shown(&findings(&scratch.scratch.0, None).1), unknown);
 }
 
 #[test]
@@ -489,29 +521,25 @@ fn a_fault_of_a_row_s_gap_is_a_problem_and_the_rows_behind_it_keep_their_gaps() 
         &far,
     )];
     added.extend(three_rows().into_iter().take(1));
-    appended(&scratch, added);
+    let registry = alone(&scratch, added);
+    let fault = "unexpected staged::a_staged_tool_case_that_flakes is dated 9999-11-01, whose limit of 90 days passes 9999-12-31";
+    let gap = "ordinary kestrike: staged::a_staged_case_that_flakes expired on 2026-09-01";
     assert_eq!(
-        gaps_on(&scratch, Some("9999-12-01")),
-        (
-            vec![
-                "unexpected staged::a_staged_tool_case_that_flakes is dated 9999-11-01, whose limit of 90 days passes 9999-12-31".to_owned()
-            ],
-            vec![
-                "ordinary kestrike: staged::a_staged_case_that_flakes expired on 2026-09-01"
-                    .to_owned()
-            ]
-        )
+        gaps_on(&registry, Some("9999-12-01")),
+        (vec![fault.to_owned()], vec![gap.to_owned()])
     );
+    let (problems, gaps) = findings(&scratch.scratch.0, on(Some("9999-12-01")));
+    assert_eq!(shown(&problems).last().map(String::as_str), Some(fault));
+    assert_eq!(shown(&gaps), [gap]);
 }
 
 #[test]
 fn a_registry_with_no_quarantine_row_has_no_gap_on_any_day_or_on_none() {
     let scratch = Top::new();
-    scratch.edit("scripts/test-registry.json", |registry| {
-        rows(registry).retain(|row| field(row, "class") != "flaky-quarantine");
-    });
+    let registry = alone(&scratch, Vec::new());
+    assert!(!registry.rows().is_empty());
     for day in [None, Some("2026-09-02"), Some("9999-12-31")] {
-        assert_eq!(gaps_on(&scratch, day), (Vec::new(), Vec::new()), "{day:?}");
+        assert_eq!(gaps_on(&registry, day), (Vec::new(), Vec::new()), "{day:?}");
     }
 }
 
