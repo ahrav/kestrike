@@ -877,7 +877,7 @@ fn a_write_over_a_stored_wide_record_refuses_before_any_request_and_a_flip_store
     let mut writer = client(&store);
     let read = writer.read::<ShardRecord>(key).unwrap();
     assert_eq!(*read.value(), past);
-    let sent = store.0.borrow().received();
+    let asked = store.0.borrow().asked();
     let unwritten = Err(StoreError::Codec(CodecError::Field));
     let target = crate::failover::retire::Target::of(read.value());
     let standby = Host::new(13).unwrap();
@@ -893,9 +893,16 @@ fn a_write_over_a_stored_wide_record_refuses_before_any_request_and_a_flip_store
         "the designation"
     );
     assert_eq!(
-        (store.0.borrow().received(), version()),
-        (sent, 5),
-        "no write reached the store"
+        (store.0.borrow().asked(), version()),
+        (asked, 5),
+        "no request reached the store"
+    );
+    let empty = Shared::new();
+    let created = client(&empty).create_shard(past).map(drop);
+    assert_eq!(
+        (created, empty.0.borrow().asked()),
+        (unwritten, 0),
+        "a create of the wide record sends no request"
     );
     writer.flip(&read).unwrap();
     let after = stored(&store).1;
@@ -3022,7 +3029,7 @@ fn immutable_manifest_fields_refuse_before_any_request() {
     for (next, rule) in refused {
         refuses_by_rule(&store, &mut owner, &read, next, rule, Client::replace);
     }
-    let unencodable = ShardRecord {
+    let unstorable = ShardRecord {
         ancestry: Ancestry::new(&[
             suffix(&current, 2, 10, 14, 14),
             suffix(&current, 4, 14, 15, crate::storage::LSN_LIMIT + 2),
@@ -3030,12 +3037,20 @@ fn immutable_manifest_fields_refuse_before_any_request() {
         .unwrap(),
         ..current
     };
+    let asked = store.0.borrow().asked();
     assert_eq!(
-        owner.replace(&read, unencodable).map(drop),
+        owner.replace(&read, unstorable).map(drop),
         Err(StoreError::Codec(CodecError::Field)),
-        "an end past LSN_LIMIT + 1 encodes bytes that refuse"
+        "the client refuses a successor whose suffix ends past LSN_LIMIT + 1"
     );
-    assert_eq!(store.0.borrow().commit_count(&key), commits);
+    assert_eq!(
+        (
+            store.0.borrow().asked(),
+            store.0.borrow().commit_count(&key)
+        ),
+        (asked, commits),
+        "no request reached the store"
+    );
     attempt(&mut owner, OWNER).unwrap();
     let bumped = owner.read::<ShardRecord>(key).unwrap();
     let commits = store.0.borrow().commit_count(&key);

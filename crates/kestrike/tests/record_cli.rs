@@ -366,16 +366,17 @@ fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_6_and_the_who
     };
     assert_eq!(value.len(), 267);
     assert_prints("shard#7", &value, &lines(6));
-    for other in [3u16, 5, 7] {
+    for (other, kind) in [(3u16, "Field"), (5, "Version"), (7, "Version")] {
         let mut refused = value.clone();
         refused[4..6].copy_from_slice(&other.to_be_bytes());
-        let printed = decode(&["shard#7"], &refused);
-        assert_eq!(
-            printed.status.code(),
-            Some(1),
-            "format {other}: {printed:?}"
+        let cause = match kind {
+            "Version" => carried("a shard record", &refused),
+            _ => String::new(),
+        };
+        let expected = format!(
+            "kestrike-record: the 267 bytes do not decode as the record of shard#7: {kind}\n{cause}"
         );
-        assert_eq!(text(&printed.stdout), "", "format {other}: {printed:?}");
+        assert_refused("shard#7", &decode(&["shard#7"], &refused), &expected);
     }
 }
 

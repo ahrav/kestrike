@@ -548,12 +548,16 @@ fn a_writer_of_a_wide_shard_version_is_refused_beside_this_build_and_admitted_be
             "a writer of versions up to {top} rolled back to this build"
         );
     }
+    assert_eq!(
+        (compatible(&landed, &current), compatible(&current, &landed)),
+        (Ok(()), Ok(())),
+        "this build beside the landed build, in both orders"
+    );
     let cases = [
-        ("this build over the landed build", landed, current, Ok(())),
         (
-            "this build rolled back to the landed build",
-            current,
+            "this build beside the landed build",
             landed,
+            current,
             Ok(()),
         ),
         (
