@@ -804,6 +804,7 @@ mod survey {
             },
             unnamed: Some(0),
             gate: None,
+            owed: 0,
             tick: 1,
             started_us: 0,
         }
