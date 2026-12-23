@@ -258,7 +258,10 @@ fn archive_io_and_later_refusals_are_incomplete() {
 
 #[test]
 fn capability_watchdogs_default_to_sixty_seconds_and_flags_override() {
-    let capabilities = Input::Capabilities(PathBuf::from("archive"));
+    let capabilities = Input::Capabilities {
+        archive: PathBuf::from("archive"),
+        profiles: Vec::new(),
+    };
     assert_eq!(
         initial_watchdog(&capabilities, None),
         Some(Duration::from_secs(60))

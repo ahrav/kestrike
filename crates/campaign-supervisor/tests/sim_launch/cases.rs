@@ -1926,6 +1926,76 @@ pub(crate) fn capabilities_list_the_verified_worker_contract() {
         ended.reason()
     );
 }
+
+/// `capabilities --profile` applies the sweep's profile rule to each name
+/// in order. At the first failing name, the command exits 2 with class
+/// `rejected` and writes one JSON line to standard output. The line's
+/// `reason` names the failing profile and explains why the rule rejects it.
+/// The `capabilities` field is null.
+pub(crate) fn capabilities_refuse_the_first_profile_a_sweep_cannot_freeze() {
+    let run = |name: &str, profiles: &str, listing: Option<&str>| {
+        let case = Case::new(name);
+        if let Some(listing) = listing {
+            case.plan("capabilities.out", listing);
+        }
+        let ended = case.ended(self::output(case.command(&[
+            OsStr::new("capabilities"),
+            OsStr::new("--archive"),
+            archive().0.as_os_str(),
+            OsStr::new("--profile"),
+            OsStr::new(profiles),
+        ])));
+        assert_eq!(case.calls(), ["capabilities"], "{name}");
+        ended
+    };
+    let taken = run("profiles-taken", "upload,planted,upload", None);
+    taken.class(0, "counts");
+    let line: serde_json::Value = serde_json::from_str(taken.stdout.trim()).expect("JSON");
+    assert_eq!(line["capabilities"].as_str(), Some(LISTING));
+    assert!(
+        taken
+            .reason()
+            .starts_with("capabilities 2, manifest 2, summary 1, "),
+        "{}",
+        taken.reason()
+    );
+    let planned = LISTING.replacen(
+        "profile: planted class=control support=implemented",
+        "profile: planted class=control support=planned",
+        1,
+    );
+    assert_ne!(planned, LISTING, "the listing holds the planted profile");
+    for (name, profiles, listing, reason) in [
+        (
+            "profile-unlisted",
+            "upload,uploads,settled-batched",
+            None,
+            "profile uploads has no listed held bounds",
+        ),
+        (
+            "profile-family",
+            "settled-batched",
+            None,
+            "profile settled-batched has no listed held bounds",
+        ),
+        (
+            "profile-planned",
+            "upload,planted",
+            Some(planned.as_str()),
+            "profile planted must be implemented and unqualified",
+        ),
+    ] {
+        let refused = run(name, profiles, listing);
+        refused.class(2, "rejected");
+        assert_eq!(refused.reason(), reason, "{name}");
+        assert_eq!(refused.stderr, "", "{name}");
+        let lines: Vec<&str> = refused.stdout.lines().collect();
+        assert_eq!(lines.len(), 1, "{name}: {}", refused.stdout);
+        let line: serde_json::Value = serde_json::from_str(lines[0]).expect("JSON");
+        assert_eq!(line["reason"].as_str(), Some(reason), "{name}");
+        assert!(line["capabilities"].is_null(), "{name}: {line}");
+    }
+}
 pub(crate) fn fresh_replay_preserves_the_frozen_failure() {
     let (case, source) = triage_case("reproduced-failure", true);
     let before = fs::read(&source).expect("source");

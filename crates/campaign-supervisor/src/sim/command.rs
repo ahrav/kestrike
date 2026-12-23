@@ -67,7 +67,12 @@ pub enum Input {
         output: Option<PathBuf>,
     },
     /// The verified archive’s capability contract.
-    Capabilities(PathBuf),
+    Capabilities {
+        archive: PathBuf,
+        /// `capabilities` reports the first profile that fails the
+        /// `assignable` check.
+        profiles: Vec<String>,
+    },
     /// A fresh replay of a raw bundle.
     Replay { archive: PathBuf, bundle: PathBuf },
     /// Replay the frozen inputs of a verified artifact directory.
@@ -155,7 +160,9 @@ pub fn sim(input: &Input, options: &Options) -> Ended {
     let (name, ran) = match input {
         Input::Manifest { archive, manifest } => ("run", command.run(archive, manifest)),
         Input::Bundle { archive, bundle } => ("inspect", command.inspect(archive, bundle)),
-        Input::Capabilities(archive) => ("capabilities", command.capabilities(archive)),
+        Input::Capabilities { archive, profiles } => {
+            ("capabilities", command.capabilities(archive, profiles))
+        }
         Input::Replay { archive, bundle } => {
             ("replay", command.replay_bundle(archive, bundle, None))
         }
@@ -275,12 +282,12 @@ pub fn sim(input: &Input, options: &Options) -> Ended {
         artifact: Some(command.store.path().to_owned()),
         capabilities: command
             .capabilities
-            .filter(|_| matches!(input, Input::Capabilities(_)) && class == Sim::Counts),
+            .filter(|_| matches!(input, Input::Capabilities { .. }) && class == Sim::Counts),
     }
 }
 
 fn initial_watchdog(input: &Input, supplied: Option<Duration>) -> Option<Duration> {
-    supplied.or_else(|| matches!(input, Input::Capabilities(_)).then_some(LISTING_WATCHDOG))
+    supplied.or_else(|| matches!(input, Input::Capabilities { .. }).then_some(LISTING_WATCHDOG))
 }
 
 fn published(class: Sim, reason: String, record: Result<Creation, store::Error>) -> (Sim, String) {
@@ -465,9 +472,13 @@ pub(super) struct Command {
 }
 
 impl Command {
-    fn capabilities(&mut self, path: &Path) -> Result<Stop, Stop> {
+    fn capabilities(&mut self, path: &Path, profiles: &[String]) -> Result<Stop, Stop> {
         let mut archive = self.load(path)?;
         let listing = self.listing(&mut archive)?;
+        for name in profiles {
+            crate::campaign::assignable(&listing, name)
+                .map_err(|error| rejected(error.to_string()))?;
+        }
         Ok(Stop(
             Sim::Counts,
             format!(
