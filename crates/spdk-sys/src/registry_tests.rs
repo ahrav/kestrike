@@ -111,7 +111,7 @@ fn probe(plain: Option<&str>) -> String {
     let dir = out.join(format!("probe-{}", plain.unwrap_or("whole")));
     fs::create_dir_all(&dir).unwrap();
     let binary = dir.join("probe");
-    link(out, "probe.o", &binary, plain);
+    link(out, "probe.o", &binary, plain, None);
     let run = Command::new(&binary).output().unwrap();
     assert!(
         run.status.success(),
@@ -121,7 +121,13 @@ fn probe(plain: Option<&str>) -> String {
     String::from_utf8(run.stdout).unwrap().trim().into()
 }
 
-pub(crate) fn link(objects: &Path, object: &str, binary: &Path, plain: Option<&str>) {
+pub(crate) fn link(
+    objects: &Path,
+    object: &str,
+    binary: &Path,
+    plain: Option<&str>,
+    wrapped: Option<&str>,
+) {
     let out = Path::new(env!("OUT_DIR"));
     let stub = binary.with_file_name("stub.rs");
     fs::write(&stub, "#![no_main]\n").unwrap();
@@ -144,7 +150,8 @@ pub(crate) fn link(objects: &Path, object: &str, binary: &Path, plain: Option<&s
         .arg(format!("-Lnative={}", objects.display()))
         .arg(format!("-Lnative={}", out.display()))
         .arg(format!("-Lnative={}", out.join("archives").display()))
-        .arg(format!("-lstatic:+verbatim={object}"));
+        .arg(format!("-lstatic:+verbatim={object}"))
+        .args(wrapped.map(|symbol| format!("-Clink-arg=-Wl,--wrap={symbol}")));
     let plan = fs::read_to_string(out.join("link-plan.txt")).unwrap();
     let mut plain_archives = 0;
     for line in plan.lines() {

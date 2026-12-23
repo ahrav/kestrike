@@ -89,7 +89,7 @@ const MAPPED: &str = "SPDK_SYS_SIGBUS_MAPPED";
 const EARLY: &CStr = c"SPDK_SYS_SIGBUS_EARLY";
 const TAKEN: &str = "the program's SIGBUS handler took the fault\n";
 const TAKEN_STATUS: c_int = 86;
-const BOUND: Duration = Duration::from_secs(10);
+pub(crate) const BOUND: Duration = Duration::from_secs(10);
 /// `PROBE_MODE` names the environment variable that selects the probe's case.
 const PROBE_MODE: &str = "SPDK_SYS_SIGBUS_PROBE";
 const PROBE_REPAIRED: &str = "read 0: the error handler repaired 1\n";
@@ -327,7 +327,7 @@ fn drained<R: Read + Send + 'static>(mut stream: R) -> std::thread::JoinHandle<V
     })
 }
 
-fn waited(command: &mut Command) -> (Option<ExitStatus>, String, String) {
+pub(crate) fn waited(command: &mut Command) -> (Option<ExitStatus>, String, String) {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -412,7 +412,7 @@ fn probed(case: &str, mode: Option<&str>) -> Ended {
         "compiling the probe: {}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    crate::registry_tests::link(&dir, "sigbus_probe.o", binary, None);
+    crate::registry_tests::link(&dir, "sigbus_probe.o", binary, None, None);
     File::create_new(mapped).unwrap();
     let mut command = Command::new(binary);
     command.arg(mapped).env_remove(PROBE_MODE);

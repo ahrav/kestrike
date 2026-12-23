@@ -258,6 +258,9 @@ mod layout_table {
     include!(concat!(env!("SPDK_SYS_GENERATED"), "/layout_table.rs"));
 }
 
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod doorbell_tests;
+
 #[cfg(test)]
 mod generated_tests;
 
