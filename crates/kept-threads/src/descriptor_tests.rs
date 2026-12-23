@@ -166,6 +166,11 @@ fn the_kind_of_a_descriptor_is_the_file_type_and_the_device_that_fstat_reports()
             "descriptor {held}"
         );
     }
+    assert_eq!(
+        kind(libc::AT_FDCWD).map_err(|error| error.kind()),
+        Err(io::ErrorKind::InvalidInput),
+        "`AT_FDCWD`, which `statx` reads as the working directory"
+    );
 }
 
 /// `NARROWED` lies outside the kernel's error range. A wrapper that checks
@@ -2865,29 +2870,12 @@ fn an_open_answered_with_a_held_number_is_refused_and_that_number_closed() {
     });
 }
 
-fn unopened() -> RawFd {
-    let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
-    // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least number
-    // by value.
-    let high = unsafe { libc::fcntl(read.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 1000) };
-    assert!(
-        high >= 1000,
-        "premise: the pipe is duplicated at a high number"
-    );
-    // SAFETY: `high` is the descriptor the duplication just returned, which
-    // this function alone holds.
-    let shut = unsafe { libc::close(high) };
-    assert_eq!(shut, 0, "premise: the duplicate closes");
-    assert!(closed(high), "premise: the number names no descriptor");
-    high
-}
-
 #[test]
 fn an_open_answered_with_a_number_that_names_no_descriptor_adopts_nothing() {
     let id = "child::tests::descriptor::an_open_answered_with_a_number_that_names_no_descriptor_adopts_nothing";
     run(id, DEADLINE, || {
         check_proc().expect("premise: `/proc` numbers the case");
-        let dead = unopened();
+        let dead = RawFd::MAX;
         compared(
             libc::SYS_close,
             0,

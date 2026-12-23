@@ -793,6 +793,12 @@ pub(crate) fn in_proc(fd: RawFd) -> io::Result<()> {
 
 /// `kind` returns `(file type bits, device ID)` for the file at `fd`.
 pub(crate) fn kind(fd: RawFd) -> io::Result<(libc::mode_t, u64)> {
+    if fd < 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{fd} is no descriptor number"),
+        ));
+    }
     let found = seen(fd, c"", libc::AT_EMPTY_PATH)?;
     let (major, minor) = found.device;
     Ok((found.kind, libc::makedev(major, minor)))
