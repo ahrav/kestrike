@@ -781,16 +781,26 @@ this instance and a boot ID of the kernel's form other than this boot's,
 and each device it names stands at its recorded address with PCI IDs the
 record admits, on its kernel driver, `nvme` for a controller and `ena` for
 an ENI, which the record names as its original driver, the release
-removes the record alone: it writes no driver, no
+removes the record and moves no device: it writes no driver, no
 override and no network state, leaves the directory's `bind.lock` and
 `soak-store` in place, prints
 `cleared the record of the earlier boot <boot>` on standard output and
 exits 0. The bind then runs in that directory as a first bind does. The
-release takes the state directory's lock and the lock of each recorded
+release takes the state directory's lock, whose taking removes a whole or
+empty staging file of the directory's records as for every bind and
+release, and the lock of each recorded
 device, and refuses a device that the record of an `--other-state-dir`
 names, as every release does: on a host with other owners, give it their
-directories as the bind gives them. Where one of those conditions of the
-boot ID or of a device fails, the release keeps the record byte for byte
+directories as the bind gives them. A release decides by the record it
+reads under the state directory's lock: where a bind of this boot has put
+its record there since the record of the earlier boot was seen, the same
+command restores that record's devices and prints `released`. So keep
+every other bind, release and client start off the directory until the
+release has returned. The state directory's lock refuses ahead of every
+condition, and a device's lock and another owner's record ahead of the
+conditions of the devices, each with its own line and with the record
+kept. Where the release reaches a condition of the boot ID or of a device
+and that condition fails, it keeps the record byte for byte
 and refuses with `Mappings(Boot)`, before any driver write: a boot ID of
 another form, in the record or as the host reads its own, a record that
 names another original driver, or a recorded device that is absent,
