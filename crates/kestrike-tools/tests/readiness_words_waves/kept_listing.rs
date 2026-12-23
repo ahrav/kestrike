@@ -285,3 +285,72 @@ fn the_runbook_s_upgrade_patterns_take_a_name_of_64_lowercase_hexadecimal_digits
     assert_eq!(run.stderr, b"");
     assert_eq!(run.stdout, expected);
 }
+
+#[test]
+fn the_runbook_s_upgrade_names_each_entry_of_a_listing_by_its_place_behind_the_pattern_s_builder() {
+    let scratch = Scratch::within(scratch_root(), "kept-listing-places");
+    let dir = state(&scratch);
+    let refused: Vec<String> = ["0123456789abcdef", "fedcba9876543210"]
+        .iter()
+        .map(|digits| format!("authority-refused-{}.tmp", digits.repeat(4)))
+        .collect();
+    for name in refused
+        .iter()
+        .map(String::as_str)
+        .chain(["mappings.tmp", "authority.tmp"])
+    {
+        empty(&dir.join(name));
+    }
+    let conditions = entry_conditions();
+    let (listing, count) = commands();
+    let named = |pattern: &str, place: &str| {
+        let script = [
+            "dir=$1",
+            span(&conditions, "digits=").as_str(),
+            "printf '%s\\n' \"${n-unset}\"",
+            span(&conditions, pattern).as_str(),
+            listing.as_str(),
+            count.as_str(),
+            place,
+            span(&conditions, "name=${found[n]").as_str(),
+            span(&conditions, "kept=\"$dir/$name.legacy\"").as_str(),
+            span(&conditions, "printf '%s\\n' \"$name\"").as_str(),
+            "printf '%s\\n' \"$kept\"",
+        ]
+        .join("\n");
+        let run = bash(&script, &[dir.as_os_str()], &host_path());
+        assert_eq!(run.stderr, b"", "{pattern}");
+        let text = String::from_utf8(run.stdout).expect("the output is text");
+        let lines: Vec<&str> = text.lines().collect();
+        let [length, n, counted, name, kept] = lines[..] else {
+            panic!(
+                "{pattern}: the script printed {} lines: {text}",
+                lines.len()
+            );
+        };
+        assert_eq!((length, n), ("512", "unset"), "{pattern}");
+        assert_eq!(
+            kept,
+            format!("{}/{name}.legacy", dir.display()),
+            "{pattern}"
+        );
+        (counted.to_owned(), name.to_owned())
+    };
+    let first = span(&conditions, "n=0");
+    for plain in ["mappings.tmp", "authority.tmp"] {
+        let found = named(&format!("pattern='{plain}'"), &first);
+        assert_eq!(found, ("0 1".to_owned(), plain.to_owned()));
+        assert_eq!(named(&format!("pattern='{plain}'"), "n=1").1, "");
+    }
+    let family = "pattern=\"authority-refused-";
+    let mut places = vec![named(family, &first), named(family, "n=1")];
+    places.sort();
+    let expected: Vec<(String, String)> = refused
+        .iter()
+        .map(|name| ("0 2".to_owned(), name.clone()))
+        .collect();
+    assert_eq!(places, expected);
+    assert_eq!(named(family, "n=2").1, "");
+    let unconfirmed = named("pattern=\"authority-unconfirmed-", &first);
+    assert_eq!(unconfirmed, ("0 0".to_owned(), String::new()));
+}
