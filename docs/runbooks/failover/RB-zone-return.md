@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. A return that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops; no further batch starts. On a completed return, every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -81,9 +81,15 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   whoever set it: in the document of each repetition of step 2, right before each start of step 3, with each
   report read in the preconditions of steps 3 and 5 (pending entries and further reads for no advance included),
   with each read of step 4, and at each review of a stopped return. Record each sample with the read it goes with.
+  At every hold sample, including the reads after a directory repair and after a repeat of this step here or
+  in step 5's Action, compare the status document's `directory_version`, if not null, with the `version` this
+  run last read under the directory lock ahead of any write; where they differ, go back to this step under the
+  lock to read the hold and look for its setter again, whatever `holds.operator` reads.
   If a fresh document cannot be read, record that and stay paused. If `directory_version` is null, record the
-  displayed hold but do not use it to start a host or edit the hold. Take step 2's directory refusal route even
-  with no shard rows; after repair read a fresh admitted tick and repeat step 2 once the hold reads true.
+  displayed hold but do not use it to start a host or edit the hold.
+  Take step 2's directory refusal route even with no shard rows; after repair read a fresh admitted tick.
+  Repeat step 2 once the hold reads true on a sample that does not send the run back to this step's read under
+  the lock.
   Each such read is a sample: it shows the hold as that document read it and does not keep it set. Where an
   admitted sample reads false, start no host and run this step again: where its read under the lock still shows
   false, it sets the hold as this run's own; where it reads true, it writes nothing, and the hold is inherited
@@ -261,9 +267,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     keeps the hold set where the read that its Rollback asks ahead of a restore that writes `false` requires
     it. So a repaired file can leave the hold cleared, and while a file is refused the document reports the
     hold of the directory the loop last admitted (`survey` in `failover/zone_loop/plan.rs`).
-    After the repair read
-    `holds.operator`: where it reads false, set the hold again by step 1 and wait until it reads true. Only
-    then run step 2 again on a tick that read the shard.
+    After the repair, read `holds.operator` on a fresh admitted tick and follow step 1 on that sample. Once an
+    admitted sample reads true without calling for another read under the lock, run step 2 again on a tick that
+    read the shard.
   - `Initial`: the record reads `E = 0`, or the store holds no record of the shard and the census no slot for
     it; escalate to `{escalation_owner}` with the row.
   - One of the six states with the blocker `RestartHeld`: a restart of the shard holds on an ownership write of
@@ -341,8 +347,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   has not set the batch size). Wait for step 4 on each batch before the next. Right before each start, of a
   batch, of a host within a batch or of the hosts of a cycle, read `holds.operator` in the current document
   and record it as read. Require an admitted tick as in step 2; on directory refusal start nothing and take
-  its repair route. On an admitted false sample start nothing and run step 1. After either interruption, once
-  the hold reads true, repeat step 2. Keep already started hosts running. If any of this batch started,
+  its repair route.
+  On an admitted sample that sends the run back to step 1, start nothing and follow that step. After either
+  interruption, repeat step 2 once a fresh admitted sample reads true without calling for another read under
+  the lock.
+  Keep already started hosts running. If any of this batch started,
   verify those hosts by step 4 and repeat step 2 again right before the next start. Order the remaining starts
   from that fresh pass, subject to the global aborts; do not start a host twice. Within a batch,
   start a shard's
@@ -672,8 +681,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   recorded as inherited, or as this run's own hold left set.
   Where it reads false, record that the
   flag was already clear and that this step made no change. Stop here; the record claims no
-  hold over the reads made before the lock. Release the lock and run step 1 again. Once the admitted document
-  reads `holds.operator` true, repeat this step's full precondition. Judge any changed rows, records and live
+  hold over the reads made before the lock. Release the lock and run step 1 again.
+  Once the admitted document reads `holds.operator` true and that sample does not send the run back to step 1
+  under the lock, repeat this step's full precondition.
+  Judge any changed rows, records and live
   attach entries on the new reads: setting the hold does not cancel work admitted in the gap. Where that work
   leaves the preflight unresolved, stay stopped. Return to this Action on a fresh preflight that passes.
 - **Expected invariant:** the loop resumes enrollment for shards that lost a standby.

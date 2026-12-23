@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -192,7 +192,11 @@ hold.
   reads false while this run still needs the hold, run step 1 again: where its read under the lock still shows
   `false`, it sets the hold as this run's own once that set is admitted. Where the locked read is `true`,
   it writes nothing, and the hold is inherited unless step 1 still finds
-  this run as the run that set it. A row prints `need` only in state `Enrolling`, and
+  this run as the run that set it.
+  At each review compare the status document's `directory_version`, if not null, with the `version` this run
+  last read under the directory lock ahead of any write; where they differ, go back to step 1 under the lock
+  to read the hold and look for its setter again, whatever `holds.operator` reads.
+  A row prints `need` only in state `Enrolling`, and
   the hold adds no blocker to a row it stops. `fresh-held-operator` counts a fresh need whatever the state of its
   row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
   - `Enrolling` rows print the need (`Standby` or `Fresh`). The hold stops a row in phase `Unreserved` whose
