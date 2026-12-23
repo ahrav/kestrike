@@ -34,7 +34,7 @@ pub(super) struct Table {
     pub(super) rtype: u8,
 }
 
-fn lists(cell: &Cell, volume: VolumeId, host: Host) -> bool {
+pub(super) fn lists(cell: &Cell, volume: VolumeId, host: Host) -> bool {
     let rows = cell.fixture.world.volumes.iter();
     let mut rows = rows.filter(|row| row.volume == volume);
     let instance = instance(host.get());
@@ -43,7 +43,12 @@ fn lists(cell: &Cell, volume: VolumeId, host: Host) -> bool {
 
 /// Whether the device accepts a medium command of `host` under `pair`: the listing shows its instance, and the
 /// table either has `rtype == 0` or every entry marked `holder` has the supplied `pair`.
-fn lands(cell: &Cell, table: &Table, volume: VolumeId, (host, pair): (Host, Pair)) -> bool {
+pub(super) fn lands(
+    cell: &Cell,
+    table: &Table,
+    volume: VolumeId,
+    (host, pair): (Host, Pair),
+) -> bool {
     let mut holders = table.entries.iter().filter(|entry| entry.holder);
     let admitted = table.rtype == 0 || holders.all(|entry| entry.pair == pair);
     lists(cell, volume, host) && admitted
@@ -165,7 +170,7 @@ pub(super) fn local_of(host: Host, volume: VolumeId, pair: Pair) -> Stored {
     Stored(Ok(record.unwrap()))
 }
 
-fn restart_of(cell: &Cell, host: Host) -> Restart<'static> {
+pub(super) fn restart_of(cell: &Cell, host: Host) -> Restart<'static> {
     let holder = Holder {
         volume: cell.shard(1).active,
         host,
@@ -209,7 +214,7 @@ pub(super) fn take_over(
     takeover.run(&mut client, local, &mut plane(cell, table, (host, own)))
 }
 
-fn invalidate(cell: &Cell, done: Restarted) -> bool {
+pub(super) fn invalidate(cell: &Cell, done: Restarted) -> bool {
     let (_, _, _, mut fencing, _, _) = done.into_parts();
     let entry = ([0x1d; 32], Interval::new(VERSION, VERSION).unwrap());
     let mut client = Client::open(cell.store().clone(), MemLog::default()).unwrap();
@@ -224,17 +229,17 @@ fn invalidate(cell: &Cell, done: Restarted) -> bool {
 }
 
 /// Shard 1's owner A and named standby C both have enrolled pairs on the active volume.
-struct Roles {
-    record: ShardRecord,
-    owner: Host,
-    standby: Host,
-    volume: VolumeId,
-    a_pair: Pair,
-    c_pair: Pair,
+pub(super) struct Roles {
+    pub(super) record: ShardRecord,
+    pub(super) owner: Host,
+    pub(super) standby: Host,
+    pub(super) volume: VolumeId,
+    pub(super) a_pair: Pair,
+    pub(super) c_pair: Pair,
 }
 
 /// A and C are registrants of the returned table; A holds the type-2 reservation.
-fn seeded() -> (Cell, Roles, RefCell<Table>, Stored) {
+pub(super) fn seeded() -> (Cell, Roles, RefCell<Table>, Stored) {
     let (cell, owner) = fenced_cell();
     let record = cell.shard(1);
     let (standby, volume) = (record.standby.unwrap(), record.active);

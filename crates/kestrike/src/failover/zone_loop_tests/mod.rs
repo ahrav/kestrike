@@ -23,6 +23,7 @@ mod spend;
 mod survey;
 mod takeover_detach;
 mod takeover_fence;
+mod takeover_set;
 mod tick;
 mod turns;
 mod units;

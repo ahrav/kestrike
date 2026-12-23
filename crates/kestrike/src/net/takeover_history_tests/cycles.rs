@@ -731,6 +731,9 @@ fn readmit(world: &mut World, host: Host) {
     let (_, local) = world.host(host);
     let local = local.0.expect("the returning host's local record");
     let exhid = local.pair().exhid.bytes()[0];
+    // The owner's ENDED-PREEMPT removes an ended attach's non-holding registration before it drops the pair.
+    let ended = local.pair();
+    (world.reservation.borrow_mut().entries).retain(|entry| entry.holder || entry.pair != ended);
     rewrite_volume(world, |record| {
         record.pairs.retain(|recorded| recorded.host != host);
     });

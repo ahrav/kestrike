@@ -202,8 +202,8 @@ pub(crate) fn fence_ahead(
         return false;
     };
     let enrolled = (volume.live(standby)).and_then(|seq| volume.pinned(standby, seq));
-    let live = volume.live(record.owner).is_some();
-    if enrolled.is_none() || !live || volume.state >= VolumeState::Retired {
+    let fenced = volume.fenced_beside(standby).is_ok();
+    if enrolled.is_none() || fenced || volume.state >= VolumeState::Retired {
         return false;
     }
     crate::failover::takeover::tests::fence_of(records, shard);

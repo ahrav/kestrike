@@ -1015,11 +1015,12 @@ fn a_fencer_connected_at_handoff_ends_the_arm_with_its_device() {
 }
 
 /// The arm resolves its peers from the volume record of the nomination's period. D's attach is recorded during
-/// C's wait and D stays unenrolled; the witness of a later period then starts a takeover that admits D and ends in
-/// C's tenure. D's entry binds its instance (BIND-AT-ATTACH), so the takeover admits D with its instance unresolved
+/// C's wait and D stays unenrolled; the witness of a later period then starts a takeover whose step 1 admits D's
+/// events and refuses `Unfenced` on D's live attach. D's entry binds its instance (BIND-AT-ATTACH), so step 1
+/// admits D's events with its instance unresolved
 /// too. When D's entry binds no instance, as in a format-2 record, the peers bind D, and with D's instance unresolved
-/// the same takeover refuses `Volume(Events)` at step 1 and the arm keeps waiting with no write and no device
-/// command, which is what a takeover over peers that lack D does.
+/// the same takeover refuses `Volume(Events)` at step 1. Both refusal paths perform only store reads and leave the
+/// arm waiting.
 #[test]
 fn an_attach_recorded_during_the_wait_is_bound_by_the_takeover_it_precedes() {
     for (unresolved, bound) in [
@@ -1054,28 +1055,35 @@ fn an_attach_recorded_during_the_wait_is_bound_by_the_takeover_it_precedes() {
             &no_persist,
         );
         assert_eq!(volume_now(&store).enrolled(d_host()), None);
-        if bound || unresolved.is_none() {
-            assert_eq!(stood.exit, None, "{unresolved:?}, bound {bound}");
-            assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
-            assert_eq!(shard_now(&store).owner, c_host());
-        } else {
-            assert_eq!(stood.exit, Some(Exit::Stopped));
-            assert_eq!(
-                stood.period(3),
-                [
-                    two_reads(),
-                    vec![
-                        (false, Key::Shard(shard())),
-                        (false, Key::Volume(volume_id()))
-                    ]
+        let admitted = bound || unresolved.is_none();
+        let check = match admitted {
+            true => RecoveryCheck::Unfenced,
+            false => RecoveryCheck::Volume,
+        };
+        assert_eq!(
+            (stood.recovery.outcome, stood.recovery.check),
+            (
+                Some(crate::failover::report::RecoveryOutcome::Refused),
+                Some(check)
+            ),
+            "{unresolved:?}, bound {bound}"
+        );
+        assert_eq!(stood.exit, Some(Exit::Stopped));
+        assert_eq!(
+            stood.period(3),
+            [
+                two_reads(),
+                vec![
+                    (false, Key::Shard(shard())),
+                    (false, Key::Volume(volume_id()))
                 ]
-                .concat(),
-                "the role read and the takeover's step-1 reads, the shard record first"
-            );
-            assert!(writes(&stood.calls).is_empty(), "{:?}", stood.calls);
-            assert!(stood.device == "unconnected" && commands(&registry).is_empty());
-            assert_eq!(shard_now(&store), shard_record());
-        }
+            ]
+            .concat(),
+            "the role read and the takeover's step-1 reads, the shard record first"
+        );
+        assert!(writes(&stood.calls).is_empty(), "{:?}", stood.calls);
+        assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+        assert_eq!(shard_now(&store), shard_record());
     }
 }
 
