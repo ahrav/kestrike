@@ -676,11 +676,12 @@ fn bind_slip(
                  the devices this bind meant as RB-bind-volume step 3 states, and keep every \
                  other bind, release and client start off the directory from that compare until \
                  the release takes its lock; where the record names those devices and no other \
-                 and their dataplane has stopped, release it with {}; where this bind belongs to \
-                 another directory, give that one as --state-dir; where that release refuses the \
-                 record, or where the record, the binding or its stop cannot be confirmed, \
-                 escalate with this output to the owner of the host's bindings, and leave the \
-                 file in place",
+                 and their dataplane has stopped, release it with {}, and with --other-state-dir \
+                 for each other owner's state directory that this command did not give; where \
+                 this bind belongs to another directory, give that one as --state-dir; where \
+                 that release refuses the record, or where the record, the binding or its stop \
+                 cannot be confirmed, escalate with this output to the owner of the host's \
+                 bindings, and leave the file in place",
                 arguments.release_command()
             ),
         ),
@@ -2282,7 +2283,7 @@ mod tests {
             &[
                 "a release restores every device the record names, so compare the record with the devices this bind meant as RB-bind-volume step 3 states",
                 "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
-                "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b;",
+                "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b, and with --other-state-dir for each other owner's state directory that this command did not give;",
                 "where this bind belongs to another directory, give that one as --state-dir",
                 "where that release refuses the record, or where the record, the binding or its stop cannot be confirmed, escalate",
             ],
@@ -2302,9 +2303,18 @@ mod tests {
         ]);
         let lines = bind_lines(&already_bound(&spaced), &spaced, None);
         assert!(
-            lines[2]
-                .contains(r"--release --state-dir '/run/k b' --other-state-dir '/run/it'\''s';"),
+            lines[2].contains(
+                r"--release --state-dir '/run/k b' --other-state-dir '/run/it'\''s', and with --other-state-dir for each other owner's state directory that this command did not give;"
+            ),
             "{lines:#?}"
+        );
+        let alone = bind_request(&[]);
+        let lines = bind_lines(&already_bound(&alone), &alone, None);
+        assert!(
+            lines[2].contains(
+                "release it with kestrike-bind --release --state-dir /run/kb, and with --other-state-dir for each other owner's state directory that this command did not give;"
+            ),
+            "a bind that gave no --other-state-dir: {lines:#?}"
         );
     }
 
@@ -2332,6 +2342,10 @@ mod tests {
             let lines = bind_lines(&already_bound(&arguments), &arguments, None);
             assert_eq!(lines.len(), 3, "{state:?} {other:?}: {lines:#?}");
             assert!(lines[2].contains(reuse), "{state:?} {other:?}: {lines:#?}");
+            assert!(
+                lines[2].contains(&format!("{reuse}, and with --other-state-dir for each other owner's state directory that this command did not give;")),
+                "{state:?} {other:?}: {lines:#?}"
+            );
             assert!(
                 !lines[2].contains("--release --state-dir"),
                 "{state:?} {other:?}: {lines:#?}"
