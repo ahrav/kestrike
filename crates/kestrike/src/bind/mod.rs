@@ -445,4 +445,4 @@ pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub(crate) use tool::{Word, raw};
-pub use wc::{KernelFault, ManifestStep, ModuleLine, WcError, WcManifest, WcModule};
+pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};

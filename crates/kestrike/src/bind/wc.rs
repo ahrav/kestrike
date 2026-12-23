@@ -44,7 +44,7 @@ use super::identity::Mounts;
 use super::joined_threads::joined;
 
 /// The VFIO modules on the path that maps a device's BARs for user space.
-const VFIO_MODULES: [&str; 3] = ["vfio", "vfio_pci_core", "vfio_pci"];
+pub const VFIO_MODULES: [&str; 3] = ["vfio", "vfio_pci_core", "vfio_pci"];
 const VFIO_UNSET: [&str; 2] = ["CONFIG_IOMMUFD", "CONFIG_VFIO_DEVICE_CDEV"];
 /// The backend each VFIO mode needs: Type1, built in or as a module, with a
 /// guest IOMMU; no-IOMMU, built in, without one.
