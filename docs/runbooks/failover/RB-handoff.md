@@ -349,7 +349,10 @@
   handoff's retry was refused. Read non-admission of the retry, and nothing of a refusal, from this observation:
   the rebuilt gate's action list shows step 2's action unreleased, with no matching retry under the id the gate derives from it
   (`Gate::unreleased` and `retry_identity` in `failover/rollout/gate.rs`); its readback reads
-  `TBD - BLOCKS EXECUTION`. The list shows that much of the tick it is read on and no more: it holds no reading
+  `TBD - BLOCKS EXECUTION`. A copy of step 2's `Handoff` is no such observation by its decision alone: where the
+  gate holds the retry and no row of step 2's action, the copy reads `Admitted` with the retry's action
+  (`Gate::row`), so read the returned action's `retry` first, and a count of 1 shows the retry admitted. The
+  list shows that much of the tick it is read on and no more: it holds no reading
   of a resume, which this step's Action reads from the owner's entry as `resumed-<reason>` under the id of
   step 2's action, and it shows no cause for a retry it does not hold. The published pair is no such reading:
   a zone hold such as
