@@ -23,7 +23,7 @@
 A rollback is a forward wave whose target is a retained earlier artifact (`Command::Rollback` in
 `failover/rollout/gate.rs`). It clears a latched halt when the gate installs it (`Gate::start`). Two rollbacks read
 `Accepted` and change nothing, a latched halt included: a repeat of the installed release under the installed
-authorization, and a rollback of an earlier color of the installed release. The gate of a reopened phase that carries a release under a halt answers a rollback that repeats the carried release and authorization, and a rollback of an earlier color of the carried release, the same way (`Gate::start_head`). An `Accepted` of any of the four shows no compatibility and no install. The send table (`TABLE` in `failover/rollout_tests/send.rs`) holds, for each state of the gate and for a gate ahead of its rebuild, the one entry that answers each `Start` and `Rollback` it lists, and its walk sends each to the gate itself. The gate installs a rollback only when
+authorization, and a rollback of an earlier color of the installed release. The gate of a phase reopened over a latched halt is the gate it replaces and holds that gate's installed release (`Gate::succeeding`), so it answers both the same way (`Gate::start_head`). An `Accepted` of either shows no compatibility and no install. The send table (`TABLE` in `failover/rollout_tests/send.rs`) holds, for each state of the gate and for a gate ahead of its rebuild, the one entry that answers each `Start` and `Rollback` it lists, and its walk sends each to the gate itself. The gate installs a rollback only when
 each build reads every format version the other writes over each build's `FormatSet` (`rollout::compatible` in
 `failover/rollout/formats.rs`), checked against the target and every digest a fresh zone host reports. An
 incompatible set is refused before any restart toward it is admitted: the command's decision reads
@@ -219,12 +219,7 @@ generations only rise across it. A shard record that names no checkpoint where t
   artifact in place. The gate refuses that artifact `incompatible` where the tick that takes the command reads,
   from a fresh report, a digest whose entry in the release fails the comparison against the target's entry: its
   refusal follows the release's entries. It makes that check for every command that reaches its install checks,
-  ahead of `busy`, `store`, `order` and `inventory`. Four commands read `Accepted` ahead of it and change nothing:
-  an exact repeat of the installed release under the installed authorization, which reads so ahead of every
-  check, and a rollback of an earlier color of the installed release under a current authorization
-  (`Gate::start`); and, on the gate of a reopened phase that carries a release under a halt, a rollback that
-  repeats the carried release and authorization and a rollback of an earlier color of the carried release, each
-  under a current authorization (`Gate::start_head`). An `Accepted` there shows no compatibility and no install.
+  ahead of `busy`, `store`, `order` and `inventory`. Two commands read `Accepted` ahead of it and change nothing: an exact repeat of the installed release under the installed authorization, which reads so ahead of every check, and a rollback of an earlier color of the installed release under a current authorization (`Gate::start`); the gate of a phase reopened over a latched halt holds the installed release of the gate it replaces and answers both the same way (`Gate::start_head`). An `Accepted` there shows no compatibility and no install.
   The format comparison record shows that those entries equal the
   sets the builds declare. A wave in flight goes on past that end: stop it by
   [RB-emergency-stop](RB-emergency-stop.md) where it must not go on.
@@ -509,10 +504,7 @@ generations only rise across it. A shard record that names no checkpoint where t
   changes nothing: do not send, and escalate the held wave to `{escalation_owner}` ([RB-wave](RB-wave.md) step 4).
   A rollback clears the halt only when the gate installs it. A repeat of the installed release under the installed
   authorization, and a rollback of an earlier color of the installed release, read `Accepted` and change nothing, a
-  latched halt included (`Gate::start`): the installed wave and its color stay. On the gate of a reopened phase
-  that carries a release under a halt, a rollback that repeats the carried release and authorization, and one
-  of an earlier color of the carried release, read `Accepted` the same way (`Gate::start_head`): the halt and
-  the carried release stay. Read that halt by
+  latched halt included (`Gate::start`): the installed wave and its color stay. The gate of a phase reopened over a latched halt answers both the same way, as the gate it replaces would (`Gate::start_head`): the halt and the installed release stay. Read that halt by
   [RB-wave](RB-wave.md) step 5 and clear it by step 6 behind step 3's format comparison record check,
   its current deployment check and its read of both lists.
 - **Retry or reconcile:** a lost reply: the readback of the command's decision is `TBD - BLOCKS EXECUTION` (the
