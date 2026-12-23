@@ -3124,15 +3124,22 @@ unless the abort mark's `detail` opens with `no stop request was sent` and
 `; `. The abort path opens the `detail` with one of three texts, and
 `restore` reads a request that was sent and answered, one that may have left
 and a `detail` that opens with none of the three alike: as a request that can
-still take effect. There a launch more than `SKEW_SECONDS` before the time
-`stop.json` holds dates no return, and at its bound `restore` ends the line
+still take effect. Within the clock error a launch dated up to
+`SKEW_SECONDS` after the time `stop.json` holds can lie before the request,
+so there only a launch dated more than `SKEW_SECONDS` after that time dates
+a return, and at its bound `restore` ends the line
 of exit 1, behind what its last read showed, by saying that the stop's
-outcome is open until a read shows a start after the request, and what
-the operator does: see the instance stop and start it, or stop and start it
+outcome is open until a read shows a launch more than `SKEW_SECONDS` after
+the request, and what
+the operator does: where the instance was started that long after the
+request, run `restore` again; otherwise see the instance stop and start it,
+or stop and start it
 by hand, then run `restore` again. A read that shows the instance running,
 and a wait, show nothing about a request that left, so `restore` records a
 restoration only where the record shows a start behind the last stop request
-that left, or where none left. Where the `detail` opens with no request sent,
+that left, or where none left. A start behind the request shows that the
+instance started again. It does not show that a request whose reply was lost
+can no longer act, and no read shows that. Where the `detail` opens with no request sent,
 a launch from before the request is admitted and the mark is dated at the
 abort. That a start from `stopped` sets `LaunchTime` is read from the AWS
 CLI reference ("the time that the instance was last launched"); the cases'

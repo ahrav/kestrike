@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use kestrike_tools::python::repr_float;
 
-use super::plane::{Action, CHANGES, RECORD, STOP, string};
+use super::plane::{Action, CHANGES, RECORD, STATUS, STOP, string};
 use super::restore::shorten_bounds;
 use super::restoring::{digest, write_json};
 use super::steps::links;
@@ -19,9 +19,10 @@ const SKEW: f64 = 5.0;
 pub(crate) fn open_end(requested: f64) -> String {
     format!(
         "; the stop request at {} left or may have left by the opening of injection/abort.json's \
-         detail and no stopped.json stands, so until a read shows a start after it the stop's \
-         outcome is open: see the instance stop and start it, or stop and start it by hand, then \
-         run restore again\n",
+         detail and no stopped.json stands, so until a read shows a launch more than 5 s after it \
+         the stop's outcome is open: if the instance was started more than 5 s after that \
+         request, run restore again; otherwise see the instance stop and start it, or stop and \
+         start it by hand, then run restore again\n",
         repr_float(requested)
     )
 }
@@ -31,7 +32,7 @@ fn open_line(launched: f64, requested: f64) -> String {
     format!(
         "host-stop-controller: the restoration was not shown within 15 s, so it is unrecorded and \
          the evidence is not to be judged as it stands: the target's record dates its last launch \
-         at {}, more than 5 s before the stop request at {}, so it shows no start after that \
+         at {}, not more than 5 s after the stop request at {}, so it shows no start after that \
          request{}",
         repr_float(launched),
         repr_float(requested),
@@ -153,7 +154,9 @@ fn after_an_abort_whose_stop_request_may_have_left_an_older_launch_dates_no_rest
 }
 
 /// When the held stop takes effect and the target starts again, the launch follows the request
-/// and `restore` dates the restoration.
+/// by more than `SKEW`. If both checks still read `initializing` after 15 s, `restore` exits 1
+/// with the status read followed by the open-stop sentence. Once both checks read `ok`, `restore`
+/// dates the restoration.
 #[test]
 fn after_an_abort_whose_stop_request_may_have_left_a_launch_behind_the_request_dates_the_restoration()
  {
@@ -168,9 +171,30 @@ fn after_an_abort_whose_stop_request_may_have_left_a_launch_behind_the_request_d
     );
     case.plane.borrow_mut().carry_out();
     assert_eq!(case.plane.borrow().instances[TARGET].state, "stopping");
-    case.start_target(0);
+    case.start_target(200);
     let launched = case.plane.borrow().instances[TARGET].launched;
-    assert!(launched > requested, "{launched} {requested}");
+    assert!(launched - SKEW > requested, "{launched} {requested}");
+    let calls = case.log().len();
+    assert_eq!(case.restore(Some(&path)), 1, "{}", case.output());
+    assert!(!case.marks().contains_key("restoration"));
+    let starting = format!(
+        "host-stop-controller: the restoration was not shown within 15 s, so it is unrecorded and \
+         the evidence is not to be judged as it stands: the target reads {{'state': 'running', \
+         'instance': 'initializing', 'system': 'ok'}}{}",
+        open_end(requested)
+    );
+    assert!(case.stdout().ends_with(&starting), "{}", case.stdout());
+    let ops = &case.ops()[calls..];
+    assert!(!ops.iter().any(|op| op == RECORD), "{ops:?}");
+    assert!(
+        !ops.iter().any(|op| CHANGES.contains(&op.as_str())),
+        "{ops:?}"
+    );
+    {
+        let mut plane = case.plane.borrow_mut();
+        plane.script(STATUS, Vec::new());
+        plane.instances.get_mut(TARGET).expect("the target").checks = "ok".to_owned();
+    }
     assert_eq!(case.restore(Some(&path)), 0, "{}", case.output());
     let marks = case.marks();
     assert!(!marks.contains_key("stopped"));
@@ -182,23 +206,23 @@ fn after_an_abort_whose_stop_request_may_have_left_a_launch_behind_the_request_d
     );
 }
 
-/// A launch exactly 5 s before the stop request dates the restoration at the abort; a launch
-/// 0.25 s earlier leaves the stop outcome unresolved.
 #[test]
-fn a_stop_request_that_may_have_left_bounds_the_launch_by_the_skew_before_its_time() {
+fn a_stop_request_that_may_have_left_admits_a_launch_more_than_the_skew_behind_its_time_alone() {
     let rows = [
-        ("a launch the skew before the request", 0.0, true),
+        ("a launch at the request's time", 0.0, false),
+        ("a launch the skew behind the request", SKEW, false),
         (
-            "a launch more than the skew before the request",
-            0.25,
-            false,
+            "a launch more than the skew behind the request",
+            SKEW + 0.25,
+            true,
         ),
     ];
-    for (name, earlier, dated) in rows {
+    for (name, later, dated) in rows {
         let (mut case, path) = held_stop("restore-open-skew", 0.25);
         let marks = case.marks();
         let (requested, aborted) = (time(&marks["stop"]), time(&marks["abort"]));
-        let launched = requested - SKEW - earlier;
+        let launched = requested + later;
+        assert!(launched - SKEW < aborted, "{name}: {launched} {aborted}");
         launch(&case, launched);
         if dated {
             assert_eq!(case.restore(Some(&path)), 0, "{name}: {}", case.output());

@@ -672,7 +672,7 @@ fn after_an_abort_with_no_stop_shown_an_older_launch_dates_no_restoration_behind
     assert!(!marks.contains_key("stopped"));
     assert!(!marks.contains_key("restoration"));
     let reason = format!(
-        ": the target's record dates its last launch at 0.0, more than 5 s before the stop \
+        ": the target's record dates its last launch at 0.0, not more than 5 s after the stop \
          request at {}, so it shows no start after that request{}",
         repr_float(requested),
         open_end(requested)

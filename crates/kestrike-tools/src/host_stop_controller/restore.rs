@@ -187,8 +187,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 line.push_str(&format!(
                     "; the stop request at {requested} left or may have left by the opening of \
                      injection/abort.json's detail and no stopped.json stands, so until a read \
-                     shows a start after it the stop's outcome is open: see the instance stop and \
-                     start it, or stop and start it by hand, then run restore again"
+                     shows a launch more than {SKEW_SECONDS} s after it the stop's outcome is \
+                     open: if the instance was started more than {SKEW_SECONDS} s after that \
+                     request, run restore again; otherwise see the instance stop and start it, or \
+                     stop and start it by hand, then run restore again"
                 ));
             }
             self.cx.say(Stream::Out, &line);
@@ -297,9 +299,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     }
 
     /// For the ready read at wall reading `at`, `dated` returns `Ok(Err(reason))` when the record
-    /// provides insufficient evidence to establish a restoration time. When `launch` precedes
-    /// `times.open_stop` by more than `SKEW_SECONDS`, `dated` returns `Ok(Err(reason))`: the record
-    /// shows no start after a stop request that can still take effect. When the record establishes
+    /// provides insufficient evidence to establish a restoration time. While `times.open_stop`
+    /// holds a request time, `dated` returns `Ok(Err(reason))` unless `launch` minus
+    /// [`SKEW_SECONDS`] compares later than that time: any other launch leaves a post-request
+    /// start unproven. When the record establishes
     /// a time, `dated` returns `Ok(Ok(time))`, where `time` is the greater of `times.floor` and
     /// the record's `LaunchTime` minus [`SKEW_SECONDS`].
     fn dated(
@@ -326,11 +329,12 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             return Ok(Err(Text::from(shown)));
         }
         if let Some(requested) = times.open_stop
-            && launch.plus(skew) < requested
+            && launch.minus(skew).partial_cmp(&requested) != Some(Ordering::Greater)
         {
             let shown = format!(
-                "the target's record dates its last launch at {launch}, more than {SKEW_SECONDS} s \
-                 before the stop request at {requested}, so it shows no start after that request"
+                "the target's record dates its last launch at {launch}, not more than \
+                 {SKEW_SECONDS} s after the stop request at {requested}, so it shows no start after \
+                 that request"
             );
             return Ok(Err(Text::from(shown)));
         }
