@@ -254,11 +254,6 @@ fn bound_rows(
 /// `reference_rows` returns the `archives_sha256` of the artifact reference at `reference` once it
 /// equals the SHA-256 of the archive-rows file at `rows`, and `None` for a reference that holds no
 /// `archives_sha256`.
-///
-/// # Errors
-///
-/// `reference_rows` returns a `Refusal` if [`reference_rows_digest`] fails or, when the reference
-/// contains `archives_sha256`, if [`archive_rows`] fails or returns a different digest.
 pub fn reference_rows(reference: &Text, rows: &ArchiveRows) -> Result<Option<Text>, Refusal> {
     let digest = archive_rows(&rows.path, &rows.measured)?;
     let named = reference_rows_digest(reference)?;
