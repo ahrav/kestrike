@@ -3745,6 +3745,13 @@ fn hold_log(scene: &Scene<'_, '_>, held: bool) {
     );
 }
 
+/// The datagrams and the packed frames the owner dropped as declined so far, by its own report. An INVALIDATE that the owner took from the link and refused counts here once.
+fn declined_by_the_owner(scene: &Scene<'_, '_>) -> u64 {
+    let owner = scene.owner.as_ref().expect("the scene's owner stands");
+    let (report, declined) = (owner.report(), super::DropReason::Declined as usize);
+    report.dropped_by[declined] + report.packed_dropped_by[declined]
+}
+
 /// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is free from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have removed the key. A get of the key behind the lift is a hit. An invalidate of the same key and interval that the caller submitted beside the first stands unsent while the first is pending; it leaves in the turn that ends the first, and the owner acknowledges it.
 #[test]
 fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline() {
@@ -3755,6 +3762,7 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
         let asked = Request::Invalidate { low: 0, high: 9 };
         let submitted_us = scene.now();
         let deadline_us = submitted_us + 20_000;
+        let declined = declined_by_the_owner(&scene);
         let first = scene.submit(key(1), asked, &[], 20_000);
         let behind = scene.submit(key(1), asked, &[], 60_000);
         let mut seen = Vec::new();
@@ -3765,6 +3773,11 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
         assert!(
             matches!(scene.take(first), Taken::Pending),
             "the invalidate has no terminal while the log is closed"
+        );
+        assert_eq!(
+            declined_by_the_owner(&scene) - declined,
+            1,
+            "the owner received one INVALIDATE under the hold and dropped it as declined"
         );
         hold_log(&scene, false);
         // From here the owner would remove the key, and no INVALIDATE reaches it: the key stays a hit.
