@@ -529,6 +529,18 @@ fn record(value: &str) -> &str {
     }
 }
 
+/// `split_string` returns the first LF-delimited line of `log` containing a non-LF line break inside a double-quoted string.
+/// The quote state resets at each line feed.
+fn split_string(log: &str) -> Option<&str> {
+    log.split('\n').find(|line| {
+        let mut strings = Strings::new(line);
+        let mut breaks = line
+            .char_indices()
+            .filter(|&(_, c)| is_line_break(u32::from(c)));
+        breaks.any(|(at, _)| strings.hold(at))
+    })
+}
+
 fn peers<'e>(events: &[&'e str], own: &[&str], framed: &[&str]) -> BTreeSet<&'e str> {
     let stands = |event: &str, mark: &str, nested: bool| {
         let mut strings = Strings::new(event);
@@ -843,6 +855,10 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
         let want = if invariant { INVARIANT } else { TEMPORAL };
         if passed || !settled(log, VIOLATED, PASSED) || outcomes(log) != [want] {
             refuse! { Mismatch, name, "expected '{want}' (exit {code})" }
+        }
+        if let Some(line) = split_string(log) {
+            let line = quoted(line);
+            refuse! { Mismatch, name, "the violation's log holds the line {line}, whose quoted string holds a line break other than a line feed" }
         }
     }
     let lines = held(name, lines(log).count(), lines(log))?;

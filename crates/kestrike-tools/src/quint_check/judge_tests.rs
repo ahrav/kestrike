@@ -3172,3 +3172,82 @@ fn a_second_report_or_result_line_and_counts_that_disagree_are_refused() {
     let none = "witnessHello was witnessed in 0 trace(s) out of 400 explored";
     assert!(rejudged(simulation, &log.replace(witness, none)).is_ok());
 }
+
+#[test]
+fn a_line_break_other_than_a_line_feed_inside_a_quoted_string_refuses_a_violation_s_log() {
+    let temporal = stray(false);
+    let broken = |name: &str, line: &str| {
+        Refused::Mismatch(format!(
+            "{name}: the violation's log holds the line {}, whose quoted string holds a line break \
+             other than a line feed",
+            shown(line)
+        ))
+    };
+    let failing = Value::Integer(Integer::from(1u64));
+    let session = recorded_session();
+    let counted = |states: &str| {
+        let log = format!("[violation] Found an issue\n{TEMPORAL}\n{states}");
+        let found = verdict(
+            &temporal,
+            &log,
+            &failing,
+            Ok(false),
+            Ok(None),
+            None,
+            &session,
+        );
+        found.map(|facts| facts.get("states").cloned())
+    };
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let looped = text(get(row, "log"));
+    assert_eq!(looped.matches(BACK_EDGE).count(), 1);
+    let edge = BACK_EDGE.trim_end();
+    let summary = "9 states generated, 8 distinct states found, 0 states left on queue.";
+    for ahead in breaks().filter(|&ahead| ahead != '\n') {
+        let second = |value: &str| format!("{FIRST}State 2: <step>\n{value}\n\n");
+        let added = format!("/\\ x = \"left{ahead}State 2: right\"");
+        let first = format!("State 1: <Initial predicate>\n{added}\n\n{COUNTS}");
+        assert_eq!(
+            traced(&temporal, &first),
+            Err(broken("stray", &added)),
+            "{first:?}"
+        );
+        for value in [
+            format!("/\\ x = \"a{ahead}State 3: <step>{ahead}/\\ x = 2\""),
+            format!("/\\ x = \"a\\\"{ahead}State 3: <step>{ahead}/\\ x = \\\"2\""),
+            format!("/\\ x = \"a{ahead}Back to state 1: <step>{ahead}\""),
+        ] {
+            let states = format!("{}{COUNTS}", second(&value));
+            assert_eq!(
+                traced(&temporal, &states),
+                Err(broken("stray", &value)),
+                "{states:?}"
+            );
+        }
+        let afresh = format!("/\\ y = \"b{ahead}State 3: <step>{ahead}/\\ z = 2\"");
+        let open = format!("{}{COUNTS}", second(&format!("/\\ x = \"a\n{afresh}")));
+        assert_eq!(
+            traced(&temporal, &open),
+            Err(broken("stray", &afresh)),
+            "{open:?}"
+        );
+        let counts = format!("/\\ x = \"a{ahead}{summary}{ahead}\"");
+        let below = format!("{COUNTS}{}", second(&counts));
+        assert_eq!(counted(&below), Err(broken("stray", &counts)), "{below:?}");
+        let noted = format!("/\\ note = \"x{ahead}{edge}{ahead}y\"");
+        for edges in [format!("{noted}\n"), format!("{noted}\n{BACK_EDGE}")] {
+            assert_eq!(
+                rejudged(row, &looped.replace(BACK_EDGE, &edges)).map(|_| ()),
+                Err(broken("broken-progress", &noted)),
+                "{edges:?}"
+            );
+        }
+        for value in [
+            format!("/\\ x = \"a\"{ahead}/\\ y = 1"),
+            format!("/\\ x = \"a\\\\\"{ahead}/\\ y = 1"),
+        ] {
+            let states = format!("{}{COUNTS}", second(&value));
+            assert_eq!(traced(&temporal, &states), length(2), "{states:?}");
+        }
+    }
+}
