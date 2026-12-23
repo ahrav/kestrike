@@ -20,9 +20,10 @@
 //! refusal of a build whose panics do not unwind, every exported item is one call
 //! of the boundary's
 //! guard around the boundary function of its own name with its own
-//! parameters, and the exported names are the ones the header declares. The
-//! ladder case holds the four numbers of the fetch ladder that the header
-//! states to the engine's own constants. The
+//! parameters, and the exported names are the ones the header declares, each
+//! with the header's names for its parameters in the header's order. The
+//! ladder case holds the four numbers of the fetch ladder to the engine's
+//! own constants, as each of the two compilers reads them from the header. The
 //! control case plants a defect for each check and shows that it then
 //! fails.
 //!
@@ -305,38 +306,70 @@ const LADDER: [(&str, u64); 4] = [
     ),
 ];
 
-/// The number `header` states for the constant `name`: what stands behind
-/// `#define <name> ` on the constant's own line. None where the header holds
-/// no such line or the line states no number.
-fn stated(header: &str, name: &str) -> Option<u64> {
-    let opening = format!("#define {name} ");
-    let line = header.lines().find(|line| line.starts_with(&opening))?;
-    line[opening.len()..].trim().parse().ok()
+/// `header` with one check behind it for each number of [`LADDER`]: a
+/// condition of the preprocessor that stops the compile with the constant's
+/// name unless the compiler reads the constant as the engine's own number.
+/// A constant that no line a compiler reads defines stops it as well. So
+/// what a compile of the text holds is the value a caller's compiler takes
+/// from the header, and not the spelling of a line.
+fn laddered(header: &str) -> String {
+    let check = |(name, engine): &(&str, u64)| {
+        format!(
+            "#if !defined({name}) || {name} != {engine}\n#error {name} is not {engine}, the number the engine holds\n#endif\n"
+        )
+    };
+    let checks: String = LADDER.iter().map(check).collect();
+    format!("{header}\n{checks}")
 }
+
+/// What each of the two compilers says of `header` under the ladder's
+/// checks, [`laddered`], written into a directory of this call's own: the
+/// compiler's words where it refused the text.
+fn ladder(header: &str) -> [Result<(), String>; 2] {
+    let own = shipped::own_dir("header");
+    let checked = own.join("laddered.h");
+    std::fs::write(&checked, laddered(header)).expect("the checked header is written");
+    let read = LANGUAGES.map(|(compiler, language)| compiled(compiler, &language, &checked));
+    std::fs::remove_dir_all(&own).expect("the checked header's directory is removed");
+    read
+}
+
+/// One call: its name and its parameters' names, in order.
+type Call = (String, Vec<String>);
 
 /// The calls `header` declares: each name that opens with `kestrike_` and
 /// stands ahead of a parenthesis, with or without white space between the
-/// two, outside the header's comments, sorted.
-fn declared(header: &str) -> Vec<String> {
+/// two, outside the header's comments, with the names of its parameters in
+/// the order the prototype states them, sorted by the call's name. A
+/// parameter's name is the last name of its declaration, and a list of
+/// `void` alone holds none. The rule reads names and their order: a
+/// parameter's type and width are the ABI table's to hold.
+fn declared(header: &str) -> Vec<Call> {
     let code: String = (header.split("/*"))
         .map(|piece| piece.split_once("*/").map_or(piece, |(_, code)| code))
         .collect();
     let name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
-    let mut calls: Vec<String> = (code.match_indices("kestrike_"))
+    let named = |parameter: &str| {
+        let parameter = parameter.trim();
+        let at = parameter.rfind(|c| !name(c)).map_or(0, |at| at + 1);
+        (parameter != "void").then(|| parameter[at..].to_owned())
+    };
+    let mut calls: Vec<Call> = (code.match_indices("kestrike_"))
         .filter(|(at, _)| !code[..*at].ends_with(name))
         .filter_map(|(at, _)| {
             let end = code[at..].find(|c| !name(c))?;
-            code[at + end..]
-                .trim_start()
-                .starts_with('(')
-                .then(|| code[at..at + end].to_owned())
+            let list = code[at + end..].trim_start().strip_prefix('(')?;
+            let (list, _) = list.split_once(')')?;
+            let parameters = list.split(',').filter_map(named).collect();
+            Some((code[at..at + end].to_owned(), parameters))
         })
         .collect();
     calls.sort();
     calls
 }
 
-/// The names `root`, the text of the crate's root, exports, sorted, where
+/// The items `root`, the text of the crate's root, exports, each with its
+/// parameters' names in order, sorted by name, where
 /// the root holds its import of the boundary, its one refusal of a build
 /// whose panics do not unwind, and exported items alone, each
 /// of the one closed form: an item with no parameter passes the boundary
@@ -345,7 +378,7 @@ fn declared(header: &str) -> Vec<String> {
 /// own parameters, in order, inside an `unsafe` block where the item is
 /// `unsafe` and bare where it is not. Names the first item that is of
 /// another form.
-fn exported(root: &str) -> Result<Vec<String>, String> {
+fn exported(root: &str) -> Result<Vec<Call>, String> {
     let code = |line: &&str| !line.is_empty() && !line.starts_with("//");
     let lines: Vec<&str> = root.lines().map(str::trim).filter(code).collect();
     let text = lines.join(" ");
@@ -385,7 +418,7 @@ fn exported(root: &str) -> Result<Vec<String>, String> {
         if body != form {
             return Err(other());
         }
-        names.push(format!("kestrike_{name}"));
+        names.push((format!("kestrike_{name}"), passed));
     }
     names.sort();
     Ok(names)
@@ -398,7 +431,7 @@ mod interface {
 
     use super::{
         FIRST, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied, declared,
-        exported, include, probe, program, scripted, shipped, stated, unbudgeted,
+        exported, include, ladder, probe, program, scripted, shipped, unbudgeted,
     };
 
     /// The crate's root, as the checkout under test holds it: read where the
@@ -484,7 +517,8 @@ mod interface {
 
     /// Every exported item of the crate's root is one guarded call of the
     /// boundary function of its name, and the exported names are the calls
-    /// the header declares.
+    /// the header declares, each with the header's names for its parameters
+    /// in the header's order.
     #[test]
     fn the_root_holds_one_guarded_call_for_each_call_the_header_declares() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -494,15 +528,14 @@ mod interface {
     }
 
     /// The fetch ladder's four numbers in the header are the engine's own
-    /// constants: the least retry time and resend count a start takes, and
-    /// the two a product ships. A header that states another number than
-    /// the engine holds fails here, so the engine stays the numbers' owner.
+    /// constants, as both compilers read them: the least retry time and
+    /// resend count a start takes, and the two a product ships. A header
+    /// from which a compiler takes another number than the engine holds
+    /// fails here, so the engine stays the numbers' owner.
     #[test]
     fn the_header_s_fetch_ladder_numbers_are_the_engine_s_own() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
-        for (name, engine) in LADDER {
-            assert_eq!(stated(&header, name), Some(engine), "{name}");
-        }
+        assert_eq!(ladder(&header), [Ok(()), Ok(())]);
     }
 
     /// Each check fails on its planted defect. A header with a member named
@@ -516,13 +549,20 @@ mod interface {
     /// is not `unsafe` calls unguarded, calls inside an `unsafe` block,
     /// calls a function of another name or passes its parameters in another
     /// order. A root with one export more than the header declares gives
-    /// another list of names. A header
+    /// another list of names, and so does a header whose prototype states
+    /// two parameters in each other's place. A header
     /// that declares a call with white space ahead of its parameter list
     /// declares it all the same. A root with no refusal of a build whose
     /// panics do not unwind, or with a refusal of the aborting strategy
     /// alone, opens with less than the rule asks. A header whose constant
-    /// of the fetch ladder is another number reads as that number, and one
-    /// without the constant reads as none.
+    /// of the fetch ladder is another number, is spelled with a leading
+    /// zero, is not defined, or holds the engine's number only where no
+    /// compiler reads it, is refused by both compilers under the ladder's
+    /// checks, with the constant's name. The first program with one of its
+    /// decisions taken out ends with another status than the header's table
+    /// asks under the script that decision answers, and the copy with no
+    /// budget of a first program whose mappings' path counts its NUL prints
+    /// two numbers that differ.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -596,8 +636,20 @@ mod interface {
             "{root}\n#[unsafe(no_mangle)]\npub extern \"C\" fn kestrike_planted() -> u32 {{\n    boundary::guarded(boundary::planted)\n}}\n"
         );
         let exports = exported(&more).expect("the planted export is of the closed form");
-        assert!(exports.contains(&"kestrike_planted".to_owned()));
+        let planted =
+            |calls: &[super::Call]| calls.iter().any(|(name, _)| name == "kestrike_planted");
+        assert!(planted(&exports));
         assert_ne!(exports, declared(&header));
+        // A prototype whose two parameters of one type stand in each other's place declares another list than the root's.
+        let ordered = "uint64_t low, uint64_t high, uint64_t intended_us,";
+        assert!(header.contains(ordered), "the header states `{ordered}`");
+        let swapped = header.replacen(
+            ordered,
+            "uint64_t high, uint64_t low, uint64_t intended_us,",
+            1,
+        );
+        assert_eq!(exported(&root), Ok(declared(&header)));
+        assert_ne!(exported(&root), Ok(declared(&swapped)));
         let refusal = "#[cfg(not(panic = \"unwind\"))]";
         let lacking: String = (root.lines())
             .filter(|line| !line.starts_with(refusal) && !line.starts_with("compile_error!"))
@@ -617,19 +669,30 @@ mod interface {
         }
         for spaced in ["kestrike_planted (void);", "kestrike_planted\n\t(void);"] {
             let calls = declared(&format!("{header}\nint32_t {spaced}\n"));
-            let named = calls.contains(&"kestrike_planted".to_owned());
             assert!(
-                named,
+                planted(&calls),
                 "a call declared as `{spaced}` is a call of the header"
             );
         }
 
         let (name, engine) = LADDER[1];
-        let own = format!("#define {name} {engine}");
-        assert!(header.contains(&own), "the header states `{own}`");
-        let other = header.replacen(&own, &format!("#define {name} {}", engine + 1), 1);
-        assert_eq!(stated(&other, name), Some(engine + 1));
-        assert_eq!(stated(&header.replacen(&own, "", 1), name), None);
+        let stated = format!("#define {name} {engine}");
+        assert!(header.contains(&stated), "the header states `{stated}`");
+        let other = format!("#define {name} {}", engine + 1);
+        for (defect, planted) in [
+            ("another number", other.clone()),
+            ("no definition", String::new()),
+            ("a leading zero", format!("#define {name} 0{engine}")),
+            (
+                "the engine's number where no compiler reads it",
+                format!("#if 0\n{stated}\n#endif\n{other}"),
+            ),
+        ] {
+            for refused in ladder(&header.replacen(&stated, &planted, 1)) {
+                let refused = refused.expect_err(defect);
+                assert!(refused.contains(name), "{defect}: {refused}");
+            }
+        }
 
         // The first program with one of its decisions taken out, each under the script that decision answers: the status is the one a program without it gives, and not the one the table asks.
         let first = first();
