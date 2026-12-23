@@ -9,7 +9,7 @@ use super::super::layout::HEADROOM;
 use super::*;
 use crate::failover::records::ShardRecord;
 use crate::storage::os::clock_ticks;
-use crate::storage::recovery::delta_replay::SPAN_CHECK;
+use crate::storage::recovery::delta_replay::{FILTER_MIX, SPAN_CHECK};
 use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::warmed;
 use crate::storage::{CONVERTED, LATE_ORDER, Maintained, RAN, Readiness, WarmSource, WorkBudget};
@@ -36,6 +36,7 @@ struct Scene {
     journal_blocks_asked: u64,
     late_order: u8,
     span_check: u8,
+    filter_mix: u8,
     read_back_every: u64,
 }
 
@@ -203,6 +204,7 @@ impl Readers {
     fn set(scene: &Scene) -> Self {
         LATE_ORDER.store(scene.late_order, Relaxed);
         SPAN_CHECK.store(scene.span_check, Relaxed);
+        FILTER_MIX.store(scene.filter_mix, Relaxed);
         Self
     }
 }
@@ -211,6 +213,7 @@ impl Drop for Readers {
     fn drop(&mut self) {
         LATE_ORDER.store(0, Relaxed);
         SPAN_CHECK.store(0, Relaxed);
+        FILTER_MIX.store(0, Relaxed);
     }
 }
 
@@ -306,7 +309,7 @@ fn reopened(
     }
     shut(rig, tenure.volume).expect("the second shut");
 }
-fn scene(source: Source, (late_order, span_check): (u8, u8)) -> Scene {
+fn scene(source: Source, (late_order, span_check, filter_mix): (u8, u8, u8)) -> Scene {
     Scene {
         members: 2000,
         fills_behind_the_opening: 500,
@@ -314,13 +317,14 @@ fn scene(source: Source, (late_order, span_check): (u8, u8)) -> Scene {
         journal_blocks_asked: 128,
         late_order,
         span_check,
+        filter_mix,
         read_back_every: 1,
     }
 }
 
 #[test]
 fn a_warm_open_behind_a_crash_restores_every_member_at_its_newest_version() {
-    for readers in [(0, 0), (2, 0), (0, 1), (2, 1)] {
+    for readers in [(0, 0, 0), (2, 0, 0), (0, 1, 0), (0, 0, 1), (2, 1, 1)] {
         let new = restart(&scene(Source::NewKeys, readers));
         let replaced = restart(&scene(Source::CheckpointKeysAtVersionTwo, readers));
         for read in [&new, &replaced] {
@@ -382,13 +386,14 @@ fn outside_probe_prints_the_warm_open_behind_a_crash() {
         journal_blocks_asked: setting("OUTSIDE_CR_ASKED", "128"),
         late_order: setting("OUTSIDE_CR_LATE", "0"),
         span_check: setting("OUTSIDE_CR_SPANS", "0"),
+        filter_mix: setting("OUTSIDE_CR_MIX", "0"),
         read_back_every: setting("OUTSIDE_CR_BACK", "0"),
     };
     for run in 0..setting::<usize>("OUTSIDE_CR_RUNS", "1") {
         let read = restart(&scene);
         let logged = read.logged_at_the_shut.expect("the log's reading");
         println!(
-            "members {} fills {} source {source:?} late {} spans {} run {run} journal {} units {} records {} \
+            "members {} fills {} source {source:?} late {} spans {} mix {} run {run} journal {} units {} records {} \
              sealed {} written {} refusal {:?} outcome {:?} installed {} tails {} damage {} dropped {} \
              unread {} reads {} polls {} live {} open_us {} thread_cpu_us {} process_cpu_us {} \
              converted {:?} ran {:?} back {:?}",
@@ -396,6 +401,7 @@ fn outside_probe_prints_the_warm_open_behind_a_crash() {
             scene.fills_behind_the_opening,
             scene.late_order,
             scene.span_check,
+            scene.filter_mix,
             read.journal_blocks,
             read.checkpoint_units,
             logged.records,

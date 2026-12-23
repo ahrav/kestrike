@@ -269,6 +269,20 @@ fn span_check() -> u8 {
     0
 }
 
+/// [`Patch::probe`] selects three filter bit positions from the low 18 bits of `hashed` when `FILTER_MIX` is zero and from the low 18 bits of the remixed hash for any nonzero value.
+#[cfg(test)]
+pub(crate) static FILTER_MIX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(test)]
+fn filter_mix() -> u8 {
+    FILTER_MIX.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(test))]
+fn filter_mix() -> u8 {
+    0
+}
+
 /// The count of spans from one sampled span to the next.
 const STRIDE: usize = 64;
 
@@ -356,6 +370,13 @@ impl Patch {
     fn probe(&self, word: u64) -> (usize, u64) {
         let hashed = word.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let at = hashed >> 1 >> (63 - self.filter.len().trailing_zeros());
+        let hashed = match filter_mix() {
+            0 => hashed,
+            _ => {
+                let mixed = (hashed ^ hashed >> 29).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                mixed ^ mixed >> 32
+            }
+        };
         let bits = 1 << (hashed & 63) | 1 << (hashed >> 6 & 63) | 1 << (hashed >> 12 & 63);
         (at as usize, bits)
     }
