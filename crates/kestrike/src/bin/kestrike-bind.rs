@@ -1766,6 +1766,16 @@ mod tests {
             );
             assert_eq!(bound.cause, released.cause, "{fault:?}");
         }
+        for errno in [libc::EEXIST, libc::ENOTDIR] {
+            let made = StateDirFault::Create(io::Error::from_raw_os_error(errno));
+            let released = state_dir_slip(Path::new(STATE), true, &refused_at(STATE, made));
+            let released = released.expect("premise: a slip at a release");
+            assert!(released.remedy.contains(held), "{errno}: {released:?}");
+            assert!(
+                !released.remedy.contains("creates"),
+                "{errno}: {released:?}"
+            );
+        }
         let error = refused_at("/run", StateDirFault::Untrusted(PathFault::Unresolved));
         let released = state_dir_slip(Path::new(STATE), true, &error);
         let released = released.expect("premise: a slip at a release");
