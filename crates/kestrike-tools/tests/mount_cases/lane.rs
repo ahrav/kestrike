@@ -76,6 +76,12 @@ fn passing(cases: &[String]) -> Vec<String> {
     cases.iter().map(|case| format!("{case} ... ok")).collect()
 }
 
+/// The lines of `output` that the lane's `tail -n 40` prints for a failed run.
+fn tail(output: &str) -> String {
+    let lines: Vec<&str> = output.split_inclusive('\n').collect();
+    lines[lines.len().saturating_sub(40)..].concat()
+}
+
 struct Plan<'p> {
     declared: Option<String>,
     output: String,
@@ -212,7 +218,7 @@ fn assert_fails_for(plan: &Plan<'_>, reason: &str) {
     let rest = behind_the_run_s_line(&lane.ran.out).to_owned();
     let Ran { code, err, .. } = &lane.ran;
     assert_eq!((*code, err.as_str()), (Some(1), ""), "{rest}");
-    assert_eq!(rest, format!("{}::error::{reason}\n", plan.output));
+    assert_eq!(rest, format!("{}::error::{reason}\n", tail(&plan.output)));
     assert_eq!(
         lane.read("evidence/unheld.txt").as_deref(),
         Some(plan.output.as_str())
@@ -234,12 +240,12 @@ fn unrun(case: &str, exit: i32) -> String {
 
 fn cases() -> Vec<String> {
     let cases = listed(&lane_script());
-    assert_eq!(cases.len(), 7, "{cases:?}");
+    assert_eq!(cases.len(), 9, "{cases:?}");
     cases
 }
 
 #[test]
-fn the_seven_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
+fn the_nine_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let lane = lane(&Plan::printing(green.clone()));
@@ -450,7 +456,7 @@ fn a_listed_case_whose_passing_line_or_body_line_stands_twice_fails_the_lane_wit
 }
 
 #[test]
-fn a_run_that_fails_behind_seven_passing_cases_fails_the_lane_with_its_exit() {
+fn a_run_that_fails_behind_nine_passing_cases_fails_the_lane_with_its_exit() {
     let cases = cases();
     let plan = Plan {
         exit: 101,
@@ -461,7 +467,7 @@ fn a_run_that_fails_behind_seven_passing_cases_fails_the_lane_with_its_exit() {
 }
 
 #[test]
-fn a_run_that_changes_a_listing_fails_the_lane_with_seven_passing_cases() {
+fn a_run_that_changes_a_listing_fails_the_lane_with_nine_passing_cases() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let plan = Plan {
@@ -533,23 +539,23 @@ fn behind_the_run(gap: &str) -> String {
 }
 
 /// The lane's `bash` and the tool read one declaration: each row's list stands in the lane's
-/// program and in the script the tool reads. The stand-in `cargo` prints the lines of the seven
+/// program and in the script the tool reads. The stand-in `cargo` prints the lines of the nine
 /// cases of the checkout's list for every row, so a row fails by its list alone, with the tool's
 /// line, behind the run and ahead of the suite.
 #[test]
-fn a_list_that_is_not_seven_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_nine_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..6], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[6]);
+    let with = |last: &str| [&cases[..8], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[8]);
     let rows = [
         (
-            cases[..6].to_vec(),
-            "MOUNT_CASE lists 6 cases that mount, not seven".to_owned(),
+            cases[..8].to_vec(),
+            "MOUNT_CASE lists 8 cases that mount, not nine".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 8 cases that mount, not seven".to_owned(),
+            "MOUNT_CASE lists 10 cases that mount, not nine".to_owned(),
         ),
         (
             with(&cases[1]),
@@ -579,7 +585,7 @@ fn a_list_that_is_not_seven_test_paths_each_once_fails_the_lane_with_the_tool_s_
 }
 
 /// A tool that exits other than 0 with no line, as the launcher does where it cannot build the
-/// tools, fails the lane behind seven passing cases.
+/// tools, fails the lane behind nine passing cases.
 #[test]
 fn a_tool_that_fails_with_no_line_fails_the_lane_ahead_of_the_suite() {
     let cases = cases();
@@ -841,7 +847,7 @@ fn a_log_name_replaced_by_the_tool_s_read_leaves_each_tail_on_the_opened_log() {
         };
         let mut lane = lane(&plan);
         lane.ran.out = behind_the_run_s_line(&lane.ran.out).to_owned();
-        assert_fails_ahead_of_the_suite(&lane, &reason, &green);
+        assert_fails_ahead_of_the_suite(&lane, &reason, &tail(&green));
         assert_eq!(
             lane.read("evidence/unheld.txt"),
             Some(format!("{REPLACED}\n"))

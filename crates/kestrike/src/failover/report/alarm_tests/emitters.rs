@@ -804,6 +804,7 @@ mod survey {
             },
             unnamed: Some(0),
             gate: None,
+            owed: 0,
             tick: 1,
             started_us: 0,
         }
@@ -831,6 +832,8 @@ mod survey {
             verdict,
             answered: true,
             report: report.map(std::sync::Arc::new),
+            advanced_us: None,
+            preceded_us: None,
             down: verdict == HostEvidence::Lost,
         }
     }

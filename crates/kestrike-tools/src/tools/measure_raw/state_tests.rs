@@ -498,6 +498,37 @@ fn an_input_file_is_one_regular_file_within_its_limit_with_no_link_at_its_last_n
 }
 
 #[test]
+fn an_input_path_opens_with_o_path_at_the_entry_its_last_name_holds() {
+    let scratch = Scratch::new("measure-raw-state-pinned");
+    let path = scratch.0.join("workload.json");
+    fs::write(&path, b"0123456789").expect("the file is written");
+    let flags = |file: &File, command: libc::c_int| {
+        // SAFETY: `file` keeps the descriptor valid throughout `fcntl`.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), command) };
+        let failed = io::Error::last_os_error();
+        assert!(flags >= 0, "fcntl reads the flags: {failed}");
+        flags
+    };
+    let opened = pinned(&path).expect("the path opens");
+    let status = flags(&opened, libc::F_GETFL);
+    assert_eq!(status & libc::O_PATH, libc::O_PATH, "{status:o}");
+    let descriptor = flags(&opened, libc::F_GETFD);
+    assert_eq!(descriptor & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+    let mut byte = [0_u8; 1];
+    let unread = (&opened)
+        .read(&mut byte)
+        .expect_err("a descriptor opened with O_PATH reads no byte");
+    assert_eq!(unread.raw_os_error(), Some(libc::EBADF));
+    let link = scratch.0.join("link");
+    symlink(&path, &link).expect("the link is made");
+    let held = pinned(&link).expect("the link itself opens");
+    let kind = held.metadata().expect("the status reads").file_type();
+    assert!(kind.is_symlink(), "{kind:?}");
+    let named = pinned(Path::new("work\0load.json")).expect_err("a NUL ends no path");
+    assert_eq!(named.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
 fn a_record_whose_directory_sync_fails_behind_the_rename_is_withdrawn_again() {
     let scratch = Scratch::new("measure-raw-state-withdrawn");
     let path = directory(&scratch, "state", 0o700);
@@ -1271,6 +1302,72 @@ fn a_withdrawal_removes_the_staged_file_whatever_the_record_s_removal_returns() 
         .expect_err("the staged file is not removed");
     assert_eq!(reason, stated(&unstaged));
     assert_eq!(names(&path), both[1..]);
+}
+
+#[test]
+fn a_withdrawal_that_unlinks_the_record_is_synced_where_the_staged_file_s_removal_fails() {
+    let scratch = Scratch::new("measure-raw-state-unlink-synced");
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    let left = ["cell-record.tmp", "cell-record.tmp.withdrawn"];
+    let refused = "left at its bound";
+    for (case, unsynced) in [
+        ("synced", None),
+        ("unsynced", Some(failed.to_string())),
+        ("refused", Some(refused.to_owned())),
+    ] {
+        let path = directory(&scratch, &format!("state-{case}"), 0o700);
+        let state = State::admitted(&path, &free).expect("the directory is admitted");
+        fs::write(path.join(left[1]), b"another writer's\n").expect("the aside name is taken");
+        let record = path.join(RECORD);
+        let installed = std::cell::Cell::new(false);
+        let go = || {
+            let stands = record.exists();
+            installed.set(installed.get() || stands);
+            match case == "refused" && installed.get() && !stands {
+                true => Err(io::Error::other(refused)),
+                false => Ok(()),
+            }
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let counted = |held: &File| {
+            assert!(
+                std::ptr::eq(held, &state.held),
+                "{case}: the sync takes the admitted directory's descriptor"
+            );
+            seen.borrow_mut().push(names(&path));
+            match case == "unsynced" {
+                true => Err(io::Error::from_raw_os_error(libc::EIO)),
+                false => held.sync_all(),
+            }
+        };
+        let reason = state
+            .published(RECORD, b"{\"exit\": 0}\n", &counted, &go)
+            .expect_err("the staged file's removal fails");
+        let syncs: &[[&str; 2]] = match case == "refused" {
+            true => &[],
+            false => &[left],
+        };
+        assert_eq!(
+            *seen.borrow(),
+            syncs,
+            "{case}: the one directory sync stands behind the record's unlink"
+        );
+        let unstaged = format!(
+            "cell-record: {exists}; the installed entry is not removed for certain: \
+             cell-record.tmp is not removed: {exists}"
+        );
+        let stands = match unsynced {
+            None => String::new(),
+            Some(cause) => format!("; its removal is not synced: {cause}"),
+        };
+        assert_eq!(
+            reason,
+            format!("{unstaged}{stands}, so cell-record may stand"),
+            "{case}"
+        );
+        assert_eq!(names(&path), left, "{case}");
+    }
 }
 
 #[test]
