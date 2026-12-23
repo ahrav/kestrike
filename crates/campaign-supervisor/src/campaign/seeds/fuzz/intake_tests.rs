@@ -5651,6 +5651,30 @@ fn a_second_link_rewritten_behind_its_sibling_s_removal_stays() {
     assert_eq!(std::fs::read(&kept).unwrap(), b"THE input");
 }
 
+#[test]
+fn a_second_link_that_grew_ahead_of_its_sibling_s_status_read_stays() {
+    use crate::step::Step;
+    use std::io::Write;
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &[("crash-1", "the input")]);
+    let (kept, removed) = (artifacts.join("crash-1"), artifacts.join("crash-2"));
+    std::fs::hard_link(&kept, &removed).unwrap();
+    let (link, gone, mut grow) = (kept.clone(), removed, true);
+    let observe = move |step| {
+        if step != Step::Stat || gone.exists() || !std::mem::take(&mut grow) {
+            return;
+        }
+        let mut file = std::fs::OpenOptions::new().append(true).open(&link);
+        file.as_mut().unwrap().write_all(b" grown").unwrap();
+    };
+    let filed = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert_eq!(filed.unwrap().key, "libfuzzer: crash");
+    assert_eq!(names(&artifacts), ["crash-1"]);
+    assert_eq!(std::fs::read(&kept).unwrap(), b"the input grown");
+    let stored = plan.root.join("failures").join(id("libfuzzer: crash"));
+    assert_eq!(std::fs::read(stored.join("input")).unwrap(), b"the input");
+}
+
 fn probe_written(probe: &Path) -> PathBuf {
     std::fs::write(probe, b"tick").unwrap();
     probe.to_owned()

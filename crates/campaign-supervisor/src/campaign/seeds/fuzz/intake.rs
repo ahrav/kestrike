@@ -847,7 +847,7 @@ fn removed(
     // so the comparison permits a status-change time mismatch when this
     // pass has unlinked another link to the same inode.
     let sibling = |(gone, left): &(Identity, Identity)| gone.relinked(&read) && *left == standing;
-    if standing != read && !unlinked.iter().any(sibling) {
+    if standing != read && !(standing.relinked(&read) && unlinked.iter().any(sibling)) {
         return Ok(None);
     }
     artifacts.unlink(file).map_err(held)?;
