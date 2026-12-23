@@ -15,6 +15,9 @@ use crate::failover::report::ExitOperation;
 #[path = "duties_transfer_target_tests.rs"]
 mod target_tests;
 
+#[path = "duties_transfer_sealed_tests.rs"]
+mod sealed_tests;
+
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {

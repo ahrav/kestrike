@@ -1,0 +1,14 @@
+run	exit	started	drained	last_label	owner	E	statuses	changes
+transfer/commit	Stopped	Some(Transfer { target: Host(111) })	true	exited	11->111	4->6	30	Serving:no-exit,Serving:received,Serving:draining,Withdrawn:withdrawn,Withdrawn:exited
+transfer/unknown-committed	Deposed	Some(Transfer { target: Host(111) })	true	exited	11->111	4->6	31	Serving:no-exit,Serving:received,Serving:draining,Withdrawn:withdrawn,Withdrawn:exited
+transfer/unknown-uncommitted	Rerun(Planned)	Some(Transfer { target: Host(111) })	true	restarting-transfer-unknown	11->11	4->5	31	Serving:no-exit,Serving:received,Serving:draining,Withdrawn:withdrawn,Withdrawn:restarting-transfer-unknown
+transfer/moved	Rerun(Planned)	Some(Transfer { target: Host(111) })	true	restarting-transfer-refused	11->11	4->5	31	Serving:no-exit,Serving:received,Serving:draining,Withdrawn:withdrawn,Withdrawn:restarting-transfer-refused
+transfer/taken-over	Deposed	Some(Transfer { target: Host(111) })	true	exited	11->111	4->6	31	Serving:no-exit,Serving:received,Serving:draining,Withdrawn:withdrawn,Withdrawn:exited
+transfer/denied	Rerun(Planned)	Some(Transfer { target: Host(111) })	true	restarting-transfer-refused	11->11	4->5	31	Serving:no-exit,Serving:received,Serving:draining,Withdrawn:withdrawn,Withdrawn:restarting-transfer-refused
+transfer/skewed	Rerun(Withdrawn)	Some(Transfer { target: Host(111) })	true	withdrawn	11->111	4->6	30	Serving:no-exit,Serving:received,Serving:draining,Withdrawn:withdrawn
+restart/commit	Rerun(Planned)	Some(Restart)	true	restarting-planned	11->11	4->5	29	Serving:no-exit,Serving:received,Serving:draining,Withdrawn:restarting-planned
+transfer/deadline	Stopped	None	false	resumed-deadline	11->11	4->5	15	Serving:no-exit,Serving:received,Serving:resumed-deadline
+restart/no-standby	Stopped	Some(Restart)	false	resumed-standby	11->11	4->5	15	Serving:no-exit,Serving:received,Serving:resumed-standby
+transfer/no-capture	Stopped	Some(Transfer { target: Host(111) })	false	resumed-cut	11->11	4->5	15	Serving:no-exit,Serving:received,Serving:resumed-cut
+restart/no-capture	Stopped	Some(Restart)	false	resumed-cut	11->11	4->5	15	Serving:no-exit,Serving:received,Serving:resumed-cut
+transfer/self-target	Stopped	Some(Transfer { target: Host(11) })	false	resumed-standby	11->11	4->5	15	Serving:no-exit,Serving:received,Serving:resumed-standby
