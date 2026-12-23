@@ -976,6 +976,29 @@ fn a_volume_lost_at_a_refused_submit_ends_a_published_fill_and_the_frame() {
     assert_eq!((rig.attached(), rig.stops), (false, 1));
 }
 
+/// An idle device loss takes precedence over the run's `Ok(())`: `tenured` reports a loss cut and discards the run value.
+#[test]
+fn a_loss_the_driver_latched_while_idle_cuts_the_frame_behind_its_run() {
+    let (dir, plan) = (Dir::new(), &plan(RECORDS));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        plan,
+        &mut || Ok(()),
+        |rig, tenure| {
+            assert!(!tenure.volume.is_lost(), "premise: a present device");
+            rig.control().unwrap().set_gone();
+            Ok(())
+        },
+    );
+    let cut = Cut::new("volume lost true, metadata Open");
+    assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(cut), None));
+    assert_eq!((rig.attached(), rig.stops), (false, 1));
+}
+
 /// The frame's steps behind a run count as many sealed blocks as the log holds unwritten at once. A run seals a first block and holds its write in the device, then fills a new key and seals its block until the log refuses a fill for its queue, with as many blocks sealed as the queue's bound and none written, releases the held write and returns with no poll more. The frame exits 0 with the run's value, and the log read at the last step ahead of the close reads every block written.
 #[test]
 fn the_frame_counts_every_block_the_logs_queue_holds() {
