@@ -2250,7 +2250,7 @@ impl Gate {
                 generation,
                 attempts,
             } => {
-                let held = self.actions[self.find(*id)?].action;
+                let held = self.actions[self.row(*id)?].action;
                 let same =
                     target(&held).is_some() && held.shard == (*shard, *generation, *attempts);
                 Some(match same {
@@ -2276,7 +2276,7 @@ impl Gate {
 
     /// The row an `Abandon` of `id` acts on: the action's own, or its retry's where the retry replaced it.
     fn abandon_target(&self, id: ExitOperation) -> Option<usize> {
-        let at = self.find(id)?;
+        let at = self.row(id)?;
         let retry = (self.actions[at].progress == Progress::Replaced)
             .then(|| self.find(retry_identity(id, 1)))
             .flatten();
@@ -2395,6 +2395,14 @@ impl Gate {
 
     fn find(&self, id: ExitOperation) -> Option<usize> {
         find(&self.actions, id)
+    }
+
+    fn row(&self, id: ExitOperation) -> Option<usize> {
+        let retry = || {
+            let at = self.find(retry_identity(id, 1))?;
+            (self.actions[at].action.retry == 1).then_some(at)
+        };
+        self.find(id).or_else(retry)
     }
 
     /// Marks each action that is not ended verified on a healthy grade, keeping full evidence once read, and notes
@@ -3687,10 +3695,7 @@ impl Gate {
                     admitted_us: observation.now_us,
                     retry: 0,
                 })
-                .find(|action| {
-                    let retry = retry_identity(action.id, 1);
-                    self.find(action.id).is_none() && self.find(retry).is_none()
-                });
+                .find(|action| self.row(action.id).is_none());
             out.extend(next);
         }
         let begun: BTreeSet<Host> = (self.actions.iter())

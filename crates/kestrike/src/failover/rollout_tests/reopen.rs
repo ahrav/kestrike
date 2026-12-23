@@ -2026,3 +2026,73 @@ fn an_abandoned_retry_with_no_row_of_its_parent_holds_its_shard_s_tenure() {
         );
     }
 }
+
+#[test]
+fn an_abandon_under_a_restart_s_first_id_ends_the_retry_that_the_gate_holds_alone() {
+    let (mut world, action, retry) = retried();
+    let mut gate = Gate::new(bounds());
+    assert_eq!(gate.rebuild([retry], [], [], None, world.now_us), Ok(()));
+    world.later(1);
+    let abandon = Command::Abandon { id: action.id };
+    let ended = tick(&mut gate, &mut world, vec![abandon.clone()]);
+    assert_eq!(
+        (ended.decisions, gate.unreleased().count()),
+        (vec![Decision::Accepted], 0),
+        "the gate holds the retry and no row of its parent, and the abandon of the parent's id ends the retry"
+    );
+    world.later(1);
+    let copy = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(copy.decisions, [Decision::Accepted]);
+}
+
+#[test]
+fn a_late_copy_of_a_handoff_answers_from_the_retry_that_the_gate_holds_alone() {
+    let mut world = World::new();
+    let mut first = gate();
+    let command = handoff(&world, 1, 7);
+    let moved = first
+        .tick(&world.observation(), vec![command.clone()])
+        .admitted;
+    assert_eq!(pairs(&moved), [(1, 1)]);
+    world.later(1);
+    world.entry(1).exit = exit(moved[0].id, resumed());
+    tick(&mut first, &mut world, Vec::new());
+    world.later(100);
+    let retry = tick(&mut first, &mut world, Vec::new()).admitted;
+    assert_eq!(
+        retry
+            .iter()
+            .map(|row| (row.retry, row.shard))
+            .collect::<Vec<_>>(),
+        [(1, moved[0].shard)],
+        "the handoff resumed in place and took its retry"
+    );
+    world.entry(1).exit = None;
+
+    let mut gate = Gate::new(bounds());
+    assert_eq!(gate.rebuild([retry[0]], [], [], None, world.now_us), Ok(()));
+    world.later(1);
+    let abandon = Command::Abandon { id: retry[0].id };
+    let ended = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(
+        (ended.decisions, gate.unreleased().count()),
+        (vec![Decision::Accepted], 0)
+    );
+    world.later(1);
+    let late = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        (
+            late.decisions,
+            late.details,
+            late.admitted.len(),
+            gate.unreleased().count()
+        ),
+        (
+            vec![Decision::Admitted(retry[0])],
+            vec![Some(Detail::Receipt)],
+            0,
+            0
+        ),
+        "the copy answers from the row of the handoff's retry and admits no second transfer"
+    );
+}
