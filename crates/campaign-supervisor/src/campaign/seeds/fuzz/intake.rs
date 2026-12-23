@@ -559,18 +559,8 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         if name.ends_with(".tmp") {
             continue;
         }
-        let unread = || Error::Held(format!("failures/{name}/record.json is no record"));
-        let record = match failures.subdirectory(&found).map_err(Unreadable::from)? {
-            Some(stored) => stored.read(&entry("record.json"), LIST_BOUND)?,
-            None => None,
-        };
-        let record: Value = record
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or_else(unread)?;
-        let key = record["key"].as_str().filter(|key| id(key) == *name);
-        let whole =
-            record["build"].is_string() && record["rerun"].is_string() && record["run"].is_u64();
-        let key = key.filter(|_| whole).ok_or_else(unread)?.to_owned();
+        let stored = failures.subdirectory(&found).map_err(Unreadable::from)?;
+        let (key, record) = recorded(stored.as_ref(), &name)?;
         if !listed.contains(&*name) {
             failures.sync().map_err(held)?;
             let list = match &mut list {
@@ -593,12 +583,35 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
     Ok(())
 }
 
+fn recorded(stored: Option<&HeldDir>, name: &str) -> Result<(String, Value), Error> {
+    let unread = || Error::Held(format!("failures/{name}/record.json is no record"));
+    let record = match stored {
+        Some(stored) => stored.read(&entry("record.json"), LIST_BOUND)?,
+        None => None,
+    };
+    let record: Value = record
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(unread)?;
+    let key = record["key"].as_str().filter(|key| id(key) == *name);
+    let whole =
+        record["build"].is_string() && record["rerun"].is_string() && record["run"].is_u64();
+    let key = key.filter(|_| whole).ok_or_else(unread)?.to_owned();
+    Ok((key, record))
+}
+
+fn named(base: &HeldDir, key: &str) -> Result<Option<HeldDir>, Error> {
+    let Some(failures) = directory(base, OsStr::new("failures"))? else {
+        return Ok(None);
+    };
+    directory(&failures, OsStr::new(&id(key)))
+}
+
 /// Whether `base` holds the stored first failure of `key`.
 pub(super) fn known(base: &HeldDir, key: &str) -> Result<bool, Error> {
-    let Some(failures) = directory(base, OsStr::new("failures"))? else {
+    let Some(stored) = named(base, key)? else {
         return Ok(false);
     };
-    Ok(directory(&failures, OsStr::new(&id(key)))?.is_some())
+    recorded(Some(&stored), &id(key)).map(|_| true)
 }
 
 /// Whether `filed`, the control's failure under `base`, is a complete
@@ -1028,6 +1041,7 @@ impl Drop for Reserved<'_> {
         let filing = self.session.filing.lock();
         let mut filing = filing.unwrap_or_else(std::sync::PoisonError::into_inner);
         filing.storing.remove(&entry);
+        filing.refused.insert(entry);
         self.session.stored.notify_all();
     }
 }
@@ -1062,7 +1076,7 @@ impl Filing {
         let staging = self.storing.iter().filter(|(at, staged)| {
             at == base.path && staged != OTHER && !keys.contains_key(staged)
         });
-        let stored = self.storing.contains(&entry(key)) || known(base.dir, key)?;
+        let stored = self.storing.contains(&entry(key)) || named(base.dir, key)?.is_some();
         let bounded = rooted && !stored;
         if bounded && counted < KEYS && counted.saturating_add(staging.count()) >= KEYS {
             return Ok(Admitted::Staged);
@@ -1075,14 +1089,15 @@ impl Filing {
         if self.storing.contains(&entry(key)) {
             return Ok(Admitted::Staged);
         }
-        if known(base.dir, key)? {
+        if let Some(stored) = named(base.dir, key)? {
             if self.refused.contains(&entry(key)) {
                 return Err(Error::Held(format!(
-                    "this run's publication of failures/{} was refused, and the entry at that \
-                     name is another than the directory it staged",
+                    "this run did not publish failures/{}: its staging or its publication \
+                     ended with an error, and an entry stands at that name",
                     id(key)
                 )));
             }
+            recorded(Some(&stored), &id(key))?;
             return Ok(Admitted::Known(key.to_owned()));
         }
         if let Some(fault) = fault.take() {

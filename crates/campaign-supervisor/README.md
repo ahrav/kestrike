@@ -1331,7 +1331,13 @@ publication ends unsynced and `failures/ID` gives another entry than the
 directory intake staged, each later failure of that key in the run ends
 its intake with exit 4 while a directory stands at that name, with its
 files kept and no repeat counted. Once the name is vacant, the next
-failure of the key is staged and published as a first failure.
+failure of the key is staged and published as a first failure. A staging
+that ends with an error ahead of its publication holds later failures of
+its key the same way while a directory stands at `failures/ID`. A
+directory at `failures/ID` is the key's stored failure only where its
+`record.json` is a whole record of that key: on any other directory at
+that name a failure of the key ends its intake with exit 4, with its
+files kept and no repeat counted, as a start's repair ends on it.
 
 A run goes through these steps:
 

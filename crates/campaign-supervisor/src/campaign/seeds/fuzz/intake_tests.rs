@@ -5108,7 +5108,7 @@ fn a_refused_publication_leaves_its_key_unknown_to_the_intakes_behind_it() {
     let behind = left(&session, "w1", &files);
     let held = filed(&session, &behind);
     assert!(
-        matches!(&held, Err(Error::Held(reason)) if reason.contains("refused")),
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("did not publish")),
         "{held:?}"
     );
     assert_eq!(count(&plan.root, "a claim"), None);
@@ -5181,7 +5181,12 @@ fn the_judgment_reads_the_findings_list_through_an_admitted_handle() {
     assert!(caught(&control, &filed).unwrap());
     let (from, to, mut moved) = (list.clone(), case.root.join("moved"), false);
     let observe = move |step| {
-        if step == crate::step::Step::Read && !std::mem::replace(&mut moved, true) {
+        let admitted = || {
+            let list = std::fs::File::open(&from).unwrap();
+            matches!(list.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+        };
+        if step == crate::step::Step::Read && !moved && admitted() {
+            moved = true;
             std::fs::rename(&from, &to).unwrap();
             std::fs::write(&from, b"").unwrap();
         }
@@ -5461,7 +5466,7 @@ fn a_failures_directory_that_leaves_its_name_behind_the_rename_gives_no_line() {
 fn a_directory_at_a_key_s_name_waits_for_the_intake_that_stages_the_key() {
     session!(case, plan, worker, session);
     let base = session.base();
-    std::fs::create_dir_all(plan.root.join("failures").join(id("a claim"))).unwrap();
+    recorded_at(&plan.root, "a claim");
     let mut filing = session.filing.lock().unwrap();
     let staged = (plan.root.clone(), "a claim".to_owned());
     filing.storing.insert(staged.clone());
@@ -5473,6 +5478,133 @@ fn a_directory_at_a_key_s_name_waits_for_the_intake_that_stages_the_key() {
         matches!(&admitted, Ok(Admitted::Known(key)) if key == "a claim"),
         "{admitted:?}"
     );
+}
+
+fn recorded_at(root: &Path, key: &str) -> PathBuf {
+    let stored = root.join("failures").join(id(key));
+    std::fs::create_dir_all(&stored).unwrap();
+    let record = json!({"key": key, "run": 0, "build": "b", "rerun": "not run"});
+    std::fs::write(stored.join("record.json"), record.to_string()).unwrap();
+    stored
+}
+
+#[test]
+fn a_directory_without_a_whole_record_of_its_key_admits_no_repeat() {
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let stored = plan.root.join("failures").join(id("a claim"));
+    std::fs::create_dir_all(&stored).unwrap();
+    let other = json!({"key": "another claim", "run": 0, "build": "b", "rerun": "not run"});
+    let records = [
+        None,
+        Some("no record".to_owned()),
+        Some(other.to_string()),
+        Some(json!({"key": "a claim"}).to_string()),
+    ];
+    for record in records {
+        if let Some(record) = &record {
+            std::fs::write(stored.join("record.json"), record).unwrap();
+        }
+        let held = filed(&session, &artifacts);
+        assert!(
+            matches!(&held, Err(Error::Held(reason)) if reason.contains("record.json is no record")),
+            "{record:?}: {held:?}"
+        );
+        assert_eq!(count(&plan.root, "a claim"), None, "{record:?}");
+        assert!(findings(&plan.root).is_empty(), "{record:?}");
+        assert_eq!(names(&artifacts), files.map(|(file, _)| file), "{record:?}");
+    }
+    recorded_at(&plan.root, "a claim");
+    let repeat = filed(&session, &artifacts).unwrap();
+    assert_eq!((repeat.key.as_str(), repeat.rerun), ("a claim", None));
+    assert_eq!(count(&plan.root, "a claim"), Some(2));
+    assert!(findings(&plan.root).is_empty());
+    assert!(names(&artifacts).is_empty());
+}
+
+#[test]
+fn a_reservation_dropped_unreleased_refuses_a_directory_at_its_key_s_name() {
+    session!(case, plan, worker, session);
+    let base = session.base();
+    let admitted = |key: &str| {
+        let mut filing = session.filing.lock().unwrap();
+        filing.admitted(&base, true, key, &mut None)
+    };
+    let reserved = |key: &str| Reserved {
+        session: &session,
+        entry: Some((plan.root.clone(), key.to_owned())),
+    };
+    let first = admitted("a claim");
+    assert!(matches!(first, Ok(Admitted::Reserved(_))), "{first:?}");
+    drop(reserved("a claim"));
+    let vacant = admitted("a claim");
+    assert!(
+        matches!(&vacant, Ok(Admitted::Reserved(key)) if key == "a claim"),
+        "a vacant name is staged again: {vacant:?}"
+    );
+    recorded_at(&plan.root, "a claim");
+    drop(reserved("a claim"));
+    let standing = admitted("a claim");
+    assert!(
+        matches!(&standing, Err(Error::Held(reason)) if reason.contains("did not publish")),
+        "{standing:?}"
+    );
+    recorded_at(&plan.root, "b claim");
+    let mut released = reserved("b claim");
+    released.release(&mut session.filing.lock().unwrap());
+    drop(released);
+    let published = admitted("b claim");
+    assert!(
+        matches!(&published, Ok(Admitted::Known(key)) if key == "b claim"),
+        "{published:?}"
+    );
+}
+
+#[test]
+fn a_failure_behind_a_staging_that_aborted_beside_a_directory_at_its_name_keeps_its_files() {
+    use crate::step::{Outcome, Script, Step};
+    session!(case, plan, worker, session);
+    let first = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let second = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "j"),
+    ];
+    let (aborting, behind) = (left(&session, "w0", &first), left(&session, "w1", &second));
+    let (root, mut put) = (plan.root.clone(), true);
+    let observe = move |step| {
+        if step == Step::Mkdir && std::mem::take(&mut put) {
+            recorded_at(&root, "a claim");
+        }
+    };
+    crate::step::install(Some(Script {
+        nth: Some((Step::Mkdir, 0, Outcome::Errno(libc::EIO))),
+        observe: Some(Box::new(observe)),
+        ..Default::default()
+    }));
+    let aborted = filed(&session, &aborting);
+    crate::step::install(None);
+    assert!(matches!(aborted, Err(Error::Held(_))), "{aborted:?}");
+    let stored = plan.root.join("failures").join(id("a claim"));
+    assert!(
+        stored.is_dir(),
+        "premise: a directory stands at the key's name"
+    );
+    let held = filed(&session, &behind);
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("did not publish")),
+        "{held:?}"
+    );
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(names(&behind), second.map(|(file, _)| file));
+    assert_eq!(names(&aborting), first.map(|(file, _)| file));
 }
 
 #[test]
@@ -5586,8 +5718,7 @@ fn a_repeat_admitted_behind_a_wait_checks_its_captures_again() {
                 replaced(artifacts, &[("first-failure.claim", "a claim\n")]);
                 ack.send(false).unwrap();
                 let mut filing = session.filing.lock().unwrap();
-                let stored = session.plan.root.join("failures").join(id("a claim"));
-                std::fs::create_dir_all(stored).unwrap();
+                recorded_at(&session.plan.root, "a claim");
                 filing.storing.remove(pending);
                 session.stored.notify_all();
                 break;
@@ -5615,6 +5746,13 @@ fn a_record_without_its_newline_catches_no_control() {
         rerun: Some("reproduced"),
         cut: false,
     };
+    std::fs::write(&list, format!("{{\"id\":\"{listed}\"}}\n")).unwrap();
+    let bare = caught(&base, &filed);
+    assert!(
+        matches!(&bare, Err(Error::Held(reason)) if reason.contains("is no record")),
+        "a row beside a directory with no record catches no control: {bare:?}"
+    );
+    recorded_at(&case.root.join("control"), PLANTED);
     std::fs::write(&list, format!("{{\"id\":\"{listed}\"}}")).unwrap();
     assert!(!caught(&base, &filed).unwrap());
     std::fs::write(&list, format!("{{\"id\":\"{listed}\"}}\n")).unwrap();
