@@ -3803,7 +3803,7 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
     });
 }
 
-/// A put admitted while the owner's log stands required and closed is taken whole and refused at its publication. The owner reserves its storage (PUT READY), takes and acknowledges its fragments (PUT ACK) and answers PUT ERROR under `ObjectPressure`, the status of a full index; no frame ahead of that one tells the client of the log. The control: with the log free, a put of the same bytes publishes.
+/// A put admitted while the owner's log stands required and closed is taken whole and refused at its publication. The owner reserves its storage (PUT READY), takes and acknowledges its fragments (PUT ACK) and answers PUT ERROR under `ObjectPressure`, the status of a full index; no frame ahead of that one carries a status, so none tells the client of the log. The control: with the log free, a put of the same bytes publishes.
 #[test]
 fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index() {
     let sent = payload(20_000, 4);
@@ -3842,6 +3842,10 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
         assert!(
             error.is_some_and(|error| seen[..error].iter().any(whole)),
             "a PUT ACK ahead of the refusal acknowledges every fragment: {shown:?}"
+        );
+        assert!(
+            error.is_some_and(|error| seen[..error].iter().all(|frame| frame.status == 0)),
+            "no frame ahead of the refusal carries a status: {shown:?}"
         );
         assert_eq!(
             error.map(|at| seen[at].status),
