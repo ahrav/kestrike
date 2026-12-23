@@ -1993,7 +1993,12 @@ pub(crate) fn capabilities_refuse_the_first_profile_a_sweep_cannot_freeze() {
         assert_eq!(lines.len(), 1, "{name}: {}", refused.stdout);
         let line: serde_json::Value = serde_json::from_str(lines[0]).expect("JSON");
         assert_eq!(line["reason"].as_str(), Some(reason), "{name}");
-        assert!(line["capabilities"].is_null(), "{name}: {line}");
+        assert_eq!(line["class"].as_str(), Some("rejected"), "{name}");
+        assert_eq!(
+            line.get("capabilities"),
+            Some(&serde_json::Value::Null),
+            "{name}: {line}"
+        );
     }
 }
 pub(crate) fn fresh_replay_preserves_the_frozen_failure() {
