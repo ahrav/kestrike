@@ -1459,6 +1459,7 @@ mod formats {
     use std::ffi::OsStr;
     use std::fs;
     use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::process::{Command, Output, Stdio};
 
@@ -1564,6 +1565,8 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
 
     impl Drop for Files {
         fn drop(&mut self) {
+            // A case that failed while it held its directory to read access leaves it removable.
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
             let _ = fs::remove_dir_all(&self.0);
         }
     }
@@ -1603,7 +1606,8 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
 
     /// `listed` prints each entry of a file of prints as a print, in the file's order, and ends 0: a whole
     /// print, an entry that names a family beyond the 21, an entry that lacks one of them, and an entry of an
-    /// unread build whose last line has no line feed.
+    /// unread build whose last line has no line feed. A file that holds no line holds no entry: `listed` prints
+    /// nothing for it and ends 0 as well, and a `listed` that took such a file for a failure would end 1.
     #[test]
     fn listed_prints_each_entry_of_a_file_of_prints() {
         let files = Files::new("listed");
@@ -1618,6 +1622,8 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
             files.said(&["listed".as_ref(), file]),
             reported(0, &format!("{text}\n"))
         );
+        let empty = files.write("empty", "");
+        assert_eq!(files.said(&["listed".as_ref(), empty]), reported(0, ""));
     }
 
     /// `compare` ends 0 with `equal` where the listed entry of the printed build's digest holds the build's
@@ -1641,7 +1647,11 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
 
     /// `compare` ends 1 with the first family in which the two sets differ, in the read range or in the write
     /// range, at a range's low bound or at its high one, and prints the row of each side: the first of two
-    /// changed families is the one that stands first in the set's order.
+    /// changed families is the one that stands first in the set's order. The comparison holds each of the 21
+    /// families: with the one row of a family changed in its write range's high bound alone, which the case
+    /// writes with the digit 1 ahead of the fixture's digits, the verdict names that family with both rows,
+    /// whichever of the 21 it is. A `compare` that passed over one family, or found a family's row by a part
+    /// of its name, would print `equal` for that family's row.
     #[test]
     fn compare_ends_1_with_the_first_family_whose_ranges_differ() {
         let files = Files::new("changed");
@@ -1662,11 +1672,24 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
                 "{changed}"
             );
         }
+        assert_eq!(ROWS.lines().count(), 21, "premise: the fixture's 21 rows");
+        for row in ROWS.lines() {
+            let (name, _) = row["family=".len()..].split_once(' ').unwrap();
+            let (head, high) = row.rsplit_once('-').unwrap();
+            let wider = format!("{head}-1{high}");
+            assert_eq!(
+                compare(&files, &listed, &print(BUILD_A, &rows_with(row, &wider))),
+                differs(name, "both", &format!("listed {row}\nprinted {wider}\n")),
+                "{row}"
+            );
+        }
     }
 
     /// `compare` ends 1 with `absent` where the listed file holds no entry of the printed build's digest,
     /// and for a printed build whose build line states no digest, also where the listed file holds an entry
-    /// of an unread build with the same rows.
+    /// of an unread build with the same rows. A listed file that holds no line holds no entry of any digest:
+    /// it is read, and the build is `absent` there with status 1, where a `compare` that refused such a file
+    /// would end 2.
     #[test]
     fn compare_ends_1_with_absent_for_a_digest_the_listed_file_does_not_hold() {
         let files = Files::new("absent");
@@ -1678,6 +1701,10 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         assert_eq!(
             compare(&files, &listed, &print("build=unread", ROWS)),
             reported(1, "build=unread absent\n")
+        );
+        assert_eq!(
+            compare(&files, "", &print(BUILD_A, ROWS)),
+            reported(1, &format!("{BUILD_A} absent\n"))
         );
     }
 
@@ -1719,25 +1746,32 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
 
     /// A family beyond the 21 that one side alone names is no refused file: `compare` ends 1 and names that
     /// family and the side that holds it as the first difference, with that side's row. Where both sides name
-    /// the family with other ranges, it is held by both and both rows stand under the verdict.
+    /// the family with other ranges, it is held by both and both rows stand under the verdict, for a read
+    /// range that differs and for a write range that alone differs. A name in another case is another family:
+    /// an entry that names `census` beside `Census` is read, and the side that alone holds `census` is named.
     #[test]
     fn compare_ends_1_with_a_family_beyond_the_set_and_the_side_that_holds_it() {
         let files = Files::new("beyond");
         let whole = print(BUILD_A, ROWS);
         let beyond = print(BUILD_A, &format!("{ROWS}{STATUS}\n"));
-        let wider = "family=Status reads=1-2 writes=1-1";
-        assert_eq!(
-            compare(
-                &files,
-                &beyond,
-                &print(BUILD_A, &format!("{ROWS}{wider}\n"))
-            ),
-            differs(
-                "Status",
-                "both",
-                &format!("listed {STATUS}\nprinted {wider}\n")
-            )
-        );
+        for wider in [
+            "family=Status reads=1-2 writes=1-1",
+            "family=Status reads=1-1 writes=0-1",
+        ] {
+            assert_eq!(
+                compare(
+                    &files,
+                    &beyond,
+                    &print(BUILD_A, &format!("{ROWS}{wider}\n"))
+                ),
+                differs(
+                    "Status",
+                    "both",
+                    &format!("listed {STATUS}\nprinted {wider}\n")
+                ),
+                "{wider}"
+            );
+        }
         assert_eq!(
             compare(&files, &beyond, &whole),
             differs("Status", "listed", &format!("listed {STATUS}\n"))
@@ -1745,6 +1779,11 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         assert_eq!(
             compare(&files, &whole, &beyond),
             differs("Status", "printed", &format!("printed {STATUS}\n"))
+        );
+        let lower = "family=census reads=1-1 writes=1-1";
+        assert_eq!(
+            compare(&files, &print(BUILD_A, &format!("{ROWS}{lower}\n")), &whole),
+            differs("census", "listed", &format!("listed {lower}\n"))
         );
     }
 
@@ -1770,6 +1809,9 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
     /// that family with the side `neither` and no row under it, for two entries that lack the same family
     /// and for two bare build lines, which hold no row and differ in the set's first family. A `compare` that
     /// took two absent rows for equal rows would end 0 with `equal` over a family it compared no range of.
+    /// The family that neither side holds is named in its place of the set's order: ahead of a later family
+    /// whose ranges differ, which a `compare` that looked for differing ranges first would name, and behind
+    /// an earlier one.
     #[test]
     fn compare_ends_1_with_a_family_of_the_set_that_neither_side_holds() {
         let files = Files::new("neither");
@@ -1782,6 +1824,25 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         assert_eq!(
             compare(&files, &bare, &bare),
             differs("ShardRecord", "neither", "")
+        );
+        let watermark = "family=Watermark reads=2-3 writes=2-2";
+        let later = lacking.replace(watermark, "family=Watermark reads=2-4 writes=2-2");
+        assert_ne!(later, lacking, "premise: the Watermark row is changed");
+        assert_eq!(
+            compare(&files, &lacking, &later),
+            differs("Census", "neither", "")
+        );
+        let coverage = "family=CoveragePage reads=1-1 writes=1-1";
+        let wider = "family=CoveragePage reads=1-2 writes=1-1";
+        let earlier = lacking.replace(coverage, wider);
+        assert_ne!(earlier, lacking, "premise: the CoveragePage row is changed");
+        assert_eq!(
+            compare(&files, &lacking, &earlier),
+            differs(
+                "CoveragePage",
+                "both",
+                &format!("listed {coverage}\nprinted {wider}\n")
+            )
         );
     }
 
@@ -2041,7 +2102,12 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
 
     /// A command line that names no word of the three, or gives a word another count of files, ends 2 with
     /// the usage and no verdict, and so does a file that cannot be read as text within the word's bound: an
-    /// absent file, a directory, bytes that are no UTF-8 and a file one byte above the bound.
+    /// absent file, a directory, bytes that are no UTF-8 and a file one byte above the bound. A file that its
+    /// user may read and not write, in a directory that user may not write, is no such file: each word reads
+    /// it and gives its report, where a word that opened its file for writing as well would end 2. Where the
+    /// case's user opens such a file for writing all the same, as the superuser does, that last part judges
+    /// nothing of the access, and the case fails where `KESTRIKE_REQUIRE_BODY` is set, as a case whose body
+    /// cannot run does.
     #[test]
     fn a_refused_command_line_and_an_unreadable_file_end_2() {
         let files = Files::new("usage");
@@ -2090,6 +2156,42 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
             refused("\"bound\": Line(1)"),
             "a file at the bound is read, and refused by its first line"
         );
+        let mode = |name: &str, mode: u32| {
+            fs::set_permissions(files.0.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode("whole", 0o400);
+        mode(".", 0o500);
+        let whole = files.0.join("whole");
+        let writable = fs::OpenOptions::new().write(true).open(whole).is_ok();
+        let said = ["listed", "compare", "compatible"].map(|word| {
+            let files_given = if word == "listed" { 1 } else { 2 };
+            let mut words = vec![OsStr::new(word)];
+            words.resize(1 + files_given, OsStr::new("whole"));
+            files.said(&words)
+        });
+        mode(".", 0o700);
+        let both_ways =
+            "present=first target=second compatible\npresent=second target=first compatible\n";
+        assert_eq!(
+            said,
+            [
+                reported(0, &print(BUILD_A, ROWS)),
+                reported(0, &format!("{BUILD_A} equal\n")),
+                reported(
+                    0,
+                    &format!("first {BUILD_A}\nsecond {BUILD_A}\n{both_ways}")
+                ),
+            ],
+            "each word reads a file its user may only read"
+        );
+        if writable {
+            let reason = "the case's user opens a read-only file for writing";
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+            );
+            eprintln!("not run: {reason}");
+        }
     }
 
     /// A report that cannot be written ends 2 and not by its verdict: on a device that takes no byte, on a

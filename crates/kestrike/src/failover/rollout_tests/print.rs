@@ -116,24 +116,52 @@ fn the_print_of_the_running_build_reads_back_as_the_declared_set() {
     assert_eq!(print, text(Some(&expected), &FormatSet::current()));
 }
 
-/// A writer that takes no byte.
-struct Refusing;
+/// A writer that takes one byte a call, refuses the byte behind its first `most`, and refuses its flush where
+/// `flushes` is false.
+struct Sparing {
+    taken: Vec<u8>,
+    most: usize,
+    flushes: bool,
+}
 
-impl std::io::Write for Refusing {
-    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Err(std::io::ErrorKind::BrokenPipe.into())
+impl std::io::Write for Sparing {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.taken.len() == self.most {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.taken.extend(bytes.first());
+        Ok(bytes.len().min(1))
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        if self.flushes {
+            Ok(())
+        } else {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
     }
 }
 
 /// A print that its stream refuses ends the word with status 1, so no caller reads a print that was not
-/// written as done.
+/// written as done: a stream that takes no byte, one that refuses a byte behind the print's first hundred, and
+/// one that takes every byte and refuses the flush. A stream that takes one byte a call takes the whole print,
+/// the bytes a stream that takes any count holds, and ends the word 0. A `report` that took a short write for
+/// the whole print would end 0 beside a print cut short, and one that dropped the flush's error would end 0
+/// beside a print its stream did not keep.
 #[test]
 fn a_print_that_its_stream_refuses_ends_1() {
-    assert_eq!(report(&mut Refusing), 1);
+    let stream = |most, flushes| Sparing {
+        taken: Vec::new(),
+        most,
+        flushes,
+    };
+    assert_eq!(report(&mut stream(0, true)), 1);
+    assert_eq!(report(&mut stream(100, true)), 1);
+    assert_eq!(report(&mut stream(usize::MAX, false)), 1);
+    let (mut whole, mut sparing) = (Vec::new(), stream(usize::MAX, true));
+    assert_eq!((report(&mut whole), report(&mut sparing)), (0, 0));
+    assert!(whole.len() > 100, "premise: a print holds more bytes");
+    assert_eq!(sparing.taken, whole);
 }
 
 /// `read` refuses a first line that is no build line, at line 1: an empty text and an empty line, a family
@@ -297,12 +325,13 @@ fn read_refuses_a_range_the_set_s_constructor_refuses() {
 /// `entries` reads a file of several prints as one entry for each build line, with the rows under it in the
 /// file's order: an entry of an unread build, an entry with no row, an entry that lacks families of the set,
 /// an entry that names a family beyond the set, two entries of one build, and one family in two entries. A
-/// row whose writes hold a version outside its reads is read as written. An empty file holds no entry.
+/// row whose writes hold a version outside its reads is read as written, and a name in another case is
+/// another family, read beside the first in one entry. An empty file holds no entry.
 #[test]
 fn entries_reads_each_print_of_a_file_with_the_rows_it_holds() {
     let build = build_line(Some(&digest()));
     let file = format!(
-        "build=unread\n{build}\nfamily=Census reads=1-2 writes=3-4\nfamily=Status reads=5-5 writes=5-5\n{build}\nfamily=Census reads=1-2 writes=1-2"
+        "build=unread\n{build}\nfamily=Census reads=1-2 writes=3-4\nfamily=Status reads=5-5 writes=5-5\nfamily=census reads=6-6 writes=6-6\n{build}\nfamily=Census reads=1-2 writes=1-2"
     );
     let rows = |rows: &[(&str, [u32; 4])]| {
         rows.iter()
@@ -322,7 +351,11 @@ fn entries_reads_each_print_of_a_file_with_the_rows_it_holds() {
         },
         Entry {
             build: Some(digest()),
-            rows: rows(&[("Census", [1, 2, 3, 4]), ("Status", [5, 5, 5, 5])]),
+            rows: rows(&[
+                ("Census", [1, 2, 3, 4]),
+                ("Status", [5, 5, 5, 5]),
+                ("census", [6, 6, 6, 6]),
+            ]),
         },
         Entry {
             build: Some(digest()),
@@ -342,11 +375,16 @@ fn entries_reads_each_print_of_a_file_with_the_rows_it_holds() {
 
 /// `entries` refuses, by its number, a line that is neither a build line nor a family row under one: a family
 /// row ahead of every build line, an empty line, a row with a leading zero, a row with no name, a row whose
-/// name holds a byte that is no ASCII letter or digit, a line of other words and a build line with no digest.
+/// name holds a byte that is no ASCII letter or digit, a line of other words, a build line with no digest, and
+/// a row or a build line in other bytes at its end than the print writes: a row that ends in a carriage
+/// return, a row with a space behind it and a build line that ends in a carriage return, each of which a
+/// reader that cut or trimmed its lines otherwise would take.
 #[test]
 fn entries_refuses_a_line_that_is_no_build_line_and_no_row_under_one() {
     let census = row("Census", set().versions(Family::Census));
     assert_eq!(entries(&format!("{census}\n")), Err(RowRefusal::Line(1)));
+    let (carried, spaced) = (format!("{census}\r"), format!("{census} "));
+    let build = format!("{}\r", lines()[0]);
     for other in [
         "",
         "family=Census reads=013-33 writes=23-28",
@@ -354,6 +392,9 @@ fn entries_refuses_a_line_that_is_no_build_line_and_no_row_under_one() {
         "family=Cen.sus reads=1-1 writes=1-1",
         "release=1",
         "build=",
+        &carried,
+        &spaced,
+        &build,
     ] {
         assert_eq!(
             entries(&with_line(5, other)),
