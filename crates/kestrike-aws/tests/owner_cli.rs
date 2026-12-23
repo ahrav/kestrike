@@ -59,12 +59,15 @@ mod refusal {
      {
         let state = state_directory();
         let named = state.to_str().unwrap();
-        let invocations: [&[&str]; 6] = [
+        let invocations: [&[&str]; 9] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
             &["reset", "--config", named],
             &["run"],
+            &["--version"],
+            &["-V"],
+            &["run", "--version"],
             &[],
         ];
         for arguments in invocations {
