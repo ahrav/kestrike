@@ -60,9 +60,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 ### Step 1: Hold the zone
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** the entry conditions. On a repeat that this step's Action or step 2's Deviation asks for,
-  the return is in progress and `holds.operator` reads false: the batches verified so far keep running, and
-  no further batch starts until the hold reads true.
+- **Precondition:** the entry conditions.
+  On a repeat that this step's Action or step 2's Deviation names, the return is in progress: the batches
+  verified so far keep running, and no further batch starts until a fresh admitted sample reads true without
+  calling for another read under the lock.
 - **Target proof:** `{zone_name}`.
 - **Action:** set the operator hold with [RB-zone-hold](RB-zone-hold.md), so no fresh host attaches to a shard
   whose owner is about to return. Under the directory lock of that runbook's edit and ahead of the write, record
@@ -83,8 +84,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   with each read of step 4, and at each review of a stopped return. Record each sample with the read it goes with.
   At every hold sample, including the reads after a directory repair and after a repeat of this step here or
   in step 5's Action, compare the status document's `directory_version`, if not null, with the `version` this
-  run last read under the directory lock ahead of any write; where they differ, go back to this step under the
-  lock to read the hold and look for its setter again, whatever `holds.operator` reads.
+  run read with the hold under the directory lock on its latest pass through step 1; where they differ, go
+  back to this step under the lock to read the hold and look for its setter again, whatever `holds.operator`
+  reads.
   If a fresh document cannot be read, record that and stay paused. If `directory_version` is null, record the
   displayed hold but do not use it to start a host or edit the hold.
   Take step 2's directory refusal route even with no shard rows; after repair read a fresh admitted tick.
@@ -94,11 +96,12 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   admitted sample reads false, start no host and run this step again: where its read under the lock still shows
   false, it sets the hold as this run's own; where it reads true, it writes nothing, and the hold is inherited
   unless this run is still the run that set it.
-  Wait until `holds.operator` reads true on an admitted tick, and repeat step 2 before the next start or clearing.
+  Once a fresh admitted sample reads `holds.operator` true without calling for another read under the lock,
+  repeat step 2 before the next start or clearing.
 - **Expected invariant:** `holds.operator` reads true.
 - **Timeout:** one tick.
 - **Deviation:** as that runbook.
-- **Retry or reconcile:** none, but the repeat that the Action states where the hold reads false.
+- **Retry or reconcile:** none, but the repeat that the Action states.
 - **Rollback or roll-forward:** clear the hold where this run is the run that set it, as step 1 of RB-zone-hold
   finds that run under the lock. An inherited hold stays set at this rollback,
   unless its original reason is accounted for and the two persons of this step agree to clear it, as step 1 of
@@ -528,7 +531,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   of the batch already started, with the whole serving check of a later entry. Repeat step 2 once more right
   before starting the remaining hosts in step 3's order, and verify the whole batch by this step.
   `holds.operator` reads false in a read of this step: start no further batch, and step 1's Action applies;
-  repeat step 2 and this step's reads once the hold reads true.
+  repeat step 2 and this step's reads once a fresh admitted sample reads true without calling for another read
+  under the lock.
   An owner entry that serves and does not show the warm load: the batch is not verified; start no further batch,
   keep the hold and escalate to `{escalation_owner}` with the entry. `entries.retention` reads null: the tenure ran
   no warm load and started cold, the global abort. The account reads `installed` 0: the load committed and restored
@@ -610,8 +614,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   clearing. The hold clears, where the Action clears it, on the repetition that meets this precondition in every row, every owner entry and
   every named standby's host part, not on an earlier read of the other shards. With each report read here,
   including later reads of a pending entry and the further read for no advance, sample and record the hold by
-  step 1. On a false sample clear nothing; run step 1 and repeat this precondition, including step 2, after the
-  hold reads true. Each of these clears nothing, and step 2 is repeated in full once it ends:
+  step 1. On a false sample clear nothing;
+  run step 1 and, once a fresh admitted sample reads true without calling for another read under the lock,
+  repeat this precondition, including step 2.
+  Each of these clears nothing, and step 2 is repeated in full once it ends:
   - A row in another state than the six, as a replacement state for a volume that reads lost since its shard's
     batch was verified: step 2's Deviation.
   - A volume that step 2's stop test stops on, whatever its shard's row reads: step 2's Deviation. Past `E = 0`

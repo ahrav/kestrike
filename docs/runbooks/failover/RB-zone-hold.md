@@ -194,8 +194,8 @@ hold.
   it writes nothing, and the hold is inherited unless step 1 still finds
   this run as the run that set it.
   At each review compare the status document's `directory_version`, if not null, with the `version` this run
-  last read under the directory lock ahead of any write; where they differ, go back to step 1 under the lock
-  to read the hold and look for its setter again, whatever `holds.operator` reads.
+  read with the hold under the directory lock on its latest pass through step 1; where they differ, go back to
+  step 1 under the lock to read the hold and look for its setter again, whatever `holds.operator` reads.
   A row prints `need` only in state `Enrolling`, and
   the hold adds no blocker to a row it stops. `fresh-held-operator` counts a fresh need whatever the state of its
   row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
