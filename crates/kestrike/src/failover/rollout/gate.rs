@@ -1740,7 +1740,7 @@ impl Gate {
         let mut actions = self.actions.clone();
         // The first rebuild behind a reopen reads its log ahead of the checks below, up to one row past
         // `MAX_HOSTS`, the row at which the loop returns `Length`. Every other rebuild reads its log row by row.
-        let mut log = log.into_iter();
+        let mut log = log.into_iter().fuse();
         let mut ahead = Vec::new();
         if self.unsupplied {
             ahead.extend(log.by_ref().take(MAX_HOSTS + 1));

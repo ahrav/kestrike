@@ -1932,3 +1932,31 @@ fn the_first_rebuild_of_a_reopen_abandons_a_row_that_no_logged_row_replaces_or_i
         );
     }
 }
+
+#[test]
+fn the_first_rebuild_of_a_reopen_reads_its_log_to_the_cursor_s_first_end() {
+    struct Resuming(Vec<Option<Action>>);
+    impl Iterator for Resuming {
+        type Item = Action;
+        fn next(&mut self) -> Option<Action> {
+            match self.0.is_empty() {
+                true => None,
+                false => self.0.remove(0),
+            }
+        }
+    }
+    let mut world = World::new();
+    let mut replaced = gate();
+    let first = tick(&mut replaced, &mut world, vec![rollback(A, u64::MAX)]).admitted;
+    assert_eq!(pairs(&first), [(1, 1)]);
+    alarmed(&mut replaced, &mut world);
+    let late = logged(&world, 9, 2);
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    let cursor = Resuming(vec![Some(first[0]), None, Some(late)]);
+    assert_eq!(gate.rebuild(cursor, [], [], None, world.now_us), Ok(()));
+    assert_eq!(
+        unreleased_rows(&gate),
+        first,
+        "the rebuild takes the rows ahead of the cursor's first end and no row behind it"
+    );
+}
