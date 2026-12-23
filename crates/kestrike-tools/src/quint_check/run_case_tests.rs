@@ -719,14 +719,19 @@ fn a_case_with_no_deadline_runs_under_the_runner_s_seconds_and_ends_as_the_sente
 
 #[test]
 fn a_declared_deadline_stands_in_the_place_of_the_runner_s_seconds() {
+    // The runner's seconds bound the run as well. The stand-in sleeps an hour, past them, so a
+    // deadline alone ends the run: the declared second returns it inside those seconds, and the
+    // runner's own would return it no sooner than they pass.
+    const RUNNER: u64 = 600;
+    let outlasting = "#!/bin/sh\necho $$ > pids\nsleep 3600 &\necho $! >> pids\nwait\n";
     let case = typecheck("declared", Some(Integer::from(1u64)));
     let at = std::time::Instant::now();
-    let ran = own(&case, SLEEPER, 600, &Interrupt::new());
+    let ran = own(&case, outlasting, RUNNER, &Interrupt::new());
     assert_eq!(
         ran.end,
         End::Incomplete("declared: incomplete command exit 124".into())
     );
-    assert!(at.elapsed() < Duration::from_secs(30));
+    assert!(at.elapsed() < Duration::from_secs(RUNNER));
     assert!(pids(&ran.output.0.join("declared")).into_iter().all(gone));
     let safety = listed("safety");
     assert_eq!(safety.fields().deadline, Some(Integer::from(5400u64)));
@@ -763,14 +768,19 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     let interrupt = Interrupt::new();
     let marks = Scratch::new("quint-marks");
     let args = marks.0.join("args");
+    // The stand-in sleeps an hour, so that no start held beside other cases outlasts it and the
+    // signal finds the case running.
     let quint = format!(
-        "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 60 &\nwait\n",
+        "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 3600 &\nwait\n",
         args.display()
     );
     let case = listed("progress");
     let ran = std::thread::scope(|scope| {
         scope.spawn(|| {
-            let limit = std::time::Instant::now() + Duration::from_secs(30);
+            // The signal follows the stand-in's mark. The wait for the mark spans the stand-in's
+            // install and start beside other cases, so it runs far past either; a mark that never
+            // comes fails the read of it below.
+            let limit = std::time::Instant::now() + Duration::from_secs(600);
             while !args.exists() && std::time::Instant::now() < limit {
                 std::thread::sleep(Duration::from_millis(10));
             }
