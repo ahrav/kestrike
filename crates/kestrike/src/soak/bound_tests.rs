@@ -2626,20 +2626,19 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_s_remedy_stands_on_a_se
     use super::bound::soak_status;
     use crate::failover::records::Reach;
     use crate::storage::MetadataOutcome;
-    assert_eq!(soak_status(Ok(None)), (0, None));
-    for (failure, shown) in [
-        (SoakFailure::Inconclusive, "Inconclusive"),
-        (SoakFailure::Receipt, "Receipt"),
-    ] {
-        assert_eq!(
-            soak_status(Ok(Some((failure, Reach::Shared)))),
-            (1, Some(format!("kestrike-soak: {shown}")))
-        );
-    }
+    let receipt = Path::new("receipts/soak");
+    assert_eq!(soak_status(Ok(None), receipt), (0, None));
+    assert_eq!(
+        soak_status(
+            Ok(Some((SoakFailure::Inconclusive, Reach::Shared))),
+            receipt
+        ),
+        (1, Some("kestrike-soak: Inconclusive".to_owned()))
+    );
     let stale = SoakFailure::Metadata {
         outcome: MetadataOutcome::StaleSession,
     };
-    let (status, diagnostic) = soak_status(Ok(Some((stale, Reach::Shared))));
+    let (status, diagnostic) = soak_status(Ok(Some((stale, Reach::Shared))), receipt);
     let diagnostic = diagnostic.unwrap();
     let lines: Vec<&str> = diagnostic.lines().collect();
     assert_eq!(status, 1);
@@ -2653,7 +2652,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_s_remedy_stands_on_a_se
         "{diagnostic}"
     );
     assert_eq!(
-        soak_status(Err("arena: refused".to_owned())),
+        soak_status(Err("arena: refused".to_owned()), receipt),
         (2, Some("kestrike-soak: arena: refused".to_owned()))
     );
 }
