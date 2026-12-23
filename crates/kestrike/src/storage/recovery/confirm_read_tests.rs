@@ -116,38 +116,6 @@ fn a_unit_that_fails_its_check_waits_for_a_second_read_and_takes_its_class_from_
 }
 
 #[test]
-fn a_unit_that_fails_its_first_read_and_opens_on_its_second_with_other_rows_is_unread() {
-    let all = entries(24);
-    let encoded = |entries: &[super::CaptureEntry]| {
-        encode(Crc32c::detect(), checkpoint(5), entries, u32::MAX).unwrap()
-    };
-    let (right, other) = (encoded(&all[..12]), encoded(&all[12..]));
-    assert_eq!(
-        (right.len(), &right[0]),
-        (2, &other[0]),
-        "one unit 0 for both"
-    );
-    for (what, second) in [("other rows", &other[1]), ("its own rows", &right[1])] {
-        let mut decode = decode_over(2, no_suffix(), &[]);
-        land(&mut decode, 0, &[right[0].clone(), chunk_torn(&right[1])]);
-        let again = Reread::Units { first: 0, count: 2 };
-        assert_eq!(decode.take_reread(|_, _| true), Some(again), "{what}");
-        land(&mut decode, 0, &[right[0].clone(), second.clone()]);
-        assert_eq!(decode.take_reread(|_, _| true), None, "{what}");
-        let load = decode.finish().expect("no helper failed");
-        let unread = load
-            .damage
-            .as_ref()
-            .map(|damage| (damage.failed.clone(), damage.unread.clone()));
-        assert_eq!(
-            unread,
-            Some((vec![], vec![1])),
-            "{what}: the unit's two reads returned other bytes, and its rows do not load"
-        );
-    }
-}
-
-#[test]
 fn one_read_that_fails_two_units_is_requested_whole_and_each_unit_that_then_opens_is_unread() {
     let entries = entries(100);
     let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();

@@ -18,9 +18,10 @@
 //!   `storage::recovery::delta_replay`). An invalidated or evicted key answers `Missing`, and a replaced key
 //!   serves its second publication.
 
-use crate::failover::restart::tests::shard_now;
+use crate::failover::restart::Restarted;
+use crate::failover::restart::tests::{Stored, shard_now};
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, d_host, designate_fresh_host, stored_c, takeover_of,
 };
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::device::{BlockWrite, Operation};
@@ -29,11 +30,12 @@ use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{Block, BlockHole, open};
+use crate::storage::recovery::delta_tests::packed_at;
 use crate::storage::store_tests::{client, shard};
-use crate::storage::volume_fixture::read_back;
+use crate::storage::volume_fixture::{MAINTENANCE_LEN, read_back};
 use crate::storage::warm_sim::{
-    acknowledged_invalidation, append_suffix, attach_successor, block_unit, invalidation_of,
-    object_key, removal_of, shard_store, storage, tenure_replacing, tick,
+    acknowledged_invalidation, append_suffix_to, attach_successor, block_unit, invalidation_of,
+    manifest, object_key, removal_of, shard_store, storage, tenure_replacing, tick,
 };
 use crate::storage::{
     CacheVersion, IO_UNIT, MetadataOutcome, ReadStatus, Readiness, ServingAuthority,
@@ -43,6 +45,8 @@ use super::gate_fixture::{ZeroClock, arena_with, bounds_of, limits};
 use super::helpers::PARK;
 use super::warm_sim::predecessor_session;
 
+mod pair_histories;
+
 /// `COUNT` counts the published objects in A's checkpoint.
 const COUNT: u8 = 6;
 /// `NAMED` is the object whose captured entry the last block's record removes.
@@ -51,8 +55,12 @@ const NAMED: u8 = 3;
 const BYSTANDER: u8 = 5;
 /// `START` is the first LSN of the owner's suffix and the record's cut.
 const START: u64 = 0;
-/// `LAST` is the LSN of the suffix's last block.
+/// `LAST` is the LSN of the block that holds the row's removal, the last block of a two-block suffix.
 const LAST: u64 = START + 1;
+/// `LATER` is the object whose captured entry the REMOVE of a third block names.
+const LATER: u8 = 6;
+/// `OTHER` is the object whose captured entry the REMOVE of a [`Returned::Other`] image names.
+const OTHER: u8 = 1;
 
 /// `content` returns object `n`'s first publication: four metadata bytes, then the body.
 fn content(n: u8) -> Vec<u8> {
@@ -87,6 +95,39 @@ enum Tail {
     ChunkFailed,
 }
 
+/// `Returned` identifies the bytes one read of a suffix block returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Returned {
+    /// `Rest` returns the block's bytes at rest.
+    Rest,
+    /// `Misread` returns the block's bytes at rest with every byte XORed with `0x5A`.
+    Misread,
+    /// `Other` returns a whole block of the same owner, LSN and sequence number that holds the REMOVE of
+    /// [`OTHER`]'s entry.
+    Other,
+}
+
+/// `History` describes the owner's suffix and the bytes the device returns for its blocks.
+#[derive(Clone, Copy)]
+struct History {
+    /// `later` adds a third block, which holds the REMOVE of [`LATER`]'s entry.
+    later: bool,
+    /// `certified` is the count of blocks from [`START`] the owner certified.
+    certified: Option<u64>,
+    /// `buffer` is the least byte length of the standby's maintenance buffers, which bounds one suffix read.
+    buffer: u32,
+    /// `returned(lsn, issue)` names the bytes the block's zero-based read `issue` returns.
+    returned: fn(u64, usize) -> Returned,
+}
+
+/// `AT_REST` is the uncertified suffix of two blocks whose every read returns the bytes at rest.
+const AT_REST: History = History {
+    later: false,
+    certified: None,
+    buffer: 0,
+    returned: |_, _| Returned::Rest,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Answer {
     Bytes(Vec<u8>),
@@ -105,16 +146,26 @@ struct Seen {
     /// and after load, respectively.
     holes: [Option<BlockHole>; 2],
     reads: usize,
+    /// `issues[n]` counts the read submissions that held block `START + n`.
+    issues: Vec<usize>,
     fenced: bool,
     covers: bool,
     admits: bool,
+    /// `late` holds `covers` and `admits` as the fencing answers after the load.
+    late: (bool, bool),
     outcome: MetadataOutcome,
     damage: u32,
     tails: u32,
+    unread: u64,
     omitted: u64,
     installed: u64,
+    /// `named` is true when the post-load manifest matches the manifest captured at takeover.
+    named: bool,
     live: bool,
     answers: Vec<(u8, Answer)>,
+    /// When `outcome` differs from `MetadataOutcome::Open`, `next` records a fresh host's start on the same media.
+    /// Each suffix read by that host returns the bytes at rest.
+    next: Option<Box<Seen>>,
 }
 
 /// `hole` reports the replay's `open` error for suffix block `(session, lsn)` on `media` under reader session
@@ -154,6 +205,10 @@ fn reads_of(control: &SimControl, lsn: u64) -> usize {
 }
 
 fn recovered(removal: Removal, tail: Tail) -> Seen {
+    recovered_under(removal, tail, AT_REST)
+}
+
+fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
     let replaced = (removal == Removal::Replaced).then(|| (NAMED, second()));
     let (a, replacement) = tenure_replacing(predecessor_session(), COUNT, content, replaced);
     let records = shard_store(a.named, false);
@@ -166,8 +221,12 @@ fn recovered(removal: Removal, tail: Tail) -> Seen {
         Removal::Evicted => removal_of(captured(NAMED)),
         Removal::Replaced => replacement.expect("premise: the replacement's record"),
     };
-    let suffix = [removal_of(captured(BYSTANDER)), last];
-    let appended = append_suffix(&records, START, &suffix, false);
+    let mut suffix = vec![removal_of(captured(BYSTANDER)), last];
+    if history.later {
+        suffix.push(removal_of(captured(LATER)));
+    }
+    let written = (START, BlockWrite::Atomic);
+    let appended = append_suffix_to(&records, written, &suffix, history.certified);
     for (lsn, bytes) in &appended.blocks {
         let at = block_unit(*lsn) as usize * IO_UNIT;
         a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(bytes);
@@ -189,77 +248,135 @@ fn recovered(removal: Removal, tail: Tail) -> Seen {
     let recorded = shard_now(&records).ancestry.as_slice().first().copied();
     let owner = recorded.expect("premise: the record names the owner's suffix");
 
-    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let unit_at = |lsn: u64| block_unit(lsn) as usize * IO_UNIT;
+    let lsns = START..START + suffix.len() as u64;
+    let rest: Vec<Vec<u8>> = lsns
+        .clone()
+        .map(|lsn| a.media.borrow()[unit_at(lsn)..unit_at(lsn) + IO_UNIT].to_vec())
+        .collect();
+    let start = |taken: Restarted, returned: fn(u64, usize) -> Returned| {
+        let own = taken.fenced().own();
+        let taken_over = manifest(&records);
+        let (authority, fencing) =
+            ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
+        let reader = authority.session().get();
+        let (named, version) = (object_key(NAMED), CacheVersion(0));
+        let fenced = fencing.coverage().is_some();
+        let covers = fencing
+            .coverage()
+            .is_some_and(|coverage| coverage.covers(&named, version));
+        let admits = fencing.admits(&named, version);
+        let before = hole(&a.media, (owner.session, LAST), reader);
+
+        let storage = storage(1);
+        MAINTENANCE_LEN.with(|len| len.set(history.buffer));
+        let buffers = arena_with(4, 9);
+        MAINTENANCE_LEN.with(|len| len.set(0));
+        let (mut volume, control, _) =
+            attach_successor(&storage, &buffers, &a.media, authority, own);
+        let image = |lsn: u64, issue: usize| match returned(lsn, issue) {
+            Returned::Rest => rest[(lsn - START) as usize].clone(),
+            Returned::Misread => (rest[(lsn - START) as usize].iter())
+                .map(|byte| byte ^ 0x5A)
+                .collect(),
+            Returned::Other => {
+                let block = Block {
+                    shard: shard(),
+                    session: owner.session,
+                    lsn,
+                };
+                packed_at(block, [(lsn, &removal_of(captured(OTHER)))])[0].to_vec()
+            }
+        };
+        PARK.with(|park| park.set(true));
+        for _ in 0..128 {
+            if !volume.readiness().initializing() {
+                break;
+            }
+            for lsn in lsns.clone() {
+                if let Some(issue) = reads_of(&control, lsn).checked_sub(1) {
+                    a.media.borrow_mut()[unit_at(lsn)..unit_at(lsn) + IO_UNIT]
+                        .copy_from_slice(&image(lsn, issue));
+                }
+            }
+            tick(&mut volume, &control);
+        }
+        for lsn in lsns.clone() {
+            a.media.borrow_mut()[unit_at(lsn)..unit_at(lsn) + IO_UNIT]
+                .copy_from_slice(&rest[(lsn - START) as usize]);
+        }
+        let outcome = volume.metadata_outcome();
+        let warm = volume.recovery_report().warm;
+        let reads = reads_of(&control, LAST);
+        let issues = lsns.clone().map(|lsn| reads_of(&control, lsn)).collect();
+        let covered = fencing.coverage();
+        let late = (
+            covered.is_some_and(|coverage| coverage.covers(&named, version)),
+            fencing.admits(&named, version),
+        );
+        let after = hole(&a.media, (owner.session, LAST), reader);
+        let live = outcome == MetadataOutcome::Open
+            && match volume.begin_replay(storage.feed_contract(), 0) {
+                Ok(Readiness::Replaying) => volume.complete_replay() == Ok(Readiness::Live),
+                began => began == Ok(Readiness::Live),
+            };
+        let mut answers = Vec::new();
+        if live {
+            let mut reader = storage.register().expect("a registration");
+            for n in 1..=COUNT {
+                let answer = match lookup(&mut reader, &object_key(n), 4) {
+                    Ok(lease) => {
+                        let delivered = read_back(&mut volume, &control, &lease);
+                        match delivered.status {
+                            ReadStatus::Complete => Answer::Bytes(delivered.bytes),
+                            other => Answer::Other(format!("{other:?}")),
+                        }
+                    }
+                    Err(LookupError::Missing) => Answer::Missing,
+                    Err(other) => Answer::Other(format!("{other:?}")),
+                };
+                answers.push((n, answer));
+            }
+        }
+        PARK.with(|park| park.set(false));
+        Seen {
+            reserved: appended.unreserved.is_none(),
+            sealed: appended.blocks.iter().map(|(lsn, _)| *lsn).collect(),
+            certified: Some(owner.certified),
+            holes: [before, after],
+            reads,
+            issues,
+            fenced,
+            covers,
+            admits,
+            late,
+            outcome,
+            damage: warm.suffix_damage,
+            tails: warm.suffix_tails,
+            unread: warm.suffix_unread,
+            omitted: warm.omitted,
+            installed: warm.installed,
+            named: manifest(&records) == taken_over,
+            live,
+            answers,
+            next: None,
+        }
+    };
+    let reservation = a_holds_c_registered();
+    let mut card = Card::new(c_pair(), &reservation);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");
-    let own = taken.fenced().own();
-    let (authority, fencing) =
-        ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
-    let reader = authority.session().get();
-    let (named, version) = (object_key(NAMED), CacheVersion(0));
-    let fenced = fencing.coverage().is_some();
-    let covers = fencing
-        .coverage()
-        .is_some_and(|coverage| coverage.covers(&named, version));
-    let admits = fencing.admits(&named, version);
-    let before = hole(&a.media, (owner.session, LAST), reader);
-
-    let storage = storage(1);
-    let buffers = arena_with(4, 9);
-    let (mut volume, control, _) = attach_successor(&storage, &buffers, &a.media, authority, own);
-    PARK.with(|park| park.set(true));
-    for _ in 0..128 {
-        if !volume.readiness().initializing() {
-            break;
-        }
-        tick(&mut volume, &control);
+    let mut seen = start(taken, history.returned);
+    if seen.outcome != MetadataOutcome::Open {
+        let fresh = designate_fresh_host(&records);
+        let mut card = Card::new(fresh.pair(), &reservation);
+        let taken = takeover_of(&records, d_host())
+            .run(&mut client(&records), &Stored(Ok(fresh)), &mut card)
+            .expect("the fresh host's takeover");
+        seen.next = Some(Box::new(start(taken, |_, _| Returned::Rest)));
     }
-    let outcome = volume.metadata_outcome();
-    let warm = volume.recovery_report().warm;
-    let reads = reads_of(&control, LAST);
-    let after = hole(&a.media, (owner.session, LAST), reader);
-    let live = outcome == MetadataOutcome::Open
-        && match volume.begin_replay(storage.feed_contract(), 0) {
-            Ok(Readiness::Replaying) => volume.complete_replay() == Ok(Readiness::Live),
-            began => began == Ok(Readiness::Live),
-        };
-    let mut answers = Vec::new();
-    if live {
-        let mut reader = storage.register().expect("a registration");
-        for n in 1..=COUNT {
-            let answer = match lookup(&mut reader, &object_key(n), 4) {
-                Ok(lease) => {
-                    let delivered = read_back(&mut volume, &control, &lease);
-                    match delivered.status {
-                        ReadStatus::Complete => Answer::Bytes(delivered.bytes),
-                        other => Answer::Other(format!("{other:?}")),
-                    }
-                }
-                Err(LookupError::Missing) => Answer::Missing,
-                Err(other) => Answer::Other(format!("{other:?}")),
-            };
-            answers.push((n, answer));
-        }
-    }
-    PARK.with(|park| park.set(false));
-    Seen {
-        reserved: appended.unreserved.is_none(),
-        sealed: appended.blocks.iter().map(|(lsn, _)| *lsn).collect(),
-        certified: Some(owner.certified),
-        holes: [before, after],
-        reads,
-        fenced,
-        covers,
-        admits,
-        outcome,
-        damage: warm.suffix_damage,
-        tails: warm.suffix_tails,
-        omitted: warm.omitted,
-        installed: warm.installed,
-        live,
-        answers,
-    }
+    seen
 }
 
 struct Expected {

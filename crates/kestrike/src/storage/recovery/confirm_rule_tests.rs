@@ -592,117 +592,43 @@ fn a_block_that_one_issue_of_its_read_left_without_bytes_is_unread_and_its_read_
     }
 }
 
-struct Pair {
-    entries: Vec<CaptureEntry>,
-    units: Vec<Unit>,
-    ahead: Unit,
-    right: Unit,
-    wrong: Unit,
-    behind: Unit,
-}
-
-impl Pair {
-    fn new() -> Self {
-        let (entries, units) = small();
-        let [ahead, right, behind] = [0, 1, 2].map(|lsn| removal(&entries, lsn, lsn, lsn as usize));
-        let wrong = removal(&entries, 1, 1, ANOTHER);
-        Self {
-            entries,
-            units,
-            ahead,
-            right,
-            wrong,
-            behind,
-        }
+fn last_block_read_wrong_once(certified: u64) -> Result<(), String> {
+    let (entries, units) = small();
+    let [ahead, right] = [0, 1].map(|lsn| removal(&entries, lsn, lsn, lsn as usize));
+    let torn = chunk_torn(&right);
+    let ahead: [&[u8]; 1] = [&ahead[..]];
+    let last: [&[u8]; 2] = [&torn[..], &right[..]];
+    let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &last)];
+    let (load, issues) = read_by_read(&units, (certified, 2), &reads);
+    let what = format!("certified {certified}");
+    assert_eq!(issues, [1, 2], "{what}");
+    if load.installable() {
+        return Err(
+            "the load installs over a last block that its second read opens, and loses the block's removal"
+                .to_string(),
+        );
     }
-
-    fn load(&self, certified: u64, block: [&Unit; 2]) -> (SlotLoad, Vec<usize>) {
-        let issues = block.map(|block| read_of(&[&block[..], &self.behind[..]]));
-        let issues: [&[u8]; 2] = [&issues[0], &issues[1]];
-        let ahead: [&[u8]; 1] = [&self.ahead[..]];
-        read_by_read(&self.units, (certified, 3), &[(0, &ahead), (1, &issues)])
-    }
-
-    fn last_block_read_wrong_once(&self, certified: u64) -> Result<(), String> {
-        let torn = chunk_torn(&self.right);
-        let ahead: [&[u8]; 1] = [&self.ahead[..]];
-        let last: [&[u8]; 2] = [&torn[..], &self.right[..]];
-        let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &last)];
-        let (load, issues) = read_by_read(&self.units, (certified, 2), &reads);
-        let what = format!("certified {certified}");
-        assert_eq!(issues, [1, 2], "{what}");
-        if load.installable() {
-            return Err(
-                "the load installs over a last block that its second read opens, and loses the block's removal"
-                    .to_string(),
-            );
-        }
-        unread_and_held(&load, &[1], &what);
-        no_hole_at(&load, 1, &what);
-        Ok(())
-    }
+    unread_and_held(&load, &[1], &what);
+    no_hole_at(&load, 1, &what);
+    Ok(())
 }
 
 #[test]
 fn a_last_block_that_fails_its_first_read_alone_is_unread_and_no_tail() {
-    let pair = Pair::new();
     for certified in 0..=2 {
-        assert_eq!(pair.last_block_read_wrong_once(certified), Ok(()));
+        assert_eq!(last_block_read_wrong_once(certified), Ok(()));
     }
 }
 
 #[test]
 fn control_a_load_that_keeps_a_block_its_two_reads_dispute_installs_without_the_block_s_removal() {
-    let pair = Pair::new();
     for certified in [0, 1] {
         KEEP_DISPUTED.with(|plant| plant.set(true));
-        let refused = pair.last_block_read_wrong_once(certified);
+        let refused = last_block_read_wrong_once(certified);
         KEEP_DISPUTED.with(|plant| plant.set(false));
         assert_eq!(
             refused.expect_err("the planted load installs"),
             "the load installs over a last block that its second read opens, and loses the block's removal"
-        );
-    }
-}
-
-#[test]
-fn a_failed_read_and_then_an_image_that_fits_leave_the_block_unread_whatever_the_image_holds() {
-    let pair = Pair::new();
-    let torn = chunk_torn(&pair.right);
-    for (image, again) in [("wrong", &pair.wrong), ("right", &pair.right)] {
-        for certified in 0..=3 {
-            let what = format!("certified {certified}, a {image} image behind a failed read");
-            let (load, issues) = pair.load(certified, [&torn, again]);
-            assert!(
-                !load.installable(),
-                "{what}: the load installs an image that its first read did not return"
-            );
-            unread_and_held(&load, &[1], &what);
-            no_hole_at(&load, 1, &what);
-            assert_eq!(issues, [1, 2], "{what}: no read is issued a third time");
-        }
-    }
-}
-
-#[test]
-fn a_block_whose_only_read_returns_a_wrong_image_that_fits_loads_with_that_image() {
-    let pair = Pair::new();
-    let right = read_of(&[&pair.right[..], &pair.behind[..]]);
-    let wrong = read_of(&[&pair.wrong[..], &pair.behind[..]]);
-    for certified in 0..=3 {
-        let what = format!("certified {certified}");
-        let reads: [(u64, &[&[u8]]); 2] = [(0, &[&pair.ahead[..]]), (1, &[&wrong, &right])];
-        let (load, issues) = read_by_read(&pair.units, (certified, 3), &reads);
-        assert_eq!(issues, [1, 1], "{what}: no block asks for a further read");
-        assert!(load.installable(), "{what}");
-        let loaded = super::checkpoint_tests::loaded(load.load());
-        assert_eq!(
-            (
-                loaded.contains(&pair.entries[1]),
-                loaded.contains(&pair.entries[ANOTHER])
-            ),
-            (true, false),
-            "{what}: the wrong image's removal applies in the place of block 1's"
         );
     }
 }
