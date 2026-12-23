@@ -703,7 +703,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("exercise_tests.rs".to_owned(), 1),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
-        ("owner_tests.rs".to_owned(), 5),
+        ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 2),
         ("shape_tests.rs".to_owned(), 1),
@@ -10293,8 +10293,16 @@ impl Bound {
         std::fs::read(mappings_path(&held)).unwrap()
     }
 
+    /// # Panics
+    ///
+    /// `renew` panics if the reset reports any lines. When the reset encounters the directory held by `state_dir`, it preserves the directory and reports `<path>: the walk keeps this directory`.
     pub(crate) fn renew(&self, dir: &std::path::Path, made: bool) {
-        renew(&self.scratch, dir, made);
+        let left = (self.scratch).renewed_keeping(dir, made, &self.state_dir);
+        assert!(
+            left.is_empty(),
+            "the reset of {} left {left:?}",
+            dir.display()
+        );
     }
 
     pub(crate) fn overrides(&self) -> (String, String) {
@@ -10313,6 +10321,47 @@ pub(crate) fn standing_record(state: &std::path::Path) -> Option<Vec<u8>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => panic!("the mappings record: {error}"),
     }
+}
+
+#[test]
+fn a_bound_fixture_s_reset_keeps_the_state_directory_it_holds_at_its_name_and_below_a_stand_in() {
+    let bound = Bound::on("nvme");
+    let state = bound.state.clone();
+    let before = listing(&bound.held());
+    assert!(
+        !before.is_empty(),
+        "premise: the held state directory's records"
+    );
+    let keeps = "the walk keeps this directory";
+    let refused = |held_at: &std::path::Path| {
+        let reset = std::panic::AssertUnwindSafe(|| bound.renew(&state, false));
+        let told = std::panic::catch_unwind(reset);
+        let told = told.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+        let line = format!("{}: {keeps}", held_at.display());
+        let left = format!("the reset of {} left {:?}", state.display(), [line]);
+        assert_eq!(told, Err(Some(left)), "the held directory at {held_at:?}");
+        assert_eq!(listing(&bound.held()), before, "the held state directory");
+    };
+    refused(&state);
+    super::state::installed(&state, &bound.state_dir).expect("the held directory at its name");
+    let aside = state.with_extension("aside");
+    std::fs::rename(&state, &aside).unwrap();
+    super::owner_tests::private(&state);
+    std::fs::rename(&aside, state.join("inner")).unwrap();
+    refused(&state.join("inner"));
+    std::fs::rename(state.join("inner"), &aside).unwrap();
+    std::fs::write(state.join("stand-in"), b"made").unwrap();
+    bound.renew(&state, false);
+    let gone = std::fs::symlink_metadata(&state).map(drop);
+    let gone = gone.map_err(|error| error.kind());
+    assert_eq!(
+        gone,
+        Err(io::ErrorKind::NotFound),
+        "the stand-in at the name"
+    );
+    std::fs::rename(&aside, &state).unwrap();
+    let behind = listing(&bound.held());
+    assert_eq!(behind, before, "the held state directory behind the reset");
 }
 
 pub(crate) const UNRESTORED: &str = "(null)\n";
@@ -10863,8 +10912,11 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
 }
 
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
+const LENT: &str = "KESTRIKE_CELL_CASE_NAMESPACE_ROOT";
+const LENT_TO: &str = "a handoff on another mount";
 
-/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes.
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. For the caller whose `what` is `LENT_TO`, and for no other, the parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until the child is reaped.
+/// Once the probe has passed, the parent of that caller makes the root through `Scratch::new`, which in the head's tree panics with the selection's refusal where the selection refuses. The parent of any other caller makes no root, runs no selection and starts its child with no `LENT` in its environment.
 pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
     let passed = format!("passed {id}");
@@ -10889,7 +10941,11 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
         Err(error) => return skipped(&format!("unshare does not start: {:?}", error.kind())),
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let child = crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, &[]);
+    let lent = (what == LENT_TO).then(Scratch::new);
+    let root = lent.as_ref().map(|lent| lent.path().to_str());
+    let env = root.map(|root| (LENT, root.expect("the lent root's path is text")));
+    let child =
+        crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, env.as_slice());
     let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
     let outcome = child.finish(deadline);
     match &outcome {
@@ -10910,7 +10966,7 @@ fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_w
         "storage::device::spdk::hardware_tests::cell::binding_tests::",
         "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
     );
-    let what = "a handoff on another mount";
+    let what = LENT_TO;
     in_namespaces(id, what, a_mounted_handoff_is_refused);
 }
 
@@ -10918,7 +10974,10 @@ fn a_mounted_handoff_is_refused() -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     let _quiet = spawn_quiet();
-    let bound = Bound::on("nvme");
+    let lent = std::env::var_os(LENT).expect("the parent lends its child a root");
+    let bound = Bound::under(Scratch::under(std::path::Path::new(&lent)), "nvme");
+    let (under, lent) = (bound.scratch.path().parent(), std::path::Path::new(&lent));
+    assert_eq!(under, Some(lent), "the fixture stands under the lent root");
     let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
     let aside = bound.scratch.path().join("aside");
     std::fs::create_dir(&aside).unwrap();
