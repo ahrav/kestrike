@@ -1964,8 +1964,10 @@ impl Gate {
             return self.refuse(observation, commands);
         }
         let mut admitted = Vec::new();
+        let moved = self.unexplained(observation);
         self.grade_all(observation);
         let mut raised = self.latch(observation);
+        self.note(moved);
         let commanded = !commands.is_empty();
         let (decisions, details) = (commands.into_iter())
             .map(|command| self.command(command, observation, &mut admitted))
@@ -1979,7 +1981,6 @@ impl Gate {
         if let Some(shard) = raised {
             self.consume(shard);
         }
-        self.note(observation);
         self.remember(observation);
         let hold_alarm = self.alarm(state, observation.now_us);
         TickOutcome {
@@ -2458,10 +2459,14 @@ impl Gate {
     /// while a halt stands and stops at the halt it latches, and [`Gate::remember`] records the listed owner. A
     /// kept baseline stands until a latch compares it, and a `Takeover` halt already states that owners changed,
     /// so neither is noted.
-    fn note(&mut self, observation: &Observation<'_>) {
-        let under = (self.halt).is_some_and(|reason| reason != Reason::Takeover) && self.engaged();
+    fn note(&mut self, moved: bool) {
+        let under = (self.halt).is_some_and(|reason| reason != Reason::Takeover);
+        self.changed |= under && moved;
+    }
+
+    fn unexplained(&self, observation: &Observation<'_>) -> bool {
         let moved = |fact: &ShardFact<'_>| !self.kept.contains(&fact.shard) && self.taken(fact);
-        self.changed |= under && observation.shards.iter().any(moved);
+        self.engaged() && observation.shards.iter().any(moved)
     }
 
     fn returned(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {

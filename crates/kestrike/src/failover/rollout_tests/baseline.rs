@@ -1,7 +1,7 @@
 //! The gate keeps the takeover baseline of a shard its view omits until a tick compares the shard's owner with it.
 
 use super::gate::{admitted_pairs, solo, tick};
-use super::rules::{gate_with, handoff, logged};
+use super::rules::{gate_with, handoff, logged, pairs};
 use super::*;
 use crate::failover::standbys::MAX_SLOTS;
 
@@ -2326,4 +2326,36 @@ fn a_logged_row_of_an_accounted_identity_with_another_digest_is_refused_conflict
         "the identity check answers ahead of the release check and keeps the gate's rows"
     );
     assert_eq!(reopened.halt(), Some(Reason::Takeover));
+}
+
+#[test]
+fn an_owner_change_that_a_handoff_explains_is_not_noted_on_the_tick_that_abandons_the_handoff() {
+    let mut world = World::new();
+    let mut sending = gate();
+    let command = handoff(&world, 1, 7);
+    let moved = sending.tick(&world.observation(), vec![command]).admitted;
+    assert_eq!(pairs(&moved), [(1, 1)]);
+    world.later(1);
+    tick(&mut sending, &mut world, Vec::new());
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts += 1;
+    record.standby = None;
+    let abandon = Command::Abandon { id: moved[0].id };
+    let abandoned = tick(&mut sending, &mut world, vec![abandon]);
+    assert_eq!(
+        (abandoned.decisions, sending.halt()),
+        (vec![Decision::Accepted], Some(Reason::StoreRegression)),
+        "one tick reads the handoff's target as owner, latches the store halt and abandons the handoff"
+    );
+    world.inputs.store_alarm = false;
+    world.later(1);
+    let resumed = tick(&mut sending, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (resumed.decisions, sending.halt()),
+        (vec![Decision::Accepted], None),
+        "the handoff explained the change on the tick that read it, so no takeover follows the resume"
+    );
 }
