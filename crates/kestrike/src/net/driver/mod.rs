@@ -69,9 +69,11 @@ mod table_tests;
 use super::client::Invalidated;
 #[cfg(test)]
 use super::driver_tests::{Plant, planted};
+#[cfg(test)]
+pub(crate) use config::jump;
 pub use config::{
     DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, KeyFunction, PeerMemory, Slot,
-    boxes_fit, key_number, routes_needed, slots_stand,
+    boxes_fit, key_jump, key_number, routes_needed, slots_stand,
 };
 use hub::{Hub, Port};
 use invalidates::Invalidates;

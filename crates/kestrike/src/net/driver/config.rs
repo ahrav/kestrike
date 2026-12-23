@@ -1,12 +1,14 @@
-//! What a request driver is built from: its configuration, the memory its clients take, the one key function of the closed set, and the refusals of a build.
+//! What a request driver is built from: its configuration, the memory its clients take, the key functions of the closed set, and the refusals of a build.
 //!
 //! Invariants owned by this module:
 //!
 //! - ONE ORDER OF SLOTS: [`slots_stand`] holds a slot list to one form. Every slot holds an endpoint, every endpoint stands in exactly one slot, and the declared shard numbers rise strictly in slot order, so no number repeats and two configurations of one shard set list their slots in one order. Nothing is sorted. A zero is no shard number: [`Shard`] holds none.
 //! - THE KEY FUNCTION READS BYTE 0: [`key_number`] maps a key to a slot by the slot count alone, from the key's first byte, as its text states, so it names at most 256 slots.
+//! - A JUMP MOVES A KEY TO THE NEW SLOT ALONE: [`key_jump`] maps a key to a slot by the slot count alone, from a word of all 32 bytes that every process derives alike. Under one more slot a key keeps its slot or takes the new last one, and under one fewer only the keys of the last slot move; over keys whose words are uniform a key takes the new slot of `n + 1` with chance about `1 / (n + 1)`, so each slot of any count holds about an equal share. The function visits at most `slots` candidates and allocates nothing.
 
 use std::sync::Arc;
 
+use crate::index::word_under;
 use crate::net::client::route::ShardRoutes;
 use crate::net::client::{ClientConfig, ClientError};
 use crate::net::client_namespace::ClientRequest;
@@ -29,7 +31,7 @@ pub type KeyFunction = fn(key: &[u8; 32], slots: u32) -> u32;
 /// The base the cluster simulation profiles add to a key's number to form the first byte of its 32-byte key: their fixture builds key number `k` as the key whose byte 0 is `100 + k` (`KEY_BASE` and `key_bytes` of `net/world_tests/cluster.rs`, over `key` of `net/owner_tests.rs`).
 pub const KEY_NUMBER_BASE: u8 = 100;
 
-/// The one key function of the closed set: the cluster profiles' key number modulo the slot count. The key's number is its byte 0 less [`KEY_NUMBER_BASE`], wrapping within a byte; bytes 1 through 31 are not read. So a key whose first byte is 100 goes to slot 0, and one whose first byte is 99 has the number 255. A key's number is below 256, so the function names at most 256 slots: of a longer list it gives no key a slot at or above 256, and under a count that does not divide 256 the lower slots take one more first byte each. With no slot the function returns 0, which names none.
+/// The first key function of the closed set: the cluster profiles' key number modulo the slot count. The key's number is its byte 0 less [`KEY_NUMBER_BASE`], wrapping within a byte; bytes 1 through 31 are not read. So a key whose first byte is 100 goes to slot 0, and one whose first byte is 99 has the number 255. A key's number is below 256, so the function names at most 256 slots: of a longer list it gives no key a slot at or above 256, and under a count that does not divide 256 the lower slots take one more first byte each. With no slot the function returns 0, which names none.
 pub fn key_number(key: &[u8; 32], slots: u32) -> u32 {
     let first = key[0];
     // A negative control's planted defect: the key is read from its other end.
@@ -42,6 +44,30 @@ pub fn key_number(key: &[u8; 32], slots: u32) -> u32 {
     u32::from(first.wrapping_sub(KEY_NUMBER_BASE))
         .checked_rem(slots)
         .unwrap_or(0)
+}
+
+/// The key pair of [`key_jump`]'s word: the word is SipHash-1-3 of the key's 32 bytes under this pair, so it is a function of the key alone and the same in every client.
+const JUMP_PAIR: (u64, u64) = (0, 0);
+
+/// The multiplier of [`key_jump`]'s generator, a linear congruential generator modulo 2^64 with the increment 1.
+const JUMP_MULTIPLIER: u64 = 2_862_933_555_777_941_757;
+
+/// The second key function of the closed set: a jump over the slot counts (Lamping and Veach, *A Fast, Minimal Memory, Consistent Hash Algorithm*, 2014), with its quotient taken in integers. It is a sample of one slot kept over the growing list: the slot a key holds under `n` slots is the last candidate below `n` of a rising sequence that the key alone decides, and the candidate behind `b` is `((b + 1) × 2^31) / r` rounded down, where `r` in `1..=2^31` is one more than the high 31 bits of the generator's next word. So a key's slot under `n + 1` slots is its slot under `n` or the new slot `n`, which it takes with chance about `1 / (n + 1)` over uniform words, and no key moves between two slots that both lists hold. A candidate lies above the one before it, so the loop visits at most `slots` of them, and `1 + 1/2 + ... + 1/slots` on average, near the natural logarithm of `slots`. The word reads all 32 bytes, so keys that share a prefix spread as others do. With no slot the function returns 0, which names none.
+pub fn key_jump(key: &[u8; 32], slots: u32) -> u32 {
+    let (k0, k1) = JUMP_PAIR;
+    jump(word_under(k0, k1, key), slots)
+}
+
+/// The slot of [`key_jump`] for a key whose word is `word`: the last candidate below `slots`, or 0 with no slot.
+pub(crate) fn jump(mut word: u64, slots: u32) -> u32 {
+    let (mut slot, mut candidate) = (0u64, 0u64);
+    while candidate < u64::from(slots) {
+        slot = candidate;
+        word = word.wrapping_mul(JUMP_MULTIPLIER).wrapping_add(1);
+        // `slot` is below a `u32` count, so the shifted product stays below 2^63.
+        candidate = ((slot + 1) << 31) / ((word >> 33) + 1);
+    }
+    slot as u32
 }
 
 /// One slot: a shard and the endpoints that may serve it.

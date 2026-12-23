@@ -73,6 +73,11 @@
 //! zero budget hashes nothing; [`KeyHasher::route_unpaid`] leaves the charge
 //! to the caller that uses the route, so a batch can hash first and pay at
 //! its budget decision.
+//!
+//! [`word_under`] is the same pass under a pair its caller names in place of
+//! a drawn one, so every process that names the pair derives one word for a
+//! key. It holds no hasher, charges nothing and is no identity: a caller
+//! outside the index places a key by it where two processes must agree.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -567,6 +572,15 @@ fn no_enabled_shard() -> ! {
 pub(crate) fn reduce(fingerprint: u64, count: usize) -> usize {
     let scaled = fingerprint << (u64::BITS - ROUTE_BITS);
     ((u128::from(scaled) * count as u128) >> u64::BITS) as usize
+}
+
+/// SipHash-1-3 of the 32-byte message `key` under the key pair `(k0, k1)`:
+/// the word a [`KeyHasher`] keyed by that pair derives, with no hasher held
+/// and nothing charged. A drawn hasher's words are its own process's; this
+/// word is the same in every process that names the pair.
+#[inline]
+pub(crate) fn word_under(k0: u64, k1: u64, key: &Key) -> u64 {
+    siphash13(Keys { k0, k1 }.initial_state(), key)
 }
 
 /// SipHash-1-3 of the 32-byte message `key` from `initial`, with the

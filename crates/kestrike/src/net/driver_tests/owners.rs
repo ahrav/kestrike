@@ -13,7 +13,7 @@ use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
     DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, Slot, Standing,
-    key_number, routes_needed, slots_stand,
+    jump, key_jump, key_number, routes_needed, slots_stand,
 };
 use crate::net::fetch::{FetchConfig, Releases};
 use crate::net::frame::{Header, Kind, Status};
@@ -3097,4 +3097,141 @@ fn negative_control_a_key_function_of_a_changed_byte_order_leaves_the_stored_vec
 #[test]
 fn the_key_functions_base_is_the_cluster_profiles_base() {
     assert_eq!(KEY_NUMBER_BASE, crate::net::world_tests::cluster::KEY_BASE);
+}
+
+/// The slot counts of the jump's stored vector.
+const JUMP_COUNTS: [u32; 12] = [0, 1, 2, 3, 4, 7, 8, 100, 256, 1000, 65_535, u32::MAX];
+
+/// The stored vector of the jump: a key's first byte, its last byte and the byte of the thirty between them, and the key's slot under each of [`JUMP_COUNTS`]. Each slot was computed apart from the function, by a C program written from the two definitions the function's text names: SipHash-1-3 of the 32 bytes under the zero key pair with the standard library's finalization, and the jump with its quotient in unsigned 64-bit integers. The first three keys differ in their first or their last byte alone, and the fourth and the fifth in the thirty between.
+const JUMP_STORED: [((u8, u8, u8), [u32; 12]); 8] = [
+    (
+        (0, 0, 0),
+        [0, 0, 1, 1, 1, 1, 7, 64, 64, 64, 64_057, 3_506_683_345],
+    ),
+    (
+        (1, 0, 0),
+        [0, 0, 1, 1, 1, 4, 4, 20, 20, 20, 15_486, 1_215_533_208],
+    ),
+    (
+        (0, 1, 0),
+        [0, 0, 1, 1, 1, 1, 7, 37, 167, 501, 24_269, 711_183_771],
+    ),
+    (
+        (100, 188, 0),
+        [0, 0, 1, 1, 1, 5, 5, 11, 203, 203, 26_331, 1_568_465_135],
+    ),
+    (
+        (100, 188, 0xEE),
+        [0, 0, 1, 2, 2, 2, 2, 35, 146, 650, 7_155, 1_102_295_926],
+    ),
+    (
+        (101, 195, 0xEE),
+        [0, 0, 1, 1, 1, 1, 1, 45, 244, 369, 5_608, 1_946_938_871],
+    ),
+    (
+        (255, 255, 255),
+        [0, 0, 1, 1, 1, 1, 1, 77, 77, 77, 56_494, 1_729_296_266],
+    ),
+    (
+        (0x6B, 0x21, 0x5A),
+        [0, 0, 1, 2, 2, 4, 4, 39, 238, 657, 41_894, 2_918_923_298],
+    ),
+];
+
+/// The slots of the key whose byte `i` is `i`, under each of [`JUMP_COUNTS`], computed by the same program. No two of its bytes are equal, so a word that skipped a byte or read the bytes in another order leaves them.
+const JUMP_RAMP: [u32; 12] = [0, 0, 0, 0, 0, 0, 0, 15, 178, 766, 61_033, 3_082_547_182];
+
+/// The jump gives each stored key and slot count its stored slot, and with no slot it names none. A function that placed a key by its word modulo the count, one whose word skipped a byte or was keyed by another pair, and one whose generator had another multiplier would each leave the vector.
+#[test]
+fn the_jump_gives_each_stored_key_and_slot_count_its_stored_slot() {
+    for ((first, last, fill), slots) in JUMP_STORED {
+        let mut stored = [fill; 32];
+        (stored[0], stored[31]) = (first, last);
+        for (count, slot) in JUMP_COUNTS.into_iter().zip(slots) {
+            assert_eq!(
+                key_jump(&stored, count),
+                slot,
+                "the key of bytes {first}, {fill} and {last} under {count} slots left the stored vector"
+            );
+        }
+    }
+    let ramp: [u8; 32] = std::array::from_fn(|at| at as u8);
+    for (count, slot) in JUMP_COUNTS.into_iter().zip(JUMP_RAMP) {
+        assert_eq!(
+            key_jump(&ramp, count),
+            slot,
+            "the key of rising bytes under {count} slots left the stored vector"
+        );
+    }
+}
+
+/// Key `number` of the jump's cases: 24 bytes every key shares, its first byte among them, and the number in the last eight, most significant byte first. [`key_number`] gives every such key one slot.
+fn prefixed(number: u64) -> [u8; 32] {
+    let mut key = [0x5A; 32];
+    key[24..].copy_from_slice(&number.to_be_bytes());
+    key
+}
+
+/// Under one more slot the jump keeps a key's slot or gives it the new last one, for each count from 1 to 300 and at three counts beyond a peer index, over 2,048 keys of one prefix; and every slot it names is below the count. A function that placed a key by its word modulo the count moves keys between two slots both lists hold and fails here.
+#[test]
+fn under_one_more_slot_the_jump_keeps_a_keys_slot_or_gives_it_the_new_one() {
+    let counts = (1..=300).chain([65_535, 1 << 20, u32::MAX - 1]);
+    for count in counts {
+        for number in 0..2_048 {
+            let key = prefixed(number);
+            let (before, after) = (key_jump(&key, count), key_jump(&key, count + 1));
+            assert!(
+                before < count,
+                "key {number} under {count} slots took slot {before}"
+            );
+            assert!(
+                after == before || after == count,
+                "key {number} left slot {before} of {count} for slot {after} of {}",
+                count + 1
+            );
+        }
+    }
+}
+
+/// Over 65,536 keys that share their first 24 bytes, each slot of a list holds its equal share and the slot a list gains takes its equal share from the others, each within six standard deviations of a draw of that chance. A function whose word read a key's first eight bytes alone gives every key of the prefix one slot and fails here, and so does a jump whose candidate lies one too high.
+#[test]
+fn the_jump_gives_each_slot_an_equal_share_of_keys_that_share_a_prefix() {
+    const KEYS: u32 = 65_536;
+    let within = |held: u32, chance: f64| {
+        let mean = f64::from(KEYS) * chance;
+        let deviation = (f64::from(KEYS) * chance * (1.0 - chance)).sqrt();
+        (f64::from(held) - mean).abs() <= 6.0 * deviation
+    };
+    for count in [2u32, 3, 7, 8, 100, 256] {
+        let mut held = vec![0u32; count as usize];
+        let mut gained = 0;
+        for number in 0..u64::from(KEYS) {
+            let key = prefixed(number);
+            held[key_jump(&key, count) as usize] += 1;
+            gained += u32::from(key_jump(&key, count + 1) == count);
+        }
+        for (slot, &held) in held.iter().enumerate() {
+            assert!(
+                within(held, 1.0 / f64::from(count)),
+                "slot {slot} of {count} holds {held} of {KEYS} keys"
+            );
+        }
+        assert!(
+            within(gained, 1.0 / f64::from(count + 1)),
+            "the slot behind {count} takes {gained} of {KEYS} keys"
+        );
+    }
+}
+
+/// The jump of a word is the paper's at four points: each slot was computed apart from the function, by the listing of the paper's figure compiled as C, whose quotient is a `double`. A generator of another multiplier, a quotient over the word's low bits and a candidate one too high would each leave them.
+#[test]
+fn the_jump_of_a_word_gives_the_papers_slot_at_four_points() {
+    for (word, count, slot) in [
+        (1, 1, 0),
+        (42, 57, 43),
+        (0xDEAD_10CC, 666, 361),
+        (256, 1024, 520),
+    ] {
+        assert_eq!(jump(word, count), slot, "word {word} under {count} slots");
+    }
 }
