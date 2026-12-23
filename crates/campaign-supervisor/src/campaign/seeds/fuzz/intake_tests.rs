@@ -4761,25 +4761,22 @@ fn a_claim_written_behind_the_evidence_s_read_stays_for_the_next_filing() {
 }
 
 #[test]
-fn a_third_discard_under_one_session_number_returns_what_the_second_left() {
+fn a_third_discard_under_one_session_number_removes_the_filed_copy_the_second_left() {
     let case = Case::new();
     let (corpus, held) = (case.root.join("corpus"), case.root.join("corpus.intake"));
     let artifacts = case.root.join("artifacts");
     std::fs::create_dir_all(&corpus).unwrap();
     std::fs::create_dir(&artifacts).unwrap();
+    left_at(&case.root.join("corpus.new"), &[("merged", "six")]);
     for input in ["one", "two", "six"] {
         std::fs::write(corpus.join(format!("copy-of-{input}")), input).unwrap();
         let discarded = discarded_alone(&case.root, &artifacts, &[], Some(input.as_bytes()));
         discarded.unwrap_or_else(|error| panic!("the discard of {input}: {error}"));
     }
-    assert_eq!(names(&corpus), ["copy-of-one", "copy-of-two"]);
-    let read = |name: &str| std::fs::read(corpus.join(name)).unwrap();
-    assert_eq!(
-        (read("copy-of-one"), read("copy-of-two")),
-        (b"one".to_vec(), b"two".to_vec())
-    );
-    assert_eq!(names(&held).len(), 1);
-    let last = std::fs::read(held.join(&names(&held)[0]).join("copy-of-six")).unwrap();
+    assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
+    let filed = format!("intake-0-0.filed-{}", Digest::of(b"six"));
+    assert_eq!(names(&held), [filed.as_str(), "intake-0-1.new"]);
+    let last = std::fs::read(held.join(filed).join("copy-of-six")).unwrap();
     assert_eq!(last, b"six");
 }
 
@@ -5401,10 +5398,20 @@ fn a_start_returns_what_a_killed_discard_left_ahead_of_its_corpus_count() {
         &held.join("intake-0-0"),
         &[("left", "an entry a discard held")],
     );
+    let filed = format!("filed-{}", Digest::of(b"the input"));
+    for (slot, name, bytes) in [
+        (format!("intake-0-1.{filed}"), "copy", "the input"),
+        (format!("intake-0-2.{filed}"), "changed", "other bytes"),
+        ("intake-0-3.new".to_owned(), "left", "a merge's output"),
+    ] {
+        left_at(&held.join(slot), &[(name, bytes)]);
+    }
     let session = opened(&plan, &worker, PEN, &locked).unwrap();
-    assert_eq!(names(&corpus), ["kept", "left"]);
+    assert_eq!(names(&corpus), ["changed", "kept", "left"]);
+    let left = std::fs::read(corpus.join("left")).unwrap();
+    assert_eq!(left, b"an entry a discard held");
     assert!(names(&held).is_empty(), "{:?}", names(&held));
-    assert_eq!(session.before.load(Ordering::Relaxed), 2);
+    assert_eq!(session.before.load(Ordering::Relaxed), 3);
 }
 
 #[test]

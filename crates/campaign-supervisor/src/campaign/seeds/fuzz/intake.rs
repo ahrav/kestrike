@@ -735,6 +735,8 @@ pub(super) fn caught(base: &HeldDir, filed: &Filed) -> Result<bool, Error> {
 
 const ASIDE: &str = "corpus.intake";
 
+const MERGED: &str = "new";
+
 struct Aside {
     corpus: Arc<HeldDir>,
     name: OsString,
@@ -755,7 +757,9 @@ impl Aside {
             let left = if unchanged {
                 self.slot.unlink(&self.name)
             } else {
-                given(&self.slot, &self.name, &self.corpus, &self.entry, fresh)
+                let own = self.entry.to_string_lossy();
+                let own = OsStr::new(own.split('.').next().unwrap_or_default());
+                given(&self.slot, &self.name, &self.corpus, own, fresh)
             };
             left.map_err(held)?;
         }
@@ -847,8 +851,21 @@ impl<'a> Hold<'a> {
         for entry in entries.iter().filter(|entry| !recorded(entry)) {
             match dir.subdirectory(entry) {
                 Ok(Some(slot)) => {
+                    let text = entry.to_string_lossy();
+                    let mark = text.rsplit_once('.').map(|(_, mark)| mark);
+                    let filed = mark.and_then(|mark| Digest::parse(mark.strip_prefix("filed-")?));
                     for name in slot.names().map_err(held)? {
-                        returned(&slot, &name, corpus)?;
+                        let copied = match (filed, slot.opened(&name)?) {
+                            (Some(filed), Some(opened)) => {
+                                Digest::read(opened).map_err(held)? == filed
+                            }
+                            _ => false,
+                        };
+                        if copied || mark == Some(MERGED) {
+                            slot.unlink(&name).map_err(held)?;
+                        } else {
+                            returned(&slot, &name, corpus)?;
+                        }
                     }
                     dir.rmdir(entry).map_err(held)?;
                 }
@@ -863,9 +880,12 @@ impl<'a> Hold<'a> {
         Ok(())
     }
 
-    fn slot(&mut self, dir: &HeldDir) -> Result<(OsString, HeldDir), Error> {
+    fn slot(&mut self, dir: &HeldDir, merged: bool) -> Result<(OsString, HeldDir), Error> {
         for _ in 0..VACANT {
-            let entry = fresh(self.session, &mut self.discards.taken);
+            let mut entry = fresh(self.session, &mut self.discards.taken);
+            if merged {
+                entry.push(format!(".{MERGED}"));
+            }
             let named = entry.to_str().and_then(Name::new);
             let named = named.ok_or_else(|| held(io::ErrorKind::InvalidInput.into()))?;
             match dir.make_dir(&named) {
@@ -917,11 +937,14 @@ fn discarded(
     }
     if let Some(bytes) = bytes {
         let merged = directory(base, OsStr::new("corpus.new"))?.map(Arc::new);
-        for corpus in [corpus, merged].into_iter().flatten() {
+        for (corpus, merged) in [(corpus, false), (merged, true)] {
+            let Some(corpus) = corpus else {
+                continue;
+            };
             let mut entries = corpus.names().map_err(held)?;
             entries.sort_unstable();
             for name in &entries {
-                taken(&corpus, name, bytes, hold)?;
+                taken(&corpus, name, bytes, merged, hold)?;
             }
         }
     }
@@ -964,6 +987,7 @@ fn taken(
     corpus: &Arc<HeldDir>,
     name: &OsStr,
     bytes: &[u8],
+    merged: bool,
     hold: &mut Hold<'_>,
 ) -> Result<(), Error> {
     let length = bytes.len() as u64;
@@ -983,7 +1007,7 @@ fn taken(
         )));
     }
     let dir = hold.dir()?;
-    let (entry, slot) = hold.slot(&dir)?;
+    let (mut entry, slot) = hold.slot(&dir, merged)?;
     match corpus.moved_to(name, &slot, name) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return vacated(&dir, &entry, &slot);
@@ -992,6 +1016,18 @@ fn taken(
     }
     let compared = same(&slot, name, Some(bytes));
     if matches!(compared, Ok(true)) {
+        let digest = Digest::of(bytes);
+        if !merged {
+            let marked = format!("{}.filed-{digest}", entry.to_string_lossy());
+            let names = [entry.to_str(), Some(&*marked)].map(|name| name.and_then(Name::new));
+            let [Some(from), Some(to)] = names else {
+                return Err(held(io::ErrorKind::InvalidInput.into()));
+            };
+            dir.moved(&from, &to)
+                .and_then(|()| dir.sync())
+                .map_err(held)?;
+            entry = marked.into();
+        }
         hold.discards.aside.push(Aside {
             corpus: Arc::clone(corpus),
             name: name.to_owned(),
@@ -999,7 +1035,7 @@ fn taken(
             entry,
             slot,
             length,
-            digest: Digest::of(bytes),
+            digest,
         });
         return Ok(());
     }
