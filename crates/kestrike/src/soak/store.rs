@@ -89,7 +89,7 @@ use crate::bind::{
     AUTHORITY_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
 };
 use crate::bind::{
-    Family, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced,
+    Family, KEPT_ACT, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced,
     canonical_number, sweep_at,
 };
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
@@ -217,6 +217,10 @@ impl HeldDir {
     /// while the descriptor in the path remains open on that directory.
     fn itself(&self) -> PathBuf {
         PathBuf::from(format!("/proc/thread-self/fd/{}", self.0.as_raw_fd()))
+    }
+
+    fn shown(&self) -> PathBuf {
+        std::fs::read_link(self.itself()).unwrap_or_else(|_| self.itself())
     }
 
     /// The path of the entry `name` of this directory through the calling thread's descriptor table. It names
@@ -851,7 +855,7 @@ const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzer
 
 fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     let failed = |error: io::Error| format!("soak store: {error}");
-    let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run";
+    let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs";
     let owner = lock
         .check_authority_directory()
         .map_err(|error| format!("{rule}: {error:?}"))?;
@@ -881,8 +885,8 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
         Some(libc::ELOOP | libc::ENOTDIR) => shared(),
         _ => failed(error),
     };
-    let dir = match held.0 {
-        Ok(Some(dir)) => dir,
+    let (dir, made) = match held.0 {
+        Ok(Some(dir)) => (dir, false),
         Ok(None) => {
             match DirBuilder::new().mode(0o700).create(&named) {
                 Ok(()) => {}
@@ -899,14 +903,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
             let dir = HeldDir::open(&named).map_err(refused_open)?;
             #[cfg(test)]
             behind(Admission::Opened);
-            let mut entries = std::fs::read_dir(dir.itself()).map_err(failed)?;
-            if entries.next().transpose().map_err(failed)?.is_some() {
-                return Err(format!(
-                    "soak store: {} holds an entry at the open behind its create",
-                    lock.state_dir().join(STORE_DIR).display()
-                ));
-            }
-            dir
+            (dir, true)
         }
         Err(error) => return Err(refused_open(error)),
     };
@@ -942,6 +939,17 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
         );
         if seen.mount != above.mount || (seen.dev, seen.ino) != (held.dev, held.ino) {
             return Err(other_mount());
+        }
+    }
+    // The emptiness check rejects a nonempty replacement that acquired the store name between `create` and
+    // `HeldDir::open` and passed the earlier checks.
+    if made {
+        let mut entries = std::fs::read_dir(dir.itself()).map_err(failed)?;
+        if entries.next().transpose().map_err(failed)?.is_some() {
+            return Err(format!(
+                "soak store: {} holds an entry at the open behind its create",
+                lock.state_dir().join(STORE_DIR).display()
+            ));
         }
     }
     Mappings::sync_directory_of(&named).map_err(failed)?;
@@ -1027,7 +1035,8 @@ impl HeldLog {
         let log = FileLog::new(dir.at("watermark"))?;
         let kept = log.swept(dir.0.as_fd());
         if !kept.is_empty() {
-            return Err(io::Error::other(KeptStaging::joined(&kept)));
+            let kept = KeptStaging::joined(&kept, &dir.shown(), KEPT_ACT);
+            return Err(io::Error::other(kept));
         }
         let _dir = dir.clone();
         Ok(Self { log, _dir })
@@ -1192,8 +1201,13 @@ fn opened(lock: &mut OwnerLock, held: Hold, nvme: &NvmeBinding) -> Result<Opened
 }
 
 /// `reported` writes one line to standard error for each entry that [`LocalStore::swept`] kept.
-fn reported(kept: &[KeptStaging]) {
+fn reported(kept: &[KeptStaging], dir: &HeldDir) {
+    if kept.is_empty() {
+        return;
+    }
+    let directory = dir.shown();
     for kept in kept {
+        let kept = kept.located(&directory, KEPT_ACT);
         super::bound::complain(format_args!("kestrike-soak: soak store: {kept}"));
     }
 }
@@ -1216,7 +1230,7 @@ fn open_typed(
 }
 
 fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
-    reported(&store.swept());
+    reported(&store.swept(), &store.dir);
     let mut log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
     let shard = Shard::new(SHARD).expect("nonzero shard");
@@ -1781,10 +1795,11 @@ fn unguarded(
         let read = crate::bind::HeldDirectory::regular_at(&store.dir.at(name), false)
             .and_then(|file| FileLog::staged_bytes(&file, own));
         let Ok(bytes) = read else { return true };
-        match Watermark::decode(&bytes) {
-            Ok(staged) => staged != Watermark::default() && !loads,
-            Err(_) => !bytes.is_empty(),
-        }
+        let removed = bytes.is_empty()
+            || FileLog::new(store.dir.at("watermark"))
+                .and_then(|log| log.judged(store.dir.0.as_fd(), bytes))
+                .is_ok_and(|judged| judged.is_some_and(|log| log.is_none() || loads));
+        !removed
     }
 
     /// The staging name of the store record `record`, where the store directory holds an entry under it that

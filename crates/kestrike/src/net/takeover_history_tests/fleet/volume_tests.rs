@@ -2364,8 +2364,10 @@ fn flips(report: &Report, shard: u32) -> usize {
 /// with both roots' version fields damaged, so its root pair shows no other format. The warm boot restart goes on to its
 /// load and serves s3, and the cold one refuses `Unsupported` and holds; neither raises a retirement request, the
 /// operator retires no volume and s3's record never flips, so each run misses the scenario's retirement witness.
-/// The warm run earns no credit for want of that witness. The cold run fails two verdicts. Its held bring-up
-/// publishes no entry, so the loop names no blocker for s3 and the settle verdict fails unsettled. Its record names
+/// The warm run earns no credit for want of that witness. The cold run fails two verdicts. Its held bring-up hands
+/// its host a final status whose entry names no tenure and no hold (phase `recovering`, label `held`, metadata
+/// `unsupported`), which the loop reads as no device hold whether or not a report seals it, so the loop names no
+/// blocker for s3 and the settle verdict fails unsettled. Its record names
 /// no checkpoint over a volume whose capture the plant leaves in place, so the history oracle fails the held
 /// tenure's activation as a cold start over a retained cut, which the credit reads first. Each run's report reads
 /// planted.

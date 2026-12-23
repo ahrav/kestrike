@@ -96,11 +96,10 @@ the cache's own owner.
   `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell waits for that
   command, or ends that owner with the cell's `stop`, and wipes nothing while it holds.
 
-  A record does not read back in three cases. The case ran under a file creation mask that clears an owner
-  bit, which leaves the entry another mode than 0600. Or a retained refusal of the cache for the same words,
-  an entry `authority-refused-*`, outlived the wipe, which removes every entry of the state directory, the
-  cache's own among them. Or a writer outside the owner lock removed the entry behind the write, and then no
-  entry stands.
+  A record does not read back in two cases. A retained refusal of the cache for the same words, an entry
+  `authority-refused-*`, outlived the wipe, which removes every entry of the state directory, the cache's own
+  among them. Or a writer outside the owner lock removed the entry behind the write, and then no entry
+  stands.
 
   It exits 2, ahead of the owner lock and with no entry written, for a word it cannot take, where the check of
   the state path against the cell's device directory (`/var/lib/kestrike-cell`) cannot read that directory or
@@ -127,6 +126,10 @@ the cache's own owner.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill` and
   `check`. The workload file gives the pattern's classes and weights and no key count. Unset, the count is
   2048, which a gated `start` refuses with 2.
+- The workload file's `rates.concurrency` is the tenure's PUT width, and `start` exits 2 for a width above 15,
+  ahead of its launch and of the device's bind, as the owner does ahead of its tenure: the arena a gated tenure
+  places holds 16 receive-write buffers at every width, and a width needs one for each PUT of its cap, the width
+  and 2 at the least, and one more.
 
 ## The two words
 

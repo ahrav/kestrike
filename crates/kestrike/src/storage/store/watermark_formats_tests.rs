@@ -547,8 +547,9 @@ fn numbered(n: u32) -> (Entry, Mark, Observed) {
         Observed::Unnamed(n, n % 2),
         Observed::Named(n, named),
     ];
-    let adopted = n.is_multiple_of(4).then_some((u64::from(n), named));
-    let held = mark(u64::from(n), (u64::from(n % 7) + 1, n % 5), adopted);
+    let generation = u64::from(n % 7) + 1;
+    let adopted = n.is_multiple_of(4).then_some((generation, named));
+    let held = mark(u64::from(n), (generation, n % 5), adopted);
     (Entry::Shard(shard(n)), held, seen[n as usize % 3])
 }
 
@@ -1091,7 +1092,7 @@ fn the_sweep_holds_a_marked_staged_watermark_no_longer_than_its_decode() {
     crate::instrument::reset_peak();
     let kept = log.swept(held.as_fd());
     let most = crate::instrument::peak_bytes().wrapping_sub(live);
-    let kept = crate::bind::KeptStaging::joined(&kept);
+    let kept = crate::bind::KeptStaging::joined(&kept, &scratch.0, crate::bind::KEPT_ACT);
     assert_eq!(kept, "", "the entries the sweep kept");
     assert!(!staged.exists(), "the sweep removed the staged file");
     assert!(most >= bytes, "the sweep read a file whole: {most} bytes");
@@ -1161,7 +1162,6 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
         ("the most", MOST, Ok(true)),
         ("one more", MOST + 1, invalid),
     ] {
-        // The header and the sealed free slots go to the file from the one buffer of them.
         put(&path, &header(2, slots));
         let mut file = std::fs::File::options().append(true).open(&path).unwrap();
         file.write_all(&free[..SLOT * slots]).unwrap();
@@ -1530,6 +1530,41 @@ fn a_failed_lookup_of_the_log_s_user_is_told_from_a_lost_log_and_leaves_the_file
     let lost = lost.map_err(|error| error.kind());
     assert_eq!(lost, Err(std::io::ErrorKind::NotFound), "a lost log");
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_failed_lookup_of_the_log_s_user_in_the_sweep_keeps_the_marked_stage_and_names_the_lookup() {
+    use std::os::fd::AsFd;
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-swept", 0o700);
+    let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+    put(&path, V2);
+    put(&staged, V2);
+    let held = std::fs::File::open(&directory).unwrap();
+    let log = FileLog::new(path.clone()).unwrap();
+    super::OWNER_ERRNO.set(Some(libc::ENOENT));
+    let kept: Vec<String> = log
+        .swept(held.as_fd())
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(super::OWNER_ERRNO.take(), None, "the lookup ran");
+    let stands = [&path, &staged].map(|file| std::fs::read(file).unwrap() == V2);
+    let cleared = log.swept(held.as_fd()).len();
+    let left = (staged.exists(), std::fs::read(&path).unwrap() == V2);
+    std::fs::remove_dir_all(&directory).unwrap();
+    let named = "kept the staging entry \"mark.tmp\": its read failed: it holds marks and the lookup of the log's \
+                 user at /proc/self failed: No such file or directory (os error 2)";
+    assert_eq!(
+        (kept, stands),
+        (vec![named.to_owned()], [true, true]),
+        "(the reports, the log and the stage hold their bytes)"
+    );
+    assert_eq!(
+        (cleared, left),
+        (0, (false, true)),
+        "control: the sweep behind a lookup that passes"
+    );
 }
 
 /// A reload reads its file as a load does: a read that returns fewer bytes than the length looked at ahead of
@@ -1913,4 +1948,147 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
          second hard link; whether the file the case wrote keeps its bytes; whether a staged sibling stands; \
          and what the path names behind the reload"
     );
+}
+
+/// A stop of a converting reload between its record's link and its rename leaves the format 3 file beside the
+/// record's whole staged sibling. Over a table that an in-place raise filled past half, forty marks in seventy
+/// slots, the sibling holds the marks in the source's seventy slots, where a whole record of forty marks lays
+/// them out in eighty. The sweep of the next open takes that sibling away, since the log beside it loads, and
+/// the reload behind the sweep records the format 2 file.
+#[test]
+fn a_stop_inside_the_reload_s_record_of_a_table_filled_past_half_leaves_a_sibling_the_next_open_clears()
+ {
+    use std::cell::RefCell;
+    use std::os::fd::AsFd;
+    use std::rc::Rc;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-stop", 0o700);
+    let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+    let marks: Vec<_> = (1..=40).rev().map(numbered).collect();
+    let expected = watermark(&marks);
+    let source = encoded3(&marks, 70);
+    let kind = |error: std::io::Error| error.kind();
+    put(&path, &source);
+    let sibling = Rc::new(RefCell::new(None));
+    let (seen, named) = (Rc::clone(&sibling), staged.clone());
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if matches!(step, RecordStep::Rename) {
+                *seen.borrow_mut() = std::fs::read(&named).ok();
+            }
+        }),
+    }));
+    let reloaded = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
+    SCRIPT.set(None);
+    assert_eq!(reloaded.as_ref(), Ok(&expected), "the reload");
+    let sibling = sibling.borrow_mut().take();
+    let sibling = sibling.expect("the staged sibling stands at the rename");
+    let whole = expected.encode().unwrap();
+    assert_eq!(
+        (sibling.len(), whole.len()),
+        (SLOT * (1 + 70), SLOT * (1 + 80)),
+        "premise: the sibling keeps the source's slot count, which no whole record gives forty marks"
+    );
+
+    // The two files a stop between the link and the rename leaves.
+    std::fs::remove_file(&path).unwrap();
+    put(&path, &source);
+    put(&staged, &sibling);
+    let held = std::fs::File::open(&directory).unwrap();
+    let mut log = FileLog::new(path.clone()).unwrap();
+    let kept = log.swept(held.as_fd()).len();
+    assert_eq!(
+        (kept, staged.exists()),
+        (0, false),
+        "the sweep of the next open"
+    );
+    assert_eq!(
+        log.reload().map_err(kind).as_ref(),
+        Ok(&expected),
+        "the reload behind the sweep"
+    );
+    let left = (std::fs::read(&path).unwrap() == sibling, staged.exists());
+    assert_eq!(left, (true, false), "the file behind the reload");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// `FileLog::reload` converts format 3 tables to format 2 even when the slot count is odd or fewer than half the
+/// slots hold marks, including zero marks. The converted file keeps the source's slot count and decodes, loads
+/// and reloads to the same marks.
+#[test]
+fn the_table_a_reload_converts_at_an_odd_slot_count_or_under_half_full_decodes_and_loads() {
+    let kind = |error: std::io::Error| error.kind();
+    for (held, slots) in [(40, 71), (40, 81), (10, 100), (0, 65)] {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-odd", 0o700);
+        let path = directory.join("mark");
+        let marks: Vec<_> = (1..=held).rev().map(numbered).collect();
+        let expected = watermark(&marks);
+        put(&path, &encoded3(&marks, slots));
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let reloaded = log.reload().map_err(kind);
+        let converted = std::fs::read(&path).unwrap();
+        let decoded = Watermark::decode(&converted);
+        let loaded = log.load().map_err(kind);
+        let again = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
+        std::fs::remove_dir_all(&directory).unwrap();
+        let case = format!("{held} marks in {slots} slots");
+        assert_eq!(reloaded.as_ref(), Ok(&expected), "the reload: {case}");
+        assert_eq!(
+            (converted.len(), &converted[..SLOT]),
+            (SLOT * (1 + slots), &header(2, slots)[..]),
+            "a format 2 file of the source's slot count: {case}"
+        );
+        assert_eq!(decoded.as_ref(), Ok(&expected), "the decoder: {case}");
+        assert_eq!(loaded.as_ref(), Ok(&expected), "a load: {case}");
+        assert_eq!(again.as_ref(), Ok(&expected), "a second reload: {case}");
+    }
+}
+
+/// `FileLog::swept` removes the stage when a format 2 or format 3 log has the same marks and slot count. When the
+/// marks or slot count differ, the sweep keeps the stage and reports its name.
+#[test]
+fn the_sweep_keeps_a_stage_in_a_converted_table_s_layout_beside_a_log_of_other_marks_or_another_slot_count()
+ {
+    use std::os::fd::AsFd;
+
+    let marks: Vec<_> = (1..=40).map(numbered).collect();
+    let stage = watermark(&marks).encoded(70);
+    let mut raised = marks.clone();
+    raised[7].1.version = Version::new(900).unwrap();
+    let rows = [
+        ("the same marks in format 3", encoded3(&marks, 70), true),
+        ("the same marks in format 2", stage.clone(), true),
+        ("one mark fewer", encoded3(&marks[..39], 70), false),
+        ("one mark at a later version", encoded3(&raised, 70), false),
+        ("two slots more", encoded3(&marks, 72), false),
+    ];
+    for (case, beside, removed) in rows {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-beside", 0o700);
+        let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
+        put(&path, &beside);
+        put(&staged, &stage);
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(path.clone()).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let left = (staged.exists(), std::fs::read(&path).unwrap() == beside);
+        std::fs::remove_dir_all(&directory).unwrap();
+        let named = "kept the staging entry \"mark.tmp\": bytes its record's proof refuses";
+        let expected = match removed {
+            true => (Vec::new(), (false, true)),
+            false => (vec![named.to_owned()], (true, true)),
+        };
+        assert_eq!(
+            (kept, left),
+            expected,
+            "(the reports, (the stage stands, the log holds its bytes)): {case}"
+        );
+    }
 }

@@ -17,7 +17,7 @@ use super::{FormatId, GuardedLoad};
 
 const SECTORS: usize = UNIT_LEN / 512;
 const MIXES: u32 = 3u32.pow(SECTORS as u32);
-const LANDINGS: u32 = MIXES + SECTORS as u32 - 1;
+pub(crate) const LANDINGS: u32 = MIXES + SECTORS as u32 - 1;
 const LAYOUT: Layout = Layout {
     unit: 4096,
     metadata_units: 16,
@@ -87,7 +87,10 @@ fn kept(new: &[u8], sector: usize) -> Vec<u8> {
     bytes
 }
 
-fn landings<'a>(old: &'a [u8], new: &'a [u8]) -> impl Iterator<Item = (u32, Vec<u8>)> + 'a {
+pub(crate) fn landings<'a>(
+    old: &'a [u8],
+    new: &'a [u8],
+) -> impl Iterator<Item = (u32, Vec<u8>)> + 'a {
     (0..MIXES)
         .map(move |mix| (mix, landing(old, new, mix)))
         .chain((1..SECTORS).map(move |sector| (MIXES + sector as u32, kept(new, sector))))
