@@ -4,13 +4,16 @@ use std::io;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
+use super::binder_tests::private_base;
 use super::fixture::{BDF, BOOT, ENI, ENI_BDF, Fixture, INSTANCE, VOLUME};
 use super::mappings::Mappings;
 use super::mappings_tests::{eni, sample};
 use super::record_reads::{Asked, Sysfs, record_reads};
 
 fn planted(record: &Mappings) -> Fixture {
-    let fixture = Fixture::new(512);
+    let fixture = Fixture::under(&private_base(), 512);
+    fs::set_permissions(fixture.state_dir(), Permissions::from_mode(0o700))
+        .expect("the state directory is the owner's alone");
     record
         .write(&fixture.state_dir().join("mappings"))
         .expect("the record is written");
@@ -166,6 +169,11 @@ fn a_record_of_another_volume_address_boot_or_instance_gets_no_device_read() {
         lines(&fixture, &whole, unread)[2],
         "record: of another instance: no read of a device"
     );
+    fixture.file("proc/sys/kernel/random/boot_id", &format!("{BOOT}\n"));
+    assert_eq!(
+        lines(&fixture, &whole, unread),
+        behind("record: of another instance: no read of a device")
+    );
     let mut client = sample(None);
     client.nvme = None;
     client.eni = Some(eni(0));
@@ -206,6 +214,7 @@ fn a_record_the_reader_refuses_is_one_line_and_no_further_read() {
 fn a_state_directory_outside_the_owner_s_alone_is_refused_ahead_of_the_record() {
     let fixture = planted(&sample(None));
     let dir = fixture.state_dir();
+    fs::remove_file(dir.join("mappings")).expect("the record is removed");
     fs::set_permissions(&dir, Permissions::from_mode(0o770)).expect("the mode is widened");
     assert_eq!(
         lines(&fixture, &asked(&fixture, VOLUME, BDF, None), unread),
@@ -255,6 +264,126 @@ fn a_device_read_past_its_bound_is_a_line_and_the_word_goes_on() {
     assert_eq!(
         asked_of.into_inner(),
         ["driver", "driver_override", "driver", "driver_override"]
+    );
+}
+
+const STOCK: &str =
+    "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+
+#[test]
+fn a_device_entry_that_a_mount_covers_is_unread_and_its_reader_is_not_asked() {
+    let mut record = sample(None);
+    record.eni = Some(eni(0));
+    let fixture = planted(&record);
+    let whole = asked(&fixture, VOLUME, BDF, Some(ENI));
+    let asked_of: RefCell<Vec<String>> = RefCell::default();
+    let noted = |read: Sysfs<'_>| {
+        let (Sysfs::Link(path) | Sysfs::Text(path)) = read;
+        let device = path.parent().expect("the entry stands in a device");
+        asked_of
+            .borrow_mut()
+            .push(format!("{}/{}", name(device), name(path)));
+        tree(read)
+    };
+    fixture.mounts(STOCK);
+    assert_eq!(
+        lines(&fixture, &whole, noted)[2..],
+        [
+            format!("{BDF} driver: ../../drivers/nvme"),
+            format!("{BDF} override: (null)"),
+            format!("{ENI_BDF} driver: ../../drivers/vfio-pci"),
+            format!("{ENI_BDF} override: vfio-pci"),
+        ]
+    );
+    for (covered, at, reads) in [
+        (format!("{BDF}/driver"), 2, 3),
+        (format!("{BDF}/driver_override"), 3, 3),
+        (format!("{ENI_BDF}/driver"), 4, 3),
+        (format!("{ENI_BDF}/driver_override"), 5, 3),
+        (ENI_BDF.to_owned(), 4, 2),
+    ] {
+        fixture.mounts(&format!(
+            "{STOCK}tmpfs /sys/bus/pci/devices/{covered} tmpfs rw 0 0\n"
+        ));
+        asked_of.borrow_mut().clear();
+        let read = lines(&fixture, &whole, noted);
+        assert_eq!(read.len(), 6, "{read:?}");
+        assert!(
+            read[at].ends_with(": unread: a mount covers the entry"),
+            "{covered}: {read:?}"
+        );
+        let asked_of = asked_of.borrow();
+        assert_eq!(asked_of.len(), reads, "{covered}: {asked_of:?}");
+        assert!(
+            asked_of
+                .iter()
+                .all(|entry| *entry != covered && !entry.starts_with(&format!("{covered}/"))),
+            "{covered}: {asked_of:?}"
+        );
+    }
+}
+
+#[test]
+fn a_record_with_a_second_line_of_a_key_is_unread_and_gets_no_device_read() {
+    let fixture = planted(&sample(None));
+    let record = fixture.state_dir().join("mappings");
+    let text = fs::read_to_string(&record).expect("the record is read");
+    let twice = text.replace(
+        "nvme.bdf=0000:00:1f.0\n",
+        "nvme.bdf=0000:00:1f.0\nnvme.bdf=0000:00:1e.0\n",
+    );
+    assert_ne!(twice, text, "premise: the record holds the address line");
+    fs::write(&record, twice).expect("the record is written");
+    let read = lines(&fixture, &asked(&fixture, VOLUME, BDF, None), unread);
+    assert_eq!(read.len(), 1, "{read:?}");
+    assert!(read[0].starts_with("record: unread: "), "{read:?}");
+}
+
+#[test]
+fn an_eni_given_for_a_record_that_names_none_is_a_line_of_its_own() {
+    let fixture = planted(&sample(None));
+    let read = lines(&fixture, &asked(&fixture, VOLUME, BDF, Some(ENI)), tree);
+    assert_eq!(
+        read[2..],
+        [
+            format!("{BDF} driver: ../../drivers/nvme"),
+            format!("{BDF} override: (null)"),
+            "record: names no ENI: no read of its device".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_value_with_a_blank_or_a_control_character_prints_quoted() {
+    let fixture = planted(&sample(None));
+    let whole = asked(&fixture, VOLUME, BDF, None);
+    let pci = fixture.host.pci(BDF);
+    fs::write(pci.join("driver_override"), "(null) \n").expect("the override is written");
+    assert_eq!(
+        lines(&fixture, &whole, tree)[3],
+        format!("{BDF} override: \"(null) \"")
+    );
+    fs::write(pci.join("driver_override"), "vfio-pci\n\n").expect("the override is written");
+    assert_eq!(
+        lines(&fixture, &whole, tree)[3],
+        format!("{BDF} override: \"vfio-pci\\n\"")
+    );
+    let record = fixture.state_dir().join("mappings");
+    let text = fs::read_to_string(&record).expect("the record is read");
+    let odd = text.replace(
+        &format!("instance={INSTANCE}\n"),
+        "instance=i-01 boot=x\r\u{1b}[2K\n",
+    );
+    assert_ne!(odd, text, "premise: the record holds the instance line");
+    fs::write(&record, odd).expect("the record is written");
+    let read = lines(&fixture, &whole, unread);
+    assert!(
+        read[0].starts_with("record: instance=\"i-01 boot=x\\r\\u{1b}[2K\" boot="),
+        "{read:?}"
+    );
+    assert_eq!(
+        read[2..],
+        ["record: of another instance: no read of a device"]
     );
 }
 
