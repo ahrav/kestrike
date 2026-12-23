@@ -577,6 +577,8 @@ fn tail_rounds<const G: usize>(states: &mut [State; G], tail: &Tail<'_, G>) {
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
 fn block_step_ran<const G: usize>() {
+    #[cfg(all(test, debug_assertions))]
+    crate::storage::device::stamps::passed(crate::storage::device::stamps::Point::Sha, G * 64);
     #[cfg(test)]
     crate::isa_witness::ran(match G {
         2 => crate::isa_witness::Kernel::Sha2Two,

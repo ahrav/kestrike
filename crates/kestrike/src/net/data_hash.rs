@@ -65,6 +65,11 @@ impl DataHash {
 
     /// The POLYVAL of `body`, its two slices read as one stream zero-padded to whole blocks.
     pub(super) fn digest(&self, body: [&[u8]; 2]) -> [u8; DATA_DIGEST_LEN] {
+        #[cfg(all(test, debug_assertions))]
+        crate::storage::device::stamps::passed(
+            crate::storage::device::stamps::Point::Digest,
+            body[0].len() + body[1].len(),
+        );
         match &self.engine {
             Engine::Portable(keyed) => {
                 let mut hash = keyed.clone();

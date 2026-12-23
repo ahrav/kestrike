@@ -73,6 +73,8 @@ mod frame_tests;
 #[cfg(test)]
 mod host_pair_tests;
 #[cfg(test)]
+mod outside_hit_path_tests;
+#[cfg(test)]
 mod q1_replay_tests;
 #[cfg(test)]
 mod serve_tests;

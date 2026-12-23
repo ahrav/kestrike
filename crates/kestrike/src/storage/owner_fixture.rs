@@ -419,6 +419,30 @@ pub(crate) fn storage_for_puts(read_ops: u32, puts: u32) -> Storage<TestPlatform
     )
 }
 
+/// `low_units` sets the structural floor for [`PUTS`] promises at the largest object charge.
+pub(crate) fn storage_for_hits(
+    body_cap: usize,
+    (read_ops, read_commands): (u32, u32),
+    object_rights: usize,
+    shape: Shape,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((object_rights, CHUNK_LEN, 0, 64), read_ops, shape);
+    config.body_cap = body_cap;
+    config.volume.read_commands = read_commands;
+    config.lease_limit = config.lease_limit.max(2 * read_ops as usize + 16);
+    let units = (body_cap / super::IO_UNIT) as u64 + 2;
+    config.volume.alloc_search_words = work_bound(shape.units as u64, shape.slots, units.min(64));
+    config.volume.maintenance = None;
+    let largest = largest_charge(&config);
+    config.volume.maintenance = Some(floor_marks(&config, PUTS, largest));
+    sharded(
+        &config,
+        super::publish_tests::BATCH_MAX,
+        &[shape.slots],
+        &[shape.slots],
+    )
+}
+
 pub(crate) fn storage_joining(write_join: u32) -> Storage<TestPlatform> {
     let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, FIXTURE);
     config.volume.write_join = write_join;

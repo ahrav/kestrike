@@ -1961,9 +1961,19 @@ unsafe impl Disk for SimDisk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.0
+        let entered = super::stamps::entered();
+        let bytes = memory.byte_len();
+        let result = self
+            .0
             .borrow_mut()
-            .submit(Operation::Read, token, device, memory)
+            .submit(Operation::Read, token, device, memory);
+        super::stamps::left(
+            super::stamps::Point::SubmitRead,
+            u32::from(result.is_ok()),
+            bytes,
+            entered,
+        );
+        result
     }
 
     unsafe fn submit_write(
@@ -1972,12 +1982,24 @@ unsafe impl Disk for SimDisk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.0
+        let entered = super::stamps::entered();
+        let bytes = memory.byte_len();
+        let result = self
+            .0
             .borrow_mut()
-            .submit(Operation::Write, token, device, memory)
+            .submit(Operation::Write, token, device, memory);
+        super::stamps::left(
+            super::stamps::Point::SubmitWrite,
+            u32::from(result.is_ok()),
+            bytes,
+            entered,
+        );
+        result
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        let entered = super::stamps::entered();
+        let room = sink.remaining();
         let mut core = self.0.borrow_mut();
         core.calls += 1;
         core.drained = false;
@@ -2022,6 +2044,8 @@ unsafe impl Disk for SimDisk {
             }
         }
         core.drained = !left;
+        let picked = u32::try_from(room - sink.remaining()).unwrap_or(u32::MAX);
+        super::stamps::left(super::stamps::Point::Pick, picked, 0, entered);
     }
 
     /// Returns `true` if the last pick delivered every open posted completion, even where closed completions remain posted.

@@ -125,6 +125,8 @@ mod sim_tests;
     reason = "the simulator supplies a Disk in place of the SPDK driver"
 )]
 mod spdk;
+#[cfg(test)]
+pub(crate) mod stamps;
 mod status;
 mod table;
 #[cfg(test)]

@@ -80,6 +80,11 @@ pub(crate) fn compress(state: &mut State, blocks: &[Block]) {
     }
     #[cfg(test)]
     crate::isa_witness::ran(crate::isa_witness::Kernel::Sha2One);
+    #[cfg(all(test, debug_assertions))]
+    crate::storage::device::stamps::passed(
+        crate::storage::device::stamps::Point::Sha,
+        blocks.len() * 64,
+    );
     let data = blocks.as_ptr_range();
     // SAFETY: the return above leaves at least one block, so `data` starts below `end`. The loop tests after each pass: a pass reads one block of 64 bytes at `data` and advances it by 64, and the loop ends when `data` equals `end`, one past the last block, a whole number of blocks on. The first instruction reads the eight words of `state` and the last writes them, through the exclusive borrow. Each pass reads the 64 words of the round constants at `k`. No load or store needs an alignment. Every register the instructions write is an output or a clobber, the flags are not declared preserved, and the instructions touch no stack.
     unsafe {
