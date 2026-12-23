@@ -10,8 +10,8 @@ use serde_json::Value;
 use crate::failover::loss::Health;
 use crate::failover::records::Host;
 use crate::failover::report::status::{
-    self, ATTACHES, AttachOutcome, CLASSES, Class, RECEIPTS, REFUSED, ReceiptCount, Refused,
-    STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
+    self, ATTACHES, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS, REFUSED, ReceiptCount,
+    Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
@@ -983,9 +983,19 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             })
         }),
         ("shard_recovering", |row, f| {
+            // Alternating shard IDs distinguish a run of positive zone counts from a run of `Class::Recovering` for
+            // one shard.
             let recovering = shard_recovering().pick(f);
-            zones(span(row), |_, z| {
-                z.classes[slot(CLASSES, Class::Recovering)] = recovering
+            zones(span(row), |at, z| {
+                z.classes[slot(CLASSES, Class::Recovering)] = recovering;
+                if recovering > 0 {
+                    z.rows = vec![ExceptionRow {
+                        shard: Shard::new(1 + at as u32 % 2).unwrap(),
+                        class: Class::Recovering,
+                        standby: Standby::Named,
+                        age_us: 0,
+                    }];
+                }
             })
         }),
         ("shard_silent", |row, f| {
