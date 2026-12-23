@@ -1,9 +1,14 @@
 use crate::storage::owner_fixture::{TestPlatform, storage_joining};
 use crate::storage::volume_fixture::BUFFER;
-use crate::storage::{CacheVersion, IO_UNIT, PoolKind, ReceiveError, WorkBudget, WritableFill};
+use crate::storage::{
+    CacheVersion, IO_UNIT, PoolKind, ReceiveError, RefusalReason, SubmitRefusal, WorkBudget,
+    WritableFill,
+};
 
 use super::geometry::FragmentGeometry;
+use super::owner::OwnerConfig;
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::put::PutConfig;
 use super::put_tests::{Scene, error, ready_upload_from, request, scene_over};
 
 const UNIT: u32 = IO_UNIT as u32;
@@ -170,4 +175,74 @@ fn a_fill_that_holds_the_last_buffers_submits_its_segment_beside_an_upload_short
             buffer_wait(join, refused_receive);
         }
     }
+}
+
+fn refused_submits(judged_as_a_buffer_wait: bool) {
+    let config = OwnerConfig {
+        put: PutConfig {
+            commands: 1,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    scene_over(
+        storage_joining(2 * UNIT),
+        config,
+        &PRINCIPALS,
+        |mut scene| {
+            let put = upload(&mut scene, 44_000);
+            let mut local = Local::staged(&mut scene);
+            let before = scene.owner.volume_report();
+            send(&mut scene, &put, 4);
+            for turn in 1..=2 {
+                scene.control.refuse_next(SubmitRefusal {
+                    reason: RefusalReason::QueueFull,
+                    code: None,
+                });
+                let waits = scene.owner.put_report().receive_waits;
+                scene.turns(1);
+                let report = scene.owner.volume_report();
+                assert_eq!(
+                    (
+                        report.writes_refused - before.writes_refused,
+                        report.writes_submitted - before.writes_submitted,
+                        scene.owner.put_report().receive_waits - waits,
+                    ),
+                    (turn, 0, u64::from(turn == 2)),
+                    "premise: the device refused the upload's segment in turn {turn}, in the receive that filled it and then at its retry"
+                );
+                if judged_as_a_buffer_wait && turn == 2 {
+                    local.offer_taken(&mut scene, "a full device queue");
+                }
+                assert_eq!(
+                    local.offer(&mut scene),
+                    Err(ReceiveError::TableFull),
+                    "turn {turn}: the owner holds the local fill back while the upload waits for its command"
+                );
+            }
+            scene.turns(1);
+            assert_eq!(
+                (
+                    scene.owner.volume_report().writes_submitted - before.writes_submitted,
+                    local.submitted(&scene),
+                ),
+                (1, 0),
+                "the upload's segment is at the device in the turn behind the refusals, ahead of the local fill's"
+            );
+            local.fill.abort();
+        },
+    );
+}
+
+#[test]
+fn an_upload_whose_segment_the_device_queue_refuses_holds_a_local_fill_back() {
+    refused_submits(false);
+}
+
+#[test]
+#[should_panic(
+    expected = "a full device queue: the owner takes the local fill's staged segment at this offer: Err(TableFull)"
+)]
+fn negative_control_an_upload_s_wait_for_a_command_fails_the_check_of_a_buffer_wait() {
+    refused_submits(true);
 }
