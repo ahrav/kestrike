@@ -111,11 +111,11 @@ mod refusal {
         fs::remove_dir(&state).unwrap();
     }
 
-    /// The check of the refusal fails for a program that answers: one that prints a build's print on standard
-    /// output and exits 0, as a build that compiled the word `build` outside the lab cfg would, one that prints
-    /// the refusal and exits 0, one that prints a line on standard output beside the refusal and one that
-    /// prints a second line on standard error. Each stand-in is a shell that prints the stated text, so the
-    /// case shows that the check reads the status and both streams.
+    /// The check of the refusal fails for a program that answers: one that prints a build line on standard
+    /// output and exits 0, the first line of what a build that compiled the word `build` outside the lab cfg
+    /// would print, one that prints the refusal and exits 0, one that prints a line on standard output beside
+    /// the refusal and one that prints a second line on standard error. Each stand-in is a shell that prints
+    /// the stated text, so the case shows that the check reads the status and both streams.
     #[test]
     fn the_refusal_s_check_fails_for_a_program_that_answers_with_a_print_or_another_status() {
         let answer = |script: &str| {
@@ -130,7 +130,7 @@ mod refusal {
         assert_eq!(refused(&whole), Ok(()), "premise: the stand-in can refuse");
         for (violation, script, differs) in [
             (
-                "a program that prints a build's print on standard output and exits 0",
+                "a program that prints a build line on standard output and exits 0",
                 "echo build=unread; exit 0",
                 "the status is Some(0)",
             ),
