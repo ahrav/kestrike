@@ -574,12 +574,12 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   behind any word: its last word names the constant. `<Command>::new` is the same start,
 ///   and so is one with a generic list behind `new`: the list runs to the `>` that closes it,
 ///   and a `>` of an arrow or inside parentheses, brackets or braces closes nothing. A
-///   macro's repetition whose separator is `>`, `<` or `=>`, as in `<$($t)>+>`, is not read
-///   as one, in the list behind `new` or in a generic list of the argument's path: the
-///   reader does not find where such a list ends, and the start passes. A repetition in the
-///   start itself is not read either, in its receiver, around the list behind `new` or in
-///   its argument's path, as in `Command::new($($module::PROGRAM)::+)`, and such a start
-///   passes;
+///   macro's repetition whose separator is `>`, `<` or `=>`, as in a list of `$t` whose
+///   repetition is separated by `>`, is not read as one, in the list behind `new` or in a
+///   generic list of the argument's path: the reader does not find where such a list ends,
+///   and the start passes. A repetition in the start itself is not read either, in its
+///   receiver, around the list behind `new` or in its argument's path, as in
+///   `Command::new($($module::PROGRAM)::+)`, and such a start passes;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with
