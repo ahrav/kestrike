@@ -2329,6 +2329,12 @@ impl Gate {
     }
 
     #[cfg(test)]
+    pub(crate) fn installed(&self) -> Option<(&Release, &Authorization)> {
+        let started = self.wave.as_ref()?;
+        Some((&started.release, &started.authorization))
+    }
+
+    #[cfg(test)]
     pub(crate) fn spare(&self) -> usize {
         let Some(owed) = &self.recovered else {
             return 0;

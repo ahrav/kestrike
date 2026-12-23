@@ -22,7 +22,7 @@ const SENDS: [Sent; 8] = [
     First, Renewed, Later, Other, Expired, Foreign, Retargeted, Formatless,
 ];
 
-fn command(send: Sent, rollback: bool) -> Command {
+fn grant(send: Sent) -> (Release, Authorization) {
     let (id, target, color, until_us) = match send {
         First => (1, NEW, A, 1_000_000_000),
         Renewed => (1, NEW, A, 2_000_000_000),
@@ -34,12 +34,17 @@ fn command(send: Sent, rollback: bool) -> Command {
         Formatless => (3, [0x33; 32], A, 1_000_000_000),
     };
     let zone = if send == Foreign { Zone(2) } else { ZONE };
-    let (wave, release) = (Wave { zone, color }, release(id, target));
+    let wave = Wave { zone, color };
     let authorization = Authorization {
         wave,
         target,
         until_us,
     };
+    (release(id, target), authorization)
+}
+
+fn command(send: Sent, rollback: bool) -> Command {
+    let (release, authorization) = grant(send);
     match rollback {
         true => Command::Rollback {
             release,
@@ -138,6 +143,15 @@ const TABLE: [Entry; 9] = [
     (Accepted, true, installs),
 ];
 
+/// An owned snapshot lets the walk compare the installed wave across a mutable `tick`.
+fn held(gate: &Gate) -> Option<(Release, Authorization)> {
+    (gate.installed()).map(|(release, authorization)| (release.clone(), *authorization))
+}
+
+fn brief(wave: &Option<(Release, Authorization)>) -> Option<(u64, Color, u64)> {
+    (wave.as_ref()).map(|(release, granted)| (release.id, granted.wave.color, granted.until_us))
+}
+
 fn walk(table: &[Entry]) -> Vec<String> {
     let mut failures = Vec::new();
     let stands = std::iter::once(None).chain(State::ALL.map(Some));
@@ -152,11 +166,21 @@ fn walk(table: &[Entry]) -> Vec<String> {
             };
             let (mut gate, mut world) = stand(at, behind);
             world.later(1);
+            let ahead = held(&gate);
             let decided = tick(&mut gate, &mut world, vec![command(send, back)]).decisions;
             let latched = gate.halt().is_some();
             if decided != [*decision] || latched != (at == Some(Halted) && !installs) {
                 let stated = format!("the entry states {decision:?}, the gate {decided:?}");
                 failures.push(format!("{pair}: {stated}, halt {latched}"));
+            }
+            let (stated, wave) = match installs {
+                true => ("an install", Some(grant(send))),
+                false => ("no install", ahead.clone()),
+            };
+            if held(&gate) != wave {
+                let (was, now) = (brief(&ahead), brief(&held(&gate)));
+                let holds = format!("the gate holds {now:?} behind {was:?}");
+                failures.push(format!("{pair}: the entry states {stated}, {holds}"));
             }
         }
     }
@@ -170,7 +194,8 @@ fn each_start_and_rollback_meets_the_one_entry_of_the_send_table_and_the_gate_de
 }
 
 #[test]
-fn control_a_missing_entry_a_pair_under_two_entries_and_another_decision_each_fail_the_walk() {
+fn control_a_missing_entry_a_pair_under_two_entries_another_decision_and_an_idle_pair_s_install_flag_each_fail_the_walk()
+ {
     let short = walk(&TABLE[1..]);
     assert_eq!(short.len(), 20, "{short:?}");
     assert!(
@@ -195,4 +220,17 @@ fn control_a_missing_entry_a_pair_under_two_entries_and_another_decision_each_fa
     assert_eq!(other.len(), 14, "{other:?}");
     let stated = "the entry states Refused(Busy), the gate [Refused(Halted)]";
     assert!(other.iter().all(|line| line.contains(stated)));
+    let mut unflagged = TABLE.to_vec();
+    unflagged[8] = (Accepted, false, |at, back, send| {
+        at == Some(Idle) && installs(at, back, send)
+    });
+    unflagged.push((Accepted, true, |at, back, send| {
+        at != Some(Idle) && installs(at, back, send)
+    }));
+    let kept = walk(&unflagged);
+    assert_eq!(kept.len(), 16, "{kept:?}");
+    let idle = |line: &String| {
+        line.starts_with("Some(Idle) ") && line.contains("the entry states no install")
+    };
+    assert!(kept.iter().all(idle), "{kept:?}");
 }
