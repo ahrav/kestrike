@@ -128,6 +128,7 @@ CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive --output "$ARCHIVE"
 campaign sweep --root "$ROOT" --archive "$ARCHIVE" --campaign "$(hostname)" \
   --profiles cluster-swarm,cluster-pressure,upload --workers 180
 campaign sweep-status --root "$ROOT"
+campaign sweep-status --root "$ROOT" --summary
 campaign confirm --root "$ROOT" --archive "$ARCHIVE"
 ```
 
@@ -195,6 +196,37 @@ the `--set` values, compared as given, differ from it. Sweep a rebuilt
 archive, another campaign or other counts into a new root. `sweep-status`
 prints the campaign and the counts, which `admit` takes with a run number
 from `uncredited_runs`.
+
+`sweep-status --root DIR --summary` prints the root as text lines, about
+twenty for a sweep of three profiles, each derived from the status the
+command prints without the flag. It exits as `sweep-status` does and
+writes nothing: a root with no sweep exits 2, and a status that lacks a
+member a line reads exits 4 with `the sweep status lacks` and the
+member, while the command without the flag still prints that status.
+The lines, in order:
+
+| Line | Holds |
+| --- | --- |
+| `root:` | the campaign, the counts or `none`, the runs, the sweep seconds and the replays |
+| `verdict keys:` | each of `alarm`, `no_pass`, `unreached` and `no_window` the status carries, or `none`; then one line a key, or a profile of a key, with its first eight names |
+| `suspects:` | the suspects, the new ones and those under `known` rows |
+| `uncredited:` | the uncredited runs and the number of rules; then one `uncredited rule:` line for each of the eight rules with the most runs, summed over profiles |
+| `histories:` | the histories that ran of those the root lists, and their runs by ending |
+| `histories with no run:` | their number and the first eight names |
+| `histories with runs and none under pass or caught:` | their number and the first eight names |
+| `controls:` | the controls that ran of those the root lists, and their runs by ending |
+| `controls with runs and none caught:` | their number and the first eight names, each with its runs |
+| `controls with no run:` | their number and the first eight names |
+| `profile NAME:` | one line for each swept profile: its runs, passes, uncredited runs and suspects; its covered passes with the events no covered pass reached, or `with no event count`; and its crash windows with those at zero, or `no crash window counted` |
+| `rule texts caught by scope:` | for each scope, the texts caught of the texts cataloged |
+| `unlisted uncaught texts:` | their number by scope, `0`, or `not judged` with the number of histories with no run under `pass` or `caught` and of profiles with no history mark, which keep `unlisted_uncaught` out of the status |
+
+Every root prints each of these lines but a key's and a profile's, with
+a count of zero as 0. A control character in a name or a rule text
+prints as its escape, such as `\n` or `\u{1b}`, so each line holds one
+fact. The summary names what the full status counts: read
+the full status for a profile's `uncredited_runs`, its `suspect_keys` and
+the uncaught texts themselves.
 
 `sweep.json` holds at most 16 MiB. Every selected profile, its controls,
 and every automatically scheduled history contribute to that bound.

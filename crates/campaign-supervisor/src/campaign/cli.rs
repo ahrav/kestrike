@@ -138,6 +138,7 @@ impl Args {
         let flag = match command {
             "admit" => Some("--explore"),
             "collect" => Some("--dry-run"),
+            "sweep-status" => Some("--summary"),
             _ => None,
         };
         let mut parsed = Self {
@@ -244,6 +245,7 @@ enum Output {
     Value(serde_json::Value),
     Status(Box<super::status::Snapshot>),
     Verdict(serde_json::Value),
+    Lines(String),
 }
 
 impl Output {
@@ -251,7 +253,7 @@ impl Output {
     fn exit(&self) -> Supervisor {
         match self {
             Self::Verdict(_) => Supervisor::Verdict,
-            Self::Value(_) | Self::Status(_) => Supervisor::Success,
+            Self::Value(_) | Self::Status(_) | Self::Lines(_) => Supervisor::Success,
         }
     }
 }
@@ -263,9 +265,17 @@ fn execute(command: &str, args: &[OsString]) -> Result<Output, Error> {
         return super::status(&path).map(|snapshot| Output::Status(Box::new(snapshot)));
     }
     let ran = match command {
-        "sweep" | "sweep-status" | "confirm" => {
-            sweep_campaign(command, &Args::parse(command, args)?)?
+        "sweep-status" => {
+            let args = Args::parse(command, args)?;
+            if args.values.contains_key("--summary") {
+                let root = rooted(args.required("--root")?)?;
+                return super::seeds::summarized(&root)?
+                    .map(Output::Lines)
+                    .ok_or_else(unswept);
+            }
+            sweep_campaign(command, &args)?
         }
+        "sweep" | "confirm" => sweep_campaign(command, &Args::parse(command, args)?)?,
         "fuzz" | "fuzz-status" => fuzz_campaign(command, &Args::parse(command, args)?)?,
         _ => return value(command, args).map(Output::Value),
     };
@@ -293,6 +303,10 @@ fn reported(value: serde_json::Value, failure: Option<Error>) -> Result<serde_js
             Err(failure)
         }
     }
+}
+
+fn unswept() -> Error {
+    Error::Rejected("the root holds no sweep".into())
 }
 
 fn rooted(path: &OsString) -> Result<PathBuf, Error> {
@@ -428,8 +442,7 @@ fn sweep_campaign(command: &str, args: &Args) -> Result<serde_json::Value, Error
             .transpose()
     };
     match command {
-        "sweep-status" => super::seeds::status(&root)?
-            .ok_or_else(|| Error::Rejected("the root holds no sweep".into())),
+        "sweep-status" => super::seeds::status(&root)?.ok_or_else(unswept),
         "confirm" => {
             let archive = rooted(args.required("--archive")?)?;
             let slots = args.number("--slots", 8)?;
@@ -941,6 +954,7 @@ pub fn run(command: &str, args: &[OsString]) -> Supervisor {
                     serde_json::to_writer(&mut stdout, value).map_err(std::io::Error::from)
                 }
                 Output::Status(snapshot) => snapshot.write(&mut stdout),
+                Output::Lines(text) => stdout.write_all(text.as_bytes()),
             };
             let _ = written
                 .and_then(|()| writeln!(stdout))

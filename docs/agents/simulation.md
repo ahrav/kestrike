@@ -148,7 +148,11 @@ other text after the owner answers; that correction is a minor bug fix.
 Follow `crates/campaign-supervisor/README.md`. Explore with `campaign sweep`,
 then run `campaign confirm` on its root: each listed suspect of a profile
 that is no control becomes a supervised job in `confirm/state`, which is
-the `$STATE` of the commands below. A sweep's `uncredited` counts are
+the `$STATE` of the commands below. Read a root first with
+`campaign sweep-status --root "$ROOT" --summary`, which prints as text
+lines the totals this section reads, among them the histories with no run
+and each control with runs and none caught; the status without the flag
+holds the entries each line counts. A sweep's `uncredited` counts are
 `unsuccessful` and `inconclusive` runs; read them by the table, and admit
 one of its `uncredited_runs` as a supervised job, with the campaign and
 counts `sweep-status` prints, when you need its bundle. A sweep also runs
