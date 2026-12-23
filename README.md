@@ -23,12 +23,11 @@ takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 is the file of `kestrike-owner`. Of these programs, `kestrike-record` and
 `kestrike-soak` answer `--help`, each with the text of its file under
 `crates/kestrike/help/`. `kestrike-soak` reads its inputs from environment
-variables, which that text lists, and a command line that holds any other
-word starts no run. Run with `--help` as its only argument, each of the other
-programs prints one line or its usage and exits 2. The header
-`crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
-[docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
-caller relies on.
+variables, which that text lists. Run with `--help` as its only argument,
+each of the other programs prints one line or its usage and exits 2. The
+header `crates/kestrike-c/include/kestrike.h` states the C interface's calls,
+and [docs/agents/c-interface.md](docs/agents/c-interface.md) states what else
+a caller relies on.
 
 ## Build
 
@@ -75,16 +74,14 @@ cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
-so none of the commands above builds it. This one does:
+so none of the commands above builds it. This one does, and it leaves the five
+programs of the second command as that command built them:
 
 ```sh
 cargo build --locked --release -p kestrike --features measure --bin kestrike-measure  # target/release/kestrike-measure
 ```
 
-Name the program, as that command does: `--bins` with the feature builds the
-five programs of the second command again, each as another file than that
-command gives. Run with no subcommand, `kestrike-measure` names its
-subcommands.
+Run with no subcommand, `kestrike-measure` names its subcommands.
 
 ## A first result without a device
 

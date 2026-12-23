@@ -745,6 +745,8 @@ fn help_prints_the_help_text_and_exits_0() {
 fn readme_names_each_program_that_answers_help() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let readme = fs::read_to_string(manifest.join("../../README.md")).unwrap();
+    // A line break inside the sentence reads as the space between two of its words.
+    let readme = readme.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut sentences = readme.split("Of these programs, ");
     let named = sentences.nth(1).unwrap().split("answer").next().unwrap();
     assert!(sentences.next().is_none());
@@ -765,7 +767,8 @@ fn readme_names_each_program_that_answers_help() {
             .unwrap();
         let stated = if named.contains(&format!("`{name}`")) {
             let help = manifest.join("help").join(format!("{name}.txt"));
-            (Some(0), fs::read_to_string(help).unwrap())
+            // A named program with no help file is held to an empty text, so the list below names it.
+            (Some(0), fs::read_to_string(help).unwrap_or_default())
         } else {
             (Some(2), String::new())
         };
