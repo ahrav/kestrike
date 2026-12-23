@@ -1,7 +1,8 @@
 # The person's page, judged: classes, two forms, the check and what it costs to keep
 
 Seat `outside-use-rollout`, bet 5. Base: `main` at `d879575b15ad3e1dba1a1e447a2fa30cfe5d8bd5`. The page is
-`person-page.md` beside this file. Its first form is commit `aa5d65f819cd`, its second `737617d4fc`.
+`person-page.md` beside this file. Its first form is commit `aa5d65f819cd`, its second `737617d4fc`, and two
+sentences were added to the second behind it.
 
 ## What was classed
 
@@ -72,10 +73,11 @@ alternative of its sentence and one warning that stands in a sentence classed `G
 
 ## The second form: RB-wave's own words between quotes
 
-6,251 words. 256 spans between double quotes, 4,300 words, are cut word for word from the sentence whose id
-stands on the same line, and the words outside the quotes join them. It cites 281 sentences: the 274 and seven
+6,345 words. 258 spans between double quotes, 4,350 words, are cut word for word from the sentence whose id
+stands on the same line, and the words outside the quotes join them. It cites 283 sentences: the 274 and nine
 that the first classing left out (step 6's roll-forward, four sentences of step 6 that say when its checks and
-its stop apply, one of step 6's Deviation, and step 4's warning on a repeated `Start`). The index sends a due
+its stop apply, one of step 6's Deviation, step 4's warning on a repeated `Start`, and the two sentences of steps 1
+and 2 that send a stop of step 1 under an installed wave to step 2's end). The index sends a due
 `Start` to the section that holds step 1's invariant from any state.
 
 Judged by the same rule, by the same judge, behind the first form's faults:
@@ -136,24 +138,24 @@ Seven changes were planted, six in a copy of RB-wave and one in a copy of the pa
 | an act written into a sentence of step 4 that the page does not cite | silent | silent |
 | the page changes a quoted act | reports it | - |
 
-The sixth row is what the check leaves: 365 of the 646 sentences are not cited, and an act that a later
+The sixth row is what the check leaves: 363 of the 646 sentences are not cited, and an act that a later
 change writes into one of them reaches the page only if somebody classes that sentence again.
 
 ## What it costs to keep the page true
 
-The 281 cited sentences were compared with RB-wave at each of the 13 earlier landings on `main` that changed
+The 283 cited sentences were compared with RB-wave at each of the 13 earlier landings on `main` that changed
 the file, back to 11 December 2026.
 
-| RB-wave as of | Sentences in its steps | Of the 281, text not found | Of the 281 ids, another sentence |
+| RB-wave as of | Sentences in its steps | Of the 283, text not found | Of the 283 ids, another sentence |
 | --- | --- | --- | --- |
-| 20 December, one landing back | 645 | 1 | 4 |
-| 17 December, two back | 598 | 5 | 17 |
-| 16 December, four back | 563 | 12 | 67 |
-| 16 December, five back | 497 | 45 | 96 |
-| 14 December, ten back | 400 | 85 | 130 |
-| 11 December, thirteen back | 325 | 110 | 150 |
+| 20 December, one landing back | 645 | 1 | 5 |
+| 17 December, two back | 598 | 5 | 18 |
+| 16 December, four back | 563 | 12 | 68 |
+| 16 December, five back | 497 | 45 | 97 |
+| 14 December, ten back | 400 | 87 | 132 |
+| 11 December, thirteen back | 325 | 112 | 152 |
 
-In eleven days 110 of the 281 sentences changed or are new, and 150 of the ids came to name another
+In eleven days 112 of the 283 sentences changed or are new, and 152 of the ids came to name another
 sentence, since the ids count sentences by position. A page kept beside the runbook would have been stale
 at 12 of those 13 landings, and the second comparison would have stopped each of the 12 until a person read the
 changed lines again. An id by position turns one inserted sentence into dozens of reports.
@@ -163,6 +165,7 @@ changed lines again. An id by position turns one inserted sentence into dozens o
 - One model classed, wrote, judged and checked. The second classing is a second session of the same model.
 - The judgment's key is the earlier walk's reading of the runbooks. A fault of that walk passes through.
 - No sentence classed `G` or `R` was put to the code in this work, and the page inherits what they state.
-- The seven sentences added to the second form were found behind the first form's faults. The 13 of 60
-  sentences that the second classing moved into `P` say that more of them stand in the 365 uncited ones.
+- Seven of the nine sentences added to the second form were found behind the first form's faults, and two on a
+  second look at the sentences classed `X`. The 13 of 60
+  sentences that the second classing moved into `P` say that more of them stand in the 363 uncited ones.
 - The words to a first act are counts of text. Nobody read either form under a page.

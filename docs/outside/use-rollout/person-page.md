@@ -208,6 +208,11 @@ step 1: "read again later" (W1-retry-001).
    reach at attempt zero that carries a pending or committed label: do not start, and escalate to
    `{escalation_owner}` with the record" (W1-dev-011).
 
+Where a wave of the release is installed, as at `Done` ahead of a later color, a stop of step 1 does not end
+there: "each end it gives on the record, on its two lists or on a retained shard record is taken by step 2's
+end, whose rule for that wave applies first" (W1-038), and that end is
+[5](#5-a-check-ahead-of-a-send-fails-while-a-wave-is-installed).
+
 Then the send, [step 2][s2]:
 
 1. "before any send, apply step 1's format comparison record check to the release this send carries" `[b]`
@@ -251,7 +256,9 @@ Then the send, [step 2][s2]:
 
 ## 5. A check ahead of a send fails while a wave is installed
 
-[Step 2][s2]'s end, whatever state the wave reads. A check that cannot be completed counts as failed.
+[Step 2][s2]'s end, whatever state the wave reads. A check that cannot be completed counts as failed. A stop
+of step 1 under an installed wave comes here too: "this step's end applies with its rule for that wave, ahead
+of step 1's own end, which stops no wave" (W2-018).
 
 - "If a pre-send check fails, withhold the pending send and take this end: record the check and why it
   failed" (W2-019).
