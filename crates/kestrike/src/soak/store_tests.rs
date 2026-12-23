@@ -3684,6 +3684,35 @@ fn the_store_client_writes_the_held_directory_where_a_stand_in_took_its_name_beh
 }
 
 #[test]
+fn two_shared_clients_of_a_directory_raise_different_keys_into_one_watermark_log() {
+    let state = state("shared-log");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let record = shard_record(&state);
+    let (mut one, _) = gated_client(&lock).unwrap();
+    let (mut two, _) = gated_client(&lock).unwrap();
+    let shards = [2, 3].map(|shard| Shard::new(shard).unwrap());
+    let created = [(&mut one, shards[0]), (&mut two, shards[1])].map(|(client, shard)| {
+        let record = ShardRecord {
+            shard,
+            ..record.clone()
+        };
+        client.create_shard(record).map(|read| read.version())
+    });
+    drop((one, two));
+    let log = FileLog::new(state.join(STORE_DIR).join("watermark")).unwrap();
+    let mark = log.load().unwrap();
+    let marked = shards.map(|shard| mark.shard_mark(shard).map(|(version, _)| version));
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        (created, marked),
+        ([Ok(Version::FIRST); 2], [Some(Version::FIRST); 2]),
+        "(each client's create of its own shard; the watermark file's mark of each shard)"
+    );
+}
+
+#[test]
 fn the_shared_registry_keys_a_store_by_its_directory_s_place_and_refuses_a_place_with_no_mount_id()
 {
     use crate::bind::UNREPORTED;
@@ -3695,16 +3724,19 @@ fn the_shared_registry_keys_a_store_by_its_directory_s_place_and_refuses_a_place
     UNREPORTED.set(libc::STATX_MNT_ID);
     let unplaced = Shared::over(dir.clone(), owner)
         .map(drop)
-        .map_err(|error| error.kind());
+        .map_err(Unopened::text);
     UNREPORTED.set(0);
-    let first = Shared::over(dir.clone(), owner).unwrap();
-    let second = Shared::over(dir, owner).unwrap();
+    let opened = |dir: HeldDir| Shared::over(dir, owner).map_err(Unopened::text).unwrap();
+    let ((first, _), (second, _)) = (opened(dir.clone()), opened(dir));
     let one = Arc::ptr_eq(first.0.as_ref().unwrap(), second.0.as_ref().unwrap());
     drop((first, second));
     remove(&state);
     assert_eq!(
         unplaced,
-        Err(io::ErrorKind::Unsupported),
+        Err(format!(
+            "soak store: {}",
+            io::Error::from(io::ErrorKind::Unsupported)
+        )),
         "an answer that holds no mount ID keys no store"
     );
     assert!(one, "two opens of one place share one store");

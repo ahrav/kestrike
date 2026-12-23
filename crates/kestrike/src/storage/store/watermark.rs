@@ -430,6 +430,19 @@ impl Watermark {
         }
     }
 
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn adopt(&mut self, from: &Self, keys: &[Key]) {
+        for entry in keys.iter().copied().filter_map(Entry::of) {
+            let Some(mark) = from.marks.get(&entry) else {
+                continue;
+            };
+            let held = self.marks.get(&entry);
+            if held.is_none_or(|held| held.version <= mark.version) {
+                self.marks.insert(entry, mark.clone());
+            }
+        }
+    }
+
     /// The version the watermark holds for `key`.
     pub(super) fn held(&self, key: &Key) -> Option<Version> {
         let entry = Entry::of(*key)?;

@@ -1122,9 +1122,9 @@ impl WatermarkLog for HeldLog {
 pub(super) type SoakClient = Client<LocalStore, HeldLog>;
 
 /// The run's session, the store client it came from, and the shard record the session's bump committed.
-pub(super) struct Opened<S = LocalStore> {
+pub(super) struct Opened<S = LocalStore, L = HeldLog> {
     pub(super) session: Session,
-    pub(super) client: Client<S, HeldLog>,
+    pub(super) client: Client<S, L>,
     pub(super) read: crate::host::recover::Enrollment,
 }
 
@@ -1294,6 +1294,11 @@ fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
     reported(&store.swept(), &store.dir);
     let mut log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
+    let first = first_run(store, &mut log)?;
+    Ok((log, first))
+}
+
+fn first_run(store: &LocalStore, log: &mut impl WatermarkLog) -> Result<bool, Unopened> {
     let shard = Shard::new(SHARD).expect("nonzero shard");
     // A first run seeds the watermark before the client opens over it, so a shard record with no watermark
     // always means a lost log, which the client refuses.
@@ -1315,16 +1320,16 @@ fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
             Err(error) => return Err(Unopened::unread("soak watermark", &error)),
         }
     }
-    Ok((log, first))
+    Ok(first)
 }
 
-fn open_over<S: Store>(
+fn open_over<S: Store, L: WatermarkLog>(
     store: S,
-    log: HeldLog,
+    log: L,
     first: bool,
     volume: &VolumeId,
     reach: Reach,
-) -> Result<Opened<S>, Unopened> {
+) -> Result<Opened<S, L>, Unopened> {
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
     let mut client = Client::open(store, log).map_err(unopened)?;
@@ -1400,15 +1405,53 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
     volume_open(lock, volume, Reach::Shared).map(|opened| opened.session)
 }
 
+/// DIRECTORY-LOCK: the clients of one store directory in this process share one [`SharedStore`], the directory's
+/// store value containing the shared watermark log.
 #[cfg(any(test, feature = "measure"))]
-pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<LocalStore>>>);
+#[derive(Clone)]
+pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<SharedStore>>>);
 
-/// `SHARED` maps each directory's [`Place`] to a weak reference to its mutex-protected [`LocalStore`].
+#[cfg(any(test, feature = "measure"))]
+struct SharedStore {
+    store: LocalStore,
+    log: SharedLog,
+}
+
+#[cfg(any(test, feature = "measure"))]
+struct SharedLog {
+    log: HeldLog,
+    marks: Watermark,
+}
+
+#[cfg(any(test, feature = "measure"))]
+impl WatermarkLog for SharedLog {
+    fn load(&self) -> io::Result<Watermark> {
+        self.log.load()
+    }
+
+    fn record(&mut self, mark: &Watermark) -> io::Result<()> {
+        self.marks = mark.clone();
+        self.log.record(mark)
+    }
+
+    fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
+        self.marks.adopt(mark, keys);
+        self.log.raise(&self.marks, keys)
+    }
+
+    fn reload(&mut self) -> io::Result<Watermark> {
+        let mark = self.log.reload()?;
+        self.marks = mark.clone();
+        Ok(mark)
+    }
+}
+
+/// `SHARED` maps each directory's [`Place`] to a weak reference to its mutex-protected [`SharedStore`].
 #[cfg(any(test, feature = "measure"))]
 static SHARED: std::sync::Mutex<Vec<SharedEntry>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "measure"))]
-type SharedEntry = (Place, std::sync::Weak<std::sync::Mutex<LocalStore>>);
+type SharedEntry = (Place, std::sync::Weak<std::sync::Mutex<SharedStore>>);
 
 #[cfg(any(test, feature = "measure"))]
 impl Shared {
@@ -1418,22 +1461,29 @@ impl Shared {
     /// # Errors
     ///
     /// `over` propagates the errors of [`Place::of`] and [`LocalStore::over`].
-    fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
-        let place = Place::of(&dir.0)?;
+    fn over(dir: HeldDir, owner: u32) -> Result<(Self, bool), Unopened> {
+        let failed = |error: io::Error| Unopened::other(format!("soak store: {error}"));
+        let place = Place::of(&dir.0).map_err(failed)?;
         let mut values = SHARED
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         values.retain(|(_, value)| value.strong_count() > 0);
         let live = values.iter().find(|(at, _)| *at == place);
         if let Some(value) = live.and_then(|(_, value)| value.upgrade()) {
-            return Ok(Self(Some(value)));
+            let shared = Self(Some(value));
+            let first = shared.with(|held| first_run(&held.store, &mut held.log))?;
+            return Ok((shared, first));
         }
-        let value = std::sync::Arc::new(std::sync::Mutex::new(LocalStore::over(dir, owner)?));
+        let store = LocalStore::over(dir, owner).map_err(failed)?;
+        let (log, first) = seeded(&store)?;
+        let marks = Watermark::default();
+        let log = SharedLog { log, marks };
+        let value = std::sync::Arc::new(std::sync::Mutex::new(SharedStore { store, log }));
         values.push((place, std::sync::Arc::downgrade(&value)));
-        Ok(Self(Some(value)))
+        Ok((Self(Some(value)), first))
     }
 
-    fn with<T>(&self, call: impl FnOnce(&mut LocalStore) -> T) -> T {
+    fn with<T>(&self, call: impl FnOnce(&mut SharedStore) -> T) -> T {
         let value = self.0.as_ref().expect("a reference until the drop");
         call(
             &mut value
@@ -1459,15 +1509,34 @@ impl Drop for Shared {
 #[cfg(any(test, feature = "measure"))]
 impl Store for Shared {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.with(|store| store.read(key))
+        self.with(|held| held.store.read(key))
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        self.with(|store| store.write(key, write))
+        self.with(|held| held.store.write(key, write))
     }
 
     fn namespace(&self) -> Namespace {
         NAMESPACE
+    }
+}
+
+#[cfg(any(test, feature = "measure"))]
+impl WatermarkLog for Shared {
+    fn load(&self) -> io::Result<Watermark> {
+        self.with(|held| held.log.load())
+    }
+
+    fn record(&mut self, mark: &Watermark) -> io::Result<()> {
+        self.with(|held| held.log.record(mark))
+    }
+
+    fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
+        self.with(|held| held.log.raise(mark, keys))
+    }
+
+    fn reload(&mut self) -> io::Result<Watermark> {
+        self.with(|held| held.log.reload())
     }
 }
 
@@ -1477,18 +1546,16 @@ impl Store for Shared {
 pub(super) fn open_shared(
     lock: &mut OwnerLock,
     nvme: &NvmeBinding,
-) -> Result<Opened<Shared>, String> {
+) -> Result<Opened<Shared, Shared>, String> {
     shared_opened(lock, nvme).map_err(Unopened::text)
 }
 
 #[cfg(any(test, feature = "measure"))]
-fn shared_opened(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<Opened<Shared>, Unopened> {
+fn shared_opened(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<Opened<Shared, Shared>, Unopened> {
     let volume = attachable(nvme).map_err(Unopened::other)?;
     let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
-    let store = Shared::over(dir, owner)
-        .map_err(|error| Unopened::other(format!("soak store: {error}")))?;
-    let (log, first) = store.with(|store| seeded(store))?;
-    open_over(store, log, first, &volume, reach(nvme))
+    let (store, first) = Shared::over(dir, owner)?;
+    open_over(store.clone(), store, first, &volume, reach(nvme))
 }
 
 /// `gated_client` preserves the shard record's presence and contents. The client's lifetime is independent of
@@ -1511,13 +1578,12 @@ pub(crate) fn gated_client(
     String,
 > {
     let (dir, owner) = store_dir(lock)?;
-    let store = Shared::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
-    let (log, _) = store.with(|store| seeded(store)).map_err(Unopened::text)?;
+    let (store, _) = Shared::over(dir, owner).map_err(Unopened::text)?;
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
     let (store, log) = (
+        super::scripted::Scripted(store.clone()),
         super::scripted::Scripted(store),
-        super::scripted::Scripted(log),
     );
     let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
     Ok((client, (shard, host, NAMESPACE)))
@@ -2344,7 +2410,7 @@ impl Draw {
             client,
             read,
         } = opened;
-        let mut records = crate::host::renewal::Renewal::new(Box::leak(Box::new(client)));
+        let mut records = crate::host::renewal::Renewal::owning(client);
         records.enroll(Some(read));
         let bounds =
             crate::failover::bounds::Bounds::new(2, 1, TENANCY_WINDOW_US, 10, TENANCY_PERIOD_US, 0)

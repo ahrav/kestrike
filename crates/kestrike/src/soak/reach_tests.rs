@@ -20,7 +20,7 @@ use crate::storage::{
     EngineBudget, FormatId, LookupError, MetadataOutcome, Operation, Readiness, Volume,
 };
 
-type Opened = super::store::Opened<Shared>;
+type Opened = super::store::Opened<Shared, Shared>;
 
 const CONFIG: SoakConfig = SoakConfig {
     seed: 0x5EED,
@@ -5121,6 +5121,26 @@ fn remapped_as(
         ..recorded
     });
     mappings.write(&setup.state.join("mappings")).unwrap();
+}
+
+#[test]
+fn a_store_opens_again_once_a_deferred_draw_s_tenancy_has_ended() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    remapped(&setup, SERIAL);
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let draw = super::draw(&mut setup.lock, own());
+    assert!(matches!(draw, super::Draw::Deferred { .. }));
+    let tenancy = draw.take(&setup.lock).unwrap();
+    let during = super::store::open(&mut setup.lock, &nvme).map(drop);
+    drop(tenancy);
+    let behind = super::store::open(&mut setup.lock, &nvme).map(drop);
+    let locked = during.is_err_and(|refusal| refusal.contains("is locked by another store value"));
+    assert_eq!(
+        (locked, behind),
+        (true, Ok(())),
+        "(a second store value is refused while the tenancy lives; the open behind the tenancy's end)"
+    );
 }
 
 #[test]
