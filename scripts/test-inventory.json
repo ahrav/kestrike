@@ -2103,6 +2103,7 @@
             "failover::zone_loop::tests::silent::a_standby_whose_host_is_itself_silent_reads_unknown_and_its_return_starts_the_bound_again",
             "failover::zone_loop::tests::silent::a_standby_with_no_wait_entry_reads_silent_past_the_bound_and_protected_once_the_entry_returns",
             "failover::zone_loop::tests::silent::a_survey_with_no_instance_listing_keeps_the_run_and_reads_no_standby_silent",
+            "failover::zone_loop::tests::silent::an_owner_that_reads_unknown_on_one_survey_ends_the_run",
             "failover::zone_loop::tests::silent::the_bound_is_crossed_by_an_accepted_report_of_the_standby_s_host",
             "failover::zone_loop::tests::silent::the_bound_is_the_restart_grace_the_staleness_bound_and_the_fresh_window",
             "failover::zone_loop::tests::silent::the_control_that_reads_an_owner_of_any_verdict_as_live_reads_the_standby_silent",

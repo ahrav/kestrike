@@ -357,3 +357,19 @@ fn a_run_ends_where_its_evidence_stands_on_no_survey_for_longer_than_the_fresh_w
         }
     }
 }
+
+#[test]
+fn an_owner_that_reads_unknown_on_one_survey_ends_the_run() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    for at in 0..=20 {
+        let quiet: &[u64] = if (6..=9).contains(&at) { &[2] } else { &[] };
+        let row = read(&tick(&mut fixture, quiet, NAMED + at * 10 * S), 1);
+        let expected = match at < 20 {
+            true => (PROTECTED, 0, false),
+            false => (SILENT, 1, true),
+        };
+        assert_eq!(row, expected, "{at}0 s");
+    }
+}

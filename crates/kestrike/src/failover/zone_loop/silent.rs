@@ -11,10 +11,13 @@
 //!   takes the shard over and its wait entry leaves the reports, and a host that reads unknown, in conflict or
 //!   lost is judged by that verdict.
 //! - A shard's run ([`Run`]) holds the surveys on which the evidence stands for one standby and one active
-//!   volume. A survey that leaves the shard's records unread, or that reads the owner or the standby unknown,
-//!   keeps the run and adds the shard to no silent set. A survey that reads either host lost or in conflict, or
-//!   the record with another standby, volume or enrollment, ends the run, and a survey more than the fresh
-//!   window behind the run's latest starts a new one.
+//!   volume. A survey preserves the run and defers silence classification when the shard's records are unread,
+//!   or, with an incomplete instance listing, when the run matches the standby and active volume, at least one
+//!   host reads `Unknown`, each `Unknown` host has a stamped report advance with `silent_us <= fresh_us`, and
+//!   any remaining host reads `Live`.
+//!   A survey that reads either host unknown beside a whole listing, lost or in conflict, or the record with
+//!   another standby, volume or enrollment, ends the run, and a survey more than the fresh window behind the
+//!   run's latest starts a new one.
 //! - The bound is [`ZoneBounds::standby_silent_us`](crate::failover::zone_loop::config::ZoneBounds::standby_silent_us)
 //!   on the loop's clock. It starts at the later of two loop times: the run's first survey, and the last
 //!   accepted report that holds the entry. The last report of the standby's host that the loop accepted crosses
@@ -50,9 +53,11 @@ thread_local! {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// SILENT-STANDBY: the shards of `observation` whose named standby is silent on the survey at `now_us`. The
-    /// call drops the wait stamps outside the bound, keeps the run of each shard it leaves unread or reads beside
-    /// a host of unknown verdict, starts or keeps the run of each shard the evidence stands for, and drops every
-    /// other run, those of the shards the directory no longer lists among them.
+    /// call drops the wait stamps outside the bound and keeps the run of each shard it leaves unread. With an
+    /// incomplete instance listing, the call preserves a matching run when at least one host reads `Unknown`,
+    /// each `Unknown` host has a stamped report advance with `silent_us <= fresh_us`, and any remaining host
+    /// reads `Live`. When the evidence stands, the call starts or continues the run. It drops every other run,
+    /// including runs for unlisted shards.
     pub(super) fn silent(&mut self, observation: &Observation, now_us: u64) -> BTreeSet<Shard> {
         let mut silent = BTreeSet::new();
         let bound_us = self.bounds.standby_silent_us();
@@ -65,6 +70,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         #[cfg(not(test))]
         let owner_unread = false;
         let fresh_us = self.bounds.fresh_us();
+        let reports = &self.reports;
+        let unlisted = !observation.complete.instances;
+        let unjudged = |host: Host| {
+            let silence = reports.silence(host, now_us);
+            unlisted && silence.advanced && silence.silent_us <= fresh_us
+        };
         let runs = &mut self.survey.named;
         let listed = |shard: &Shard| view.shards.iter().any(|held| held.shard == *shard);
         runs.retain(|shard, _| listed(shard));
@@ -87,17 +98,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 runs.remove(&held.shard);
                 continue;
             };
-            let (owner, volume) = (records.record.owner, records.record.active);
+            let (holder, volume) = (records.record.owner, records.record.active);
             let run = run.filter(|run| (run.standby, run.volume) == (standby, volume));
             let owner = match owner_unread {
                 true => Some(HostEvidence::Live),
-                false => verdict(owner),
+                false => verdict(holder),
+            };
+            let stands = |(verdict, host): (Option<HostEvidence>, Host)| match verdict {
+                Some(HostEvidence::Live) => true,
+                Some(HostEvidence::Unknown) => unjudged(host),
+                _ => false,
             };
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
-                (Some(HostEvidence::Live | HostEvidence::Unknown), Some(standby))
-                    if run.is_some()
-                        && matches!(standby, HostEvidence::Live | HostEvidence::Unknown) =>
+                (owner, named)
+                    if run.is_some() && stands((owner, holder)) && stands((named, standby)) =>
                 {
                     continue;
                 }
