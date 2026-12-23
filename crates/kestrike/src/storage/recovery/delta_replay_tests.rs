@@ -2211,6 +2211,7 @@ fn the_counts_accumulate_across_suffixes_of_two_sessions() {
 fn closed_tail(
     sessions: (u64, u64),
     ancestry: impl Fn([Suffix; 2]) -> Vec<Suffix>,
+    readable: impl Fn(u64) -> bool,
 ) -> (SuffixLoad, Vec<u64>, [CaptureEntry; 4]) {
     let (a, b) = sessions;
     let of = |session: u64, mut entry: CaptureEntry| {
@@ -2257,7 +2258,7 @@ fn closed_tail(
         &ancestry(suffixes),
         |lsn| {
             asked.push(lsn);
-            true
+            readable(lsn)
         },
     );
     (load, asked, [p, y, x, z])
@@ -2266,7 +2267,7 @@ fn closed_tail(
 #[test]
 fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end() {
     let older = SESSION - 2;
-    let (load, asked, [p, y, _, z]) = closed_tail((older, SESSION), Vec::from);
+    let (load, asked, [p, y, _, z]) = closed_tail((older, SESSION), Vec::from, |_| true);
     assert_eq!(
         load.entries,
         vec![p, y, z],
@@ -2288,7 +2289,28 @@ fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end
     assert_eq!(load.report, closed, "the stop is the report's one finding");
     assert!(load.installable(), "a load with the stop's tail installs");
 
-    let (load, asked, [p, y, x, z]) = closed_tail((SESSION, SESSION), Vec::from);
+    let above = |lsn: u64| lsn != 1 && lsn != 2;
+    let (unreadable, asked, _) = closed_tail((older, SESSION), Vec::from, above);
+    assert_eq!(
+        (&unreadable, asked),
+        (&load, vec![0, 3]),
+        "unreadable blocks above A's certified end change no part of the load"
+    );
+    let (held, asked, [p, _, _, z]) = closed_tail((older, SESSION), Vec::from, |lsn| lsn != 0);
+    assert_eq!(asked, vec![0, 3]);
+    assert_eq!(held.entries, vec![p, z]);
+    let unread = Hole {
+        lsn: 0,
+        cause: BlockHole::Unread,
+    };
+    assert_eq!(
+        (&held.report.unread, &held.report.damage, held.report.missed),
+        (&vec![0], &vec![unread], 1),
+        "an unreadable block below A's certified end is unread damage"
+    );
+    assert!(held.report.tails.is_empty() && !held.installable());
+
+    let (load, asked, [p, y, x, z]) = closed_tail((SESSION, SESSION), Vec::from, |_| true);
     assert_eq!(load.entries, vec![y.clone(), x.clone(), z]);
     assert_eq!(asked, vec![0, 1, 2, 3]);
     let whole = SuffixReport {
@@ -2300,7 +2322,7 @@ fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end
         "a later suffix of A's session stops none"
     );
 
-    let (load, asked, [p, y, x, _]) = closed_tail((older, SESSION), |[a, _]| vec![a]);
+    let (load, asked, [p, y, x, _]) = closed_tail((older, SESSION), |[a, _]| vec![a], |_| true);
     assert_eq!(load.entries, vec![y, x]);
     assert_eq!(asked, vec![0, 1, 2]);
     let whole = SuffixReport {
