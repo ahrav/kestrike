@@ -1,17 +1,8 @@
-//! "The image scan exits 0 when all candidates verify, empty windows included. The process
-//! exits with status 1 when a candidate fails and status 2 for a usage, open, size, read, or write error."
-//! `scan` of kestrike-inspect maps `Ok(report) if report.verified()` to exit 0, any other `Ok` to exit 1
-//! and `Err` to exit 2. A library test cannot run that function, so these tests judge the two library facts that
-//! match rests on: `Report::verified()` and whether `inspect` returns a report or an error.
-//!
 //! The image is built here with `encode_header`: two units that hold no record magic (zeros, then 0xA5),
 //! record A of one unit, record B of two units, and one more unit of zeros. The expected candidate and
 //! valid counts are the test's own: one candidate per record the window holds, valid unless the
 //! test damaged or cut it.
 //!
-//! - `empty_windows_and_windows_without_a_record_read_verified`: windows with `start == end` at four
-//!   places, and windows over units without the magic (the leading gap, the trailing gap, the second unit
-//!   of B), scan to a report with no candidate whose `verified()` is true: the command's exit 0.
 //! - `a_window_of_valid_records_reads_verified_and_one_failed_candidate_reads_unverified`: the whole image
 //!   holds two valid candidates and reads verified. The same image with one fault each (a payload byte of B
 //!   changed, a key byte of A's header changed, the window cut inside B, the window over a damaged A alone)
@@ -105,8 +96,7 @@ fn scan<I: Image + ?Sized>(image: &I, start: usize, end: usize) -> (io::Result<R
     (result, findings)
 }
 
-/// The report's units, candidates, valid count and `verified()`, with the findings.
-fn read(image: &[u8], start: usize, end: usize) -> ((u64, u64, u64, bool), Findings) {
+fn read(image: &[u8], start: usize, end: usize) -> ((u64, u64, u64, bool, bool), Findings) {
     let (result, findings) = scan(image, start, end);
     let report = result.expect("premise: a scan of a readable image returns its report");
     (
@@ -115,6 +105,7 @@ fn read(image: &[u8], start: usize, end: usize) -> ((u64, u64, u64, bool), Findi
             report.candidates,
             report.valid,
             report.verified(),
+            report.whole(),
         ),
         findings,
     )
@@ -126,8 +117,8 @@ fn empty_windows_and_windows_without_a_record_read_verified() {
     for at in [0, A, B + 1, LEN] {
         assert_eq!(
             read(&image, at, at),
-            ((0, 0, 0, true), vec![]),
-            "an empty window at {at} reads verified, the command's exit 0"
+            ((0, 0, 0, true, false), vec![]),
+            "an empty window at {at} reads verified and not whole, the command's exit 1"
         );
     }
     for (start, end, units) in [
@@ -138,8 +129,8 @@ fn empty_windows_and_windows_without_a_record_read_verified() {
     ] {
         assert_eq!(
             read(&image, start, end),
-            ((units, 0, 0, true), vec![]),
-            "the window {start}..{end} holds no candidate and reads verified, the command's exit 0"
+            ((units, 0, 0, true, false), vec![]),
+            "the window {start}..{end} holds no candidate and reads verified and not whole, the command's exit 1"
         );
     }
 }
@@ -150,18 +141,18 @@ fn a_window_of_valid_records_reads_verified_and_one_failed_candidate_reads_unver
     assert_eq!(
         read(&image, 0, LEN),
         (
-            (5, 2, 2, true),
+            (5, 2, 2, true, true),
             vec![(A, Verdict::Valid), (B, Verdict::Valid)]
         ),
-        "every candidate verifies, the command's exit 0"
+        "every candidate verifies and the report reads whole, the command's exit 0"
     );
     assert_eq!(
         read(&image, A, B + 2 * UNIT),
         (
-            (2, 2, 2, true),
+            (2, 2, 2, true, true),
             vec![(A, Verdict::Valid), (B, Verdict::Valid)]
         ),
-        "a window of valid records alone reads verified"
+        "a window of valid records alone reads verified and whole"
     );
 
     // A payload byte of B changed: B fails at a chunk, and its second unit is scanned and holds no magic.
@@ -170,7 +161,7 @@ fn a_window_of_valid_records_reads_verified_and_one_failed_candidate_reads_unver
     let (report, findings) = read(&chunk, 0, LEN);
     assert_eq!(
         (report, findings[0]),
-        ((6, 2, 1, false), (A, Verdict::Valid)),
+        ((6, 2, 1, false, false), (A, Verdict::Valid)),
         "a failed candidate reads unverified, the command's exit 1"
     );
     assert!(
@@ -184,7 +175,7 @@ fn a_window_of_valid_records_reads_verified_and_one_failed_candidate_reads_unver
     let (report, findings) = read(&header, 0, LEN);
     assert_eq!(
         (report, findings[1]),
-        ((5, 2, 1, false), (B, Verdict::Valid)),
+        ((5, 2, 1, false, false), (B, Verdict::Valid)),
         "a failed candidate reads unverified, the command's exit 1"
     );
     assert!(
@@ -196,7 +187,7 @@ fn a_window_of_valid_records_reads_verified_and_one_failed_candidate_reads_unver
     let (report, findings) = read(&header, A, B);
     assert_eq!(
         report,
-        (1, 1, 0, false),
+        (1, 1, 0, false, false),
         "a window whose one candidate fails reads unverified"
     );
     assert!(
@@ -208,7 +199,7 @@ fn a_window_of_valid_records_reads_verified_and_one_failed_candidate_reads_unver
     let (report, findings) = read(&image, 0, B + UNIT);
     assert_eq!(
         (report, findings[0]),
-        ((4, 2, 1, false), (A, Verdict::Valid)),
+        ((4, 2, 1, false, false), (A, Verdict::Valid)),
         "a candidate cut by the window reads unverified"
     );
     assert!(
@@ -242,7 +233,7 @@ fn a_failed_read_returns_the_error_and_no_report() {
     assert_eq!(
         (
             result
-                .map(|report| (report.candidates, report.valid, report.verified()))
+                .map(|report| (report.candidates, report.valid, report.whole()))
                 .map_err(|error| error.kind()),
             findings
         ),

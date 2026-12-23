@@ -31,6 +31,7 @@ use std::io;
 use std::os::unix::fs::FileExt;
 
 use super::super::layout::IO_UNIT;
+use super::super::recovery::{ROOT_AREA, Roots, roots};
 use super::crc32c::Crc32c;
 use super::header::CHUNK_LEN;
 use super::header::{
@@ -146,12 +147,20 @@ pub struct Report {
     pub candidates: u64,
     /// Candidates whose verdict is [`Verdict::Valid`].
     pub valid: u64,
+    /// `Some` when the scan read the root area.
+    pub(crate) roots: Option<Roots>,
 }
 
 impl Report {
     /// Whether every candidate verified.
     pub fn verified(&self) -> bool {
         self.valid == self.candidates
+    }
+
+    /// Whether the scan found a candidate, every candidate verified and, where the scan read the root slots, one
+    /// of them holds a whole block.
+    pub fn whole(&self) -> bool {
+        self.candidates > 0 && self.verified() && self.roots.is_none_or(|roots| roots.whole())
     }
 }
 
@@ -177,6 +186,7 @@ pub fn inspect<I: Image + ?Sized>(
         units: 0,
         candidates: 0,
         valid: 0,
+        roots: None,
     };
     let Some(mut offset) = window.start.checked_next_multiple_of(UNIT) else {
         return Ok(report);
@@ -205,6 +215,11 @@ pub fn inspect<I: Image + ?Sized>(
             break;
         };
         offset = next;
+    }
+    if window.start == 0 && window.end >= ROOT_AREA as u64 {
+        let mut area = [0; ROOT_AREA];
+        image.read_into(&mut area, 0)?;
+        report.roots = Some(roots(crc, &area));
     }
     Ok(report)
 }
@@ -296,6 +311,11 @@ fn candidate<I: Image + ?Sized>(
 pub(super) const AUTHORITY: &str = "findings are observations of these bytes; a valid record has no live or \
 recoverable status, which only the recovery owner's separate authority grants";
 
+pub(super) const UNSEEN: &str = "the scan reads headers at unit boundaries and the two root slots, and no \
+index: a record whose first unit lost its header is not found; a write that landed wrong leaves no header \
+at its place, or a whole older record that reads valid; a valid record can be one the cache replaced or \
+freed; hold this report against an earlier one of the volume at rest";
+
 impl std::fmt::Display for Finding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "record at {}", self.offset)?;
@@ -342,9 +362,22 @@ impl std::fmt::Display for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(
             f,
-            "scanned [{}, {}) read-only: {} units, {} of {} candidates verified",
-            self.window.start, self.window.end, self.units, self.valid, self.candidates,
+            "scanned [{}, {}) read-only: {} units, {} records found, {} valid, {} failed",
+            self.window.start,
+            self.window.end,
+            self.units,
+            self.candidates,
+            self.valid,
+            self.candidates - self.valid,
         )?;
+        match self.roots {
+            Some(roots) => writeln!(f, "roots: {roots}")?,
+            None => writeln!(
+                f,
+                "roots: not read: the window leaves out bytes of [0, {ROOT_AREA})"
+            )?,
+        }
+        writeln!(f, "unseen: {UNSEEN}")?;
         writeln!(f, "authority: {AUTHORITY}")?;
         write!(f, "mapper: {RELEASE_SCOPE}")
     }

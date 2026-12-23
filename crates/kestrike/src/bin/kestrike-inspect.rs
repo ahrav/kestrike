@@ -7,10 +7,6 @@
 //! The first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them; every other first argument, and none, runs the image scan.
 //!
-//! The image scan exits 0 when all candidates verify, empty windows included.
-//! The process exits with status 1 when a candidate fails and status 2 for
-//! a usage, open, size, read, or write error. Sizing accepts only a regular
-//! file or a block device.
 //! The scan covers the whole image by default. Each candidate verifies under
 //! the chunk length its own header states, and its line prints that length:
 //! a volume's objects stand under the volume's configured chunk length, and
@@ -749,7 +745,7 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             .map(|()| report)
     });
     match result {
-        Ok(report) if report.verified() => ExitCode::SUCCESS,
+        Ok(report) if report.whole() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(error) => {
             let step = if output_failed {

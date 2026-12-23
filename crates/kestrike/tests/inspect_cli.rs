@@ -82,10 +82,6 @@ fn a_non_utf8_image_path_is_read_unchanged_and_verifies() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Each documented exit class has its own case: a verified image and an empty
-/// window exit 0, a corrupted candidate exits 1, and a missing path, a
-/// directory, a character device, a range past the image's end and malformed
-/// textual arguments, each with its own message, exit 2.
 #[test]
 fn every_exit_class_is_reached_by_a_deterministic_case() {
     let dir = scratch("exits");
@@ -98,7 +94,7 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
         "--range".as_ref(),
         "0:0".as_ref(),
     ]);
-    assert_eq!(status(&empty), Some(0), "an empty window verifies");
+    assert_eq!(status(&empty), Some(1), "an empty window holds no record");
 
     let corrupted = dir.join("corrupted.img");
     let mut bytes = golden();
@@ -240,6 +236,7 @@ fn a_report_that_standard_output_refuses_exits_2_and_names_the_write() {
 /// checkpoint units, two delta blocks and three objects, each padded to whole units. The first object
 /// states a chunk length of 8,192 bytes and every other record 4,096.
 mod volume {
+    use std::ffi::OsStr;
     use std::fs;
     use std::path::PathBuf;
 
@@ -311,6 +308,190 @@ mod volume {
             .lines()
             .filter(|line| line.starts_with("record at "))
             .collect()
+    }
+
+    const MIXED_AT: usize = ROOTS + 6 * UNIT;
+    const WHOLE_ROOTS: &str = "roots: slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3; \
+         slot B at 4096 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3";
+    const NO_ROOTS: &str = "roots: slot A at 0 not whole (invalid); \
+         no slot B: no block from 4096 to 16384 records its offset as its unit";
+    const UNREAD_ROOTS: &str = "roots: not read: the window leaves out bytes of [0, 32768)";
+
+    fn scanned(name: &str, bytes: &[u8], range: Option<&str>) -> (Option<i32>, String) {
+        let (dir, image) = written(name, bytes);
+        let mut args: Vec<&OsStr> = vec!["--image".as_ref(), image.as_os_str()];
+        if let Some(range) = range {
+            args.extend::<[&OsStr; 2]>(["--range".as_ref(), range.as_ref()]);
+        }
+        let output = inspect(&args);
+        assert_eq!(
+            fs::read(&image).unwrap(),
+            bytes,
+            "the image keeps its bytes"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        (status(&output), String::from_utf8(output.stdout).unwrap())
+    }
+
+    fn closing(stdout: &str) -> Vec<&str> {
+        stdout
+            .lines()
+            .skip(1)
+            .filter(|line| !line.starts_with("record at "))
+            .collect()
+    }
+
+    fn assert_closing(stdout: &str, summary: &str, roots: &str) {
+        let closing = closing(stdout);
+        assert_eq!(closing[..2], [summary, roots], "{stdout}");
+        let labels: Vec<&str> = closing[2..]
+            .iter()
+            .map(|line| line.split(' ').next().unwrap())
+            .collect();
+        assert_eq!(labels, ["unseen:", "authority:", "mapper:"], "{stdout}");
+    }
+
+    #[test]
+    fn an_image_of_zeros_exits_1_with_no_record_and_no_whole_root() {
+        let (status, stdout) = scanned("zeros", &vec![0; ROOTS + 10 * UNIT], None);
+        assert_closing(
+            &stdout,
+            "scanned [0, 73728) read-only: 18 units, 0 records found, 0 valid, 0 failed",
+            NO_ROOTS,
+        );
+        assert_eq!(status, Some(1), "zeros hold no record: {stdout}");
+    }
+
+    #[test]
+    fn whole_roots_over_no_record_exit_1() {
+        let mut image = image_v();
+        image[ROOTS..].fill(0);
+        let (status, stdout) = scanned("roots-alone", &image, None);
+        assert_closing(
+            &stdout,
+            "scanned [0, 73728) read-only: 18 units, 0 records found, 0 valid, 0 failed",
+            WHOLE_ROOTS,
+        );
+        assert_eq!(
+            status,
+            Some(1),
+            "whole roots stand over no record: {stdout}"
+        );
+    }
+
+    #[test]
+    fn valid_records_behind_a_zeroed_root_area_exit_1() {
+        let mut image = image_v();
+        image[..ROOTS].fill(0);
+        let (status, stdout) = scanned("records-alone", &image, None);
+        assert_closing(
+            &stdout,
+            "scanned [0, 73728) read-only: 16 units, 8 records found, 8 valid, 0 failed",
+            NO_ROOTS,
+        );
+        assert_eq!(status, Some(1), "no root slot is whole: {stdout}");
+    }
+
+    fn lost_record_exits_0(name: &str, damage: impl Fn(&mut [u8])) {
+        let (_, whole) = scanned(&format!("{name}-whole"), &image_v(), None);
+        let mut image = image_v();
+        damage(&mut image[MIXED_AT..MIXED_AT + 2 * UNIT]);
+        let (status, stdout) = scanned(name, &image, None);
+        let lost = format!("record at {MIXED_AT} ");
+        let expected: Vec<&str> = whole
+            .lines()
+            .skip(1)
+            .filter(|line| !line.starts_with(&lost))
+            .map(|line| match line.starts_with("scanned ") {
+                true => {
+                    "scanned [0, 73728) read-only: 17 units, 7 records found, 7 valid, 0 failed"
+                }
+                false => line,
+            })
+            .collect();
+        assert_eq!(
+            whole.lines().count(),
+            expected.len() + 2,
+            "premise: image V's report holds the record's line: {whole}"
+        );
+        assert_eq!(
+            stdout.lines().skip(1).collect::<Vec<_>>(),
+            expected,
+            "the report loses the record's line and counts 7: {stdout}"
+        );
+        assert_closing(
+            &stdout,
+            "scanned [0, 73728) read-only: 17 units, 7 records found, 7 valid, 0 failed",
+            WHOLE_ROOTS,
+        );
+        assert_eq!(status, Some(0), "{stdout}");
+    }
+
+    #[test]
+    fn a_record_with_its_first_byte_flipped_is_not_found_and_the_scan_exits_0() {
+        lost_record_exits_0("first-byte", |record| record[0] ^= 0xff);
+    }
+
+    #[test]
+    fn a_record_with_its_first_unit_zeroed_is_not_found_and_the_scan_exits_0() {
+        lost_record_exits_0("first-unit", |record| record[..UNIT].fill(0));
+    }
+
+    #[test]
+    fn a_zeroed_record_is_not_found_and_the_scan_exits_0() {
+        lost_record_exits_0("zeroed", |record| record.fill(0));
+    }
+
+    #[test]
+    fn an_empty_window_and_a_window_with_no_unit_exit_1() {
+        for (range, summary) in [
+            (
+                "0:0",
+                "scanned [0, 0) read-only: 0 units, 0 records found, 0 valid, 0 failed",
+            ),
+            (
+                "1:4096",
+                "scanned [1, 4096) read-only: 0 units, 0 records found, 0 valid, 0 failed",
+            ),
+        ] {
+            let (status, stdout) = scanned("empty-window", &image_v(), Some(range));
+            assert_closing(&stdout, summary, UNREAD_ROOTS);
+            assert_eq!(
+                status,
+                Some(1),
+                "the window {range} holds no record: {stdout}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_whole_older_record_at_a_record_s_place_reads_valid_and_the_scan_exits_0() {
+        let mut image = image_v();
+        image[MIXED_AT..MIXED_AT + 2 * UNIT].copy_from_slice(BOUNDARY);
+        let (status, stdout) = scanned("older-record", &image, None);
+        assert_closing(
+            &stdout,
+            "scanned [0, 73728) read-only: 16 units, 8 records found, 8 valid, 0 failed",
+            WHOLE_ROOTS,
+        );
+        let replaced = records(&stdout)[6];
+        assert!(
+            replaced.starts_with(&format!("record at {MIXED_AT} metadata 10 body 8062 "))
+                && replaced.ends_with(" valid"),
+            "the place holds the other record's lengths and reads valid: {replaced}"
+        );
+        assert!(!stdout.contains("verified"), "{stdout}");
+        let unseen = closing(&stdout)[2];
+        for words in [
+            "no index",
+            "lost its header",
+            "a whole older record that reads valid",
+            "replaced or freed",
+            "an earlier one of the volume at rest",
+        ] {
+            assert!(unseen.contains(words), "unseen: lacks {words:?}: {unseen}");
+        }
+        assert_eq!(status, Some(0), "{stdout}");
     }
 
     #[test]

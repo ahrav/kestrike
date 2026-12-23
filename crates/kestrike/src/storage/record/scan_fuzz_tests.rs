@@ -219,6 +219,7 @@ fn literal_scan(case: &Case) -> Literal {
             units: 0,
             candidates: 0,
             valid: 0,
+            roots: None,
         },
     };
     let outcome = scan.run().map(|()| scan.report);
