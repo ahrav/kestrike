@@ -1529,7 +1529,13 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
     let receipt = dir.join("receipt");
     let earlier = b"{\"line\": \"an earlier run's receipt\"}\n";
     fs::write(&receipt, earlier).unwrap();
-    for text in [None, Some("not a mappings record")] {
+    for (text, refused) in [
+        (None, "kestrike-soak: mappings: Io("),
+        (
+            Some("format=0\nnot this build's mappings record\n"),
+            "kestrike-soak: mappings: Version\n",
+        ),
+    ] {
         if let Some(text) = text {
             fs::write(&record, text).unwrap();
         }
@@ -1553,10 +1559,7 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
              KESTRIKE_CLOCK_ERROR_US=0 (given)"
         );
         let refusal = after_inputs(&stderr);
-        assert!(
-            refusal.starts_with("kestrike-soak: mappings: "),
-            "{refusal}"
-        );
+        assert!(refusal.starts_with(refused), "{refusal}");
         assert_eq!(fs::read(&receipt).unwrap(), earlier, "{refusal}");
     }
 }

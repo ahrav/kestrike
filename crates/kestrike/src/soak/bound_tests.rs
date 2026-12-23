@@ -2325,7 +2325,7 @@ fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the
             },
         };
         let file = setup.state.join("mappings");
-        let ((), (nvme, _, opened, _)) = receipted(&host, &mut setup.lock, |_| {
+        let ((), _, (nvme, _, opened, _)) = receipted(&host, &mut setup.lock, |_| {
             let mut mappings = crate::bind::Mappings::read_regular(&file).unwrap();
             mappings.nvme = Some(changed.clone());
             mappings.write(&file).unwrap();
@@ -2383,7 +2383,7 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     let host = setup.host().clone();
     mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
     let state = setup.state.clone();
-    let (stored, (_, reach, ..)) = receipted(&host, &mut setup.lock, |locked| {
+    let (stored, _, (_, reach, ..)) = receipted(&host, &mut setup.lock, |locked| {
         assert_eq!(locked.state_dir(), state);
         Ok(store_files(&state))
     })
@@ -2564,5 +2564,285 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
     assert_eq!(
         soak_status(Err("arena: refused".to_owned())),
         (2, Some("kestrike-soak: arena: refused".to_owned()))
+    );
+}
+
+#[test]
+fn the_run_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_session() {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use super::run_lines::run_line;
+    use crate::bind::authority_tests::Setup;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    let written = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let (instance, boot) = host.instance_and_boot().unwrap();
+    let (receipt, recorded, (nvme, reach, opened, _)) =
+        receipted(&host, &mut setup.lock, |_| Ok(Vec::<u8>::new())).unwrap();
+    assert_eq!(
+        (recorded.instance.as_str(), recorded.boot.as_str()),
+        (instance.as_str(), boot.as_str()),
+        "the instance and the boot the check compared"
+    );
+    assert_eq!(nvme, written);
+    assert!(receipt.is_empty(), "the open and the store wrote no line");
+    let session = opened.session.get();
+    let line = run_line(
+        &SMOKE,
+        Duration::from_secs(60),
+        &recorded,
+        &nvme,
+        reach,
+        session,
+    );
+    for member in [
+        "\"seed\": 1, \"seconds\": 60,".to_owned(),
+        format!("\"volume\": \"{}\"", written.volume),
+        format!("\"serial\": \"{}\"", written.serial),
+        format!("\"pci_address\": \"{}\"", written.bdf),
+        "\"reach\": \"Shared\"".to_owned(),
+        format!("\"instance\": \"{instance}\""),
+        format!("\"boot\": \"{boot}\""),
+        format!("\"tenure_session\": {session}}}}}"),
+    ] {
+        assert!(line.contains(&member), "{member}: {line}");
+    }
+}
+
+#[test]
+fn a_record_of_another_boot_or_instance_leaves_an_earlier_receipt_whole() {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    for boot in [true, false] {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        let mut mappings = setup.lock.mappings().unwrap();
+        match boot {
+            true => mappings.boot = "an-earlier-boot".to_owned(),
+            false => mappings.instance = "i-0000000000000another".to_owned(),
+        }
+        mappings.write(&setup.state.join("mappings")).unwrap();
+        let receipt = setup.state.join("receipt");
+        fs::write(&receipt, EARLIER_RECEIPT).unwrap();
+        let opened = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |locked| {
+            let inputs = crate::soak::inputs::InForce::acceptance(crate::soak::Given {
+                value: false,
+                given: false,
+            });
+            let writer = locked.open_receipt(&receipt, &inputs)?;
+            opened.set(true);
+            Ok(writer)
+        });
+        let refusal = if boot { "Boot" } else { "Instance" };
+        assert_eq!(ended.map(drop), Err(format!("mappings: {refusal}")));
+        assert!(opened.get(), "premise: the run opened its receipt");
+        assert_eq!(
+            fs::read(&receipt).unwrap(),
+            EARLIER_RECEIPT,
+            "boot={boot}: the refused run wrote nothing to the receipt it opened"
+        );
+        assert_eq!(
+            store_files(&setup.state),
+            None,
+            "boot={boot}: no soak store"
+        );
+    }
+}
+
+struct Refusing {
+    writes: usize,
+}
+
+impl std::io::Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        self.writes += 1;
+        Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn no_space() -> SoakFailure {
+    let error = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    SoakFailure::Receipt {
+        error: super::ReceiptError::of(&error),
+    }
+}
+
+const SOAK_HEAD: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {";
+
+#[test]
+fn the_concluded_line_states_the_outcome_of_a_run_that_wrote_to_its_receipt_and_of_no_other() {
+    use super::bound::{Begun, concluded};
+    let failed = Some(SoakFailure::Interrupted);
+    let error = "finalize: Blocked".to_owned();
+    let rows = [
+        (Ok(None), "\"concluded\": \"passed\"}}\n"),
+        (
+            Ok(failed),
+            "\"concluded\": \"failed\", \"failure\": \"Interrupted\"}}\n",
+        ),
+        (
+            Err(error),
+            "\"concluded\": \"error\", \"error\": \"finalize: Blocked\"}}\n",
+        ),
+    ];
+    for (outcome, tail) in rows {
+        let mut written = b"the lifecycle line\n".to_vec();
+        let receipt = Begun {
+            receipt: &mut written,
+            begun: true,
+        };
+        assert_eq!(
+            concluded(receipt, outcome.clone(), PATIENT.patience),
+            outcome
+        );
+        let text = String::from_utf8(written).unwrap();
+        assert_eq!(
+            text,
+            format!("the lifecycle line\n{SOAK_HEAD}{tail}"),
+            "{outcome:?}"
+        );
+        let mut untouched = Vec::new();
+        let receipt = Begun {
+            receipt: &mut untouched,
+            begun: false,
+        };
+        assert_eq!(
+            concluded(receipt, outcome.clone(), PATIENT.patience),
+            outcome
+        );
+        assert!(
+            untouched.is_empty(),
+            "{outcome:?}: a run that wrote no line gets no last line"
+        );
+    }
+}
+
+#[test]
+fn a_receipt_that_refuses_its_last_line_fails_a_run_that_recorded_no_failure_at_exit_1() {
+    use super::bound::{Begun, concluded, soak_status};
+    use crate::failover::records::Reach;
+    let refused = |outcome| {
+        let receipt = Begun {
+            receipt: Refusing { writes: 0 },
+            begun: true,
+        };
+        concluded(receipt, outcome, PATIENT.patience)
+    };
+    let ended = refused(Ok(None));
+    assert_eq!(ended, Ok(Some(no_space())));
+    let (status, lines) = soak_status(ended.map(|failure| failure.map(|at| (at, Reach::Shared))));
+    assert_eq!(status, 1, "a pass whose last line was refused: {lines:?}");
+    let failed = Some(SoakFailure::Interrupted);
+    let error = "finalize: Blocked".to_owned();
+    for outcome in [Ok(failed), Err(error)] {
+        assert_eq!(refused(outcome.clone()), outcome);
+    }
+}
+
+fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
+    let arena = arena_on(TestPlatform::heap(4096), 16, 8);
+    let Device { volume, control } = Device::new(storage, &arena);
+    let reader = storage.register().unwrap();
+    let config = SoakConfig {
+        body_cap: 40_000,
+        capacity: 8,
+        pressure: 2,
+        cut_every: 8,
+        ..PATIENT
+    };
+    let mut soak = Soak::new(storage, volume, reader, config, receipt);
+    soak.device = Some(control);
+    soak.begin(super::bound::DRIVEN, None);
+    let ended = super::bound::soaked(soak, Duration::from_millis(200), None);
+    assert!(matches!(ended.closed, Closed::Drained(_)));
+    ended.failure
+}
+
+#[test]
+fn a_drained_run_s_receipt_opens_with_its_run_line_and_ends_passed_behind_its_lifecycle_line() {
+    use super::bound::{Begun, DRIVEN, concluded};
+    let mut storage = heap_storage_on(512 << 10, 64 << 10);
+    let mut receipt = Begun {
+        receipt: Vec::new(),
+        begun: false,
+    };
+    let failure = sim_run(&storage, &mut receipt);
+    assert_eq!(failure, None, "premise: the soak recorded no failure");
+    let outcome = conclude(Ok(failure), drain(&mut storage));
+    assert!(receipt.begun, "the run line marks the receipt begun");
+    let mut written = receipt.receipt.clone();
+    let receipt = Begun {
+        receipt: &mut written,
+        begun: receipt.begun,
+    };
+    assert_eq!(concluded(receipt, outcome, PATIENT.patience), Ok(None));
+    let text = String::from_utf8(written).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let [first, cuts @ .., lifecycle, last] = lines.as_slice() else {
+        panic!("a run line, a lifecycle line and a last line: {text}");
+    };
+    assert_eq!(*first, DRIVEN);
+    assert!(
+        !cuts.is_empty() && cuts.iter().all(|cut| cut.contains("\"cut\": ")),
+        "{text}"
+    );
+    assert!(
+        lifecycle.contains("\"lifecycle\": \"drained\"")
+            && lifecycle.contains("\"failure\": \"None\""),
+        "{lifecycle}"
+    );
+    assert_eq!(*last, format!("{SOAK_HEAD}\"concluded\": \"passed\"}}}}"));
+}
+
+#[test]
+fn a_soak_with_no_failure_whose_storage_does_not_drain_ends_its_receipt_in_the_drain_s_error() {
+    use super::bound::{Begun, concluded};
+    let (mut storage, _log) = logged_storage(Some(REFUSED_UNMAP));
+    let mut written = Vec::new();
+    let failure = sim_run(&storage, &mut written);
+    assert_eq!(failure, None, "premise: the soak recorded no failure");
+    let drained = drain(&mut storage);
+    let error = drained.clone().expect_err("premise: the refused unmap");
+    let receipt = Begun {
+        receipt: &mut written,
+        begun: true,
+    };
+    let outcome = concluded(receipt, conclude(Ok(failure), drained), PATIENT.patience);
+    assert_eq!(outcome, Err(error.clone()));
+    let text = String::from_utf8(written).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let [.., lifecycle, last] = lines.as_slice() else {
+        panic!("the receipt holds a lifecycle line and a last line: {text}");
+    };
+    assert!(
+        lifecycle.contains("\"lifecycle\": \"drained\"")
+            && lifecycle.contains("\"failure\": \"None\""),
+        "premise: the lifecycle line reads as a run with no failure: {lifecycle}"
+    );
+    assert_eq!(
+        *last,
+        format!(
+            "{SOAK_HEAD}\"concluded\": \"error\", \"error\": {}}}}}",
+            super::run_lines::json_string(&error)
+        )
+    );
+}
+
+#[test]
+fn a_run_line_the_receipt_refuses_fails_the_run_as_receipt_and_the_run_takes_no_step() {
+    let storage = heap_storage_on(512 << 10, 64 << 10);
+    let mut receipt = Refusing { writes: 0 };
+    let failure = sim_run(&storage, &mut receipt);
+    assert_eq!(failure, Some(no_space()));
+    assert_eq!(
+        receipt.writes, 2,
+        "the run line and the lifecycle line: a step would add the close's cut"
     );
 }

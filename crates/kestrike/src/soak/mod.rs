@@ -51,6 +51,7 @@ mod monitor_tests;
 #[cfg(test)]
 mod reach_tests;
 mod receipt;
+mod run_lines;
 #[cfg(test)]
 mod scripted;
 pub(crate) mod store;
@@ -591,6 +592,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// [`SoakFailure::Interrupted`] and its receipt says so.
     pub fn interrupt(&mut self) {
         self.fail(SoakFailure::Interrupted);
+    }
+
+    pub(crate) fn begin(&mut self, line: &str, records: Option<&mut Renewal<'_>>) {
+        self.record(line, records, true);
     }
 
     fn room(&self) -> Result<(), Inconclusive> {

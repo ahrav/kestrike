@@ -56,8 +56,6 @@ impl Locked<'_> {
     /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
     ///   when the scanned and held store directories differ in device, inode, or mount, or only one exists.
     /// - `receipt: the soak-store directory: <error>` when the run's first open of [`STORE_DIR`] failed.
-    /// - `<path> cannot be created` when `path` is at least `PATH_MAX` bytes long or the receipt name already
-    ///   exists at publication.
     /// - `receipt: /proc/thread-self/status: <error>` when the receipt name is absent and reading the calling
     ///   thread's umask fails.
     /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with

@@ -5,8 +5,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::output::said;
+use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened};
-use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
+use super::{Closed, Ended, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
 };
@@ -620,7 +621,28 @@ pub fn soak_bound<W: Write>(
     let serving =
         operator_serving(environment).map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
-    let (receipt, (nvme, reach, opened, claim)) = receipted(&Host::system(), &mut lock, receipt)?;
+    let (receipt, host, opened) = receipted(&Host::system(), &mut lock, receipt)?;
+    let (nvme, reach, store, _) = &opened;
+    let reach = *reach;
+    let line = run_line(&config, bound.run, &host, nvme, reach, store.session.get());
+    let mut receipt = Begun {
+        receipt,
+        begun: false,
+    };
+    let inputs = (reservations, serving);
+    let outcome = bound_run(&lock, config, &bound, opened, inputs, (&line, &mut receipt));
+    concluded(receipt, outcome, config.patience)
+        .map(|failure| failure.map(|failure| (failure, reach)))
+}
+
+fn bound_run<W: Write>(
+    lock: &OwnerLock,
+    config: SoakConfig,
+    bound: &BoundConfig,
+    (nvme, reach, opened, claim): StoreOpened,
+    (reservations, serving): (Option<ReservationLimits>, Bounds),
+    receipt: (&str, W),
+) -> Outcome {
     let claim = claimed(&Host::system(), &nvme, claim)?;
     let Opened {
         session,
@@ -632,7 +654,7 @@ pub fn soak_bound<W: Write>(
     let core = current_cpu().ok_or("the current CPU")?;
     // The storage and the arena come before the native environment, so a
     // configuration they refuse leaves the environment uninitialized.
-    let mut storage = storage(&config, &bound, core)?;
+    let mut storage = storage(&config, bound, core)?;
     let arena = match arena_with(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits) {
         Ok(arena) => arena,
         Err(error) => return Err(early_exit(error, &mut storage, None)),
@@ -668,7 +690,7 @@ pub fn soak_bound<W: Write>(
         connect::attach_or_hold(&mut registration, |registration| {
             SpdkDisk::<crate::storage::device::Spdk>::attach_mapped(
                 &Host::system(),
-                &lock,
+                lock,
                 metadata,
                 registration,
                 SPDK,
@@ -683,11 +705,61 @@ pub fn soak_bound<W: Write>(
         disk,
         config,
         (serving, session, records.as_mut()),
-        &bound,
+        bound,
         receipt,
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
-    conclude(outcome, finished).map(|failure| failure.map(|failure| (failure, reach)))
+    conclude(outcome, finished)
+}
+
+pub(super) struct Begun<W> {
+    pub(super) receipt: W,
+    pub(super) begun: bool,
+}
+
+impl<W: Write> Write for Begun<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.begun = true;
+        self.receipt.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.receipt.flush()
+    }
+}
+
+pub(super) fn concluded<W: Write>(
+    mut receipt: Begun<W>,
+    outcome: Outcome,
+    patience: Duration,
+) -> Outcome {
+    if !receipt.begun {
+        return outcome;
+    }
+    let line = concluded_line(&outcome);
+    match (written(&mut receipt.receipt, &line, patience), outcome) {
+        (Err(error), Ok(None)) => {
+            let error = ReceiptError::of(&error);
+            Ok(Some(SoakFailure::Receipt { error }))
+        }
+        (_, outcome) => outcome,
+    }
+}
+
+fn written<W: Write>(receipt: &mut W, line: &str, patience: Duration) -> std::io::Result<()> {
+    writeln!(receipt, "{line}")?;
+    let begun = Instant::now();
+    loop {
+        match receipt.flush() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if begun.elapsed() > patience {
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            flushed => return flushed,
+        }
+    }
 }
 
 const METADATA_OPTIONS: &str = "the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) and a response hop limit that reaches this process (HttpPutResponseHopLimit)";
@@ -840,7 +912,7 @@ pub(super) fn receipted<W>(
     host: &Host,
     lock: &mut OwnerLock,
     receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
-) -> Result<(W, StoreOpened), String> {
+) -> Result<(W, RecordedHost, StoreOpened), String> {
     let locked = Locked::under(lock);
     let read = locked
         .mappings()
@@ -854,8 +926,13 @@ pub(super) fn receipted<W>(
     }
     let receipt = receipt(&locked)?;
     let held = locked.into_store();
-    let Recorded { nvme, .. } = current(host, read?)?;
-    Ok((receipt, held_store(host, lock, held, nvme)?))
+    let Recorded {
+        instance,
+        boot,
+        nvme,
+    } = current(host, read?)?;
+    let opened = held_store(host, lock, held, nvme)?;
+    Ok((receipt, RecordedHost { instance, boot }, opened))
 }
 
 #[cfg(test)]
@@ -1112,9 +1189,12 @@ pub(super) fn drive<N: Native, P: Platform, W: Write>(
         config,
         under,
         bound,
-        receipt,
+        (DRIVEN, receipt),
     )
 }
+
+#[cfg(test)]
+pub(super) const DRIVEN: &str = "{\"driven\": true}";
 
 /// Every failure after the controller attached, a refused sample of the controller and a
 /// mapping, verification or reservation-enable failure included, ends the run only after [`stop`] proved the
@@ -1137,7 +1217,7 @@ fn drive_under<N: Native, P: Platform, W: Write>(
     config: SoakConfig,
     (serving, session, records): (Bounds, Session, Option<&mut Renewal<'_>>),
     bound: &BoundConfig,
-    receipt: W,
+    receipt: (&str, W),
 ) -> Result<(Outcome, Watchdog), String> {
     let clock = Box::new(crate::storage::BootClock::default());
     let authority = tenure(serving, session, disk.own(), clock, records.as_deref());
@@ -1247,9 +1327,9 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     arena: &BufferArena<P>,
     disk: SpdkDisk<'l, N>,
     config: SoakConfig,
-    (authority, records): (ServingAuthority, Option<&mut Renewal<'_>>),
+    (authority, mut records): (ServingAuthority, Option<&mut Renewal<'_>>),
     run: Duration,
-    receipt: W,
+    (first, receipt): (&str, W),
 ) -> (Outcome, SpdkDisk<'l, N>) {
     if let Err(refused) = shape_admitted(storage, arena, &disk) {
         return (Err(refused), disk);
@@ -1272,7 +1352,8 @@ fn run<'l, N: Native, P: Platform, W: Write>(
         Ok(volume) => volume,
         Err((error, disk)) => return (Err(format!("volume: {error:?}")), disk),
     };
-    let soak = Soak::new(storage, volume, reader, config, receipt);
+    let mut soak = Soak::new(storage, volume, reader, config, receipt);
+    soak.begin(first, records.as_deref_mut());
     let ended = soaked(soak, run, records);
     let Closed::Drained(volume) = ended.closed else {
         hold("the volume's stop stayed unproven")
@@ -1298,7 +1379,7 @@ pub(super) fn soaked<'s, 'a, P: Platform, D: Disk, W: Write>(
     // the loop, so one that lands after the deadline ended the run leaves
     // the timed completion standing.
     let started = Instant::now();
-    loop {
+    while soak.failure().is_none() {
         let _ = soak.step_with(records.as_deref_mut());
         if soak.failure().is_some() {
             break;
