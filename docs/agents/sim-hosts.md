@@ -1504,6 +1504,14 @@ The unit keeps the `--system-memory` default; the
 figure. `check` exits 2 as well when the assignment, the cgroup, the
 affinity mask or `MemTotal` cannot be read.
 
+`check` bounds the assignment's `memory` from 1 byte upward, the bound
+every read of the document holds it to, and from above by the sum it
+compares with `MemTotal`. It checks no floor a worker needs: a `memory`
+below a worker's peak passes `check`, and the sweep's workers then end
+against their limit on the host. The
+[measured partition](#measured-partition) says how its `memory` was
+chosen from a worker's measured peak.
+
 ## Fuzz host
 
 A fuzz host runs `campaign fuzz` on the archived worker's `campaign`
