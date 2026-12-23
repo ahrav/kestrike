@@ -241,6 +241,7 @@ struct Case {
     retires_after: Option<usize>,
     returns_after: Option<usize>,
     reopens: bool,
+    asks: bool,
 }
 
 fn case(owner: Owner) -> Case {
@@ -252,6 +253,7 @@ fn case(owner: Owner) -> Case {
         retires_after: None,
         returns_after: None,
         reopens: false,
+        asks: false,
     }
 }
 
@@ -260,6 +262,8 @@ struct Start {
     case: Case,
     shelves: BTreeMap<(u64, VolumeId), Shelf>,
     host: Option<u64>,
+    volume: Option<VolumeId>,
+    current: Option<VolumeId>,
     parked: bool,
     attempts: BTreeMap<String, usize>,
     first: Vec<String>,
@@ -294,6 +298,8 @@ impl Start {
             case,
             shelves: BTreeMap::new(),
             host: None,
+            volume: None,
+            current: None,
             parked: false,
             attempts: BTreeMap::new(),
             first: Vec::new(),
@@ -434,7 +440,7 @@ impl Start {
     }
 
     fn reopen(&mut self, survey: &Survey) {
-        if !self.case.reopens {
+        if !self.case.reopens && !self.case.asks {
             return;
         }
         let first = self.road.script.first;
@@ -446,7 +452,9 @@ impl Start {
         let mut views = zone.into_iter().flat_map(|zone| zone.hosts.iter());
         let lost =
             views.any(|view| view.entry.host == record.owner && view.verdict == HostEvidence::Lost);
-        cures::UNOWNED.with_borrow_mut(|shards| match unfenced && lost {
+        let lost = self.case.reopens && lost;
+        let asks = self.case.asks && self.parked;
+        cures::UNOWNED.with_borrow_mut(|shards| match unfenced && (lost || asks) {
             true => shards.insert(shard(first)),
             false => shards.remove(&shard(first)),
         });
@@ -457,9 +465,10 @@ impl Start {
         let cell = &self.road.lab.cell;
         let record = cell.shard(first);
         let named = self.host == Some(record.owner.get());
+        let made = self.volume == Some(record.active);
         let knobs = match self.case.owner {
             Owner::Fails { command } if named => (Some(command), Listing::True),
-            Owner::Lists(listing) if named => (None, listing),
+            Owner::Lists(listing) if named && made => (None, listing),
             _ => (None, Listing::True),
         };
         let key = (record.owner.get(), record.active);
@@ -477,6 +486,8 @@ impl Start {
         let record = self.road.lab.cell.shard(first);
         let host = record.owner.get();
         self.host = Some(host);
+        self.volume = Some(record.active);
+        self.current = self.volume;
         self.state.push(self.records("at the flip"));
         match self.case.owner {
             Owner::Ends { writes } => {
@@ -536,6 +547,11 @@ impl Start {
             self.road.start(named);
         }
         let record = self.road.lab.cell.shard(first);
+        if self.current != Some(record.active) {
+            self.current = Some(record.active);
+            self.parked = false;
+            self.road.lab.deposed = None;
+        }
         let alive = !self.road.lab.dead.contains(&record.owner.get());
         if alive && record.attempts == 0 && !self.parked {
             self.attempt();
@@ -750,6 +766,11 @@ impl Start {
             "   the shard's slot holds an in-flight unit on {} ticks; ticks its census slot names each host {:?}",
             self.units, self.slots
         );
+        let events = &self.road.lab.cell.zone.telemetry.events;
+        println!(
+            "   step errors {:?}; decisions {:?}",
+            events.errors, events.decisions
+        );
         for (label, count) in &self.attempts {
             println!("   attempt {count:>4} x {label}");
         }
@@ -806,6 +827,10 @@ fn the_cold_start_behind_a_flip_in_one_table() {
     };
     let back = |plain: Case| Case {
         returns_after: Some(120),
+        ..plain
+    };
+    let asks = |plain: Case| Case {
+        asks: true,
         ..plain
     };
     let register = Owner::Fails {
@@ -886,6 +911,14 @@ fn the_cold_start_behind_a_flip_in_one_table() {
             case(register),
         ),
         ("the host lives, its bring-up holds", case(Owner::Holds)),
+        (
+            "prototype, a living host's request, second attachment",
+            asks(case(Owner::Lists(Listing::Foreign))),
+        ),
+        (
+            "prototype, a living host's request, register fails",
+            asks(case(register)),
+        ),
     ];
     let mut lines = Vec::new();
     let fresh = [
@@ -910,7 +943,7 @@ fn the_cold_start_behind_a_flip_in_one_table() {
     for (name, start) in runs {
         start.show(name);
         lines.push(format!(
-            "{name:<62} owner {:>9} standby {:>9} overdue {:>3} | Initial {:>3} Enrolling {:>3} | waits {:>3} unit {:>3} | fresh {:>3} silent {:>3} blocked {:>3} | need-fresh {:>3} enrolling-past {:>3} host-silent {:>3} owners-ended {:>3} | made {}",
+            "{name:<62} owner {:>9} standby {:>9} overdue {:>3} | Initial {:>3} Enrolling {:>3} | waits {:>3} unit {:>3} | fresh {:>3} silent {:>3} blocked {:>3} | need-fresh {:>3} enrolling-past {:>3} host-silent {:>3} owners-ended {:>3} | made {} generations {} attempts {}",
             start.behind(start.owned_since),
             start.behind(start.covered_since),
             start.road.shown[&start.road.script.first].overdue,
@@ -925,7 +958,9 @@ fn the_cold_start_behind_a_flip_in_one_table() {
             start.signal("zones.enrolling_past"),
             start.signal("zones.hosts.silent"),
             start.signal("zones.owners_ended"),
-            start.road.lab.cell.fixture.world.provider.created.len(),
+            start.made(),
+            start.flips.len(),
+            start.tried(""),
         ));
     }
     for line in lines {
