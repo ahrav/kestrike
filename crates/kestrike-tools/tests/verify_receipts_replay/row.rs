@@ -48,6 +48,11 @@ const STATEMENT: &str = "verification/e/statements.md";
 const TARGET: &str = "crates/replay/src/lib.rs";
 /// The recorded row of `credit` whose evidence the fixture's lane run holds.
 const RUN: &str = "credit-workspace";
+const PEAK: (&str, &str, &str) = (
+    "e/peak-rss.txt",
+    "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\n",
+    "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\t32768\n",
+);
 /// The words every judge of the fixture's ledger opens with.
 const OPENING: &str = "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json";
 /// The mutant of the fixture's rows: the one line of the target that the stand-in test
@@ -494,7 +499,7 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// directory `moved` of the checkout that the command judges, and leaves a link to the moved
 /// directory at the old name, so that a path through that name leads to the same directory,
 /// now inside the checkout.
-const LANE: &str = r#"
+const LANE: &str = r#"COMPILER_PEAK_MIB=128
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace | workspace:second-member) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
   workspace:home-lock | workspace:ancestor-lock | workspace:unread-config \
@@ -1116,10 +1121,12 @@ fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
         panic!("the recorded file holds its checkout and its rows");
     };
     let lane = rows.iter().find(|row| text(member(row, "name")) == RUN);
-    let evidence = member(lane.expect("the recorded run"), "work").clone();
-    let Value::Object(files) = &evidence else {
+    let mut evidence = member(lane.expect("the recorded run"), "work").clone();
+    let Value::Object(files) = &mut evidence else {
         panic!("the recorded run holds its evidence");
     };
+    assert_eq!(files.get(PEAK.0).map(text).as_deref(), Some(PEAK.1));
+    files.insert(PEAK.0, Value::String(PEAK.2.into()));
     let head = built(case, top, git_directory, &checkout, files);
     (head, evidence)
 }

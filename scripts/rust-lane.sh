@@ -184,11 +184,8 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
 LAB_DOC_CASES=("crates/kestrike/src/soak/store.rs - soak::store::lab_client:3"
   "crates/kestrike/src/net/serving.rs - net::serving::LabStop:1"
   "crates/kestrike/src/host/lab.rs - host::lab:1")
-# With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
-# `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
-# library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
-# x86-64 build runner; with the tests of `net` in `net_unit`, the library's peaks at 1.5 GiB and `net_unit`'s at
-# 2.2 GiB on aarch64. The bound fails the lane well below a build runner's memory.
+# With four test threads, the workspace lane fails if any process matched by `UNIT_TEST_PROCESSES` exceeds
+# `LIBRARY_PEAK_MIB` MiB in its own peak resident memory.
 LIBRARY_PEAK_MIB=4096
 # The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
 # against `LIBRARY_PEAK_MIB`.
@@ -876,14 +873,12 @@ unheld_kept() {
 }
 
 # `peak_bound` requires a matching row in peak-rss.txt for each `UNIT_TEST_PROCESSES` pattern and fails the lane
-# if any matching peak exceeds `LIBRARY_PEAK_MIB`. The workspace
-# receipt binds peak-rss.txt, and credit makes the same checks of the bytes it binds, as `peak_gap` of
-# the tool `verify-receipts` does under the patterns and the bound it reads here, in `UNIT_TEST_PROCESSES` and in
-# `LIBRARY_PEAK_MIB`.
+# if a matching row's own peak exceeds `LIBRARY_PEAK_MIB` or its tree peak exceeds `COMPILER_PEAK_MIB`.
 peak_bound() {
   local process verdict
   for process in "${UNIT_TEST_PROCESSES[@]}"; do
-    verdict=$(bash scripts/tool.sh peak-rss check "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB") || fail "$verdict"
+    verdict=$(bash scripts/tool.sh peak-rss own "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB" \
+      "$COMPILER_PEAK_MIB") || fail "$verdict"
     summary "- $verdict"
   done
 }

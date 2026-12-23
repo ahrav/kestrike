@@ -76,12 +76,25 @@ fn counts_file_errors_and_pattern_errors_have_distinct_exits() {
         &["holds", "r", "name", "1"],
         &["check", "r", "name"],
         &["check", "r", "name", "1", "a", "b"],
+        &["own", "r", "name", "1"],
     ] {
         let out = run(command(&dir.0, args));
         assert_eq!(out.status.code(), Some(2));
         assert_eq!(out.stdout, b"");
-        assert_eq!(out.stderr,b"usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | holds DIRECTORY\n");
+        assert_eq!(out.stderr,b"usage: peak-rss run BINARY [ARGS...] | check RECORD NAME BOUND_MIB [WHAT] | own RECORD NAME BOUND_MIB TREE_BOUND_MIB | holds DIRECTORY\n");
     }
+    for bounds in [["bad", "1"], ["1", "bad"]] {
+        let out = run(command(&dir.0, &["own", "r", ".", bounds[0], bounds[1]]));
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(out.stdout, b"");
+        assert_eq!(out.stderr, b"peak-rss: invalid int value: 'bad'\n");
+    }
+    let out = run(command(&dir.0, &["own", "r", ".", "0", "0"]));
+    outcome(
+        &out,
+        1,
+        b"no peak resident memory recorded: No such file or directory: 'r'\n",
+    );
     let out = run(command(&dir.0, &["check", "r", ".", "bad"]));
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stdout, b"");

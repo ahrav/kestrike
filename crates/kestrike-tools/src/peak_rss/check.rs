@@ -14,14 +14,82 @@ use crate::{
     text::{Text, text},
 };
 
-fn fields(line: &str) -> Option<(u64, &str, &str)> {
-    let (binary, rest) = line.split_once('\t')?;
-    let (end, digits) = rest.split_once('\t')?;
+fn kib(digits: &str) -> Option<u64> {
     // A nonnegative c_long peak has at most 19 decimal digits.
     if !(1..=19).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    Some((digits.parse().ok()?, binary, end))
+    digits.parse().ok()
+}
+
+fn fields(line: &str) -> Option<(u64, &str, &str)> {
+    let (binary, rest) = line.split_once('\t')?;
+    let (end, digits) = rest.split_once('\t')?;
+    Some((kib(digits)?, binary, end))
+}
+
+fn both(line: &str) -> Option<(u64, Option<u64>, &str, &str)> {
+    let (binary, rest) = line.split_once('\t')?;
+    let (end, peaks) = rest.split_once('\t')?;
+    let Some((tree, own)) = peaks.split_once('\t') else {
+        return Some((kib(peaks)?, None, binary, end));
+    };
+    let (tree, own) = (kib(tree)?, kib(own)?);
+    (own <= tree).then_some((tree, Some(own), binary, end))
+}
+
+fn resident(kib: u64, bound: &Integer) -> (bool, Text) {
+    let mib = Integer::from(kib.div_ceil(1024));
+    let above = mib > *bound;
+    let relation = if above { "above" } else { "within" };
+    (above, text!(mib, " MiB resident, ", relation))
+}
+
+const ONE_PEAK: &str = " is not a file name, an end and a peak in KiB parted by tabs: ";
+const TWO_PEAKS: &str = " is not a file name, an end and a tree's peak in KiB, alone or ahead of an own peak \
+                         at most as large, parted by tabs: ";
+
+fn matching<'a, R>(
+    data: &'a [u8],
+    record: &OsStr,
+    name: &OsStr,
+    (row, shape): (impl Fn(&'a str) -> Option<R>, &str),
+    binary: impl Fn(&R) -> &'a str,
+) -> Result<Vec<R>, (u8, Text)> {
+    let pattern = pattern::compile(name).map_err(|reason| (2, Text::from(reason)))?;
+    let rows = str::from_utf8(data)
+        .map_err(|e| (1, text!(record, " is not UTF-8 text: ", e.to_string())))?;
+    let mut lines = rows.split('\n');
+    if let Some(cut) = lines.next_back().filter(|s| !s.is_empty()) {
+        let refusal = text!(
+            record,
+            " line ",
+            lines.count() + 1,
+            " ends with no newline, as a row cut short does: ",
+            Text::from(cut).repr()
+        );
+        return Err((1, refusal));
+    }
+    let mut matched = Vec::new();
+    for (index, line) in lines.enumerate() {
+        let Some(row) = row(line) else {
+            let refusal = text!(record, " line ", index + 1, shape, Text::from(line).repr());
+            return Err((1, refusal));
+        };
+        if pattern.is_match(binary(&row)) {
+            matched.push(row);
+        }
+    }
+    if matched.is_empty() {
+        let refusal = text!(
+            "no peak resident memory recorded for a test process named ",
+            name,
+            " in ",
+            record
+        );
+        return Err((1, refusal));
+    }
+    Ok(matched)
 }
 
 /// `record` supplies a basename for diagnostics. NAME admits literal characters and positive
@@ -39,59 +107,15 @@ pub fn verdict(
     bound: &Integer,
     what: Option<&OsStr>,
 ) -> (u8, Text) {
-    let pattern = match pattern::compile(name) {
-        Ok(re) => re,
-        Err(reason) => return (2, Text::from(reason)),
+    let matched = match matching(data, record, name, (fields, ONE_PEAK), |row| row.1) {
+        Ok(matched) => matched,
+        Err(refusal) => return refusal,
     };
-    let rows = match str::from_utf8(data) {
-        Ok(rows) => rows,
-        Err(e) => return (1, text!(record, " is not UTF-8 text: ", e.to_string())),
-    };
-    let mut lines = rows.split('\n');
-    if let Some(cut) = lines.next_back().filter(|s| !s.is_empty()) {
-        return (
-            1,
-            text!(
-                record,
-                " line ",
-                lines.count() + 1,
-                " ends with no newline, as a row cut short does: ",
-                Text::from(cut).repr()
-            ),
-        );
-    }
-    let mut largest = None;
-    for (index, line) in lines.enumerate() {
-        let Some(row) = fields(line) else {
-            return (
-                1,
-                text!(
-                    record,
-                    " line ",
-                    index + 1,
-                    " is not a file name, an end and a peak in KiB parted by tabs: ",
-                    Text::from(line).repr()
-                ),
-            );
-        };
-        if pattern.is_match(row.1) {
-            largest = largest.max(Some(row));
-        }
-    }
-    let Some((kib, binary, end)) = largest else {
-        return (
-            1,
-            text!(
-                "no peak resident memory recorded for a test process named ",
-                name,
-                " in ",
-                record
-            ),
-        );
-    };
-    let mib = Integer::from(kib.div_ceil(1024));
-    let above = mib > *bound;
-    let relation = if above { "above" } else { "within" };
+    let (kib, binary, end) = matched
+        .into_iter()
+        .max()
+        .expect("a match stands in a nonempty list");
+    let (above, peak) = resident(kib, bound);
     (
         u8::from(above),
         text!(
@@ -101,9 +125,7 @@ pub fn verdict(
             " (",
             end,
             ") peaked at ",
-            mib,
-            " MiB resident, ",
-            relation,
+            peak,
             " its bound of ",
             bound,
             " MiB"
@@ -111,15 +133,69 @@ pub fn verdict(
     )
 }
 
-/// A closed stdout discards the line and preserves its verdict. A write failure on an open
-/// stdout takes precedence over the verdict and returns 120.
-pub(super) fn check(
+/// Both `own_verdict` and [`verdict`] return refusals from `matching` unchanged.
+pub fn own_verdict(
+    data: &[u8],
     record: &OsStr,
     name: &OsStr,
-    bound: &OsStr,
-    what: Option<&OsString>,
-) -> Result<u8, String> {
-    let bound = args::integer(&Text::from_os(bound))?;
+    bound: &Integer,
+    tree_bound: &Integer,
+) -> (u8, Text) {
+    let matched = match matching(data, record, name, (both, TWO_PEAKS), |row| row.2) {
+        Ok(matched) => matched,
+        Err(refusal) => return refusal,
+    };
+    let largest = matched
+        .iter()
+        .max()
+        .expect("a match stands in a nonempty list");
+    if let Some((tree, _, binary, end)) = matched.iter().filter(|row| row.1.is_none()).max() {
+        let refusal = text!(
+            "the library's test process ",
+            *binary,
+            " (",
+            *end,
+            ") left no peak of its own beside the ",
+            Integer::from(tree.div_ceil(1024)),
+            " MiB resident of its tree's largest process: a signal ended it, or it ended without \
+             running its exit handlers"
+        );
+        return (1, refusal);
+    }
+    let (_, own, binary, end) = matched
+        .iter()
+        .max_by_key(|row| (row.1, row.0, row.2, row.3))
+        .expect("a match stands in a nonempty list");
+    let (over, own) = resident(own.expect("each match holds an own peak"), bound);
+    let (tree_over, tree) = resident(largest.0, tree_bound);
+    let of = if (largest.2, largest.3) == (*binary, *end) {
+        text!("its tree")
+    } else {
+        text!("the tree of ", largest.2, " (", largest.3, ")")
+    };
+    (
+        u8::from(over || tree_over),
+        text!(
+            "the library's test process ",
+            *binary,
+            " (",
+            *end,
+            ") peaked at ",
+            own,
+            " its bound of ",
+            bound,
+            " MiB, and the largest process of ",
+            of,
+            " at ",
+            tree,
+            " that tree's bound of ",
+            tree_bound,
+            " MiB"
+        ),
+    )
+}
+
+fn judged(record: &OsStr, verdict: impl FnOnce(&[u8], &OsStr) -> (u8, Text)) -> Result<u8, String> {
     // SAFETY: F_GETFD queries a descriptor number, including an unoccupied slot.
     let stdout_error = (unsafe { libc::fcntl(libc::STDOUT_FILENO, libc::F_GETFD) } < 0)
         .then(io::Error::last_os_error);
@@ -128,9 +204,6 @@ pub(super) fn check(
         Ok(bytes) => verdict(
             &bytes,
             OsStr::from_bytes(paths::parts_os(&path).1.last().copied().unwrap_or_default()),
-            name,
-            &bound,
-            what.map(OsString::as_os_str),
         ),
         Err(e) => (
             1,
@@ -163,4 +236,31 @@ pub(super) fn check(
             code
         },
     )
+}
+
+/// A closed stdout discards the line and preserves its verdict. A write failure on an open
+/// stdout takes precedence over the verdict and returns 120.
+pub(super) fn check(
+    record: &OsStr,
+    name: &OsStr,
+    bound: &OsStr,
+    what: Option<&OsString>,
+) -> Result<u8, String> {
+    let bound = args::integer(&Text::from_os(bound))?;
+    judged(record, |data, record| {
+        verdict(data, record, name, &bound, what.map(OsString::as_os_str))
+    })
+}
+
+pub(super) fn own(
+    record: &OsStr,
+    name: &OsStr,
+    bound: &OsStr,
+    tree_bound: &OsStr,
+) -> Result<u8, String> {
+    let bound = args::integer(&Text::from_os(bound))?;
+    let tree_bound = args::integer(&Text::from_os(tree_bound))?;
+    judged(record, |data, record| {
+        own_verdict(data, record, name, &bound, &tree_bound)
+    })
 }

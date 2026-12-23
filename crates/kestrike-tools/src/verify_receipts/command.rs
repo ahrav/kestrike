@@ -42,6 +42,7 @@ const ID_SHOWN: usize = 256;
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
+static TREE_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^COMPILER_PEAK_MIB=(\d+)$"));
 static PROCESSES: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]+)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
@@ -51,6 +52,7 @@ static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
 struct Bounds {
     contract_case: String,
     peak_mib: Integer,
+    tree_mib: Option<Integer>,
     processes: Vec<OsString>,
     script: String,
 }
@@ -78,6 +80,11 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
         .captures(&script)
         .ok_or_else(|| missing("LIBRARY_PEAK_MIB"))?;
     let peak_mib = python::decimal(&peak[1]).map_err(|reason| Fault::new("ValueError", reason))?;
+    let tree_mib = TREE_MIB
+        .captures(&script)
+        .map(|tree| python::decimal(&tree[1]))
+        .transpose()
+        .map_err(|reason| Fault::new("ValueError", reason))?;
     let listed = PROCESSES
         .captures(&script)
         .ok_or_else(|| missing("UNIT_TEST_PROCESSES"))?;
@@ -88,6 +95,7 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
     Ok(Bounds {
         contract_case,
         peak_mib,
+        tree_mib,
         processes,
         script,
     })
@@ -532,6 +540,7 @@ fn credited(
             contract_case: &bounds.contract_case,
             processes: &processes,
             peak_mib: &bounds.peak_mib,
+            tree_mib: bounds.tree_mib.as_ref(),
             unheld_gap: &gap,
         },
     };

@@ -234,7 +234,7 @@ fn aggregate_rows_with_an_artifact_replay_through_the_command_line() {
 
 #[test]
 fn an_altered_aggregate_verdict_fails_the_command_line_replay() {
-    control(&CommandLine, "aggregate", CHILDREN, "stale-evidence");
+    control(&CommandLine, "aggregate", CHILDREN, "other-revision");
 }
 
 #[test]

@@ -35,19 +35,34 @@ Pull requests and pushes to `main` run, in dependency order:
    lacks the line is refused. Cargo starts each test binary of the suite
    through the tool `peak-rss`, by the path of the tools' binary that
    the step `tool` built, `target/tools/<host>/debug/kestrike-tools`,
-   and its `run` records the binary's peak resident
-   memory in `peak-rss.txt` in the evidence. The workspace receipt binds
-   that file as well, and credit holds the library's test process to the
-   lane's bound again in the bytes it binds, so a completed receipt whose
-   record does not show that process within the bound is refused. The
-   lane fails when the
+   and its `run` records two figures of the binary's peak resident
+   memory in `peak-rss.txt` in the evidence. The first is the runner's
+   wait's: the largest resident set among the binary and the descendants
+   it waited for, so a compiler that a test case starts and waits for
+   reads there. The second is the binary's own, which counts no child:
+   a test executable of the `kestrike` crate writes it from an exit
+   handler to a file the runner names, as
+   [The tool peak-rss](tools.md#the-tool-peak-rss) states. The workspace
+   receipt binds that file as well, and credit holds the library's test
+   process to the lane's two bounds again in the bytes it binds, so a
+   completed receipt whose record does not show that process within
+   them is refused. The lane fails when the
    library's test process, `kestrike-<hash>`, or `net_unit-<hash>`,
    `failover_unit-<hash>`, `storage_unit-<hash>` or `cell_unit-<hash>`,
    which run the library's unit tests of `net`, of `failover` and `host`,
-   of `storage` and of the measurement cell's trees, peaked above
+   of `storage` and of the measurement cell's trees, peaked itself above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
-   threads), or when the record holds no row of one of the five, and the
-   message names that process's figure; credit refuses the same records.
+   threads), when the largest process of its tree peaked above
+   `COMPILER_PEAK_MIB` (11264 MiB), the bound the lane holds a compiler
+   to in its build steps, when its row holds no own figure, as the row
+   of a process that a signal ended or that ran no exit handler does, or
+   when the record holds no row of one of the five, and the
+   message names that process's figures; credit refuses the same records.
+   Cases of `net_unit` start the launcher's fresh build of the tools
+   binary, whose compiler of the tools crate's library read 4,432 MiB on
+   an aarch64 host on 2026-12-22, where the test process itself read
+   2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
+   "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
    Where
    `bash scripts/tool.sh peak-rss holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain

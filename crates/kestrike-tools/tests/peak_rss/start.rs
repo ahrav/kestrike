@@ -4,10 +4,12 @@ use super::*;
 use std::{collections::BTreeSet, ffi::OsStr};
 
 #[test]
-fn binary_receives_every_environment_entry_except_the_two_runner_variables() {
+fn binary_receives_every_environment_entry_except_the_runner_s_and_this_runner_s_file_and_id() {
     let dir = files();
     let mut cmd = command(&dir.0, &["run", "/usr/bin/env", "-0"]);
     cmd.env("PEAK_RSS_HOLD", "")
+        .env("PEAK_RSS_OWN", "an outer runner's file")
+        .env("PEAK_RSS_RUNNER", "1")
         .env("SNAPSHOT", "yes")
         .env("EMPTY", "")
         .env("BYTE", OsStr::from_bytes(b"\xff\xfe"));
@@ -23,10 +25,41 @@ fn binary_receives_every_environment_entry_except_the_two_runner_variables() {
     for name in [
         b"PEAK_RSS_RECORD=peak-rss.txt\0".as_slice(),
         b"PEAK_RSS_HOLD=\0",
+        b"PEAK_RSS_OWN=an outer runner's file\0",
+        b"PEAK_RSS_RUNNER=1\0",
     ] {
         assert!(before.remove(name));
     }
-    assert_eq!(vars(&out.stdout), before);
+    let mut after = vars(&out.stdout);
+    let handed = |after: &mut BTreeSet<Vec<u8>>, name: &str| {
+        let entry = after
+            .iter()
+            .find(|entry| entry.starts_with(name.as_bytes()))
+            .cloned()
+            .unwrap_or_else(|| panic!("the binary receives {name}"));
+        assert!(after.remove(&entry));
+        String::from_utf8(entry[name.len()..entry.len() - 1].to_vec()).unwrap()
+    };
+    let own = handed(&mut after, "PEAK_RSS_OWN=");
+    let runner = handed(&mut after, "PEAK_RSS_RUNNER=");
+    assert_eq!(after, before);
+    let letters = own.strip_prefix("/tmp/peak-rss-own-").unwrap();
+    assert_eq!(letters.len(), 8, "{own}");
+    assert!(!Path::new(&own).exists(), "the runner removes {own}");
+    assert!(runner.parse::<u32>().is_ok_and(|id| id > 1), "{runner}");
+    let asked = command(
+        &dir.0,
+        &[
+            "run",
+            "/bin/sh",
+            "-c",
+            "printf %s \"$PPID $PEAK_RSS_RUNNER\"",
+        ],
+    );
+    let out = run(asked);
+    let ids = String::from_utf8(out.stdout).unwrap();
+    let (parent, named) = ids.split_once(' ').unwrap();
+    assert_eq!(parent, named, "{ids}");
 }
 
 #[test]

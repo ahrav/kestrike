@@ -1252,8 +1252,9 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
         &script,
     );
     let bound = body(&script, "peak_bound");
-    let checked = "for process in \"${UNIT_TEST_PROCESSES[@]}\"; do\n    verdict=$(bash scripts/tool.sh peak-rss check \
-                   \"$EVIDENCE/peak-rss.txt\" \"$process\" \"$LIBRARY_PEAK_MIB\")";
+    let checked = "for process in \"${UNIT_TEST_PROCESSES[@]}\"; do\n    verdict=$(bash scripts/tool.sh peak-rss own \
+                   \"$EVIDENCE/peak-rss.txt\" \"$process\" \"$LIBRARY_PEAK_MIB\" \\\n      \
+                   \"$COMPILER_PEAK_MIB\")";
     assert!(bound.contains(checked), "{bound}");
     assert!(bound.contains("|| fail \"$verdict\""), "{bound}");
     let program = body(&script, "runner_variable");

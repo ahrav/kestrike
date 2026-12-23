@@ -169,3 +169,129 @@ fn a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite() {
         expected.as_bytes(),
     );
 }
+
+const OWN_WRITER: &str = "#!/bin/sh\n[ \"$PPID\" = \"$PEAK_RSS_RUNNER\" ] || exit 8\n/usr/bin/awk '/^VmHWM:/{print $2}' \"/proc/$$/status\" > \"$PEAK_RSS_OWN\" || exit 9\n";
+
+fn judged(dir: &Path, name: &str, bounds: [&str; 2]) -> Output {
+    run(command(
+        dir,
+        &["own", "peak-rss.txt", name, bounds[0], bounds[1]],
+    ))
+}
+
+#[test]
+fn a_binary_that_holds_little_and_waits_for_a_larger_child_passes_with_both_peaks_stated() {
+    let dir = files();
+    executable(
+        &dir.0.join("net_unit-0123abcd"),
+        &format!("{OWN_WRITER}./memory own\n"),
+    );
+    outcome(&run(command(&dir.0, &["run", "net_unit-0123abcd"])), 0, b"");
+    let rows = own_record(&dir.0);
+    assert_eq!(rows.len(), 1);
+    let (name, end, tree, own) = &rows[0];
+    assert_eq!((&**name, &**end), ("net_unit-0123abcd", "exit 0"));
+    let own = own.expect("the binary left its own peak");
+    assert!(
+        *tree >= 64 << 10 && own < 16 << 10,
+        "tree {tree}, own {own}"
+    );
+    let (own, tree) = (own.div_ceil(1024), tree.div_ceil(1024));
+    let stated = |relation: &str, bound: u32| {
+        format!(
+            "the library's test process net_unit-0123abcd (exit 0) peaked at {own} MiB resident, \
+             within its bound of 32 MiB, and the largest process of its tree at {tree} MiB \
+             resident, {relation} that tree's bound of {bound} MiB\n"
+        )
+    };
+    let name = "net_unit-[0-9a-f]+";
+    outcome(
+        &judged(&dir.0, name, ["32", "128"]),
+        0,
+        stated("within", 128).as_bytes(),
+    );
+    outcome(
+        &judged(&dir.0, name, ["32", "48"]),
+        1,
+        stated("above", 48).as_bytes(),
+    );
+}
+
+#[test]
+fn a_binary_that_holds_more_than_its_bound_is_refused_on_its_own_peak() {
+    let dir = files();
+    outcome(
+        &run(command(&dir.0, &["run", "kestrike-0123abcd", "own"])),
+        0,
+        b"",
+    );
+    let rows = own_record(&dir.0);
+    assert_eq!(rows.len(), 1);
+    let (_, end, tree, own) = &rows[0];
+    let own = own.expect("the binary left its own peak");
+    assert_eq!(end, "exit 0");
+    assert!(own >= 64 << 10 && own <= *tree, "tree {tree}, own {own}");
+    let line = format!(
+        "the library's test process kestrike-0123abcd (exit 0) peaked at {} MiB resident, above \
+         its bound of 32 MiB, and the largest process of its tree at {} MiB resident, within that \
+         tree's bound of 128 MiB\n",
+        own.div_ceil(1024),
+        tree.div_ceil(1024)
+    );
+    outcome(
+        &judged(&dir.0, "kestrike-[0-9a-f]+", ["32", "128"]),
+        1,
+        line.as_bytes(),
+    );
+}
+
+#[test]
+fn a_binary_that_leaves_no_own_peak_is_refused_by_name() {
+    let dir = files();
+    executable(&dir.0.join("net_unit-4567"), "#!/bin/sh\nkill -KILL $$\n");
+    executable(
+        &dir.0.join("cell_unit-89ab"),
+        "#!/bin/sh\nprintf '12x\\n' > \"$PEAK_RSS_OWN\"\n",
+    );
+    outcome(&run(command(&dir.0, &["run", "kestrike-0123abcd"])), 0, b"");
+    let killed = run(command(&dir.0, &["run", "net_unit-4567"]));
+    assert_eq!(killed.status.signal(), Some(libc::SIGKILL), "{killed:?}");
+    let refused = run(command(&dir.0, &["run", "cell_unit-89ab"]));
+    assert_eq!(refused.status.code(), Some(0), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    let place = said
+        .strip_prefix("peak-rss: no own peak read from '/tmp/peak-rss-own-")
+        .and_then(|rest| rest.strip_suffix("': holds '12x\\n'\n"))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert_eq!(place.len(), 8, "{said}");
+    let rows = own_record(&dir.0);
+    let ends: Vec<_> = rows
+        .iter()
+        .map(|(name, end, _, own)| (&**name, &**end, *own))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            ("kestrike-0123abcd", "exit 0", None),
+            ("net_unit-4567", "signal 9", None),
+            ("cell_unit-89ab", "exit 0", None),
+        ]
+    );
+    for ((name, end, tree, _), pattern) in rows.iter().zip([
+        "kestrike-[0-9a-f]+",
+        "net_unit-[0-9a-f]+",
+        "cell_unit-[0-9a-f]+",
+    ]) {
+        let line = format!(
+            "the library's test process {name} ({end}) left no peak of its own beside the {} MiB \
+             resident of its tree's largest process: a signal ended it, or it ended without \
+             running its exit handlers\n",
+            tree.div_ceil(1024)
+        );
+        outcome(
+            &judged(&dir.0, pattern, ["4096", "4096"]),
+            1,
+            line.as_bytes(),
+        );
+    }
+}
