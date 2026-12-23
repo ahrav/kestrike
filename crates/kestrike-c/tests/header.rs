@@ -229,13 +229,13 @@ mod interface {
 
     /// A C program and a C++ program include the header, link the shipped
     /// library and call it: the version call answers the header's version,
-    /// the initializer writes the record's size and that version and zero
-    /// into every other member, a start at another size or version returns
-    /// the record's start error, a start with no record, a start whose only
-    /// defect is its null credential and each call of a token that names
-    /// nothing are refused, a record the hosted client refuses for its
-    /// empty list of nodes returns that field's number, and no refused
-    /// start wrote its result.
+    /// the initializer writes the record's size and that version, a null
+    /// pointer into each pointer and zero into every other member, a start
+    /// at another size or version returns the record's start error, a
+    /// start with no record, a start whose only defect is its null
+    /// credential and each call of a token that names nothing are refused,
+    /// a record the hosted client refuses for its empty list of nodes
+    /// returns that field's number, and no refused start wrote its result.
     #[test]
     fn a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back() {
         let library = shipped::library();
